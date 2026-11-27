@@ -49,7 +49,7 @@ class WorkerPluginInstance:
         manifest: PluginManifest,
         *,
         package_root: Path,
-        package_digest: str,
+        package_digest: str | None,
         permissions: frozenset[str],
         configuration: Mapping[str, object],
         data_directory: Path,

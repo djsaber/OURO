@@ -87,6 +87,7 @@ def test_native_upgrade_converts_authority_and_preserves_other_facts(native_home
                 "runs": "run",
                 "delegations": "delegation",
                 "tool_call_states": "tool_state",
+                "tool_call_starts": "tool_start",
                 "harness_versions": "harness",
             }.get(table)
             if table == "locations":

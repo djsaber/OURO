@@ -1,5 +1,3 @@
 from typing import Literal
 
-PluginSource = Literal["official", "third_party", "ai_generated"]
-
-__all__ = ["PluginSource"]
+ToolSource = Literal["builtin", "builtin_plugin", "user_plugin", "mcp"]

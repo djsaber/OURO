@@ -8,6 +8,7 @@
 ## 工具契约
 
 `ToolDefinition` 描述：name、description、参数 schema、结果 schema、权限模式、来源和 metadata。
+工具来源为宿主工具（`builtin`）、内置插件工具（`builtin_plugin`）、用户插件工具（`user_plugin`）或 MCP 工具（`mcp`）。插件贡献的 MCP 服务所发现的工具同样标记为 `mcp`。
 `canonical_id` 表达稳定工具身份；Host 工具未指定时使用 `ouro.host/tools/<name>`，插件工具由贡献准备边界赋值。
 审批与恢复使用已保存的工具身份、权限、执行变体及所属插件的执行契约。当前参数 schema 检查本次调用的实际参数。新增可选参数或更新返回结构后，已有的有效调用可以继续。
 `result_schema` 声明可供 Driver 和插件消费的结构化结果。框架在注册时校验 schema，在执行后校验结果归属和统一的 ToolResult 结构。

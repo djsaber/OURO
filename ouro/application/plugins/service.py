@@ -214,14 +214,32 @@ class PluginService:
         )
 
     def show(self, plugin_id: str) -> PluginDetail:
+        state = self.store.read_state()
         definition = self.builtin_plugins.get(plugin_id)
-        if definition is not None:
-            return self._builtin_detail(definition)
-        record = self._record(plugin_id)
-        installed = _require_selected(record)
-        summary = self._summary(record)
-        manifest = installed.manifest
-        configuration = record.activation.configuration_for(installed.package_digest)
+        if definition is None:
+            record = self._record(plugin_id, state=state)
+            installed = _require_selected(record)
+            summary = self._summary(record, state=state)
+            manifest = installed.manifest
+            configuration = record.activation.configuration_for(installed.package_digest)
+            configuration_supported = (
+                manifest.configuration is not None
+                and manifest.configuration.schema_path is not None
+            ) or bool(declared_credential_slots(manifest))
+            installs = [
+                self._install_view(item, record)
+                for item in sorted(
+                    record.installs,
+                    key=lambda item: (SemVer.parse(item.manifest.version), item.package_digest),
+                    reverse=True,
+                )
+            ]
+        else:
+            summary = self._builtin_summary(definition, state)
+            manifest = definition.manifest
+            configuration = definition.configuration
+            configuration_supported = False
+            installs = []
         generations: list[dict[str, object]] = []
         if self.runtime is not None:
             generations = [
@@ -233,14 +251,7 @@ class PluginService:
             **summary.model_dump(),
             description=manifest.description,
             namespace=manifest.namespace,
-            installs=[
-                self._install_view(item, record)
-                for item in sorted(
-                    record.installs,
-                    key=lambda item: (SemVer.parse(item.manifest.version), item.package_digest),
-                    reverse=True,
-                )
-            ],
+            installs=installs,
             capabilities=sorted(manifest.capabilities()),
             exports=[item.model_dump(mode="json") for item in manifest.exports],
             permissions=[
@@ -257,13 +268,7 @@ class PluginService:
             ],
             active_generations=generations,
             diagnostics=(self.runtime.diagnostics(plugin_id) if self.runtime is not None else []),
-            configuration_supported=(
-                (
-                    manifest.configuration is not None
-                    and manifest.configuration.schema_path is not None
-                )
-                or bool(declared_credential_slots(manifest))
-            ),
+            configuration_supported=configuration_supported,
             configuration_values=(configuration.values_dict() if configuration is not None else {}),
             credential_refs=(
                 dict(configuration.credential_refs) if configuration is not None else {}
@@ -774,6 +779,7 @@ class PluginService:
                 plugin_id=plugin_id,
                 status=self._builtin_status(definition, self.store.read_state()),
                 changed=False,
+                diagnostics=self.diagnostics(plugin_id),
             )
         record = self._record(plugin_id)
         installed = _require_selected(record)
@@ -843,41 +849,6 @@ class PluginService:
             default_enabled=definition.default_enabled,
         )
 
-    def _builtin_detail(self, definition: BuiltinPluginDefinition) -> PluginDetail:
-        state = self.store.read_state()
-        manifest = definition.manifest
-        generations: list[dict[str, object]] = []
-        if self.runtime is not None:
-            generations = [
-                generation.model_dump(mode="json", exclude_none=True)
-                for generation in self.runtime.catalog().generations
-                if generation.plugin_id == definition.plugin_id
-            ]
-        return PluginDetail(
-            **self._builtin_summary(definition, state).model_dump(),
-            description=manifest.description,
-            namespace=manifest.namespace,
-            installs=[],
-            capabilities=sorted(manifest.capabilities()),
-            exports=[item.model_dump(mode="json") for item in manifest.exports],
-            permissions=[
-                item.model_dump(mode="json", exclude_none=True) for item in manifest.permissions
-            ],
-            contributions={
-                kind: [item.id for item in items]
-                for kind, items in manifest.contributes.by_kind().items()
-                if items
-            },
-            dependencies=[
-                item.model_dump(mode="json", exclude_none=True)
-                for item in manifest.dependencies.plugins
-            ],
-            active_generations=generations,
-            diagnostics=(
-                self.runtime.diagnostics(definition.plugin_id) if self.runtime is not None else []
-            ),
-        )
-
     def _builtin_status(
         self,
         definition: BuiltinPluginDefinition,
@@ -901,7 +872,7 @@ class PluginService:
         self, record: PluginRecord, *, state: PluginStateDocument | None = None
     ) -> PluginStatus:
         if self.runtime is not None:
-            return self.runtime.project_status(record, state=state)
+            return self.runtime.status(record.plugin_id, state=state)
         installed = record.selected()
         if installed is None:
             return "invalid"
@@ -918,9 +889,11 @@ class PluginService:
         package_root = self.store.package_path(record.plugin_id, installed.package_digest)
         return plugin_install_readiness(installed, record.activation, package_root)
 
-    def _record(self, plugin_id: str) -> PluginRecord:
+    def _record(self, plugin_id: str, *, state: PluginStateDocument | None = None) -> PluginRecord:
+        if state is None:
+            state = self.store.read_state()
         try:
-            return self.store.read_state().plugins[plugin_id]
+            return state.plugins[plugin_id]
         except KeyError as exc:
             raise KeyError(f"plugin is not installed: {plugin_id}") from exc
 

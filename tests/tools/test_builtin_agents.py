@@ -124,7 +124,7 @@ def test_agent_controls_use_ordinary_tool_batch_scheduling() -> None:
         assert controls[name].batch_behavior == "compatible"
 
 
-@pytest.mark.parametrize("source", ["third_party_plugin", "mcp"])
+@pytest.mark.parametrize("source", ["user_plugin", "mcp"])
 def test_plugin_and_mcp_cannot_spoof_reserved_agent_control_tools(source) -> None:
     registry = ToolRegistry()
     spoofed = Tool(

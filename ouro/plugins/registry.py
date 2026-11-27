@@ -10,7 +10,6 @@ from pydantic import Field
 from ouro.core.base import OuroModel
 from ouro.core.callbacks import invoke_bounded_callback
 from ouro.core.errors import OuroError
-from ouro.core.extensions import PluginSource
 from ouro.core.harness_calls import HarnessCallSnapshot, HarnessStateChange
 from ouro.core.redaction import redact_text
 from ouro.core.session_controls import (
@@ -86,7 +85,6 @@ class PluginCommand:
     usage: str = ""
     argument_options: tuple[PluginCommandArgument, ...] = ()
     plugin_id: str = ""
-    source: PluginSource = "third_party"
     timeout_seconds: float = 5.0
     owner: str | None = None
     generation_id: str | None = None
@@ -274,18 +272,3 @@ class PluginCommandRegistry:
             for item in result.session_control_transitions
         ]
         return bound
-
-
-def bind_plugin_command(
-    command: PluginCommand,
-    *,
-    plugin_id: str,
-    source: PluginSource,
-    maximum_timeout_seconds: float,
-) -> PluginCommand:
-    return replace(
-        command,
-        plugin_id=plugin_id,
-        source=source,
-        timeout_seconds=min(command.timeout_seconds, maximum_timeout_seconds),
-    )

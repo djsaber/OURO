@@ -11,6 +11,7 @@ from pydantic import ConfigDict, Field, field_serializer, field_validator, model
 
 from ouro import __version__
 from ouro.core.base import Metadata, MetadataField, OuroModel, utc_now
+from ouro.core.plugin_contracts import PluginClass as PluginClass
 from ouro.plugins.configuration.values import (
     configuration_dict,
     copy_configuration_values,
@@ -24,7 +25,6 @@ from ouro.plugins.credentials import (
 from ouro.plugins.manifest import PluginManifest, PluginRuntimeKind, PluginStatus
 
 PluginSourceKind = Literal["local", "git", "archive"]
-PluginClass = Literal["builtin", "user"]
 DiagnosticSeverity = Literal["info", "warning", "error"]
 
 

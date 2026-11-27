@@ -9,7 +9,6 @@ from typing import Any
 from ouro.core.cancellation import AbortSignal
 from ouro.core.compaction import CompactionArtifact, CompactionRequest, CompactionStrategy
 from ouro.core.continuations import ContinuationPolicyRegistration
-from ouro.core.extensions import PluginSource
 from ouro.core.observers import ObserverRegistration
 from ouro.core.prompt_policies import PromptPolicyRegistration
 from ouro.core.session_controller_registry import SessionController
@@ -22,8 +21,7 @@ from ouro.plugins.contributions.models import (
     PluginContributions,
 )
 from ouro.plugins.manifest import PluginManifest, ToolContributionSpec
-from ouro.plugins.registry import PluginCommand, PluginCommandArgument, bind_plugin_command
-from ouro.plugins.session_controllers import bind_plugin_session_controller
+from ouro.plugins.registry import PluginCommand, PluginCommandArgument
 from ouro.skills.models import SkillMetadata
 from ouro.tools.base import Tool
 
@@ -33,7 +31,6 @@ class _PreparationContext:
     manifest: PluginManifest
     contributions: PluginContributions
     owner: ContributionOwner
-    source: PluginSource
     resource_skills: tuple[SkillMetadata, ...]
     discovered_tools: tuple[Tool, ...]
 
@@ -121,7 +118,6 @@ def _canonical_controller_id(plugin_id: str, controller_id: str | None) -> str |
 def prepare_tools(
     manifest: PluginManifest,
     owner: ContributionOwner,
-    source: PluginSource,
     tools: list[Tool],
     *,
     declarations: list[ToolContributionSpec] | None = None,
@@ -162,7 +158,7 @@ def prepare_tools(
                 "name": declaration.exposed_name,
                 "canonical_id": f"{manifest.plugin_id}/tools/{declaration.id}",
                 "description": declaration.description,
-                "source": ("official_plugin" if source == "official" else "third_party_plugin"),
+                "source": "builtin_plugin" if owner.plugin_class == "builtin" else "user_plugin",
                 "permission_mode": declaration.permission_mode,
                 "permission_control": declaration.permission_control,
                 "effect": declaration.effect,
@@ -209,12 +205,9 @@ def _prepare_commands(context: _PreparationContext) -> tuple[PluginCommand, ...]
     _validate_declared_set("command", declarations, actual)
     return tuple(
         replace(
-            bind_plugin_command(
-                command,
-                plugin_id=manifest.plugin_id,
-                source=context.source,
-                maximum_timeout_seconds=5.0,
-            ),
+            command,
+            plugin_id=manifest.plugin_id,
+            timeout_seconds=min(command.timeout_seconds, 5.0),
             generation_id=context.owner.generation_id,
             allow_session_inputs=_allows_session_inputs(manifest),
             description=declarations[command_id].description,
@@ -254,19 +247,16 @@ def _prepare_session_controllers(context: _PreparationContext) -> tuple[SessionC
                 f"session controller claims do not match manifest: {controller_id}"
             )
         prepared.append(
-            bind_plugin_session_controller(
-                replace(
-                    controller,
-                    description=declaration.description,
-                    timeout_seconds=declaration.timeout_seconds,
-                ),
+            replace(
+                controller,
+                description=declaration.description,
+                timeout_seconds=min(declaration.timeout_seconds, 5.0),
                 plugin_id=manifest.plugin_id,
-                source=context.source,
                 plugin_class=context.owner.plugin_class,
                 release_id=context.owner.release_id,
                 package_digest=context.owner.package_digest,
                 generation_id=context.owner.generation_id,
-                maximum_timeout_seconds=5.0,
+                execution_contract_hash=None,
             )
         )
     return tuple(prepared)
@@ -334,7 +324,6 @@ def _prepare_observers(context: _PreparationContext) -> tuple[ObserverRegistrati
             replace(
                 observer,
                 plugin_id=manifest.plugin_id,
-                source=context.source,
                 priority=declaration.priority,
                 timeout_seconds=declaration.timeout_seconds,
                 observer_id=observer_id,

@@ -281,7 +281,8 @@ async def test_task_delete_and_status_actions_stay_on_shared_menu(tmp_path):
         await _wait_for_screen(app, ChoiceScreen, title="Tasks")
         await choose(pilot, app, "Delete this scheduled task")
         await _wait_for_screen(app, ChoiceScreen, title="TASK • Delete this scheduled task")
-        rows = app.screen._choices
+        menu = app.screen
+        rows = menu._choices
         assert [(row.label, row.group) for row in rows] == [
             ("Waiting", "STATUS"),
             ("History", "STATUS"),
@@ -297,6 +298,7 @@ async def test_task_delete_and_status_actions_stay_on_shared_menu(tmp_path):
         await choose(pilot, app, "Delete")
         await _wait_for_screen(app, ConfirmationScreen, title="CONFIRM DELETE TASK")
         await pilot.press("escape")
+        await wait_for_menu_action(pilot, menu)
         assert await application.tasks.get(task.task_id)
         await choose(pilot, app, "Delete")
         await _wait_for_screen(app, ConfirmationScreen, title="CONFIRM DELETE TASK")

@@ -132,7 +132,6 @@ class _ToolPreparationAdapter:
         registered = prepare_tools(
             context.manifest,
             context.owner,
-            context.source,
             context.contributions.tools,
         )
         discovered = _prepare_discovered_tools(

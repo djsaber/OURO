@@ -20,7 +20,9 @@ from ouro.core.content import (
     media_resource_ids,
     same_content_observation,
 )
+from ouro.core.extensions import ToolSource as ToolSource
 from ouro.core.harness_calls import HarnessStateChange
+from ouro.core.plugin_contracts import PluginClass
 from ouro.core.session_controls import (
     SessionControlTransitionRequest,
     SessionControlTransitionResult,
@@ -29,13 +31,6 @@ from ouro.core.session_controls import (
 ToolEffect = Literal["read_only", "state_changing", "unknown"]
 ToolBatchBehavior = Literal["compatible", "exclusive"]
 ToolKind = Literal["standard", "user_input"]
-ToolSource = Literal[
-    "builtin",
-    "official_plugin",
-    "third_party_plugin",
-    "ai_generated_plugin",
-    "mcp",
-]
 ToolOutcomeStatus = Literal[
     "ready",
     "control_requested",
@@ -153,17 +148,13 @@ class ToolInvocationBinding(OuroModel):
     permission_control: ToolPermissionControl = "host"
     resumable: bool | None = None
     execution_variant: str | None = Field(default=None, exclude_if=lambda value: value is None)
-    definition_contract_hash: str | None = Field(
-        default=None, exclude_if=lambda value: value is None
-    )
     approval_id: str | None = None
     plugin_id: str | None = None
     plugin_version: str | None = None
-    plugin_class: Literal["builtin", "user"] | None = None
+    plugin_class: PluginClass | None = None
     release_id: str | None = None
     package_digest: str | None = None
     generation_id: str | None = None
-    contract_hash: str | None = Field(default=None, exclude_if=lambda value: value is None)
     execution_contract_hash: str | None = None
     active_when_controller_id: str | None = None
     interaction_controller_id: str | None = None

@@ -21,6 +21,7 @@ from ouro.core.messages import MessageRecord
 from ouro.core.resources import SessionResourceReference
 from ouro.core.state import RunRecord, SessionRecord
 from ouro.core.tool_batches import ToolCallState
+from ouro.core.tool_facts import ToolCallStart
 from ouro_upgrade import retired_fields
 from ouro_upgrade.errors import UpgradeDataError
 from ouro_upgrade.steps import UpgradeStep, advance
@@ -35,6 +36,7 @@ MODELS: dict[str, type[BaseModel]] = {
     "compaction": CompactionRecord,
     "harness": HarnessVersion,
     "tool_state": ToolCallState,
+    "tool_start": ToolCallStart,
     "delegation": DelegationRecord,
     "agent_catalog": AgentCatalogSnapshot,
     "agent_definition": AgentDefinition,
@@ -386,7 +388,7 @@ def _needs_upgrade(kind: str, value: dict[str, Any]) -> bool:
     version = value.get("schema_version")
     if type(version) is not int or version != MODELS[kind].model_fields["schema_version"].default:
         return True
-    if next(retired_fields.members(kind, value), None) is not None:
+    if retired_fields.needs_conversion(kind, value):
         return True
     return any(_needs_upgrade(child, raw) for child, raw in _nested(kind, value))
 

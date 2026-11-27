@@ -6,7 +6,7 @@ from pydantic import Field
 
 from ouro.core.base import OuroModel, utc_now
 
-DATA_LAYOUT_VERSION = 46
+DATA_LAYOUT_VERSION = 47
 
 
 class DataLayoutManifest(OuroModel):

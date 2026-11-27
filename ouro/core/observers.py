@@ -7,7 +7,6 @@ from types import MappingProxyType
 from typing import Literal
 
 from ouro.core.base import OuroModel
-from ouro.core.extensions import PluginSource
 from ouro.core.harness_calls import HarnessCallSnapshot
 from ouro.core.state import RunOrigin, RunStatus
 from ouro.core.tools import ToolBatchBehavior, ToolEffect
@@ -168,7 +167,6 @@ class ObserverRegistration:
     observer_id: str
     event: ObservationName
     handler: ObserverHandler
-    source: PluginSource = "third_party"
     priority: int = 100
     enabled: bool = True
     timeout_seconds: float = 1.0

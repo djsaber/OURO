@@ -102,7 +102,7 @@ async def test_pending_tool_checks_execution_semantics_before_calling_handler(pl
     definition = ToolDefinition(
         name="pending",
         canonical_id="example/tools/pending" if plugin else None,
-        source="official_plugin" if plugin else "builtin",
+        source="builtin_plugin" if plugin else "builtin",
         description="Original description",
         effect="state_changing" if change == "read_only" else "read_only",
         batch_behavior="exclusive" if change == "compatible" else "compatible",
@@ -441,7 +441,7 @@ async def test_plugin_style_tool_receives_execution_context() -> None:
             definition=ToolDefinition(
                 name="PluginEcho",
                 description="Plugin-style echo.",
-                source="third_party_plugin",
+                source="user_plugin",
             ),
             handler=handler,
         )

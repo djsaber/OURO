@@ -3088,7 +3088,7 @@ async def test_runtime_aborts_plugin_tool_through_execution_context(tmp_path) ->
             definition=ToolDefinition(
                 name="WaitPlugin",
                 description="Wait until cancelled.",
-                source="third_party_plugin",
+                source="user_plugin",
                 permission_mode="auto",
             ),
             handler=wait_tool,
@@ -3166,7 +3166,7 @@ async def test_runtime_abort_owns_tool_cancellation_across_runtime_instances(tmp
             definition=ToolDefinition(
                 name="HostCancelled",
                 description="Requires host-owned task cancellation.",
-                source="third_party_plugin",
+                source="user_plugin",
                 permission_mode="auto",
             ),
             handler=wait_tool,

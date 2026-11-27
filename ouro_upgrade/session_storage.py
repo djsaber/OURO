@@ -70,6 +70,8 @@ SQLITE_STEPS = {
     27: UpgradeStep(28, _sqlite_catalog_authority),
     28: UpgradeStep(30, _sqlite_history),
     29: UpgradeStep(30, _sqlite_history),
+    # Only stored tool bindings and catalogs change. authority_records converts their payloads.
+    30: UpgradeStep(31, lambda _: None),
 }
 
 
@@ -113,10 +115,20 @@ def record_predicate(kind: str, *, column: str = "payload", prefix: str = "$") -
     return " OR ".join(conditions)
 
 
-def current_records(connection: sqlite3.Connection, *, include_delegations: bool = False) -> bool:
-    tables = [("sessions", "session"), ("runs", "run"), ("tool_call_states", "tool_state")]
+def _authority_tables(include_delegations: bool) -> list[tuple[str, str]]:
+    tables = [
+        ("sessions", "session"),
+        ("runs", "run"),
+        ("tool_call_states", "tool_state"),
+        ("tool_call_starts", "tool_start"),
+    ]
     if include_delegations:
         tables.extend((("delegations", "delegation"), ("harness_versions", "harness")))
+    return tables
+
+
+def current_records(connection: sqlite3.Connection, *, include_delegations: bool = False) -> bool:
+    tables = _authority_tables(include_delegations)
     if (
         include_delegations
         and connection.execute(
@@ -171,9 +183,7 @@ def _convert_table(connection: sqlite3.Connection, table: str, kind: str) -> boo
 
 def authority_records(connection: sqlite3.Connection, *, include_delegations: bool = False) -> bool:
     changed = False
-    tables = [("sessions", "session"), ("runs", "run"), ("tool_call_states", "tool_state")]
-    if include_delegations:
-        tables.extend((("delegations", "delegation"), ("harness_versions", "harness")))
+    tables = _authority_tables(include_delegations)
     for table, kind in tables:
         changed = _convert_table(connection, table, kind) or changed
 

@@ -261,7 +261,7 @@ class PluginConfigurationService:
     ) -> PluginConfigurationResult:
         record = state.plugins[target.record.plugin_id]
         if self.runtime is not None:
-            status = self.runtime.project_status(record, state=state)
+            status = self.runtime.status(record.plugin_id, state=state)
         elif not record.activation.desired_enabled:
             status = "disabled"
         else:

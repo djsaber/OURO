@@ -197,7 +197,7 @@ async def test_model_batch_preserves_builtin_plugin_and_stdio_result_ownership(t
         assert all(m.tool_result.producer.kind == "model" for m in receipts)
         assert [starts[m.tool_result.tool_call_id].binding.source for m in receipts] == [
             "builtin",
-            "official_plugin",
+            "builtin_plugin",
             "mcp",
         ]
         assert len({m.outcome_ref.identity.batch_id for m in receipts}) == 1

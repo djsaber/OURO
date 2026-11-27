@@ -484,14 +484,13 @@ async def test_tool_permissions_group_all_registered_sources(tmp_path: Path) -> 
         }
         assert choices["BuiltinTest"].label == "BuiltinTest"
         assert choices["McpTest"].label == "McpTest"
-        assert choices["OfficialPluginTest"].label == "dev.ouro.official: OfficialPluginTest"
-        assert choices["ThirdPartyPluginTest"].label == "dev.ouro.third-party: ThirdPartyPluginTest"
-        assert choices["AiGeneratedPluginTest"].label == "dev.ouro.generated: AiGeneratedPluginTest"
+        assert choices["BuiltinPluginTest"].label == "dev.ouro.builtin: BuiltinPluginTest"
+        assert choices["UserPluginTest"].label == "dev.ouro.user: UserPluginTest"
         assert choices["UnavailableTest"].label == "Unavailable: UnavailableTest"
         assert choices["BuiltinTest"].trailing == "approval"
         assert choices["ContractControlledTest"].trailing == "auto"
         assert choices["ContractControlledTest"].disabled is True
-        assert choices["ThirdPartyPluginTest"].disabled is False
+        assert choices["UserPluginTest"].disabled is False
         assert choices["UnavailableTest"].trailing == "unavailable"
         assert all(choice.description == "" for choice in choices.values())
         assert all(choice.group_trailing == "" for choice in choices.values())
@@ -505,7 +504,7 @@ async def test_tool_permissions_group_all_registered_sources(tmp_path: Path) -> 
         search.value = "Plugin"
         await pilot.pause()
         assert options.get_option("tool-source:Plugin").disabled
-        assert options.get_option("permission:OfficialPluginTest")
+        assert options.get_option("permission:BuiltinPluginTest")
         search.value = "no-matching-tool"
         await pilot.pause()
         assert options.option_count == 0

@@ -7,6 +7,7 @@ from typing import Literal
 from pydantic import Field, JsonValue
 
 from ouro.application.contracts.base import ApplicationDTO
+from ouro.core.plugin_contracts import PluginClass
 from ouro.core.tool_batches import ToolCallStatus
 from ouro.core.tool_facts import ToolQuestion
 
@@ -25,7 +26,7 @@ class PendingInteraction:
     request: object | None = None
     canonical_tool_id: str | None = None
     plugin_id: str | None = None
-    plugin_class: Literal["builtin", "user"] | None = None
+    plugin_class: PluginClass | None = None
     session_id: str | None = None
     delegation_id: str | None = None
     agent_name: str | None = None

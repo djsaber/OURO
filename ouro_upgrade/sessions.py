@@ -41,7 +41,7 @@ from ouro_upgrade.records import convert, validate
 from ouro_upgrade.units import UpgradeUnit, UpgradeUnits
 from ouro_upgrade.workspace import Workspace
 
-FILE_LAYOUTS = {9: "records", 41: "native", 42: "native", 43: "native", 44: "native", 45: "native"}
+FILE_LAYOUTS = {9: "records", **dict.fromkeys(range(41, 47), "native")}
 
 
 def write(

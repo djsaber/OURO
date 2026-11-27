@@ -24,7 +24,7 @@ def _context_observation(run_id: str = "run_1") -> ContextPreparedObservation:
     )
 
 
-def test_observer_registry_orders_by_priority_and_identity_not_provenance() -> None:
+def test_observer_registry_orders_by_priority_and_identity() -> None:
     registry = ObserverRegistry()
 
     def handler(_observation) -> None:
@@ -33,18 +33,16 @@ def test_observer_registry_orders_by_priority_and_identity_not_provenance() -> N
     registry.register_many(
         (
             ObserverRegistration(
-                plugin_id="official",
+                plugin_id="alpha",
                 observer_id="late",
                 event="context_prepared",
-                source="official",
                 priority=100,
                 handler=handler,
             ),
             ObserverRegistration(
-                plugin_id="third",
+                plugin_id="beta",
                 observer_id="early",
                 event="context_prepared",
-                source="third_party",
                 priority=0,
                 handler=handler,
             ),

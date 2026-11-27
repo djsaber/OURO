@@ -189,9 +189,8 @@ def _application_with_tool_sources(tmp_path: Path) -> LocalApplication:
     tool_sources: tuple[tuple[str, ToolSource, str | None], ...] = (
         ("BuiltinTest", "builtin", None),
         ("McpTest", "mcp", None),
-        ("OfficialPluginTest", "official_plugin", "dev.ouro.official"),
-        ("ThirdPartyPluginTest", "third_party_plugin", "dev.ouro.third-party"),
-        ("AiGeneratedPluginTest", "ai_generated_plugin", "dev.ouro.generated"),
+        ("BuiltinPluginTest", "builtin_plugin", "dev.ouro.builtin"),
+        ("UserPluginTest", "user_plugin", "dev.ouro.user"),
     )
     for name, source, plugin_id in tool_sources:
         registry.register(
@@ -215,10 +214,10 @@ def _application_with_tool_sources(tmp_path: Path) -> LocalApplication:
             definition=ToolDefinition(
                 name="ContractControlledTest",
                 description="Contract-controlled test tool",
-                source="third_party_plugin",
+                source="user_plugin",
                 permission_mode="auto",
                 permission_control="tool",
-                metadata={"plugin_id": "dev.ouro.third-party"},
+                metadata={"plugin_id": "dev.ouro.user"},
             ),
             handler=lambda invocation, context: ToolResult(
                 tool_call_id=invocation.tool_call_id,

@@ -74,7 +74,7 @@ def test_tool_override_takes_precedence_over_plugin_override() -> None:
                 name="deploy__run",
                 description="Deploy the project.",
                 permission_mode="approval",
-                source="third_party_plugin",
+                source="user_plugin",
                 metadata={"plugin_id": "dev.ouro.deploy"},
             ),
             handler=lambda invocation, context: ToolResult(
@@ -217,7 +217,7 @@ def test_tool_controlled_permission_bypasses_host_mode_but_not_tool_policy(
 
 @pytest.mark.parametrize(
     "source",
-    ["builtin", "official_plugin", "third_party_plugin", "ai_generated_plugin", "mcp"],
+    ["builtin", "builtin_plugin", "user_plugin", "mcp"],
 )
 @pytest.mark.parametrize("permission_mode", ["auto", "approval", "deny"])
 def test_session_deny_mode_blocks_every_tool_source(source, permission_mode) -> None:
@@ -253,7 +253,7 @@ def test_session_deny_mode_blocks_every_tool_source(source, permission_mode) -> 
 
 @pytest.mark.parametrize(
     "source",
-    ["official_plugin", "third_party_plugin", "ai_generated_plugin", "mcp"],
+    ["builtin_plugin", "user_plugin", "mcp"],
 )
 @pytest.mark.parametrize(
     ("approval_mode", "expected_status", "expected_permission"),
@@ -418,7 +418,7 @@ def test_plugin_tool_execution_contract_does_not_require_duplicate_release_prove
             definition=ToolDefinition(
                 name="example__run",
                 canonical_id="dev.ouro.example/tools/run",
-                source="third_party_plugin",
+                source="user_plugin",
                 description="Run the example plugin.",
                 metadata={
                     "plugin_id": "dev.ouro.example",
@@ -436,7 +436,7 @@ def test_plugin_tool_execution_contract_does_not_require_duplicate_release_prove
         run_id="r1",
         tool_name="example__run",
         canonical_tool_id="dev.ouro.example/tools/run",
-        source="third_party_plugin",
+        source="user_plugin",
         execution_contract_hash="c" * 64,
     )
 

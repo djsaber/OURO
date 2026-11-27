@@ -5,7 +5,11 @@ from pathlib import Path
 
 from ouro.plugins.builtin import EMPTY_BUILTIN_PLUGIN_REGISTRY, BuiltinPluginRegistry
 from ouro.plugins.dependencies import require_no_active_dependents
-from ouro.plugins.installation.package import PackageLimits, validate_plugin_package
+from ouro.plugins.installation.package import (
+    PackageLimits,
+    default_configuration,
+    validate_plugin_package,
+)
 from ouro.plugins.installation.sources import PluginSourceMaterializer, source_provider
 from ouro.plugins.installation.store import PluginPackageStore
 from ouro.plugins.models import (
@@ -17,7 +21,6 @@ from ouro.plugins.models import (
     PluginProvenance,
     PluginRecord,
     PluginStateDocument,
-    create_configuration_revision,
 )
 
 
@@ -65,7 +68,9 @@ class PluginInstaller:
         provider = source_provider(source, ref=ref, subdirectory=subdirectory)
         with PluginSourceMaterializer(provider) as materialized:
             package = validate_plugin_package(materialized.root, limits=self.limits)
-            self.builtin_plugins.assert_user_manifest_allowed(package.manifest)
+            plugin_id = package.manifest.plugin_id
+            if self.builtin_plugins.get(plugin_id) is not None:
+                raise ValueError(f"user plugin cannot replace builtin identity: {plugin_id}")
             if expected_plugin_id is not None and package.manifest.plugin_id != expected_plugin_id:
                 raise ValueError(
                     f"plugin identity changed from {expected_plugin_id} "
@@ -82,10 +87,7 @@ class PluginInstaller:
                 manifest=package.manifest,
                 provenance=provenance,
             )
-            schema = package.configuration_schema
-            configuration = _initial_configuration_revision(
-                installed, values=schema.normalize({}) if schema is not None else {}
-            )
+            configuration = default_configuration(package.manifest, package.configuration_schema)
             with self.store.plugin_lock(installed.plugin_id):
                 self.store.publish(package)
                 result = self._record_install(installed, configuration)
@@ -213,13 +215,3 @@ class PluginInstaller:
             diagnostics=tuple(diagnostics),
             already_installed=already_installed,
         )
-
-
-def _initial_configuration_revision(
-    installed: InstalledPlugin, *, values: dict[str, object]
-) -> PluginConfigurationRevision:
-    specification = installed.manifest.configuration
-    return create_configuration_revision(
-        values=values,
-        schema_version=specification.version if specification is not None else None,
-    )

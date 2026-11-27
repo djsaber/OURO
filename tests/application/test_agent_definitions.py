@@ -217,7 +217,7 @@ def test_catalog_excludes_hard_denied_tools_and_freezes_approval_floor(
     assert refs[0].minimum_permission_mode == "approval"
 
 
-@pytest.mark.parametrize("source", ["builtin", "third_party_plugin", "mcp"])
+@pytest.mark.parametrize("source", ["builtin", "user_plugin", "mcp"])
 @pytest.mark.parametrize("effect", ["read_only", "state_changing", "unknown"])
 def test_agent_tool_filters_use_declared_effect_and_source(tmp_path, source, effect):
     registry = ToolRegistry()

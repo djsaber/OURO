@@ -7,12 +7,7 @@
 
 ## 1. 产品边界
 
-OURO 是强扩展的个人智能体。插件是系统级扩展模块，不是项目资源，也不是面向多租户或企业分发的应用平台。
-
-插件只有两类：
-
-- `builtin`：由 OURO 装配的内置插件；
-- `user`：用户安装到当前 `OURO_HOME` 的插件。
+OURO 插件扩展当前用户的本地智能体。内置插件（`builtin`）随 OURO 预装并受信任，用户可直接启用或关闭。用户插件（`user`）由用户安装到当前 `OURO_HOME`，首次启用时接受所选安装包。两类插件使用同一套贡献注册、权限检查和执行流程。
 
 以下资源与插件作用域相互独立：
 
@@ -58,11 +53,11 @@ OURO 是强扩展的个人智能体。插件是系统级扩展模块，不是项
 4. User plugin 安装后默认 disabled；只有显式 enable/select/reload/rollback 才接受并运行目标 digest，且配置、
    依赖和包完整性必须先通过校验。
 5. Provenance 由 installer 根据真实来源生成，Manifest 不能自报 builtin、verified 或可信等级。
-6. Builtin identity 永久保留，user plugin 不能覆盖 builtin contribution。
+6. 插件 ID 唯一。发布目录时，各插件的工具暴露名必须唯一。
 7. Contribution 必须先完整 prepare，再经 catalog transaction 原子发布；失败不得部分可见。
 8. 候选 generation 构建、插件回调和外部 I/O 不得在 catalog swap 临界区执行。
 9. 每轮模型决策获取不可变 catalog；发布更新不替换已经发出的请求及其调用绑定，等待不持有环境租约。
-10. User plugin Tool 始终经过 `ToolExecutor`；Manifest 不能单方面授予自动执行权。
+10. 插件工具统一经过 `ToolExecutor`；Manifest 不能单方面授予自动执行权。
 11. Tool Policy 只能提升审批或拒绝，不能批准、放宽 Host policy 或修改参数。
 12. Observer 只能异步读取不可变事实，不能阻断、改写或同步反压 canonical Session/Run、durable sequence
     或用户消息来源。
@@ -122,7 +117,7 @@ Manifest 的兼容范围在安装和选版装载时按公开版本判断。依�
 该调用恢复。外部工作区指令、Session 制品与动态输入由各自读取和持久化边界管理。
 
 安装记录从内嵌 Manifest 取得插件 ID 与版本，包摘要由安装记录拥有，provenance 保存来源。
-运行 generation 以 release_id 标识发布；用户插件的 release_id 即包摘要，内置插件使用自身发布身份。
+运行代次和依赖锁通过 `release_id` 标识实现。用户插件使用安装包摘要，内置插件使用 `<plugin_id>/<contract_version>`。内置实现与已保存的调用或私有状态不兼容时，维护者提升 `contract_version`。
 
 配置修订属于插件记录，包选版只引用其中一个修订。修改配置或移除某个包版本不删除既有修订，等待中的 Run 可以
 继续引用原配置。最终安装记录删除时一并删除配置修订；插件私有数据按显式保留／清除选项处理。
@@ -133,41 +128,7 @@ Run Driver 的持久绑定包含所属插件与传递依赖的 release、配置�
 
 ### 5.2 Plugin class
 
-`PluginClass = builtin | user`。
-
-Builtin plugin：
-
-- 由 application composition root 提供；
-- 由显式、不可变的 builtin definition registry 提供，不扫描 workspace、`OURO_HOME` 或用户插件目录；
-- definition 包含稳定 identity、version、Manifest contribution/dependency contract、in-process factory、
-  `default_enabled`、持久执行契约版本 `contract_version` 和本次发布的 `execution_api_version`；
-- 与 user plugin 复用同一 generation、gate、owner、contribution preparation、catalog transaction 和 durable
-  execution contract；builtin 不是 Host baseline，也不建立第二套 runtime；
-- 不经过 user install/select/remove 流程；
-- identity 和公开名称不能被 user plugin 覆盖；
-- version 用于展示与依赖版本约束，`release_id = <plugin_id>/<contract_version>` 用于恢复与 dependency lock。
-
-Builtin 由产品组合根提供，持久执行兼容性由插件维护者声明。只有无法解释既有待完成调用或私有状态的变化
-需要提升 `contract_version`；源码组织、说明、提示词和显示版本本身不构成恢复障碍。框架不扫描内置实现目录
-计算代码身份。
-
-User package digest 覆盖排除缓存后的完整规范化包文件树，用于安装内容身份与完整性检查，并作为该包的
-`release_id`。来源差异由装配和加载边界解析，准备完成后进入统一的执行契约与调用管线。
-
-`builtin | user` 是代码供应类别，`declarative | python-inprocess | worker` 是运行方式，二者相互独立。Manifest
-不能声明 plugin class，也不设置可由 user package 伪造的 `runtime.kind = builtin`。Builtin 使用 Plan/Goal
-模式所需的 `python-inprocess`、空 configuration 和无 package resource 形态；其他 runtime、configuration、Skill/MCP
-package resource 只有在真实 builtin 用例形成共同契约时扩展，不预建第二套配置、凭据或资源协议。
-
-启用的 builtin 必须拥有正常 `PluginGeneration`。只有不可关闭、属于 Agent 正确运行前提的 Host/Core facility 才进入
-Catalog baseline；“随 OURO 分发”本身不足以把一个可关闭模块放入 baseline。
-
-User plugin：
-
-- 安装到当前 `OURO_HOME`；
-- 每个 plugin id 可以保存多个 installed digest，但只有一个 selected digest；
-- 每个 plugin id 有一份 desired enablement；当前配置由 selected digest 对应的配置修订引用确定；
-- 不包含 workspace、managed 或 development activation scope。
+应用组合根登记内置插件的 Manifest、资源目录、默认启用状态及可选的进程内 factory，并校验随包提供的默认配置。安装器登记用户插件的包版本和配置修订。两类插件都按 Manifest 的 `runtime.kind` 加载。
 
 `PluginService.show` 的安装列表按 SemVer 与 package digest 降序返回；排序规则由应用层拥有，CLI/TUI
 直接消费 DTO，不导入插件内部版本解析器。
@@ -618,9 +579,7 @@ Canonical identity：
 ```
 
 - command 对外使用 `<plugin_id>:<local_id>`；
-- Tool 暴露名使用 Manifest namespace；
-- builtin identity 和 builtin tool name 永久保留；
-- user plugin 之间的冲突必须使候选 catalog 构建失败并报告双方 owner；
+- 静态工具使用 Manifest 声明的 `exposed_name`；
 - load order 不能成为未声明的覆盖规则；
 - Host 别名只能影响显示，不能改变 durable identity。
 
@@ -655,7 +614,7 @@ Skill/MCP resource facet 只为成功加载/连接的资源生成 contract；可
 
 ### 9.4 ExtensionCatalog
 
-Catalog 是不可变对象，包含 builtin 和 active user generation 的 snapshot-bound 贡献目录及 owner metadata。
+不可变的 Catalog 包含宿主基线、已激活插件的贡献及其归属信息。
 Background Service 由 activation owner 管理，不是 Catalog callback。Catalog 构建必须：
 
 1. 从 current catalog 和候选 generation 形成候选集合；
@@ -824,7 +783,7 @@ JSON。Controller 使用 `<plugin_id>/session_controllers/<local_id>` canonical 
 - acquire payload 传给 activate，release payload 对称传给 deactivate；owner 私有终态应由幂等 deactivate 消费
   release payload 后提交，不能先改私有状态再尝试释放 Host activation；
 - 同 domain 的 exclusive/exclusive 或 exclusive/shared 在 activate 前拒绝；不同 domain 或 shared/shared 可共存；
-- 冲突不能按 priority、加载顺序或 last-command-wins 自动解决，Host 不维护 Plan/Goal/第三方插件冲突表；
+- 冲突不能按 priority、加载顺序或 last-command-wins 自动解决，Host 按控制器声明的资源判定冲突；
 - `replace` 仅允许同一插件内部显式交接，插件不能替换其他 owner 的 activation；跨插件切换必须先明确 release；
 - Harness 版本只发布已经完成准备的 activation，包含 activation id、controller id、
   release/generation/execution contract、claims、创建时间和回调数据；控制集合持有修订号。activate/deactivate 在提交前生成提案，
@@ -1008,15 +967,11 @@ Plugin dependency 只有 `plugin_id + SemVer range`。
 - builtin contract 必须由同一 builtin definition registry 派生，不能由 composition root 维护一份可能漂移的手写
   contract 表；
 - cycle、缺失和 version conflict 使依赖者 blocked/incompatible；
-- dependencies 按拓扑先激活，未 active 时不得启动依赖者；
+- 显式启用插件时一并启用其依赖，按拓扑顺序先启动依赖；
 - shutdown 按逆拓扑；
 - active dependent 存在时不能 disable/remove dependency；
 - dependency digest、configuration 或 contract 变化时，受影响 active dependant 必须进入同一 activation plan；
-- Python/Node library dependency 不是 plugin dependency；
-- 不存在 `optional_feature`，直到 OURO 有真实 feature negotiation 模型。
-
-Builtin dependency graph 必须闭合于 builtin definitions；user plugin 可以依赖 builtin，builtin 不依赖 user
-install。启用 dependant 时启用 dependency closure；存在 active dependant 时不能关闭 builtin dependency。
+- Python/Node 库由插件的运行环境提供。
 
 ## 14. Activation 与 Reconciliation
 
@@ -1189,8 +1144,7 @@ select、rollback 和 remove 只适用于 user plugin；对 builtin 调用时 ap
 类型化的 operation-not-allowed 错误，不能静默 no-op。builtin disabled 后允许显式 purge 私有 data，但 GC 永不处理
 builtin code。
 
-CLI/TUI/Desktop 只映射这些用例。Plugin command canonical name 为 `<plugin_id>:<command>`；builtin command
-优先，只有 local name 唯一时 Host 才能提供短别名。
+CLI/TUI/Desktop 只映射这些用例。Plugin command canonical name 为 `<plugin_id>:<command>`。Host 的内置命令优先，插件命令的 local name 唯一时可使用短别名。
 
 TUI 和程序化 Host 通过 `application.plugin_commands.submit_plugin_command` 选择命令、按需创建 Session 并调用
 `PluginService.execute_command`。未知名称返回空结果，重名返回明确的歧义错误；无目标 Session 的纯查询不创建

@@ -1,14 +1,20 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING
 
-from ouro.plugins.dependencies import BuiltinPluginContract, resolve_plugin_dependencies
+from ouro.plugins.configuration.service import credential_binding_issues
+from ouro.plugins.dependencies import BuiltinPluginContract
+from ouro.plugins.installation.package import (
+    default_configuration,
+    validate_manifest_compatibility,
+    validate_manifest_resources,
+)
 from ouro.plugins.manifest import PLUGIN_API_VERSION, PluginManifest
-from ouro.plugins.models import PluginStateDocument
+from ouro.plugins.models import PluginConfigurationRevision
 
 if TYPE_CHECKING:
     from ouro.sdk.plugins.v7 import PluginContext
@@ -22,25 +28,33 @@ class BuiltinPluginDefinition:
     """One product-owned plugin release supplied by the composition root."""
 
     manifest: PluginManifest
-    factory: BuiltinPluginFactory
+    factory: BuiltinPluginFactory | None
     root: Path
     default_enabled: bool = True
     contract_version: int = 1
     execution_api_version: str = PLUGIN_API_VERSION
+    configuration: PluginConfigurationRevision = field(init=False)
 
     def __post_init__(self) -> None:
         root = self.root.expanduser().resolve()
         object.__setattr__(self, "root", root)
         if not root.is_dir():
             raise ValueError(f"builtin plugin root is not a directory: {root}")
-        if self.manifest.runtime.kind != "python-inprocess":
-            raise ValueError("builtin plugins currently require python-inprocess runtime")
-        if self.manifest.configuration is not None:
-            raise ValueError("builtin plugin configuration is not supported yet")
-        if self.manifest.contributes.skills or self.manifest.contributes.mcp_servers:
-            raise ValueError("builtin package resource contributions are not supported yet")
-        if not callable(self.factory):
-            raise TypeError("builtin plugin factory must be callable")
+        if self.factory is not None and (
+            self.manifest.runtime.kind != "python-inprocess" or not callable(self.factory)
+        ):
+            raise ValueError("a plugin factory must be callable and use python-inprocess")
+        validate_manifest_compatibility(self.manifest)
+        schema = validate_manifest_resources(
+            root, self.manifest, factory_supplied=self.factory is not None
+        )
+        configuration = default_configuration(self.manifest, schema)
+        issues = credential_binding_issues(self.manifest, configuration.credential_refs)
+        if schema is not None:
+            issues += schema.validate(configuration.values_dict())
+        if issues:
+            raise ValueError(f"builtin plugin requires configuration: {issues[0].message}")
+        object.__setattr__(self, "configuration", configuration)
 
     @property
     def plugin_id(self) -> str:
@@ -73,41 +87,14 @@ class BuiltinPluginRegistry:
 
     def __init__(self, definitions: Iterable[BuiltinPluginDefinition] = ()) -> None:
         indexed: dict[str, BuiltinPluginDefinition] = {}
-        exposed_tools: dict[str, str] = {}
         for definition in definitions:
             if definition.plugin_id in indexed:
                 raise ValueError(f"duplicate builtin plugin id: {definition.plugin_id}")
             indexed[definition.plugin_id] = definition
-            for tool in definition.manifest.contributes.tools:
-                previous = exposed_tools.setdefault(tool.exposed_name, definition.plugin_id)
-                if previous != definition.plugin_id:
-                    raise ValueError(
-                        "duplicate builtin tool exposed name: "
-                        f"{tool.exposed_name} ({previous}, {definition.plugin_id})"
-                    )
-        for definition in indexed.values():
-            for dependency in definition.manifest.dependencies.plugins:
-                if dependency.plugin_id not in indexed:
-                    raise ValueError(
-                        "builtin plugin dependency is not supplied by the application: "
-                        f"{definition.plugin_id} -> {dependency.plugin_id}"
-                    )
         self._definitions: Mapping[str, BuiltinPluginDefinition] = MappingProxyType(indexed)
-        self._exposed_tools = frozenset(exposed_tools)
-        resolve_plugin_dependencies(
-            PluginStateDocument(),
-            roots=set(indexed),
-            builtin_contracts=self.contracts,
-        )
 
     def get(self, plugin_id: str) -> BuiltinPluginDefinition | None:
         return self._definitions.get(plugin_id)
-
-    def require(self, plugin_id: str) -> BuiltinPluginDefinition:
-        try:
-            return self._definitions[plugin_id]
-        except KeyError as exc:
-            raise KeyError(f"builtin plugin is not available: {plugin_id}") from exc
 
     def list(self) -> tuple[BuiltinPluginDefinition, ...]:
         return tuple(self._definitions[key] for key in sorted(self._definitions))
@@ -122,19 +109,6 @@ class BuiltinPluginRegistry:
             definition.plugin_id: definition.dependency_contract()
             for definition in self._definitions.values()
         }
-
-    def assert_user_manifest_allowed(self, manifest: PluginManifest) -> None:
-        if manifest.plugin_id in self._definitions:
-            raise ValueError(f"user plugin cannot replace builtin identity: {manifest.plugin_id}")
-        conflicts = sorted(
-            tool.exposed_name
-            for tool in manifest.contributes.tools
-            if tool.exposed_name in self._exposed_tools
-        )
-        if conflicts:
-            raise ValueError(
-                "user plugin cannot replace builtin tool names: " + ", ".join(conflicts)
-            )
 
 
 EMPTY_BUILTIN_PLUGIN_REGISTRY = BuiltinPluginRegistry()

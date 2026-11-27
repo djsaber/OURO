@@ -18,6 +18,7 @@ from ouro.plugins.installation.paths import (
     resolve_manifest_path,
 )
 from ouro.plugins.manifest import PLUGIN_API_VERSION, WORKER_PROTOCOL_VERSION, PluginManifest
+from ouro.plugins.models import PluginConfigurationRevision, create_configuration_revision
 from ouro.plugins.paths import portable_relative_path
 from ouro.plugins.semver import version_satisfies
 
@@ -58,11 +59,7 @@ def validate_plugin_package(
         raise PluginPackageError(f"plugin package is not a directory: {package_root}")
     manifest = load_plugin_manifest(package_root)
     file_count, total_bytes, digest = validate_package_tree(package_root, limits=limits)
-    configuration_schema = validate_manifest_paths(package_root, manifest)
-    if manifest.contributes.mcp_servers:
-        from ouro.plugins.mcp import validate_plugin_mcp_descriptors
-
-        validate_plugin_mcp_descriptors(manifest, package_root)
+    configuration_schema = validate_manifest_resources(package_root, manifest)
     if check_compatibility:
         validate_manifest_compatibility(manifest)
     return ValidatedPluginPackage(
@@ -99,18 +96,18 @@ def validate_manifest_compatibility(manifest: PluginManifest) -> None:
         )
 
 
-def validate_manifest_paths(root: Path, manifest: PluginManifest) -> ConfigurationSchema | None:
-    paths: list[tuple[str, bool]] = []
+def validate_manifest_resources(
+    root: Path, manifest: PluginManifest, *, factory_supplied: bool = False
+) -> ConfigurationSchema | None:
     if manifest.icon is not None:
-        paths.append((manifest.icon, False))
-    if manifest.configuration is not None and manifest.configuration.schema_path is not None:
-        paths.append((manifest.configuration.schema_path, False))
-    paths.extend((item.path, True) for item in manifest.contributes.skills)
-    paths.extend((item.path, False) for item in manifest.contributes.mcp_servers)
-    for value, allow_directory in paths:
-        resolve_manifest_path(root, value, allow_directory=allow_directory)
-    schema = load_configuration_schema(root, manifest)
-    if manifest.runtime.kind == "python-inprocess":
+        resolve_manifest_path(root, manifest.icon, allow_directory=False)
+    for skill in manifest.contributes.skills:
+        resolve_manifest_path(root, skill.path, allow_directory=True)
+    if manifest.contributes.mcp_servers:
+        from ouro.plugins.mcp import validate_plugin_mcp_descriptors
+
+        validate_plugin_mcp_descriptors(manifest, root)
+    if manifest.runtime.kind == "python-inprocess" and not factory_supplied:
         assert manifest.runtime.entrypoint is not None
         module_name = manifest.runtime.entrypoint.partition(":")[0]
         module_path = "./" + module_name.replace(".", "/")
@@ -121,7 +118,16 @@ def validate_manifest_paths(root: Path, manifest: PluginManifest) -> Configurati
         _assert_plain_path(module_file if module_file.is_file() else package_init, root=root)
     if manifest.runtime.kind == "worker":
         _validate_worker_command(root, manifest.runtime.command)
-    return schema
+    return load_configuration_schema(root, manifest)
+
+
+def default_configuration(
+    manifest: PluginManifest, schema: ConfigurationSchema | None
+) -> PluginConfigurationRevision:
+    return create_configuration_revision(
+        values=schema.normalize({}) if schema is not None else {},
+        schema_version=manifest.configuration.version if manifest.configuration else None,
+    )
 
 
 def load_configuration_schema(root: Path, manifest: PluginManifest) -> ConfigurationSchema | None:

@@ -1,8 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
-import json
 from collections.abc import Callable, Coroutine, Mapping
 from typing import Any, Literal
 
@@ -441,15 +439,12 @@ def _tool_contract_error(
         invocation.execution_contract_hash != definition.metadata.get("execution_contract_hash")
     ):
         return "persisted plugin implementation does not match the active tool"
-    if invocation.execution_variant is not None:
-        if invocation.execution_variant != definition.execution_variant:
-            return "the current tool variant differs from the saved execution contract"
-    elif definition.execution_variant is not None:
-        legacy = invocation.definition_contract_hash or invocation.contract_hash
-        if legacy is not None and legacy != _legacy_tool_variant_hash(definition):
-            return "the current tool variant differs from the saved execution contract"
-        if legacy is None and invocation.resumable is not None:
-            return "the current tool variant differs from the saved execution contract"
+    if invocation.execution_variant != definition.execution_variant and (
+        invocation.canonical_tool_id is not None
+        or invocation.execution_variant is not None
+        or invocation.resumable is not None
+    ):
+        return "the current tool variant differs from the saved execution contract"
     if invocation.resumable is not None and (
         (invocation.effect != definition.effect and definition.effect != "read_only")
         or (invocation.batch_behavior == "compatible" and definition.batch_behavior == "exclusive")
@@ -459,26 +454,3 @@ def _tool_contract_error(
     ):
         return "persisted tool authority does not match the current tool"
     return None
-
-
-def _legacy_tool_variant_hash(definition: ToolDefinition) -> str:
-    """Old pending calls recorded their Shell dialect or tool-group revision only in a digest."""
-    contract = definition.model_dump(
-        mode="json", exclude={"canonical_id", "description", "display_name", "metadata"}
-    )
-    contract["execution_mode"] = "inherit"
-    contract["canonical_id"] = definition.identity
-    contribution = definition.metadata.get("contribution_id")
-    group_tool = isinstance(contribution, str) and "/" in contribution
-    if group_tool:
-        owner, _, tool_id = definition.identity.rsplit("/", 2)
-        contract["canonical_id"] = f"{owner}/{tool_id}"
-        contract.pop("execution_variant", None)
-    encoded = json.dumps(contract, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-    digest = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
-    if group_tool:
-        encoded = json.dumps(
-            [contribution, definition.execution_variant, digest], separators=(",", ":")
-        )
-        return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
-    return "sha256:" + digest

@@ -175,24 +175,15 @@ def test_pending_shell_call_accepts_aliases_and_rejects_a_different_dialect():
         resumable=False,
         execution_variant=alias.definition.execution_variant,
     )
-    old = original.model_copy(
-        update={
-            "execution_variant": None,
-            "definition_contract_hash": (
-                "sha256:006881447fddd3518bd72aac1687086e585066bb0406b83064934b39c3dee193"
-            ),
-        }
-    )
     for tool in (installed, legacy):
         registry = ToolRegistry()
         registry.register(tool)
         executor = ToolExecutor(registry)
-        for invocation in (original, old):
-            outcome = executor.preflight(invocation)
-            if tool is installed:
-                assert outcome.status == "approval_required"
-            else:
-                assert outcome.result.structured["error_type"] == "ToolExecutionContractMismatch"
+        outcome = executor.preflight(original)
+        if tool is installed:
+            assert outcome.status == "approval_required"
+        else:
+            assert outcome.result.structured["error_type"] == "ToolExecutionContractMismatch"
 
 
 @pytest.mark.parametrize(

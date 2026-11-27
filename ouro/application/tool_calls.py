@@ -6,7 +6,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import replace
 from datetime import datetime, timedelta
 from time import monotonic
-from typing import Literal, Protocol, cast
+from typing import Protocol, cast
 
 from pydantic import JsonValue, TypeAdapter
 
@@ -37,6 +37,7 @@ from ouro.core.observers import (
     ToolCallRequestedObservation,
     freeze_json,
 )
+from ouro.core.plugin_contracts import plugin_class_from_metadata
 from ouro.core.redaction import redact_text
 from ouro.core.run_drivers import DriverCheckpoint
 from ouro.core.session_controller_registry import SessionControllerRegistry
@@ -98,10 +99,6 @@ class AgentControlExecutor(Protocol):
 
 def _optional_text(value: object) -> str | None:
     return value if isinstance(value, str) and value else None
-
-
-def _optional_plugin_class(value: object) -> Literal["builtin", "user"] | None:
-    return value if value in {"builtin", "user"} else None
 
 
 class ToolCallCoordinator:
@@ -1147,7 +1144,7 @@ class ToolCallCoordinator:
             execution_variant=definition.execution_variant if definition is not None else None,
             plugin_id=_optional_text(metadata.get("plugin_id")),
             plugin_version=_optional_text(metadata.get("plugin_version")),
-            plugin_class=_optional_plugin_class(metadata.get("plugin_class")),
+            plugin_class=plugin_class_from_metadata(metadata.get("plugin_class")),
             release_id=_optional_text(metadata.get("release_id")),
             package_digest=_optional_text(metadata.get("package_digest")),
             generation_id=_optional_text(metadata.get("generation_id")),

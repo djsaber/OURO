@@ -26,9 +26,8 @@ _TOOL_PERMISSION_CHOICES: dict[str, PermissionMode | None] = {
 _TOOL_SOURCE_LABELS = {
     "builtin": "Built-in",
     "mcp": "MCP",
-    "official_plugin": "Plugin",
-    "third_party_plugin": "Plugin",
-    "ai_generated_plugin": "Plugin",
+    "builtin_plugin": "Plugin",
+    "user_plugin": "Plugin",
     "unavailable": "Unavailable",
 }
 _TOOL_SOURCE_ORDER = {"Unavailable": 0, "Built-in": 1, "MCP": 2, "Plugin": 3}

@@ -10,6 +10,7 @@ from pydantic import Field, field_validator, model_validator
 from ouro.core.approvals import PermissionMode, SessionApprovalMode
 from ouro.core.base import OuroModel, VersionedOuroModel, new_id, utc_now
 from ouro.core.errors import PersistenceError
+from ouro.core.extensions import ToolSource
 from ouro.core.interactions import SessionInteractionMode
 from ouro.core.model_selection import DEFAULT_MODEL
 from ouro.core.run_budget import RunBudgetPolicy
@@ -117,13 +118,7 @@ class EffectiveToolRef(OuroModel):
     public_name: str = Field(min_length=1, max_length=128)
     canonical_tool_id: str = Field(min_length=1, max_length=256)
     owner_id: str | None = Field(default=None, max_length=256)
-    source: Literal[
-        "builtin",
-        "official_plugin",
-        "third_party_plugin",
-        "ai_generated_plugin",
-        "mcp",
-    ] = "builtin"
+    source: ToolSource = "builtin"
     effect: Literal["read_only", "state_changing", "unknown"] = "unknown"
     minimum_permission_mode: PermissionMode = "auto"
 

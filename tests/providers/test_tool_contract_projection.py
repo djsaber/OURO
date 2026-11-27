@@ -44,7 +44,7 @@ async def test_protocols_send_and_persist_the_same_host_tool_contract(tmp_path, 
         raise AssertionError("the model did not request tool execution")
 
     registry = ToolRegistry()
-    for source in ("builtin", "third_party_plugin", "mcp"):
+    for source in ("builtin", "user_plugin", "mcp"):
         registry.register(
             Tool(
                 definition=ToolDefinition(

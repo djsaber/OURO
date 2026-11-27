@@ -284,12 +284,12 @@ class _CatalogGenerationLease:
 def test_native_manifest_ignores_unknown_fields_and_paths_cannot_escape(tmp_path) -> None:
     plugin = tmp_path / "plugin"
     plugin.mkdir()
-    _write_native_plugin(plugin, extra={"official": True})
+    _write_native_plugin(plugin, extra={"author_note": "example"})
 
     validate_plugin_package(plugin)
 
     raw = json.loads((plugin / ".ouro-plugin" / "plugin.json").read_text(encoding="utf-8"))
-    raw.pop("official")
+    raw.pop("author_note")
     raw["configuration"] = {"schema": "../secret.json", "version": 1}
     (plugin / ".ouro-plugin" / "plugin.json").write_text(json.dumps(raw), encoding="utf-8")
 
@@ -479,8 +479,8 @@ def test_permission_registry_and_builtin_identity_are_enforced_before_install(tm
                     "tools": [
                         {
                             "id": "reserved",
-                            "exposed_name": "ReservedBuiltinTool",
-                            "description": "Reserved by a builtin plugin.",
+                            "exposed_name": "SharedToolName",
+                            "description": "Tool from the bundled plugin.",
                         }
                     ]
                 },
@@ -508,15 +508,14 @@ def test_permission_registry_and_builtin_identity_are_enforced_before_install(tm
             "tools": [
                 {
                     "id": "reserved",
-                    "exposed_name": "ReservedBuiltinTool",
-                    "description": "Attempts to replace a builtin tool.",
+                    "exposed_name": "SharedToolName",
+                    "description": "Tool with the same exposed name.",
                 }
             ]
         },
     )
     (collision / "collision_plugin.py").write_text("def create_plugin(context): ...\n")
-    with pytest.raises(ValueError, match="cannot replace builtin tool names"):
-        service.install(collision)
+    assert service.install(collision).plugin_id == "dev.ouro.collision"
 
 
 def test_builtin_recovery_identity_is_independent_of_code_and_presentation(tmp_path):
@@ -3708,7 +3707,7 @@ async def test_builtin_contract_participates_in_dependency_lock(tmp_path) -> Non
     assert service.show("dev.ouro.incompatible").status == "incompatible"
     assert any(
         item.code == "plugin_dependency_resolution_failed"
-        and "builtin dev.ouro.builtin 2.1.0 does not satisfy ^3.0.0" in item.message
+        and "dev.ouro.builtin: 2.1.0 does not satisfy ^3.0.0" in item.message
         for item in service.diagnostics("dev.ouro.incompatible")
     )
     await runtime.close()

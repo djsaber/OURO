@@ -21,6 +21,7 @@ from ouro.core.tools import (
 )
 from ouro_upgrade.errors import require
 from ouro_upgrade.records import _context_metrics, advance_record, convert, validate
+from ouro_upgrade.retired_fields import upgrade_tool_binding
 
 
 def messages_and_runs(
@@ -95,6 +96,7 @@ def messages_and_runs(
                     )
                     if result is None and override is not None:
                         invocation_raw["arguments"] = override
+                    upgrade_tool_binding(invocation_raw)
                     invocation = validate(
                         ToolInvocation,
                         {

@@ -5,14 +5,7 @@
 
 ## 1. 先选择正确的扩展形态
 
-OURO 插件是系统级扩展模块，只有两类：
-
-- `builtin` 由 OURO composition root 提供，user package 不能安装、更新、移除或覆盖其 identity；
-- `user` 安装到一个 `OURO_HOME`，不随项目或 workspace 自动激活。
-
-Builtin 不是“启动时自动安装的 user plugin”，也不是绕过插件生命周期的 Host baseline。启用后它与 user plugin 使用
-相同的 Generation、gate、Catalog lease 和 durable execution contract，只省略 source materialization 与安装。
-`builtin | user` 不能由 Manifest 声明；它由 installer 或 composition root 根据真实供应方式确定。
+插件在当前用户的 OURO 环境中生效。内置插件和用户插件使用同一套 Manifest 与 SDK，类别由宿主在接入时确定。
 
 workspace 可以作为一次 Tool/Command 调用的 request context。项目级说明应使用 workspace Skill 或提示词，而不是
 创建项目插件。
@@ -27,13 +20,7 @@ workspace 可以作为一次 Tool/Command 调用的 request context。项目级�
 
 不要为了简单 Skill 建 worker，也不要把需要独立第三方依赖环境的代码塞进 OURO 主 Python 环境。
 
-OURO 自身开发者新增 builtin 时，应在 `ouro/builtin_plugins/` 中实现普通 Plugin SDK factory，并在本地 application
-composition root 的 builtin registry 显式装配。插件机制层不得 import Plan、Goal 等产品插件；具体 builtin 也不得取得
-`RuntimeService`、`SessionStore` 或可变 registry。Builtin 使用 in-process、空配置形态，并只承载产品内建能力。
-
-用户可用普通管理入口查询、启用、关闭、重启和检查 builtin，例如
-`ouro plugin enable dev.ouro.plan`。Builtin 不经过 install/configure/update/remove；这些操作会
-明确返回 operation-not-allowed。关闭后可以显式清理其私有 data，但不能删除随 OURO 分发的 definition/code。
+新增内置插件时，在 `ouro/builtin_plugins/` 中提供 Manifest、实现和资源，并在组合根登记。
 
 ## 2. 最小本地闭环
 

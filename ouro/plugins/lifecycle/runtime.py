@@ -89,7 +89,6 @@ from ouro.plugins.models import (
     PluginRecord,
     PluginStateDocument,
     PluginStatus,
-    create_configuration_revision,
 )
 from ouro.plugins.native_ports import PluginNativePorts
 from ouro.plugins.processes import PluginProcessService
@@ -840,66 +839,36 @@ class PluginRuntimeResource:
                 base_skills=candidate_skills,
             )
 
-    def project_status(
-        self, record: PluginRecord, *, state: PluginStateDocument | None = None
-    ) -> PluginStatus:
-        installed = record.selected()
-        if installed is None:
-            return "invalid"
-        active = self._active.get(record.plugin_id)
+    def status(self, plugin_id: str, *, state: PluginStateDocument | None = None) -> PluginStatus:
+        if state is None:
+            state = self.store.read_state()
+        definition = self.builtin_plugins.get(plugin_id)
+        if definition is None:
+            installed = _state_plugin_record(state, plugin_id).selected()
+            if installed is None:
+                return "invalid"
+            release_id = installed.package_digest
+        else:
+            release_id = definition.release_id
+        active = self._active.get(plugin_id)
         if active is not None:
             if isinstance(active.instance, WorkerPluginInstance) and not active.instance.is_healthy:
                 active.gate.close()
                 self._schedule_generation_failure(active)
             return active.record.status
-        cleanup_status = self._cleanup_status(record.plugin_id)
-        if cleanup_status is not None:
-            return cleanup_status
-        if self._failed.get(record.plugin_id) == installed.package_digest:
-            return "failed"
-        if not record.activation.desired_enabled:
-            return "disabled"
-        package_root = self.store.package_path(record.plugin_id, installed.package_digest)
-        readiness = plugin_install_readiness(installed, record.activation, package_root)
-        if readiness != "ready":
-            return readiness
-        if state is None:
-            state = self.store.read_state()
-        if self._dependency_resolution_error(state, record.plugin_id) is not None:
-            return "incompatible"
-        if self._dependency_blockers(state, record.plugin_id):
-            return "blocked"
-        return "ready"
-
-    def project_builtin_status(
-        self, plugin_id: str, *, state: PluginStateDocument | None = None
-    ) -> PluginStatus:
-        definition = self.builtin_plugins.require(plugin_id)
-        active = self._active.get(plugin_id)
-        if active is not None:
-            return active.record.status
         cleanup_status = self._cleanup_status(plugin_id)
         if cleanup_status is not None:
             return cleanup_status
-        if self._failed.get(plugin_id) == definition.release_id:
+        if self._failed.get(plugin_id) == release_id:
             return "failed"
-        if state is None:
-            state = self.store.read_state()
-        if not self._desired_enabled(state, plugin_id):
-            return "disabled"
-        error = self._dependency_resolution_error(state, plugin_id)
-        if error is not None:
+        readiness = self._candidate_readiness(state, plugin_id)
+        if readiness != "ready":
+            return readiness
+        try:
+            blockers = self._dependency_blockers(state, plugin_id)
+        except PluginDependencyError:
             return "incompatible"
-        if self._dependency_blockers(state, plugin_id):
-            return "blocked"
-        return "ready"
-
-    def status(self, plugin_id: str, *, state: PluginStateDocument | None = None) -> PluginStatus:
-        if state is None:
-            state = self.store.read_state()
-        if self.builtin_plugins.get(plugin_id) is not None:
-            return self.project_builtin_status(plugin_id, state=state)
-        return self.project_status(_state_plugin_record(state, plugin_id), state=state)
+        return "blocked" if blockers else "ready"
 
     def has_resources(self, plugin_id: str, *, package_digest: str | None = None) -> bool:
         """Include retired and failed owners when deciding whether files may be removed."""
@@ -1272,26 +1241,12 @@ class PluginRuntimeResource:
         package_root = self.store.package_path(record.plugin_id, installed.package_digest)
         return plugin_install_readiness(installed, record.activation, package_root)
 
-    def _dependency_resolution_error(
-        self,
-        state: PluginStateDocument,
-        plugin_id: str,
-    ) -> PluginDependencyError | None:
-        try:
-            self._resolve_dependencies(state, roots={plugin_id})
-        except PluginDependencyError as exc:
-            return exc
-        return None
-
     def _dependency_blockers(
         self,
         state: PluginStateDocument,
         plugin_id: str,
     ) -> list[tuple[str, PluginStatus]]:
-        try:
-            graph = self._resolve_dependencies(state, roots={plugin_id})
-        except PluginDependencyError:
-            return []
+        graph = self._resolve_dependencies(state, roots={plugin_id})
         blockers: list[tuple[str, PluginStatus]] = []
         for node in graph.nodes:
             if node.plugin_id == plugin_id:
@@ -1328,8 +1283,9 @@ class PluginRuntimeResource:
             state, plugin_id
         ):
             return None
-        error = self._dependency_resolution_error(state, plugin_id)
-        if error is not None:
+        try:
+            blockers = self._dependency_blockers(state, plugin_id)
+        except PluginDependencyError as error:
             return PluginDiagnostic(
                 code="plugin_dependency_resolution_failed",
                 phase="dependencies",
@@ -1337,7 +1293,6 @@ class PluginRuntimeResource:
                 plugin_id=plugin_id,
                 suggested_action="Install and select compatible plugin dependencies.",
             )
-        blockers = self._dependency_blockers(state, plugin_id)
         if not blockers:
             return None
         detail = ", ".join(f"{item_id} ({status})" for item_id, status in blockers)
@@ -1807,10 +1762,8 @@ class PluginRuntimeResource:
                     if declaration.required:
                         resolved_credentials[slot] = credential_slots.resolve(slot)
             if candidate.manifest.runtime.kind == "python-inprocess":
-                if candidate.plugin_class == "builtin":
-                    factory = candidate.factory
-                    assert factory is not None
-                else:
+                factory = candidate.factory
+                if factory is None:
                     entrypoint = candidate.manifest.runtime.entrypoint
                     assert entrypoint is not None
                     factory, active.module = load_plugin_factory(
@@ -1879,7 +1832,7 @@ class PluginRuntimeResource:
                 active.instance = WorkerPluginInstance(
                     candidate.manifest,
                     package_root=package_root,
-                    package_digest=candidate.release_id,
+                    package_digest=candidate.package_digest,
                     permissions=frozenset(request.id for request in candidate.manifest.permissions),
                     configuration=configuration.values_dict(),
                     data_directory=self.store.data_root / candidate.plugin_id,
@@ -2099,13 +2052,12 @@ class PluginRuntimeResource:
                 raise PluginDependencyError(
                     f"builtin plugin identity is also installed as a user plugin: {plugin_id}"
                 )
-            builtin_configuration = create_configuration_revision()
             return PluginRuntimeCandidate(
                 plugin_class="builtin",
                 manifest=definition.manifest,
                 release_id=definition.release_id,
                 root=definition.root,
-                configuration=builtin_configuration,
+                configuration=definition.configuration,
                 source_kind="builtin",
                 public_source="bundled with OURO",
                 factory=definition.factory,

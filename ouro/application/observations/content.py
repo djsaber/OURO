@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Literal
 
 from ouro.application.contracts.execution import RuntimeActivitySnapshot
 from ouro.application.contracts.sessions import SessionObservationFacts, SessionObservationSnapshot
@@ -16,6 +15,7 @@ from ouro.application.observations.activity import (
 )
 from ouro.core.events import EventRecord
 from ouro.core.messages import MessageRecord
+from ouro.core.plugin_contracts import plugin_class_from_metadata
 from ouro.core.state import ACTIVE_RUN_STATUSES
 from ouro.core.tool_facts import ToolCallIdentity, ToolQuestion
 
@@ -319,7 +319,7 @@ class SessionContentProjection:
                         request=payload.get("request"),
                         canonical_tool_id=_string(payload.get("canonical_tool_id")),
                         plugin_id=_string(payload.get("plugin_id")),
-                        plugin_class=_plugin_class(payload.get("plugin_class")),
+                        plugin_class=plugin_class_from_metadata(payload.get("plugin_class")),
                         session_id=event.session_id,
                     )
                 )
@@ -458,7 +458,3 @@ def restore_session_content(snapshot: SessionObservationSnapshot) -> SessionCont
 
 def _string(value: object) -> str | None:
     return value if isinstance(value, str) else None
-
-
-def _plugin_class(value: object) -> Literal["builtin", "user"] | None:
-    return value if value in {"builtin", "user"} else None

@@ -9,6 +9,7 @@ from pydantic import Field, JsonValue, field_validator, model_validator
 from ouro.core.base import OuroModel, new_id, utc_now
 from ouro.core.message_roles import MessageRole
 from ouro.core.message_semantics import MessageSemantics
+from ouro.core.plugin_contracts import PluginClass
 
 SessionInputMode = Literal["follow_up", "steer"]
 SessionInputRole = MessageRole
@@ -258,7 +259,7 @@ class SessionControlActivation(OuroModel):
     controller_id: str
     plugin_id: str
     controller_local_id: str
-    plugin_class: Literal["builtin", "user"]
+    plugin_class: PluginClass
     release_id: str
     generation_id: str
     execution_contract_hash: str

@@ -195,7 +195,6 @@ class PluginToolGroups:
         tools = prepare_tools(
             self.manifest,
             self.owner,
-            "official" if self.owner.plugin_class == "builtin" else "third_party",
             adapted.tools,
             declarations=declarations,
         )

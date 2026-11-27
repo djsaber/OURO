@@ -12,6 +12,7 @@ from ouro.core.context_selection import ContextSelection
 from ouro.core.harness_calls import HarnessCallSnapshot
 from ouro.core.interactions import SessionInteractionMode
 from ouro.core.message_semantics import SemanticTag
+from ouro.core.plugin_contracts import PluginClass
 from ouro.core.reasoning import ReasoningRequest
 from ouro.core.run_budget import RunBudgetPolicy
 from ouro.core.run_drivers import DriverCheckpoint, RunDriverBinding
@@ -79,7 +80,7 @@ class RunContinuationControllerRef(OuroModel):
     plugin_id: str
     policy_id: str
     version: str
-    plugin_class: Literal["builtin", "user"] = "user"
+    plugin_class: PluginClass = "user"
     release_id: str | None = None
     package_digest: str | None = None
     generation_id: str

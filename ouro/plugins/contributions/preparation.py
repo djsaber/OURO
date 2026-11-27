@@ -5,7 +5,6 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Any
 
-from ouro.core.extensions import PluginSource
 from ouro.plugins.contributions.models import (
     ContributionOwner,
     PluginContributions,
@@ -37,12 +36,10 @@ def prepare_contributions(
         generation_id=generation.generation_id,
         package_digest=candidate.package_digest,
     )
-    source: PluginSource = "official" if candidate.plugin_class == "builtin" else "third_party"
     context = _PreparationContext(
         manifest=manifest,
         contributions=contributions,
         owner=owner,
-        source=source,
         resource_skills=resource_skills,
         discovered_tools=discovered_tools,
     )

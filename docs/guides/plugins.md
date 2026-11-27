@@ -1,9 +1,8 @@
 # 安装与使用插件
 
-原生插件使用 `.ouro-plugin/plugin.json`。插件是系统级扩展，只分 builtin 与 user；安装、state、CLI 和 DTO
-均不定义 workspace/project scope。安装只做静态校验和不可变发布，不 import entrypoint、启动 worker 或 MCP。
-用户通过 `enable` 显式接受并运行当前 selected digest；`update` 只并排安装候选，只有显式 `select`、`reload` 或
-`rollback` 才切换版本。激活前 Host 重新校验不可变包内容、配置、依赖和 Manifest 契约。
+内置插件（`builtin`）随 OURO 预装并受信任。通过 `ouro plugin enable <id>` 或 `ouro plugin disable <id>` 即可启用或关闭。
+
+用户插件（`user`）通过 `.ouro-plugin/plugin.json` 声明。安装时，OURO 校验插件包并将其保存到当前 `OURO_HOME`。启用插件即接受并运行所选包的内容。
 
 ```bash
 uv run --frozen ouro plugin scaffold ./my-plugin --plugin-id dev.example.plugin --name "Example plugin"

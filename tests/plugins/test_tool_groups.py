@@ -296,18 +296,10 @@ async def test_candidate_cannot_publish_outside_prepared_contributions(tmp_path,
         await runtime.close()
 
 
-@pytest.mark.parametrize("legacy", [False, True])
-async def test_restart_matches_revision_and_rejects_changed_implementation(discovery, legacy):
+async def test_restart_matches_revision_and_rejects_changed_implementation(discovery):
     runtime, instances = discovery
     with runtime.snapshot() as catalog:
         original = invocation(catalog)
-    if legacy:
-        original = original.model_copy(
-            update={
-                "execution_variant": None,
-                "contract_hash": "3f55c4808f905220f33532caa844a677bfd23db8c319df4f4606e19f51d8ceb7",
-            }
-        )
     await runtime.restart(PLUGIN)
     with runtime.snapshot() as catalog:
         result = await ToolExecutor(catalog.tools).execute(original)
@@ -405,7 +397,9 @@ async def test_group_replacement_removes_missing_tools_and_preserves_static_cont
 @pytest.mark.parametrize("invalid", ["duplicate", "declarative", "controller", "unattended"])
 def test_manifest_tool_group_policy_is_validated_before_activation(tmp_path, invalid):
     runtime = make_runtime(tmp_path, [])
-    manifest = runtime.builtin_plugins.require(PLUGIN).manifest
+    definition = runtime.builtin_plugins.get(PLUGIN)
+    assert definition is not None
+    manifest = definition.manifest
     assert manifest.capabilities() == {"tools"}
     raw = manifest.model_dump(mode="json")
     if invalid == "duplicate":

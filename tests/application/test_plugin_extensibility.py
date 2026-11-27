@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import shutil
+from collections.abc import Iterable
 
 import pytest
 
@@ -24,7 +25,9 @@ from ouro.core.tool_policies import (
 from ouro.core.tools import ToolInvocation
 from ouro.local_application import LocalApplication
 from ouro.local_configuration import RuntimeConfigurationResolver
+from ouro.plugins.catalog.snapshot import ExtensionCatalogLease
 from ouro.plugins.inprocess.contributions import adapt_sdk_contributions
+from ouro.plugins.models import PluginGenerationRecord
 from ouro.providers import FauxProvider
 from ouro.sdk.plugins import v7 as sdk
 from ouro.sessions.backends.files.store import LocalSessionStore
@@ -41,6 +44,18 @@ from tests.application.helpers import wait_for_input_settlement
 from tests.concurrency import wait_until
 from tests.event_capture import recorded_events
 from tests.run_facts import run_tool_results
+
+
+def _saved_generation(
+    generations: Iterable[dict[str, object]], plugin_id: str
+) -> dict[str, object]:
+    (generation,) = (item for item in generations if item["plugin_id"] == plugin_id)
+    return generation
+
+
+def _catalog_generation(catalog: ExtensionCatalogLease, plugin_id: str) -> PluginGenerationRecord:
+    (generation,) = (item for item in catalog.generations if item.plugin_id == plugin_id)
+    return generation
 
 
 @pytest.mark.asyncio
@@ -240,7 +255,9 @@ async def test_inprocess_prompt_policy_uses_the_run_catalog_and_denies_without_s
     seen = json.loads(
         (await application.plugins.execute_command("dev.ouro.prompt_guard:inspect")).output
     )
-    generation = allowed.run.metadata["extension_generations"][0]
+    generation = _saved_generation(
+        allowed.run.metadata["extension_generations"], "dev.ouro.prompt_guard"
+    )
     assert seen["catalog_id"] == allowed.run.metadata["extension_catalog_id"]
     assert seen["execution_contract"] == generation["execution_contract_hash"]
 
@@ -341,7 +358,7 @@ async def test_model_decision_uses_current_catalog_after_prompt_admission(tmp_pa
     await application.start()
     assert (await application.plugins.enable("dev.ouro.prompt_guard")).status == "active"
     with application.plugin_runtime.snapshot() as initial:
-        old_generation = initial.generations[0].generation_id
+        old_generation = _catalog_generation(initial, "dev.ouro.prompt_guard").generation_id
 
     run_task = asyncio.create_task(runtime.run("slow marker input"))
     policy = application.plugin_runtime._active["dev.ouro.prompt_guard"].instance
@@ -352,11 +369,15 @@ async def test_model_decision_uses_current_catalog_after_prompt_admission(tmp_pa
         assert store.list_sessions() == []
         assert await application.plugin_runtime.restart("dev.ouro.prompt_guard") == "active"
         with application.plugin_runtime.snapshot() as current:
-            assert current.generations[0].generation_id != old_generation
+            current_generation = _catalog_generation(current, "dev.ouro.prompt_guard").generation_id
+            assert current_generation != old_generation
         policy.release_admission.set()
         result = await run_task
         assert result.run.status == "completed"
-        assert result.run.metadata["extension_generations"][0]["generation_id"] != old_generation
+        generation = _saved_generation(
+            result.run.metadata["extension_generations"], "dev.ouro.prompt_guard"
+        )
+        assert generation["generation_id"] == current_generation
     finally:
         policy.release_admission.set()
         await asyncio.gather(run_task, return_exceptions=True)
@@ -414,7 +435,9 @@ async def test_queued_inputs_share_current_consumption_environment(tmp_path) -> 
     await asyncio.wait_for(provider.started.wait(), 5)
     session = store.list_sessions()[0]
     first_run = store.load_runtime_session(session.session_id).runs[0]
-    old_generation = first_run.metadata["extension_generations"][0]["generation_id"]
+    old_generation = _saved_generation(
+        first_run.metadata["extension_generations"], "dev.ouro.prompt_guard"
+    )["generation_id"]
 
     await runtime.run("queued input", session_id=session.session_id)
     pending_id = store.load_session_record(session.session_id).pending_input_ids[0]
@@ -423,19 +446,27 @@ async def test_queued_inputs_share_current_consumption_environment(tmp_path) -> 
     queued = accepted.item
     assert queued.prompt_policy_checked is True
     assert queued.prospective_run_id
-    assert queued.extension_generations[0]["generation_id"] == old_generation
+    assert (
+        _saved_generation(queued.extension_generations, "dev.ouro.prompt_guard")["generation_id"]
+        == old_generation
+    )
 
     assert await application.plugin_runtime.restart("dev.ouro.prompt_guard") == "active"
     with application.plugin_runtime.snapshot() as current:
-        assert current.generations[0].generation_id != old_generation
-        current_generation = current.generations[0].generation_id
+        current_generation = _catalog_generation(current, "dev.ouro.prompt_guard").generation_id
+        assert current_generation != old_generation
 
     await runtime.run("queued under current catalog", session_id=session.session_id)
     pending_ids = store.load_session_record(session.session_id).pending_input_ids
     assert len(pending_ids) == 2
     second = store.load_input(session.session_id, pending_ids[1])
     assert second is not None
-    assert second.item.extension_generations[0]["generation_id"] == current_generation
+    assert (
+        _saved_generation(second.item.extension_generations, "dev.ouro.prompt_guard")[
+            "generation_id"
+        ]
+        == current_generation
+    )
 
     provider.release.set()
     await first_task
@@ -447,7 +478,12 @@ async def test_queued_inputs_share_current_consumption_environment(tmp_path) -> 
     assert len(completed.runs) == 2
     queued_run = completed.runs[1]
     assert queued_run.run_id == queued.prospective_run_id
-    assert queued_run.metadata["extension_generations"][0]["generation_id"] == current_generation
+    assert (
+        _saved_generation(queued_run.metadata["extension_generations"], "dev.ouro.prompt_guard")[
+            "generation_id"
+        ]
+        == current_generation
+    )
     user_texts = [message.text_content for message in completed.messages if message.role == "user"]
     assert user_texts == ["first input", "queued input", "queued under current catalog"]
 
@@ -505,7 +541,9 @@ async def test_steering_admission_and_consumption_use_current_policy(tmp_path) -
     session = store.list_sessions()[0]
     active_run = store.load_runtime_session(session.session_id).runs[0]
     active_catalog_id = active_run.metadata["extension_catalog_id"]
-    active_generation = active_run.metadata["extension_generations"][0]["generation_id"]
+    active_generation = _saved_generation(
+        active_run.metadata["extension_generations"], "dev.ouro.prompt_guard"
+    )["generation_id"]
 
     assert await application.plugin_runtime.restart("dev.ouro.prompt_guard") == "active"
     await runtime.run(
@@ -518,7 +556,10 @@ async def test_steering_admission_and_consumption_use_current_policy(tmp_path) -
     assert accepted is not None
     queued = accepted.item
     assert queued.extension_catalog_id != active_catalog_id
-    assert queued.extension_generations[0]["generation_id"] != active_generation
+    assert (
+        _saved_generation(queued.extension_generations, "dev.ouro.prompt_guard")["generation_id"]
+        != active_generation
+    )
     seen = json.loads(
         (await application.plugins.execute_command("dev.ouro.prompt_guard:inspect")).output
     )
@@ -840,7 +881,9 @@ async def test_waiting_calls_resume_on_current_matching_implementation(tmp_path)
 
     old = await runtime.run("use the old catalog")
     assert old.run.status == "waiting_approval"
-    old_generation = old.run.metadata["extension_generations"][0]["generation_id"]
+    old_generation = _saved_generation(
+        old.run.metadata["extension_generations"], "dev.ouro.catalog"
+    )["generation_id"]
     old_catalog_id = old.run.metadata["extension_catalog_id"]
 
     assert await application.plugin_runtime.restart("dev.ouro.catalog") == "active"
@@ -851,7 +894,9 @@ async def test_waiting_calls_resume_on_current_matching_implementation(tmp_path)
     current_command = await application.plugins.execute_command("dev.ouro.catalog:generation")
     new = await runtime.run("use the new catalog")
     assert new.run.status == "waiting_approval"
-    new_generation = new.run.metadata["extension_generations"][0]["generation_id"]
+    new_generation = _saved_generation(
+        new.run.metadata["extension_generations"], "dev.ouro.catalog"
+    )["generation_id"]
     assert new_generation != old_generation
     assert new.run.metadata["extension_catalog_id"] != old_catalog_id
     assert old_command.output == new_generation
@@ -915,7 +960,9 @@ async def test_waiting_approval_rebuilds_same_execution_contract_after_restart(t
 
     waiting = await first_runtime.run("wait for approval")
     assert waiting.run.status == "waiting_approval"
-    persisted_generation = waiting.run.metadata["extension_generations"][0]
+    persisted_generation = _saved_generation(
+        waiting.run.metadata["extension_generations"], "dev.ouro.catalog"
+    )
     persisted_batch = load_tool_batch(first_runtime.store, waiting.run)
     assert persisted_batch is not None
     persisted_call = persisted_batch.calls[0]
@@ -954,7 +1001,7 @@ async def test_waiting_approval_rebuilds_same_execution_contract_after_restart(t
     await second_application.start()
     assert second_application.plugin_runtime is not None
     with second_application.plugin_runtime.snapshot() as rebuilt:
-        rebuilt_generation = rebuilt.generations[0]
+        rebuilt_generation = _catalog_generation(rebuilt, "dev.ouro.catalog")
     assert rebuilt_generation.generation_id != persisted_generation["generation_id"]
     assert (
         rebuilt_generation.execution_contract_hash
@@ -1003,7 +1050,9 @@ async def test_resumable_plugin_tool_rebuilds_original_execution_contract_after_
     assert (await first_application.plugins.enable("dev.ouro.resume")).status == "active"
 
     waiting = await first_runtime.run("start the workflow")
-    persisted_generation = waiting.run.metadata["extension_generations"][0]
+    persisted_generation = _saved_generation(
+        waiting.run.metadata["extension_generations"], "dev.ouro.resume"
+    )
     persisted_batch = load_tool_batch(first_runtime.store, waiting.run)
     assert waiting.run.status == "waiting_user"
     assert persisted_batch is not None
@@ -1041,7 +1090,7 @@ async def test_resumable_plugin_tool_rebuilds_original_execution_contract_after_
     await second_application.start()
     assert second_application.plugin_runtime is not None
     with second_application.plugin_runtime.snapshot() as rebuilt:
-        rebuilt_generation = rebuilt.generations[0]
+        rebuilt_generation = _catalog_generation(rebuilt, "dev.ouro.resume")
     assert rebuilt_generation.generation_id != persisted_generation["generation_id"]
     assert (
         rebuilt_generation.execution_contract_hash
@@ -1115,7 +1164,7 @@ async def test_waiting_approval_rejects_changed_contract_after_restart(
     ).status == "active"
     assert second_application.plugin_runtime is not None
     with second_application.plugin_runtime.snapshot() as current:
-        selected_generation = current.generations[0]
+        selected_generation = _catalog_generation(current, "dev.ouro.catalog")
     completed = await second_runtime.approve_tool(
         session_id=waiting.session.session_id,
         run_id=waiting.run.run_id,

@@ -197,31 +197,33 @@ async def test_reloaded_history_renders_identically_to_streamed_output(
         "> quoted\n\nSetext Title\n============\n\nFinal paragraph.\n"
     )
     fragments = answer.split("\n\n")
+    question = MessageRecord(
+        session_id="ses_consistency",
+        role="user",
+        content=[TextContent(text="Question")],
+        created_at=datetime(2025, 1, 1, 12, 34, tzinfo=UTC),
+    )
     app = OuroTuiApp(application=_application(tmp_path))
 
     async with run_ready_app(app, size=(100, 40)) as pilot:
         await pilot.pause()
         conversation = app.query_one(ConversationView)
-        await conversation.add_user("Question")
+        await conversation.add_input_message(question)
         for index, fragment in enumerate(fragments):
             separator = "\n\n" if index < len(fragments) - 1 else ""
             await conversation.append_assistant(fragment + separator)
             await pilot.pause()
         await conversation.finish_assistant()
-        await pilot.pause()
+        await wait_for_history_render(pilot)
         streamed = conversation.query_one(ConversationHistory).rendered_text
         assert "step one" in streamed
         assert "Setext Title" in streamed
         assert "Final paragraph." in streamed
 
         messages = (
+            question,
             MessageRecord(
-                session_id="ses_consistency",
-                role="user",
-                content=[TextContent(text="Question")],
-            ),
-            MessageRecord(
-                session_id="ses_consistency",
+                session_id=question.session_id,
                 role="assistant",
                 content=[TextContent(text=answer)],
                 run_id="run_consistency",

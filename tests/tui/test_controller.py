@@ -1062,7 +1062,7 @@ async def test_controller_rejects_overrides_for_contract_controlled_plugin_tools
                 description="Run with contract-controlled permission.",
                 permission_mode="auto",
                 permission_control="tool",
-                source="third_party_plugin",
+                source="user_plugin",
                 metadata={"plugin_id": "dev.ouro.controlled"},
             ),
             handler=lambda invocation, context: ToolResult(

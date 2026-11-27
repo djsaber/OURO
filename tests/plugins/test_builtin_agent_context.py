@@ -48,7 +48,7 @@ def test_agent_context_declares_two_default_enabled_system_prompt_providers() ->
     assert not manifest.contributes.context_providers
     assert manifest.permissions == []
     assert AGENT_CONTEXT_PLUGIN.default_enabled is True
-    assert LOCAL_BUILTIN_PLUGINS.require(PLUGIN_ID) is AGENT_CONTEXT_PLUGIN
+    assert LOCAL_BUILTIN_PLUGINS.get(PLUGIN_ID) is AGENT_CONTEXT_PLUGIN
 
 
 def test_system_information_is_tagged_prompt_tail_with_day_precision() -> None:

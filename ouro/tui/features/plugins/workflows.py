@@ -384,7 +384,7 @@ def _plugin_choices(plugins: tuple[PluginSummary, ...]) -> tuple[Choice, ...]:
             plugin.name,
             description=plugin.plugin_id,
             enabled_state=plugin.desired_enabled,
-            group="Built-in" if plugin.plugin_class == "builtin" else "Installed",
+            group="Built-in" if plugin.plugin_class == "builtin" else "User",
             trailing=f"v{plugin.version}",
         )
         for plugin in sorted(

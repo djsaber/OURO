@@ -13,6 +13,7 @@ from ouro.core.agents import (
     ExecutionMode,
     ToolSelection,
 )
+from ouro.core.plugin_contracts import PluginClass
 from ouro.core.run_budget import RunBudgetPolicy
 from ouro.core.state import RunStatus
 from ouro.core.tool_facts import ToolQuestion
@@ -187,7 +188,7 @@ class AgentInteractionView(ApplicationDTO):
     input_request: JsonValue = None
     canonical_tool_id: str | None = None
     plugin_id: str | None = None
-    plugin_class: Literal["builtin", "user"] | None = None
+    plugin_class: PluginClass | None = None
 
 
 class AgentReadView(ApplicationDTO):

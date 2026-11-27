@@ -118,35 +118,24 @@ def _resolve_plugin_activation(
                 f"builtin plugin identity is also installed as a user plugin: {plugin_id}"
             )
         if builtin is not None:
-            if requirement is not None and not version_satisfies(builtin.version, requirement):
-                raise PluginDependencyError(
-                    f"builtin {plugin_id} {builtin.version} does not satisfy {requirement}"
-                )
+            version = builtin.version
+            release_id = builtin.release_id
             dependencies = sorted(builtin.dependencies)
-            node = LockedPluginDependency(
-                plugin_id=plugin_id,
-                version=builtin.version,
-                release_id=builtin.release_id,
-                dependencies=tuple(item[0] for item in dependencies),
-            )
         else:
             if record is None or not record.installs:
                 raise PluginDependencyError(f"required plugin is not installed: {plugin_id}")
             chosen = record.selected()
             if chosen is None:
                 raise PluginDependencyError(f"required plugin has no selected install: {plugin_id}")
-            if requirement is not None and not version_satisfies(chosen.version, requirement):
-                raise PluginDependencyError(
-                    f"selected {plugin_id} {chosen.version} does not satisfy {requirement}"
-                )
+            version = chosen.version
+            release_id = chosen.package_digest
             dependencies = sorted(
                 (item.plugin_id, item.version) for item in chosen.manifest.dependencies.plugins
             )
-            node = LockedPluginDependency(
-                plugin_id=plugin_id,
-                version=chosen.version,
-                release_id=chosen.package_digest,
-                dependencies=tuple(item[0] for item in dependencies),
+        if requirement is not None and not version_satisfies(version, requirement):
+            raise PluginDependencyError(
+                f"plugin dependency conflict for {plugin_id}: "
+                f"{version} does not satisfy {requirement}"
             )
         visiting.append(plugin_id)
         try:
@@ -157,14 +146,16 @@ def _resolve_plugin_activation(
             raise
         finally:
             visiting.pop()
-        resolved[plugin_id] = node
+        resolved[plugin_id] = LockedPluginDependency(
+            plugin_id=plugin_id,
+            version=version,
+            release_id=release_id,
+            dependencies=tuple(item[0] for item in dependencies),
+        )
 
     failures: list[tuple[str, PluginDependencyError]] = []
     accepted: set[str] = set()
-    for plugin_id in sorted(
-        requested,
-        key=lambda candidate_id: plugin_root_sort_key(candidate_id, state),
-    ):
+    for plugin_id in sorted(requested):
         try:
             visit(plugin_id)
             accepted.add(plugin_id)
@@ -180,10 +171,6 @@ def _resolve_plugin_activation(
                 pending.append(dependency_id)
     graph = PluginLockGraph(tuple(node for key, node in resolved.items() if key in accepted))
     return PluginActivationPlan(graph, tuple(failures))
-
-
-def plugin_root_sort_key(plugin_id: str, state: PluginStateDocument) -> tuple[int, str]:
-    return (0 if plugin_id in state.plugins else 1, plugin_id)
 
 
 def require_no_active_dependents(

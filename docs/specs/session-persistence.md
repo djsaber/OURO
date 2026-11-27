@@ -34,7 +34,7 @@ OURO_HOME/
   trash/sessions/<trash_id>/
 ```
 
-当前 `data_layout_version` 为 46，SQLite schema 为 30。各持久记录的版本见下文 Canonical 数据与投影。
+当前 `data_layout_version` 为 47，SQLite schema 为 31。各持久记录的版本见下文 Canonical 数据与投影。
 SQLite 同样使用会话文件目录保存附件，资源元信息保存在数据库；跨后端传输使用统一归档。
 初始化只接受当前格式；不支持或缺失的版本抛出 `UnsupportedDataVersionError`，不扫描或转换历史记录。
 空数据目录/数据库初始化为当前格式。保留已有数据时，先停写，再按[数据升级指南](../guides/data-upgrade.md)检查和升级；Store 不清空数据。

@@ -9,8 +9,8 @@ from pydantic import Field, JsonValue
 
 from ouro.core.base import OuroModel
 from ouro.core.callbacks import invoke_bounded_callback
-from ouro.core.extensions import PluginSource
 from ouro.core.harness_calls import HarnessCallSnapshot, HarnessStateChange
+from ouro.core.plugin_contracts import PluginClass
 from ouro.core.redaction import redact_text
 from ouro.core.session_controls import SessionControlClaim, SessionControlState
 
@@ -56,8 +56,7 @@ class SessionController:
     deactivate_handler: SessionControllerHandler
     timeout_seconds: float = 5.0
     plugin_id: str = ""
-    source: PluginSource = "third_party"
-    plugin_class: Literal["builtin", "user"] = "user"
+    plugin_class: PluginClass = "user"
     release_id: str | None = None
     package_digest: str | None = None
     owner: str | None = None
