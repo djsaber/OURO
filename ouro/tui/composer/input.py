@@ -209,9 +209,6 @@ class Composer(ElementTextArea):
             parts = (
                 ("Subagent view is read-only", "text"),
                 (theme.inline_separator, "text"),
-                ("Alt+↑", "key"),
-                (" main", "text"),
-                (theme.inline_separator, "text"),
                 ("Alt+←/→", "key"),
                 (" switch", "text"),
             )

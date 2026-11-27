@@ -142,30 +142,30 @@ async def test_conversation_shortcuts_navigate_adjacent_user_messages(
 
         conversation.scroll_home(animate=False, immediate=True)
         await pilot.pause()
-        await pilot.press("alt+pageup")
+        await pilot.press("alt+up")
         await pilot.pause()
         assert conversation.scroll_y == history.user_lines[0]
 
-        await pilot.press("alt+pagedown")
+        await pilot.press("alt+down")
         await pilot.pause()
         assert conversation.scroll_y == history.user_lines[1]
 
-        await pilot.press("alt+pagedown")
+        await pilot.press("alt+down")
         await pilot.pause()
         assert conversation.scroll_y == history.user_lines[2]
 
-        await pilot.press("alt+pageup")
+        await pilot.press("alt+up")
         await pilot.pause()
         assert conversation.scroll_y == history.user_lines[1]
         assert composer.text == "draft"
 
         conversation.scroll_to_user_turn(len(history.user_lines) - 1)
         await pilot.pause()
-        await pilot.press("alt+pagedown")
+        await pilot.press("alt+down")
         await pilot.pause()
         assert conversation.scroll_y == conversation.max_scroll_y
 
-        await pilot.press("alt+pagedown")
+        await pilot.press("alt+down")
         await pilot.pause()
         assert conversation.scroll_y == conversation.max_scroll_y
 
@@ -304,14 +304,14 @@ async def test_child_shortcuts_navigate_runs_without_user_messages(tmp_path, har
         bottom = conversation.scroll_y
         assert bottom > 0
         assert app.query_one(Composer).disabled
-        await pilot.press("alt+pageup")
+        await pilot.press("alt+up")
         await pilot.pause()
         previous = conversation.scroll_y
         assert previous < bottom
-        await pilot.press("alt+pageup")
+        await pilot.press("alt+up")
         await pilot.pause()
         assert conversation.scroll_y < previous
-        await pilot.press("alt+pagedown")
+        await pilot.press("alt+down")
         await pilot.pause()
         assert conversation.scroll_y == previous
         assert app.query_one(Composer).disabled

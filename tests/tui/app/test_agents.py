@@ -266,7 +266,7 @@ async def test_tui_switches_between_root_and_multiple_read_only_child_streams(
         held_child_scroll_y = child_conversation.scroll_y
         assert held_child_scroll_y < child_conversation.max_scroll_y
 
-        app.action_main_session()
+        app._navigate_to_session_node(root_session_id)
         await _wait_for_worker_group(app, pilot, group="navigation")
         await root_history.wait_until_rendered()
         await app.screen.wait_for_refresh()
@@ -345,7 +345,7 @@ async def test_tui_switches_between_root_and_multiple_read_only_child_streams(
         assert "Observe child 2" in session_panel.render_content(80).plain
         rendered_during_cached_switch.clear()
 
-        app.post_message(events.Key("alt+up", None))
+        app._navigate_to_session_node(root_session_id)
         await _wait_until(
             lambda: app._visible_session_id() == root_session_id,
             pilot,
@@ -370,7 +370,7 @@ async def test_tui_switches_between_root_and_multiple_read_only_child_streams(
         assert app._projection is not None
         assert app._projection.assistant_text == provider.child_prefixes["second child task"]
 
-        app.action_main_session()
+        app._navigate_to_session_node(root_session_id)
         await _wait_until(
             lambda: app._visible_session_id() == root_session_id,
             pilot,
@@ -455,6 +455,7 @@ async def test_session_picker_groups_child_and_agent_tree_keeps_it_navigable(
 ) -> None:
     application = _application(tmp_path)
     root_session_id, child_session_id = _persist_direct_child_session(application)
+    side = application.sessions.create_side_conversation(root_session_id).session.session_id
     app = OuroTuiApp(application=application)
 
     async with run_ready_app(app, size=(100, 32)) as pilot:
@@ -495,7 +496,7 @@ async def test_session_picker_groups_child_and_agent_tree_keeps_it_navigable(
         assert app.screen._choices[0].marker == DEFAULT_TUI_THEME.selected_choice_marker
         await pilot.press("escape")
 
-        app.post_message(events.Key("alt+up", None))
+        app.post_message(events.Key("alt+left", None))
         await _wait_until(
             lambda: app._visible_session_id() == root_session_id,
             pilot,
@@ -508,6 +509,7 @@ async def test_session_picker_groups_child_and_agent_tree_keeps_it_navigable(
         assert composer.disabled is False
         assert not composer.has_class("read-only-session")
         assert panel.current_session_id == root_session_id
+        assert panel.visible_related_session_ids == (side, child_session_id)
 
         rendered_panel = panel.render_content(panel.content_region.width).plain
         child_node_x = rendered_panel.rfind("■")

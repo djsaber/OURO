@@ -134,6 +134,11 @@ async def test_approval_panel_keeps_selected_action_visible_in_short_terminal(
         panel = await _wait_for_tool_approval(app, pilot, tool_call_id="call_write")
 
         assert panel.region.intersection(app.screen.region)
+        await pilot.press("alt+down")
+        assert panel.scroll_y > 0
+        assert panel.selected_approved
+        await pilot.press("alt+up")
+        assert panel.scroll_y == 0
 
         await pilot.press("down")
         await pilot.pause()
@@ -403,7 +408,7 @@ async def test_plan_mode_write_approval_keeps_focus_on_approval_panel(tmp_path: 
 
 
 @pytest.mark.asyncio
-async def test_plan_confirmation_arrows_page_document_without_moving_options(
+async def test_plan_confirmation_alt_arrows_page_document_without_moving_options(
     tmp_path: Path,
 ) -> None:
     app = OuroTuiApp(application=_application(tmp_path))
@@ -422,22 +427,15 @@ async def test_plan_confirmation_arrows_page_document_without_moving_options(
         assert document.max_scroll_y > 0
         assert panel.selected_action == "accept"
 
-        await pilot.press("right")
+        await pilot.press("alt+down")
         await pilot.pause()
         assert document.scroll_y > 0
         assert panel.selected_action == "accept"
 
-        await pilot.press("left")
+        await pilot.press("alt+up")
         await pilot.pause()
         assert document.scroll_y == 0
         assert panel.selected_action == "accept"
-
-        await pilot.press("pagedown")
-        await pilot.pause()
-        assert document.scroll_y > 0
-        await pilot.press("pageup")
-        await pilot.pause()
-        assert document.scroll_y == 0
 
         await pilot.press("down")
         assert panel.selected_action == "revise"

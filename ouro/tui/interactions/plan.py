@@ -27,8 +27,6 @@ class PlanConfirmationPanel(ApprovalPanel):
 
     BINDINGS = [
         *ApprovalPanel.BINDINGS,
-        Binding("left,pageup", "scroll_plan_up", show=False),
-        Binding("right,pagedown", "scroll_plan_down", show=False),
         Binding("escape", "back", show=False),
     ]
 
@@ -121,10 +119,10 @@ class PlanConfirmationPanel(ApprovalPanel):
         self._stage = "action"
         self._complete(PlanConfirmationAnswer(action="revise", feedback=feedback))
 
-    def action_scroll_plan_up(self) -> None:
+    def action_page_up(self) -> None:
         self._document.scroll_page_up(animate=False)
 
-    def action_scroll_plan_down(self) -> None:
+    def action_page_down(self) -> None:
         self._document.scroll_page_down(animate=False)
 
     def action_accept(self) -> None:
@@ -224,10 +222,7 @@ class PlanConfirmationPanel(ApprovalPanel):
                     description=description,
                     tone=tone,
                 )
-            self._append_approval_hint(
-                content,
-                leading=("←/→ or PgUp/PgDn plan",),
-            )
+            self._append_approval_hint(content, leading=("Alt+↑/↓ page plan",))
         elif self._stage == "option":
             content.append(
                 "Choose an implementation approach\n\n",
@@ -242,9 +237,7 @@ class PlanConfirmationPanel(ApprovalPanel):
                     tone=theme.accent,
                 )
             self._append_approval_hint(
-                content,
-                leading=("←/→ or PgUp/PgDn plan",),
-                trailing=("Esc back",),
+                content, leading=("Alt+↑/↓ page plan",), trailing=("Esc back",)
             )
         else:
             content.append("REVISION FEEDBACK\n", style=f"bold {theme.text_emphasis}")

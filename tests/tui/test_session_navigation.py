@@ -97,11 +97,9 @@ def test_session_panel_keeps_interleaved_dispatches_in_stable_run_groups() -> No
         agents[2].session_id,
         agents[1].session_id,
     )
-    panel.begin_navigation()
-    assert panel.select_last_node() == agents[1].session_id
 
 
-def test_session_panel_navigation_selects_root_last_and_adjacent_children() -> None:
+def test_session_panel_navigation_selects_adjacent_nodes_and_stops_at_each_end() -> None:
     panel = SessionNavigationPanel()
     agents = tuple(_agent(index, parent_run_id="run_root") for index in range(1, 4))
     panel.set_nodes(main_session_id="ses_root", subagents=agents, main_status="running")
@@ -114,9 +112,7 @@ def test_session_panel_navigation_selects_root_last_and_adjacent_children() -> N
     assert panel.select_relative(-1) == "ses_root"
     assert panel.select_relative(1) == "ses_child_1"
     assert panel.select_relative(1) == "ses_child_2"
-    assert panel.select_main() == "ses_root"
-    assert "Inspect task" not in panel.render_content(80).plain
-    assert panel.select_last_node() == "ses_child_3"
+    assert panel.select_relative(1) == "ses_child_3"
     assert panel.select_relative(1) == "ses_child_3"
 
     panel.end_navigation()

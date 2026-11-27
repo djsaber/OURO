@@ -18,6 +18,7 @@ from ouro.tools import builtin_tools
 from ouro.tui.app import OuroTuiApp
 from ouro.tui.composer.input import Composer
 from ouro.tui.conversation.history import ConversationHistory
+from ouro.tui.conversation.messages import ToolNavigationRequested
 from ouro.tui.conversation.tools import ToolActivityRow
 from ouro.tui.conversation.view import ConversationView
 from ouro.tui.menus.choice import ChoiceScreen
@@ -100,7 +101,7 @@ async def test_btw_command_and_node_switches_keep_independent_input_surfaces(
         assert "explain" in node_text
         side_draft = InputContent(text="side draft", skills=(InputSkillReference(name="debug"),))
         composer.load_input(side_draft)
-        await pilot.press("alt+up")
+        await pilot.press("alt+right")
         await wait_until(
             lambda: app._visible_session_id() == source,
             pilot,
@@ -189,7 +190,7 @@ async def test_queued_side_command_returns_to_its_source_as_a_command(tmp_path):
         assert application.sessions.view(other).message_count == 0
 
 
-async def test_side_nodes_open_its_own_agent_then_return_to_source(tmp_path):
+async def test_side_and_subagent_views_show_only_their_own_node_group(tmp_path):
     provider = MultiChildStreamingProvider()
     application = _multi_child_streaming_application(tmp_path, provider)
     source = application.sessions.create().session.session_id
@@ -206,15 +207,24 @@ async def test_side_nodes_open_its_own_agent_then_return_to_source(tmp_path):
             lambda: len(app._agent_nodes) == 2, pilot, description="side dispatched both agents"
         )
         side = app._visible_session_id()
-        child = next(iter(app._agent_nodes.values())).session_id
-        assert side != source and child in panel.visible_related_session_ids
-        app._navigate_to_session_node(child)
+        agent = next(iter(app._agent_nodes.values()))
+        child = agent.session_id
+        assert panel.visible_related_session_ids == (side,)
+        assert agent.parent_tool_call_id is not None
+        app.post_message(
+            ToolNavigationRequested(
+                parent_run_id=agent.parent_run_id, parent_tool_call_id=agent.parent_tool_call_id
+            )
+        )
         await wait_until(
             lambda: app._visible_session_id() == child, pilot, description="side agent opened"
         )
         assert app._visible_read_only and app._controller.session_id == side
-        for target in (side, source):
-            await pilot.press("alt+up")
+        assert set(panel.visible_related_session_ids) == {
+            node.session_id for node in app._agent_nodes.values()
+        }
+        for key, target in (("alt+left", side), ("alt+right", source)):
+            await pilot.press(key)
             await wait_until(
                 lambda target=target: (
                     app._visible_session_id() == target and not app._session_switch_in_progress
@@ -254,7 +264,6 @@ async def test_btw_from_a_side_opens_a_sibling_and_right_returns_to_main(tmp_pat
             ("alt+left", side),
             ("alt+left", sibling),
             ("alt+left", newest),
-            ("alt+up", root),
         ):
             await pilot.press(key)
             await wait_until(
@@ -320,7 +329,7 @@ async def test_btw_while_streaming_keeps_both_runs_alive(tmp_path: Path) -> None
             assert [
                 m.text_content for m in application.runtime.store.load_session(side).messages
             ] == ["trace", "explain"]
-            await pilot.press("alt+up")
+            await pilot.press("alt+right")
             await wait_until(
                 lambda: app._visible_session_id() == source, pilot, description="live source"
             )
@@ -387,7 +396,7 @@ async def test_two_pending_approvals_follow_their_session_nodes(tmp_path: Path) 
         assert side and pending and pending.session_id == side
         assert [entry.text for entry in app.query_one(ConversationHistory).entries] == ["write"]
         assert app.query_one(ToolActivityRow).tool_call_id == "side_write"
-        await pilot.press("alt+up")
+        await pilot.press("alt+right")
         await wait_until(
             lambda: app._visible_session_id() == source, pilot, description="source input"
         )
@@ -406,7 +415,7 @@ async def test_two_pending_approvals_follow_their_session_nodes(tmp_path: Path) 
             lambda: app._projection.activity.status == "completed", pilot, description="side write"
         )
         assert target.read_text(encoding="utf-8") == "side_write" and not main_target.exists()
-        await pilot.press("alt+up")
+        await pilot.press("alt+right")
         await _wait_for_tool_approval(app, pilot, tool_call_id="main_write")
         assert app._interaction == main_pending
         await pilot.press("enter")
@@ -627,7 +636,7 @@ async def test_side_conversation_delivers_source_progress_at_user_consumption(
                 description="side run summary committed after its answer",
             )
             assert transcript(history) == first_turn
-            await pilot.press("alt+up")
+            await pilot.press("alt+right")
             await wait_until(
                 lambda: tui._visible_session_id() == source, pilot, description="source node"
             )
@@ -646,7 +655,7 @@ async def test_side_conversation_delivers_source_progress_at_user_consumption(
             )
             frozen = tui._controller.pending_source_history
             assert frozen and app.runtime.source_progress(side.session_id) == frozen
-            await pilot.press("alt+up")
+            await pilot.press("alt+right")
             await wait_until(
                 lambda: tui._visible_session_id() == source, pilot, description="repeat return"
             )

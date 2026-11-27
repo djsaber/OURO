@@ -51,7 +51,7 @@ async def test_rapid_session_node_navigation_loads_only_settled_target(
             app.action_session_node_right()
             assert panel.selected_session_id == child_id
             await asyncio.sleep(0)
-            app.action_main_session()
+            app.action_session_node_left()
             assert panel.selected_session_id == root_id
             await asyncio.sleep(0)
         if finish_at_child:
@@ -87,7 +87,7 @@ async def test_input_waiting_on_a_command_returns_to_its_full_draft_after_child_
             assert app._visible_session_id() == child_id
         await wait_for_worker_group(app, pilot, group="composer-input")
         assert composer.input_content.is_empty
-        app.action_main_session()
+        app.action_session_node_left()
         await wait_for_worker_group(app, pilot, group="navigation")
         assert composer.input_content == InputContent(
             text="Next\nReview",
@@ -181,7 +181,7 @@ async def test_return_to_visible_session_discards_inflight_load_without_reloadin
         try:
             app.action_session_node_right()
             await wait_for_events(entered, pilot=pilot, description="prepared child load")
-            app.action_main_session()
+            app.action_session_node_left()
         finally:
             release.set()
             await wait_for_worker_group(app, pilot, group="navigation")
@@ -304,9 +304,9 @@ async def test_late_child_load_cannot_replace_latest_target_or_interrupt_runs_an
         composer.load_text("Edited while switching")
         await pilot.pause()
         for _ in range(5):
-            app.action_session_node_last()
-            app.action_main_session()
-        app.action_session_node_last()
+            app.action_session_node_right()
+            app.action_session_node_left()
+        app.action_session_node_right()
         assert app._visible_session_id() == root_id
         assert not composer.disabled
         release.set()
@@ -333,7 +333,7 @@ async def test_late_child_load_cannot_replace_latest_target_or_interrupt_runs_an
             description="all Agent runs complete after rapid navigation",
         )
         assert app._visible_session_id() == second_id
-        app.action_main_session()
+        app._navigate_to_session_node(root_id)
         await wait_for_worker_group(app, pilot, group="navigation")
         assert app._visible_session_id() == root_id
         assert composer.text == "Edited while switching"

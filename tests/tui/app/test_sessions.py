@@ -952,7 +952,7 @@ async def test_action_menu_executes_new_session_and_help_shortcuts_in_context(
         assert shortcuts["Alt+A"] == "cycle tool approval"
         assert shortcuts["Tab"] == "focus / switch menu domain"
         assert shortcuts["Alt+← / Alt+→"] == "previous / next session node"
-        assert shortcuts["Alt+↑ / Alt+↓"] == "main / last node"
+        assert shortcuts["Alt+↑ / Alt+↓"] == "previous / next user message or approval page"
         assert shortcuts["Ctrl+Enter"] == "new line"
         assert shortcuts["Ctrl+G"] == "guide current task"
         assert shortcuts["Ctrl+S"] == "skills"

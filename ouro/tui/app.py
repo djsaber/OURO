@@ -379,25 +379,21 @@ class OuroTuiApp(App[int]):
             priority=True,
         ),
         Binding(
-            "alt+pageup",
+            "alt+up",
             "previous_user_message",
             "Previous user message",
             show=False,
-            priority=True,
         ),
         Binding(
-            "alt+pagedown",
+            "alt+down",
             "next_user_message",
             "Next user message",
             show=False,
-            priority=True,
         ),
         Binding(
             "alt+left", "session_node_left", "Previous session node", show=False, priority=True
         ),
         Binding("alt+right", "session_node_right", "Next session node", show=False, priority=True),
-        Binding("alt+up", "main_session", "Main session", show=False, priority=True),
-        Binding("alt+down", "session_node_last", "Last session node", show=False, priority=True),
         Binding(
             "ctrl+c",
             "copy_or_abort",
@@ -531,6 +527,7 @@ class OuroTuiApp(App[int]):
         self._activity_override: str | None = None
         self._continuing_session = False
         self._visible_read_only = False
+        self._visible_is_side = False
         self._visible_agent: AgentTreeNode | None = None
         self._observation_subscription: SessionObservation | None = None
         self._agent_tree_subscription: AgentTreeSubscription | None = None
@@ -1184,22 +1181,22 @@ class OuroTuiApp(App[int]):
         )
         return tuple(self._agent_nodes.values())
 
-    def _sync_session_navigation_panel(self) -> None:
+    def _sync_session_navigation_panel(self, visible_session_id: str | None = None) -> None:
         if self._host_closing or not self.query(SessionNavigationPanel):
             return
         panel = self.query_one(SessionNavigationPanel)
         source = self._navigation_source
         panel.set_nodes(
             main_session_id=source.session_id if source else self._agent_root_session_id,
-            subagents=self._agent_nodes.values(),
+            subagents=() if self._visible_is_side else self._agent_nodes.values(),
             main_status=source.status if source else self._agent_root_status,
-            side_sessions=self._side_sessions,
+            side_sessions=() if self._visible_read_only else self._side_sessions,
         )
         panel.display = (
             bool(panel.visible_related_session_ids)
             or not self.query_one(WelcomePanel).welcome_active
         )
-        visible_session_id = self._visible_session_id()
+        visible_session_id = visible_session_id or self._visible_session_id()
         if visible_session_id is not None:
             panel.set_current_session(visible_session_id)
 
@@ -3387,6 +3384,7 @@ class OuroTuiApp(App[int]):
                 self._history_request = None
                 self._history_load_failed = False
                 self._visible_read_only = False
+                self._visible_is_side = False
                 self._visible_agent = None
                 self.query_one(Composer).set_class(False, "read-only-session")
                 self._interaction = None
@@ -3428,16 +3426,10 @@ class OuroTuiApp(App[int]):
         self._request_menu_navigation(_MENU_SESSIONS)
 
     def action_session_node_left(self) -> None:
-        self._navigate_session_node("left")
+        self._navigate_session_node(-1)
 
     def action_session_node_right(self) -> None:
-        self._navigate_session_node("right")
-
-    def action_main_session(self) -> None:
-        self._navigate_session_node("main")
-
-    def action_session_node_last(self) -> None:
-        self._navigate_session_node("last")
+        self._navigate_session_node(1)
 
     def on_session_navigation_panel_navigation_requested(
         self,
@@ -3470,12 +3462,15 @@ class OuroTuiApp(App[int]):
         if not panel.display:
             return
         panel.begin_navigation()
-        self._request_session_switch(panel.select_session(session_id))
+        target = panel.select_session(session_id)
+        if target is None and any(
+            node.session_id == session_id for node in self._agent_nodes.values()
+        ):
+            # A side conversation can open its hidden subagent from the transcript.
+            target = session_id
+        self._request_session_switch(target)
 
-    def _navigate_session_node(
-        self,
-        direction: Literal["left", "right", "main", "last"],
-    ) -> None:
+    def _navigate_session_node(self, offset: int) -> None:
         if (
             self._host_closing
             or len(self.screen_stack) > 1
@@ -3488,15 +3483,7 @@ class OuroTuiApp(App[int]):
         if not self._session_switch_in_progress:
             panel.end_navigation()
         panel.begin_navigation()
-        if direction == "left":
-            target_session_id = panel.select_relative(-1)
-        elif direction == "right":
-            target_session_id = panel.select_relative(1)
-        elif direction == "main":
-            target_session_id = panel.select_main()
-        else:
-            target_session_id = panel.select_last_node()
-        self._request_session_switch(target_session_id)
+        self._request_session_switch(panel.select_relative(offset))
 
     @property
     def _session_switch_in_progress(self) -> bool:
@@ -4209,11 +4196,12 @@ class OuroTuiApp(App[int]):
                         and selection is not None
                     ):
                         self._restore_input_draft(session.session_id, retain=side_switch)
+                    self._visible_is_side = session.context_source_session_id is not None
                     self._visible_read_only = read_only
                     self._session_status_harness_version = session.harness_version
                     self._visible_agent = agent
                     composer.set_class(read_only, "read-only-session")
-                    self.query_one(SessionNavigationPanel).set_current_session(session.session_id)
+                    self._sync_session_navigation_panel(session.session_id)
                     self._projection = None
                     self._interaction = None
                     self._sync_interaction(None)

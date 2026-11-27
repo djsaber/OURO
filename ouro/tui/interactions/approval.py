@@ -21,6 +21,8 @@ class ApprovalPanel(Vertical):
     can_focus = True
     can_focus_children = False
     BINDINGS = [
+        Binding("alt+up", "page_up", show=False),
+        Binding("alt+down", "page_down", show=False),
         Binding("up", "previous_option", show=False),
         Binding("down", "next_option", show=False),
         Binding("enter", "accept", "Choose", show=False),
@@ -32,6 +34,12 @@ class ApprovalPanel(Vertical):
         self._title = Static(id=title_id, classes="approval-title")
         self._controls = Static(id=controls_id, classes="approval-controls")
         self._cursor = 0
+
+    def action_page_up(self) -> None:
+        self.scroll_page_up(animate=False)
+
+    def action_page_down(self) -> None:
+        self.scroll_page_down(animate=False)
 
     def action_previous_option(self) -> None:
         self._move_approval_cursor(-1)

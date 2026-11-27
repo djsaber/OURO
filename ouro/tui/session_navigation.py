@@ -152,13 +152,6 @@ class SessionNavigationPanel(Static):
         index = min(max(index + offset, 0), len(session_ids) - 1)
         return self._select(session_ids[index])
 
-    def select_main(self) -> str | None:
-        return self._select(self._main_session_id)
-
-    def select_last_node(self) -> str | None:
-        nodes = self._node_ids
-        return self._select(nodes[-1] if nodes else None)
-
     def select_session(self, session_id: str) -> str | None:
         if session_id not in self._node_ids:
             return None

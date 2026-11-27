@@ -216,7 +216,7 @@ async def test_session_node_navigation_finishes_current_load_before_latest_targe
 
         app.post_message(events.Key("alt+right", None))
         await asyncio.wait_for(child_started.wait(), timeout=2)
-        app.post_message(events.Key("alt+up", None))
+        app.post_message(events.Key("alt+left", None))
         await pilot.pause()
 
         assert main_started.is_set() is False
