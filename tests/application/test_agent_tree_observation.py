@@ -2,17 +2,92 @@ from __future__ import annotations
 
 import asyncio
 import threading
+from unittest.mock import Mock
 
 import pytest
 
 from ouro.application.agents.tree import AgentTreeProjector
 from ouro.application.contracts.agents import SpawnAgentRequest
+from ouro.core.agents import AgentDefinition, DelegationRecord
+from ouro.core.approvals import ApprovalRecord
 from ouro.core.errors import PersistenceError, SessionNotFoundError
-from ouro.core.state import SessionRecord
+from ouro.core.state import RunRecord, SessionRecord
+from ouro.core.tool_batches import ToolBatchCall, ToolCallBatchRecord
+from ouro.core.tool_facts import ToolCallRecord
+from ouro.core.tools import ToolCallRequest, ToolResult
+from ouro.sessions import sqlite_facts
+from ouro.sessions.backends.files.store import LocalSessionStore
 from ouro.sessions.backends.sqlite.store import SQLiteSessionStore
 from tests.application.test_agents import _services
 from tests.application.test_session_event_following import supervisor_for
-from tests.tool_batches import seed_spawn_request
+from tests.tool_batches import persist_tool_batch, seed_spawn_request
+
+
+@pytest.mark.parametrize("backend", ["files", "sqlite"])
+def test_pending_interactions_read_only_waiting_calls(tmp_path, backend, monkeypatch):
+    store = (
+        LocalSessionStore(tmp_path) if backend == "files" else SQLiteSessionStore(tmp_path / "db")
+    )
+    store.initialize()
+    for identity in ("root", "child"):
+        store.create_session(SessionRecord(session_id=identity))
+    run = RunRecord(session_id="child", status="waiting_approval")
+    approval = ApprovalRecord(session_id="child", run_id=run.run_id, tool_call_id="pending")
+    calls = [
+        ToolBatchCall(
+            request=ToolCallRequest(id=str(i), name="Read"),
+            status="completed",
+            result=ToolResult(tool_call_id=str(i), tool_name="Read", content="x" * 65536),
+        )
+        for i in range(3)
+    ]
+    calls.append(
+        ToolBatchCall(
+            request=ToolCallRequest(id="pending", name="Write", arguments={"body": "x" * 65536}),
+            status="awaiting_approval",
+            approval=approval,
+        )
+    )
+    persist_tool_batch(
+        store, run, ToolCallBatchRecord(turn_id="turn", assistant_message_id="request", calls=calls)
+    )
+    store.create_delegation(
+        DelegationRecord(
+            idempotency_key="pending",
+            root_session_id="root",
+            parent_session_id="root",
+            parent_run_id="parent",
+            child_session_id="child",
+            current_child_run_id=run.run_id,
+            task_description="Review",
+            prompt_digest="digest",
+            definition=AgentDefinition(agent_id="reader", name="Reader", description="Read"),
+        )
+    )
+    reads = Mock(wraps=store)
+    tree = AgentTreeProjector(store=reads, runtime=Mock(activity=lambda _: None))
+    decoded_sizes = []
+    decode = sqlite_facts.decode_versioned_record_json
+
+    def measure(record_type, payload, *, label):
+        record = decode(record_type, payload, label=label)
+        if record_type is ToolCallRecord:
+            decoded_sizes.append(len(record.request.arguments.get("body", "")))
+        return record
+
+    monkeypatch.setattr(sqlite_facts, "decode_versioned_record_json", measure)
+    for query, size in (
+        (lambda: tree.snapshot("root").nodes[0].pending_interactions, 0),
+        (lambda: tree.interactions("root"), 65536),
+    ):
+        decoded_sizes.clear()
+        reads.reset_mock()
+        assert [item.request_id for item in query()] == [approval.approval_id]
+        assert decoded_sizes == [size]
+        assert reads.load_tool_call_state.call_count == 4
+        assert reads.load_tool_call.call_count == 1
+        reads.load_tool_call_start.assert_not_called()
+        reads.load_tool_outcome.assert_not_called()
 
 
 @pytest.mark.parametrize("already_observing", [False, True])

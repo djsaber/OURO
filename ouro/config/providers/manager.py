@@ -114,8 +114,10 @@ class ProviderConfigManager:
     def resolve_runtime_options(
         self,
         runtime_options: ProviderRuntimeOptions,
+        *,
+        snapshot: ProviderConfigSnapshot | None = None,
     ) -> ProviderRuntimeOptions:
-        snapshot = self.snapshot()
+        snapshot = snapshot or self.snapshot()
         providers = {provider.provider_id: provider for provider in snapshot.providers}
 
         requested_id = runtime_options.provider_id

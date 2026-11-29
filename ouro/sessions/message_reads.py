@@ -6,13 +6,27 @@ import sqlite3
 from collections import Counter
 from collections.abc import Iterable, Iterator
 from itertools import batched
+from pathlib import Path
 
+from ouro.core.content import media_resource_ids
 from ouro.core.inputs import InputRecord
 from ouro.core.message_content import materialize_owned_message
 from ouro.core.messages import MessageRecord
 from ouro.core.tool_facts import ToolCallRecord, ToolOutcomeRecord
+from ouro.resources.files import require_readable_resource
 from ouro.sessions.sqlite_facts import read_selected
 from ouro.sessions.sqlite_inputs import read_inputs
+from ouro.sessions.sqlite_resources import read_reference
+
+
+def check_referenced_media(
+    connection: sqlite3.Connection,
+    session_id: str,
+    directory: Path,
+    messages: Iterable[MessageRecord],
+) -> None:
+    for identity in media_resource_ids(block for message in messages for block in message.content):
+        require_readable_resource(directory, read_reference(connection, session_id, identity))
 
 
 def _messages_with_inputs(

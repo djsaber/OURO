@@ -193,9 +193,17 @@ class LocalSessionStore:
     def create_session(self, session: SessionRecord) -> None:
         self.create_session_snapshot(session, [])
 
-    def load_tool_call(self, session_id: str, identity: ToolCallIdentity) -> ToolCallRecord | None:
+    def load_tool_call(
+        self, session_id: str, identity: ToolCallIdentity, *, include_arguments: bool = True
+    ) -> ToolCallRecord | None:
         with self.session_read(session_id) as reader:
-            return sqlite_facts.read_fact(reader.connection(), session_id, identity, ToolCallRecord)
+            return sqlite_facts.read_fact(
+                reader.connection(),
+                session_id,
+                identity,
+                ToolCallRecord,
+                include_arguments=include_arguments,
+            )
 
     def load_tool_call_start(
         self, session_id: str, identity: ToolCallIdentity, attempt: int
@@ -1165,6 +1173,7 @@ class LocalSessionStore:
         *,
         after_sequence: int,
         limit: int,
+        include_media: bool = True,
     ) -> tuple[list[MessageRecord], bool]:
         with self.session_read(session_id) as reader:
             row = (
@@ -1183,6 +1192,7 @@ class LocalSessionStore:
                 session_id=session_id,
                 cursor=row[0],
                 limit=limit,
+                include_media=include_media,
             )
             return messages, cursor is not None
 

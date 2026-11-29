@@ -956,7 +956,6 @@ class OuroTuiApp(App[int]):
 
     def _apply_bootstrap(self, bootstrap: TuiBootstrap) -> None:
         self._models = bootstrap.models
-        self._sessions = bootstrap.sessions
         self._active_model = _status_model_label(bootstrap.current_model)
         status_line = self.query_one(StatusLine)
         status_line.set_model(self._active_model)

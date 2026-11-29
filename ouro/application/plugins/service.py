@@ -242,7 +242,7 @@ class PluginService:
                 and manifest.configuration.schema_path is not None
             ) or bool(declared_credential_slots(manifest))
             installs = [
-                self._install_view(item, record)
+                self._install_view(item, summary)
                 for item in sorted(
                     record.installs,
                     key=lambda item: (SemVer.parse(item.manifest.version), item.package_digest),
@@ -833,10 +833,7 @@ class PluginService:
             plugin_id=installed.plugin_id,
             name=installed.manifest.name,
             author=installed.manifest.author,
-            icon=_icon_data_url(
-                self.store.package_path(installed.plugin_id, installed.package_digest),
-                installed.manifest.icon,
-            ),
+            icon=self._installed_icon(installed),
             version=installed.version,
             package_digest=installed.package_digest,
             status=self._status(record, state=state),
@@ -915,21 +912,27 @@ class PluginService:
         if self.builtin_plugins.get(plugin_id) is not None:
             raise PluginOperationNotAllowedError(f"cannot {operation} builtin plugin: {plugin_id}")
 
-    def _install_view(self, installed: InstalledPlugin, record: PluginRecord) -> PluginInstallView:
+    def _installed_icon(self, installed: InstalledPlugin) -> str | None:
+        return _icon_data_url(
+            self.store.package_path(installed.plugin_id, installed.package_digest),
+            installed.manifest.icon,
+        )
+
+    def _install_view(
+        self, installed: InstalledPlugin, summary: PluginSummary
+    ) -> PluginInstallView:
+        selected = installed.package_digest == summary.package_digest
         provenance = installed.provenance
         return PluginInstallView(
             plugin_id=installed.plugin_id,
             name=installed.manifest.name,
             author=installed.manifest.author,
-            icon=_icon_data_url(
-                self.store.package_path(installed.plugin_id, installed.package_digest),
-                installed.manifest.icon,
-            ),
+            icon=summary.icon if selected else self._installed_icon(installed),
             version=installed.version,
             package_digest=installed.package_digest,
             runtime_kind=installed.manifest.runtime.kind,
             plugin_class="user",
-            selected=record.activation.selected_digest == installed.package_digest,
+            selected=selected,
             provenance=PluginProvenanceView(
                 source_kind=provenance.source_kind,
                 public_source=provenance.public_source,

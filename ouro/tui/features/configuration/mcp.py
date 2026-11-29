@@ -91,7 +91,7 @@ class MCPConfigurationScreen(EditableChoiceScreen):
             self._refresh(selected)
             return
         if selected == "mcp-save" and self._editing_value is None:
-            self._submit()
+            self._submit_draft(self._draft)
             return
         await super()._select_choice(selected)
 
@@ -108,13 +108,6 @@ class MCPConfigurationScreen(EditableChoiceScreen):
 
     def _refresh(self, selected: str) -> None:
         self._replace_choices(self._mcp_choices(), selected=selected)
-
-    def _submit(self) -> None:
-        try:
-            draft = self._draft()
-        except ValueError:
-            return
-        self.dismiss(draft)  # type: ignore[arg-type]
 
     def _draft(self) -> TuiMCPServerConfiguration:
         name = self._values["mcp-name"]
@@ -167,15 +160,8 @@ class MCPConfigurationScreen(EditableChoiceScreen):
             ),
         )
 
-    def _validation_error(self) -> str:
-        try:
-            self._draft()
-        except ValueError as exc:
-            return str(exc)
-        return ""
-
     def _mcp_choices(self) -> tuple[Choice, ...]:
-        error = self._validation_error()
+        error = self._draft_error(self._draft)
         existing = self._existing
         preserved = theme_for(self).inline_separator.join(("Configured", "preserved"))
         return (

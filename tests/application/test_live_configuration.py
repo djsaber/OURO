@@ -1,3 +1,4 @@
+import asyncio
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
@@ -9,6 +10,7 @@ from ouro.application.models.catalog import RuntimeAdapterCatalog, available_mod
 from ouro.core.errors import ConfigError
 from ouro.core.provider import ModelMetadata
 from ouro.local_configuration import build_local_configuration
+from tests.tui.test_history_commands import application_at
 
 
 @pytest.mark.parametrize("existing", [False, True])
@@ -29,6 +31,7 @@ async def test_configuration_compensates_failed_activation_without_a_host(
     reconcile = AsyncMock(side_effect=[RuntimeError("activation failed"), None])
     service = LiveConfigurationService(
         configuration,
+        mcp_edit_lock=asyncio.Lock(),
         reconcile_mcp=reconcile,
         refresh_skills=AsyncMock(),
         available_skills=AsyncMock(return_value=()),
@@ -47,6 +50,110 @@ async def test_configuration_compensates_failed_activation_without_a_host(
         assert restored.env == {"TOKEN": "secret"}
 
 
+@pytest.mark.parametrize(
+    ("existing", "later_name", "expected"),
+    [(True, None, "Original"), (True, "Later", "Later"), (False, None, "Changed")],
+)
+async def test_failed_mcp_activation_preserves_another_writers_save(
+    tmp_path, existing, later_name, expected
+):
+    configuration = build_local_configuration(tmp_path)
+    offline = build_local_configuration(tmp_path)
+    original = (
+        offline.save_mcp_server(None, MCPServerConfigInput(name="Original", command="python"))
+        if existing
+        else None
+    )
+    applying = asyncio.Event()
+    resume = asyncio.Event()
+    applied = []
+
+    async def reconcile(config):
+        applied.append(config)
+        if len(applied) == 1:
+            applying.set()
+            await resume.wait()
+            raise RuntimeError("activation failed")
+
+    service = LiveConfigurationService(
+        configuration,
+        mcp_edit_lock=asyncio.Lock(),
+        reconcile_mcp=reconcile,
+        refresh_skills=AsyncMock(),
+        available_skills=AsyncMock(),
+    )
+    saving = asyncio.create_task(
+        service.save_mcp_configuration(
+            original.server_id if original else None,
+            MCPServerConfigInput(name="Changed", command="python"),
+        )
+    )
+    await applying.wait()
+    update = MCPServerConfigInput(timeout_seconds=90)
+    if later_name:
+        update = update.model_copy(update={"name": later_name})
+    try:
+        offline.save_mcp_server(applied[0].server_id, update)
+    finally:
+        resume.set()
+    with pytest.raises(RuntimeError, match="activation failed"):
+        await saving
+    current = offline.mcp.get(applied[0].server_id)
+    assert current is not None
+    assert current.name == expected
+    assert current.timeout_seconds == 90
+    assert applied[-1] == current
+
+
+@pytest.mark.parametrize("cancel_disable", [False, True])
+async def test_live_mcp_edits_settle_with_their_runtime(tmp_path, monkeypatch, cancel_disable):
+    config = build_local_configuration(tmp_path)
+    server = config.save_mcp_server(None, MCPServerConfigInput(name="Local", command="python"))
+    app = application_at(tmp_path)
+    manager = app.mcp.manager
+    manager.configure(config.mcp.get(server.server_id))
+    stopping, resume = asyncio.Event(), asyncio.Event()
+    stop = manager.stop
+
+    async def held_stop(server_id):
+        stopping.set()
+        await resume.wait()
+        return await stop(server_id)
+
+    async def inline(operation, *args):
+        return operation(*args)
+
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(manager, "stop", held_stop)
+            # Only the connection stop should suspend in this interleaving.
+            patch.setattr(asyncio, "to_thread", inline)
+            disabling = asyncio.create_task(
+                app.configuration_changes(config).set_mcp_enabled(server.server_id, enabled=False)
+            )
+            await asyncio.wait_for(stopping.wait(), 5)
+            if cancel_disable:
+                disabling.cancel()
+                resume.set()
+                with pytest.raises(asyncio.CancelledError):
+                    await disabling
+            else:
+                enabling = asyncio.create_task(
+                    app.configuration_changes(config).set_mcp_enabled(
+                        server.server_id, enabled=True
+                    ),
+                    eager_start=True,
+                )
+                resume.set()
+                await asyncio.gather(disabling, enabling)
+        saved = config.mcp.get(server.server_id)
+        assert saved.enabled == (not cancel_disable)
+        assert manager.get(server.server_id).config == saved
+    finally:
+        resume.set()
+        await app.close()
+
+
 async def test_configuration_compensates_failed_skill_refresh_without_a_host(
     tmp_path: Path,
 ) -> None:
@@ -54,6 +161,7 @@ async def test_configuration_compensates_failed_skill_refresh_without_a_host(
     before = configuration.skill_policy()
     service = LiveConfigurationService(
         configuration,
+        mcp_edit_lock=asyncio.Lock(),
         reconcile_mcp=AsyncMock(),
         refresh_skills=AsyncMock(side_effect=RuntimeError("refresh failed")),
         available_skills=AsyncMock(return_value=()),
@@ -71,6 +179,7 @@ async def test_compaction_adapter_failure_preserves_persisted_configuration(tmp_
     before = configuration.compaction_config()
     service = LiveConfigurationService(
         configuration,
+        mcp_edit_lock=asyncio.Lock(),
         reconcile_mcp=AsyncMock(),
         refresh_skills=AsyncMock(),
         available_skills=AsyncMock(return_value=()),

@@ -4,6 +4,7 @@ import asyncio
 from collections.abc import Awaitable, Callable, Mapping
 
 from ouro.application.configuration.facade import ConfigurationFacade
+from ouro.application.configuration.views import mcp_server_view
 from ouro.application.contracts.configuration import (
     CompactionConfigInput,
     CompactionConfigView,
@@ -13,8 +14,10 @@ from ouro.application.contracts.configuration import (
     SkillPolicyView,
 )
 from ouro.application.models.catalog import RuntimeAdapterCatalog
+from ouro.core.cancellation import settle_owned_tasks
 from ouro.core.errors import ConfigError
 from ouro.core.reasoning import resolve_reasoning
+from ouro.mcp.configuration import MCPServerConfigUpdate
 from ouro.mcp.models import MCPServerConfig
 from ouro.skills.models import SkillMetadata
 
@@ -26,11 +29,13 @@ class LiveConfigurationService:
         self,
         configuration: ConfigurationFacade,
         *,
+        mcp_edit_lock: asyncio.Lock,
         reconcile_mcp: Callable[[MCPServerConfig], Awaitable[object]],
         refresh_skills: Callable[[tuple[SkillMetadata, ...]], Awaitable[None]],
         available_skills: Callable[[], Awaitable[tuple[SkillMetadata, ...]]],
     ) -> None:
         self.configuration = configuration
+        self._mcp_edit_lock = mcp_edit_lock
         self._reconcile_mcp = reconcile_mcp
         self._refresh_skills = refresh_skills
         self._available_skills = available_skills
@@ -63,72 +68,45 @@ class LiveConfigurationService:
         *,
         enabled: bool,
     ) -> MCPServerConfigView:
-        configuration = self.configuration
-        previous = await asyncio.to_thread(configuration.mcp_server, server_id)
-        if previous.enabled == enabled:
-            return previous
-
-        def update() -> tuple[MCPServerConfigView, MCPServerConfig]:
-            saved = configuration.save_mcp_server(
-                server_id,
-                MCPServerConfigInput(enabled=enabled),
-            )
-            config = configuration.mcp.get(server_id)
-            assert config is not None
-            return saved, config
-
-        saved, config = await asyncio.to_thread(update)
-        try:
-            await self._reconcile_mcp(config)
-        except Exception:
-            await asyncio.to_thread(
-                configuration.save_mcp_server,
-                server_id,
-                MCPServerConfigInput(enabled=previous.enabled),
-            )
-            restored = configuration.mcp.get(server_id)
-            assert restored is not None
-            await self._reconcile_mcp(restored)
-            raise
-        return saved
-
-    async def save_mcp_configuration(
-        self,
-        server_id: str | None,
-        update: MCPServerConfigInput,
-    ) -> MCPServerConfigView:
-        configuration = self.configuration
-        previous = (
-            await asyncio.to_thread(configuration.mcp.get, server_id)
-            if server_id is not None
-            else None
+        return await self._save_mcp(
+            server_id, MCPServerConfigUpdate(enabled=enabled), reapply=False
         )
 
-        def save() -> tuple[MCPServerConfigView, MCPServerConfig]:
-            saved = configuration.save_mcp_server(server_id, update)
-            config = configuration.mcp.get(saved.server_id)
-            assert config is not None
-            return saved, config
+    async def save_mcp_configuration(
+        self, server_id: str | None, update: MCPServerConfigInput
+    ) -> MCPServerConfigView:
+        change = MCPServerConfigUpdate.model_validate(update.model_dump(exclude_unset=True))
+        return await self._save_mcp(server_id, change, reapply=True)
 
-        saved, config = await asyncio.to_thread(save)
+    async def _save_mcp(
+        self, server_id: str | None, change: MCPServerConfigUpdate, *, reapply: bool
+    ) -> MCPServerConfigView:
+        async with self._mcp_edit_lock:
+            task = asyncio.create_task(self._apply_mcp_update(server_id, change, reapply=reapply))
+            cancelled = await settle_owned_tasks(task)
+            result = task.result()
+            if cancelled:
+                raise asyncio.CancelledError
+            return result
+
+    async def _apply_mcp_update(
+        self, server_id: str | None, change: MCPServerConfigUpdate, *, reapply: bool
+    ) -> MCPServerConfigView:
+        previous, saved = await asyncio.to_thread(
+            self.configuration.mcp.update_with_previous, server_id, change
+        )
+        if not reapply and previous == saved:
+            return mcp_server_view(saved)
         try:
-            await self._reconcile_mcp(config)
+            await self._reconcile_mcp(saved)
         except Exception:
-            if previous is None:
-                await asyncio.to_thread(configuration.remove_mcp_server, saved.server_id)
-                raise
-            await asyncio.to_thread(
-                configuration.save_mcp_server,
-                previous.server_id,
-                MCPServerConfigInput.model_validate(
-                    previous.model_dump(mode="python", exclude={"server_id", "metadata"})
-                ),
+            restored = await asyncio.to_thread(
+                self.configuration.mcp.restore_update, previous, saved
             )
-            restored = configuration.mcp.get(previous.server_id)
-            assert restored is not None
-            await self._reconcile_mcp(restored)
+            if restored is not None:
+                await self._reconcile_mcp(restored)
             raise
-        return saved
+        return mcp_server_view(saved)
 
     async def update_skill_discovery(
         self,

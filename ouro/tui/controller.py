@@ -318,9 +318,7 @@ class TuiController:
         return TuiBootstrap(
             models=models,
             current_model=current_model,
-            sessions=(),
             startup_report=self._application.startup_report,
-            mcp_servers=mcp_servers,
             system_status=replace(status, task_counts=counts, task_error=error),
         )
 

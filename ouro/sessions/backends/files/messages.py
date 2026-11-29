@@ -19,7 +19,7 @@ from ouro.resources.files import read_resource_content
 from ouro.resources.media import materialize_message_media
 from ouro.sessions import sqlite_facts, sqlite_resources
 from ouro.sessions.backends.files.message_locations import FileMessageIndex, FileMessageReference
-from ouro.sessions.message_reads import resolve_messages
+from ouro.sessions.message_reads import check_referenced_media, resolve_messages
 from ouro.sessions.sqlite_inputs import read_input
 
 
@@ -244,6 +244,7 @@ class FileMessageRecords:
         session_id: str,
         cursor: int,
         limit: int,
+        include_media: bool = True,
     ) -> tuple[list[MessageRecord], int | None]:
         path = directory / "messages.jsonl"
         try:
@@ -261,7 +262,13 @@ class FileMessageRecords:
                     if raw.strip():
                         records.append(self.entry(raw, session_id=session_id))
                 position = stream.tell()
-                records = self.materialize_many(directory, records, connection=connection)
+                records = self.materialize_many(
+                    directory, records, connection=connection, include_media=include_media
+                )
+                if not include_media:
+                    check_referenced_media(
+                        connection, session_id, directory / "resources" / "files", records
+                    )
             return records, position if position < size else None
         except (OSError, ValueError) as exc:
             raise PersistenceError(f"could not read message page from {path}: {exc}") from exc

@@ -125,7 +125,7 @@ class CompactionConfigurationScreen(EditableChoiceScreen):
             self._refresh(selected)
             return
         if selected == "compaction-save":
-            self._submit()
+            self._submit_draft(self._draft)
             return
         await super()._select_choice(selected)
 
@@ -180,13 +180,6 @@ class CompactionConfigurationScreen(EditableChoiceScreen):
             )
         return tuple(choices)
 
-    def _submit(self) -> None:
-        try:
-            draft = self._draft()
-        except ValueError:
-            return
-        self.dismiss(draft)  # type: ignore[arg-type]
-
     def _draft(self) -> TuiCompactionConfiguration:
         strategy = self._values["compaction-strategy"]
         fallback = self._values["compaction-fallback"]
@@ -221,20 +214,13 @@ class CompactionConfigurationScreen(EditableChoiceScreen):
             reasoning=_reasoning_request(self._values["compaction-reasoning"]),
         )
 
-    def _validation_error(self) -> str:
-        try:
-            self._draft()
-        except ValueError as exc:
-            return str(exc)
-        return ""
-
     def _compaction_choices(self) -> tuple[Choice, ...]:
         model_key = self._values["compaction-model"]
         configured = self._model(model_key)
         reasoning_disabled = (
             configured is not None and configured.reasoning.activation == "unsupported"
         )
-        error = self._validation_error()
+        error = self._draft_error(self._draft)
         fallback = self._values["compaction-fallback"]
         return (
             Choice(

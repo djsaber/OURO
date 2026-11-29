@@ -41,7 +41,9 @@ def _source_messages(
     store: SessionRepository, source_id: str, after: int
 ) -> Iterator[MessageRecord]:
     while True:
-        page, more = store.load_messages_after(source_id, after_sequence=after, limit=64)
+        page, more = store.load_messages_after(
+            source_id, after_sequence=after, limit=64, include_media=False
+        )
         yield from page
         if not more:
             return

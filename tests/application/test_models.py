@@ -1,8 +1,11 @@
 import asyncio
 import threading
+from unittest.mock import Mock
 
 import pytest
 
+from ouro.application.models.catalog import SessionModels
+from ouro.application.sessions.service import SessionService
 from ouro.config import ProviderConfigManager, ProviderRuntimeOptions
 from ouro.core.adapter import RuntimeAdapter
 from ouro.core.errors import ConfigError
@@ -10,6 +13,7 @@ from ouro.core.provider import ModelMetadata
 from ouro.local_configuration import ConfiguredModelCatalog
 from ouro.providers import FauxProvider, build_runtime_adapter
 from ouro.providers.openai_responses.adapter import OpenAIResponsesProvider
+from ouro.sessions.backends.files.store import LocalSessionStore
 
 
 def _add_provider(configs, display_name, **options):
@@ -152,6 +156,37 @@ async def test_nondefault_inline_key_change_rebuilds_adapter_despite_redacted_re
         await catalog.close()
 
 
+async def test_session_binding_reads_one_route_snapshot_per_request(tmp_path, monkeypatch):
+    configs = ProviderConfigManager(tmp_path)
+    provider_id = _add_provider(
+        configs, "Service", provider_type="openai", base_url="https://model.example/v1"
+    )
+    endpoint_id = _add_endpoint(configs, provider_id, "model")
+    route = _key(provider_id, endpoint_id)
+    build = Mock(wraps=build_runtime_adapter)
+    catalog = ConfiguredModelCatalog(configs, adapter_builder=build)
+    store = LocalSessionStore(tmp_path)
+    store.initialize()
+    sessions = SessionService(store)
+    session = sessions.create(current_model=route).session
+    models = SessionModels(catalog, store, sessions)
+    reads = Mock(wraps=configs._file.read)
+    monkeypatch.setattr(configs._file, "read", reads)
+    try:
+        for total in (1, 2):
+            record, adapter = models.bind_session(session.session_id)
+            assert record.current_model == route
+            assert adapter.model.endpoint_id == endpoint_id
+            assert reads.call_count == total
+            assert build.call_count == 1
+        for lookup in (catalog.resolve, catalog.adapter_for):
+            with pytest.raises(ConfigError, match="model selector is required"):
+                lookup(" ")
+        assert reads.call_count == 2
+    finally:
+        await catalog.close()
+
+
 async def test_concurrent_model_resolution_publishes_one_owned_adapter(tmp_path):
     configs = ProviderConfigManager(tmp_path)
     provider_id = _add_provider(
@@ -250,6 +285,11 @@ def test_configured_model_catalog_lists_enabled_endpoints_and_builds_adapter(
     )
 
     assert [model.key for model in catalog.list_models()] == sorted([fast_key, smart_key])
+    assert catalog.adapter_for("faux/faux") is default_adapter
+    with pytest.raises(ConfigError, match="model not found"):
+        ConfiguredModelCatalog(configs, adapter_builder=build_runtime_adapter).adapter_for(
+            "faux/faux"
+        )
     assert catalog.resolve(smart_key).key == smart_key
     assert catalog.resolve(smart_key).provider_display_name == "OpenAI"
     assert catalog.resolve(smart_key).display_name == "Smart"

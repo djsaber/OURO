@@ -81,6 +81,33 @@ def test_configuration_and_projection_imports_do_not_load_optional_runtimes(modu
     )
 
 
+def test_local_application_runs_without_the_tui(tmp_path):
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+import asyncio
+import sys
+
+for name in ("ouro.tui", "textual", "rich"):
+    sys.modules[name] = None
+from ouro.local_application import LocalApplication
+
+async def run():
+    async with LocalApplication.build(sys.argv[1]) as application:
+        result = await application.runtime.run("Hello")
+        assert result.run.status == "completed"
+
+asyncio.run(run())
+""",
+            str(tmp_path),
+        ],
+        check=True,
+        timeout=30,
+    )
+
+
 @pytest.mark.parametrize(
     "setup",
     ["import ouro.cli.main", "from ouro.tools import builtin_tools; builtin_tools()"],

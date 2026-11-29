@@ -8,9 +8,40 @@ import pytest
 from ouro.application.inputs.skills import SkillInvocationRequest
 from ouro.core import input_content
 from ouro.core.errors import SessionBranchError
-from ouro.core.messages import ImageContent
+from ouro.core.messages import ImageContent, MessageRecord
+from ouro.core.tools import ToolCallRequest
 from tests.application.test_skill_activations import CapturingProvider
+from tests.tool_batches import seed_tool_messages
 from tests.tui.test_history_commands import application_at
+
+
+@pytest.mark.parametrize("prompt", ["", "Read this"])
+async def test_branch_at_attachment_input_after_an_incomplete_exchange(tmp_path, prompt):
+    app = application_at(tmp_path / "home")
+    try:
+        session = app.runtime.create_session(workspace=tmp_path)
+        store = app.runtime.store
+        request = MessageRecord.text(
+            session_id=session.session_id, role="assistant", text="", sequence=1
+        )
+        request.tool_calls = [ToolCallRequest(id="unanswered", name="Read")]
+        seed_tool_messages(store, request, [])
+        store.append_message(request)
+        path = tmp_path / "notes.txt"
+        path.write_text("notes", encoding="utf-8")
+        attachment = input_content.InputFileReference(name=path.name, path=str(path))
+        await app.runtime.run(prompt, session_id=session.session_id, attachments=(attachment,))
+
+        messages = store.load_session(session.session_id).messages
+        receipt = next(message for message in messages if message.semantic_tag == "attachments")
+        branch = app.runtime.sessions.branch(session.session_id, receipt.message_id)
+        copied = store.load_session(branch.session.session_id).messages
+        assert branch.source_message_id == receipt.message_id
+        assert [m.metadata["source_message_id"] for m in copied] == [
+            m.message_id for m in messages[:-1]
+        ]
+    finally:
+        await app.close()
 
 
 @pytest.mark.parametrize("source_kind", ("upload", "reference"))

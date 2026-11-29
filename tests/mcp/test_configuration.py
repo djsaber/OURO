@@ -323,3 +323,19 @@ def test_runtime_resource_exposes_only_enabled_auto_start_configs(tmp_path) -> N
 def test_transport_configuration_is_strict(values, message) -> None:
     with pytest.raises(ValidationError, match=message):
         MCPServerConfig(server_id="test", name="Test", **values)
+
+
+@pytest.mark.parametrize("edit_connection", [False, True])
+def test_failed_transport_switch_restores_a_valid_connection(tmp_path, edit_connection):
+    store = MCPConfigStore(tmp_path)
+    original = store.update(None, MCPServerConfigUpdate(name="Server", command="python"))
+    before, saved = store.update_with_previous(
+        original.server_id, MCPServerConfigUpdate(transport="http", url="https://example.test")
+    )
+    later = MCPServerConfigUpdate(timeout_seconds=90)
+    if edit_connection:
+        later = later.model_copy(update={"headers": {"X-Test": "updated"}})
+    edited = store.update(original.server_id, later)
+    restored = store.restore_update(before, saved)
+    expected = edited if edit_connection else original.model_copy(update={"timeout_seconds": 90})
+    assert store.get(original.server_id) == restored == expected

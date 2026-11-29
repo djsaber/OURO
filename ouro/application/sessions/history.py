@@ -11,7 +11,11 @@ from ouro.core.context_selection import ContextSelection, MessageBoundary, valid
 from ouro.core.errors import CompactionStateError, SessionBranchError
 from ouro.core.harness import HarnessState, HarnessVersion
 from ouro.core.input_content import InputAttachment
-from ouro.core.message_frames import project_tool_exchanges
+from ouro.core.message_frames import (
+    complete_tool_exchange,
+    project_tool_exchanges,
+    tool_exchange_results,
+)
 from ouro.core.messages import MessageRecord
 from ouro.core.session_controls import SessionControlState
 from ouro.core.session_ports import SessionRepository
@@ -115,38 +119,41 @@ def select_branch_messages(
 ) -> tuple[list[MessageRecord], MessageRecord | None]:
     if requested_message_id is None:
         return [], None
-    requested_index = next(
-        (
-            index
-            for index, message in enumerate(messages)
-            if message.message_id == requested_message_id
-        ),
-        None,
-    )
-    if requested_index is None:
-        raise SessionBranchError(f"message not found in source session: {requested_message_id}")
-
-    source_message = messages[requested_index]
-    branch_end = requested_index
-    batch_id = source_message.metadata.get("session_input_batch_id")
-    if batch_id is not None:
-        while (
-            branch_end + 1 < len(messages)
-            and messages[branch_end + 1].metadata.get("session_input_batch_id") == batch_id
-        ):
-            branch_end += 1
-    for start, end, complete in _tool_exchange_ranges(messages):
-        if not start <= requested_index <= end:
+    exchanges = tool_exchange_results(messages)
+    selected = None
+    frame_end = 0
+    incomplete = False
+    previous = "none"
+    for index, message in enumerate(messages):
+        if message.message_id == requested_message_id:
+            selected = message
+        if message.tool_calls:
+            results = exchanges[index]
+            incomplete = incomplete or not complete_tool_exchange(message, results)
+            if results:
+                frame_end = max(frame_end, results[-1])
+        if index + 1 < len(messages):
+            following = messages[index + 1]
+            batch = following.metadata.get("session_input_batch_id")
+            if batch is not None:
+                continues = batch == message.metadata.get("session_input_batch_id")
+            else:
+                continues = incomplete and following.role in {"harness", "system", "tool_result"}
+            if continues:
+                frame_end = max(frame_end, index + 1)
+        if index < frame_end:
             continue
-        if not complete:
-            previous = messages[start - 1].message_id if start > 0 else "none"
-            raise SessionBranchError(
-                "branch point is inside an incomplete tool exchange; "
-                f"nearest previous legal message id: {previous}"
-            )
-        branch_end = end
-        break
-    return messages[: branch_end + 1], source_message
+        if selected is not None:
+            if incomplete:
+                raise SessionBranchError(
+                    "branch point is inside an incomplete tool exchange; "
+                    f"nearest previous legal message id: {previous}"
+                )
+            return messages[: index + 1], selected
+        if not incomplete:
+            previous = message.message_id
+        incomplete = False
+    raise SessionBranchError(f"message not found in source session: {requested_message_id}")
 
 
 def copy_branch_messages(
@@ -378,30 +385,3 @@ def apply_extension_branch_policies(
         for version in versions
     ]
     return retained, copied, identities
-
-
-def _tool_exchange_ranges(messages: list[MessageRecord]) -> list[tuple[int, int, bool]]:
-    ranges: list[tuple[int, int, bool]] = []
-    for index, message in enumerate(messages):
-        expected = _tool_call_ids(message)
-        if not expected:
-            continue
-        seen: set[str] = set()
-        end = index
-        cursor = index + 1
-        while cursor < len(messages) and messages[cursor].role == "tool_result":
-            result_ref = messages[cursor].tool_result
-            if result_ref is not None:
-                seen.add(result_ref.tool_call_id)
-            end = cursor
-            cursor += 1
-            if expected.issubset(seen):
-                break
-        ranges.append((index, end, expected.issubset(seen)))
-    return ranges
-
-
-def _tool_call_ids(message: MessageRecord) -> set[str]:
-    if message.role != "assistant":
-        return set()
-    return {call.id for call in message.tool_calls if call.id}

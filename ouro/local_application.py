@@ -73,7 +73,7 @@ from ouro.local_configuration import (
     build_local_configuration,
 )
 from ouro.local_providers import build_plugin_provider, unavailable_provider_binding
-from ouro.mcp import MCPRuntimeResource, MCPServerConfig, MCPServerRecord
+from ouro.mcp import MCPRuntimeResource, MCPServerRecord
 from ouro.plugins.installation.store import PluginPackageStore
 from ouro.plugins.lifecycle.runtime import PluginRuntimeResource
 from ouro.plugins.providers import ProviderBinder, ProviderBinding
@@ -164,6 +164,7 @@ class LocalApplication:
         self.models = runtime.session_models
         self.provider_auth = runtime.provider_auth
         self.mcp = mcp
+        self._mcp_edit_lock = asyncio.Lock()
         self.plugin_runtime = plugin_runtime
         self.plugins = plugins
         self.supervisor = supervisor or RuntimeSupervisor(runtime)
@@ -185,7 +186,8 @@ class LocalApplication:
     def configuration_changes(self, configuration: ConfigurationFacade) -> LiveConfigurationService:
         return LiveConfigurationService(
             configuration,
-            reconcile_mcp=self.reconcile_mcp_configuration,
+            mcp_edit_lock=self._mcp_edit_lock,
+            reconcile_mcp=self.mcp.reconcile_config,
             refresh_skills=self.refresh_skills,
             available_skills=self.runtime.available_skills,
         )
@@ -390,19 +392,6 @@ class LocalApplication:
 
     async def refresh_mcp_server_tools(self, server_id: str) -> MCPRuntimeServerView:
         return _mcp_runtime_server_view(await self.mcp.refresh_server_tools(server_id))
-
-    def apply_mcp_configuration(self, config: MCPServerConfig) -> MCPRuntimeServerView:
-        """Reconcile durable MCP configuration with the current process runtime."""
-
-        return _mcp_runtime_server_view(self.mcp.apply_config(config))
-
-    async def reconcile_mcp_configuration(
-        self,
-        config: MCPServerConfig,
-    ) -> MCPRuntimeServerView:
-        """Apply configuration that may change the live connection lifecycle."""
-
-        return _mcp_runtime_server_view(await self.mcp.reconcile_config(config))
 
     async def refresh_skills(self, skills: tuple[SkillMetadata, ...]) -> None:
         """Publish a new Host Skill baseline for subsequent Runs."""

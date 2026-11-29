@@ -14,13 +14,10 @@ class MessageTruncation(OuroModel):
     removed_count: int
 
 
-def project_tool_exchanges(
-    messages: Sequence[MessageRecord],
-) -> tuple[list[MessageRecord], tuple[str, ...]]:
-    """Keep each model call and its results contiguous, in recorded result order."""
-
+def tool_exchange_results(messages: Sequence[MessageRecord]) -> dict[int, list[int]]:
+    """Index each request and its matched result positions in recorded order."""
     pending: dict[tuple[str | None, str | None, str], int] = {}
-    batches: dict[int, list[MessageRecord]] = {}
+    batches: dict[int, list[int]] = {}
     for position, message in enumerate(messages):
         if message.tool_calls:
             batches[position] = []
@@ -29,21 +26,33 @@ def project_tool_exchanges(
         elif (result := message.tool_result) is not None and result.producer.kind == "model":
             owner = pending.pop((message.run_id, message.turn_id, result.tool_call_id), None)
             if owner is not None:
-                batches[owner].append(message)
+                batches[owner].append(position)
+    return batches
+
+
+def complete_tool_exchange(request: MessageRecord, results: Sequence[int]) -> bool:
+    return not request.metadata.get("incomplete") and len(results) == len(request.tool_calls)
+
+
+def project_tool_exchanges(
+    messages: Sequence[MessageRecord],
+) -> tuple[list[MessageRecord], tuple[str, ...]]:
+    """Keep each model call and its results contiguous, in recorded result order."""
+    batches = tool_exchange_results(messages)
     projected = []
-    included_results: set[str] = set()
+    included_results: set[int] = set()
     excluded = []
     for position, message in enumerate(messages):
         if message.tool_calls:
             batch = batches[position]
-            if message.metadata.get("incomplete") or len(batch) != len(message.tool_calls):
+            if not complete_tool_exchange(message, batch):
                 excluded.append(message.message_id)
                 continue
             projected.append(message)
-            projected.extend(batch)
-            included_results.update(result.message_id for result in batch)
+            projected.extend(messages[index] for index in batch)
+            included_results.update(batch)
         elif message.tool_result is not None and message.tool_result.producer.kind == "model":
-            if message.message_id not in included_results:
+            if position not in included_results:
                 excluded.append(message.message_id)
         else:
             projected.append(message)

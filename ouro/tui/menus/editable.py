@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Callable
 
 from rich.cells import get_character_cell_size
 from rich.text import Text
@@ -84,6 +84,21 @@ class EditableChoiceScreen(ChoiceScreen):
         self._edit_view_start = 0
         self._edit_cursor_visible = True
         self._edit_cursor_timer: Timer | None = None
+
+    @staticmethod
+    def _draft_error(build: Callable[[], object]) -> str:
+        try:
+            build()
+        except ValueError as exc:
+            return str(exc)
+        return ""
+
+    def _submit_draft(self, build: Callable[[], object]) -> None:
+        try:
+            draft = build()
+        except ValueError:
+            return
+        self.dismiss(draft)  # type: ignore[arg-type]
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         if action == "switch_domain" and self._editing_value is not None:

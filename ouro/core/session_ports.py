@@ -125,8 +125,10 @@ class ToolCallReader(ToolCallStateReader, Protocol):
     """Read the immutable and current facts for one native tool call or batch."""
 
     def load_tool_call(
-        self, session_id: str, identity: ToolCallIdentity
-    ) -> ToolCallRecord | None: ...
+        self, session_id: str, identity: ToolCallIdentity, *, include_arguments: bool = True
+    ) -> ToolCallRecord | None:
+        """Read an accepted Call, omitting its argument payload when requested."""
+        ...
 
     def load_tool_outcome(
         self, session_id: str, identity: ToolCallIdentity, attempt: int
@@ -164,8 +166,9 @@ class SessionObservationReader(PendingInputReader, ToolCallReader, Protocol):
         *,
         after_sequence: int,
         limit: int,
+        include_media: bool = True,
     ) -> tuple[list[MessageRecord], bool]:
-        """Read only the published message suffix in canonical Session order."""
+        """Read the published suffix in Session order, retaining media references when requested."""
         ...
 
     def load_observation_changes(

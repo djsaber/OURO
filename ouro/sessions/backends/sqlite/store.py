@@ -93,7 +93,7 @@ from ouro.sessions.catalog import (
 )
 from ouro.sessions.index import SessionIndex, invalid_session_index_entry
 from ouro.sessions.locks import SessionRunLock
-from ouro.sessions.message_reads import resolve_messages
+from ouro.sessions.message_reads import check_referenced_media, resolve_messages
 from ouro.sessions.portable import SessionBundle, populate_sessions
 from ouro.sessions.snapshots import prepare_session_snapshot
 from ouro.sessions.sqlite_compactions import insert_compaction
@@ -458,10 +458,18 @@ class SQLiteSessionStore:
     def create_session(self, session: SessionRecord) -> None:
         self.create_session_snapshot(session, [])
 
-    def load_tool_call(self, session_id: str, identity: ToolCallIdentity) -> ToolCallRecord | None:
+    def load_tool_call(
+        self, session_id: str, identity: ToolCallIdentity, *, include_arguments: bool = True
+    ) -> ToolCallRecord | None:
         with self._read_connection() as connection:
             require_session(connection, session_id)
-            return read_fact(connection, session_id, identity, ToolCallRecord)
+            return read_fact(
+                connection,
+                session_id,
+                identity,
+                ToolCallRecord,
+                include_arguments=include_arguments,
+            )
 
     def load_tool_call_start(
         self, session_id: str, identity: ToolCallIdentity, attempt: int
@@ -1311,6 +1319,7 @@ class SQLiteSessionStore:
         *,
         after_sequence: int,
         limit: int,
+        include_media: bool = True,
     ) -> tuple[list[MessageRecord], bool]:
         with self.session_read(session_id) as connection:
             rows = connection.execute(
@@ -1318,9 +1327,20 @@ class SQLiteSessionStore:
                 "AND sequence > ? ORDER BY sequence LIMIT ?",
                 (session_id, after_sequence, limit + 1),
             ).fetchall()
-            return self._materialize_messages(
-                connection, (row[0] for row in rows[:limit]), "observed messages"
-            ), len(rows) > limit
+            messages = self._materialize_messages(
+                connection,
+                (row[0] for row in rows[:limit]),
+                "observed messages",
+                include_media=include_media,
+            )
+            if not include_media:
+                check_referenced_media(
+                    connection,
+                    session_id,
+                    session_resource_directory(self.database.parent, session_id),
+                    messages,
+                )
+            return messages, len(rows) > limit
 
     def load_messages_page(
         self,

@@ -10,11 +10,12 @@ from threading import Event
 import pytest
 
 import ouro.application.inputs.files as file_inputs
+from ouro.application.inputs.source_history import freeze_source_history
 from ouro.application.runtime.service import RuntimeService
 from ouro.application.transfer.sessions import SessionTransferService
 from ouro.core.adapter import RuntimeAdapter
 from ouro.core.base import utc_now
-from ouro.core.content import MediaContent
+from ouro.core.content import ImageContent, MediaContent
 from ouro.core.context import ContextBuilder
 from ouro.core.context_selection import MessageBoundary
 from ouro.core.context_snapshots import ModelRequestHeader, RequestManifestRecord
@@ -255,6 +256,46 @@ async def test_runtime_does_not_read_media_excluded_from_the_final_request(
             assert base64.b64decode(media[0].uri.partition(",")[2]) == raw
     finally:
         await runtime.close()
+
+
+def test_side_history_checks_image_reference_without_reading_its_body(
+    services, tmp_path, monkeypatch
+):
+    store, _, resources, sessions = services
+    source = sessions.create().session.session_id
+    side = sessions.create_side_conversation(source).session.session_id
+    path = tmp_path / "image.png"
+    raw = b"\x89PNG\r\n\x1a\n" + bytes(1024 * 1024 - 8)
+    path.write_bytes(raw)
+    image = resources.import_resource(source, path).resource
+    block = ImageContent(media_type="image/png", resource_id=image.resource_id)
+    message = MessageRecord(session_id=source, role="assistant", content=[block])
+    store.append_message(message)
+    blob = resources.resource_path(source, image.resource_id)
+    reads = []
+    read_bytes = Path.read_bytes
+
+    def read(path):
+        content = read_bytes(path)
+        if path == blob:
+            reads.append(len(content))
+        return content
+
+    monkeypatch.setattr(Path, "read_bytes", read)
+    progress = freeze_source_history(store, side, input_budget=256)
+    assert [(entry.message_id, entry.text) for entry in progress.entries] == [
+        (message.message_id, "[assistant] [image]")
+    ]
+    assert reads == []
+    full, more = store.load_messages_after(source, after_sequence=0, limit=1)
+    assert not more and base64.b64decode(full[0].content[0].uri.split(",")[1]) == raw
+    assert reads == [len(raw)]
+    blob.write_bytes(b"short")
+    with pytest.raises(ResourceIntegrityError, match="size mismatch"):
+        freeze_source_history(store, side, input_budget=256)
+    blob.unlink()
+    with pytest.raises(ResourceIntegrityError, match="missing"):
+        freeze_source_history(store, side, input_budget=256)
 
 
 def test_missing_foreign_or_unpublished_media_is_rejected_before_message_commit(services, tmp_path):

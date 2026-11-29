@@ -36,6 +36,10 @@ Session workspace 不限制服务端访问范围。服务启动与工具调用�
 权限等业务字段；名称去除首尾空白后必须非空且唯一，按区分大小写的精确名称匹配。配置项中的 `server_id`
 字段不被接受。公开配置输出不包含内部 ID，且必须隐藏 inline credential；运行错误和 diagnostic 必须用已解析值脱敏。
 
+本地 Host 通过 `LocalApplication.configuration_changes(...)` 提交实时编辑。`set_mcp_enabled` 设置启停状态，`save_mcp_configuration` 保存并应用服务配置。
+同一 Host 依次完成写入和运行时应用。等待写入的编辑可以取消。写入开始后，Host 先完成应用或补偿，再把结果或取消状态返回给调用方。文件事务在运行时操作前结束。
+应用失败时只恢复仍为该次写后值的字段。切换传输时，彼此依赖的连接字段作为一组恢复。其他写者编辑过的新建服务继续保留。
+
 `MCPConfigStore.update` 接受类型化的 `MCPServerConfigUpdate`；内部 ID 为 `None` 时创建并分配 ID，
 否则只更新已有记录。`set_by_name` 在同一原子操作内按名称查找并创建或更新。两者负责完整候选校验、
 名称唯一性检查和单次持久化；校验失败不写入文件。集合更新采用整体替换语义，显式空集合表示清空；

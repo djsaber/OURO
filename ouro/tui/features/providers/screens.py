@@ -160,7 +160,7 @@ class ProviderConfigurationScreen(CredentialEditableChoiceScreen):
 
     async def _select_choice(self, selected: str) -> None:
         if selected == "provider-save" and self._editing_value is None:
-            self._submit()
+            self._submit_draft(self._draft)
             return
         await super()._select_choice(selected)
 
@@ -196,13 +196,6 @@ class ProviderConfigurationScreen(CredentialEditableChoiceScreen):
         normalized = value.strip()
         self._values[field_id] = normalized
         return self._provider_choices()
-
-    def _submit(self) -> None:
-        try:
-            draft = self._draft()
-        except ValueError:
-            return
-        self.dismiss(draft)  # type: ignore[arg-type]
 
     def _draft(self) -> TuiProviderConfiguration:
         display_name = self._values["provider-display-name"]
@@ -249,19 +242,12 @@ class ProviderConfigurationScreen(CredentialEditableChoiceScreen):
             auth_driver=self._auth_driver,
         )
 
-    def _validation_error(self) -> str:
-        try:
-            self._draft()
-        except ValueError as exc:
-            return str(exc)
-        return ""
-
     def _provider_choices(self) -> tuple[Choice, ...]:
         theme = theme_for(self)
         api_key = self._values["provider-api-key"]
         edit = self._credential_value("provider-credential")
         assert edit is not None
-        error = self._validation_error()
+        error = self._draft_error(self._draft)
         credential_choices = (
             (
                 Choice(
@@ -456,7 +442,7 @@ class EndpointConfigurationScreen(EditableChoiceScreen):
             await self._select_reasoning_summary()
             return
         if selected == "endpoint-save" and self._editing_value is None:
-            self._submit()
+            self._submit_draft(self._draft)
             return
         await super()._select_choice(selected)
 
@@ -599,13 +585,6 @@ class EndpointConfigurationScreen(EditableChoiceScreen):
         self._values[field_id] = value.strip()
         return self._endpoint_choices()
 
-    def _submit(self) -> None:
-        try:
-            draft = self._draft()
-        except ValueError:
-            return
-        self.dismiss(draft)  # type: ignore[arg-type]
-
     def _draft(self) -> TuiEndpointConfiguration:
         display_name = self._values["endpoint-display-name"]
         model_id = self._values["endpoint-model-id"]
@@ -668,15 +647,8 @@ class EndpointConfigurationScreen(EditableChoiceScreen):
             ),
         )
 
-    def _validation_error(self) -> str:
-        try:
-            self._draft()
-        except ValueError as exc:
-            return str(exc)
-        return ""
-
     def _endpoint_choices(self) -> tuple[Choice, ...]:
-        error = self._validation_error()
+        error = self._draft_error(self._draft)
         summary_label = self._reasoning_summary_label()
 
         return (

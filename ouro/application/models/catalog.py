@@ -244,19 +244,16 @@ class SessionModels:
     ) -> tuple[SessionRecord, RuntimeAdapter]:
         with self.store.session_mutation(session_id):
             latest = self.store.load_session_record(session_id)
-            selection = self.catalog.resolve(
+            adapter = self.catalog.adapter_for(
                 latest.current_model or self.catalog.default_model().key
             )
-            adapter = self._bind_reasoning(
-                self.catalog.adapter_for(selection.key),
-                latest.reasoning_request,
-                selection.key,
-            )
-            if latest.current_model == selection.key:
+            key = model_route_key(adapter.model)
+            adapter = self._bind_reasoning(adapter, latest.reasoning_request, key)
+            if latest.current_model == key:
                 return latest, adapter
             session = latest.model_copy(
                 update={
-                    "current_model": selection.key,
+                    "current_model": key,
                     "updated_at": utc_now(),
                     "last_activity_at": utc_now(),
                 }

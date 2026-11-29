@@ -102,6 +102,17 @@ def read_resource_content(directory: Path, record: ResourceRecord) -> bytes:
     return content
 
 
+def require_readable_resource(directory: Path, record: ResourceRecord) -> None:
+    """Verify the selected file can be opened at its published size without loading its body."""
+    try:
+        with checked_file(directory, record).open("rb") as stream:
+            size = os.fstat(stream.fileno()).st_size
+    except FileNotFoundError as exc:
+        raise ResourceIntegrityError(f"resource file is missing: {record.resource_id}") from exc
+    if size != record.size:
+        raise ResourceIntegrityError(f"resource size mismatch: {record.resource_id}")
+
+
 def require_published_resource(directory: Path, record: ResourceRecord) -> None:
     try:
         if checked_file(directory, record).stat().st_size == record.size:

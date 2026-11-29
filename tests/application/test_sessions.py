@@ -757,57 +757,47 @@ def test_catalog_marks_incompatible_session_record_as_unsupported_version(tmp_pa
     assert entry.health == "unsupported_version"
 
 
-def test_branch_remaps_messages_and_expands_complete_tool_exchange(tmp_path) -> None:
+@pytest.mark.parametrize("selected", [1, 2, 3])
+def test_branch_remaps_messages_and_expands_complete_tool_exchange(tmp_path, selected) -> None:
     store, sessions = _service(tmp_path)
     source = sessions.create(title="Tool task").session
-    user = MessageRecord.text(
-        session_id=source.session_id,
-        run_id="run_source",
-        role="user",
-        text="read it",
-        sequence=1,
-    )
-    assistant = MessageRecord.text(
-        session_id=source.session_id,
-        run_id="run_source",
-        role="assistant",
-        text="",
-        sequence=2,
-    ).model_copy(update={"tool_calls": [ToolCallRequest(id="call_1", name="Read")]})
-    result = MessageRecord.text(
-        session_id=source.session_id,
-        run_id="run_source",
-        role="tool_result",
-        text="contents",
-        sequence=3,
-    ).model_copy(
-        update={"tool_result": ToolResultReference(tool_call_id="call_1", tool_name="Read")}
-    )
-    seed_tool_messages(store, assistant, [result])
-    for message in (user, assistant, result):
-        store.append_message(message)
-    canonical = store.load_session(source.session_id).session
-    store.save_session(
-        canonical.model_copy(update={"message_count": 3, "last_message_id": result.message_id})
-    )
 
-    branch = sessions.branch(source.session_id, assistant.message_id)
-    branch_snapshot = store.load_session(branch.session.session_id)
-    source_snapshot = store.load_session(source.session_id)
+    def message(role, sequence, text):
+        return MessageRecord.text(
+            session_id=source.session_id,
+            run_id="run_source",
+            role=role,
+            sequence=sequence,
+            text=text,
+        )
 
-    assert branch.session.parent_session_id == source.session_id
-    assert branch.session.root_session_id == source.session_id
-    assert branch.session.forked_from_message_id == assistant.message_id
+    def result(identity, sequence):
+        return message("tool_result", sequence, identity).model_copy(
+            update={"tool_result": ToolResultReference(tool_call_id=identity, tool_name="Read")}
+        )
+
+    assistant = message("assistant", 2, "").model_copy(
+        update={
+            "tool_calls": [ToolCallRequest(id=identity, name="Read") for identity in ("a", "b")]
+        }
+    )
+    first, last = result("b", 3), result("a", 5)
+    seed_tool_messages(store, assistant, [first, last])
+    history = [message("user", 1, "read"), assistant, first, message("harness", 4, "state"), last]
+    for record in history:
+        store.append_message(record)
+
+    branch = sessions.branch(source.session_id, history[selected].message_id)
+    copied = store.load_session(branch.session.session_id).messages
+    assert branch.session.parent_session_id == branch.session.root_session_id == source.session_id
     assert branch.session.title == source.title
-    assert len(branch_snapshot.messages) == 3
-    assert [message.sequence for message in branch_snapshot.messages] == [1, 2, 3]
-    assert all(message.run_id is None for message in branch_snapshot.messages)
-    assert branch_snapshot.messages[1].metadata["source_message_id"] == assistant.message_id
-    assert branch.message_id_map[assistant.message_id] == branch_snapshot.messages[1].message_id
-    assert [message.message_id for message in source_snapshot.messages] == [
-        user.message_id,
-        assistant.message_id,
-        result.message_id,
+    assert branch.session.forked_from_message_id == history[selected].message_id
+    assert [m.metadata["source_message_id"] for m in copied] == [m.message_id for m in history]
+    assert [m.sequence for m in copied] == [1, 2, 3, 4, 5]
+    assert all(m.run_id is None and m.turn_id is None for m in copied)
+    assert [branch.message_id_map[m.message_id] for m in history] == [m.message_id for m in copied]
+    assert [m.message_id for m in store.load_session(source.session_id).messages] == [
+        m.message_id for m in history
     ]
 
 
@@ -871,6 +861,15 @@ def test_branch_rejects_incomplete_tool_exchange_and_reports_previous_boundary(t
 
     with pytest.raises(SessionBranchError, match=user.message_id):
         sessions.branch(source.session_id, assistant.message_id)
+
+    following = MessageRecord.text(
+        session_id=source.session_id, role="user", text="new turn", sequence=3
+    )
+    store.append_message(following)
+    assert (
+        sessions.branch(source.session_id, following.message_id).session.forked_from_message_id
+        == following.message_id
+    )
 
 
 @pytest.mark.parametrize("backend", ("files", "sqlite"))

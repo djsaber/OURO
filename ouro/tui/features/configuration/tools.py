@@ -115,7 +115,7 @@ class ToolConfigurationScreen(EditableChoiceScreen):
             self._refresh(selected)
             return
         if self._editing_value is None and selected == "tool-config-save":
-            self._submit()
+            self._submit_draft(self._draft)
             return
         await super()._select_choice(selected)
 
@@ -135,22 +135,8 @@ class ToolConfigurationScreen(EditableChoiceScreen):
             max_output_chars=positive_int(self._values["tool-max-output"], "Max output characters"),
         )
 
-    def _validation_error(self) -> str:
-        try:
-            self._draft()
-        except ValueError as exc:
-            return str(exc)
-        return ""
-
-    def _submit(self) -> None:
-        try:
-            draft = self._draft()
-        except ValueError:
-            return
-        self.dismiss(draft)  # type: ignore[arg-type]
-
     def _tool_choices(self) -> tuple[Choice, ...]:
-        error = self._validation_error()
+        error = self._draft_error(self._draft)
         return (
             Choice(
                 "tool-execution-mode",

@@ -16,7 +16,10 @@ from ouro.config import (
     CompactionConfigManager,
     PermissionConfigManager,
     PromptConfigManager,
+    ProviderConfig,
     ProviderConfigManager,
+    ProviderConfigSnapshot,
+    ProviderEndpointConfig,
     ProviderRuntimeOptions,
     ProviderTemplateStore,
     QueuedInputConfig,
@@ -167,6 +170,21 @@ class RuntimeConfigurationResolver:
         return self._providers.require_default_route()
 
 
+def _endpoint_model(provider: ProviderConfig, endpoint: ProviderEndpointConfig) -> AvailableModel:
+    return AvailableModel(
+        key=f"{provider.provider_id}/{endpoint.endpoint_id}",
+        provider_id=provider.provider_id,
+        provider_display_name=provider.display_name,
+        endpoint_id=endpoint.endpoint_id,
+        model_id=endpoint.model_id,
+        display_name=endpoint.display_name,
+        temperature=endpoint.temperature,
+        context_window=endpoint.context_window,
+        max_output_tokens=endpoint.max_output_tokens,
+        reasoning=endpoint.reasoning.capability,
+    )
+
+
 class ConfiguredModelCatalog:
     """Expose enabled configured endpoints as durable session model routes."""
 
@@ -216,26 +234,15 @@ class ConfiguredModelCatalog:
         )
 
     def list_models(self) -> list[AvailableModel]:
-        models: list[AvailableModel] = []
-        for provider in self._configs.snapshot(include_builtin=False).providers:
-            if not provider.enabled:
-                continue
-            for endpoint in provider.endpoints:
-                models.append(
-                    AvailableModel(
-                        key=f"{provider.provider_id}/{endpoint.endpoint_id}",
-                        provider_id=provider.provider_id,
-                        provider_display_name=provider.display_name,
-                        endpoint_id=endpoint.endpoint_id,
-                        model_id=endpoint.model_id,
-                        display_name=endpoint.display_name,
-                        temperature=endpoint.temperature,
-                        context_window=endpoint.context_window,
-                        max_output_tokens=endpoint.max_output_tokens,
-                        reasoning=endpoint.reasoning.capability,
-                    )
-                )
-        return sorted(models, key=lambda item: item.key)
+        return sorted(
+            (
+                _endpoint_model(provider, endpoint)
+                for provider in self._configs.snapshot(include_builtin=False).providers
+                if provider.enabled
+                for endpoint in provider.endpoints
+            ),
+            key=lambda model: model.key,
+        )
 
     def default_model(self) -> AvailableModel:
         """Resolve the default route from current configuration.
@@ -272,19 +279,30 @@ class ConfiguredModelCatalog:
         return f"{provider.provider_id}/{provider.default_endpoint}"
 
     def resolve(self, selector: str) -> AvailableModel:
-        normalized = selector.strip()
-        if not normalized:
-            raise ConfigError("model selector is required")
-        models = self.list_models()
-        exact = next((model for model in models if model.key == normalized), None)
-        if exact is not None:
-            return exact
-
-        if self._default_adapter is not None:
-            runtime_default = available_model(self._default_adapter.model)
-            if normalized == runtime_default.key:
-                return runtime_default
+        key = selector.strip()
+        if configured := self._configured_endpoint(key):
+            _, provider, endpoint = configured
+            return _endpoint_model(provider, endpoint)
+        if startup := self._startup_for(key):
+            return available_model(startup.model)
         raise ConfigError(f"model not found: {selector}")
+
+    def _configured_endpoint(
+        self, key: str, *, include_builtin: bool = False
+    ) -> tuple[ProviderConfigSnapshot, ProviderConfig, ProviderEndpointConfig] | None:
+        if not key:
+            raise ConfigError("model selector is required")
+        snapshot = self._configs.snapshot(include_builtin=include_builtin)
+        provider_id, _, endpoint_id = key.partition("/")
+        for provider in snapshot.providers:
+            if provider.provider_id == provider_id and provider.enabled and endpoint_id:
+                if (endpoint := provider.endpoint(endpoint_id)) is not None:
+                    return snapshot, provider, endpoint
+        return None
+
+    def _startup_for(self, key: str) -> RuntimeAdapter | None:
+        startup = self._default_adapter
+        return startup if startup is not None and key == model_route_key(startup.model) else None
 
     def adapter_for(self, selector: str) -> RuntimeAdapter:
         # Session request preparation can run on different worker threads. Publish
@@ -295,41 +313,38 @@ class ConfiguredModelCatalog:
             return self._adapter_for(selector)
 
     def _adapter_for(self, selector: str) -> RuntimeAdapter:
-        model = self.resolve(selector)
-        if (
-            self._default_adapter is not None
-            and not self._default_is_configured
-            and model.key == model_route_key(self._default_adapter.model)
-        ):
-            return self._default_adapter
-        provider = self._configs.get_provider(model.provider_id)
-        endpoint = (
-            provider.endpoint(model.endpoint_id)
-            if provider is not None and provider.enabled
-            else None
-        )
-        if endpoint is None:
-            raise ConfigError(f"model endpoint is unavailable: {model.key}")
-        options = self._options_for(model.provider_id, model.endpoint_id)
+        route = selector.strip()
+        startup = self._startup_for(route)
+        configured = self._configured_endpoint(route, include_builtin=startup is not None)
+        if startup is not None and not self._default_is_configured:
+            return startup
+        if configured is None:
+            if startup is not None:
+                raise ConfigError(f"model endpoint is unavailable: {route}")
+            raise ConfigError(f"model not found: {selector}")
+        snapshot, provider, endpoint = configured
+        options = self._options_for(provider.provider_id, endpoint.endpoint_id, snapshot)
         key = _options_key(options)
-        cached = self._configured_adapters.get(model.key)
+        cached = self._configured_adapters.get(route)
         if cached is not None and cached[0] == key:
             return cached[1]
         adapter = self._adapter_builder(options)
         if cached is not None:
             self._retired_adapters.append(cached[1])
-        self._configured_adapters[model.key] = (key, adapter)
+        self._configured_adapters[route] = (key, adapter)
         return adapter
 
-    def _options_for(self, provider_id: str, endpoint_id: str) -> ProviderRuntimeOptions:
+    def _options_for(
+        self, provider_id: str, endpoint_id: str, snapshot: ProviderConfigSnapshot | None = None
+    ) -> ProviderRuntimeOptions:
         overrides = (
             self._default_overrides
-            if self._default_adapter is not None
-            and f"{provider_id}/{endpoint_id}" == model_route_key(self._default_adapter.model)
+            if self._startup_for(f"{provider_id}/{endpoint_id}") is not None
             else ProviderRuntimeOptions()
         )
         return self._configs.resolve_runtime_options(
-            overrides.model_copy(update={"provider_id": provider_id, "endpoint_id": endpoint_id})
+            overrides.model_copy(update={"provider_id": provider_id, "endpoint_id": endpoint_id}),
+            snapshot=snapshot,
         )
 
     async def close(self) -> None:

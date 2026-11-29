@@ -73,17 +73,62 @@ class MCPConfigStore:
         name = name.strip()
         return next((config for config in servers.values() if config.name == name), None)
 
-    @atomic_config_update
-    def update(
-        self,
-        server_id: str | None,
-        update: MCPServerConfigUpdate,
-    ) -> MCPServerConfig:
-        """Create with an allocated identity, or update an existing internal identity."""
+    def update(self, server_id: str | None, update: MCPServerConfigUpdate) -> MCPServerConfig:
+        return self.update_with_previous(server_id, update)[1]
 
+    @atomic_config_update
+    def update_with_previous(
+        self, server_id: str | None, update: MCPServerConfigUpdate
+    ) -> tuple[MCPServerConfig | None, MCPServerConfig]:
         raw = self._file.read()
         servers = self._servers_from_raw(raw)
-        return self._save(raw, servers, server_id, update)
+        previous = servers.get(server_id) if server_id is not None else None
+        return previous, self._save(raw, servers, server_id, update)
+
+    @atomic_config_update
+    def restore_update(
+        self, previous: MCPServerConfig | None, saved: MCPServerConfig
+    ) -> MCPServerConfig | None:
+        """Undo only values still owned by a failed live configuration change."""
+        raw = self._file.read()
+        servers = self._servers_from_raw(raw)
+        current = servers.get(saved.server_id)
+        if current is None:
+            return None
+        if previous is None:
+            if current != saved:
+                return current
+            del servers[saved.server_id]
+            self._write(raw, servers)
+            return None
+
+        restore = {
+            key: value
+            for key, value in previous.model_dump().items()
+            if value != getattr(saved, key) and getattr(current, key) == getattr(saved, key)
+        }
+        connection = {
+            "transport",
+            "url",
+            "headers",
+            "command",
+            "args",
+            "env",
+            "cwd",
+            "credential_refs",
+        }
+        if (previous.transport != saved.transport or current.transport != saved.transport) and any(
+            getattr(current, key) != getattr(saved, key) for key in connection
+        ):
+            for key in connection:
+                restore.pop(key, None)
+        if "name" in restore and self._find_by_name(servers, previous.name) is not None:
+            del restore["name"]
+        if not restore:
+            return current
+        return self._save(
+            raw, servers, saved.server_id, MCPServerConfigUpdate.model_validate(restore)
+        )
 
     @atomic_config_update
     def set_by_name(self, name: str, update: MCPServerConfigUpdate) -> MCPServerConfig:
@@ -129,6 +174,8 @@ class MCPConfigStore:
             config = MCPServerConfig.model_validate(payload)
         except ValidationError as exc:
             raise ConfigError(f"invalid MCP server config: {_validation_summary(exc)}") from exc
+        if config == servers.get(server_id):
+            return config
         servers[server_id] = config
         self._write(raw, servers)
         return config

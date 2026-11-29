@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterator
 from typing import Protocol
 
 from ouro.application.contracts.agents import (
@@ -14,14 +14,14 @@ from ouro.application.contracts.agents import (
 )
 from ouro.application.contracts.base import Diagnostic
 from ouro.application.contracts.execution import RuntimeActivitySnapshot, RuntimeNotification
-from ouro.application.runs.tool_batches import load_batch_states, load_tool_batch
+from ouro.application.runs.tool_batches import load_batch_call, load_batch_states
 from ouro.application.usage import UsageService
 from ouro.core.agents import DelegationRecord
 from ouro.core.callbacks import run_blocking
-from ouro.core.errors import SessionNotFoundError
+from ouro.core.errors import PersistenceError, SessionNotFoundError
 from ouro.core.session_ports import SessionStore
 from ouro.core.state import RunRecord
-from ouro.core.tool_batches import ToolBatchCall, ToolCallBatchRecord
+from ouro.core.tool_batches import ToolBatchHead, ToolCallState
 
 _RELATION_EVENT_TYPES = frozenset(
     {
@@ -161,15 +161,11 @@ class AgentTreeProjector:
     def interactions(self, root_session_id: str) -> tuple[AgentInteractionView, ...]:
         interactions: list[AgentInteractionView] = []
         for relation in self.store.list_delegations(root_session_id):
-            batch = self._current_child_batch(relation)
-            if batch is None:
-                continue
-            for call in batch.calls:
-                summary = self._interaction_summary(call, batch)
+            for batch, state in self._pending_child_states(relation):
+                call = load_batch_call(self.store, state.session_id, state.identity, state=state)
+                summary = self._interaction_summary(state, call.request.name, batch)
                 if summary is None:
                     continue
-                assert relation.child_session_id is not None
-                assert relation.current_child_run_id is not None
                 interactions.append(
                     AgentInteractionView(
                         kind=summary.kind,
@@ -177,9 +173,9 @@ class AgentTreeProjector:
                         agent_id=relation.agent_id,
                         agent_name=relation.definition.name,
                         task_description=relation.task_description,
-                        child_session_id=relation.child_session_id,
-                        child_run_id=relation.current_child_run_id,
-                        question=call.question(relation.current_child_run_id, batch.batch_id)
+                        child_session_id=state.session_id,
+                        child_run_id=state.identity.run_id,
+                        question=call.question(state.identity.run_id, batch.batch_id)
                         if call.status == "waiting_user"
                         else None,
                         tool_call_id=summary.tool_call_id,
@@ -236,49 +232,51 @@ class AgentTreeProjector:
         self,
         relation: DelegationRecord,
     ) -> tuple[AgentInteractionSummary, ...]:
-        batch = self._current_child_batch(relation)
-        if batch is None:
-            return ()
-        return tuple(
-            summary
-            for call in batch.calls
-            if (summary := self._interaction_summary(call, batch)) is not None
-        )
-
-    def _current_child_batch(
-        self,
-        relation: DelegationRecord,
-    ) -> ToolCallBatchRecord | None:
-        if relation.child_session_id is None or relation.current_child_run_id is None:
-            return None
-        try:
-            run = self.store.load_run(
-                relation.child_session_id,
-                relation.current_child_run_id,
+        summaries = []
+        for batch, state in self._pending_child_states(relation):
+            call = self.store.load_tool_call(
+                state.session_id, state.identity, include_arguments=False
             )
-        except FileNotFoundError:
-            return None
-        return load_tool_batch(self.store, run)
+            if call is None:
+                raise PersistenceError("active batch references a missing Call")
+            summary = self._interaction_summary(state, call.request.name, batch)
+            if summary is not None:
+                summaries.append(summary)
+        return tuple(summaries)
+
+    def _pending_child_states(
+        self, relation: DelegationRecord
+    ) -> Iterator[tuple[ToolBatchHead, ToolCallState]]:
+        if relation.child_session_id is None or relation.current_child_run_id is None:
+            return
+        with self.store.session_read(relation.child_session_id):
+            try:
+                run = self.store.load_run(relation.child_session_id, relation.current_child_run_id)
+            except FileNotFoundError:
+                return
+            if run.active_tool_batch is not None:
+                for state in load_batch_states(self.store, run):
+                    if state.status in ("awaiting_approval", "waiting_user"):
+                        yield run.active_tool_batch, state
 
     @staticmethod
     def _interaction_summary(
-        call: ToolBatchCall,
-        batch: ToolCallBatchRecord,
+        call: ToolCallState, tool_name: str, batch: ToolBatchHead
     ) -> AgentInteractionSummary | None:
         if call.status == "awaiting_approval" and call.approval is not None:
             return AgentInteractionSummary(
                 kind="approval",
-                tool_call_id=call.request.id,
-                tool_name=call.request.name,
+                tool_call_id=call.identity.tool_call_id,
+                tool_name=tool_name,
                 request_id=call.approval.approval_id,
                 requested_at=call.approval.requested_at,
             )
         if call.status == "waiting_user" and call.input_request is not None:
             return AgentInteractionSummary(
                 kind="user_input",
-                tool_call_id=call.request.id,
-                tool_name=call.request.name,
-                request_id=f"{batch.batch_id}/{call.request.id}",
+                tool_call_id=call.identity.tool_call_id,
+                tool_name=tool_name,
+                request_id=f"{batch.batch_id}/{call.identity.tool_call_id}",
                 requested_at=batch.updated_at,
             )
         return None

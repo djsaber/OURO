@@ -554,10 +554,8 @@ async def test_controller_start_defers_session_catalog_until_requested(
 
     monkeypatch.setattr(application.runtime.sessions, "catalog", unexpected_catalog)
 
-    bootstrap = await controller.start()
-
     try:
-        assert bootstrap.sessions == ()
+        await controller.start()
     finally:
         await controller.close()
 
@@ -1306,7 +1304,7 @@ async def test_controller_rolls_back_mcp_save_when_runtime_reconciliation_fails(
         configuration=configuration,
     )
     await controller.start()
-    reconcile = application.reconcile_mcp_configuration
+    reconcile = application.mcp.reconcile_config
     attempts = 0
 
     async def fail_first(config):
@@ -1316,7 +1314,7 @@ async def test_controller_rolls_back_mcp_save_when_runtime_reconciliation_fails(
             raise RuntimeError("Cannot reconcile")
         return await reconcile(config)
 
-    monkeypatch.setattr(application, "reconcile_mcp_configuration", fail_first)
+    monkeypatch.setattr(application.mcp, "reconcile_config", fail_first)
     draft = TuiMCPServerConfiguration(
         server_id=previous.server_id if previous is not None else None,
         name="Changed",

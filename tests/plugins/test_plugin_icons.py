@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import json
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 from PIL import Image
@@ -10,6 +11,7 @@ from PIL import Image
 from ouro.application.plugins.service import PluginService
 from ouro.cli.main import main
 from ouro.plugins.builtin import BuiltinPluginDefinition, BuiltinPluginRegistry
+from ouro.plugins.installation.icons import read_plugin_icon
 from ouro.plugins.installation.package import validate_plugin_package
 from ouro.plugins.installation.paths import PluginPackageError
 from ouro.plugins.installation.store import PluginPackageStore
@@ -52,7 +54,12 @@ async def test_queries_embed_icons_for_selected_and_candidate_packages(tmp_path)
     summary = service.list()[0]
     assert summary.icon == first_icon
     assert summary.status == "disabled"
-    detail = service.show(first.plugin_id)
+    with patch("ouro.application.plugins.service.read_plugin_icon", wraps=read_plugin_icon) as read:
+        detail = service.show(first.plugin_id)
+    assert sorted(call.args[0] for call in read.call_args_list) == sorted(
+        service.store.package_path(first.plugin_id, digest)
+        for digest in (first.package_digest, second.package_digest)
+    )
     assert json.loads(detail.model_dump_json())["icon"] == first_icon
     assert {item.package_digest: item.icon for item in detail.installs} == {
         first.package_digest: first_icon,

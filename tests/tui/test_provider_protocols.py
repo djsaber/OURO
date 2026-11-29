@@ -72,7 +72,10 @@ async def test_endpoint_media_toggles_use_shared_configuration_validation(tmp_pa
         other = EndpointConfigurationScreen(facade.provider(responses_id))
         other._values["endpoint-model-id"] = "image-only"
         other._capabilities["endpoint-audio-input"] = True
-        assert "does not support audio input" in other._validation_error()
+        save = next(
+            choice for choice in other._endpoint_choices() if choice.value == "endpoint-save"
+        )
+        assert save.disabled and "does not support audio input" in save.trailing
 
 
 async def test_header_editor_preserves_secrets_and_explicitly_replaces_or_clears(tmp_path):
@@ -114,8 +117,11 @@ async def test_header_editor_preserves_secrets_and_explicitly_replaces_or_clears
         await app._controller.update_provider(provider_id, screen._draft())
         configured = configs.get_provider(provider_id)
         assert configured is not None and configured.headers == {}
-        await screen._save_field("provider-headers", '{"X":{"source":"context","key":"unknown"}}')
-        assert screen._validation_error()
+        choices = await screen._save_field(
+            "provider-headers", '{"X":{"source":"context","key":"unknown"}}'
+        )
+        save = next(choice for choice in choices if choice.value == "provider-save")
+        assert save.disabled and save.trailing
 
 
 async def select_choice(app, pilot, value):

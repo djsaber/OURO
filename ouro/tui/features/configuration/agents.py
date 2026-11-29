@@ -87,7 +87,7 @@ class AgentDispatchPolicyScreen(EditableChoiceScreen):
             self._refresh(selected)
             return
         if selected == "agent-policy-save":
-            self._submit()
+            self._submit_draft(self._draft)
             return
         await super()._select_choice(selected)
 
@@ -112,13 +112,6 @@ class AgentDispatchPolicyScreen(EditableChoiceScreen):
     def _refresh(self, selected: str) -> None:
         self._replace_choices(self._policy_choices(), selected=selected)
 
-    def _submit(self) -> None:
-        try:
-            draft = self._draft()
-        except ValueError:
-            return
-        self.dismiss(draft)  # type: ignore[arg-type]
-
     def _draft(self) -> TuiAgentRuntimeConfiguration:
         if not self._allowed_model_keys:
             raise ValueError("At least one allowed model is required")
@@ -140,13 +133,6 @@ class AgentDispatchPolicyScreen(EditableChoiceScreen):
             allow_mcp=self._toggles["agent-policy-mcp"],
         )
 
-    def _validation_error(self) -> str:
-        try:
-            self._draft()
-        except ValueError as exc:
-            return str(exc)
-        return ""
-
     def _model_choices(self) -> tuple[Choice, ...]:
         theme = theme_for(self)
         return tuple(
@@ -160,7 +146,7 @@ class AgentDispatchPolicyScreen(EditableChoiceScreen):
         )
 
     def _policy_choices(self) -> tuple[Choice, ...]:
-        error = self._validation_error()
+        error = self._draft_error(self._draft)
 
         return (
             Choice(
@@ -292,20 +278,13 @@ class AgentDefinitionConfigurationScreen(EditableChoiceScreen):
             self._replace_choices(self._definition_choices(), selected=selected)
             return
         if self._editing_value is None and selected == "agent-definition-save":
-            self._submit()
+            self._submit_draft(self._draft)
             return
         await super()._select_choice(selected)
 
     async def _save_field(self, field_id: str, value: str) -> tuple[Choice, ...] | None:
         self._values[field_id] = value.strip()
         return self._definition_choices()
-
-    def _submit(self) -> None:
-        try:
-            draft = self._draft()
-        except ValueError:
-            return
-        self.dismiss(draft)  # type: ignore[arg-type]
 
     def _draft(self) -> TuiAgentDefinitionConfiguration:
         if (
@@ -355,16 +334,9 @@ class AgentDefinitionConfigurationScreen(EditableChoiceScreen):
             model=definition.model,
         )
 
-    def _validation_error(self) -> str:
-        try:
-            self._draft()
-        except ValueError as exc:
-            return str(exc)
-        return ""
-
     def _definition_choices(self) -> tuple[Choice, ...]:
         theme = theme_for(self)
-        error = self._validation_error()
+        error = self._draft_error(self._draft)
         choices = [
             Choice(
                 "agent-definition-name",

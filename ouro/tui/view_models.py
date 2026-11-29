@@ -13,7 +13,6 @@ from ouro.application.contracts.configuration import MCPTransportInput, SkillIns
 from ouro.application.contracts.models import AvailableModel, ModelReasoningState
 from ouro.application.contracts.plugins import PluginCommandExecutionView
 from ouro.application.contracts.sessions import (
-    SessionCatalogEntry,
     SessionObservationSnapshot,
     SessionView,
 )
@@ -263,9 +262,7 @@ class TuiPluginCommandExecution:
 class TuiBootstrap:
     models: tuple[AvailableModel, ...]
     current_model: AvailableModel
-    sessions: tuple[SessionCatalogEntry, ...]
     startup_report: ApplicationStartupReport
-    mcp_servers: tuple[McpServerStatus, ...] = ()
     system_status: TuiSystemStatus = TuiSystemStatus()
 
 
