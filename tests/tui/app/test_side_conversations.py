@@ -38,6 +38,7 @@ from tests.tui.helpers import (
     choose_menu,
     release_on_exit,
     run_ready_app,
+    wait_for_menu_action,
     wait_for_screen,
     wait_for_worker_group,
     wait_until,
@@ -477,6 +478,7 @@ async def test_side_navigation_and_picker_when_source_is_deleted(tmp_path):
         assert {choice.value for choice in app.screen._choices} == {source, side}
         await choose_menu(pilot, "Explain timeout")
         await pilot.press("ctrl+u", *"Retry", "enter")
+        await wait_for_menu_action(pilot, app.screen)
         await wait_until(
             lambda: "Retry" in panel.render_content(80).plain,
             pilot,
@@ -488,6 +490,7 @@ async def test_side_navigation_and_picker_when_source_is_deleted(tmp_path):
         await choose_menu(pilot, "Archive session", title="ARCHIVE SESSIONS • USER")
         assert {choice.value for choice in app.screen._choices} == {source, side}
         await pilot.press("ctrl+a", "enter", "down", "enter")
+        await wait_for_menu_action(pilot, app.screen)
         await wait_until(
             lambda: side not in panel.visible_related_session_ids,
             pilot,

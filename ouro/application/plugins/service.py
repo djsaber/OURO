@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import builtins
 from base64 import b64encode
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from contextlib import nullcontext
 from pathlib import Path
 from typing import Literal
@@ -192,26 +192,41 @@ class PluginService:
             diagnostics=list(result.diagnostics),
         )
 
+    def _visible_releases(
+        self, state: PluginStateDocument
+    ) -> Iterator[InstalledPlugin | BuiltinPluginDefinition]:
+        for plugin_id, record in state.plugins.items():
+            if self.builtin_plugins.get(plugin_id) is None and (installed := record.selected()):
+                yield installed
+        yield from self.builtin_plugins.list()
+
+    def names(self) -> dict[str, str]:
+        return {
+            release.plugin_id: release.manifest.name
+            for release in self._visible_releases(self.store.read_state())
+        }
+
+    def named_statuses(self) -> tuple[tuple[str, PluginStatus], ...]:
+        state = self.store.read_state()
+        return tuple(
+            (
+                release.manifest.name,
+                self._builtin_status(release, state)
+                if isinstance(release, BuiltinPluginDefinition)
+                else self._status(state.plugins[release.plugin_id], state=state),
+            )
+            for release in self._visible_releases(state)
+        )
+
     def list(self) -> list[PluginSummary]:
         state = self.store.read_state()
-        summaries = {
-            plugin_id: self._summary(record, state=state)
-            for plugin_id, record in state.plugins.items()
-            if record.selected() is not None
-        }
-        summaries.update(
-            {
-                definition.plugin_id: self._builtin_summary(definition, state)
-                for definition in self.builtin_plugins.list()
-            }
+        summaries = (
+            self._builtin_summary(release, state)
+            if isinstance(release, BuiltinPluginDefinition)
+            else self._summary(release, state.plugins[release.plugin_id], state)
+            for release in self._visible_releases(state)
         )
-        return sorted(
-            summaries.values(),
-            key=lambda summary: (
-                summary.plugin_class == "builtin",
-                summary.plugin_id,
-            ),
-        )
+        return sorted(summaries, key=lambda item: (item.plugin_class == "builtin", item.plugin_id))
 
     def show(self, plugin_id: str) -> PluginDetail:
         state = self.store.read_state()
@@ -219,7 +234,7 @@ class PluginService:
         if definition is None:
             record = self._record(plugin_id, state=state)
             installed = _require_selected(record)
-            summary = self._summary(record, state=state)
+            summary = self._summary(installed, record, state)
             manifest = installed.manifest
             configuration = record.activation.configuration_for(installed.package_digest)
             configuration_supported = (
@@ -812,9 +827,8 @@ class PluginService:
         )
 
     def _summary(
-        self, record: PluginRecord, *, state: PluginStateDocument | None = None
+        self, installed: InstalledPlugin, record: PluginRecord, state: PluginStateDocument
     ) -> PluginSummary:
-        installed = _require_selected(record)
         return PluginSummary(
             plugin_id=installed.plugin_id,
             name=installed.manifest.name,

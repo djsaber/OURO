@@ -640,18 +640,8 @@ class LocalSessionStore:
             current = self.load_session_record(session.session_id)
             if session.history_epoch != current.history_epoch:
                 raise SessionCommitConflict("Session history changed; stale Session write rejected")
-            state = self.load_harness(session.session_id).state
-            steps: tuple[SessionCommitStep, ...] = ()
-            if (
-                session.harness_version == current.harness_version
-                and session.controls != current.controls
-            ):
-                steps = (
-                    SessionCommitStep(
-                        harness=state.model_copy(update={"controls": session.controls})
-                    ),
-                )
-            self.commit_session(SessionCommit(before=current, after=session, steps=steps))
+            state = self.load_harness(session.session_id, current.harness_version).state
+            self.commit_session(SessionCommit.for_session_update(current, session, state))
 
     def trash_session_tree(
         self,

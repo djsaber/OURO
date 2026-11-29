@@ -559,8 +559,7 @@ shell；cwd 遵守当前调用的 workspace 约束。调用取消、代次撤销
 
 Context Provider 的消息片段以会话、提供方和片段位置标识。可选的 `ContextFragment.revision` 区分文案相同的不同状态，只参与重复投递判定。
 
-每种 capability 必须同时具备 Manifest/SDK 表达、Host adapter 和真实语义消费者。新类型必须由真实 builtin 或最小可运行 user plugin 驱动。失去消费者的类型应同步从 Manifest、SDK、worker、
-prepare、contract、projection 与文档删除，不保留空 adapter 或迁移别名。
+每种 capability 由 Manifest 声明，具有宿主接入路径和真实消费者。Skills 和 MCP 使用包资源，代码注册的贡献通过 SDK 或 worker 接入。新增类型应由可运行的内置或用户插件验证。类型退役时一并移除对应声明、适配器、协议入口和文档。
 
 观察型扩展只公开 `observers`；`prompt_policies` 是独立语义边界。Manifest schema 3 不接受 `hooks` 字段；
 Plugin API 使用 7.0.0，worker protocol 使用 4.0；Python SDK 入口为 `ouro.sdk.plugins.v7`。
@@ -585,32 +584,16 @@ Canonical identity：
 
 ### 9.3 ContributionTypeAdapter
 
-Host 为每种贡献在 `ContributionTypeAdapter` 清单中登记以下职责。
-
-- 校验 Manifest 声明。
-- 将 SDK 注册或 worker 响应转换为原生注册项。
-- 判定冲突和可选实现缺失。
-- 将注册项投影到目录。
-- 按所有者清理资源并报告诊断。
+`ouro/plugins/contributions/inventory.py` 由宿主维护。每项声明贡献的生命周期，按需提供 SDK、worker、准备、目录投影和代次资源适配器。各流程按清单顺序执行已声明的步骤。
 
 宿主用 Manifest 校验注册项，按贡献类型准备原生值，再从同一份 `PreparedContributionSet` 取得贡献 ID 并构造候选目录。工具目录按显式注册、MCP 发现的顺序合并两组工具，并一次投影同一所有者的工具。各类型定义组合、缺失和失败规则。候选目录统一检查跨所有者的身份冲突。
 
-系统提示词与会话观察共用请求提供方的原生适配器。它按各自种类生成贡献身份，在投影时将处理器绑定到代次 gate。注册项的优先级、超时、失败模式与 controller 条件用于实际调度。请求通过已发布的具名注册表调用处理器。动态工具同时受工具组与插件代次的 gate 约束。
+系统提示词提供方与上下文提供方共用请求提供方的原生适配器。它按各自种类生成贡献身份，在投影时将处理器绑定到代次 gate。注册项的优先级、超时、失败模式与 controller 条件用于实际调度。请求通过已发布的具名注册表调用处理器。动态工具同时受工具组与插件代次的 gate 约束。
 
-清单由框架维护。Adapter 声明贡献的寿命。
+- `snapshot-bound` 贡献随不可变 Catalog 发布。运行中的决策或回调通过租约持有其代次。Session Controller 的激活状态由 Session 持久化。
+- `activation-singleton` 用于 Background Service。生命周期管理器在声明的 host/home 作用域内交接服务，旧服务停止成功后才启动替代代次。
 
-- `snapshot-bound`：投影到不可变 Catalog，当前决策或回调的租约允许旧、新 generation 并存；
-- `activation-singleton`：不进入 Run 可调用目录，在声明的 host/home 作用域内，同一插件的同一服务最多运行一代；旧服务停止失败时，不启动替代服务。
-
-Tools、Commands、Observers、Context、Prompt Policy、Turn Policy、Compaction、Skills、MCP tool projection、
-Continuation、Tool Policy 和 Session Controller 是 snapshot-bound；Background Service 是 activation-singleton。Session Controller 的
-activation 本身属于 durable Session state，不属于进程级插件 activation。
-
-`ouro/plugins/contributions/inventory.py` 是唯一 Host-owned 清单。每条记录组合 SDK、worker、prepare、
-optional、contract、resource 与 projection facet；facet 保留各类型独立语义，Catalog、Coordinator、worker 与
-generation resource 主流程只遍历清单，不维护第二份 capability 分支。新增 Host capability 必须通过该清单接入。
-该清单没有注册 API，用户插件不能追加类型。
-Skill/MCP resource facet 只为成功加载/连接的资源生成 contract；可选资源失败只产生 degraded observed state。
+Skill 和 MCP 资源只为成功加载的技能和已连接的服务生成契约。可选资源失败时，宿主记录降级状态。
 
 ### 9.4 ExtensionCatalog
 
@@ -860,8 +843,7 @@ Permission id 必须由 OURO 核心注册表定义。每个 id 都要有真实�
 - 凭据槽位支持 `env:VARIABLE` 或 `{"type":"inline","value":"key"}`，插件统一按槽位解析；
 - 直接密钥以明文保存在当前用户专属权限的 state 文件中；普通 DTO JSON、event、diagnostic、exception 和 worker initialize 不包含密钥；
 - worker 需要环境变量时使用 Host 生成的临时名称和 allowlisted environment。
-- worker close 必须拥有 worker、后代进程树、stdin/stdout/stderr 和 Windows tree-terminator 的完整生命周期；
-  业务关闭预算不能通过遗弃 OS 清理进程或等待对象来实现。
+- worker 主进程退出或 RPC 输出异常中断时，宿主在所属事件循环撤销该代。后代持有输出管道时，主进程退出仍会触发撤销。worker 关闭负责回收后代进程树、标准流和 Windows Job。
 
 ## 12. Configuration 与 Data
 
@@ -1253,7 +1235,7 @@ Host 通过 Application 用例访问插件能力；插件依赖公开 SDK，不�
 
 - Plugin Skill 使用统一 Skill Catalog，disable 后只影响新 catalog；
 - Plugin MCP 随 generation 启停；
-- contribution adapter 统一执行 declaration、contract、projection 和 cleanup；
+- Host 按贡献清单准备执行契约、投影可调用项并管理代次资源；
 - Context Provider、Turn Policy、Continuation、Tool Policy、Command attributed input 继续满足各自来源、
   model role 和组合规则。
 

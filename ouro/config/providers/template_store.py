@@ -58,6 +58,14 @@ class ProviderTemplateCatalogSnapshot(OuroModel):
     notices: tuple[str, ...] = ()
     config_path: Path
 
+    def get_entry(self, template_id: str) -> ProviderTemplateEntry:
+        normalized = template_id.strip().casefold()
+        for entry in self.entries:
+            if entry.template.template_id == normalized:
+                return entry
+        available = ", ".join(sorted(entry.template.template_id for entry in self.entries))
+        raise ConfigError(f"provider template not found: {template_id}; available: {available}")
+
 
 def template_fingerprint(business: Mapping[str, Any]) -> str:
     """Hash the canonical form of one template's business fields.
@@ -218,13 +226,7 @@ class ProviderTemplateStore:
         return self.get_entry(template_id).template
 
     def get_entry(self, template_id: str) -> ProviderTemplateEntry:
-        snapshot = self.catalog()
-        normalized = template_id.strip().casefold()
-        for entry in snapshot.entries:
-            if entry.template.template_id == normalized:
-                return entry
-        available = ", ".join(sorted(entry.template.template_id for entry in snapshot.entries))
-        raise ConfigError(f"provider template not found: {template_id}; available: {available}")
+        return self.catalog().get_entry(template_id)
 
     def restore(self, template_id: str) -> ProviderTemplate:
         """Drop the local overlay for one template and re-apply inline content."""

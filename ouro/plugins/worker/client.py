@@ -75,6 +75,7 @@ class JsonRpcWorkerClient:
         self._write_lock = asyncio.Lock()
         self._start_lock = asyncio.Lock()
         self._closed = False
+        self._exit_reported = False
         self._close_task: asyncio.Task[None] | None = None
 
     @property
@@ -106,6 +107,7 @@ class JsonRpcWorkerClient:
         environment["PYTHONDONTWRITEBYTECODE"] = "1"
         self._process_owner = await start_process(
             *self.command,
+            on_exit=self._report_exit,
             cwd=self.cwd,
             env=environment,
             stdin=asyncio.subprocess.PIPE,
@@ -351,8 +353,7 @@ class JsonRpcWorkerClient:
             raise
         except Exception as exc:  # noqa: BLE001 - fail all outstanding RPC calls.
             error = WorkerProtocolError(self._redact(str(exc)))
-            if not self._closed:
-                self._emit_diagnostic("worker_exit", str(error))
+            self._report_exit(str(error))
             for future in self._pending.values():
                 if not future.done():
                     future.set_exception(error)
@@ -467,6 +468,14 @@ class JsonRpcWorkerClient:
 
     def report_invalid_result(self, error: WorkerProtocolError) -> None:
         self._emit_diagnostic("worker_invalid_result", str(error))
+
+    def _report_exit(self, message: str | None = None) -> None:
+        if not self._closed and not self._exit_reported:
+            self._exit_reported = True
+            if message is None:
+                code = self.process.returncode if self.process is not None else None
+                message = f"plugin worker process exited (exit code {code})"
+            self._emit_diagnostic("worker_exit", message)
 
     def _emit_diagnostic(self, code: str, message: str) -> None:
         bounded_code = _bounded_text(code, limit=128, fallback="worker_diagnostic")

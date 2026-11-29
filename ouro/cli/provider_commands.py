@@ -19,7 +19,6 @@ from ouro.config.provider_models import ProviderRuntimeOptions
 from ouro.core.base import new_id
 from ouro.core.errors import OuroError
 from ouro.core.request_context import ProviderRequestContext
-from ouro.local_application import open_local_provider_runtime
 from ouro.local_configuration import build_local_configuration
 
 
@@ -29,6 +28,8 @@ async def check_provider_connection(
     provider_options: ProviderRuntimeOptions | None = None,
     json_mode: bool = False,
 ) -> int:
+    from ouro.local_application import open_local_provider_runtime
+
     try:
         async with open_local_provider_runtime(home, provider_options=provider_options) as runtime:
             result = await runtime.adapter.provider.check_connection(
@@ -121,16 +122,11 @@ def list_provider_templates(
 ) -> int:
     try:
         facade = build_local_configuration(home)
-        catalog = facade.provider_template_catalog()
-        templates = (
-            [facade.provider_template(template_id)]
-            if template_id is not None
-            else catalog.templates
-        )
+        catalog = facade.provider_template_catalog(template_id)
     except OuroError as exc:
         return report_error(exc, json_mode=json_mode)
 
-    public = [_template_to_public(template) for template in templates]
+    public = [_template_to_public(template) for template in catalog.templates]
     if json_mode:
         print(
             json.dumps(

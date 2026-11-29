@@ -37,9 +37,6 @@ from ouro.plugins.contributions.projection_adapters import CatalogProjectionTarg
 
 
 class ContributionPreparationAdapter(Protocol):
-    @property
-    def kind(self) -> str: ...
-
     def prepare(
         self,
         context: _PreparationContext,
@@ -64,7 +61,6 @@ def _bind_provider[R: RequestProviderRegistration](registration: R, gate: Genera
 @dataclass(frozen=True)
 class RequestProviderContribution:
     kind: Literal["system_prompt_providers", "context_providers"]
-    lifecycle: Literal["snapshot-bound"] = "snapshot-bound"
 
     def prepare(self, context: _PreparationContext, items: dict[str, tuple]) -> None:
         manifest = context.manifest
@@ -120,10 +116,7 @@ CONTEXT_PROVIDERS = RequestProviderContribution("context_providers")
 SYSTEM_PROMPT_PROVIDERS = RequestProviderContribution("system_prompt_providers")
 
 
-@dataclass(frozen=True)
 class _ToolPreparationAdapter:
-    kind: str = "tools"
-
     def prepare(
         self,
         context: _PreparationContext,
@@ -172,10 +165,7 @@ class _RegistrationPreparation[R]:
         )
 
 
-@dataclass(frozen=True)
 class _CompactionPreparationAdapter:
-    kind: str = "compaction_strategies"
-
     def prepare(
         self,
         context: _PreparationContext,
@@ -201,10 +191,7 @@ class _CompactionPreparationAdapter:
         )
 
 
-@dataclass(frozen=True)
 class _SkillPreparationAdapter:
-    kind: str = "skills"
-
     def prepare(
         self,
         context: _PreparationContext,
@@ -224,10 +211,7 @@ class _SkillPreparationAdapter:
         )
 
 
-@dataclass(frozen=True)
 class _BackgroundServicePreparationAdapter:
-    kind: str = "background_services"
-
     def prepare(
         self,
         context: _PreparationContext,
@@ -282,10 +266,7 @@ SKILL_PREPARATION_ADAPTER = _SkillPreparationAdapter()
 BACKGROUND_SERVICE_PREPARATION_ADAPTER = _BackgroundServicePreparationAdapter()
 
 
-@dataclass(frozen=True)
 class _RunDriverPreparationAdapter:
-    kind: str = "run_drivers"
-
     def prepare(
         self,
         context: _PreparationContext,
@@ -319,10 +300,7 @@ class _RunDriverPreparationAdapter:
         )
 
 
-@dataclass(frozen=True)
 class _ProviderPreparationAdapter:
-    kind: str = "providers"
-
     def prepare(
         self,
         context: _PreparationContext,

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Literal
 
 from ouro.plugins.contributions.preparation_adapters import (
     BACKGROUND_SERVICE_PREPARATION_ADAPTER,
@@ -21,7 +22,6 @@ from ouro.plugins.contributions.preparation_adapters import (
     ContributionPreparationAdapter,
 )
 from ouro.plugins.contributions.projection_adapters import (
-    BACKGROUND_SERVICE_PROJECTION_ADAPTER,
     COMMAND_PROJECTION_ADAPTER,
     COMPACTION_PROJECTION_ADAPTER,
     CONTINUATION_PROJECTION_ADAPTER,
@@ -34,7 +34,6 @@ from ouro.plugins.contributions.projection_adapters import (
     TOOL_POLICY_PROJECTION_ADAPTER,
     TOOL_PROJECTION_ADAPTER,
     TURN_POLICY_PROJECTION_ADAPTER,
-    ContributionLifecycle,
     ContributionProjectionAdapter,
 )
 from ouro.plugins.inprocess.adapters import (
@@ -84,9 +83,9 @@ class ContributionTypeAdapter:
     """Closed Host composition record for one stable contribution type."""
 
     kind: PluginCapability
-    lifecycle: ContributionLifecycle
-    preparation: ContributionPreparationAdapter
-    projection: ContributionProjectionAdapter
+    lifecycle: Literal["snapshot-bound", "activation-singleton"]
+    preparation: ContributionPreparationAdapter | None = None
+    projection: ContributionProjectionAdapter | None = None
     sdk: SDKContributionAdapter | None = None
     worker: WorkerContributionAdapter | None = None
     resource: GenerationResourceAdapter | None = None
@@ -167,15 +166,12 @@ _CONTRIBUTION_TYPE_ADAPTERS: tuple[ContributionTypeAdapter, ...] = (
     ContributionTypeAdapter(
         "mcp_servers",
         "snapshot-bound",
-        TOOL_PREPARATION_ADAPTER,
-        TOOL_PROJECTION_ADAPTER,
         resource=MCP_RESOURCE_ADAPTER,
     ),
     ContributionTypeAdapter(
         "background_services",
         "activation-singleton",
         BACKGROUND_SERVICE_PREPARATION_ADAPTER,
-        BACKGROUND_SERVICE_PROJECTION_ADAPTER,
         sdk=BACKGROUND_SERVICE_SDK_ADAPTER,
         worker=BACKGROUND_SERVICE_WORKER_ADAPTER,
     ),

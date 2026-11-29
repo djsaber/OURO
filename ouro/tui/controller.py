@@ -343,7 +343,7 @@ class TuiController:
         skills: tuple[SkillMetadata, ...],
     ) -> TuiSystemStatus:
         application = self._services()
-        plugins = tuple(application.plugins.list()) if application.plugins is not None else ()
+        plugins = application.plugins.named_statuses() if application.plugins is not None else ()
         return project_plugin_system_status(
             project_mcp_system_status(
                 project_usage_system_status(
@@ -1232,10 +1232,7 @@ class TuiController:
         configured_overrides = permissions.tools
         runtime_overrides = runtime.tool_permission_overrides()
         plugin_overrides = runtime.plugin_permission_overrides()
-        plugin_names = {
-            item.plugin_id: item.name
-            for item in (application.plugins.list() if application.plugins is not None else ())
-        }
+        plugin_names = application.plugins.names() if application.plugins is not None else {}
         names = sorted(set(definitions).union(configured_overrides))
         items: list[TuiToolConfiguration] = []
         for name in names:
@@ -1893,7 +1890,7 @@ class TuiController:
         plugin_names: dict[str, str] = {}
         if application.plugins is not None:
             try:
-                plugin_names = {item.plugin_id: item.name for item in application.plugins.list()}
+                plugin_names = application.plugins.names()
             except Exception:  # noqa: BLE001 - labels have a stable identity fallback.
                 pass
         statuses: list[TuiSessionControlStatus] = []

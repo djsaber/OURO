@@ -852,9 +852,8 @@ class PluginRuntimeResource:
             release_id = definition.release_id
         active = self._active.get(plugin_id)
         if active is not None:
-            if isinstance(active.instance, WorkerPluginInstance) and not active.instance.is_healthy:
-                active.gate.close()
-                self._schedule_generation_failure(active)
+            if _worker_unavailable(active):
+                return "failed"
             return active.record.status
         cleanup_status = self._cleanup_status(plugin_id)
         if cleanup_status is not None:
@@ -1062,11 +1061,17 @@ class PluginRuntimeResource:
             next_generations.update(candidates)
             while True:
                 try:
+                    for plugin_id, candidate in candidates.items():
+                        if candidate.record.status == "stopping" or _worker_unavailable(candidate):
+                            raise PluginCandidateBuildError(
+                                plugin_id,
+                                PluginGenerationStartError("candidate exited before publication"),
+                            )
                     catalog = self._build_catalog(
                         next_generations, state=candidate_state, graph=startup_graph
                     )
                     break
-                except CatalogContributionError as exc:
+                except (CatalogContributionError, PluginCandidateBuildError) as exc:
                     if startup_graph is None or exc.plugin_id not in candidates:
                         raise
                     self._record_failure(candidates[exc.plugin_id].candidate, "startup", exc)
@@ -1455,14 +1460,10 @@ class PluginRuntimeResource:
         if self._closed or generation.retiring:
             return
         generation.retiring = True
-        try:
-            task = asyncio.create_task(
-                self._handle_generation_failure(generation),
-                name=f"ouro-plugin-failure-{generation.record.generation_id}",
-            )
-        except RuntimeError:
-            generation.retiring = False
-            return
+        task = asyncio.create_task(
+            self._handle_generation_failure(generation),
+            name=f"ouro-plugin-failure-{generation.record.generation_id}",
+        )
         self._retirement_tasks.add(task)
         task.add_done_callback(self._retirement_tasks.discard)
 
@@ -1911,9 +1912,9 @@ class PluginRuntimeResource:
             elif initial_tool_groups:
                 raise ValueError("plugin returned undeclared tool groups")
             await active.instance.start()
-            if isinstance(active.instance, WorkerPluginInstance) and not active.instance.is_healthy:
+            if _worker_unavailable(active):
                 raise RuntimeError("plugin worker exited during candidate activation")
-            if generation.status == "failed":
+            if generation.status in {"stopping", "failed"}:
                 raise RuntimeError("plugin generation failed during candidate activation")
             generation.status = "degraded" if prepared.degraded_reasons else "active"
             for reason in prepared.degraded_reasons:
@@ -1971,7 +1972,7 @@ class PluginRuntimeResource:
         controllers = tuple(
             controller
             for owner in owners
-            if not isinstance(owner.instance, WorkerPluginInstance) or owner.instance.is_healthy
+            if not _worker_unavailable(owner)
             for controller in owner.contributions.session_controllers
         )
         if forced := await release(plugin_id, controllers):
@@ -2125,6 +2126,11 @@ class _DeclarativePluginInstance:
 
     async def stop(self, reason: StopReason, deadline: float) -> None:
         del reason, deadline
+
+
+def _worker_unavailable(generation: PluginGeneration) -> bool:
+    instance = generation.instance
+    return isinstance(instance, WorkerPluginInstance) and not instance.is_healthy
 
 
 def _validate_instance(instance: object) -> None:

@@ -273,13 +273,19 @@ class ConfigurationFacade:
             is_default=provider.provider_id == snapshot.default_provider_id,
         )
 
-    def provider_template_catalog(self) -> ProviderTemplateCatalogView:
+    def provider_template_catalog(
+        self, template_id: str | None = None
+    ) -> ProviderTemplateCatalogView:
         snapshot = self.provider_templates.catalog()
+        entries = (
+            (snapshot.get_entry(template_id),)
+            if template_id is not None
+            else (entry for entry in snapshot.entries if entry.enabled)
+        )
         return ProviderTemplateCatalogView(
             templates=[
                 provider_template_view(entry.template, deprecated=entry.deprecated)
-                for entry in snapshot.entries
-                if entry.enabled
+                for entry in entries
             ],
             notices=list(snapshot.notices),
         )

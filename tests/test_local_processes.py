@@ -62,8 +62,8 @@ async def test_cancellation_during_spawn_retains_and_closes_the_created_process(
     owners = []
     start = processes._start_process
 
-    async def delayed_start(arguments, *, shell, options):
-        owner = await start(arguments, shell=shell, options=options)
+    async def delayed_start(*args, **kwargs):
+        owner = await start(*args, **kwargs)
         owners.append(owner)
         started.set()
         await release.wait()

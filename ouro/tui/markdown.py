@@ -94,7 +94,8 @@ class _AssistantMarkdown:
         try:
             markdown = _ProseMarkdown(
                 self.source,
-                code_theme=self.theme.syntax_theme(),
+                # Rich passes code_theme directly to Syntax, which accepts a SyntaxTheme.
+                code_theme=self.theme.syntax_theme(),  # type: ignore[arg-type]
                 style=self.theme.text_emphasis,
             )
             with console.use_theme(self.theme.rich_theme()):

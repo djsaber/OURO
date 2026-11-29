@@ -317,15 +317,15 @@ def test_contribution_type_inventory_is_closed_complete_and_lifecycle_explicit()
     assert {
         adapter.kind for adapter in adapters if adapter.lifecycle == "activation-singleton"
     } == {"background_services"}
-    assert all(adapter.projection is not None for adapter in adapters)
-    assert all(adapter.preparation is not None for adapter in adapters)
+    assert {a.kind for a in adapters if a.projection is None} == {
+        "background_services",
+        "mcp_servers",
+    }
+    assert {a.kind for a in adapters if a.preparation is None} == {"mcp_servers"}
 
     resources = {adapter.kind for adapter in adapters if adapter.resource is not None}
     assert resources == {"skills", "mcp_servers"}
     for adapter in adapters:
-        owner = "tools" if adapter.kind == "mcp_servers" else adapter.kind
-        assert adapter.preparation.kind == adapter.projection.kind == owner
-        assert adapter.lifecycle == adapter.projection.lifecycle
         if adapter.kind in resources:
             assert adapter.resource is not None
             assert adapter.resource.kind == adapter.kind
@@ -2351,6 +2351,10 @@ for line in sys.stdin:
         print(json.dumps({'jsonrpc': '2.0', 'id': request['id'], 'result': result}), flush=True)
     if method == 'test.exit':
         os._exit(0)
+    if method == 'test.exit_with_open_pipe':
+        import subprocess
+        subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], stdout=sys.stdout)
+        os._exit(0)
 """,
         encoding="utf-8",
     )
@@ -2359,9 +2363,17 @@ for line in sys.stdin:
     service.install(source)
     assert (await service.enable("dev.ouro.worker_exit")).status == "active"
     old_catalog = runtime.snapshot()
-    await runtime._active["dev.ouro.worker_exit"].instance.client.notify("test.exit")
+    active = runtime._active["dev.ouro.worker_exit"]
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(type(active.instance), "is_healthy", property(lambda self: False))
+        assert await asyncio.to_thread(runtime.status, "dev.ouro.worker_exit") == "failed"
+        assert active.gate.is_open
+    await active.instance.client.notify("test.exit_with_open_pipe")
     await wait_until(
-        lambda: service.show("dev.ouro.worker_exit").status == "failed",
+        lambda: (
+            "dev.ouro.worker_exit" not in runtime._active
+            and service.show("dev.ouro.worker_exit").status == "failed"
+        ),
         description="worker exit to withdraw its active generation",
     )
     assert service.show("dev.ouro.worker_exit").status == "failed"
@@ -2378,6 +2390,24 @@ for line in sys.stdin:
         )
     old_catalog.close()
     assert any(item.code == "worker_exit" for item in service.diagnostics("dev.ouro.worker_exit"))
+
+    build_generation = runtime._build_generation
+
+    async def exit_before_publication(*args, **kwargs):
+        candidate = await build_generation(*args, **kwargs)
+        # The child process can exit before the stdout reader delivers its diagnostic.
+        patch.setattr(candidate.instance.client, "diagnostic", lambda code, message: None)
+        await candidate.instance.client.notify("test.exit")
+        await wait_until(
+            lambda: not candidate.instance.is_healthy, description="replacement worker to exit"
+        )
+        return candidate
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(runtime, "_build_generation", exit_before_publication)
+        assert (await service.restart("dev.ouro.worker_exit")).status == "failed"
+    with runtime.snapshot() as current:
+        assert current.generations == ()
     await runtime.close()
 
 

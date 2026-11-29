@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Literal, Protocol
+from typing import Any, Protocol
 
 from ouro.core.compaction import CompactionStrategyRegistry
 from ouro.core.context_providers import ContextProviderRegistry
@@ -23,8 +23,6 @@ from ouro.plugins.registry import PluginCommandRegistry
 from ouro.plugins.run_drivers import RunDriverRegistry
 from ouro.skills import SkillMetadata
 from ouro.tools import ToolRegistry
-
-ContributionLifecycle = Literal["snapshot-bound", "activation-singleton"]
 
 
 @dataclass(frozen=True)
@@ -48,12 +46,6 @@ class CatalogProjectionTargets:
 class ContributionProjectionAdapter(Protocol):
     """Project one prepared contribution family into a candidate Catalog."""
 
-    @property
-    def kind(self) -> str: ...
-
-    @property
-    def lifecycle(self) -> ContributionLifecycle: ...
-
     def project(
         self,
         targets: CatalogProjectionTargets,
@@ -69,7 +61,6 @@ class _SnapshotProjectionAdapter:
     kind: str
     bind: Callable[[Any, GenerationGate], Any]
     target_attribute: str | None = None
-    lifecycle: ContributionLifecycle = "snapshot-bound"
 
     def project(
         self,
@@ -84,27 +75,7 @@ class _SnapshotProjectionAdapter:
         registry.replace_owner(owner, tuple(self.bind(item, gate) for item in contributions))
 
 
-@dataclass(frozen=True)
-class _BackgroundServiceAdapter:
-    kind: str = "background_services"
-    lifecycle: ContributionLifecycle = "activation-singleton"
-
-    def project(
-        self,
-        targets: CatalogProjectionTargets,
-        *,
-        owner: str,
-        prepared: PreparedContributionSet,
-        gate: GenerationGate,
-    ) -> None:
-        del targets, owner, prepared, gate
-
-
-@dataclass(frozen=True)
 class _SkillProjectionAdapter:
-    kind: str = "skills"
-    lifecycle: ContributionLifecycle = "snapshot-bound"
-
     def project(
         self,
         targets: CatalogProjectionTargets,
@@ -142,5 +113,4 @@ TOOL_POLICY_PROJECTION_ADAPTER = _SnapshotProjectionAdapter(
 TURN_POLICY_PROJECTION_ADAPTER = _SnapshotProjectionAdapter(
     "turn_policies", bindings.gate_turn_policy
 )
-BACKGROUND_SERVICE_PROJECTION_ADAPTER = _BackgroundServiceAdapter()
 SKILL_PROJECTION_ADAPTER = _SkillProjectionAdapter()

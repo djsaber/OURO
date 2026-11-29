@@ -18,5 +18,5 @@ def project_prepared_contributions(
 
     for contribution_type in contribution_type_adapters():
         adapter = contribution_type.projection
-        if adapter.kind == contribution_type.kind:
+        if adapter is not None:
             adapter.project(targets, owner=owner, prepared=prepared, gate=gate)

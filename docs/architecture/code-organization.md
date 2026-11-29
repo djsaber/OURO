@@ -146,7 +146,7 @@ Controller 或 Textual；提交取消时保护已有保存任务，关闭时等�
 
 加载器和 wire codec 不依赖贡献清单、宿主生命周期或应用服务。路径校验与错误定义位于
 `installation/paths.py`，包校验和 MCP 声明处理共用它。`contributions/inventory.py` 保留显式、
-封闭的贡献类型清单与注册顺序；增加贡献类型需要同时接入声明、准备、投影和协议适配。
+封闭的贡献类型清单与注册顺序。每种贡献声明其生命周期，并接入该类型需要的准备、投影、协议或资源适配器。
 
 `prepare_contributions` 编排准备过程，宿主注册表由 PluginRuntimeResource 持有。
 `preparation_rules.py` 依据 Manifest、owner 和贡献值完成校验与绑定；静态贡献与动态工具组复用这些规则，

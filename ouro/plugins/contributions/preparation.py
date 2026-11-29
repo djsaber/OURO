@@ -44,9 +44,7 @@ def prepare_contributions(
         discovered_tools=discovered_tools,
     )
     adapters = tuple(
-        entry.preparation
-        for entry in contribution_type_adapters()
-        if entry.kind == entry.preparation.kind
+        entry.preparation for entry in contribution_type_adapters() if entry.preparation is not None
     )
     items: dict[str, Any] = {}
     for adapter in adapters:

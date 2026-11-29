@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 import subprocess
+from collections.abc import Callable
 from contextlib import suppress
 from typing import Any
 
@@ -60,8 +61,22 @@ class LocalProcess:
             self.job.close()
 
 
-async def start_process(*arguments: str, shell: bool = False, **options: Any) -> LocalProcess:
-    task = asyncio.create_task(_start_process(arguments, shell=shell, options=options))
+class _ProcessStreams(asyncio.subprocess.SubprocessStreamProtocol):
+    on_exit: Callable[[], None] | None = None
+
+    def process_exited(self) -> None:
+        super().process_exited()
+        if self.on_exit is not None:
+            self.on_exit()
+
+
+async def start_process(
+    *arguments: str, shell: bool = False, on_exit: Callable[[], None] | None = None, **options: Any
+) -> LocalProcess:
+    """Notify on leader exit even when a descendant still holds an output pipe."""
+    task = asyncio.create_task(
+        _start_process(arguments, shell=shell, options=options, on_exit=on_exit)
+    )
     try:
         return await asyncio.shield(task)
     except asyncio.CancelledError:
@@ -72,7 +87,11 @@ async def start_process(*arguments: str, shell: bool = False, **options: Any) ->
 
 
 async def _start_process(
-    arguments: tuple[str, ...], *, shell: bool, options: dict[str, Any]
+    arguments: tuple[str, ...],
+    *,
+    shell: bool,
+    options: dict[str, Any],
+    on_exit: Callable[[], None] | None,
 ) -> LocalProcess:
     job = WindowsJob() if os.name == "nt" else None
     process = None
@@ -83,10 +102,15 @@ async def _start_process(
             )  # CREATE_SUSPENDED: attach the job before any plugin code runs.
         else:
             options["start_new_session"] = True
+        loop = asyncio.get_running_loop()
+        streams = _ProcessStreams(options.pop("limit", 64 * 1024), loop)
+        streams.on_exit = on_exit
+        options = {"stdin": None, "stdout": None, "stderr": None, **options}
         if shell:
-            process = await asyncio.create_subprocess_shell(arguments[0], **options)
+            transport, _ = await loop.subprocess_shell(lambda: streams, arguments[0], **options)
         else:
-            process = await asyncio.create_subprocess_exec(*arguments, **options)
+            transport, _ = await loop.subprocess_exec(lambda: streams, *arguments, **options)
+        process = asyncio.subprocess.Process(transport, streams, loop)
         if job is not None:
             job.attach_and_resume(process.pid)
         return LocalProcess(process, job)

@@ -77,6 +77,20 @@ class SessionCommit(OuroModel):
     request_header: ModelRequestHeader | None = None
     request_manifest: RequestManifestRecord | None = None
 
+    @classmethod
+    def for_session_update(
+        cls, current: SessionRecord, updated: SessionRecord, state: HarnessState
+    ) -> Self:
+        steps: tuple[SessionCommitStep, ...] = ()
+        if (
+            updated.harness_version == current.harness_version
+            and updated.controls != current.controls
+        ):
+            steps = (
+                SessionCommitStep(harness=state.model_copy(update={"controls": updated.controls})),
+            )
+        return cls(before=current, after=updated, steps=steps)
+
     def context_source_ids(self, current: SessionRecord) -> tuple[str | None, str | None]:
         """Existing compaction and message facts needed to validate a changed selection."""
         if self.after is None:

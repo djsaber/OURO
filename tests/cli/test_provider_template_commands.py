@@ -100,12 +100,12 @@ def test_provider_templates_command_reports_template_file_notices(
     config_dir.mkdir(parents=True)
     (config_dir / "provider-templates.json").write_text("{ broken", encoding="utf-8")
 
-    code = main(["provider", "templates", "--home", str(tmp_path), "--json"])
+    code = main(["provider", "templates", " OpenAI ", "--home", str(tmp_path), "--json"])
 
     assert code == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["status"] == "ok"
-    assert {item["template_id"] for item in payload["templates"]} >= {"openai"}
+    assert [item["template_id"] for item in payload["templates"]] == ["openai"]
     assert any("failed to load" in notice for notice in payload["notices"])
 
 

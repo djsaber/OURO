@@ -254,7 +254,7 @@ async def test_empty_controls_do_not_read_plugin_catalog(tmp_path, monkeypatch):
     reads = []
     async with run_ready_app(app):
         await app._open_session(session.session_id)
-        monkeypatch.setattr(application.plugins, "list", lambda: reads.append(True) or ())
+        monkeypatch.setattr(application.plugins, "names", lambda: reads.append(True) or {})
         assert await app._controller.session_control_statuses() == ()
         assert reads == []
 

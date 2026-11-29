@@ -48,24 +48,6 @@ def format_duration(seconds: float) -> str:
     return " ".join(parts)
 
 
-def format_reasoning_label(
-    label: str,
-    duration_seconds: float | None,
-    *,
-    expanded: bool,
-    theme: TuiTheme = DEFAULT_TUI_THEME,
-) -> str:
-    text, duration = format_reasoning_label_parts(
-        label,
-        duration_seconds,
-        expanded=expanded,
-        theme=theme,
-    )
-    if duration is not None:
-        text += f"{theme.inline_separator}{duration}"
-    return text
-
-
 def format_reasoning_label_parts(
     label: str,
     duration_seconds: float | None,
@@ -241,7 +223,3 @@ def project_agent_interaction(interaction: AgentInteractionView) -> PendingInter
         delegation_id=interaction.delegation_id,
         agent_name=interaction.agent_name,
     )
-
-
-def _string(value: object) -> str | None:
-    return value if isinstance(value, str) else None

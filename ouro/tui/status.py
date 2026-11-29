@@ -6,7 +6,6 @@ from dataclasses import replace
 from typing import cast
 
 from ouro.application.contracts.agents import AgentTreeNode
-from ouro.application.contracts.plugins import PluginSummary
 from ouro.core.usage_queries import UsageSummary
 from ouro.tui.view_models import McpServerStatus, TuiDailyUsage, TuiSystemStatus
 
@@ -124,16 +123,16 @@ def project_mcp_system_status(
 
 def project_plugin_system_status(
     status: TuiSystemStatus,
-    plugins: tuple[PluginSummary, ...],
+    plugins: tuple[tuple[str, str], ...],
 ) -> TuiSystemStatus:
     """Project the canonical plugin catalog into the shared TUI summary."""
 
     active_names: list[str] = []
     issue_count = 0
-    for plugin in plugins:
-        if plugin.status in {"active", "ready"}:
-            active_names.append(plugin.name)
-        if plugin.status in _PLUGIN_ISSUE_STATUSES:
+    for name, plugin_status in plugins:
+        if plugin_status in {"active", "ready"}:
+            active_names.append(name)
+        if plugin_status in _PLUGIN_ISSUE_STATUSES:
             issue_count += 1
     return replace(
         status,
