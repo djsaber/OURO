@@ -3342,7 +3342,9 @@ def create_plugin(context): return Plugin()
 
 
 @pytest.mark.asyncio
-async def test_corrupted_immutable_package_cannot_activate(tmp_path) -> None:
+async def test_corrupted_immutable_package_cannot_activate(tmp_path, monkeypatch) -> None:
+    from threading import get_ident
+
     source = tmp_path / "source"
     source.mkdir()
     _write_native_plugin(source)
@@ -3353,7 +3355,16 @@ async def test_corrupted_immutable_package_cannot_activate(tmp_path) -> None:
     package = runtime.store.package_path("dev.ouro.echo", installed.package_digest)
     (package / "payload.txt").write_text("tampered", encoding="utf-8")
 
+    verification_threads = []
+    verify = runtime.store.verify_package
+
+    def verify_package(plugin_id, digest):
+        verification_threads.append(get_ident())
+        return verify(plugin_id, digest)
+
+    monkeypatch.setattr(runtime.store, "verify_package", verify_package)
     assert (await service.enable("dev.ouro.echo")).status == "failed"
+    assert len(verification_threads) == 1 and verification_threads[0] != get_ident()
     assert service.check("dev.ouro.echo").status == "invalid"
     await runtime.close()
 

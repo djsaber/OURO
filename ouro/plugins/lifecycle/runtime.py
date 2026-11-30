@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import inspect
 import threading
 from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
 from contextlib import AbstractContextManager, asynccontextmanager, contextmanager
@@ -69,9 +68,8 @@ from ouro.plugins.execution_contracts import (
     build_execution_contract_hash,
 )
 from ouro.plugins.implementation_contracts import plugin_implementation
-from ouro.plugins.inprocess.context import BoundCredentialResolver, build_plugin_context
+from ouro.plugins.inprocess.context import BoundCredentialResolver, load_inprocess_instance
 from ouro.plugins.inprocess.contributions import adapt_sdk_contributions
-from ouro.plugins.inprocess.loading import load_plugin_factory
 from ouro.plugins.installation.package import validate_manifest_compatibility
 from ouro.plugins.installation.store import PluginPackageStore, PluginStateConflictError
 from ouro.plugins.instructions import AgentInstructionLoader
@@ -80,7 +78,7 @@ from ouro.plugins.lifecycle.generation import PluginGeneration, revoke_dependent
 from ouro.plugins.lifecycle.generation_resources import GenerationResourceRequest
 from ouro.plugins.lifecycle.readiness import plugin_install_readiness
 from ouro.plugins.lifecycle.resource_preparation import prepare_generation_resources
-from ouro.plugins.manifest import PLUGIN_API_VERSION, plugin_module_namespace
+from ouro.plugins.manifest import PLUGIN_API_VERSION
 from ouro.plugins.models import (
     BuiltinPluginActivationOverride,
     PluginAuditEvent,
@@ -94,7 +92,7 @@ from ouro.plugins.native_ports import PluginNativePorts
 from ouro.plugins.processes import PluginProcessService
 from ouro.plugins.providers import ProviderBinding
 from ouro.plugins.registry import PluginCommandRegistry
-from ouro.plugins.resources import OwnedTaskGroup, ScopedPluginDataStore
+from ouro.plugins.resources import OwnedTaskGroup
 from ouro.plugins.run_drivers import run_driver_invocation
 from ouro.plugins.scheduling import NativePluginScheduler
 from ouro.plugins.services import ServiceEndpoint
@@ -266,7 +264,8 @@ class PluginRuntimeResource:
                         expected=state,
                         candidate_state=state,
                         rebuild_ids=eligible - self._active.keys(),
-                        startup_graph=graph,
+                        graph=graph,
+                        startup=True,
                         reason="activate",
                     )
             except Exception as exc:  # noqa: BLE001 - startup can expose a usable empty catalog.
@@ -424,6 +423,7 @@ class PluginRuntimeResource:
                     expected=expected,
                     candidate_state=expected,
                     rebuild_ids=rebuild_ids,
+                    graph=affected_graph if rebuild_ids == affected else None,
                     reason="restart" if plugin_id in self._active else "activate",
                 )
             except PluginCandidateBuildError as exc:
@@ -544,13 +544,12 @@ class PluginRuntimeResource:
                 self._set_desired_enabled(candidate, node.plugin_id, True)
             try:
                 committed = self.store.commit_candidate_state(expected, candidate)
-                not_ready = [
-                    (node.plugin_id, self._candidate_readiness(committed, node.plugin_id))
+                readiness = {
+                    node.plugin_id: self._candidate_readiness(committed, node.plugin_id)
                     for node in graph.nodes
-                    if self._candidate_readiness(committed, node.plugin_id) != "ready"
-                ]
-                if not_ready:
-                    target_status = self._candidate_readiness(committed, plugin_id)
+                }
+                if any(status != "ready" for status in readiness.values()):
+                    target_status = readiness[plugin_id]
                     if target_status != "ready":
                         return target_status
                     return self.status(plugin_id)
@@ -561,6 +560,7 @@ class PluginRuntimeResource:
                     expected=committed,
                     candidate_state=committed,
                     rebuild_ids=rebuild_ids,
+                    graph=graph if rebuild_ids == affected else None,
                     reason="activate",
                 )
             except PluginCandidateBuildError as exc:
@@ -605,11 +605,18 @@ class PluginRuntimeResource:
                 for plugin_id in rebuild_ids
                 if self._desired_enabled(candidate, plugin_id)
             }
+            # Reject an incompatible selection before recording candidate startup failures.
+            graph = (
+                self._resolve_dependencies(candidate, roots=rebuild_ids)
+                if reason == "select" and rebuild_ids
+                else None
+            )
             try:
                 await self._transition_state_locked(
                     expected=expected,
                     candidate_state=candidate,
                     rebuild_ids=rebuild_ids,
+                    graph=graph,
                     remove_ids=remove_ids or set(),
                     close_gate_ids=close_gate_ids or set(),
                     reason=reason,
@@ -984,7 +991,8 @@ class PluginRuntimeResource:
         rebuild_ids: set[str] | None = None,
         remove_ids: set[str] | None = None,
         close_gate_ids: set[str] | None = None,
-        startup_graph: PluginLockGraph | None = None,
+        graph: PluginLockGraph | None = None,
+        startup: bool = False,
         disable_request: tuple[PluginRuntimeCandidate, ReleasePluginControls | None] | None = None,
         reason: str,
     ) -> None:
@@ -993,12 +1001,16 @@ class PluginRuntimeResource:
         if self._closed:
             raise RuntimeError("plugin runtime is closed")
         self._ensure_catalog()
-        if self.store.read_state() != expected:
+        current = self.store.read_state()
+        if current != expected:
             raise PluginStateConflictError(
                 "plugin state changed before the activation candidate could build"
             )
-        candidate_state = PluginStateDocument.model_validate(
-            candidate_state.model_dump(mode="python")
+        publishes_state = candidate_state is not expected
+        candidate_state = (
+            PluginStateDocument.model_validate(candidate_state.model_dump(mode="python"))
+            if publishes_state
+            else current
         )
         requested_rebuilds = set(rebuild_ids or ())
         requested_removals = set(remove_ids or ())
@@ -1014,11 +1026,8 @@ class PluginRuntimeResource:
             raise KeyError(f"plugin is not available: {sorted(unknown)[0]}")
         requested_rebuilds -= requested_removals
 
-        graph = startup_graph or (
-            self._resolve_dependencies(candidate_state, roots=requested_rebuilds)
-            if requested_rebuilds
-            else None
-        )
+        if graph is None and requested_rebuilds:
+            graph = self._resolve_dependencies(candidate_state, roots=requested_rebuilds)
         build_ids = set(requested_rebuilds)
         if graph is not None:
             for node in graph.nodes:
@@ -1035,7 +1044,7 @@ class PluginRuntimeResource:
                 for node in graph.nodes:
                     if node.plugin_id not in build_ids:
                         continue
-                    if startup_graph is not None and any(
+                    if startup and any(
                         dependency in build_ids and dependency not in candidates
                         for dependency in node.dependencies
                     ):
@@ -1045,7 +1054,7 @@ class PluginRuntimeResource:
                             candidate_state, node, graph_nodes, candidates, requested_removals
                         )
                     except Exception as exc:
-                        if startup_graph is None:
+                        if not startup:
                             raise PluginCandidateBuildError(node.plugin_id, exc) from exc
                         self._record_failure(
                             self._runtime_candidate(candidate_state, node.plugin_id),
@@ -1068,15 +1077,19 @@ class PluginRuntimeResource:
                                 PluginGenerationStartError("candidate exited before publication"),
                             )
                     catalog = self._build_catalog(
-                        next_generations, state=candidate_state, graph=startup_graph
+                        next_generations,
+                        state=candidate_state,
+                        graph=graph
+                        if startup or next_generations.keys() == requested_rebuilds
+                        else None,
                     )
                     break
                 except (CatalogContributionError, PluginCandidateBuildError) as exc:
-                    if startup_graph is None or exc.plugin_id not in candidates:
+                    if not startup or graph is None or exc.plugin_id not in candidates:
                         raise
                     self._record_failure(candidates[exc.plugin_id].candidate, "startup", exc)
                     rejected = {exc.plugin_id}
-                    for node in startup_graph.nodes:
+                    for node in graph.nodes:
                         if rejected.intersection(node.dependencies):
                             rejected.add(node.plugin_id)
                     discarded = tuple(
@@ -1089,7 +1102,9 @@ class PluginRuntimeResource:
                     await self._discard_candidates(discarded)
             if self._closed:
                 raise RuntimeError("plugin runtime closed during candidate preparation")
-            self.store.commit_candidate_state(expected, candidate_state)
+            self.store.commit_candidate_state(
+                expected, candidate_state if publishes_state else expected
+            )
 
             previous = {
                 plugin_id: generation
@@ -1456,6 +1471,31 @@ class PluginRuntimeResource:
         self._retirement_tasks.add(task)
         task.add_done_callback(self._retirement_tasks.discard)
 
+    def _worker_diagnostic(self, active: PluginGeneration, code: str, message: str) -> None:
+        candidate = active.candidate
+        active.diagnostics.append(
+            PluginDiagnostic(
+                code=code,
+                phase="worker",
+                severity="warning",
+                message=active.redactor.redact(message),
+                plugin_id=candidate.plugin_id,
+                version=candidate.version,
+                plugin_class=candidate.plugin_class,
+                release_id=candidate.release_id,
+                package_digest=candidate.package_digest,
+                generation_id=active.record.generation_id,
+            )
+        )
+        if code == "worker_exit":
+            active.revoke(cancel=True)
+            revoke_dependent_generations(
+                (*self._active.values(), *self._retired.values()),
+                {active.record.generation_id},
+            )
+            if self._active.get(candidate.plugin_id) is active:
+                self._schedule_generation_failure(active)
+
     def _schedule_generation_failure(self, generation: PluginGeneration) -> None:
         if self._closed or generation.retiring:
             return
@@ -1686,7 +1726,9 @@ class PluginRuntimeResource:
         tasks = OwnedTaskGroup(task_failure, active=False)
         resources: list[Any] = []
         package_root = (
-            self.store.verify_package(candidate.plugin_id, candidate.package_digest)
+            await run_blocking(
+                self.store.verify_package, candidate.plugin_id, candidate.package_digest
+            )
             if candidate.package_digest is not None
             else candidate.root
         )
@@ -1728,14 +1770,15 @@ class PluginRuntimeResource:
                 generation_gate,
                 self._publish_tool_group,
             )
+        permissions = frozenset(request.id for request in candidate.manifest.permissions)
         processes = PluginProcessService(
             generation_gate,
-            frozenset(request.id for request in candidate.manifest.permissions),
+            permissions,
         )
         environment = PluginEnvironmentService(self._instruction_loader, generation_gate)
         native_run_ports = PluginNativePorts(
             generation_gate,
-            frozenset(request.id for request in candidate.manifest.permissions),
+            permissions,
             plugin_id=candidate.plugin_id,
             generation_service=self._model_generation,
         )
@@ -1744,7 +1787,7 @@ class PluginRuntimeResource:
                 self._task_service,
                 candidate.plugin_id,
                 generation_gate,
-                frozenset(request.id for request in candidate.manifest.permissions),
+                permissions,
             )
             if self._task_service is not None
             else None
@@ -1763,70 +1806,19 @@ class PluginRuntimeResource:
                     if declaration.required:
                         resolved_credentials[slot] = credential_slots.resolve(slot)
             if candidate.manifest.runtime.kind == "python-inprocess":
-                factory = candidate.factory
-                if factory is None:
-                    entrypoint = candidate.manifest.runtime.entrypoint
-                    assert entrypoint is not None
-                    factory, active.module = load_plugin_factory(
-                        package_root,
-                        entrypoint,
-                        module_namespace=plugin_module_namespace(candidate.manifest.namespace),
-                        generation_id=generation.generation_id,
-                    )
-                active.data_store = ScopedPluginDataStore(
-                    self.store.data_root / candidate.plugin_id,
-                    read_only=True,
-                )
-                context = build_plugin_context(
-                    candidate,
-                    generation,
+                active.instance = await load_inprocess_instance(
+                    active,
+                    package_root,
                     data_root=self.store.data_root,
-                    configuration=configuration.values_dict(),
-                    credential_bindings=dict(configuration.credential_refs),
-                    credential_resolver=self.credential_resolver,
-                    tasks=tasks,
-                    diagnostics=diagnostics,
-                    redactor=redactor,
-                    data_store=active.data_store,
                     artifact_root=self.store.home / "artifacts",
+                    credentials=credential_slots,
+                    permissions=permissions,
                     environment=environment,
-                    services=active.services,
                     processes=processes,
-                    models=native_run_ports,
-                    tools=native_run_ports,
-                    tool_groups=active.tool_groups,
+                    native=native_run_ports,
                     scheduler=scheduler,
                 )
-                instance = factory(context)
-                if inspect.isawaitable(instance):
-                    instance = await instance
-                active.instance = instance
             elif candidate.manifest.runtime.kind == "worker":
-
-                def worker_diagnostic(code: str, message: str) -> None:
-                    diagnostics.append(
-                        PluginDiagnostic(
-                            code=code,
-                            phase="worker",
-                            severity="warning",
-                            message=redactor.redact(message),
-                            plugin_id=candidate.plugin_id,
-                            version=candidate.version,
-                            plugin_class=candidate.plugin_class,
-                            release_id=candidate.release_id,
-                            package_digest=candidate.package_digest,
-                            generation_id=generation.generation_id,
-                        )
-                    )
-                    if code == "worker_exit":
-                        active.revoke(cancel=True)
-                        revoke_dependent_generations(
-                            (*self._active.values(), *self._retired.values()),
-                            {active.record.generation_id},
-                        )
-                        if self._active.get(candidate.plugin_id) is active:
-                            self._schedule_generation_failure(active)
-
                 for slot in configuration.credential_refs:
                     if slot not in resolved_credentials:
                         resolved_credentials[slot] = credential_slots.resolve(slot)
@@ -1834,11 +1826,11 @@ class PluginRuntimeResource:
                     candidate.manifest,
                     package_root=package_root,
                     package_digest=candidate.package_digest,
-                    permissions=frozenset(request.id for request in candidate.manifest.permissions),
+                    permissions=permissions,
                     configuration=configuration.values_dict(),
                     data_directory=self.store.data_root / candidate.plugin_id,
                     credentials=resolved_credentials,
-                    diagnostic=worker_diagnostic,
+                    diagnostic=partial(self._worker_diagnostic, active),
                     environment=environment,
                     services=active.services,
                     processes=processes,

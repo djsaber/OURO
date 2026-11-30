@@ -47,7 +47,6 @@ from ouro.plugins.configuration.service import declared_credential_slots
 from ouro.plugins.dependencies import (
     PluginDependencyError,
     builtin_desired_enabled,
-    desired_dependant_closure,
     resolve_plugin_dependencies,
 )
 from ouro.plugins.installation.icons import read_plugin_icon
@@ -491,16 +490,6 @@ class PluginService:
         if configuration is None:
             raise ValueError("selected plugin digest has no configuration revision")
         if activation.desired_enabled:
-            affected = desired_dependant_closure(
-                candidate,
-                {plugin_id},
-                builtin_contracts=self.builtin_contracts,
-            )
-            resolve_plugin_dependencies(
-                candidate,
-                roots=affected,
-                builtin_contracts=self.builtin_contracts,
-            )
             assert self.runtime is not None
             await self.runtime.apply_candidate_state(
                 expected=expected,

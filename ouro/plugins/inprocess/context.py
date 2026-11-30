@@ -2,17 +2,25 @@
 
 from __future__ import annotations
 
+import inspect
 import logging
 from collections.abc import Callable
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from ouro.core.redaction import SensitiveValueRedactor
 from ouro.plugins.configuration.values import freeze_configuration
 from ouro.plugins.credentials import PluginCredentialBinding, resolve_credential_binding
+from ouro.plugins.inprocess.loading import load_plugin_factory
 from ouro.plugins.lifecycle.candidates import PluginRuntimeCandidate
+from ouro.plugins.manifest import plugin_module_namespace
 from ouro.plugins.models import PluginDiagnostic, PluginGenerationRecord
-from ouro.plugins.resources import OwnedTaskGroup, ScopedPluginDataStore
+from ouro.plugins.resources import ScopedPluginDataStore
 from ouro.sdk.plugins import v7 as sdk
+
+if TYPE_CHECKING:
+    from ouro.plugins.lifecycle.generation import PluginGeneration
+    from ouro.plugins.native_ports import PluginNativePorts
 
 
 class BoundCredentialResolver:
@@ -103,28 +111,34 @@ class PluginDiagnosticEmitter:
         )
 
 
-def build_plugin_context(
-    candidate: PluginRuntimeCandidate,
-    generation: PluginGenerationRecord,
+async def load_inprocess_instance(
+    active: PluginGeneration,
+    package_root: Path,
     *,
     data_root: Path,
-    configuration: dict[str, object],
-    credential_bindings: dict[str, PluginCredentialBinding],
-    credential_resolver: Callable[[str], str] | None,
-    tasks: OwnedTaskGroup,
-    diagnostics: list[PluginDiagnostic],
-    redactor: SensitiveValueRedactor,
-    data_store: ScopedPluginDataStore | None = None,
-    artifact_root: Path | None = None,
-    environment: sdk.PluginEnvironment | None = None,
-    services: sdk.PluginServices | None = None,
-    processes: sdk.PluginProcesses | None = None,
-    models: sdk.PluginModels | None = None,
-    tools: sdk.RunTools | None = None,
-    tool_groups: sdk.PluginToolGroups | None = None,
-    scheduler: sdk.PluginScheduler | None = None,
-) -> sdk.PluginContext:
-    return sdk.PluginContext(
+    artifact_root: Path,
+    credentials: BoundCredentialResolver,
+    permissions: frozenset[str],
+    environment: sdk.PluginEnvironment,
+    processes: sdk.PluginProcesses,
+    native: PluginNativePorts,
+    scheduler: sdk.PluginScheduler | None,
+) -> object:
+    """Load the factory in its private namespace and bind the generation's SDK context."""
+    candidate = active.candidate
+    generation = active.record
+    factory = candidate.factory
+    if factory is None:
+        entrypoint = candidate.manifest.runtime.entrypoint
+        assert entrypoint is not None
+        factory, active.module = load_plugin_factory(
+            package_root,
+            entrypoint,
+            module_namespace=plugin_module_namespace(candidate.manifest.namespace),
+            generation_id=generation.generation_id,
+        )
+    active.data_store = ScopedPluginDataStore(data_root / candidate.plugin_id, read_only=True)
+    context = sdk.PluginContext(
         identity=sdk.PluginIdentity(
             plugin_id=candidate.plugin_id,
             version=candidate.version,
@@ -137,28 +151,24 @@ def build_plugin_context(
             source_kind=candidate.source_kind,
             public_source=candidate.public_source,
         ),
-        configuration=freeze_configuration(configuration),
-        data=data_store or ScopedPluginDataStore(data_root / candidate.plugin_id),
-        credentials=BoundCredentialResolver(
-            credential_bindings,
-            credential_resolver,
-            redactor,
+        configuration=freeze_configuration(candidate.configuration.values_dict()),
+        data=active.data_store,
+        credentials=credentials,
+        tasks=active.tasks,
+        logger=RedactedPluginLogger(candidate.plugin_id, active.redactor),
+        diagnostics=PluginDiagnosticEmitter(
+            candidate, generation, active.diagnostics, active.redactor
         ),
-        tasks=tasks,
-        logger=RedactedPluginLogger(candidate.plugin_id, redactor),
-        diagnostics=PluginDiagnosticEmitter(candidate, generation, diagnostics, redactor),
-        permissions=frozenset(request.id for request in candidate.manifest.permissions),
-        artifact_root=(
-            str((artifact_root / candidate.plugin_id).resolve(strict=False))
-            if artifact_root is not None
-            else None
-        ),
+        permissions=permissions,
+        artifact_root=str((artifact_root / candidate.plugin_id).resolve(strict=False)),
         environment=environment,
-        services=services,
+        services=active.services,
         processes=processes,
-        models=models,
-        tools=tools,
-        agents=sdk.RunAgents(tools) if tools is not None else None,
-        tool_groups=tool_groups,
+        models=native,
+        tools=native,
+        agents=sdk.RunAgents(native),
+        tool_groups=active.tool_groups,
         scheduler=scheduler,
     )
+    instance = factory(context)
+    return await instance if inspect.isawaitable(instance) else instance

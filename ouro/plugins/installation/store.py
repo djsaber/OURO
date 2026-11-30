@@ -198,6 +198,8 @@ class PluginPackageStore:
                 raise PluginStateConflictError(
                     "plugin state changed while an activation candidate was building"
                 )
+            if candidate is expected:
+                return current
             committed = PluginStateDocument.model_validate(candidate.model_dump(mode="python"))
             if committed != current:
                 self._commit_state_unlocked(current, committed)
