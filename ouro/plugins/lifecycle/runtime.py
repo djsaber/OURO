@@ -526,18 +526,13 @@ class PluginRuntimeResource:
             if self._desired_enabled(expected, plugin_id) and all(
                 affected_id in self._active for affected_id in affected
             ):
-                return self.status(plugin_id)
-            candidate = self._with_desired_enabled(expected, (plugin_id,), True)
+                return self.status(plugin_id, state=expected)
             try:
-                affected = desired_dependant_closure(
-                    candidate,
-                    {plugin_id},
-                    builtin_contracts=self.builtin_contracts,
-                )
-                graph = self._resolve_dependencies(candidate, roots=affected)
+                graph = self._resolve_dependencies(expected, roots=affected)
             except PluginDependencyError:
-                self.store.commit_candidate_state(expected, candidate)
-                return self.status(plugin_id)
+                candidate = self._with_desired_enabled(expected, (plugin_id,), True)
+                committed = self.store.commit_candidate_state(expected, candidate)
+                return self.status(plugin_id, state=committed)
             candidate = self._with_desired_enabled(expected, graph.activation_order, True)
             try:
                 committed = self.store.commit_candidate_state(expected, candidate)
@@ -549,7 +544,7 @@ class PluginRuntimeResource:
                     target_status = readiness[plugin_id]
                     if target_status != "ready":
                         return target_status
-                    return self.status(plugin_id)
+                    return self.status(plugin_id, state=committed)
                 rebuild_ids = {
                     node.plugin_id for node in graph.nodes if node.plugin_id not in self._active
                 }

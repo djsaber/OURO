@@ -70,9 +70,10 @@ class _SnapshotProjectionAdapter:
         prepared: PreparedContributionSet,
         gate: GenerationGate,
     ) -> None:
-        registry = getattr(targets, self.target_attribute or self.kind)
         contributions = getattr(prepared, self.kind)
-        registry.replace_owner(owner, tuple(self.bind(item, gate) for item in contributions))
+        if contributions:
+            registry = getattr(targets, self.target_attribute or self.kind)
+            registry.replace_owner(owner, tuple(self.bind(item, gate) for item in contributions))
 
 
 TOOL_PROJECTION_ADAPTER = _SnapshotProjectionAdapter("tools", bindings.gate_tool)

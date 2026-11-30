@@ -106,10 +106,10 @@ class RequestProviderContribution:
         prepared: PreparedContributionSet,
         gate: GenerationGate,
     ) -> None:
-        registry = getattr(targets, self.kind)
-        registry.replace_owner(
-            owner, tuple(_bind_provider(item, gate) for item in getattr(prepared, self.kind))
-        )
+        providers = getattr(prepared, self.kind)
+        if providers:
+            registry = getattr(targets, self.kind)
+            registry.replace_owner(owner, tuple(_bind_provider(item, gate) for item in providers))
 
 
 CONTEXT_PROVIDERS = RequestProviderContribution("context_providers")
