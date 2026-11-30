@@ -47,8 +47,8 @@
 `enabled`，默认同样为 true。实时配置按保存顺序发布单项和来源策略，发布失败时只恢复本次改变的开关。
 `scan_*` 粗粒度字段无效；来源开关必须使用稳定 source id，避免一个配置同时改变多个 scope。
 
-插件 Skill 不属于目录发现源。它是启用插件 Generation 的 snapshot-bound contribution，由插件授权、启停、
-依赖和 execution contract 共同管理；若插件被关闭，其 Skill 与其他贡献在同一 Catalog 事务中撤销。Skill
+插件 Skill 由启用插件的 Generation 提供，随该代次发布到不可变 Catalog，受插件授权、依赖和 execution contract 约束。
+禁用插件时，宿主在同一 Catalog 事务中撤销该插件的 Skill 与其他贡献。Skill
 目录策略不得只过滤插件包的一部分贡献，否则会制造与插件生命周期不一致的第二控制平面。
 
 后扫描 root 以同名覆盖前项并产生 shadow diagnostic。扫描受 depth 和 directory count 限制，忽略常见依赖

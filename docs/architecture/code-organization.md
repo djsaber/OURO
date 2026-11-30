@@ -33,7 +33,7 @@ OURO 的主包与升级包位于仓库根目录下的 `ouro/` 与 `ouro_upgrade/
 RunLifecycle 拥有持久转换，Supervisor 拥有会话调度、执行队列和执行许可，Runtime 拥有单次运行协作。
 Supervisor 的每个任务持有一种类型明确的执行操作；输入、继续、预留 Run、审批、回答和子任务恢复各自携带
 所需参数，任务对象只维护共有的调度、完成与取消状态。Core 的运行转换函数拥有续接时的状态准备规则。
-RunLifecycle 提交模型请求与 Run 预算，结算已请求的中止并发布对应事件。RunDriverExecution 调用默认或绑定的 Driver，复用进程级模型端口，按所属 Run 选择工具和预算。Runtime 负责执行所有权与会话调度的交接。
+RunLifecycle 提交模型请求与 Run 预算，结算已请求的中止并发布对应事件。RunDriverExecution 调用默认或绑定的 Driver，复用进程级模型端口，按所属 Run 选择工具和预算。RunCompletion 在执行边界读取用量，结算终态 Agent 与续接决定，发布完成观察，释放 Run 租约，再推进会话队列。
 Runtime 通过装配的窄回调报告会话推进机会，不引用具体调度器或 Host。调度按当前队列事实安排执行，
 TUI、AgentService 和任务协调器保留自己的业务身份、授权与结算。
 `agents/budgets.py` 从 SessionStore 与用量账本读取共享预算事实；AgentService 拥有派遣、等待与结果交付的事务状态。
@@ -66,11 +66,12 @@ Supervisor 使用受理提交返回的回执与会话头调度 Run。重复提�
 `application/runs/interactions.py` 负责审批、回答和子任务交付。每个入口核对自己的交互身份，
 共用锁内读与裁决、原子提交、通知和释放后调度的顺序。
 
-工具协调通过 `AgentControlExecutor` 发起控制操作或等待子任务。`RunModelRequests` 使用装配时提供的预算查询。
+工具协调通过 `AgentControlExecutor` 发起控制操作或等待子任务。LocalApplication 在启动前绑定目录和 Agent 服务。输入受理、Driver 与终态收尾取得同一组宿主服务。每次 Driver 执行将共享预算查询交给 `RunModelRequests`。
 Run 恢复与终态结算由对应流程在持久边界调用 Agent 服务。
 
 `sessions/snapshots.py` 在内存中准备会话头、消息顺序、Harness 检查点以及输入与工具事实。
 Files 在暂存目录完成写入后发布，SQLite 在单个事务内发布。两个后端各自处理资源流和已有资源。
+读取检查点时，应用通过 `SessionHarnessReader` 在一次一致读中取得会话及其引用的 Harness。Files 与 SQLite 均提供这对记录，跨记录写入通过 `SessionCommit` 原子提交。
 
 Runtime 通过 `RuntimeExtensions` 获取当前能力，通过 `RuntimeCapabilities` 持有一次决策的租约。
 RunResources 拥有单次 Run 的工具选择：控制器可见范围、派遣能力上限与 Agent 控制工具在此组合。
@@ -93,6 +94,8 @@ ToolCallCoordinator 与 RunLifecycle 负责结果事实、控制变更和批次�
 控制状态快照与续接检查点显式接收调用方取得的 SessionControlState，读取时机与事务边界由调用方控制。
 Core 的 `SessionControlState.run_snapshot` 定义控制快照表示，`RunRecord` 提供控制归属和预算的按需读取。
 预算的持久表示由领域统一解释，运行配置、子任务约束及查询展示各自选择所需策略。
+Host 按请求中的 Session、Run 和交互身份提交一次决定。同批工具仍在执行时，Supervisor 等本地所有者交权。
+执行和冷恢复按调用顺序投影主审批身份，并按共同的等待优先级确定 Run 和批次阶段。
 审批、问答和子任务等待通过 RunExecutionOwnership 的停驻执行作用域取得锁、重读 Session 和目标 Run，
 并在离开作用域时释放执行权；完整工具批次只在锁内读取。Run 选择与恢复使用 RuntimeSessionSnapshot。
 交互结果与其下一执行边界由 RunLifecycle 一次提交，包含回答或审批事实、批次等待阶段及对应事件。
@@ -146,18 +149,19 @@ Controller 或 Textual；提交取消时保护已有保存任务，关闭时等�
 
 加载器和 wire codec 不依赖贡献清单、宿主生命周期或应用服务。路径校验与错误定义位于
 `installation/paths.py`，包校验和 MCP 声明处理共用它。`contributions/inventory.py` 保留显式、
-封闭的贡献类型清单与注册顺序。每种贡献声明其生命周期，并接入该类型需要的准备、投影、协议或资源适配器。
+封闭的贡献类型清单与注册顺序。每项登记该类型使用的准备、投影、协议或资源适配器。Skill 的准备、可选项诊断和目录名称冲突由同一个适配器处理。
 
 `prepare_contributions` 编排准备过程，宿主注册表由 PluginRuntimeResource 持有。
 `preparation_rules.py` 依据 Manifest、owner 和贡献值完成校验与绑定；静态贡献与动态工具组复用这些规则，
 准备适配器只接收准备上下文和结果构建器。Worker 适配器仅在类型检查时引用实例类型；清单按需加载，轻量启动无需载入整套适配器。
-循环依赖检查覆盖函数内导入。清单完整性和生命周期匹配由开发测试验证；插件输入、执行契约及资源校验在对应运行边界执行。
+循环依赖检查覆盖函数内导入。清单完整性由类型覆盖测试验证。后台服务的作用域、代次交接及回收由生命周期用例验证。插件输入、执行契约及资源在各自的运行边界校验。
 SDK 与内置插件具有独立边界；装配和加载边界提供插件发布身份，插件层统一准备工具身份、执行契约与依赖指纹，
 调用与恢复逻辑不按插件来源区分规则。
 Catalog 将续接策略的发布记录投影为领域控制器引用，Session controller registry 判断当前激活契约是否可用；
 Runtime 消费这些结果并拥有检查点更新及租约寿命。
 通用工具执行器只比较这些身份与契约，不解释插件包、供应类别或发布流程。插件状态在提交入口验证，
-底层写入负责原子发布；跨异步候选构建的提交仍核对源状态。
+底层写入负责原子发布。进程内加载器拥有私有模块与 SDK 上下文的构造，worker 实例拥有协议握手与编解码。
+生命周期组件在目录切换前核对源状态，发布后撤销相应调用资格并回收旧代次。
 
 ## 协议与基础设施
 

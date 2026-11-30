@@ -584,16 +584,16 @@ Canonical identity：
 
 ### 9.3 ContributionTypeAdapter
 
-`ouro/plugins/contributions/inventory.py` 由宿主维护。每项声明贡献的生命周期，按需提供 SDK、worker、准备、目录投影和代次资源适配器。各流程按清单顺序执行已声明的步骤。
+`ouro/plugins/contributions/inventory.py` 由宿主维护。每种贡献按需登记 SDK、worker、准备、目录投影和代次资源适配器。各流程按清单顺序执行已声明的步骤。
 
 宿主用 Manifest 校验注册项，按贡献类型准备原生值，再从同一份 `PreparedContributionSet` 取得贡献 ID 并构造候选目录。工具目录按显式注册、MCP 发现的顺序合并两组工具，并一次投影同一所有者的工具。各类型定义组合、缺失和失败规则。候选目录统一检查跨所有者的身份冲突。
 
 系统提示词提供方与上下文提供方共用请求提供方的原生适配器。它按各自种类生成贡献身份，在投影时将处理器绑定到代次 gate。注册项的优先级、超时、失败模式与 controller 条件用于实际调度。请求通过已发布的具名注册表调用处理器。动态工具同时受工具组与插件代次的 gate 约束。
 
-- `snapshot-bound` 贡献随不可变 Catalog 发布。运行中的决策或回调通过租约持有其代次。Session Controller 的激活状态由 Session 持久化。
-- `activation-singleton` 用于 Background Service。生命周期管理器在声明的 host/home 作用域内交接服务，旧服务停止成功后才启动替代代次。
+- 目录贡献随不可变 Catalog 发布。运行中的决策或回调通过租约持有其代次。Session Controller 的激活状态由 Session 持久化。
+- Background Service 由生命周期管理器在声明的 host/home 作用域内交接，旧服务停止成功后才启动替代代次。
 
-Skill 和 MCP 资源只为成功加载的技能和已连接的服务生成契约。可选资源失败时，宿主记录降级状态。
+Skill 的准备与目录投影共享同一组规则。准备阶段收集已加载的技能并报告缺失的可选声明，构建目录时按公开名称检查冲突。Skill 和 MCP 资源只为成功加载的技能和已连接的服务生成契约。可选资源失败时，宿主记录降级状态。
 
 ### 9.4 ExtensionCatalog
 
@@ -812,7 +812,7 @@ tool list 和执行 registry 中按轮次隐藏。插件回调可以读取业务
 - User plugin 安装仅保存经校验的不可变 bytes，不 import entrypoint、不启动 worker/MCP、不发布 contribution；
 - 初次 `enable` 显式接受并运行当前 selected digest；
 - `update` 只并排安装候选，不自动选版；`select`、`reload` 和 `rollback` 显式接受并切换目标 digest；
-- 激活前必须重新验证 digest store 完整性、配置、依赖、Manifest 与运行契约；
+- 激活前核对配置、依赖、Manifest 与运行契约。宿主在受控工作线程读取并校验用户包的实际字节，取消操作等待这次读取结束。已启用插件的选版在管理锁内解析受影响的依赖图，候选按图准备；存储在发布时持锁核对原选择。
 - `python-inprocess` 是 full-trust，worker 不是 OS sandbox；Host 必须诚实展示 runtime 类型，不能把 permission
   声明描述成系统调用级隔离。
 
@@ -880,10 +880,8 @@ OURO_HOME/artifacts/
 - data 同时服务 builtin/user plugin，并按稳定 plugin id 隔离；data 跨 user plugin 版本和 OURO 进程重启保留；
 - artifacts 保存用户可见、可由 Host 文件工具处理的插件制品；它不是 candidate 准备时的私有数据事务，也不是 canonical
   Session 后端的一部分；Host 的路径策略只开放这一根目录，不开放整个 `OURO_HOME`；
-- state.json 只接受当前 schema 4；违反当前契约（不支持的 schema、非法编码、截断或
-  损坏）时不得阻断 Host 启动：boot 路径将其隔离
-  重命名（不删除）并以空注册表降级启动，记录 diagnostic 与 audit；临时读取、权限、锁和其他 I/O 错误不得被
-  误判为内容损坏或触发隔离；
+- `state.json` 必须显式声明 schema 4。宿主从 UTF-8 JSON 直接验证安装记录。版本缺失、版本不受支持、编码非法或内容损坏时，
+  启动流程隔离并保留原文件，以空注册表启动，记录 diagnostic 与 audit。读取、权限或锁故障通过独立的 I/O 错误报告。
 - `LocalApplication` 将插件与 MCP 启动降级投影为 Host-neutral `ApplicationStartupReport`；普通 run、
   JSON 和未来 Host 必须显式呈现或编码该结果，不得静默运行于缺失的系统扩展之上；mutation 路径仍严格拒绝
   非当前状态，并通过类型化 persistence error 返回，不得在无法解析的注册表上增量写入；
@@ -949,7 +947,7 @@ Plugin dependency 只有 `plugin_id + SemVer range`。
 - builtin contract 必须由同一 builtin definition registry 派生，不能由 composition root 维护一份可能漂移的手写
   contract 表；
 - cycle、缺失和 version conflict 使依赖者 blocked/incompatible；
-- 显式启用插件时一并启用其依赖，按拓扑顺序先启动依赖；
+- 显式启用插件时一并启用其依赖，按拓扑顺序先启动依赖。启停候选按目标变更期望状态，安装包和配置修订沿用源状态的值。构造新实例前检查候选的源状态。仅撤销目录项时，在持锁提交处核对源状态，成功后撤销调用资格。
 - shutdown 按逆拓扑；
 - active dependent 存在时不能 disable/remove dependency；
 - dependency digest、configuration 或 contract 变化时，受影响 active dependant 必须进入同一 activation plan；

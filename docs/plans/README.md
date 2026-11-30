@@ -17,4 +17,4 @@
 
 ## 完成记录
 
-已实施的设计、过程及验收结果见[归档索引](archive/README.md)。
+[核心架构重构与验收记录](core-architecture-refactoring.md)涵盖 Run 交权、输入受理、插件加载、双向回退和性能对照。其余已完成计划见[归档索引](archive/README.md)。

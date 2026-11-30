@@ -229,7 +229,7 @@ Run 的启动、恢复、完成、失败、暂停、取消意图及终态由 Run
 
 `RunResources` 按 run_id 保存一次执行所需的环境租约、控制视图、委派上限、Agent 目录和工具协调器。
 持久事实归属 Session、Run、ToolCall 与 Delegation；执行锁和取消信号归属 `RunExecutionOwnership`。
-资源登记、释放和异常收尾由 Runtime 负责，CLI、TUI 与 Supervisor 使用相同边界。
+Runtime 按 Run 登记执行资源。RunResources 接收或交接目录租约，在绑定变更时释放前一份。RunCompletion 处理等待及终态的资源释放，执行失败时由取得资源的用例收尾。CLI、TUI 和 Supervisor 复用同一执行边界。
 
 - 每轮模型决策取得当前不可变 Catalog。工具描述、上下文提供方、技能、派遣目录及该响应产生的工具调用共享
   这个绑定；下一轮重新取得当前能力。模型请求已经发出后，不把调用转交同名新实现。未装配插件的 Runtime
@@ -465,7 +465,8 @@ Run 进入终态后，Runtime 先处理 Agent 结算和 continuation，发布相
 
 完整 LocalApplication 在 Runtime、Plugin catalog、Supervisor、AgentDefinitionService 和 AgentService 全部构造后，
 通过一次性 `bind_extensions` 绑定完整 Host 扩展组合。绑定不可重复，Agent controls 不能脱离 matching definitions
-单独注入。裸 Runtime 不绑定扩展，明确表示无插件/Agent Host。
+单独注入。裸 Runtime 可独立执行。输入受理、Driver 和终态收尾读取同一份宿主绑定。
+前台重试先按输入身份查回执；新输入按目标会话取得执行权。后台提交在持久受理后返回回执。
 
 `RuntimeActivitySnapshot` 是 Host-facing 投影：Run、ToolBatch 和 ToolCall 提供 durable 权威状态，模型增量
 及 compaction 事件补足响应中的瞬时阶段。投影必须能从当前 Run、请求头、Call 和 Draft 重建；`Session.status` 继续保持粗粒度，
