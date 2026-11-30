@@ -1522,7 +1522,8 @@ async def test_idle_child_follow_up_waits_for_previous_execution_receipt(
     service, supervisor, store, _ = await _services(tmp_path)
     completed, release = asyncio.Event(), asyncio.Event()
     run_prepared = supervisor.runtime.run_prepared
-    advance = supervisor.runtime.advance_session
+    completion = supervisor.runtime.run_completion
+    advance = completion.advance_session
 
     async def hold_completion():
         if not completed.is_set():
@@ -1539,7 +1540,7 @@ async def test_idle_child_follow_up_waits_for_previous_execution_receipt(
         await advance(session_id, history_epoch)
 
     if completion_boundary == "before_session_progress":
-        monkeypatch.setattr(supervisor.runtime, "advance_session", hold_before_session_progress)
+        monkeypatch.setattr(completion, "advance_session", hold_before_session_progress)
     else:
         monkeypatch.setattr(supervisor.runtime, "run_prepared", hold_completed_run)
     try:

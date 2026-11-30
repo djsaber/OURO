@@ -6,8 +6,8 @@ import json
 import pytest
 from pydantic import SecretStr
 
+import ouro.plugins.inprocess.context as inprocess_context
 import ouro.plugins.installation.store as store_module
-import ouro.plugins.lifecycle.runtime as runtime_module
 from ouro.application.contracts.plugin_configuration import PluginConfigurationCandidate
 from ouro.application.plugins.configuration import (
     PluginConfigurationConflictError,
@@ -299,7 +299,7 @@ async def test_cancelled_configuration_cleans_candidate_and_keeps_published_revi
     service = PluginService(runtime.store, runtime=runtime)
     service.install(tmp_path / "package")
     preparing, stopped = asyncio.Event(), asyncio.Event()
-    load_factory = runtime_module.load_plugin_factory
+    load_factory = inprocess_context.load_plugin_factory
 
     def load_suspended_factory(*args, **kwargs):
         factory, module = load_factory(*args, **kwargs)
@@ -324,7 +324,7 @@ async def test_cancelled_configuration_cleans_candidate_and_keeps_published_revi
         await service.enable("dev.ouro.echo")
         before = service.store.read_state()
         generation = runtime.catalog().generations[0].generation_id
-        monkeypatch.setattr(runtime_module, "load_plugin_factory", load_suspended_factory)
+        monkeypatch.setattr(inprocess_context, "load_plugin_factory", load_suspended_factory)
         task = asyncio.create_task(
             service.configure(
                 service.configuration("dev.ouro.echo").candidate(values={"count": 99})
