@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Container, Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -75,8 +76,7 @@ from ouro.application.runs.ownership import RunExecutionOwnership, RunReservatio
 from ouro.application.runs.recovery import RunRecoveryService
 from ouro.application.runs.start import QueuedInputSelectionChanged, RunStartExecution
 from ouro.application.runtime.environment import RuntimeEnvironment
-from ouro.application.runtime.extensions import RuntimeHostBindings
-from ouro.application.runtime.resources import RunResources, RuntimeRegistries
+from ouro.application.runtime.resources import RunResources, RuntimeHostBindings, RuntimeRegistries
 from ouro.application.session_controls import (
     SessionControlCoordinator,
     require_available_controls,
@@ -543,6 +543,10 @@ class RuntimeService:
         self._host.catalog = catalog
         self._host.agent_definitions = agent_definitions
         self._host.agents = agent_controls
+        if agent_controls is not None:
+            self.driver_execution.model_ports = replace(
+                self.driver_execution.model_ports, shared_budget_reason=agent_controls.budget_reason
+            )
         if catalog is not None:
             self.event_recorder.set_observer_registry_resolver(self._observers_for_observation)
             self.event_recorder.set_runtime_event_observer_matcher(self._has_runtime_event_observer)

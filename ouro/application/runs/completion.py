@@ -15,7 +15,7 @@ from ouro.core.state import ACTIVE_RUN_STATUSES, RunRecord
 if TYPE_CHECKING:
     from ouro.application.runs.continuations import RunContinuationSettlement
     from ouro.application.runs.lifecycle import RunLifecycle
-    from ouro.application.runtime.extensions import RuntimeHostBindings
+    from ouro.application.runtime.resources import RuntimeHostBindings
 
 
 @dataclass(kw_only=True)
@@ -26,13 +26,10 @@ class RunCompletion:
     advance_session: Callable[[str, int], Awaitable[None]]
     release_resources: Callable[[str], None]
 
-    async def finish(
-        self,
-        result: RunResult,
-    ) -> RunResult:
+    async def finish(self, result: RunResult) -> RunResult:
         run = result.run
-        usage = await run_blocking(self.runs.usage_for_run, run)
         try:
+            usage = await run_blocking(self.runs.usage_for_run, run)
             if run.status not in ACTIVE_RUN_STATUSES:
                 if self.host.agents is not None:
                     await self.host.agents.settle_terminal_run(run)

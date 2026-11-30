@@ -50,7 +50,8 @@ from ouro.core.state import RunRecord, SessionRecord
 if TYPE_CHECKING:
     from ouro.application.events import RuntimeEventRecorder
     from ouro.application.models.catalog import SessionModels
-    from ouro.application.runtime.extensions import RuntimeCapabilities, RuntimeHostBindings
+    from ouro.application.runtime.extensions import RuntimeCapabilities
+    from ouro.application.runtime.resources import RuntimeHostBindings
     from ouro.application.sessions.recovery import SessionRecoveryService
 
 

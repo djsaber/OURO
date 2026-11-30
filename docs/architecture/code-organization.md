@@ -66,7 +66,7 @@ Supervisor 使用受理提交返回的回执与会话头调度 Run。重复提�
 `application/runs/interactions.py` 负责审批、回答和子任务交付。每个入口核对自己的交互身份，
 共用锁内读与裁决、原子提交、通知和释放后调度的顺序。
 
-工具协调通过 `AgentControlExecutor` 发起控制操作或等待子任务。LocalApplication 在启动前绑定目录和 Agent 服务。输入受理、Driver 与终态收尾取得同一组宿主服务。每次 Driver 执行将共享预算查询交给 `RunModelRequests`。
+工具协调通过 `AgentControlExecutor` 发起控制操作或等待子任务。LocalApplication 在启动前绑定目录和 Agent 服务，并通过 Runtime 的装配入口把共享预算查询绑定到模型请求端口。Driver 在每次执行时复用这些端口。
 Run 恢复与终态结算由对应流程在持久边界调用 Agent 服务。
 
 `sessions/snapshots.py` 在内存中准备会话头、消息顺序、Harness 检查点以及输入与工具事实。
@@ -147,7 +147,7 @@ Controller 或 Textual；提交取消时保护已有保存任务，关闭时等�
 | `plugins/installation/` | 包校验、安装、发布、来源、支架及声明路径解析 |
 | `plugins/configuration/` | 配置服务、schema 与配置值 |
 
-加载器和 wire codec 不依赖贡献清单、宿主生命周期或应用服务。路径校验与错误定义位于
+`inprocess/loading.py` 负责私有模块加载，`worker/codec.py` 负责编解码。两者都能独立于宿主运行。路径校验与错误定义位于
 `installation/paths.py`，包校验和 MCP 声明处理共用它。`contributions/inventory.py` 保留显式、
 封闭的贡献类型清单与注册顺序。每项登记该类型使用的准备、投影、协议或资源适配器。Skill 的准备、可选项诊断和目录名称冲突由同一个适配器处理。
 
@@ -160,8 +160,8 @@ SDK 与内置插件具有独立边界；装配和加载边界提供插件发布�
 Catalog 将续接策略的发布记录投影为领域控制器引用，Session controller registry 判断当前激活契约是否可用；
 Runtime 消费这些结果并拥有检查点更新及租约寿命。
 通用工具执行器只比较这些身份与契约，不解释插件包、供应类别或发布流程。插件状态在提交入口验证，
-底层写入负责原子发布。进程内加载器拥有私有模块与 SDK 上下文的构造，worker 实例拥有协议握手与编解码。
-生命周期组件在目录切换前核对源状态，发布后撤销相应调用资格并回收旧代次。
+底层写入负责原子发布。进程内上下文装配先将私有模块和数据句柄交给 Generation，再调用 SDK 工厂。工厂失败时由该 Generation 收尾。worker 实例负责握手与消息传输。
+禁用插件时，生命周期组件先在存储锁内核对并提交激活状态，再撤销相关代次的调用资格、切换有效目录。旧代次按其在途任务与租约收尾。
 
 ## 协议与基础设施
 

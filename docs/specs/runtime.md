@@ -229,7 +229,7 @@ Run 的启动、恢复、完成、失败、暂停、取消意图及终态由 Run
 
 `RunResources` 按 run_id 保存一次执行所需的环境租约、控制视图、委派上限、Agent 目录和工具协调器。
 持久事实归属 Session、Run、ToolCall 与 Delegation；执行锁和取消信号归属 `RunExecutionOwnership`。
-Runtime 按 Run 登记执行资源。RunResources 接收或交接目录租约，在绑定变更时释放前一份。RunCompletion 处理等待及终态的资源释放，执行失败时由取得资源的用例收尾。CLI、TUI 和 Supervisor 复用同一执行边界。
+Runtime 按 Run 登记执行资源。RunResources 接收或交接目录租约，在绑定变更时释放前一份。RunCompletion 在等待及终态释放资源，用量账本读取失败时也归还租约并传递原错误。CLI、TUI 和 Supervisor 复用同一执行边界。
 
 - 每轮模型决策取得当前不可变 Catalog。工具描述、上下文提供方、技能、派遣目录及该响应产生的工具调用共享
   这个绑定；下一轮重新取得当前能力。模型请求已经发出后，不把调用转交同名新实现。未装配插件的 Runtime

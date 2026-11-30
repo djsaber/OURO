@@ -4,8 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager, AbstractContextManager
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, Protocol
+from typing import Protocol
 
 from ouro.core.compaction import CompactionStrategyRegistry
 from ouro.core.context_providers import RequestProviders
@@ -20,19 +19,6 @@ from ouro.core.tool_policies import ToolPolicyRegistry
 from ouro.core.turn_policies import TurnPolicyRegistry
 from ouro.skills import SkillMetadata
 from ouro.tools import ToolRegistry
-
-if TYPE_CHECKING:
-    from ouro.application.agents.definitions import AgentDefinitionService
-    from ouro.application.agents.service import AgentService
-
-
-@dataclass(slots=True)
-class RuntimeHostBindings:
-    """Optional local services wired together before the Host starts execution."""
-
-    catalog: RuntimeExtensions | None = None
-    agent_definitions: AgentDefinitionService | None = None
-    agents: AgentService | None = None
 
 
 class ContributionLease[T](Protocol):

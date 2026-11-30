@@ -16,6 +16,7 @@ from ouro.core.tool_batches import (
     ToolCallBatchRecord,
     ToolCallState,
     ToolCallStatus,
+    pending_tool_approvals,
 )
 from ouro.core.tools import ToolResult
 
@@ -62,20 +63,13 @@ def run_at_tool_checkpoint(
     driver_checkpoint: DriverCheckpoint | None = None,
 ) -> RunRecord:
     """Project execution and recovery from the same ordered Call facts."""
-    approval_id = next(
-        (
-            call.approval.approval_id
-            for call in calls
-            if call.status == "awaiting_approval" and call.approval
-        ),
-        None,
-    )
+    approval = next(pending_tool_approvals(calls), None)
     return run.model_copy(
         update={
             "status": status,
             "phase": phase,
             "active_tool_batch": head,
-            "pending_approval_id": approval_id,
+            "pending_approval_id": approval.approval_id if approval is not None else None,
             "driver_checkpoint": driver_checkpoint or run.driver_checkpoint,
         }
     )

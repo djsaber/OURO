@@ -122,10 +122,10 @@ class PluginPackageStore:
         return target
 
     def read_state(self) -> PluginStateDocument:
-        if not self.state_path.exists():
-            return PluginStateDocument()
         try:
             content = self.state_path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return PluginStateDocument()
         except UnicodeError as exc:
             raise PluginStateFormatError(f"invalid plugin state encoding: {exc}") from exc
         except OSError as exc:

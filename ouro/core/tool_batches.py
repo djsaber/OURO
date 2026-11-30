@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from datetime import datetime
 from typing import Literal, Self
 
@@ -51,6 +51,14 @@ ToolCallStatus = Literal[
     "unknown_outcome",
 ]
 ToolBatchOutcomeStatus = Literal["completed", "waiting_approval", "waiting_user", "waiting_child"]
+
+
+def pending_tool_approvals(
+    calls: Iterable[ToolBatchCall | ToolCallState],
+) -> Iterator[ApprovalRecord]:
+    for call in calls:
+        if call.status == "awaiting_approval" and call.approval is not None:
+            yield call.approval
 
 
 def tool_execution_in_flight(call: ToolBatchCall | ToolCallState) -> bool:
@@ -168,11 +176,7 @@ class ToolCallBatchRecord(OuroModel):
 
     @property
     def pending_approvals(self) -> list[ApprovalRecord]:
-        return [
-            call.approval
-            for call in self.calls
-            if call.status == "awaiting_approval" and call.approval is not None
-        ]
+        return list(pending_tool_approvals(self.calls))
 
     def head(self) -> ToolBatchHead:
         return ToolBatchHead(

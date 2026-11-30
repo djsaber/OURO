@@ -1,4 +1,4 @@
-"""Process registries and the capabilities selected for one Run."""
+"""Host services, process registries and the capabilities selected for one Run."""
 
 from __future__ import annotations
 
@@ -26,8 +26,18 @@ from ouro.tools.builtin.agents import agent_control_tools
 from ouro.tools.registry import ToolRegistry
 
 if TYPE_CHECKING:
-    from ouro.application.runtime.extensions import RuntimeCapabilities
+    from ouro.application.agents.service import AgentService
+    from ouro.application.runtime.extensions import RuntimeCapabilities, RuntimeExtensions
     from ouro.application.tool_calls import ToolCallCoordinator
+
+
+@dataclass(slots=True)
+class RuntimeHostBindings:
+    """Local services supplied once during Host assembly."""
+
+    catalog: RuntimeExtensions | None = None
+    agent_definitions: AgentDefinitionService | None = None
+    agents: AgentService | None = None
 
 
 @dataclass(frozen=True)

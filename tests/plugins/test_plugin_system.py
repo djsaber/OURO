@@ -430,10 +430,13 @@ def test_boot_recovery_does_not_quarantine_io_failures(tmp_path, monkeypatch) ->
     def fail_read(*_args, **_kwargs):
         raise PermissionError("state is temporarily unavailable")
 
-    monkeypatch.setattr(Path, "read_text", fail_read)
-
-    with pytest.raises(PluginStoreIOError, match="could not read plugin state"):
-        store.recover_state()
+    exists = Path.exists
+    with monkeypatch.context() as patch:
+        # An inaccessible path can report False for exists() and deny the read.
+        patch.setattr(Path, "exists", lambda path: path != store.state_path and exists(path))
+        patch.setattr(Path, "read_text", fail_read)
+        with pytest.raises(PluginStoreIOError, match="could not read plugin state"):
+            store.recover_state()
 
     assert store.state_path.exists()
     assert not list(store.root.glob("state.invalid-*.json"))

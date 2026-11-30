@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from contextlib import nullcontext
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from ouro.application.models.requests import ModelRequestPorts, RunModelRequests
@@ -26,7 +26,7 @@ from ouro.core.turn_policies import TurnPolicyEvaluation
 from ouro.tools.registry import ToolRegistry
 
 if TYPE_CHECKING:
-    from ouro.application.runtime.extensions import RuntimeHostBindings
+    from ouro.application.runtime.resources import RuntimeHostBindings
     from ouro.application.tool_calls import ToolCallCoordinator
 
 
@@ -58,14 +58,11 @@ class RunDriverExecution:
     ) -> RunResult:
         extensions = self.host.catalog
         try:
-            ports = self.model_ports
-            if self.host.agents is not None:
-                ports = replace(ports, shared_budget_reason=self.host.agents.budget_reason)
             model_requests = RunModelRequests(
                 adapter=adapter,
                 tool_definitions=lambda: self.tools_for_run(run.run_id).definitions(),
                 run_budget=self.budget_for_run(run),
-                ports=ports,
+                ports=self.model_ports,
                 on_stream_start=on_provider_stream_start,
             )
             context = NativeRunDriverContext(

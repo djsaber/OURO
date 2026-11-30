@@ -880,7 +880,7 @@ OURO_HOME/artifacts/
 - data 同时服务 builtin/user plugin，并按稳定 plugin id 隔离；data 跨 user plugin 版本和 OURO 进程重启保留；
 - artifacts 保存用户可见、可由 Host 文件工具处理的插件制品；它不是 candidate 准备时的私有数据事务，也不是 canonical
   Session 后端的一部分；Host 的路径策略只开放这一根目录，不开放整个 `OURO_HOME`；
-- `state.json` 必须显式声明 schema 4。宿主从 UTF-8 JSON 直接验证安装记录。版本缺失、版本不受支持、编码非法或内容损坏时，
+- `state.json` 不存在时，宿主使用空注册表。已有文件必须显式声明 schema 4。宿主从 UTF-8 JSON 直接验证安装记录。版本缺失、版本不受支持、编码非法或内容损坏时，
   启动流程隔离并保留原文件，以空注册表启动，记录 diagnostic 与 audit。读取、权限或锁故障通过独立的 I/O 错误报告。
 - `LocalApplication` 将插件与 MCP 启动降级投影为 Host-neutral `ApplicationStartupReport`；普通 run、
   JSON 和未来 Host 必须显式呈现或编码该结果，不得静默运行于缺失的系统扩展之上；mutation 路径仍严格拒绝

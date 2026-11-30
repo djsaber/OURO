@@ -198,6 +198,20 @@ async def test_empty_bound_provider_catalog_owns_the_request(runtime):
     assert catalog.lease_count == 0
 
 
+async def test_usage_read_failure_releases_the_finished_run_catalog(runtime, monkeypatch):
+    app, catalog, source = runtime
+    app.bind_extensions(catalog=source)
+
+    def unavailable(run):
+        assert run.status == "completed"
+        raise OSError("usage ledger unavailable")
+
+    monkeypatch.setattr(app.run_lifecycle, "usage_for_run", unavailable)
+    with pytest.raises(OSError, match="usage ledger unavailable"):
+        await app.run("hello", session_id="session")
+    assert catalog.lease_count == 0
+
+
 def delegated_run(app, session_id="session", **updates):
     session = app.store.load_session_record(session_id)
     relation = (

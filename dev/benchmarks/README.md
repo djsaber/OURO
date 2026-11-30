@@ -276,7 +276,8 @@ uv run --frozen python -m dev.benchmarks.run_resources --label current-environme
 uv run --frozen python -m dev.benchmarks.session_harness_reads --label current-environment
 ```
 
-资源基准覆盖正常终结、等待/恢复、显式租约转交和关闭；每场景使用 100/1,000 个 Run。计时与 tracemalloc 分开，
+资源基准对 100/1,000 个合成 Run 分别测量终态资源释放、等待后重新绑定、显式租约转交和宿主关闭。另在 Files 与
+SQLite 上从 `run_prepared` 执行完整 Run。`--source` 选择被测源码，两版使用同一份基准脚本。计时与 tracemalloc 分开，
 通过真实租约和弱引用检查资源收尾。读取基准使用 0/8/64 个控制关系，预热后测量 Session、Harness 与控制投影。
 这些场景测量局部生命周期与读取成本，不覆盖插件启动、磁盘吞吐或终端绘制。
 
