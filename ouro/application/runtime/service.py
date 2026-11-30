@@ -2678,10 +2678,16 @@ class RuntimeService:
                 raise SessionCommitConflict("Run belongs to withdrawn Session history")
             if latest.abort_requested or latest.status not in ACTIVE_RUN_STATUSES:
                 return latest
-            metadata = dict(latest.metadata)
-            snapshot = self._extension_snapshot_for_run(latest.run_id)
+            snapshot = resources.snapshot
             require_available_controls(
                 session.controls, snapshot.session_controllers if snapshot is not None else None
+            )
+            metadata = (
+                latest.metadata_with_extension_binding(
+                    snapshot.catalog_id, snapshot.generation_metadata
+                )
+                if latest.kind == "agent" and snapshot is not None
+                else dict(latest.metadata)
             )
             metadata["session_control_snapshot"] = session.controls.run_snapshot(model_round)
             resources.controller_ids = frozenset(
@@ -2692,8 +2698,6 @@ class RuntimeService:
                 update["continuation"] = self._continuation_checkpoint(
                     latest, snapshot, session.controls
                 )
-                metadata["extension_catalog_id"] = snapshot.catalog_id
-                metadata["extension_generations"] = snapshot.generation_metadata()
             if (
                 latest.kind == "agent"
                 and session.session_kind == "primary"
@@ -2739,18 +2743,21 @@ class RuntimeService:
                 AgentRecoveryService(self.store).load_run_delegation, session, run
             )
             resources.bind_delegation(relation)
-            metadata = dict(run.metadata)
+            if snapshot is None:
+                metadata = dict(run.metadata)
+            else:
+                require_available_controls(session.controls, snapshot.session_controllers)
+                metadata = run.metadata_with_extension_binding(
+                    snapshot.catalog_id, snapshot.generation_metadata
+                )
             if relation is None:
                 metadata.setdefault("run_budget", self.run_budget.model_dump(mode="json"))
             update: dict[str, object] = {"metadata": metadata}
             if snapshot is not None:
-                require_available_controls(session.controls, snapshot.session_controllers)
                 metadata["session_control_snapshot"] = session.controls.run_snapshot(0)
                 resources.controller_ids = frozenset(
                     activation.controller_id for activation in session.controls.activations
                 )
-                metadata["extension_catalog_id"] = snapshot.catalog_id
-                metadata["extension_generations"] = snapshot.generation_metadata()
                 if run.kind == "agent":
                     update["continuation"] = self._continuation_checkpoint(
                         run, snapshot, session.controls

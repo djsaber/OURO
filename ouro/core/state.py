@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime
 from typing import Literal, Self
 
@@ -323,6 +324,18 @@ class RunRecord(VersionedOuroModel):
     def has_recorded_extension_binding(self) -> bool:
         """An empty generation list also records a completed catalog binding."""
         return "extension_generations" in self.metadata
+
+    def metadata_with_extension_binding(
+        self, catalog_id: str, generation_metadata: Callable[[], list[dict[str, object]]]
+    ) -> Metadata:
+        metadata = dict(self.metadata)
+        if (
+            not self.has_recorded_extension_binding
+            or metadata.get("extension_catalog_id") != catalog_id
+        ):
+            metadata["extension_catalog_id"] = catalog_id
+            metadata["extension_generations"] = generation_metadata()
+        return metadata
 
     @property
     def has_pending_continuation(self) -> bool:
