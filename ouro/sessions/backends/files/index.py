@@ -3,24 +3,21 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
-from collections.abc import Mapping
-from contextlib import closing
+from collections.abc import Generator, Mapping
+from contextlib import ExitStack, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
 from pydantic import ValidationError
 
-from ouro.core.base import new_id, utc_now
+from ouro.core.base import utc_now
 from ouro.core.errors import PersistenceError, UnsupportedDataVersionError
 from ouro.core.inputs import resolve_input_content
 from ouro.core.messages import MessageRecord
-from ouro.core.persistence import decode_versioned_record_json
 from ouro.core.session_queries import SessionHealth, SessionIndexEntry
-from ouro.core.state import SessionRecord
 from ouro.local_io import write_model_atomic
-from ouro.local_locks import FileOwnerLock
+from ouro.local_locks import FileMutationLock
 from ouro.sessions.backends.files.database import connect_data
-from ouro.sessions.backends.files.journal import reverse_jsonl
 from ouro.sessions.backends.files.messages import FileMessageRecords
 from ouro.sessions.catalog import (
     SessionCatalogProjection,
@@ -28,10 +25,15 @@ from ouro.sessions.catalog import (
     catalog_entry_from_session,
     sort_catalog_entries,
 )
-from ouro.sessions.index import SessionIndex, invalid_session_index_entry
+from ouro.sessions.index import (
+    SessionIndex,
+    invalid_session_index_entry,
+    retain_unreadable_session_links,
+)
 from ouro.sessions.sqlite_connections import ExecutionConnections
 from ouro.sessions.sqlite_inputs import read_preview_input
 from ouro.sessions.sqlite_runs import read_run
+from ouro.sessions.sqlite_sessions import decode_session, session_fields
 
 _RECORD_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}\Z")
 _MAX_PREVIEW_SCAN_BYTES = 64 * 1024
@@ -74,40 +76,72 @@ class LocalSessionIndex:
             for session_dir in sorted(self.sessions_dir.iterdir())
             if session_dir.is_dir() and not session_dir.name.startswith(".")
         ]
+        retain_unreadable_session_links(entries, lambda: self.load().sessions)
         return SessionIndex(sessions=sort_catalog_entries(entries))
 
     def rebuild(self) -> SessionIndex:
-        lock = self._new_lock()
-        if not lock.acquire():
+        lock = FileMutationLock(self.lock_path)
+        if not lock.acquire(timeout=0):
             raise PersistenceError("session index is busy")
         try:
             return self._write(self.scan())
         finally:
             lock.release()
 
-    def try_update(
-        self,
-        session_id: str,
-    ) -> str | None:
-        """Refresh one projection entry without scanning unrelated Sessions."""
+    def try_update(self, *session_ids: str) -> str | None:
+        """Replace the selected entries in one catalog publication."""
 
-        if not _RECORD_ID.fullmatch(session_id):
-            return f"invalid session id: {session_id!r}"
-        lock = self._new_lock()
+        selected = set(session_ids)
+        for identity in selected:
+            if not _RECORD_ID.fullmatch(identity):
+                return f"invalid session id: {identity!r}"
+        lock = FileMutationLock(self.lock_path)
         try:
-            if not lock.acquire():
+            if not lock.acquire(timeout=0):
                 return "session index is busy"
             index = self.load()
-            entries = [entry for entry in index.sessions if entry.session_id != session_id]
-            session_dir = self.sessions_dir / session_id
-            if session_dir.is_dir():
-                entries.append(self._build_entry(session_dir))
+            entries = [entry for entry in index.sessions if entry.session_id not in selected]
+            changed = []
+            for identity in selected:
+                session_dir = self.sessions_dir / identity
+                if session_dir.is_dir():
+                    changed.append(self._build_entry(session_dir))
+            entries.extend(retain_unreadable_session_links(changed, lambda: index.sessions))
             self._write(SessionIndex(sessions=sort_catalog_entries(entries)))
         except (OSError, PersistenceError, ValueError) as exc:
             return str(exc)
         finally:
             lock.release()
         return None
+
+    @contextmanager
+    def removing(self, session_ids: tuple[str, ...]) -> Generator[str | None]:
+        """Remove staged members and restore their projection if publication rolls back."""
+        with ExitStack() as locks:
+            try:
+                locks.enter_context(FileMutationLock(self.lock_path))
+                try:
+                    previous = self.load()
+                except PersistenceError:
+                    previous = None
+                if previous is None:
+                    remaining = self.scan()
+                else:
+                    removed = set(session_ids)
+                    remaining = SessionIndex(
+                        sessions=[
+                            entry for entry in previous.sessions if entry.session_id not in removed
+                        ]
+                    )
+                self._write(remaining)
+            except (OSError, PersistenceError, ValueError) as exc:
+                yield str(exc)
+            else:
+                try:
+                    yield None
+                except OSError, PersistenceError:
+                    self._write(previous if previous is not None else self.scan())
+                    raise
 
     def load(self) -> SessionIndex:
         try:
@@ -134,12 +168,6 @@ class LocalSessionIndex:
                 f"could not load session index {self.index_path}; rebuild required: {exc}"
             ) from exc
 
-    def _new_lock(self) -> FileOwnerLock:
-        return FileOwnerLock(
-            self.lock_path,
-            owner={"scope": "session_catalog", "operation_id": new_id("index")},
-        )
-
     def _build_entry(self, session_dir: Path) -> SessionIndexEntry:
         session_id = session_dir.name
         if not _RECORD_ID.fullmatch(session_id):
@@ -161,21 +189,17 @@ class LocalSessionIndex:
             raise FileNotFoundError(session_id)
         raw_session = row[0]
         try:
-            session = decode_versioned_record_json(
-                SessionRecord,
-                raw_session,
-                label=f"session record {session_id}",
-            )
+            session = decode_session(session_id, raw_session)
         except UnsupportedDataVersionError as exc:
             return invalid_session_index_entry(
-                _json_object(raw_session),
+                session_fields(raw_session),
                 fallback_session_id=session_id,
                 health="unsupported_version",
                 error=str(exc),
             )
         except (PersistenceError, ValidationError, ValueError) as exc:
             return invalid_session_index_entry(
-                _json_object(raw_session),
+                session_fields(raw_session),
                 fallback_session_id=session_id,
                 error=str(exc),
             )
@@ -206,28 +230,37 @@ class LocalSessionIndex:
 
     @staticmethod
     def _latest_message(connection: sqlite3.Connection, path: Path) -> MessageRecord | None:
-        messages = FileMessageRecords()
-        directory = path.parent
-        scanned = 0
-        with closing(reverse_jsonl(path, block_size=8192)) as lines:
-            for _, raw in lines:
-                scanned += len(raw)
-                if scanned > _MAX_PREVIEW_SCAN_BYTES:
+        session_id = path.parent.name
+        remaining = _MAX_PREVIEW_SCAN_BYTES
+        if not path.exists():
+            return None
+        with path.open("rb") as journal:
+            end = journal.seek(0, 2)
+            for (offset,) in connection.execute(
+                "SELECT offset FROM locations ORDER BY position DESC"
+            ):
+                size = end - offset - 1  # Native records end with one LF.
+                if size > remaining:
                     break
-                fact = messages.entry(raw, session_id=directory.name)
+                if size < 0:
+                    raise PersistenceError("message offset is outside the journal")
+                journal.seek(offset)
+                fact = FileMessageRecords.entry(journal.read(size), session_id=session_id)
+                end = offset
+                remaining -= size
                 if fact.role not in {"user", "assistant"}:
                     continue
                 if fact.input_id is not None:
                     selected = read_preview_input(
                         connection,
-                        directory.name,
+                        session_id,
                         fact.input_id,
-                        byte_limit=_MAX_PREVIEW_SCAN_BYTES - scanned,
+                        byte_limit=remaining,
                     )
                     if selected is None:
                         break
                     record, size = selected
-                    scanned += size
+                    remaining -= size
                     fact = fact.model_copy(update=resolve_input_content(fact, record))
                     fact.validate_tool_fields()
                 if fact.text_content:
@@ -247,7 +280,7 @@ class LocalSessionIndex:
             modified = utc_now()
         return SessionIndexEntry(
             session_id=session_dir.name,
-            session_kind="primary",
+            session_kind=None,
             root_session_id=session_dir.name,
             title=(
                 "Unsupported data version" if health == "unsupported_version" else "Corrupt session"
@@ -263,10 +296,3 @@ class LocalSessionIndex:
     def _write(self, index: SessionIndex) -> SessionIndex:
         write_model_atomic(self.index_path, index)
         return index
-
-
-def _json_object(payload: str) -> object:
-    try:
-        return json.loads(payload)
-    except json.JSONDecodeError:
-        return None

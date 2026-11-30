@@ -196,9 +196,21 @@ def test_session_removal_reconfirms_a_side_created_after_preview(tmp_path, monke
 
 
 def test_session_remove_with_force(tmp_path, capsys) -> None:
+    from ouro.core.input_content import InputContent
+    from ouro.tui.composer.drafts import TuiInputDrafts, TuiInputDraftStore
+
     run_code = main(["run", "--json", "--home", str(tmp_path), "hello"])
     run_payload = json.loads(capsys.readouterr().out)
     assert run_code == 0
+
+    drafts = TuiInputDraftStore(tmp_path)
+    pending, _ = TuiInputDrafts().begin_submission(
+        InputContent(text="unsent"), session_id=run_payload["session_id"], workspace=None
+    )
+    drafts.save(pending.remember(run_payload["session_id"], "discard").remember(None, "welcome"))
+    raw = json.loads(drafts.path.read_text(encoding="utf-8"))
+    raw["sessions"][0]["attachments"] = 42
+    drafts.path.write_text(json.dumps(raw), encoding="utf-8")
 
     code = main(
         [
@@ -214,6 +226,8 @@ def test_session_remove_with_force(tmp_path, capsys) -> None:
 
     assert code == 0
     assert "removed" in captured.out
+    assert "Could not clear" not in captured.err
+    assert drafts.load() == TuiInputDrafts().remember(None, "welcome")
     store = LocalSessionStore(tmp_path)
     assert not (store.sessions_dir / run_payload["session_id"]).exists()
     assert any(

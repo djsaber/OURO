@@ -239,11 +239,9 @@ Catalog 行自身的结构错误使用独立 `catalog_error` 表达，此时 `he
 只由目标 Session 的 canonical snapshot/observation 决定。Catalog 状态不得成为 `open` 的前置授权条件，也不得为了
 补齐未知身份在列表路径逐项读取 canonical Session。
 
-Canonical mutation 成功后，adapter 在独立 catalog 边界只重算受影响的一个条目；删除则移除该条目。该刷新最多
-读取目标 Session 的有界 `latest + count` 投影，不扫描无关 Session。刷新、索引写入或 catalog lock 失败时 canonical
-写入仍保持成功，application 返回可恢复 diagnostic，列表可暂时读取旧快照。全量扫描只属于显式
-`rebuild_catalog` 维护，不得从 `read_catalog`、Host 会话选择器或进程启动的常规路径
-触发。已有 canonical Session 但索引缺失/损坏时，列表明确报告需要重建；不能用空列表或同步自愈掩盖故障。
+Canonical mutation 成功后，adapter 只重算目标 Session 的有界 `latest + count` 投影。Files 在发布回收树前持有 catalog 锁，
+一次移除全部成员条目。索引文档损坏时按剩余活动目录重建。发布回滚时一并恢复目录索引。SQLite 的 catalog 行以主键标识会话，回收事务通过外键清除成员条目。
+索引写入失败时，application 返回可恢复 diagnostic。普通列表读取遇到缺失或损坏的索引时报告需要重建。
 
 Session 头的 `message_count`、`run_count`、`resource_count` 是原生提交维护的成员投影。Run 首次保存增加计数，
 更新已有 Run 不增加；撤销保留 Run 审计记录，因此不扣减。资源首次挂接增加、移除减少，同身份重提不重复累计，
@@ -251,7 +249,7 @@ Session 头的 `message_count`、`run_count`、`resource_count` 是原生提交�
 两后端的独立 Run 保存、资源挂接/移除均由原生事务维护成员与 Session 头计数；
 资源元信息由会话原生数据库拥有。
 快照创建按实际资源清单建立计数，Run 从零随导入记录建立，不能继承源会话未选入的成员数量。
-Catalog 刷新直接使用这些字段，不枚举 Run/资源目录，也不执行全表成员计数；预览只解析消息或 Input 文本。
+Catalog 刷新直接使用这些字段。Files 按消息位置索引倒序定位记录，先检查长度，再读取消息和关联 Input。两者合计最多读取 64 KiB 的正文。
 Files 的 Session 头和最新 Run 在同一个原生读事务中读取；执行期间复用当前所有者的连接，独立刷新结束即关闭连接。
 计数不是授权、执行状态或外部副作用结论；资源发布只允许改变相应计数字段，不推进 Session 业务状态。
 
@@ -289,7 +287,7 @@ Call 的完整 payload 拥有原参数，同一行另存不含 arguments 的小�
 提交准备使用该投影。包含 assistant Call 引用的批次读取完整 payload。默认 Call 查询、待办参数详情、执行、参数比较和转存快照均
 保留完整参数，包括空对象与显式空参数覆盖的区别。structured 结果仍由显式 Outcome 查询读取。
 一次 Session 读作用域共用原生连接与读事务，涵盖消息定位、调用事实、摘要、请求头及嵌套查询。
-Files 的同会话嵌套读取共用最外层作用域：只在进入边界时取得锁、检查未决提交并观察目录身份，
+Files 的同会话嵌套读取共用最外层作用域，进入边界时取得锁并检查未决提交，
 退出边界时统一释放资源。SQLite 的独立读取持有所选会话的资源锁，同一会话的嵌套读取复用该锁。
 写事务中的读取复用已有写入权。回收和替换资源目录也在写事务内进行，普通回滚先恢复已移动的文件，再释放写入权。
 读取范围不含工具引用时不查询 Call/Outcome；返回对象独立解码，不跨查询保留正文或共享可变观察结果。
@@ -589,10 +587,11 @@ Catalog 与 Host DTO 均不保存完整 transcript；文本查询只覆盖 title
 model 和 tags。最后消息预览选择 user/assistant 消息。全文搜索是独立未来能力，不能借 disposable Catalog 复制
 canonical 对话。
 
-root Session 有 active 或无法判定的 Agent descendant 时不能归档。正常删除通过 `parent_session_id` 解析 owning primary，
-递归纳入其子智能体和以范围内会话为直接来源的会话。Host 明确确认的目录删除使用 Catalog 中的根、父会话和直接来源标识
-确定所选会话的整棵树，包含普通分支。入口已经向用户列出成员时，停止运行和最终回收均使用确认的成员集合。两种删除都在发布前复核锁定范围，发现成员变化则保留整组并重新预览。
-两条路径都不得通过 Run 或 Delegation 反推删除 scope；`session_kind`、Catalog health 和 canonical 可读性不是删除授权条件。
+归档在主会话的执行锁和写入范围内检查子智能体。存在活动或状态未决的子智能体时拒绝归档。
+正常删除按父会话找到所属主会话，递归纳入子智能体和旁问。目录选择以所选会话为根，也包含普通分支。
+两种入口都以原生存储 ID 定位成员。所属主会话缺失时，仍可按共同归属回收子会话，以所选成员的 ID 标识回收记录。
+会话头损坏时从目录补齐归属关系，目录尚未收录的成员从原生头补齐。重建目录时，可读的归属和归档状态优先，缺失值沿用上一次投影。
+预览与发布使用同一范围计算。分支和设置写入完成后释放执行锁，回收在发布前复核成员与执行所有权。成员变化时重新确认。
 
 ## Branch
 
@@ -613,22 +612,19 @@ root Session 有 active 或无法判定的 Agent descendant 时不能归档。�
 
 ## 回收站
 
-正常生命周期删除先对整树中确有 live owner 的 Run 复用 canonical abort transition，等待运行方观察 durable abort
-并释放锁；超时则 fail-closed。无法解码 canonical 的显式强制删除不猜测 Run 状态，直接按稳定顺序尝试取得范围内
-全部 Session 锁，遇到 live owner 同样 fail-closed；持久化为 running/waiting 但没有 live owner 的旧 Run 直接随树封存。
-Local backend 使用 tree staging 后原子发布到
-`trash/sessions/<trash_id>/sessions/<session_id>`；SQLite backend 在一个事务中封存原始 rows 并删除整树。发布失败
-必须回滚全部 Session，或明确报告数据保留位置。初始化负责完成可判定安全的中断 tree publish。
+`stop_and_trash` 向仍持有执行锁的 Run 请求停止，等待释放锁，超时保留整树。`trash` 和 `trash_from_catalog`
+直接尝试取得所有成员的执行权。仍有活动执行者时拒绝发布，已失去执行者的未完成 Run 随树封存。
+Files 在成员写锁内移动整个目录，包括损坏的正文、数据库和未决提交文件，然后原子发布到
+`trash/sessions/<trash_id>/sessions/<session_id>`。启动恢复与正常发布共用回收锁。SQLite 在同一事务内封存原始行并删除整树，
+包括流式回复草稿。回收文档按表保存列名和行，二进制值及无法解码的 TEXT 分别保存为 `blob_hex` 和 `text_hex`。
+发布失败时恢复已移动的成员，或报告数据保留位置。
 Harness 版本与 Input 接受事实随同一 Session tree 或外键事务封存，不依赖 Observer 做事后状态清理。
 
 附件随所属会话回收：文件后端将资源目录包含在上述会话目录内；SQLite 将资源文件移至
 `trash/sessions/<trash_id>/<session_id>/resources`，并在数据库封存资源记录。普通事务失败恢复已移动的目录；
 文件与数据库不承诺掉电级联合事务。其他会话拥有的独立副本保持可用。
 
-Host 可以继续用“已归档或存在索引/canonical 错误”限制普通删除菜单的可见范围；一旦用户明确确认删除，确认本身就是
-破坏性操作授权。Application 的 Catalog-scope trash 不读取目标 canonical observation，也不以 `catalog_error`、health
-或其新旧程度重新授权；这些可重建语义信息不能阻止底层按稳定 ID 执行真实删除。实体存在性、范围内 live-owner 锁与
-后端原子发布仍是必须保留的结构约束。
+Host 决定删除入口的归档资格和确认交互。应用负责树范围与执行所有权，存储负责按稳定 ID 封存活动数据。
 
 ## 验收证据
 

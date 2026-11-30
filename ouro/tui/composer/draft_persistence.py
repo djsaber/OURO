@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 
 from ouro.core.errors import ConfigError, OuroError
 from ouro.tui.composer.drafts import TuiInputDrafts, TuiInputDraftStore
@@ -42,6 +42,10 @@ class InputDraftPersistence:
         """Join an existing save without changing its debounce window."""
         if self._task is not None:
             await self._task
+
+    async def remove_saved_sessions(self, session_ids: Collection[str]) -> None:
+        await self.wait()
+        await asyncio.to_thread(self._store.forget_sessions, session_ids)
 
     async def flush(self) -> None:
         if self._saved_revision == self._revision:

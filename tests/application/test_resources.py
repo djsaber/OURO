@@ -440,8 +440,9 @@ def test_branch_atomically_copies_valid_resource_relationships(tmp_path) -> None
     assert reference.copied_from_session_id == source_session.session_id
 
 
-def test_branch_publish_precedes_concurrent_source_trash(monkeypatch, tmp_path) -> None:
-    sessions, resource_store, resources, session_service = _services(tmp_path)
+@pytest.mark.parametrize("backend", ["files", "sqlite"])
+def test_branch_publish_precedes_concurrent_source_trash(monkeypatch, tmp_path, backend) -> None:
+    sessions, _, resources, session_service = _services(tmp_path, backend=backend)
     source_session = session_service.create(title="Branch and trash").session
     source_file = tmp_path / "branch-trash.txt"
     source_file.write_text("shared", encoding="utf-8")
@@ -455,7 +456,13 @@ def test_branch_publish_precedes_concurrent_source_trash(monkeypatch, tmp_path) 
     sessions.append_message(message)
     branch_validating = Event()
     allow_branch = Event()
+    trash_started = Event()
     original_branch_references = resources.branch_references
+    publish = sessions.trash_session_tree
+
+    def publish_after_branch(*args, **options):
+        trash_started.set()
+        return publish(*args, **options)
 
     def blocked_branch_references(source_session_id, resource_ids):
         branch_validating.set()
@@ -463,6 +470,7 @@ def test_branch_publish_precedes_concurrent_source_trash(monkeypatch, tmp_path) 
         return original_branch_references(source_session_id, resource_ids)
 
     monkeypatch.setattr(resources, "branch_references", blocked_branch_references)
+    monkeypatch.setattr(sessions, "trash_session_tree", publish_after_branch)
     with ThreadPoolExecutor(max_workers=2) as executor:
         branch_future = executor.submit(
             session_service.branch,
@@ -471,6 +479,7 @@ def test_branch_publish_precedes_concurrent_source_trash(monkeypatch, tmp_path) 
         )
         assert branch_validating.wait(timeout=2)
         trash_future = executor.submit(session_service.trash, source_session.session_id)
+        assert trash_started.wait(timeout=2)
         assert not trash_future.done()
         allow_branch.set()
         branch = branch_future.result(timeout=2)

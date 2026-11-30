@@ -61,6 +61,23 @@ def _record(root: SessionRecord, *, suffix: str = "one") -> DelegationRecord:
     )
 
 
+def test_global_delegation_lookup_rechecks_uniqueness_after_root_replacement(tmp_path):
+    store = LocalSessionStore(tmp_path)
+    store.initialize()
+    root = SessionRecord()
+    store.create_session(root)
+    record = store.create_delegation(_record(root))
+    assert store.load_delegation_by_id(record.delegation_id) == record
+    store.trash_session_tree(root.session_id, (root.session_id,))
+
+    other = SessionRecord()
+    for owner in (root, other):
+        store.create_session(owner)
+        store.create_delegation(_record(owner))
+    with pytest.raises(PersistenceError, match="not globally unique"):
+        store.load_delegation_by_id(record.delegation_id)
+
+
 def test_delegation_queries_never_enter_mutation(delegation_store, monkeypatch):
     root = SessionRecord()
     delegation_store.create_session(root)

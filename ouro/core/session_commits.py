@@ -573,9 +573,9 @@ def _prepare_inputs(
 def _merge_session(
     current: SessionRecord, before: SessionRecord, after: SessionRecord | None
 ) -> SessionRecord:
-    result = current.model_copy(deep=True)
     if after is None:
-        return result
+        return current.model_copy(deep=True)
+    result = current.model_copy()
     managed = {
         "controls",
         "harness_version",

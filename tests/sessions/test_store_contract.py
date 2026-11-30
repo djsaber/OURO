@@ -622,6 +622,7 @@ def test_session_store_catalog_and_trash(session_store: SessionStore) -> None:
     assert session_store.list_sessions() == []
     with pytest.raises(FileNotFoundError):
         session_store.load_session(session.session_id)
+    assert session_store.read_catalog().sessions == []
 
 
 def test_nested_native_reads_share_one_scoped_connection(session_store, monkeypatch):
@@ -652,19 +653,11 @@ def test_nested_native_reads_share_one_scoped_connection(session_store, monkeypa
         connections[0].execute("SELECT 1")
 
 
-def test_nested_file_reads_share_the_boundary_and_preserve_outer_lifetime(tmp_path, monkeypatch):
+def test_nested_file_reads_share_the_boundary_and_preserve_outer_lifetime(tmp_path):
     store = LocalSessionStore(tmp_path)
     store.initialize()
     session = SessionRecord()
     store.create_session(session)
-    observed = []
-    observe = store._observe_session_directory
-
-    def observe_directory(session_id):
-        observed.append(session_id)
-        observe(session_id)
-
-    monkeypatch.setattr(store, "_observe_session_directory", observe_directory)
     with pytest.raises(ValueError, match="outer read failed"):
         with store.session_read(session.session_id) as outer:
             connection = outer.connection()
@@ -674,13 +667,11 @@ def test_nested_file_reads_share_the_boundary_and_preserve_outer_lifetime(tmp_pa
                     assert store.load_session_record(session.session_id) == session
                     raise ValueError("nested read failed")
             assert connection.execute("SELECT 1").fetchone()[0] == 1
-            assert observed == [session.session_id]
             raise ValueError("outer read failed")
     with pytest.raises(sqlite3.ProgrammingError, match="closed"):
         connection.execute("SELECT 1")
     with ThreadPoolExecutor(max_workers=1) as executor:
         assert executor.submit(store.load_session_record, session.session_id).result() == session
-    assert observed == [session.session_id, session.session_id]
 
 
 def test_nested_sqlite_reads_share_only_the_current_session_resource_lock(tmp_path, monkeypatch):

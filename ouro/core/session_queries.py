@@ -31,6 +31,18 @@ UNREADABLE_SESSION_HEALTHS: frozenset[SessionHealth] = frozenset({"corrupt", "un
 PendingInteraction = Literal["approval", "user"]
 
 
+class SessionRemovalEntry(OuroModel):
+    """Identity, ownership and Run state needed to remove a Session tree."""
+
+    session_id: str
+    session_kind: Literal["primary", "subagent"] | None = None
+    root_session_id: str | None = None
+    parent_session_id: str | None = None
+    context_source_session_id: str | None = None
+    active_run_id: str | None = None
+    status: str | None = None
+
+
 class SessionIndexEntry(OuroModel):
     """Rebuildable catalog projection for one canonical session."""
 

@@ -4,6 +4,7 @@ import json
 import sqlite3
 from contextlib import closing
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -15,6 +16,35 @@ from ouro.sessions.backends.sqlite.store import SQLiteSessionStore
 from tests.resource_fixtures import resource_record
 from tests.session_storage import read_session_payload, write_session_payload
 from tests.sessions.test_tool_fact_storage import commit, facts
+
+
+def test_files_catalog_skips_oversized_journal_record_before_reading_it(tmp_path, monkeypatch):
+    store = LocalSessionStore(tmp_path)
+    store.initialize()
+    session = SessionRecord()
+    store.create_session_snapshot(
+        session,
+        [
+            MessageRecord.text(
+                session_id=session.session_id, role="assistant", text="x" * 1024**2, sequence=1
+            )
+        ],
+    )
+    path = store.sessions_dir / session.session_id / "messages.jsonl"
+    original_open = Path.open
+    with original_open(path, "rb") as stream:
+        probe = MagicMock(wraps=stream)
+        probe.__enter__.return_value = probe
+        monkeypatch.setattr(
+            Path,
+            "open",
+            lambda self, *args, **kwargs: (
+                probe if self == path else original_open(self, *args, **kwargs)
+            ),
+        )
+        assert store.refresh_catalog(session.session_id) is None
+        probe.read.assert_not_called()
+    assert store.read_catalog().sessions[0].last_message_preview == ""
 
 
 @pytest.mark.parametrize("backend", ("files", "sqlite"))
@@ -323,6 +353,28 @@ def test_catalog_read_isolates_one_invalid_projection_entry(
     assert store.load_session_observation(invalid.session_id).session == invalid
 
 
+def test_sqlite_archived_catalog_row_cannot_select_another_session(tmp_path):
+    store = SQLiteSessionStore(tmp_path / "ouro.db")
+    store.initialize()
+    for session in (
+        SessionRecord(session_id="ses_archived", archived=True),
+        SessionRecord(session_id="ses_live"),
+    ):
+        store.create_session(session)
+        assert store.refresh_catalog(session.session_id) is None
+    with closing(sqlite3.connect(store.database)) as db:
+        db.execute(
+            "UPDATE session_catalog SET payload=json_set(payload,'$.session_id','ses_live') "
+            "WHERE session_id='ses_archived'"
+        )
+        db.commit()
+
+    entries = store.read_catalog().sessions
+    assert {entry.session_id for entry in entries} == {"ses_archived", "ses_live"}
+    assert not any(entry.archived for entry in entries)
+    assert next(entry for entry in entries if entry.session_id == "ses_archived").catalog_error
+
+
 def test_sqlite_catalog_read_uses_only_projection_rows(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path,
@@ -347,9 +399,7 @@ def test_sqlite_catalog_read_uses_only_projection_rows(
     catalog = store.read_catalog()
 
     catalog_selects = [
-        statement
-        for statement in statements
-        if statement.lstrip().upper().startswith("SELECT PAYLOAD, SESSION_ID FROM SESSION_CATALOG")
+        statement for statement in statements if "FROM SESSION_CATALOG" in statement.upper()
     ]
     canonical_selects = [
         statement for statement in statements if "FROM SESSIONS S" in statement.upper()

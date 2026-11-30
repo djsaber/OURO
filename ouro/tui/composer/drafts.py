@@ -14,7 +14,7 @@ from ouro.application.inputs.requests import UserMessageEdit
 from ouro.core.base import VersionedOuroModel, new_id
 from ouro.core.errors import ConfigError
 from ouro.core.input_content import InputContent, InputFile, InputSkillReference
-from ouro.local_io import read_text_atomic, write_model_atomic
+from ouro.local_io import read_text_atomic, write_json_atomic, write_model_atomic
 from ouro.tui.input_presentation import ContextElement
 from ouro.tui.view_models import TuiDraftConfiguration
 
@@ -194,9 +194,11 @@ class TuiInputDrafts(VersionedOuroModel):
         if not forgotten:
             return self
         sessions = tuple(draft for draft in self.sessions if draft.session_id not in forgotten)
-        if sessions == self.sessions:
-            return self
-        return self.model_copy(update={"sessions": sessions})
+        pending = tuple(item for item in self.pending if item.session_id not in forgotten)
+        updates: dict[str, object] = {"sessions": sessions, "pending": pending}
+        if self.welcome_resource_id in forgotten:
+            updates.update(welcome=InputContent(), welcome_resource_id=None)
+        return self.model_copy(update=updates)
 
     def begin_submission(
         self,
@@ -229,10 +231,13 @@ class TuiInputDrafts(VersionedOuroModel):
             drafts = (
                 self._save_session(context.previous_draft)
                 if context is not None
-                else self.forget_sessions((session_id,))
+                else self._save_session(TuiSessionDraft(session_id=session_id))
             )
             drafts = drafts.model_copy(update={"pending": (*self.pending, pending)})
         return drafts, pending
+
+    def has_pending(self, input_id: str) -> bool:
+        return any(item.input_id == input_id for item in self.pending)
 
     def finish_submission(self, input_id: str) -> TuiInputDrafts:
         return self.model_copy(
@@ -248,21 +253,51 @@ class TuiInputDraftStore:
         ouro_home = Path(root_value) if root_value is not None else Path.home() / ".ouro"
         self.path = ouro_home / "config" / "tui-input-drafts.json"
 
-    def load(self) -> TuiInputDrafts:
-        if not self.path.exists():
-            return TuiInputDrafts()
+    def _read(self) -> dict[str, object]:
         try:
             raw = json.loads(read_text_atomic(self.path))
-            return TuiInputDrafts.model_validate(raw)
-        except json.JSONDecodeError as exc:
+            if not isinstance(raw, dict):
+                raise ValueError("expected a JSON object")
+            return raw
+        except FileNotFoundError:
+            return {}
+        except ValueError as exc:
             raise ConfigError(f"invalid TUI input drafts {self.path}: {exc}") from exc
         except OSError as exc:
             raise ConfigError(f"could not read TUI input drafts {self.path}: {exc}") from exc
+
+    def load(self) -> TuiInputDrafts:
+        try:
+            return TuiInputDrafts.model_validate(self._read())
         except ValidationError as exc:
             raise ConfigError(f"invalid TUI input drafts {self.path}: {exc}") from exc
 
     def save(self, drafts: TuiInputDrafts) -> None:
         write_model_atomic(self.path, drafts)
+
+    def forget_sessions(self, session_ids: Iterable[str]) -> None:
+        """Remove owned entries by ID even when their editor content is unreadable."""
+        forgotten = set(session_ids)
+        raw = self._read()
+        changes: dict[str, object] = {}
+
+        def removed(identity: object) -> bool:
+            return isinstance(identity, str) and identity in forgotten
+
+        for key in ("sessions", "pending"):
+            items = raw.get(key)
+            if isinstance(items, list):
+                kept = [
+                    item
+                    for item in items
+                    if not (isinstance(item, dict) and removed(item.get("session_id")))
+                ]
+                if len(kept) != len(items):
+                    changes[key] = kept
+        if removed(raw.get("welcome_resource_id")):
+            changes.update(welcome={}, welcome_resource_id=None)
+        if changes:
+            write_json_atomic(self.path, raw | changes)
 
 
 __all__ = [

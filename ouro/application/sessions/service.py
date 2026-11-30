@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable, Iterable, Mapping
-from contextlib import ExitStack, closing
+from contextlib import ExitStack, closing, suppress
 from datetime import datetime
 from time import monotonic
 from typing import TYPE_CHECKING, Protocol
@@ -71,8 +71,8 @@ from ouro.core.reasoning import ReasoningRequest
 from ouro.core.results import RunResult
 from ouro.core.session_commits import SessionCommitConflict
 from ouro.core.session_observation import SessionObservationPosition
-from ouro.core.session_ports import SessionSnapshot, SessionStore
-from ouro.core.session_queries import SessionIndexEntry
+from ouro.core.session_ports import SessionStore
+from ouro.core.session_queries import SessionIndexEntry, SessionRemovalEntry
 from ouro.core.session_titles import (
     fallback_session_title,
     normalize_session_title,
@@ -98,12 +98,30 @@ def _check_trash_scope(current: tuple[str, ...], expected: tuple[str, ...] | Non
         )
 
 
-def _trash_session_ids(
-    root_id: str,
-    records: Mapping[str, SessionRecord | SessionIndexEntry],
+def _removal_scope(
+    session_id: str,
+    records: Mapping[str, SessionRemovalEntry],
     *,
-    include_forks: bool,
-) -> tuple[str, ...]:
+    include_forks: bool = False,
+) -> tuple[str, tuple[str, ...]]:
+    requested = records.get(session_id)
+    if requested is None:
+        raise SessionNotFoundError(f"session not found: {session_id}")
+    root_id = session_id
+    if requested.session_kind == "subagent" and not include_forks:
+        root_id = requested.root_session_id or session_id
+        parent_id = requested.parent_session_id
+        visited = {session_id}
+        while parent_id is not None and parent_id not in visited:
+            parent = records.get(parent_id)
+            if parent is None:
+                break
+            if parent.session_kind == "primary":
+                root_id = parent.session_id
+                break
+            visited.add(parent_id)
+            parent_id = parent.parent_session_id
+
     children: dict[str, list[str]] = {}
     for record in records.values():
         owners = [record.context_source_session_id]
@@ -115,14 +133,16 @@ def _trash_session_ids(
             if owner is not None and owner != record.session_id:
                 children.setdefault(owner, []).append(record.session_id)
 
-    pending = [root_id]
+    pending = [root_id, session_id] if root_id != session_id else [root_id]
     scoped: set[str] = set()
     while pending:
         current = pending.pop()
         if current not in scoped:
             scoped.add(current)
             pending.extend(children.get(current, ()))
-    return tuple(sorted(scoped.intersection(records), key=lambda item: (item != root_id, item)))
+    # An absent owner can still link siblings. Publish under an existing member's native ID.
+    root = root_id if root_id in records else session_id
+    return root, tuple(sorted(scoped.intersection(records), key=lambda item: (item != root, item)))
 
 
 class SessionTitleGenerator(Protocol):
@@ -208,10 +228,7 @@ class SessionService:
         return SessionView.from_record(self._load_session_record(session_id))
 
     def open(self, session_id: str, *, recover: bool = True) -> SessionDetail:
-        try:
-            session = self._store.load_session_record(session_id)
-        except FileNotFoundError as exc:
-            raise SessionNotFoundError(f"session not found: {session_id}") from exc
+        session = self._load_session_record(session_id)
         if recover and (
             session.active_run_id is not None
             or session.status in {"running", "waiting_approval", "waiting_user"}
@@ -283,11 +300,11 @@ class SessionService:
     def run_history(self, session_id: str) -> tuple[RunRecord, ...]:
         """Read lightweight durable Run facts without loading message history."""
 
-        self._require_session(session_id)
+        self._load_session_record(session_id)
         return tuple(self._store.load_runs(session_id))
 
     def context_status(self, session_id: str) -> SessionContextStatus | None:
-        self._require_session(session_id)
+        self._load_session_record(session_id)
         record = self._store.load_latest_context_header(session_id)
         return self.project_context_status(record) if record is not None else None
 
@@ -308,7 +325,7 @@ class SessionService:
         model request is prepared.
         """
 
-        self._require_session(session_id)
+        self._load_session_record(session_id)
         latest = self._store.load_latest_context_header(session_id)
         active = self._store.load_active_compaction(session_id)
         if active is not None and active.context_metrics_after is not None:
@@ -319,7 +336,7 @@ class SessionService:
     def compactions(self, session_id: str) -> tuple[CompactionRecord, ...]:
         """Read durable compaction boundaries without loading message history."""
 
-        self._require_session(session_id)
+        self._load_session_record(session_id)
         return tuple(self._store.load_compactions(session_id))
 
     def summaries(self, session_id: str) -> tuple[SessionSummary, ...]:
@@ -352,7 +369,7 @@ class SessionService:
         )
 
     def context(self, session_id: str) -> SessionContextSnapshot | None:
-        self._require_session(session_id)
+        self._load_session_record(session_id)
         record = self._store.load_latest_context(session_id)
         if record is None:
             return None
@@ -368,7 +385,10 @@ class SessionService:
         return self._update_session(session_id, context_selection=selection)
 
     def export(self, session_id: str) -> SessionExport:
-        snapshot = self._load_snapshot(session_id, recover=False)
+        try:
+            snapshot = self._store.load_session(session_id)
+        except FileNotFoundError as exc:
+            raise SessionNotFoundError(f"session not found: {session_id}") from exc
         return SessionExport(
             session=snapshot.session,
             messages=tuple(snapshot.messages),
@@ -605,22 +625,22 @@ class SessionService:
         )
 
     def set_archived(self, session_id: str, archived: bool) -> SessionMutationResult:
-        if archived:
-            session = self._load_session_record(session_id)
-            if session.session_kind == "primary":
+        def archive(current: SessionRecord) -> SessionRecord:
+            if archived and current.session_kind == "primary":
                 active = self._active_or_unresolved_agent_descendants(
-                    self._store.list_delegations(session.agent_root_session_id)
+                    self._store.list_delegations(current.agent_root_session_id)
                 )
                 if active:
+                    identities = ", ".join(relation.delegation_id for relation in active[:4])
+                    suffix = ", ..." if len(active) > 4 else ""
                     raise SessionBusyError(
-                        self._agent_descendant_conflict(
-                            session_id,
-                            active,
-                            action="archive",
-                            qualifier="active or unresolved",
-                        )
+                        f"cannot archive root Session {session_id}; "
+                        f"{len(active)} active or unresolved Agent descendant(s) are in scope "
+                        f"({identities}{suffix})"
                     )
-        return self._update_session(session_id, archived=archived)
+            return current.model_copy(update={"archived": archived})
+
+        return self._update_session(session_id, transform=archive)
 
     def set_pinned(self, session_id: str, pinned: bool) -> SessionMutationResult:
         return self._update_session(session_id, pinned=pinned)
@@ -744,8 +764,7 @@ class SessionService:
             )
 
     def trash_scope(self, session_id: str) -> tuple[str, tuple[str, ...]]:
-        root_session_id, records = self._trash_scope_records(session_id)
-        return root_session_id, tuple(record.session_id for record in records)
+        return _removal_scope(session_id, self._store.list_removal_entries())
 
     async def stop_and_trash(
         self,
@@ -758,20 +777,23 @@ class SessionService:
 
         if timeout_seconds <= 0:
             raise ValueError("timeout_seconds must be positive")
-        _, records = self._trash_scope_records(session_id, confirmed_session_ids)
-        members = tuple(record.session_id for record in records)
+        records = self._store.list_removal_entries()
+        root_id, members = _removal_scope(session_id, records)
+        _check_trash_scope(members, confirmed_session_ids)
         live_records = [
-            record
-            for record in reversed(records)
-            if self._store.is_session_locked(record.session_id)
+            records[identity]
+            for identity in reversed(members)
+            if self._store.is_session_locked(identity)
         ]
         for record in live_records:
-            abort_run_state(
-                self._store,
-                session_id=record.session_id,
-                run_id=record.active_run_id,
-                reason="Session tree removal requested",
-            )
+            # An unreadable or already finished Run can still release its execution lock.
+            with suppress(PersistenceError, FileNotFoundError, ValueError):
+                abort_run_state(
+                    self._store,
+                    session_id=record.session_id,
+                    run_id=record.active_run_id,
+                    reason="Session tree removal requested",
+                )
         deadline = monotonic() + timeout_seconds
         while live_records:
             live_records = [
@@ -787,143 +809,90 @@ class SessionService:
                     f"timed out waiting for live Session Runs to stop before removal: {identities}"
                 )
             await asyncio.sleep(0.05)
-        return self.trash(session_id, confirmed_session_ids=members)
+        return self._trash_tree(session_id, root_id, members)
 
     def trash(
         self, session_id: str, *, confirmed_session_ids: tuple[str, ...] | None = None
     ) -> SessionTrashResult:
-        root_session_id, records = self._trash_scope_records(session_id, confirmed_session_ids)
-        session_ids = tuple(record.session_id for record in records)
-        active_session_ids = tuple(
-            record.session_id
-            for record in records
-            if record.status in {"running", "waiting_approval", "waiting_user"}
-            or record.active_run_id is not None
+        root_id, members = self.trash_scope(session_id)
+        _check_trash_scope(members, confirmed_session_ids)
+        return self._trash_tree(session_id, root_id, members)
+
+    def trash_from_catalog(self, session_id: str) -> SessionTrashResult:
+        """Remove the selected tree, including its primary forks."""
+        root_id, members = _removal_scope(
+            session_id, self._store.list_removal_entries(from_catalog=True), include_forks=True
         )
+        return self._trash_tree(session_id, root_id, members, from_catalog=True)
+
+    def _trash_tree(
+        self,
+        session_id: str,
+        root_id: str,
+        session_ids: tuple[str, ...],
+        *,
+        from_catalog: bool = False,
+    ) -> SessionTrashResult:
         diagnostics: list[Diagnostic] = []
-        if active_session_ids:
+        unfinished: list[str] = []
+
+        with ExitStack() as locks:
+            lock_owner = new_id("trash_tree")
+
+            def acquire(identity: str) -> bool:
+                lock = self._store.acquire_session_lock(identity, lock_owner)
+                if lock is None:
+                    return False
+                locks.callback(lock.release)
+                return True
+
+            busy = [identity for identity in session_ids if not acquire(identity)]
+
+            def validate_publication() -> None:
+                # Short commands release ownership before leaving the mutation boundary.
+                for identity in busy:
+                    if not acquire(identity):
+                        raise SessionBusyError(
+                            f"cannot remove Session tree while a live runtime owns {identity}"
+                        )
+                entries = self._store.list_removal_entries(from_catalog=from_catalog)
+                _, current = _removal_scope(session_id, entries, include_forks=from_catalog)
+                _check_trash_scope(current, session_ids)
+                if not from_catalog:
+                    unfinished.extend(
+                        identity
+                        for identity in current
+                        if entries[identity].active_run_id is not None
+                        or entries[identity].status
+                        in {"running", "active", "waiting_approval", "waiting_user"}
+                    )
+
+            trash_id = self._store.trash_session_tree(
+                root_id,
+                session_ids,
+                validate_scope=validate_publication,
+                on_catalog_error=lambda error: diagnostics.extend(
+                    self._catalog_diagnostics(root_id, error)
+                ),
+            )
+
+        if unfinished:
             diagnostics.append(
                 Diagnostic(
                     code="unfinished_session_tree_trashed",
                     severity="warning",
                     component="sessions.lifecycle",
-                    message=(
-                        "Unfinished durable runs were discarded with the removed Session tree."
-                    ),
-                    session_id=root_session_id,
+                    message="Unfinished durable runs were discarded with the removed Session tree.",
+                    session_id=root_id,
                     recoverable=False,
-                    metadata={"session_ids": list(active_session_ids)},
+                    metadata={"session_ids": unfinished},
                 )
             )
-        return self._trash_tree(
-            root_session_id, session_ids, from_catalog=False, diagnostics=diagnostics
-        )
-
-    def trash_from_catalog(self, session_id: str) -> SessionTrashResult:
-        """Trash a catalog-selected tree without decoding canonical records."""
-
-        catalog = {entry.session_id: entry for entry in self._store.read_catalog().sessions}
-        if session_id not in catalog:
-            raise SessionNotFoundError(f"session not found: {session_id}")
-
-        session_ids = _trash_session_ids(session_id, catalog, include_forks=True)
-        return self._trash_tree(session_id, session_ids, from_catalog=True)
-
-    def _trash_tree(
-        self,
-        session_id: str,
-        session_ids: tuple[str, ...],
-        *,
-        from_catalog: bool,
-        diagnostics: Iterable[Diagnostic] = (),
-    ) -> SessionTrashResult:
-        def validate_scope() -> None:
-            entries = (
-                self._store.read_catalog().sessions if from_catalog else self._store.list_sessions()
-            )
-            current = _trash_session_ids(
-                session_id,
-                {entry.session_id: entry for entry in entries},
-                include_forks=from_catalog,
-            )
-            _check_trash_scope(current, session_ids)
-
-        lock_owner = new_id("trash_tree")
-        with ExitStack() as locks:
-            for scoped_session_id in session_ids:
-                lock = self._store.acquire_session_lock(scoped_session_id, lock_owner)
-                if lock is None:
-                    raise SessionBusyError(
-                        f"cannot remove Session tree while a live runtime owns {scoped_session_id}"
-                    )
-                locks.callback(lock.release)
-            trash_id = self._store.trash_session_tree(
-                session_id, session_ids, validate_scope=validate_scope
-            )
-
-        index_diagnostics = (
-            diagnostic
-            for identity in session_ids
-            for diagnostic in self._refresh_index_diagnostics(identity)
-        )
         return SessionTrashResult(
-            session_id=session_id,
+            session_id=root_id,
             trash_id=trash_id,
             session_ids=session_ids,
-            diagnostics=(*index_diagnostics, *diagnostics),
-        )
-
-    def _trash_scope_records(
-        self,
-        session_id: str,
-        confirmed_session_ids: tuple[str, ...] | None = None,
-    ) -> tuple[str, tuple[SessionRecord, ...]]:
-        try:
-            requested = self._store.load_session_record(session_id)
-        except FileNotFoundError as exc:
-            raise SessionNotFoundError(f"session not found: {session_id}") from exc
-        all_records = {record.session_id: record for record in self._store.list_sessions()}
-        root = requested if requested.session_kind == "primary" else None
-        ancestor = requested
-        visited = {requested.session_id}
-        while root is None and ancestor.parent_session_id is not None:
-            parent = all_records.get(ancestor.parent_session_id)
-            if parent is None or parent.session_id in visited:
-                break
-            visited.add(parent.session_id)
-            if parent.session_kind == "primary":
-                root = parent
-                break
-            ancestor = parent
-        if root is None:
-            candidate = all_records.get(requested.root_session_id or "")
-            if candidate is not None and candidate.session_kind == "primary":
-                root = candidate
-
-        root_session_id = (
-            root.session_id
-            if root is not None
-            else requested.root_session_id or requested.session_id
-        )
-        scoped_ids = _trash_session_ids(root_session_id, all_records, include_forks=False)
-        _check_trash_scope(scoped_ids, confirmed_session_ids)
-        return root_session_id, tuple(all_records[identity] for identity in scoped_ids)
-
-    @staticmethod
-    def _agent_descendant_conflict(
-        session_id: str,
-        relations: Iterable[DelegationRecord],
-        *,
-        action: str,
-        qualifier: str,
-    ) -> str:
-        relation_list = list(relations)
-        identities = ", ".join(relation.delegation_id for relation in relation_list[:4])
-        suffix = "" if len(relation_list) <= 4 else ", ..."
-        return (
-            f"cannot {action} root Session {session_id}; "
-            f"{len(relation_list)} {qualifier} Agent descendant(s) are in scope "
-            f"({identities}{suffix})"
+            diagnostics=tuple(diagnostics),
         )
 
     def _active_or_unresolved_agent_descendants(
@@ -964,14 +933,13 @@ class SessionService:
     ) -> SessionBranchResult:
         """Fork through a message, or before its complete input while copying draft uploads."""
 
-        self._load_session_record(source_session_id)
-        lock = self._store.acquire_session_lock(source_session_id, new_id("branch"))
-        if lock is None:
-            raise SessionBusyError(
-                f"cannot branch Session while a live Run owns it: {source_session_id}"
-            )
-        try:
-            with self._store.session_mutation(source_session_id):
+        with self._store.session_mutation(source_session_id):
+            lock = self._store.acquire_session_lock(source_session_id, new_id("branch"))
+            if lock is None:
+                raise SessionBusyError(
+                    f"cannot branch Session while a live Run owns it: {source_session_id}"
+                )
+            try:
                 source = self._load_session_record(source_session_id)
                 if (
                     source.active_run_id is not None
@@ -993,8 +961,8 @@ class SessionService:
                 return self._copy_branch(
                     source, messages, selected, source_message=point, resource_refs=resource_refs
                 )
-        finally:
-            lock.release()
+            finally:
+                lock.release()
 
     def create_side_conversation(
         self, source_session_id: str, question: str | None = None
@@ -1238,12 +1206,11 @@ class SessionService:
         transform: Callable[[SessionRecord], SessionRecord] | None = None,
         **changes: object,
     ) -> SessionMutationResult:
-        self._load_session_record(session_id)
-        lock = self._store.acquire_session_lock(session_id, new_id("session"))
-        if lock is None:
-            raise SessionBusyError(f"session already has an active run: {session_id}")
-        try:
-            with self._store.session_mutation(session_id):
+        with self._store.session_mutation(session_id):
+            lock = self._store.acquire_session_lock(session_id, new_id("session"))
+            if lock is None:
+                raise SessionBusyError(f"session already has an active run: {session_id}")
+            try:
                 current = self._load_session_record(session_id)
                 if transform is not None:
                     transformed = transform(current)
@@ -1259,15 +1226,18 @@ class SessionService:
                     }
                 )
                 self._store.save_session(updated)
-        finally:
-            lock.release()
+            finally:
+                lock.release()
         return SessionMutationResult(
             session=SessionView.from_record(updated),
             diagnostics=self._refresh_index_diagnostics(session_id),
         )
 
     def _refresh_index_diagnostics(self, session_id: str) -> tuple[Diagnostic, ...]:
-        error = self._store.refresh_catalog(session_id)
+        return self._catalog_diagnostics(session_id, self._store.refresh_catalog(session_id))
+
+    @staticmethod
+    def _catalog_diagnostics(session_id: str, error: str | None) -> tuple[Diagnostic, ...]:
         if error is None:
             return ()
         return (
@@ -1281,14 +1251,6 @@ class SessionService:
                 suggested_action="Rebuild the session index.",
             ),
         )
-
-    def _load_snapshot(self, session_id: str, *, recover: bool) -> SessionSnapshot:
-        try:
-            if recover:
-                return self._recovery.recover(session_id)
-            return self._store.load_session(session_id)
-        except FileNotFoundError as exc:
-            raise SessionNotFoundError(f"session not found: {session_id}") from exc
 
     def _load_messages(self, session_id: str) -> list[MessageRecord]:
         messages: list[MessageRecord] = []
@@ -1310,12 +1272,6 @@ class SessionService:
     def _load_session_record(self, session_id: str) -> SessionRecord:
         try:
             return self._store.load_session_record(session_id)
-        except FileNotFoundError as exc:
-            raise SessionNotFoundError(f"session not found: {session_id}") from exc
-
-    def _require_session(self, session_id: str) -> None:
-        try:
-            self._store.load_session_record(session_id)
         except FileNotFoundError as exc:
             raise SessionNotFoundError(f"session not found: {session_id}") from exc
 

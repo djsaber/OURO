@@ -909,30 +909,20 @@ class TuiController:
         result = await asyncio.to_thread(sessions.rename, session_id, title)
         return result.session
 
-    async def delete_sessions(
-        self,
-        session_ids: tuple[str, ...],
-    ) -> tuple[str, ...]:
-        removed = await asyncio.to_thread(self._delete_sessions, session_ids)
+    async def delete_session(self, session_id: str) -> tuple[str, ...]:
+        try:
+            result = await asyncio.to_thread(
+                self._services().sessions.trash_from_catalog, session_id
+            )
+        except SessionNotFoundError:
+            return ()
+        removed = result.session_ids
         if self._session_id in removed:
             self._session_id = None
             self._source_history = None
             self._session_archived = False
+            self._selection_revision += 1
         return removed
-
-    def _delete_sessions(self, session_ids: tuple[str, ...]) -> tuple[str, ...]:
-        sessions = self._services().sessions
-        catalog = {entry.session_id: entry for entry in sessions.catalog().entries}
-        selected = tuple(dict.fromkeys(session_ids))
-        remaining = set(catalog)
-        removed: list[str] = []
-        for session_id in selected:
-            if session_id not in remaining:
-                continue
-            result = sessions.trash_from_catalog(session_id)
-            removed.extend(result.session_ids)
-            remaining.difference_update(result.session_ids)
-        return tuple(dict.fromkeys(removed))
 
     async def branch_session(self, message_id: str | None = None) -> SessionBranchResult:
         session_id = self._require_session()

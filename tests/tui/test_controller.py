@@ -443,7 +443,7 @@ async def test_controller_deleting_current_session_invalidates_current_pointer(
         session_id = result.session.session_id
         await controller.set_session_archived(session_id, archived=True)
 
-        removed = await controller.delete_sessions((session_id,))
+        removed = await controller.delete_session(session_id)
         draft = await controller.new_session()
 
         assert removed == (session_id,)
@@ -475,7 +475,7 @@ async def test_controller_deletes_unreadable_session_without_archiving(
         application.runtime.store.rebuild_catalog()
 
         entries = {entry.session_id: entry for entry in await controller.sessions()}
-        removed = await controller.delete_sessions((session.session_id,))
+        removed = await controller.delete_session(session.session_id)
 
         assert entries[session.session_id].health == "corrupt"
         assert entries[session.session_id].error_detail is not None
@@ -525,7 +525,7 @@ async def test_controller_deletes_catalog_error_without_loading_canonical_sessio
 
     try:
         entries = {entry.session_id: entry for entry in await controller.sessions()}
-        removed = await controller.delete_sessions((session.session_id,))
+        removed = await controller.delete_session(session.session_id)
 
         assert entries[session.session_id].catalog_error is not None
         assert removed == (session.session_id,)
@@ -2251,8 +2251,8 @@ async def test_controller_keeps_archive_policy_in_tui_and_unarchives_after_updat
         ).session
         await controller.set_session_archived(first.session_id, archived=True)
         await controller.set_session_archived(second.session_id, archived=True)
-        removed = await controller.delete_sessions((first.session_id, second.session_id))
-        assert set(removed) == {first.session_id, second.session_id}
+        assert await controller.delete_session(first.session_id) == (first.session_id,)
+        assert await controller.delete_session(second.session_id) == (second.session_id,)
         assert {item.session_id for item in await controller.sessions()} == {session.session_id}
     finally:
         await controller.close()

@@ -9,6 +9,7 @@ from collections import OrderedDict
 from collections.abc import Callable, Generator, Iterable, Iterator, Mapping
 from contextlib import ExitStack, closing, contextmanager, suppress
 from datetime import datetime
+from functools import cache
 from itertools import islice
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -55,6 +56,7 @@ from ouro.core.session_extensions import (
 from ouro.core.session_facts import SessionFactPage
 from ouro.core.session_observation import FactCursor
 from ouro.core.session_ports import RuntimeSessionSnapshot, SessionHistorySnapshot, SessionSnapshot
+from ouro.core.session_queries import SessionIndexEntry, SessionRemovalEntry
 from ouro.core.state import RunRecord, RunRequestCounts, SessionRecord
 from ouro.core.tool_batches import ToolCallState, validate_call_states
 from ouro.core.tool_facts import (
@@ -153,7 +155,12 @@ from ouro.sessions.sqlite_runs import (
     read_run_abort,
     read_runs,
 )
-from ouro.sessions.sqlite_sessions import read_session, require_session, write_session
+from ouro.sessions.sqlite_sessions import (
+    decode_removal_entry,
+    read_session,
+    require_session,
+    write_session,
+)
 
 _RECORD_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}\Z")
 
@@ -166,12 +173,11 @@ class LocalSessionStore:
         self.session_locks_dir = self.root / "locks" / "sessions"
         self.session_mutation_locks_dir = self.root / "locks" / "session-mutations"
         self.trash_sessions_dir = self.root / "trash" / "sessions"
-        self._session_directory_ids: dict[str, tuple[int, int]] = {}
         self._messages = FileMessageRecords()
         self._connections: dict[str, ExecutionConnections] = {}
         self._commits = FileSessionCommits(self._session_dir, self._connections)
         self._read_state = local()
-        self._delegation_paths: OrderedDict[str, Path] = OrderedDict()
+        self._delegation_paths: OrderedDict[str, tuple[Path, os.stat_result]] = OrderedDict()
         self._delegation_path_lock = Lock()
         self._layout_path = self.root / "layout.json"
         self._catalog = LocalSessionIndex(
@@ -347,29 +353,10 @@ class LocalSessionStore:
                         ) from exc
                     retain_backups = False
                     raise
-                finally:
-                    for identity in affected:
-                        self._invalidate_session_caches(identity)
-            for identity in affected:
-                self.refresh_catalog(identity)
+            self._catalog.try_update(*affected)
         finally:
             if not retain_backups:
                 temporary.cleanup()
-
-    def _invalidate_session_caches(self, session_id: str) -> None:
-        with self._delegation_path_lock:
-            self._delegation_paths.clear()
-
-    def _observe_session_directory(self, session_id: str) -> None:
-        try:
-            stat = self._session_dir(session_id).stat()
-        except FileNotFoundError:
-            return
-        identity = (stat.st_dev, stat.st_ino)
-        previous = self._session_directory_ids.get(session_id)
-        if previous is not None and previous != identity:
-            self._invalidate_session_caches(session_id)
-        self._session_directory_ids[session_id] = identity
 
     def create_delegation(self, delegation: DelegationRecord) -> DelegationRecord:
         root_id = delegation.root_session_id
@@ -410,15 +397,21 @@ class LocalSessionStore:
             if cached is not None:
                 self._delegation_paths.move_to_end(validated)
         if cached is not None:
-            return self.load_delegation(cached.parent.parent.name, validated)
+            directory, previous = cached
+            with self.session_read(directory.name), suppress(FileNotFoundError):
+                if os.path.samestat(previous, directory.stat()):
+                    return self.load_delegation(directory.name, validated)
         paths = list(self.sessions_dir.glob(f"*/delegations/{validated}.json"))
         if not paths:
             raise FileNotFoundError(delegation_id)
         if len(paths) != 1:
             raise PersistenceError(f"delegation identity is not globally unique: {delegation_id}")
-        relation = self.load_delegation(paths[0].parent.parent.name, validated)
+        directory = paths[0].parent.parent
+        with self.session_read(directory.name):
+            relation = self.load_delegation(directory.name, validated)
+            identity = directory.stat()
         with self._delegation_path_lock:
-            self._delegation_paths[validated] = paths[0]
+            self._delegation_paths[validated] = directory, identity
             if len(self._delegation_paths) > 256:
                 self._delegation_paths.popitem(last=False)
         return relation
@@ -657,6 +650,7 @@ class LocalSessionStore:
         session_ids: tuple[str, ...],
         *,
         validate_scope: Callable[[], None] | None = None,
+        on_catalog_error: Callable[[str], None] | None = None,
     ) -> str:
         _validated_record_id(root_session_id, kind="session")
         normalized = tuple(dict.fromkeys(session_ids))
@@ -665,30 +659,34 @@ class LocalSessionStore:
         with ExitStack() as stack:
             # A scope check can read other Session headers. Serialize tree publications
             # before taking their per-Session locks so disjoint removals cannot deadlock.
-            stack.enter_context(FileMutationLock(self.root / "locks" / "session-trash.lock"))
+            stack.enter_context(self._trash_lock())
             for session_id in sorted(normalized):
-                _validated_record_id(session_id, kind="session")
-                stack.enter_context(self.session_mutation(session_id))
+                stack.enter_context(
+                    SessionMutationLock(self._mutation_lock_path(session_id), session_id=session_id)
+                )
             if validate_scope is not None:
                 validate_scope()
-            return self._trash_session_tree(root_session_id, normalized)
+            trash_id, error = self._trash_session_tree(root_session_id, normalized, stack)
+        if error and on_catalog_error is not None:
+            on_catalog_error(error)
+        return trash_id
 
     def _trash_session_tree(
         self,
         root_session_id: str,
         session_ids: tuple[str, ...],
-    ) -> str:
+        locks: ExitStack,
+    ) -> tuple[str, str | None]:
         for session_id in session_ids:
-            database = self._session_dir(session_id) / "session-data.sqlite3"
-            if not database.is_file():
-                raise FileNotFoundError(database)
+            directory = self._session_dir(session_id)
+            if not directory.is_dir():
+                raise FileNotFoundError(directory)
             if connections := self._connections.get(session_id):
                 connections.close_idle()
         trash_id = new_id("trash")
         staging_dir = self.trash_sessions_dir / f".{trash_id}.staging"
         staged_sessions = staging_dir / "sessions"
         target_dir = self.trash_sessions_dir / trash_id
-        moved: list[str] = []
         try:
             staged_sessions.mkdir(parents=True)
             self._write_json_atomic(
@@ -700,22 +698,22 @@ class LocalSessionStore:
                     "trashed_at": utc_now(),
                 },
             )
-            for session_id in session_ids:
-                self._session_dir(session_id).replace(staged_sessions / session_id)
-                moved.append(session_id)
-            staging_dir.replace(target_dir)
+            error = self._publish_trash_tree(staging_dir, target_dir, session_ids, locks)
         except (OSError, PersistenceError) as exc:
             if target_dir.exists() and all(
                 not self._session_dir(session_id).exists() for session_id in session_ids
             ):
-                return trash_id
+                return trash_id, None
             retained_at = target_dir if target_dir.exists() else staging_dir
             retained_sessions = retained_at / "sessions"
             rollback_errors: list[str] = []
-            for session_id in reversed(moved):
+            for session_id in reversed(session_ids):
                 source = retained_sessions / session_id
                 target = self._session_dir(session_id)
-                if not source.exists() or target.exists():
+                if not source.exists():
+                    continue
+                if target.exists():
+                    rollback_errors.append(f"{session_id}: active directory already exists")
                     continue
                 try:
                     source.replace(target)
@@ -734,7 +732,7 @@ class LocalSessionStore:
             raise PersistenceError(
                 f"could not move session tree {root_session_id} to trash: {exc}"
             ) from exc
-        return trash_id
+        return trash_id, error
 
     def append_message(self, message: MessageRecord) -> None:
         self.append_messages([message])
@@ -1361,6 +1359,49 @@ class LocalSessionStore:
                 continue
         return sessions
 
+    def list_removal_entries(self, *, from_catalog: bool = False) -> dict[str, SessionRemovalEntry]:
+        @cache
+        def catalog() -> dict[str, SessionIndexEntry]:
+            try:
+                return {entry.session_id: entry for entry in self.read_catalog().sessions}
+            except PersistenceError:
+                return {}
+
+        def indexed_entry(identity: str) -> SessionRemovalEntry | None:
+            entry = catalog().get(identity)
+            return (
+                SessionRemovalEntry.model_validate(entry, from_attributes=True) if entry else None
+            )
+
+        entries = {}
+        for directory in self.sessions_dir.iterdir():
+            identity = directory.name
+            if not _RECORD_ID.fullmatch(identity) or not directory.is_dir():
+                continue
+            projected = catalog().get(identity) if from_catalog else None
+            if projected and projected.session_kind and projected.catalog_error is None:
+                entry = indexed_entry(identity)
+            else:
+                try:
+                    with connect_data(
+                        directory, connections=self._connections.get(identity)
+                    ) as connection:
+                        row = connection.execute(
+                            "SELECT CAST(payload AS BLOB) FROM sessions WHERE session_id = ?",
+                            (identity,),
+                        ).fetchone()
+                    entry = decode_removal_entry(identity, row[0] if row else None, indexed_entry)
+                except PersistenceError:
+                    entry = indexed_entry(identity)
+            if (
+                entry is None
+                and not (directory / "session-data.sqlite3").exists()
+                and not (directory / "harness").is_dir()
+            ):
+                continue
+            entries[identity] = entry or SessionRemovalEntry(session_id=identity)
+        return entries
+
     def load_resource_references(self, session_id: str) -> list[SessionResourceReference]:
         with self.session_read(session_id) as reader:
             return sqlite_resources.read_references(reader.connection(), session_id)
@@ -1453,13 +1494,13 @@ class LocalSessionStore:
 
     def _require_session_dir(self, session_id: str) -> Path:
         session_dir = self._session_dir(session_id)
-        session_path = session_dir / "session-data.sqlite3"
-        if not session_path.is_file():
-            raise FileNotFoundError(session_path)
         scope = getattr(self._read_state, "scopes", {}).get(session_id)
         if scope is not None:
             scope.connection()
         else:
+            session_path = session_dir / "session-data.sqlite3"
+            if not session_path.is_file():
+                raise FileNotFoundError(session_path)
             with self._commits.connect(session_id) as connection:
                 require_session(connection, session_id)
         return session_dir
@@ -1490,18 +1531,33 @@ class LocalSessionStore:
                 "stop writers and check this home with ouro-upgrade --home <OURO_HOME> --check"
             )
 
+    def _trash_lock(self) -> FileMutationLock:
+        return FileMutationLock(self.root / "locks" / "session-trash.lock")
+
+    def _publish_trash_tree(
+        self, staging_dir: Path, target_dir: Path, session_ids: tuple[str, ...], locks: ExitStack
+    ) -> str | None:
+        for session_id in session_ids:
+            staged = staging_dir / "sessions" / session_id
+            if not staged.exists():
+                self._session_dir(session_id).replace(staged)
+        error = locks.enter_context(self._catalog.removing(session_ids))
+        staging_dir.replace(target_dir)
+        return error
+
     def _recover_trash_staging(self) -> None:
-        for staging_dir in self.trash_sessions_dir.glob(".*.staging"):
-            tree_manifest = staging_dir / "trash.json"
-            staged_sessions = staging_dir / "sessions"
-            if tree_manifest.is_file() and staged_sessions.is_dir():
-                self._recover_trash_tree_staging(staging_dir, tree_manifest, staged_sessions)
+        if not any(self.trash_sessions_dir.glob(".*.staging")):
+            return
+        with self._trash_lock():
+            for staging_dir in self.trash_sessions_dir.glob(".*.staging"):
+                manifest = staging_dir / "trash.json"
+                if manifest.is_file():
+                    self._recover_trash_tree_staging(staging_dir, manifest)
 
     def _recover_trash_tree_staging(
         self,
         staging_dir: Path,
         manifest_path: Path,
-        staged_sessions: Path,
     ) -> None:
         try:
             raw = json.loads(read_text_atomic(manifest_path))
@@ -1511,21 +1567,20 @@ class LocalSessionStore:
             normalized = tuple(
                 _validated_record_id(str(session_id), kind="session") for session_id in session_ids
             )
-            for session_id in normalized:
-                staged = staged_sessions / session_id
-                if staged.exists():
-                    continue
-                source = self._session_dir(session_id)
-                if not source.exists():
-                    raise FileNotFoundError(
-                        f"session {session_id} is absent from both active and staged storage"
-                    )
-                source.replace(staged)
             target_name = staging_dir.name.removeprefix(".").removesuffix(".staging")
             target_dir = self.trash_sessions_dir / target_name
-            if target_dir.exists():
-                raise FileExistsError(target_dir)
-            staging_dir.replace(target_dir)
+            with ExitStack() as locks:
+                for identity in sorted(normalized):
+                    locks.enter_context(
+                        SessionMutationLock(self._mutation_lock_path(identity), session_id=identity)
+                    )
+                    lock = self.acquire_session_lock(identity, target_name)
+                    if lock is None:
+                        raise PersistenceError(
+                            f"could not recover {target_name}: a live runtime owns {identity}"
+                        )
+                    locks.callback(lock.release)
+                self._publish_trash_tree(staging_dir, target_dir, normalized, locks)
         except (OSError, ValueError, KeyError, TypeError) as exc:
             raise PersistenceError(
                 f"could not recover staged trash tree {staging_dir}: {exc}"
@@ -1591,7 +1646,6 @@ class _SessionRead(SessionMutationLock):
                     f"Session {self.session_id} has a pending native decision; "
                     "enter session_mutation to recover it before reading"
                 )
-            self._store._observe_session_directory(self.session_id)
             scopes = getattr(self._store._read_state, "scopes", None)
             if scopes is None:
                 scopes = self._store._read_state.scopes = {}
@@ -1644,7 +1698,6 @@ class _SessionMutation(SessionMutationLock):
     def __enter__(self) -> Self:
         super().__enter__()
         try:
-            self._store._observe_session_directory(self.session_id)
             self._store._commits.finish(self.session_id)
         except OSError as exc:
             self.release()

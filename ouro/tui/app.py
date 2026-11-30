@@ -1965,6 +1965,8 @@ class OuroTuiApp(App[int]):
     ) -> None:
         with self.query_one(ActivityIndicator).pending_operation():
             async with self._composer_submission_lock:
+                if not self._input_drafts.has_pending(pending.input_id):
+                    return
                 if revision != self._controller.selection_revision or self._visible_read_only:
                     self._set_input_drafts(self._input_drafts.finish_submission(pending.input_id))
                     self._restore_unsent_input(pending, revision, pending.origin_session_id)
@@ -2046,6 +2048,8 @@ class OuroTuiApp(App[int]):
                     self._notify_error("Delivery status unknown", acceptance_error)
                     return
             if not accepted:
+                if not self._input_drafts.has_pending(pending.input_id):
+                    return
                 self._set_input_drafts(self._input_drafts.finish_submission(pending.input_id))
                 self._restore_unsent_input(pending, revision, origin_session_id)
                 if welcome_on_failure and same_selection and view_revision == self._view_revision:
@@ -2843,7 +2847,9 @@ class OuroTuiApp(App[int]):
             if session_id is None:
                 self._remember_input_draft(None, "")
             else:
-                self._set_input_drafts(self._input_drafts.forget_sessions((session_id,)))
+                self._set_input_drafts(
+                    self._input_drafts.remember_composer(session_id, InputContent(), None)
+                )
         self.query_one(Composer).load_input(
             draft, context_element=self._input_drafts.context_for(session_id)
         )
@@ -2889,10 +2895,19 @@ class OuroTuiApp(App[int]):
                 )
             )
 
-    def _forget_input_drafts(self, session_ids: Sequence[str]) -> None:
+    async def _forget_input_drafts(self, session_ids: set[str]) -> None:
+        if not session_ids:
+            return
         for session_id in session_ids:
             self._interrupted_commands.pop(session_id, None)
         self._set_input_drafts(self._input_drafts.forget_sessions(session_ids))
+        try:
+            if self._preferences.input_draft_memory_enabled and self._input_drafts_error is None:
+                await self._draft_persistence.flush()
+            else:
+                await self._draft_persistence.remove_saved_sessions(session_ids)
+        except OuroError as exc:
+            self._notify_error("Could not clear saved drafts for deleted conversations", exc)
 
     def _set_input_drafts(
         self,
@@ -3882,13 +3897,15 @@ class OuroTuiApp(App[int]):
                 )
                 return choices()
             current_session_id = self._controller.session_id
+            removed: set[str] = set()
             try:
                 with loading_menu(self, "__multi_confirm__"):
-                    removed = await self._controller.delete_sessions(session_ids)
+                    for session_id in session_ids:
+                        if session_id not in removed:
+                            removed.update(await self._controller.delete_session(session_id))
             except Exception as exc:  # noqa: BLE001
                 self._notify_error("Could not delete the selected conversations", exc)
-                return None
-            self._forget_input_drafts(removed)
+            await self._forget_input_drafts(removed)
             if current_session_id in removed or self._visible_session_id() in removed:
                 await self._new_session()
             for removed_id in removed:
@@ -3912,8 +3929,8 @@ class OuroTuiApp(App[int]):
                 if domain == "archived"
                 else "Archive",
                 destructive_prompt=(
-                    "Permanently delete the selected sessions and all their "
-                    "side conversations and child sessions?"
+                    "Move the selected sessions and all their side conversations "
+                    "and child sessions to trash?"
                 )
                 if operation == "delete"
                 else "",

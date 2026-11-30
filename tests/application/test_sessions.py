@@ -5,6 +5,7 @@ import json
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
+from pathlib import Path
 from threading import Barrier, Event
 
 import pytest
@@ -47,8 +48,14 @@ from tests.session_summaries import commit_summary
 from tests.tool_batches import seed_tool_messages
 
 
-def _service(tmp_path) -> tuple[LocalSessionStore, SessionService]:
-    store = LocalSessionStore(tmp_path)
+def _service(
+    tmp_path, backend="files"
+) -> tuple[LocalSessionStore | SQLiteSessionStore, SessionService]:
+    store = (
+        LocalSessionStore(tmp_path)
+        if backend == "files"
+        else SQLiteSessionStore(tmp_path / "ouro.db")
+    )
     store.initialize()
     return store, SessionService(store)
 
@@ -649,13 +656,7 @@ def test_catalog_scoped_trash_does_not_decode_canonical_records(
     monkeypatch: pytest.MonkeyPatch,
     backend: str,
 ) -> None:
-    store = (
-        LocalSessionStore(tmp_path / "files")
-        if backend == "files"
-        else SQLiteSessionStore(tmp_path / "sqlite" / "ouro.db")
-    )
-    store.initialize()
-    sessions = SessionService(store)
+    store, sessions = _service(tmp_path, backend)
     root = sessions.create(session_id="ses_corrupt_root", title="Corrupt root").session
     side = sessions.create_side_conversation(root.session_id, "Explain the failure").session
     child = SessionRecord(
@@ -667,23 +668,18 @@ def test_catalog_scoped_trash_does_not_decode_canonical_records(
         delegation_id="dlg_corrupt_child",
     )
     store.create_session(child)
-    if backend == "files":
-        write_session_payload(store, root.session_id, "{broken")
-        side_payload = json.loads(read_session_payload(store, side.session_id))
-        write_session_payload(store, side.session_id, json.dumps({**side_payload, "title": []}))
-    else:
-        with closing(sqlite3.connect(store.database)) as connection:
-            connection.execute(
-                "UPDATE sessions SET payload = '{broken' WHERE session_id = ?",
-                (root.session_id,),
-            )
-            connection.execute(
-                "UPDATE sessions SET payload = json_set(payload, '$.title', json('[]')) "
-                "WHERE session_id = ?",
-                (side.session_id,),
-            )
-            connection.commit()
-    store.rebuild_catalog()
+    sessions.set_archived(root.session_id, True)
+    sessions.set_archived(side.session_id, True)
+    head = json.loads(read_session_payload(store, root.session_id))
+    write_session_payload(
+        store,
+        root.session_id,
+        json.dumps({**head, "session_kind": [], "title": [], "archived": False}),
+    )
+    write_session_payload(store, side.session_id, "{broken")
+    rebuilt = {entry.session_id: entry for entry in store.rebuild_catalog().sessions}
+    assert not rebuilt[root.session_id].archived
+    assert rebuilt[side.session_id].archived
 
     def unexpected_canonical_read(_session_id: str) -> None:
         raise AssertionError("catalog-scoped trash must not decode canonical records")
@@ -707,6 +703,30 @@ def test_catalog_scoped_trash_does_not_decode_canonical_records(
         assert (trashed / child.session_id).is_dir()
 
 
+@pytest.mark.parametrize("backend", ["files", "sqlite"])
+def test_removal_retains_indexed_links_when_only_a_relationship_field_is_damaged(tmp_path, backend):
+    store, sessions = _service(tmp_path, backend)
+    root = sessions.create().session.session_id
+    side = sessions.create_side_conversation(root, "Side").session.session_id
+    child = SessionRecord(
+        session_kind="subagent", root_session_id=root, parent_session_id=root, delegation_id="dlg"
+    )
+    store.create_session(child)
+    store.rebuild_catalog()
+    for identity, field in (
+        (child.session_id, "session_kind"),
+        (side, "context_source_session_id"),
+    ):
+        raw = json.loads(read_session_payload(store, identity))
+        write_session_payload(store, identity, json.dumps({**raw, field: []}))
+
+    expected = {root, child.session_id, side}
+    assert set(sessions.trash_scope(root)[1]) == expected
+    store.rebuild_catalog()
+    assert set(sessions.trash(root).session_ids) == expected
+    assert store.read_catalog().sessions == []
+
+
 def test_catalog_error_does_not_block_explicit_trash(tmp_path) -> None:
     store, sessions = _service(tmp_path)
     session = sessions.create(session_id="ses_catalog_error", title="Readable").session
@@ -724,6 +744,151 @@ def test_catalog_error_does_not_block_explicit_trash(tmp_path) -> None:
     assert result.session_ids == (session.session_id,)
     with pytest.raises(FileNotFoundError):
         store.load_session_record(session.session_id)
+
+
+@pytest.mark.parametrize("backend", ["files", "sqlite"])
+@pytest.mark.parametrize("catalog_selected", [False, True])
+def test_removal_preserves_opaque_tree_and_clears_its_active_storage(
+    tmp_path, backend, catalog_selected
+):
+    store, sessions = _service(tmp_path, backend)
+    root = sessions.create().session.session_id
+    side = sessions.create_side_conversation(root, "Side").session.session_id
+    child = SessionRecord(
+        session_kind="subagent",
+        root_session_id=side,
+        parent_session_id=side,
+        delegation_id="dlg_child",
+    )
+    store.create_session(child)  # Published before its catalog refresh.
+    child_head = json.loads(read_session_payload(store, child.session_id))
+    write_session_payload(store, child.session_id, json.dumps({**child_head, "status": []}))
+    other = sessions.create().session.session_id
+    resources = tmp_path / "sessions" / side / "resources" / "files"
+    resources.mkdir(parents=True, exist_ok=True)
+    (resources / "attachment").write_bytes(b"retained")
+    write_session_payload(store, root, "{broken")
+    if backend == "files":
+        (store.sessions_dir / root / "commit.json").write_bytes(b"bad decision")
+        (store.sessions_dir / side / "session-data.sqlite3").unlink()
+    else:
+        write_session_payload(store, side, b"\xff")
+        with session_connection(store, side) as db:
+            db.execute("INSERT INTO response_streams VALUES (?, 'ctx')", (side,))
+            db.execute(
+                "INSERT INTO response_drafts VALUES (?, 1, 'text', CAST(x'fe' AS TEXT))", (side,)
+            )
+
+    result = (sessions.trash_from_catalog if catalog_selected else sessions.trash)(root)
+
+    assert set(result.session_ids) == {root, side, child.session_id}
+    assert [row.session_id for row in store.list_sessions()] == [other]
+    assert [row.session_id for row in store.read_catalog().sessions] == [other]
+    assert not (tmp_path / "sessions" / side).exists()
+    trash = tmp_path / "trash" / "sessions" / result.trash_id
+    if backend == "files":
+        trash /= "sessions"
+        assert (trash / root / "commit.json").read_bytes() == b"bad decision"
+    else:
+        with session_connection(store, other) as db:
+            assert db.execute("SELECT count(*) FROM response_drafts").fetchone() == (0,)
+            records = json.loads(
+                db.execute(
+                    "SELECT payload FROM trashed_sessions WHERE trash_id = ?", (result.trash_id,)
+                ).fetchone()[0]
+            )["records"]
+        assert [side, {"blob_hex": "ff"}] in records["sessions"]["rows"]
+        assert records["response_drafts"]["rows"] == [[side, 1, "text", {"text_hex": "fe"}]]
+    assert (trash / side / "resources" / "files" / "attachment").read_bytes() == b"retained"
+
+
+@pytest.mark.parametrize("backend", ["files", "sqlite"])
+def test_archive_observes_delegation_created_before_lock_acquisition(
+    tmp_path, monkeypatch, backend
+):
+    store, sessions = _service(tmp_path, backend)
+    root = sessions.create().session.session_id
+    writer = (
+        LocalSessionStore(tmp_path) if backend == "files" else SQLiteSessionStore(store.database)
+    )
+    mutation = store.session_mutation
+
+    def publish_then_lock(identity):
+        writer.create_delegation(
+            DelegationRecord(
+                root_session_id=root,
+                parent_session_id=root,
+                parent_run_id="run_parent",
+                idempotency_key="archive-race",
+                task_description="Inspect",
+                prompt_digest="sha256:inspect",
+                definition=AgentDefinition(
+                    agent_id="general", name="General", description="Inspect"
+                ),
+            )
+        )
+        return mutation(identity)
+
+    monkeypatch.setattr(store, "session_mutation", publish_then_lock)
+    with pytest.raises(SessionBusyError, match="unresolved"):
+        sessions.set_archived(root, True)
+    assert not sessions.view(root).archived
+    assert len(store.list_delegations(root)) == 1
+
+
+def test_files_removal_rebuilds_an_unreadable_catalog_from_survivors(tmp_path):
+    store, sessions = _service(tmp_path)
+    removed = sessions.create().session.session_id
+    kept = sessions.create().session.session_id
+    store._catalog.index_path.write_bytes(b"{broken index")
+    result = sessions.trash_from_catalog(removed)
+    assert result.session_ids == (removed,)
+    assert [entry.session_id for entry in store.read_catalog().sessions] == [kept]
+
+
+def test_files_failed_trash_restores_archived_selection_and_side_links(tmp_path, monkeypatch):
+    store, sessions = _service(tmp_path)
+    root = sessions.create().session.session_id
+    side = sessions.create_side_conversation(root).session.session_id
+    sessions.set_archived(root, True)
+    before = store.read_catalog()
+    for identity in (root, side):
+        write_session_payload(store, identity, "{broken")
+
+    replace = Path.replace
+
+    def fail_publish(path, target):
+        if path.parent == store.trash_sessions_dir and path.name.endswith(".staging"):
+            raise OSError("busy trash directory")
+        return replace(path, target)
+
+    with monkeypatch.context() as failure:
+        failure.setattr(Path, "replace", fail_publish)
+        with pytest.raises(PersistenceError, match="busy trash directory"):
+            sessions.trash(root)
+
+    assert store.read_catalog() == before
+    assert sessions.trash(root).session_ids == (root, side)
+
+
+@pytest.mark.parametrize("backend", ["files", "sqlite"])
+def test_orphan_group_with_a_damaged_owner_uses_the_selected_physical_id(tmp_path, backend):
+    store, sessions = _service(tmp_path, backend)
+    siblings = ("ses_z", "ses_a")
+    for identity in siblings:
+        child = SessionRecord(
+            session_id=identity,
+            session_kind="subagent",
+            root_session_id="unreadable owner",
+            parent_session_id="ses_missing",
+            delegation_id=f"dlg_{identity}",
+        )
+        store.create_session(child)
+    root, members = sessions.trash_scope(siblings[0])
+    assert (root, members) == (siblings[0], siblings)
+    result = sessions.trash(root, confirmed_session_ids=members)
+    assert (result.session_id, result.session_ids) == (root, members)
+    assert store.list_sessions() == []
 
 
 def test_stale_unreadable_projection_does_not_block_explicit_trash(
@@ -1715,9 +1880,9 @@ def test_concurrent_removals_publish_separate_trees(tmp_path, backend, monkeypat
     ready = Barrier(2)
     publish = store.trash_session_tree
 
-    def publish_together(root_id, members, *, validate_scope):
+    def publish_together(root_id, members, **options):
         ready.wait(timeout=10)
-        return publish(root_id, members, validate_scope=validate_scope)
+        return publish(root_id, members, **options)
 
     monkeypatch.setattr(store, "trash_session_tree", publish_together)
     with ThreadPoolExecutor(max_workers=2) as threads:

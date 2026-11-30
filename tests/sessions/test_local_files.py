@@ -1,5 +1,7 @@
 import json
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
 
 import pytest
 
@@ -773,6 +775,42 @@ def test_initialize_finishes_interrupted_session_tree_trash_publish(tmp_path) ->
     assert (target / child.session_id / "session-data.sqlite3").exists()
     assert store.list_sessions() == []
     assert not staging_dir.exists()
+
+
+def test_initialize_waits_for_the_current_trash_publisher(tmp_path, monkeypatch):
+    store = LocalSessionStore(tmp_path)
+    store.initialize()
+    other = LocalSessionStore(tmp_path)
+    root = SessionRecord()
+    store.create_session(root)
+    staged, recovering, release = Event(), Event(), Event()
+    publish = store._publish_trash_tree
+    lock = other._trash_lock
+
+    def paused_publish(*args):
+        staged.set()
+        assert release.wait(10)
+        publish(*args)
+
+    def startup_lock():
+        recovering.set()
+        return lock()
+
+    monkeypatch.setattr(store, "_publish_trash_tree", paused_publish)
+    monkeypatch.setattr(other, "_trash_lock", startup_lock)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        deletion = pool.submit(store.trash_session_tree, root.session_id, (root.session_id,))
+        assert staged.wait(10)
+        startup = pool.submit(other.initialize)
+        try:
+            assert recovering.wait(10)
+            assert (store.sessions_dir / root.session_id).is_dir()
+        finally:
+            release.set()
+        target = store.trash_sessions_dir / deletion.result(timeout=10)
+        startup.result(timeout=10)
+    assert (target / "sessions" / root.session_id).is_dir()
+    assert not (store.sessions_dir / root.session_id).exists()
 
 
 def test_store_rejects_incompatible_data_layout_without_modifying_manifest(tmp_path) -> None:

@@ -415,6 +415,15 @@ def remove_session(
     except Exception as exc:  # noqa: BLE001
         return report_error(exc, json_mode=json_mode)
 
+    from ouro.tui.composer.drafts import TuiInputDraftStore
+
+    try:
+        TuiInputDraftStore(home).forget_sessions(result.session_ids)
+    except (OuroError, OSError) as exc:
+        print(
+            f"Session tree moved to trash. Could not clear terminal drafts: {exc}", file=sys.stderr
+        )
+
     if json_mode:
         print(
             json.dumps(

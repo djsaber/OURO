@@ -27,7 +27,7 @@ from ouro.core.session_commits import SessionCommit, SessionCommitResult
 from ouro.core.session_extensions import SessionExtensionStateRecord
 from ouro.core.session_facts import SessionFactPage
 from ouro.core.session_observation import FactCursor
-from ouro.core.session_queries import SessionCatalog
+from ouro.core.session_queries import SessionCatalog, SessionRemovalEntry
 from ouro.core.state import RunRecord, RunRequestCounts, SessionRecord
 from ouro.core.tool_batches import ToolCallState
 from ouro.core.tool_facts import (
@@ -274,12 +274,17 @@ class SessionRepository(SessionObservationReader, RunReferenceReader, Protocol):
 
     def save_session(self, session: SessionRecord) -> None: ...
 
+    def list_removal_entries(
+        self, *, from_catalog: bool = False
+    ) -> dict[str, SessionRemovalEntry]: ...
+
     def trash_session_tree(
         self,
         root_session_id: str,
         session_ids: tuple[str, ...],
         *,
         validate_scope: Callable[[], None] | None = None,
+        on_catalog_error: Callable[[str], None] | None = None,
     ) -> str:
         """Validate the caller's scope under the mutation locks before publication."""
         ...

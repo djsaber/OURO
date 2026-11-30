@@ -52,7 +52,7 @@ from ouro.core.session_extensions import SessionExtensionStateRecord
 from ouro.core.session_facts import SessionFactPage
 from ouro.core.session_observation import FactCursor
 from ouro.core.session_ports import RuntimeSessionSnapshot, SessionHistorySnapshot, SessionSnapshot
-from ouro.core.session_queries import SessionIndexEntry
+from ouro.core.session_queries import SessionIndexEntry, SessionRemovalEntry
 from ouro.core.state import RunRecord, RunRequestCounts, SessionRecord
 from ouro.core.tool_batches import ToolCallState, validate_call_states
 from ouro.core.tool_facts import (
@@ -91,7 +91,11 @@ from ouro.sessions.catalog import (
     catalog_entry_from_session,
     sort_catalog_entries,
 )
-from ouro.sessions.index import SessionIndex, invalid_session_index_entry
+from ouro.sessions.index import (
+    SessionIndex,
+    invalid_session_index_entry,
+    retain_unreadable_session_links,
+)
 from ouro.sessions.locks import SessionRunLock
 from ouro.sessions.message_reads import check_referenced_media, resolve_messages
 from ouro.sessions.portable import SessionBundle, populate_sessions
@@ -134,7 +138,13 @@ from ouro.sessions.sqlite_runs import (
     read_run_abort,
     write_run,
 )
-from ouro.sessions.sqlite_sessions import read_session, require_session
+from ouro.sessions.sqlite_sessions import (
+    decode_removal_entry,
+    decode_session,
+    read_session,
+    require_session,
+    session_fields,
+)
 
 _RECORD_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}\Z")
 SQLITE_SCHEMA_VERSION = 31
@@ -824,6 +834,7 @@ class SQLiteSessionStore:
         session_ids: tuple[str, ...],
         *,
         validate_scope: Callable[[], None] | None = None,
+        on_catalog_error: Callable[[str], None] | None = None,
     ) -> str:
         _validated_record_id(root_session_id, kind="session")
         normalized = tuple(dict.fromkeys(session_ids))
@@ -840,48 +851,23 @@ class SQLiteSessionStore:
                 if validate_scope is not None:
                     validate_scope()
                 connection = self._transaction_connection()
-                for session_id in normalized:
-                    require_session(connection, session_id)
+                placeholders = ", ".join("?" for _ in normalized)
+                present = {
+                    row[0]
+                    for row in connection.execute(
+                        f"SELECT session_id FROM sessions WHERE session_id IN ({placeholders})",  # noqa: S608
+                        normalized,
+                    )
+                }
+                if missing := set(normalized) - present:
+                    raise FileNotFoundError(min(missing))
                 trash_id = new_id("trash")
-                payload = json.dumps(
-                    {
-                        "schema_version": 1,
-                        "root_session_id": root_session_id,
-                        "session_ids": list(normalized),
-                        "records": {
-                            table: self._raw_trash_tree_rows(
-                                connection,
-                                table,
-                                session_ids=normalized,
-                                key=("root_session_id" if table == "delegations" else "session_id"),
-                            )
-                            for table in (
-                                "sessions",
-                                "messages",
-                                "runs",
-                                "compactions",
-                                "latest_contexts",
-                                "request_headers",
-                                "resource_references",
-                                "harness_versions",
-                                "inputs",
-                                "input_states",
-                                "tool_calls",
-                                "tool_call_starts",
-                                "tool_outcomes",
-                                "tool_call_states",
-                                "delegations",
-                            )
-                        },
-                    },
-                    ensure_ascii=False,
-                )
+                payload = self._trash_payload(connection, root_session_id, normalized, placeholders)
                 connection.execute(
                     "INSERT INTO trashed_sessions(trash_id, session_id, trashed_at, payload) "
                     "VALUES(?, ?, ?, ?)",
                     (trash_id, root_session_id, str(utc_now()), payload),
                 )
-                placeholders = ", ".join("?" for _ in normalized)
                 connection.execute(
                     f"DELETE FROM sessions WHERE session_id IN ({placeholders})",  # noqa: S608
                     normalized,
@@ -1541,11 +1527,24 @@ class SQLiteSessionStore:
     def list_sessions(self) -> list[SessionRecord]:
         with self._read_connection() as connection:
             return [
-                read_session(connection, row[0])
-                for row in connection.execute(
-                    "SELECT session_id FROM sessions ORDER BY session_id"
-                ).fetchall()
+                decode_session(identity, payload)
+                for identity, payload in connection.execute(
+                    "SELECT session_id, payload FROM sessions ORDER BY session_id"
+                )
             ]
+
+    def list_removal_entries(self, *, from_catalog: bool = False) -> dict[str, SessionRemovalEntry]:
+        with self._read_connection() as connection:
+            entries = {}
+            for identity, head, catalog in connection.execute(
+                "SELECT s.session_id, CAST(s.payload AS BLOB), CAST(c.payload AS BLOB) "
+                "FROM sessions s LEFT JOIN session_catalog c USING (session_id)"
+            ):
+                first, second = (catalog, head) if from_catalog else (head, catalog)
+                entries[identity] = decode_removal_entry(
+                    identity, first, partial(decode_removal_entry, payload=second)
+                ) or SessionRemovalEntry(session_id=identity)
+            return entries
 
     def load_resource_references(self, session_id: str) -> list[SessionResourceReference]:
         with self._read_connection() as connection:
@@ -1583,7 +1582,7 @@ class SQLiteSessionStore:
         try:
             with self.session_mutation(session_id):
                 connection = self._transaction_connection()
-                entries = self._scan_catalog(connection, session_id=session_id)
+                entries = self._scan_catalog(connection, only_session_id=session_id)
                 if entries:
                     connection.execute(
                         "INSERT INTO session_catalog(session_id, payload) VALUES(?, ?) "
@@ -1600,25 +1599,32 @@ class SQLiteSessionStore:
         return None
 
     def read_catalog(self) -> SessionIndex:
+        return SessionIndex(sessions=sort_catalog_entries(self._catalog_entries()))
+
+    def _catalog_entries(self, session_id: str | None = None) -> list[SessionIndexEntry]:
         with self._read_connection() as connection:
-            rows = connection.execute("SELECT payload, session_id FROM session_catalog").fetchall()
+            query = "SELECT CAST(payload AS BLOB), session_id FROM session_catalog"
+            rows = (
+                connection.execute(query)
+                if session_id is None
+                else connection.execute(query + " WHERE session_id = ?", (session_id,))
+            ).fetchall()
         entries: list[SessionIndexEntry] = []
-        for payload, session_id in rows:
+        for payload, identity in rows:
             try:
                 entry = SessionIndexEntry.model_validate_json(payload)
-            except (ValidationError, ValueError, TypeError) as exc:
-                try:
-                    raw_entry = json.loads(payload)
-                except json.JSONDecodeError, TypeError:
-                    raw_entry = None
+                if entry.session_id != identity:
+                    raise ValueError("catalog row has a foreign Session identity")
+            except ValueError as exc:
+                fields = session_fields(payload)
                 entry = invalid_session_index_entry(
-                    raw_entry,
+                    fields if fields.get("session_id", identity) == identity else {},
                     error=str(exc),
-                    fallback_session_id=str(session_id),
+                    fallback_session_id=identity,
                     error_scope="catalog",
                 )
             entries.append(entry)
-        return SessionIndex(sessions=sort_catalog_entries(entries))
+        return entries
 
     def rebuild_catalog(self) -> SessionIndex:
         """Explicitly rebuild the disposable projection from canonical rows."""
@@ -1685,15 +1691,15 @@ class SQLiteSessionStore:
         self,
         connection: sqlite3.Connection,
         *,
-        session_id: str | None = None,
+        only_session_id: str | None = None,
     ) -> list[SessionIndexEntry]:
         parameters: tuple[object, ...] = ()
         where = ""
-        if session_id is not None:
+        if only_session_id is not None:
             where = " WHERE s.session_id = ?"
-            parameters = (session_id,)
+            parameters = (only_session_id,)
         rows = connection.execute(
-            "SELECT s.session_id, s.payload, "
+            "SELECT s.session_id, CAST(s.payload AS BLOB), "
             "(SELECT m.payload FROM messages m WHERE m.session_id = s.session_id "
             "AND CASE WHEN json_valid(m.payload) "
             "THEN json_extract(m.payload, '$.role') END IN ('user', 'assistant') "
@@ -1707,15 +1713,11 @@ class SQLiteSessionStore:
         for row in rows:
             session_id = str(row[0])
             try:
-                session = self._validate_model(
-                    SessionRecord,
-                    row[1],
-                    f"session {session_id}",
-                )
+                session = decode_session(session_id, row[1])
             except UnsupportedDataVersionError as exc:
                 entries.append(
                     invalid_session_index_entry(
-                        _json_object(row[1]),
+                        session_fields(row[1]),
                         fallback_session_id=session_id,
                         health="unsupported_version",
                         error=str(exc),
@@ -1725,7 +1727,7 @@ class SQLiteSessionStore:
             except PersistenceError as exc:
                 entries.append(
                     invalid_session_index_entry(
-                        _json_object(row[1]),
+                        session_fields(row[1]),
                         fallback_session_id=session_id,
                         error=str(exc),
                     )
@@ -1784,7 +1786,9 @@ class SQLiteSessionStore:
                     ),
                 )
             )
-        return entries
+        return retain_unreadable_session_links(
+            entries, lambda: self._catalog_entries(only_session_id)
+        )
 
     @staticmethod
     def _replace_catalog(
@@ -1798,22 +1802,57 @@ class SQLiteSessionStore:
         )
 
     @staticmethod
-    def _raw_trash_tree_rows(
+    def _trash_payload(
         connection: sqlite3.Connection,
-        table: str,
-        *,
+        root_session_id: str,
         session_ids: tuple[str, ...],
-        key: str,
-    ) -> dict[str, object]:
-        placeholders = ", ".join("?" for _ in session_ids)
-        cursor = connection.execute(
-            f"SELECT * FROM {table} WHERE {key} IN ({placeholders})",  # noqa: S608
-            session_ids,
+        placeholders: str,
+    ) -> str:
+        records = {}
+        text_factory = connection.text_factory
+        connection.text_factory = _trash_text
+        try:
+            for table in (
+                "sessions",
+                "messages",
+                "runs",
+                "compactions",
+                "latest_contexts",
+                "request_headers",
+                "resource_references",
+                "harness_versions",
+                "inputs",
+                "input_states",
+                "response_streams",
+                "response_drafts",
+                "tool_calls",
+                "tool_call_starts",
+                "tool_outcomes",
+                "tool_call_states",
+                "delegations",
+            ):
+                key = "root_session_id" if table == "delegations" else "session_id"
+                cursor = connection.execute(
+                    f"SELECT * FROM {table} WHERE {key} IN ({placeholders})",  # noqa: S608
+                    session_ids,
+                )
+                records[table] = {
+                    "columns": [item[0] for item in cursor.description],
+                    "rows": cursor.fetchall(),
+                }
+        finally:
+            connection.text_factory = text_factory
+        return json.dumps(
+            {
+                "schema_version": 1,
+                "root_session_id": root_session_id,
+                "session_ids": session_ids,
+                "records": records,
+            },
+            ensure_ascii=False,
+            separators=(",", ":"),
+            default=lambda blob: {"blob_hex": blob.hex()},
         )
-        return {
-            "columns": [item[0] for item in cursor.description],
-            "rows": [list(row) for row in cursor.fetchall()],
-        }
 
     def _load_runs(self, connection: sqlite3.Connection, session_id: str) -> list[RunRecord]:
         return self._load_models(
@@ -1979,6 +2018,8 @@ class SQLiteSessionStore:
         source.rename(target)
         state: _TransactionState = self._transaction_state.value
         state.file_moves.append((source, target))
+        if not any(source.parent.iterdir()):
+            source.parent.rmdir()
 
     def _transaction_connection(self) -> sqlite3.Connection:
         state = getattr(self._transaction_state, "value", None)
@@ -1988,6 +2029,13 @@ class SQLiteSessionStore:
 
     def _lock_path(self, session_id: str) -> Path:
         return self._locks_dir / f"{_validated_record_id(session_id, kind='session')}.lock"
+
+
+def _trash_text(value: bytes) -> str | dict[str, str]:
+    try:
+        return value.decode()
+    except UnicodeDecodeError:
+        return {"text_hex": value.hex()}
 
 
 class _TransactionState:
@@ -2082,10 +2130,3 @@ def _validated_page_args(cursor: int, limit: int) -> tuple[int, int]:
     if not 1 <= limit <= 1000:
         raise ValueError("limit must be between 1 and 1000")
     return cursor, limit
-
-
-def _json_object(payload: str) -> object:
-    try:
-        return json.loads(payload)
-    except json.JSONDecodeError:
-        return None

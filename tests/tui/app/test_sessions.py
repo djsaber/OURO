@@ -17,6 +17,7 @@ from ouro.core.messages import MessageRecord
 from ouro.core.reasoning import ReasoningRequest
 from ouro.core.state import SessionRecord
 from ouro.tui.app import OuroTuiApp
+from ouro.tui.composer.drafts import TuiInputDrafts, TuiInputDraftStore
 from ouro.tui.composer.input import Composer
 from ouro.tui.conversation.history import ConversationHistory
 from ouro.tui.menus.choice import ChoiceScreen
@@ -584,7 +585,7 @@ async def test_session_picker_and_archive_menu_switch_and_toggle_archived_domain
         assert set(archive_screen._confirmation_values) == {active.session_id, other.session_id}
         confirm = archive_screen.query_one(OptionList).get_option("__multi_confirm__").prompt
         assert "Archive selected (2)" in confirm.plain
-        assert "Permanently delete" not in confirm.plain
+        assert "to trash" not in confirm.plain
         await pilot.press("tab")
         assert archive_screen._title == "ARCHIVE SESSIONS • USER"
         await pilot.press("escape")
@@ -761,7 +762,7 @@ async def test_delete_session_menu_force_deletes_catalog_error_and_quits_cleanly
         await pilot.press("enter")
         confirm = app.screen.query_one(OptionList).get_option("__multi_confirm__").prompt
         assert isinstance(confirm, Text)
-        assert "Permanently delete" in confirm.plain
+        assert "to trash" in confirm.plain
         await pilot.press("down", "enter")
         await _wait_until(
             lambda: not app._sessions,
@@ -845,6 +846,51 @@ async def test_delete_session_menu_keeps_current_marker_separate_from_multi_sele
         await pilot.press("escape")
         await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
         await pilot.press("escape")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("damaged_draft", [False, True])
+async def test_multi_delete_clears_published_tree_when_next_session_has_a_live_owner(
+    tmp_path, damaged_draft
+):
+    application = _application(tmp_path)
+    sessions = application.runtime.sessions
+    current = sessions.create(title="First").session.session_id
+    busy = sessions.create(title="Second").session.session_id
+    side = sessions.create_side_conversation(current, "Related side").session.session_id
+    sessions.set_archived(busy, True)
+    sessions.set_archived(current, True)
+    drafts = TuiInputDraftStore(tmp_path)
+    drafts.save(
+        TuiInputDrafts()
+        .remember(current, "first draft")
+        .remember(side, "side draft")
+        .remember(busy, "keep me")
+    )
+    if damaged_draft:
+        saved = json.loads(drafts.path.read_text("utf-8"))
+        next(item for item in saved["sessions"] if item["session_id"] == side)["attachments"] = 42
+        drafts.path.write_text(json.dumps(saved), "utf-8")
+    app = OuroTuiApp(application=application, resume_session_id=current)
+    async with run_ready_app(app, size=(100, 34)) as pilot:
+        await _wait_for_active_session(app, pilot, current)
+        await pilot.press("ctrl+p")
+        await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
+        app.screen.query_one("#choice-filter", Input).value = "Delete session"
+        await pilot.pause()
+        await pilot.press("enter")
+        await _wait_for_screen(app, MultiChoiceScreen, title="DELETE SESSIONS • ARCHIVED")
+        lock = application.runtime.store.acquire_session_lock(busy, "run_busy")
+        assert lock is not None
+        try:
+            choices = await app.screen._on_confirm((current, busy))
+        finally:
+            lock.release()
+        assert {choice.value for choice in choices} == {busy}
+        assert app._controller.session_id is None
+        assert current not in app._session_history_states
+        assert {draft.session_id for draft in drafts.load().sessions} == {busy}
+        assert [entry.session_id for entry in sessions.catalog().entries] == [busy]
 
 
 @pytest.mark.asyncio
