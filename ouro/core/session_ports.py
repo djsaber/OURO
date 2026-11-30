@@ -101,6 +101,15 @@ class ConsistentSessionRead(Protocol):
         ...
 
 
+class SessionHarnessReader(ConsistentSessionRead, Protocol):
+    def load_session_harness(self, session_id: str) -> tuple[SessionRecord, HarnessVersion]:
+        """Read a Session and its referenced Harness at one consistency boundary.
+
+        The mutable Session controls projection is isolated from the checkpoint.
+        """
+        ...
+
+
 class PendingInputReader(ConsistentSessionRead, Protocol):
     def load_session_record(self, session_id: str) -> SessionRecord: ...
 
@@ -202,7 +211,9 @@ class SessionObservationReader(PendingInputReader, ToolCallReader, Protocol):
         ...
 
 
-class SessionRepository(SessionObservationReader, RunReferenceReader, Protocol):
+class SessionRepository(
+    SessionObservationReader, RunReferenceReader, SessionHarnessReader, Protocol
+):
     """Canonical Session persistence required by application behavior.
 
     Deployment paths, initialization and disposable catalog maintenance are
@@ -370,13 +381,6 @@ class SessionRepository(SessionObservationReader, RunReferenceReader, Protocol):
         self,
         session_id: str,
     ) -> RuntimeSessionSnapshot: ...
-
-    def load_session_harness(self, session_id: str) -> tuple[SessionRecord, HarnessVersion]:
-        """Read a Session and its referenced Harness at one consistency boundary.
-
-        The mutable Session controls projection is isolated from the checkpoint.
-        """
-        ...
 
     def load_session_observation(self, session_id: str) -> SessionHistorySnapshot: ...
 

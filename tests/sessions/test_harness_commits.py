@@ -4,6 +4,7 @@ import json
 import sqlite3
 from contextlib import closing
 from datetime import timedelta
+from types import SimpleNamespace
 
 import pytest
 
@@ -649,8 +650,11 @@ def test_paired_session_controls_are_isolated_from_harness_and_future_reads(stor
     session = store.commit_session(
         SessionCommit(before=session, steps=(SessionCommitStep(harness=expected),))
     ).session
+    reader = SimpleNamespace(
+        session_read=store.session_read, load_session_harness=store.load_session_harness
+    )
     current, snapshot = (
-        capture_session_harness(store, session.session_id)
+        capture_session_harness(reader, session.session_id)
         if capture
         else store.load_session_harness(session.session_id)
     )

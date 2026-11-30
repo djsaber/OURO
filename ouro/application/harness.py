@@ -3,12 +3,12 @@ from __future__ import annotations
 from ouro.application.usage import UsageService
 from ouro.core.harness_calls import HarnessCallSnapshot
 from ouro.core.session_commits import SessionCommitConflict
-from ouro.core.session_ports import SessionRepository
+from ouro.core.session_ports import SessionHarnessReader
 from ouro.core.state import RunRecord, SessionRecord
 
 
 def capture_harness(
-    store: SessionRepository,
+    store: SessionHarnessReader,
     session_id: str,
     *,
     run: RunRecord | None = None,
@@ -19,7 +19,7 @@ def capture_harness(
 
 
 def capture_session_harness(
-    store: SessionRepository,
+    store: SessionHarnessReader,
     session_id: str,
     *,
     run: RunRecord | None = None,
