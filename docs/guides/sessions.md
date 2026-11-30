@@ -93,6 +93,8 @@ TUI 可从 Actions 查看相同的上下文快照。
 `--approval-mode` 创建或更新空闲会话；TUI 可通过 `/approval` 或审批选择器切换，活动 Run 也可使用。已经产生的
 审批保持原状态，下一次工具审批边界读取新模式。会话分支继承源会话的批准模式。
 
+TUI 显示审批后即可选择批准或拒绝。同一批次中的其他独立工具可以继续运行；应用在取得执行权后处理这项决定，按原请求顺序显示工具结果。
+
 AFK 是应用层预设，不是新的权限枚举：`AFK = approval_mode:auto + interaction_mode:unattended`。可用
 `--afk`、TUI `/approval afk` 或 `session afk <session_id> on|off` 原子切换。无人值守模式不会让 Run
 停在 `waiting_user`：支持该能力的 resumable tool 收到显式 `UnattendedResolution`；其他工具得到可反馈给模型的

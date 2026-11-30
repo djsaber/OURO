@@ -725,6 +725,7 @@ class RuntimeSupervisor:
         run_id: str,
         operation: _ResumeAgentWait | _ResolveApproval | _AnswerUser,
     ) -> RunHandle:
+        """Accept a visible interaction and wait for the local batch owner to hand it off."""
         await self.start()
         lock = self._parked_session_locks.setdefault(session_id, asyncio.Lock())
         async with lock:

@@ -1861,11 +1861,17 @@ async def test_restart_dispatches_previously_approved_calls_with_saved_mode(tmp_
         assert peak == 2 and sorted(starts) == [call.id for call in calls]
 
 
-async def test_supervised_answer_waits_for_inflight_sibling_to_hand_off(tmp_path):
+@pytest.mark.parametrize("store_type", [LocalSessionStore, SQLiteSessionStore])
+@pytest.mark.parametrize("approval", [False, True], ids=["answer", "approval"])
+async def test_supervised_tool_decision_waits_for_inflight_sibling_to_hand_off(
+    tmp_path, store_type, approval
+):
     entered, requested, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
     registry = ToolRegistry()
 
     async def ask(inv, context):
+        if approval:
+            return _result(inv, "yes")
         await entered.wait()
         return ToolInputRequest(data={"question": "continue?"})
 
@@ -1876,12 +1882,20 @@ async def test_supervised_answer_waits_for_inflight_sibling_to_hand_off(tmp_path
 
     for name, handler in (("Question", ask), ("Read", read)):
         registry.register(
-            Tool(definition=ToolDefinition(name=name, description=name), handler=handler)
+            Tool(
+                definition=ToolDefinition(
+                    name=name,
+                    description=name,
+                    permission_mode="approval" if approval and name == "Question" else "auto",
+                ),
+                handler=handler,
+            )
         )
     app = batch_runtime(
         tmp_path,
         registry=registry,
         mode="parallel",
+        store_type=store_type,
         first_calls=[
             ToolCallRequest(id="q", name="Question"),
             ToolCallRequest(id="r", name="Read", source_index=1),
@@ -1889,7 +1903,7 @@ async def test_supervised_answer_waits_for_inflight_sibling_to_hand_off(tmp_path
     )
 
     def capture(event):
-        if event.event_type == "ask_user_requested":
+        if event.event_type == ("approval_requested" if approval else "ask_user_requested"):
             requested.set()
 
     app.add_event_sink(capture)
@@ -1898,17 +1912,25 @@ async def test_supervised_answer_waits_for_inflight_sibling_to_hand_off(tmp_path
     try:
         handle = await supervisor.submit("question and slow read")
         await asyncio.wait_for(requested.wait(), 30)
+        await asyncio.wait_for(entered.wait(), 30)
         session = app.store.load_session_record(handle.session_id)
         run = app.store.load_run(handle.session_id, session.active_run_id)
         batch = load_tool_batch(app.store, run)
         assert run.status == "running" and [c.status for c in batch.calls] == [
-            "waiting_user",
+            "awaiting_approval" if approval else "waiting_user",
             "running",
         ]
         submitted = asyncio.Event()
 
         async def answer():
             submitted.set()
+            if approval:
+                return await supervisor.resolve_tool_approval(
+                    session_id=run.session_id,
+                    run_id=run.run_id,
+                    approval_id=batch.calls[0].approval.approval_id,
+                    approved=True,
+                )
             return await supervisor.resolve_tool_input(
                 session_id=run.session_id,
                 run_id=run.run_id,
@@ -1920,7 +1942,9 @@ async def test_supervised_answer_waits_for_inflight_sibling_to_hand_off(tmp_path
         await asyncio.wait_for(submitted.wait(), 5)
         assert not reply.done()
         release.set()
-        assert (await supervisor.wait(handle)).status == "waiting_user"
+        assert (await supervisor.wait(handle)).status == (
+            "waiting_approval" if approval else "waiting_user"
+        )
         assert (await supervisor.wait(await reply)).status == "completed"
         snapshot = app.store.load_session(handle.session_id)
         assert [m.text_content for m in snapshot.messages if m.tool_result] == ["yes", "read"]

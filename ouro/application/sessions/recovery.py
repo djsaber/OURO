@@ -10,7 +10,7 @@ from ouro.core.run_transitions import plan_run_transition, session_state_for_run
 from ouro.core.session_commits import SessionCommit, SessionCommitStep
 from ouro.core.session_ports import RuntimeSessionSnapshot, SessionSnapshot, SessionStore
 from ouro.core.state import ACTIVE_RUN_STATUSES, TOOL_WAIT_RUN_STATUSES, RunRecord, SessionRecord
-from ouro.core.tool_batch_transitions import primary_tool_wait
+from ouro.core.tool_batch_transitions import primary_tool_wait, run_at_tool_checkpoint
 from ouro.core.tool_batches import ToolCallState, tool_execution_in_flight
 from ouro.core.tools import ToolResultFeedback
 
@@ -382,21 +382,12 @@ def _recover_tool_wait(
     wait = primary_tool_wait(call.status for call in recovered)
     if wait is None:
         return None
-    approval_id = next(
-        (
-            call.approval.approval_id
-            for call in recovered
-            if call.status == "awaiting_approval" and call.approval
-        ),
-        None,
-    )
-    parked = run.model_copy(
-        update={
-            "status": wait.status,
-            "phase": wait.run_phase,
-            "pending_approval_id": approval_id,
-            "active_tool_batch": head.model_copy(update={"phase": wait.batch_phase}),
-        }
+    parked = run_at_tool_checkpoint(
+        run,
+        head.model_copy(update={"phase": wait.batch_phase}),
+        recovered,
+        status=wait.status,
+        phase=wait.run_phase,
     )
     if _interaction_state_error(parked, tuple(recovered)) is not None:
         return None

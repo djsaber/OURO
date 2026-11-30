@@ -50,7 +50,7 @@ from ouro.core.state import (
     SessionContinuationRequest,
     SessionRecord,
 )
-from ouro.core.tool_batch_transitions import ToolBatchSuspension
+from ouro.core.tool_batch_transitions import ToolBatchSuspension, run_at_tool_checkpoint
 from ouro.core.tool_batches import (
     ToolCallBatchRecord,
     ToolCallState,
@@ -920,8 +920,6 @@ class RunLifecycle:
                 started_call_ids=started_call_ids,
             )
             batch_events = self._batch_events(latest_run, batch, tool_facts, status)
-            pending = batch.pending_approvals
-            checkpoint = driver_checkpoint or latest_run.driver_checkpoint
             if driver_checkpoint is not None:
                 if (
                     driver_checkpoint.batch_id != batch.batch_id
@@ -934,14 +932,13 @@ class RunLifecycle:
                     raise ValueError("Driver checkpoint must bind one new native tool batch")
             if batch.phase == "completed":
                 raise ValueError("completed tool frames must use atomic publication")
-            updated_run = latest_run.model_copy(
-                update={
-                    "status": status,
-                    "phase": phase,
-                    "active_tool_batch": batch.head(),
-                    "driver_checkpoint": checkpoint,
-                    "pending_approval_id": pending[0].approval_id if pending else None,
-                }
+            updated_run = run_at_tool_checkpoint(
+                latest_run,
+                batch.head(),
+                batch.calls,
+                status=status,
+                phase=phase,
+                driver_checkpoint=driver_checkpoint,
             )
             transition = plan_run_transition(
                 latest_session,

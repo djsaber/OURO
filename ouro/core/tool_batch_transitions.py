@@ -6,12 +6,15 @@ from datetime import datetime
 
 from ouro.core.approvals import ApprovalResolvedBy
 from ouro.core.base import utc_now
-from ouro.core.state import RunPhase
+from ouro.core.run_drivers import DriverCheckpoint
+from ouro.core.state import RunPhase, RunRecord, RunStatus
 from ouro.core.tool_batches import (
     ToolBatchCall,
+    ToolBatchHead,
     ToolBatchOutcomeStatus,
     ToolBatchPhase,
     ToolCallBatchRecord,
+    ToolCallState,
     ToolCallStatus,
 )
 from ouro.core.tools import ToolResult
@@ -47,6 +50,35 @@ def tool_batch_suspension(batch: ToolCallBatchRecord) -> ToolBatchSuspension | N
     if any(call.status in {"ready", "running", "resolving_input"} for call in batch.calls):
         return None
     return primary_tool_wait(call.status for call in batch.calls)
+
+
+def run_at_tool_checkpoint(
+    run: RunRecord,
+    head: ToolBatchHead,
+    calls: Iterable[ToolBatchCall | ToolCallState],
+    *,
+    status: RunStatus,
+    phase: RunPhase,
+    driver_checkpoint: DriverCheckpoint | None = None,
+) -> RunRecord:
+    """Project execution and recovery from the same ordered Call facts."""
+    approval_id = next(
+        (
+            call.approval.approval_id
+            for call in calls
+            if call.status == "awaiting_approval" and call.approval
+        ),
+        None,
+    )
+    return run.model_copy(
+        update={
+            "status": status,
+            "phase": phase,
+            "active_tool_batch": head,
+            "pending_approval_id": approval_id,
+            "driver_checkpoint": driver_checkpoint or run.driver_checkpoint,
+        }
+    )
 
 
 def resolve_tool_approval(
