@@ -439,10 +439,11 @@ def test_boot_recovery_does_not_quarantine_io_failures(tmp_path, monkeypatch) ->
     assert not list(store.root.glob("state.invalid-*.json"))
 
 
-def test_state_format_error_remains_a_typed_persistence_failure(tmp_path) -> None:
+@pytest.mark.parametrize("content", ['{"schema_version": 1, "plugins": {}}', '{"plugins": {}}'])
+def test_state_format_error_remains_a_typed_persistence_failure(tmp_path, content) -> None:
     store = PluginPackageStore(tmp_path / "home")
     store.initialize()
-    store.state_path.write_text('{"schema_version": 1, "plugins": {}}', encoding="utf-8")
+    store.state_path.write_text(content, encoding="utf-8")
 
     with pytest.raises(PluginStateFormatError, match="invalid plugin state"):
         store.read_state()

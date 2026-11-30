@@ -255,8 +255,9 @@ async def test_failed_enabled_instance_can_be_repaired_and_noop_does_not_rebuild
         await runtime.close()
 
 
-async def test_build_time_store_conflict_discards_candidate_and_preserves_other_writer(
-    tmp_path, monkeypatch
+@pytest.mark.parametrize("action", ["configure", "disable"])
+async def test_management_conflict_keeps_published_generation_and_other_writer(
+    tmp_path, monkeypatch, action
 ):
     _package(tmp_path / "package", runtime=True)
     runtime, *_ = _runtime(tmp_path / "home")
@@ -284,7 +285,11 @@ async def test_build_time_store_conflict_discards_candidate_and_preserves_other_
 
         monkeypatch.setattr(service.store, "commit_candidate_state", concurrent_commit)
         with pytest.raises(PluginStateConflictError):
-            await service.configure(view.candidate(values={"count": 5}))
+            if action == "configure":
+                await service.configure(view.candidate(values={"count": 5}))
+            else:
+                await service.disable(view.plugin_id)
+        assert service.show(view.plugin_id).desired_enabled
         assert service.configuration("dev.ouro.echo").values["count"] == 9
         assert runtime.catalog().generations[0].generation_id == generation
     finally:

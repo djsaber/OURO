@@ -456,8 +456,7 @@ class PluginRuntimeResource:
             require_no_active_dependents(
                 expected, plugin_id, builtin_contracts=self.builtin_contracts
             )
-            candidate = expected.model_copy(deep=True)
-            self._set_desired_enabled(candidate, plugin_id, False)
+            candidate = self._with_desired_enabled(expected, (plugin_id,), False)
             await self._transition_state_locked(
                 expected=expected,
                 candidate_state=candidate,
@@ -528,8 +527,7 @@ class PluginRuntimeResource:
                 affected_id in self._active for affected_id in affected
             ):
                 return self.status(plugin_id)
-            candidate = expected.model_copy(deep=True)
-            self._set_desired_enabled(candidate, plugin_id, True)
+            candidate = self._with_desired_enabled(expected, (plugin_id,), True)
             try:
                 affected = desired_dependant_closure(
                     candidate,
@@ -540,8 +538,7 @@ class PluginRuntimeResource:
             except PluginDependencyError:
                 self.store.commit_candidate_state(expected, candidate)
                 return self.status(plugin_id)
-            for node in graph.nodes:
-                self._set_desired_enabled(candidate, node.plugin_id, True)
+            candidate = self._with_desired_enabled(expected, graph.activation_order, True)
             try:
                 committed = self.store.commit_candidate_state(expected, candidate)
                 readiness = {
@@ -1001,17 +998,19 @@ class PluginRuntimeResource:
         if self._closed:
             raise RuntimeError("plugin runtime is closed")
         self._ensure_catalog()
-        current = self.store.read_state()
-        if current != expected:
-            raise PluginStateConflictError(
-                "plugin state changed before the activation candidate could build"
-            )
         publishes_state = candidate_state is not expected
-        candidate_state = (
-            PluginStateDocument.model_validate(candidate_state.model_dump(mode="python"))
-            if publishes_state
-            else current
-        )
+        if rebuild_ids or graph is not None:
+            # Check the source before running plugin code. Pure catalog edits reach the same CAS.
+            current = self.store.read_state()
+            if current != expected:
+                raise PluginStateConflictError(
+                    "plugin state changed before the activation candidate could build"
+                )
+            candidate_state = (
+                PluginStateDocument.model_validate(candidate_state.model_dump(mode="python"))
+                if publishes_state
+                else current
+            )
         requested_rebuilds = set(rebuild_ids or ())
         requested_removals = set(remove_ids or ())
         gated_removals = set(close_gate_ids or ())
@@ -2021,18 +2020,25 @@ class PluginRuntimeResource:
             return builtin_desired_enabled(state, definition.dependency_contract())
         return _state_plugin_record(state, plugin_id).activation.desired_enabled
 
-    def _set_desired_enabled(
-        self,
-        state: PluginStateDocument,
-        plugin_id: str,
-        desired_enabled: bool,
-    ) -> None:
-        if self.builtin_plugins.get(plugin_id) is not None:
-            state.builtin_activation_overrides[plugin_id] = BuiltinPluginActivationOverride(
-                desired_enabled=desired_enabled
-            )
-            return
-        _state_plugin_record(state, plugin_id).activation.desired_enabled = desired_enabled
+    def _with_desired_enabled(
+        self, state: PluginStateDocument, plugin_ids: tuple[str, ...], desired_enabled: bool
+    ) -> PluginStateDocument:
+        records = state.plugins.copy()
+        overrides = state.builtin_activation_overrides.copy()
+        for plugin_id in plugin_ids:
+            if self.builtin_plugins.get(plugin_id) is not None:
+                overrides[plugin_id] = BuiltinPluginActivationOverride(
+                    desired_enabled=desired_enabled
+                )
+            else:
+                record = _state_plugin_record(state, plugin_id)
+                activation = record.activation.model_copy(
+                    update={"desired_enabled": desired_enabled}
+                )
+                records[plugin_id] = record.model_copy(update={"activation": activation})
+        return state.model_copy(
+            update={"plugins": records, "builtin_activation_overrides": overrides}
+        )
 
     def _runtime_candidate(
         self,

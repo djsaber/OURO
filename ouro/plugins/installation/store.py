@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import os
 import shutil
 from collections.abc import Callable
@@ -132,11 +131,11 @@ class PluginPackageStore:
         except OSError as exc:
             raise PluginStoreIOError(f"could not read plugin state: {exc}") from exc
         try:
-            raw = json.loads(content)
-            if isinstance(raw, dict) and "schema_version" not in raw:
+            state = PluginStateDocument.model_validate_json(content)
+            if "schema_version" not in state.model_fields_set:
                 raise ValueError("plugin state has no schema_version")
-            return PluginStateDocument.model_validate(raw)
-        except (json.JSONDecodeError, ValueError) as exc:
+            return state
+        except ValueError as exc:
             raise PluginStateFormatError(f"invalid plugin state: {exc}") from exc
 
     def state_stamp(self) -> tuple[int, int, int] | None:
