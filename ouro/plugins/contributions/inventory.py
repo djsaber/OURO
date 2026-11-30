@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Literal
 
 from ouro.plugins.contributions.preparation_adapters import (
     BACKGROUND_SERVICE_PREPARATION_ADAPTER,
@@ -14,7 +13,7 @@ from ouro.plugins.contributions.preparation_adapters import (
     PROVIDER_PREPARATION_ADAPTER,
     RUN_DRIVER_PREPARATION_ADAPTER,
     SESSION_CONTROLLER_PREPARATION_ADAPTER,
-    SKILL_PREPARATION_ADAPTER,
+    SKILLS,
     SYSTEM_PROMPT_PROVIDERS,
     TOOL_POLICY_PREPARATION_ADAPTER,
     TOOL_PREPARATION_ADAPTER,
@@ -30,7 +29,6 @@ from ouro.plugins.contributions.projection_adapters import (
     PROVIDER_PROJECTION_ADAPTER,
     RUN_DRIVER_PROJECTION_ADAPTER,
     SESSION_CONTROLLER_PROJECTION_ADAPTER,
-    SKILL_PROJECTION_ADAPTER,
     TOOL_POLICY_PROJECTION_ADAPTER,
     TOOL_PROJECTION_ADAPTER,
     TURN_POLICY_PROJECTION_ADAPTER,
@@ -83,7 +81,6 @@ class ContributionTypeAdapter:
     """Closed Host composition record for one stable contribution type."""
 
     kind: PluginCapability
-    lifecycle: Literal["snapshot-bound", "activation-singleton"]
     preparation: ContributionPreparationAdapter | None = None
     projection: ContributionProjectionAdapter | None = None
     sdk: SDKContributionAdapter | None = None
@@ -94,7 +91,6 @@ class ContributionTypeAdapter:
 _CONTRIBUTION_TYPE_ADAPTERS: tuple[ContributionTypeAdapter, ...] = (
     ContributionTypeAdapter(
         "providers",
-        "snapshot-bound",
         PROVIDER_PREPARATION_ADAPTER,
         PROVIDER_PROJECTION_ADAPTER,
         sdk=PROVIDER_SDK_ADAPTER,
@@ -102,7 +98,6 @@ _CONTRIBUTION_TYPE_ADAPTERS: tuple[ContributionTypeAdapter, ...] = (
     ),
     ContributionTypeAdapter(
         "run_drivers",
-        "snapshot-bound",
         RUN_DRIVER_PREPARATION_ADAPTER,
         RUN_DRIVER_PROJECTION_ADAPTER,
         sdk=RUN_DRIVER_SDK_ADAPTER,
@@ -110,7 +105,6 @@ _CONTRIBUTION_TYPE_ADAPTERS: tuple[ContributionTypeAdapter, ...] = (
     ),
     ContributionTypeAdapter(
         "tools",
-        "snapshot-bound",
         TOOL_PREPARATION_ADAPTER,
         TOOL_PROJECTION_ADAPTER,
         sdk=TOOL_SDK_ADAPTER,
@@ -118,7 +112,6 @@ _CONTRIBUTION_TYPE_ADAPTERS: tuple[ContributionTypeAdapter, ...] = (
     ),
     ContributionTypeAdapter(
         "observers",
-        "snapshot-bound",
         OBSERVER_PREPARATION_ADAPTER,
         OBSERVER_PROJECTION_ADAPTER,
         sdk=OBSERVER_SDK_ADAPTER,
@@ -126,7 +119,6 @@ _CONTRIBUTION_TYPE_ADAPTERS: tuple[ContributionTypeAdapter, ...] = (
     ),
     ContributionTypeAdapter(
         "commands",
-        "snapshot-bound",
         COMMAND_PREPARATION_ADAPTER,
         COMMAND_PROJECTION_ADAPTER,
         sdk=COMMAND_SDK_ADAPTER,
@@ -134,7 +126,6 @@ _CONTRIBUTION_TYPE_ADAPTERS: tuple[ContributionTypeAdapter, ...] = (
     ),
     ContributionTypeAdapter(
         "context_providers",
-        "snapshot-bound",
         CONTEXT_PROVIDERS,
         CONTEXT_PROVIDERS,
         sdk=CONTEXT_SDK_ADAPTER,
@@ -142,7 +133,6 @@ _CONTRIBUTION_TYPE_ADAPTERS: tuple[ContributionTypeAdapter, ...] = (
     ),
     ContributionTypeAdapter(
         "system_prompt_providers",
-        "snapshot-bound",
         SYSTEM_PROMPT_PROVIDERS,
         SYSTEM_PROMPT_PROVIDERS,
         sdk=SYSTEM_PROMPT_SDK_ADAPTER,
@@ -150,7 +140,6 @@ _CONTRIBUTION_TYPE_ADAPTERS: tuple[ContributionTypeAdapter, ...] = (
     ),
     ContributionTypeAdapter(
         "compaction_strategies",
-        "snapshot-bound",
         COMPACTION_PREPARATION_ADAPTER,
         COMPACTION_PROJECTION_ADAPTER,
         sdk=COMPACTION_SDK_ADAPTER,
@@ -158,26 +147,22 @@ _CONTRIBUTION_TYPE_ADAPTERS: tuple[ContributionTypeAdapter, ...] = (
     ),
     ContributionTypeAdapter(
         "skills",
-        "snapshot-bound",
-        SKILL_PREPARATION_ADAPTER,
-        SKILL_PROJECTION_ADAPTER,
+        SKILLS,
+        SKILLS,
         resource=SKILL_RESOURCE_ADAPTER,
     ),
     ContributionTypeAdapter(
         "mcp_servers",
-        "snapshot-bound",
         resource=MCP_RESOURCE_ADAPTER,
     ),
     ContributionTypeAdapter(
         "background_services",
-        "activation-singleton",
         BACKGROUND_SERVICE_PREPARATION_ADAPTER,
         sdk=BACKGROUND_SERVICE_SDK_ADAPTER,
         worker=BACKGROUND_SERVICE_WORKER_ADAPTER,
     ),
     ContributionTypeAdapter(
         "continuation_policies",
-        "snapshot-bound",
         CONTINUATION_PREPARATION_ADAPTER,
         CONTINUATION_PROJECTION_ADAPTER,
         sdk=CONTINUATION_SDK_ADAPTER,
@@ -185,7 +170,6 @@ _CONTRIBUTION_TYPE_ADAPTERS: tuple[ContributionTypeAdapter, ...] = (
     ),
     ContributionTypeAdapter(
         "prompt_policies",
-        "snapshot-bound",
         PROMPT_POLICY_PREPARATION_ADAPTER,
         PROMPT_POLICY_PROJECTION_ADAPTER,
         sdk=PROMPT_POLICY_SDK_ADAPTER,
@@ -193,7 +177,6 @@ _CONTRIBUTION_TYPE_ADAPTERS: tuple[ContributionTypeAdapter, ...] = (
     ),
     ContributionTypeAdapter(
         "turn_policies",
-        "snapshot-bound",
         TURN_POLICY_PREPARATION_ADAPTER,
         TURN_POLICY_PROJECTION_ADAPTER,
         sdk=TURN_POLICY_SDK_ADAPTER,
@@ -201,7 +184,6 @@ _CONTRIBUTION_TYPE_ADAPTERS: tuple[ContributionTypeAdapter, ...] = (
     ),
     ContributionTypeAdapter(
         "tool_policies",
-        "snapshot-bound",
         TOOL_POLICY_PREPARATION_ADAPTER,
         TOOL_POLICY_PROJECTION_ADAPTER,
         sdk=TOOL_POLICY_SDK_ADAPTER,
@@ -209,7 +191,6 @@ _CONTRIBUTION_TYPE_ADAPTERS: tuple[ContributionTypeAdapter, ...] = (
     ),
     ContributionTypeAdapter(
         "session_controllers",
-        "snapshot-bound",
         SESSION_CONTROLLER_PREPARATION_ADAPTER,
         SESSION_CONTROLLER_PROJECTION_ADAPTER,
         sdk=SESSION_CONTROLLER_SDK_ADAPTER,

@@ -308,15 +308,12 @@ def test_native_manifest_ignores_unknown_fields_and_paths_cannot_escape(tmp_path
         validate_plugin_package(plugin)
 
 
-def test_contribution_type_inventory_is_closed_complete_and_lifecycle_explicit() -> None:
+def test_contribution_type_inventory_is_closed_and_complete() -> None:
     adapters = contribution_type_adapters()
     expected = set(PluginContributes().by_kind())
 
     assert {adapter.kind for adapter in adapters} == expected
     assert len(adapters) == len(expected)
-    assert {
-        adapter.kind for adapter in adapters if adapter.lifecycle == "activation-singleton"
-    } == {"background_services"}
     assert {a.kind for a in adapters if a.projection is None} == {
         "background_services",
         "mcp_servers",

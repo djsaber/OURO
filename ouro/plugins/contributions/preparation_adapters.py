@@ -1,4 +1,4 @@
-"""Prepare native contributions and implement the two request-provider catalog adapters."""
+"""Prepare native contributions and publish request providers and skills."""
 
 from __future__ import annotations
 
@@ -191,7 +191,7 @@ class _CompactionPreparationAdapter:
         )
 
 
-class _SkillPreparationAdapter:
+class _SkillContribution:
     def prepare(
         self,
         context: _PreparationContext,
@@ -209,6 +209,19 @@ class _SkillPreparationAdapter:
             context.manifest.contributes.skills,
             {skill.name for skill in prepared.skills},
         )
+
+    def project(
+        self,
+        targets: CatalogProjectionTargets,
+        *,
+        owner: str,
+        prepared: PreparedContributionSet,
+        gate: GenerationGate,
+    ) -> None:
+        for skill in prepared.skills:
+            if skill.name in targets.skills:
+                raise ValueError(f"catalog skill name conflict: {skill.name} ({owner})")
+            targets.skills[skill.name] = skill
 
 
 class _BackgroundServicePreparationAdapter:
@@ -260,7 +273,7 @@ SESSION_CONTROLLER_PREPARATION_ADAPTER = _RegistrationPreparation(
 COMPACTION_PREPARATION_ADAPTER = _CompactionPreparationAdapter()
 
 
-SKILL_PREPARATION_ADAPTER = _SkillPreparationAdapter()
+SKILLS = _SkillContribution()
 
 
 BACKGROUND_SERVICE_PREPARATION_ADAPTER = _BackgroundServicePreparationAdapter()

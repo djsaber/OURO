@@ -75,21 +75,6 @@ class _SnapshotProjectionAdapter:
         registry.replace_owner(owner, tuple(self.bind(item, gate) for item in contributions))
 
 
-class _SkillProjectionAdapter:
-    def project(
-        self,
-        targets: CatalogProjectionTargets,
-        *,
-        owner: str,
-        prepared: PreparedContributionSet,
-        gate: GenerationGate,
-    ) -> None:
-        for skill in prepared.skills:
-            if skill.name in targets.skills:
-                raise ValueError(f"catalog skill name conflict: {skill.name} ({owner})")
-            targets.skills[skill.name] = skill
-
-
 TOOL_PROJECTION_ADAPTER = _SnapshotProjectionAdapter("tools", bindings.gate_tool)
 OBSERVER_PROJECTION_ADAPTER = _SnapshotProjectionAdapter("observers", bindings.gate_observer)
 COMMAND_PROJECTION_ADAPTER = _SnapshotProjectionAdapter("commands", bindings.gate_command)
@@ -113,4 +98,3 @@ TOOL_POLICY_PROJECTION_ADAPTER = _SnapshotProjectionAdapter(
 TURN_POLICY_PROJECTION_ADAPTER = _SnapshotProjectionAdapter(
     "turn_policies", bindings.gate_turn_policy
 )
-SKILL_PROJECTION_ADAPTER = _SkillProjectionAdapter()
