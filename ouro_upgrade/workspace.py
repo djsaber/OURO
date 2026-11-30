@@ -74,7 +74,13 @@ def sync_directory(path: Path) -> None:
 def install(source: Path | None, target: Path, mode: int | None, *, consume: bool = False) -> None:
     if source is None:
         target.unlink(missing_ok=True)
-    elif consume:
+        try:
+            sync_directory(target.parent)
+        except FileNotFoundError:
+            # Restore can discard a staged output whose parent was never created.
+            pass
+        return
+    if consume:
         target.parent.mkdir(parents=True, exist_ok=True)
         restrict_to_user(source)
         if mode is not None and os.name != "nt":

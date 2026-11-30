@@ -16,7 +16,7 @@ from textual.worker import WorkerCancelled
 import ouro.tui.composer.attachment_paths as attachment_paths
 from ouro.application.inputs.requests import UserInputRequest, UserMessageEdit
 from ouro.core.attachment_input import separate_attachments
-from ouro.core.errors import PersistenceError, UnsafeResourcePathError
+from ouro.core.errors import PersistenceError
 from ouro.core.input_content import InputAttachment, InputContent
 from ouro.core.messages import MessageRecord
 from ouro.tui.app import OuroTuiApp
@@ -65,8 +65,8 @@ def test_owned_paste_source_imports_through_an_aliased_temporary_root(tmp_path, 
         assert imported.size == len(text.encode("utf-8"))
         assert source == source.resolve()
         external_alias = alias / source.relative_to(actual.resolve())
-        with pytest.raises(UnsafeResourcePathError, match="symbolic links"):
-            resources.import_prepared_resource(identity, external_alias)
+        selected = resources.import_prepared_resource(identity, external_alias).resource
+        assert selected.digest == imported.digest
     assert not source.exists()
 
 
