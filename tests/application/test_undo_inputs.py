@@ -454,7 +454,7 @@ async def test_old_finalizer_cannot_schedule_preserved_user_input_after_undo(run
     )
     pending = enqueue(runtime, first.session.session_id, "keep pending")
     await runtime.undo(first.session.session_id, message_id=target.message_id)
-    await runtime._finalize_run_boundary(first)
+    await runtime.run_completion.finish(first)
     current = runtime.store.load_session(first.session.session_id)
     assert current.messages == []
     assert [i.queue_id for i in runtime.queued_inputs.eligible_session(current.session)] == [

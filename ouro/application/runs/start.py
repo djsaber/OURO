@@ -18,7 +18,6 @@ from ouro.core.session_ports import RuntimeSessionSnapshot
 from ouro.core.state import RunRecord, SessionRecord
 
 if TYPE_CHECKING:
-    from ouro.application.runtime.extensions import RuntimeExtensions
     from ouro.core.state import SessionContinuationRequest
 
 
@@ -54,7 +53,6 @@ class RunStartExecution:
             Awaitable[tuple[SessionRecord, RunRecord]],
         ],
         enqueue: Callable[[RuntimeSessionSnapshot, RunRecord], Awaitable[RunResult]] | None,
-        extensions: RuntimeExtensions | None,
         reservation: RunReservation | None = None,
         continuation_request: SessionContinuationRequest | None = None,
         on_provider_stream_start: Callable[[], None] | None = None,
@@ -106,7 +104,6 @@ class RunStartExecution:
             )
             signal = await self.ownership.activate_signal(session_id, run.run_id)
             result = await self.driver.execute(
-                extensions=extensions,
                 session=session,
                 run=run,
                 abort_signal=signal,

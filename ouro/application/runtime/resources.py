@@ -18,6 +18,7 @@ from ouro.core.continuations import RunContinuationRegistry
 from ouro.core.observers import ObserverRegistry
 from ouro.core.prompt_policies import PromptPolicyRegistry
 from ouro.core.run_budget import RunBudgetPolicy
+from ouro.core.session_controls import SessionControlState
 from ouro.core.system_prompts import SystemPromptRegistry
 from ouro.core.tool_policies import ToolPolicyRegistry
 from ouro.core.turn_policies import TurnPolicyRegistry
@@ -57,6 +58,36 @@ class RunResources:
     agent_prompt: str = ""
     budget: RunBudgetPolicy | None = None
     tool_calls: ToolCallCoordinator | None = None
+
+    def bind_snapshot(
+        self,
+        snapshot: RuntimeCapabilities | None,
+        host_tools: ToolRegistry,
+        active_controllers: Callable[[], set[str]],
+    ) -> None:
+        """Own the decision lease or a frozen host tool view until the next binding."""
+        previous = self.snapshot
+        self.snapshot = snapshot
+        self.host_tools = host_tools.scoped(active_controllers) if snapshot is None else None
+        self.tool_calls = None
+        if previous is not None:
+            previous.close()
+
+    def bind_controls(self, controls: SessionControlState) -> str | None:
+        snapshot = self.snapshot
+        unavailable = (
+            snapshot.session_controllers.unavailable_controls(controls)
+            if snapshot is not None
+            else tuple(activation.controller_id for activation in controls.activations)
+        )
+        self.controller_ids = frozenset(
+            activation.controller_id for activation in controls.activations
+        ).difference(unavailable)
+        return (
+            "Required Session controls are unavailable: " + ", ".join(unavailable)
+            if unavailable
+            else None
+        )
 
     def select_tools(
         self,

@@ -7,6 +7,7 @@ import asyncio
 import gc
 import json
 import platform
+import runpy
 import sys
 import tempfile
 import tracemalloc
@@ -91,7 +92,7 @@ async def resource_probe(root, count, scenario, *, memory):
             coordinator = app._tool_calls_for_run(run.run_id)
             references.append(weakref.ref(coordinator))
             if scenario == "wait_resume":
-                app._finish_run_observers(run)
+                app.run_completion.release(run)
                 await app._ensure_extension_snapshot(run)
                 assert app._tool_calls_for_run(run.run_id) is not coordinator
             del coordinator
@@ -102,8 +103,8 @@ async def resource_probe(root, count, scenario, *, memory):
                 del lease
             elif scenario != "close_waiting":
                 terminal = run.model_copy(update={"status": "completed"})
-                app._finish_run_observers(terminal)
-                app._finish_run_observers(terminal)
+                app.run_completion.release(terminal)
+                app.run_completion.release(terminal)
         before_close = catalog.lease_count
         await app.close()
         elapsed = (perf_counter() - started) * 1000
@@ -200,7 +201,13 @@ def main():
     args = parser.parse_args()
     if args.repeat < 1 or any(count < 1 for count in args.counts):
         parser.error("repeat and counts must be positive")
-    asyncio.run(measure(args))
+    source_probe = args.source.resolve() / "dev" / "benchmarks" / "run_resources.py"
+    measure_source = (
+        measure
+        if source_probe == Path(__file__).resolve()
+        else runpy.run_path(str(source_probe))["measure"]
+    )
+    asyncio.run(measure_source(args))
 
 
 if __name__ == "__main__":

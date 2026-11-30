@@ -80,7 +80,7 @@ async def test_decision_tools_are_reused_and_rebound_with_their_catalog(
         assert second is not first
         assert first.parameters_schema["properties"]["agent_id"]["oneOf"][0]["const"] == "first"
         assert second.parameters_schema["properties"]["agent_id"]["oneOf"][0]["const"] == "second"
-        app._finish_run_observers(changed)
+        app.run_completion.release(changed)
         assert run.run_id not in app._run_resources
         await app._ensure_extension_snapshot(changed)
         assert app._tools_for_run(run.run_id).get("SpawnAgent").definition is not second
@@ -246,14 +246,14 @@ async def test_wait_releases_resources_and_resume_acquires_current_binding(runti
     run = delegated_run(app).model_copy(update={"status": status})
     await app._ensure_extension_snapshot(run)
     reference = weakref.ref(app._tool_calls_for_run(run.run_id))
-    app._finish_run_observers(run)
+    app.run_completion.release(run)
     gc.collect()
     assert catalog.lease_count == 0
     assert reference() is None
     app.replace_tool_permission_overrides({"example": "deny"})
     await app._ensure_extension_snapshot(run)
     assert app._tool_calls_for_run(run.run_id).executor.permission_overrides["example"] == "deny"
-    app._finish_run_observers(run.model_copy(update={"status": "completed"}))
+    app.run_completion.release(run.model_copy(update={"status": "completed"}))
     assert catalog.lease_count == 0
 
 
@@ -272,7 +272,7 @@ async def test_unmatched_observation_does_not_retain_the_run_catalog(runtime):
         )
     )
     assert catalog.lease_count == 1
-    app._finish_run_observers(run.model_copy(update={"status": "completed"}))
+    app.run_completion.release(run.model_copy(update={"status": "completed"}))
     assert catalog.lease_count == 0
     close_observer()
     assert catalog.lease_count == 0

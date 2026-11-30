@@ -40,7 +40,7 @@ from ouro.core.prompt_policies import (
 )
 from ouro.core.reasoning import ReasoningRequest
 from ouro.core.redaction import SensitiveValueRedactor
-from ouro.core.run_drivers import RunDriverBinding
+from ouro.core.run_drivers import DEFAULT_DRIVER_ID, RunDriverBinding
 from ouro.core.session_commits import SessionCommitConflict
 from ouro.core.session_controls import HostSessionInput
 from ouro.core.session_ports import RuntimeSessionSnapshot, SessionStore
@@ -48,10 +48,9 @@ from ouro.core.session_titles import with_session_title
 from ouro.core.state import RunRecord, SessionRecord
 
 if TYPE_CHECKING:
-    from ouro.application.contracts.base import Diagnostic
     from ouro.application.events import RuntimeEventRecorder
     from ouro.application.models.catalog import SessionModels
-    from ouro.application.runtime.extensions import RuntimeCapabilities, RuntimeExtensions
+    from ouro.application.runtime.extensions import RuntimeCapabilities, RuntimeHostBindings
     from ouro.application.sessions.recovery import SessionRecoveryService
 
 
@@ -62,6 +61,7 @@ class InputAdmissionService:
         self,
         store: SessionStore,
         *,
+        host: RuntimeHostBindings,
         models: SessionModels,
         queue: QueuedInputQueue,
         events: RuntimeEventRecorder,
@@ -82,10 +82,7 @@ class InputAdmissionService:
         self.refresh_configuration = refresh_configuration
         self.prompt_policies = prompt_policies
         self.default_workspace = default_workspace
-        self.extensions: RuntimeExtensions | None = None
-        self.reconcile_agent: (
-            Callable[[SessionRecord], Awaitable[tuple[Diagnostic, ...]]] | None
-        ) = None
+        self.host = host
         self.resources = resources
         self.usage = usage_service
 
@@ -129,11 +126,41 @@ class InputAdmissionService:
         assert accepted is not None
         return accepted
 
+    async def prepare_execution(
+        self, request: UserInputRequest, *, retry_session_id: str | None, driver_id: str | None
+    ) -> PreparedUserInput | HostInputReceipt | tuple[str | SessionRecord, IncomingRunInput]:
+        """Resolve a retry before admitting new input, retaining the idle Session fast path."""
+        target: str | SessionRecord | None = request.session_id
+        if retry_session_id is not None:
+            existing = await run_blocking(
+                self._execution_target, retry_session_id, request, driver_id=driver_id
+            )
+            if isinstance(existing, HostInputReceipt):
+                return existing
+            target = existing
+        if request.input_resource_refs:
+            await self.refresh_configuration()
+        await self.refresh_sources(request)
+        driver = self.select_driver(driver_id)
+        if target is not None:
+            return target, IncomingRunInput(request, driver)
+        initial = await self.accept_new(request, driver)
+        return initial if isinstance(initial, PreparedUserInput) else initial[0]
+
+    def select_driver(self, driver_id: str | None) -> RunDriverBinding | None:
+        if driver_id is None:
+            return None
+        if driver_id == DEFAULT_DRIVER_ID:
+            return RunDriverBinding()
+        if self.host.catalog is None:
+            raise ValueError("plugin Run drivers require an extension catalog")
+        return self.host.catalog.select_driver(driver_id)
+
     async def refresh_sources(self, request: UserInputRequest) -> None:
         if request.skill_invocations:
-            await self.skill_activations.refresh(self.extensions)
-        if self.extensions is not None:
-            await self.extensions.synchronize()
+            await self.skill_activations.refresh(self.host.catalog)
+        if self.host.catalog is not None:
+            await self.host.catalog.synchronize()
 
     async def _prepare_initial(
         self,
@@ -190,7 +217,7 @@ class InputAdmissionService:
     ) -> PreparedUserInput:
         incoming = IncomingRunInput(request, input_driver)
         prospective_run = incoming.new_run(session, history_epoch=harness.history_epoch)
-        snapshot = self.extensions.snapshot() if self.extensions is not None else None
+        snapshot = self.host.catalog.snapshot() if self.host.catalog is not None else None
         try:
             item = await self._checked_user_input(
                 incoming,
@@ -271,8 +298,8 @@ class InputAdmissionService:
             )
         finally:
             prepared.close()
-        if self.reconcile_agent is not None:
-            await self.reconcile_agent(committed.session)
+        if self.host.agents is not None:
+            await self.host.agents.reconcile_session(committed.session)
         await self.event_recorder.publish_committed(committed.events)
         return committed.session, prepared.item
 
@@ -296,9 +323,9 @@ class InputAdmissionService:
         try:
             if isinstance(request, UserInputRequest):
                 await self.refresh_configuration()
-                if self.extensions is not None:
-                    await self.extensions.synchronize()
-                    catalog = self.extensions.snapshot()
+                if self.host.catalog is not None:
+                    await self.host.catalog.synchronize()
+                    catalog = self.host.catalog.snapshot()
                 current = await run_blocking(
                     self.store.load_session_record, snapshot.session.session_id
                 )
@@ -418,13 +445,14 @@ class InputAdmissionService:
             raise ValueError("Input id is already bound to another input")
         return self._item_receipt(session_id, item)
 
-    def receipt_or_session(
-        self, session_id: str, request: UserInputRequest, *, driver_id: str | None = None
-    ) -> HostInputReceipt | SessionRecord:
-        """Read an existing submission or the Session needed for its first execution."""
+    def _execution_target(
+        self, session_id: str, request: UserInputRequest, *, driver_id: str | None
+    ) -> HostInputReceipt | SessionRecord | str | None:
         with self.store.session_read(session_id):
             receipt = self._receipt(session_id, request, driver_id=driver_id)
-            return receipt if receipt is not None else self.store.load_session_record(session_id)
+            if receipt is None and request.session_id is not None and self.host.agents is not None:
+                return self.store.load_session_record(session_id)
+            return receipt if receipt is not None else request.session_id
 
     def _item_receipt(self, session_id: str, item: QueuedInput) -> HostInputReceipt:
         state = self.store.load_input_state(session_id, item.queue_id)

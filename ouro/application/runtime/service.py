@@ -3,9 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Container, Mapping, Sequence
-from dataclasses import replace
 from pathlib import Path
-from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 from pydantic import JsonValue
@@ -59,6 +57,7 @@ from ouro.application.models.catalog import (
 )
 from ouro.application.models.requests import ModelRequestPorts
 from ouro.application.provider_auth.service import ProviderAuthService
+from ouro.application.runs.completion import RunCompletion
 from ouro.application.runs.continuations import RunContinuationService, RunContinuationSettlement
 from ouro.application.runs.execution import RunDriverExecution
 from ouro.application.runs.interactions import ParkedRunExecution
@@ -76,6 +75,7 @@ from ouro.application.runs.ownership import RunExecutionOwnership, RunReservatio
 from ouro.application.runs.recovery import RunRecoveryService
 from ouro.application.runs.start import QueuedInputSelectionChanged, RunStartExecution
 from ouro.application.runtime.environment import RuntimeEnvironment
+from ouro.application.runtime.extensions import RuntimeHostBindings
 from ouro.application.runtime.resources import RunResources, RuntimeRegistries
 from ouro.application.session_controls import (
     SessionControlCoordinator,
@@ -131,8 +131,6 @@ from ouro.core.messages import (
 from ouro.core.observers import (
     Observation,
     ObserverRegistry,
-    RunFinishedObservation,
-    RunOutcomeView,
 )
 from ouro.core.prompt_policies import (
     PromptPolicyRegistry,
@@ -141,7 +139,6 @@ from ouro.core.reasoning import ReasoningRequest
 from ouro.core.redaction import redact_text
 from ouro.core.results import RunResult
 from ouro.core.run_budget import RunBudgetPolicy
-from ouro.core.run_drivers import DEFAULT_DRIVER_ID, RunDriverBinding
 from ouro.core.run_transitions import prepare_run_continuation
 from ouro.core.session_commits import InputAlreadyAccepted, SessionCommitConflict
 from ouro.core.session_controls import (
@@ -354,24 +351,29 @@ class RuntimeService:
             config=self.compaction_config,
             usage_service=usage_service,
         )
+        self._host = RuntimeHostBindings()
+        self.run_completion = RunCompletion(
+            runs=self.run_lifecycle,
+            host=self._host,
+            settle_continuation=self._settle_run_continuation,
+            advance_session=self.advance_session,
+            release_resources=self._release_run_resources,
+        )
         self.run_ownership = RunExecutionOwnership(store)
         self.parked_runs = ParkedRunExecution(
             ownership=self.run_ownership,
             runs=self.run_lifecycle,
             recovery=self.session_recovery,
             continue_batch=self._continue_resolved_batch,
-            finish=self._finalize_run_boundary,
+            finish=self.run_completion.finish,
             release_resources=self._release_run_resources,
             bind_run=self._ensure_extension_snapshot,
             tool_calls_for_run=self._tool_calls_for_run,
         )
-        self._extension_catalog: RuntimeExtensions | None = None
-        self._extensions_bound = False
         self._run_resources: dict[str, RunResources] = {}
-        self._agent_definitions: AgentDefinitionService | None = None
-        self._agent_controls: AgentService | None = None
         self.input_admission = InputAdmissionService(
             store,
+            host=self._host,
             resources=resources,
             usage_service=usage_service,
             models=self.session_models,
@@ -384,6 +386,7 @@ class RuntimeService:
             default_workspace=self.default_workspace,
         )
         self.driver_execution = RunDriverExecution(
+            host=self._host,
             runs=self.run_lifecycle,
             model_ports=ModelRequestPorts(
                 prepare_context=lambda *, run, **kwargs: self.context_compaction.prepare(
@@ -418,7 +421,7 @@ class RuntimeService:
             self.session_models,
             self.driver_execution,
             release_resources=self._release_run_resources,
-            finalize=self._finalize_run_boundary,
+            finalize=self.run_completion.finish,
         )
 
     @property
@@ -527,24 +530,19 @@ class RuntimeService:
     ) -> None:
         """Bind one complete Host extension assembly before executing Runs."""
 
-        if self._extensions_bound:
+        if (
+            self._host.catalog is not None
+            or self._host.agents is not None
+            or self._host.agent_definitions is not None
+        ):
             raise RuntimeError("runtime extensions are already bound")
         if catalog is None and agent_definitions is None and agent_controls is None:
             raise ValueError("runtime extension binding cannot be empty")
         if agent_controls is not None and agent_definitions is None:
             raise ValueError("Agent controls require the matching AgentDefinition service")
-        self._extension_catalog = catalog
-        self._agent_definitions = agent_definitions
-        self._agent_controls = agent_controls
-        self.input_admission.extensions = catalog
-        self.input_admission.reconcile_agent = (
-            agent_controls.reconcile_session if agent_controls else None
-        )
-        if agent_controls is not None:
-            self.driver_execution.model_ports = replace(
-                self.driver_execution.model_ports, shared_budget_reason=agent_controls.budget_reason
-            )
-        self._extensions_bound = True
+        self._host.catalog = catalog
+        self._host.agent_definitions = agent_definitions
+        self._host.agents = agent_controls
         if catalog is not None:
             self.event_recorder.set_observer_registry_resolver(self._observers_for_observation)
             self.event_recorder.set_runtime_event_observer_matcher(self._has_runtime_event_observer)
@@ -562,7 +560,7 @@ class RuntimeService:
                 runtime_event_type=event_type,
                 active_controller_ids=lambda: self._active_controller_ids_for_run(run_id),
             )
-        if self._extension_catalog is not None:
+        if self._host.catalog is not None:
             return True
         return self.observers.has_registration(
             "runtime_event",
@@ -578,8 +576,8 @@ class RuntimeService:
         catalog: RuntimeCapabilities | RuntimeExtensions
         if snapshot is not None:
             catalog = snapshot
-        elif self._extension_catalog is not None:
-            catalog = self._extension_catalog
+        elif self._host.catalog is not None:
+            catalog = self._host.catalog
         else:
             return self.observers.scoped(lambda: set()), lambda: None
         retained = catalog.bind_observers(
@@ -688,8 +686,8 @@ class RuntimeService:
             tool_policies=self._tool_policies_for_run(run_id),
             session_controls=self.session_controls,
             session_controllers=self._session_controllers_for_run(run_id),
-            agent_controls=self._agent_controls,
-            refresh_controls=lambda controls: self._bind_control_state(run_id, controls),
+            agent_controls=self._host.agents,
+            refresh_controls=resources.bind_controls,
         )
         resources.tool_calls = coordinator
         return coordinator
@@ -766,7 +764,7 @@ class RuntimeService:
         """Return the post-reconciliation target snapshot for execution."""
 
         session_id = target.session_id if isinstance(target, SessionRecord) else target
-        if self._agent_controls is None:
+        if self._host.agents is None:
             return await self.reconcile_execution_session(session_id), ()
 
         session = (
@@ -774,7 +772,7 @@ class RuntimeService:
             if isinstance(target, SessionRecord)
             else await run_blocking(self.store.load_session_record, session_id)
         )
-        return await self._agent_controls.reconcile_for_execution(
+        return await self._host.agents.reconcile_for_execution(
             session, self.reconcile_execution_session
         )
 
@@ -821,11 +819,11 @@ class RuntimeService:
                 session_id=session_id,
                 activation_id=activation_id,
             )
-        if self._extension_catalog is None:
+        if self._host.catalog is None:
             raise RuntimeError(
                 "Session controller Catalog is unavailable; retry with force release"
             )
-        lease = self._extension_catalog.snapshot()
+        lease = self._host.catalog.snapshot()
         try:
             return await self.session_controls.apply(
                 AttributedSessionControlTransition(
@@ -897,10 +895,10 @@ class RuntimeService:
     def available_tool_definitions(self) -> tuple[ToolDefinition, ...]:
         """Return the tools published by the current Host and plugin catalog."""
 
-        if self._extension_catalog is None:
+        if self._host.catalog is None:
             definitions = self.tools.definitions()
             return tuple(definition.model_copy(deep=True) for definition in definitions)
-        lease = self._extension_catalog.snapshot()
+        lease = self._host.catalog.snapshot()
         try:
             return tuple(
                 definition.model_copy(deep=True) for definition in lease.tools.definitions()
@@ -911,16 +909,16 @@ class RuntimeService:
     async def refresh_skills(self, skills: tuple[SkillMetadata, ...] | None = None) -> None:
         """Resolve and publish directory skills at a use boundary, without polling."""
 
-        await self.skill_activations.refresh(self._extension_catalog, skills)
+        await self.skill_activations.refresh(self._host.catalog, skills)
 
     async def available_skills(self) -> tuple[SkillMetadata, ...]:
         """Return current directory and active plugin skills for one Host query."""
 
         await self.refresh_skills()
         await self._synchronize_extensions()
-        if self._extension_catalog is None:
+        if self._host.catalog is None:
             return self.skill_activations.list_for_host(self.skill_activations.base_skills)
-        lease = self._extension_catalog.snapshot()
+        lease = self._host.catalog.snapshot()
         try:
             return self.skill_activations.list_for_host(lease.skills)
         finally:
@@ -1228,54 +1226,37 @@ class RuntimeService:
             resource_refs=refs,
             attachments=attachments,
         )
+        entry = await self.input_admission.prepare_execution(
+            request,
+            retry_session_id=(session_id or new_session_id) if input_id is not None else None,
+            driver_id=driver_id,
+        )
         admitted: PreparedUserInput | HostInputReceipt
-        receipt = None
-        target: str | SessionRecord | None = session_id
-        if session_id is not None and input_id is not None and self._agent_controls is not None:
-            existing = await run_blocking(
-                self.input_admission.receipt_or_session, session_id, request, driver_id=driver_id
-            )
-            if isinstance(existing, SessionRecord):
-                target = existing
-            else:
-                receipt = existing
-        elif input_id is not None and (destination_id := session_id or new_session_id) is not None:
-            receipt = await run_blocking(
-                self.input_admission.receipt, destination_id, request, driver_id=driver_id
-            )
-        if receipt is None:
-            if refs:
-                await self.refresh_configuration()
-            await self.input_admission.refresh_sources(request)
-            driver = self._select_input_driver(driver_id)
-            if target is not None:
-                snapshot = await self._input_target(target)
-                try:
-                    incoming = IncomingRunInput(request, driver)
-                    return await self._start_inputs(
-                        snapshot,
-                        incoming.new_run(snapshot.session),
-                        incoming,
-                        on_input_accepted=on_input_accepted,
-                        on_provider_stream_start=on_provider_stream_start,
-                    )
-                except InputAlreadyAccepted as conflict:
-                    if conflict.input_id != request.input_id:
-                        raise
-                    receipt = await run_blocking(
-                        self.input_admission.receipt,
-                        snapshot.session.session_id,
-                        request,
-                        driver_id=driver_id,
-                    )
-                    if receipt is None:
-                        raise
+        if isinstance(entry, tuple):
+            target, incoming = entry
+            snapshot = await self._input_target(target)
+            try:
+                return await self._start_inputs(
+                    snapshot,
+                    incoming.new_run(snapshot.session),
+                    incoming,
+                    on_input_accepted=on_input_accepted,
+                    on_provider_stream_start=on_provider_stream_start,
+                )
+            except InputAlreadyAccepted as conflict:
+                if conflict.input_id != request.input_id:
+                    raise
+                receipt = await run_blocking(
+                    self.input_admission.receipt,
+                    snapshot.session.session_id,
+                    request,
+                    driver_id=driver_id,
+                )
+                if receipt is None:
+                    raise
                 admitted = receipt
-            else:
-                initial = await self.input_admission.accept_new(request, driver)
-                admitted = initial if isinstance(initial, PreparedUserInput) else initial[0]
         else:
-            admitted = receipt
+            admitted = entry
         destination = (
             admitted.session.session_id
             if isinstance(admitted, PreparedUserInput)
@@ -1437,7 +1418,6 @@ class RuntimeService:
             run,
             start=start,
             enqueue=enqueue if incoming is not None else None,
-            extensions=self._extension_catalog,
             reservation=reservation,
             continuation_request=continuation_request,
             on_provider_stream_start=on_provider_stream_start,
@@ -1463,8 +1443,8 @@ class RuntimeService:
             self.sessions.undo, session_id, message_id=message_id, queue_id=queue_id
         )
         if result.removed_count:
-            if self._agent_controls is not None:
-                await self._agent_controls.reconcile_session(result.session)
+            if self._host.agents is not None:
+                await self._host.agents.reconcile_session(result.session)
         return result
 
     async def continue_session(
@@ -1582,9 +1562,9 @@ class RuntimeService:
                 )
             if fresh:
                 if snapshot.session.session_kind == "subagent":
-                    if self._agent_controls is None:
+                    if self._host.agents is None:
                         raise ValueError("Child continuation requires the Agent service")
-                    run = await self._agent_controls.prepare_history_continuation(run)
+                    run = await self._host.agents.prepare_history_continuation(run)
                     snapshot = await run_blocking(self.store.load_runtime_session, session_id)
                 run = await self._attach_extension_snapshot(run)
             else:
@@ -1605,11 +1585,10 @@ class RuntimeService:
             )
             started = True
             await self.event_recorder.publish_committed(committed_events)
-            if not fresh and self._agent_controls is not None:
-                await self._agent_controls.continue_children(run)
+            if not fresh and self._host.agents is not None:
+                await self._host.agents.continue_children(run)
             signal = await self.run_ownership.activate_signal(session_id, run.run_id)
             result = await self.driver_execution.execute(
-                extensions=self._extension_catalog,
                 session=session,
                 run=run,
                 abort_signal=signal,
@@ -1634,7 +1613,7 @@ class RuntimeService:
                 if result is None:
                     self._release_run_resources(run.run_id)
                 await self.run_ownership.release(run.run_id, lock)
-        return await self._finalize_run_boundary(result)
+        return await self.run_completion.finish(result)
 
     async def run_prepared(
         self,
@@ -1810,9 +1789,9 @@ class RuntimeService:
                 finally:
                     await self.run_ownership.release(run.run_id, run_lock)
                 if terminal_run.status in ACTIVE_RUN_STATUSES:
-                    self._finish_run_observers(terminal_run)
+                    self.run_completion.release(terminal_run)
                 else:
-                    await self._finalize_run_boundary(
+                    await self.run_completion.finish(
                         RunResult(
                             session=await run_blocking(self.store.load_session_record, session_id),
                             run=terminal_run,
@@ -1873,7 +1852,7 @@ class RuntimeService:
             RunResult(session=session, run=run)
         )
         if result.run.status == "aborted":
-            return await self._finalize_run_boundary(result)
+            return await self.run_completion.finish(result)
         return result
 
     def _load_abort_target(
@@ -1893,7 +1872,7 @@ class RuntimeService:
 
         await self._synchronize_extensions()
         incoming = IncomingRunInput(
-            session_input, self._select_input_driver(session_input.driver_id)
+            session_input, self.input_admission.select_driver(session_input.driver_id)
         )
         snapshot = (
             await self._input_target(session_id)
@@ -1970,7 +1949,7 @@ class RuntimeService:
             self.queued_inputs.accept_host,
             session_id,
             session_input,
-            select_driver=self._select_input_driver,
+            select_driver=self.input_admission.select_driver,
         )
         await self.event_recorder.publish_committed(events)
         return receipt
@@ -2052,7 +2031,7 @@ class RuntimeService:
             contribution_id=first.contribution_id,
             generation_id=first.generation_id,
             execution_contract_hash=first.execution_contract_hash,
-            driver=self._select_input_driver(first.driver_id),
+            driver=self.input_admission.select_driver(first.driver_id),
             coalesce_key=batch.coalesce_key,
             caused_by_run_id=active_run.run_id if active_run is not None else None,
         )
@@ -2174,15 +2153,6 @@ class RuntimeService:
             compatible_units.append(unit)
         return [item for unit in compatible_units for item in unit]
 
-    def _select_input_driver(self, driver_id: str | None) -> RunDriverBinding | None:
-        if driver_id is None:
-            return None
-        if driver_id == DEFAULT_DRIVER_ID:
-            return RunDriverBinding()
-        if self._extension_catalog is None:
-            raise ValueError("plugin Run drivers require an extension catalog")
-        return self._extension_catalog.select_driver(driver_id)
-
     async def _consume_driver_inputs(self, run: RunRecord, turn_id: str) -> list[MessageRecord]:
         session = await run_blocking(self.store.load_session_record, run.session_id)
         units = await self._queued_input_units(session, mode="steer")
@@ -2190,7 +2160,7 @@ class RuntimeService:
         if not eligible:
             return []
 
-        current = self._extension_catalog.snapshot() if self._extension_catalog else None
+        current = self._host.catalog.snapshot() if self._host.catalog else None
         try:
             await self.input_admission.evaluate_policies(
                 session=session,
@@ -2599,7 +2569,6 @@ class RuntimeService:
             self.session_models.bind_session, session.session_id
         )
         return await self.driver_execution.execute(
-            extensions=self._extension_catalog,
             session=session,
             run=run,
             abort_signal=signal,
@@ -2608,62 +2577,9 @@ class RuntimeService:
             resume_turn_id=batch.turn_id,
         )
 
-    async def _finalize_run_boundary(
-        self,
-        result: RunResult,
-    ) -> RunResult:
-        run = result.run
-        usage = await run_blocking(self.run_lifecycle.usage_for_run, run)
-        if run.status not in ACTIVE_RUN_STATUSES:
-            try:
-                if self._agent_controls is not None:
-                    await self._agent_controls.settle_terminal_run(run)
-                settlement = await self._settle_run_continuation(
-                    run,
-                    final_text=result.final_text,
-                )
-                run = settlement.run
-                if settlement.settled:
-                    await self.event_recorder.publish_committed(settlement.events)
-                outcome = RunOutcomeView(
-                    session_id=run.session_id,
-                    run_id=run.run_id,
-                    status=run.status,
-                    origin=run.origin,
-                    final_text=result.final_text,
-                    error=run.error,
-                    usage=MappingProxyType(usage or {}),
-                )
-                await self.event_recorder.observe(
-                    RunFinishedObservation(
-                        session_id=run.session_id,
-                        run_id=run.run_id,
-                        outcome=outcome,
-                    )
-                )
-            finally:
-                self._finish_run_observers(run)
-        else:
-            self._finish_run_observers(run)
-
-        updated = result.model_copy(
-            update={
-                "run": run,
-                "usage": usage,
-                "session": await run_blocking(
-                    self.store.load_session_record,
-                    run.session_id,
-                ),
-            }
-        )
-        if run.status not in ACTIVE_RUN_STATUSES and not run.has_pending_continuation:
-            await self.advance_session(run.session_id, run.history_epoch)
-        return updated
-
     async def _settle_run_continuation(
         self,
         run: RunRecord,
-        *,
         final_text: str = "",
     ) -> RunContinuationSettlement:
         if not run.has_pending_continuation:
@@ -2705,12 +2621,6 @@ class RuntimeService:
             final_text=final_text,
         )
 
-    def _finish_run_observers(self, run: RunRecord) -> None:
-        if run.status not in ACTIVE_RUN_STATUSES:
-            self.event_recorder.finish_run_observers(run.run_id)
-        if run.status != "running":
-            self._release_run_resources(run.run_id)
-
     def _release_run_resources(self, run_id: str) -> None:
         snapshot = self._detach_extension_snapshot(run_id)
         if snapshot is not None:
@@ -2732,8 +2642,8 @@ class RuntimeService:
         return "\n\n".join(item.strip() for item in instructions if item.strip())
 
     async def _synchronize_extensions(self) -> None:
-        if self._extension_catalog is not None:
-            await self._extension_catalog.synchronize()
+        if self._host.catalog is not None:
+            await self._host.catalog.synchronize()
 
     async def _bind_run_capabilities(
         self,
@@ -2756,17 +2666,11 @@ class RuntimeService:
         model_round: int,
     ) -> RunRecord:
         resources = self._run_resources[run.run_id]
-        if self._extension_catalog is not None:
-            current_snapshot = self._extension_catalog.snapshot()
-            previous = resources.snapshot
-            resources.snapshot = current_snapshot
-            if previous is not None:
-                previous.close()
-        else:
-            resources.host_tools = self.tools.scoped(
-                lambda: self._active_controller_ids_for_run(run.run_id)
-            )
-        resources.tool_calls = None
+        resources.bind_snapshot(
+            self._host.catalog.snapshot() if self._host.catalog is not None else None,
+            self.tools,
+            lambda: self._active_controller_ids_for_run(run.run_id),
+        )
         with self.store.session_mutation(run.session_id):
             latest = self.store.load_run(run.session_id, run.run_id)
             session = self.store.load_session_record(run.session_id)
@@ -2793,49 +2697,28 @@ class RuntimeService:
             if (
                 latest.kind == "agent"
                 and session.session_kind == "primary"
-                and self._agent_definitions is not None
+                and self._host.agent_definitions is not None
             ):
-                catalog = self._agent_definitions.catalog_snapshot(
+                catalog = self._host.agent_definitions.catalog_snapshot(
                     self._tools_for_run(latest.run_id),
                     permission_overrides=self._permission_overrides,
                     plugin_permission_overrides=self._plugin_permission_overrides,
                     approval_mode=session.approval_mode,
                     spawn_policy=(
-                        self._agent_controls.spawn_policy
-                        if self._agent_controls is not None
-                        else None
+                        self._host.agents.spawn_policy if self._host.agents is not None else None
                     ),
                 )
                 update["agent_catalog"] = catalog
-                if self._agent_controls is not None:
+                if self._host.agents is not None:
                     resources.bind_agent_catalog(catalog)
             updated = latest.model_copy(update=update)
             self.store.save_run(updated)
             return updated
 
-    def _bind_control_state(self, run_id: str, controls: SessionControlState) -> str | None:
-        resources = self._run_resources[run_id]
-        snapshot = resources.snapshot
-        unavailable = (
-            snapshot.session_controllers.unavailable_controls(controls)
-            if snapshot is not None
-            else tuple(activation.controller_id for activation in controls.activations)
-        )
-        resources.controller_ids = frozenset(
-            activation.controller_id for activation in controls.activations
-        ).difference(unavailable)
-        return (
-            "Required Session controls are unavailable: " + ", ".join(unavailable)
-            if unavailable
-            else None
-        )
-
     async def _attach_extension_snapshot(self, run: RunRecord) -> RunRecord:
         await self.refresh_configuration()
         await self._synchronize_extensions()
-        snapshot = (
-            self._extension_catalog.snapshot() if self._extension_catalog is not None else None
-        )
+        snapshot = self._host.catalog.snapshot() if self._host.catalog is not None else None
         return await self._bind_extension_snapshot(run, snapshot)
 
     async def _bind_extension_snapshot(
@@ -2847,11 +2730,9 @@ class RuntimeService:
         if resources is None:
             resources = RunResources()
             self._run_resources[run.run_id] = resources
-        resources.snapshot = snapshot
-        if snapshot is None:
-            resources.host_tools = self.tools.scoped(
-                lambda: self._active_controller_ids_for_run(run.run_id)
-            )
+        resources.bind_snapshot(
+            snapshot, self.tools, lambda: self._active_controller_ids_for_run(run.run_id)
+        )
         try:
             session = await run_blocking(self.store.load_session_record, run.session_id)
             relation = await run_blocking(
@@ -2902,20 +2783,18 @@ class RuntimeService:
             AgentRecoveryService(self.store).load_run_delegation, session, run
         )
         resources.bind_delegation(relation)
-        if run.agent_catalog is not None and self._agent_controls is not None:
+        if run.agent_catalog is not None and self._host.agents is not None:
             resources.bind_agent_catalog(run.agent_catalog)
         if resources.snapshot is not None or resources.host_tools is not None:
             return
         await self._synchronize_extensions()
-        snapshot = self._extension_catalog.snapshot() if self._extension_catalog else None
-        resources.snapshot = snapshot
-        if snapshot is None:
-            resources.host_tools = self.tools.scoped(
-                lambda: self._active_controller_ids_for_run(run.run_id)
-            )
+        snapshot = self._host.catalog.snapshot() if self._host.catalog else None
+        resources.bind_snapshot(
+            snapshot, self.tools, lambda: self._active_controller_ids_for_run(run.run_id)
+        )
         self._run_resources[run.run_id] = resources
         try:
-            self._bind_control_state(run.run_id, session.controls)
+            resources.bind_controls(session.controls)
         except BaseException:
             self._release_run_resources(run.run_id)
             raise
