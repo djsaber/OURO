@@ -660,6 +660,9 @@ class ProviderConfigSnapshot:
     providers: tuple[ProviderConfig, ...]
     config_path: Path
 
+    def provider(self, provider_id: str) -> ProviderConfig | None:
+        return next((item for item in self.providers if item.provider_id == provider_id), None)
+
 
 def normalize_provider_config(provider: ProviderConfig) -> ProviderConfig:
     """Install built-in provider defaults without performing persistence work."""

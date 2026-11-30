@@ -16,8 +16,7 @@ from textual.message import Message
 
 from ouro.application.contracts.agents import AgentTreeNode
 from ouro.application.contracts.execution import RuntimeToolCallActivity
-from ouro.core.compaction import CompactionRecord
-from ouro.core.messages import MessageRecord, TextContent
+from ouro.core.messages import MessageRecord
 from ouro.tui.conversation.history import ConversationHistory
 from ouro.tui.conversation.history_models import ConversationHistoryState, TranscriptEntry
 from ouro.tui.conversation.reasoning import ReasoningLabel
@@ -30,35 +29,6 @@ from ouro.tui.conversation.turn import AssistantTurn
 from ouro.tui.selection import RangeSelectionOnly
 from ouro.tui.state import RunPresentation
 from ouro.tui.view_models import TuiSystemStatus
-
-_TRANSCRIPT_BACKGROUND_ENTRY_THRESHOLD = 64
-
-
-_TRANSCRIPT_BACKGROUND_TEXT_THRESHOLD = 8 * 1024
-
-
-def _requires_background_transcript_projection(
-    messages: tuple[MessageRecord, ...],
-    compactions: tuple[CompactionRecord, ...],
-    runs: tuple[RunPresentation, ...],
-) -> bool:
-    """Keep cheap loads synchronous; move only frame-sized work off the UI loop."""
-
-    entry_count = len(messages) + len(compactions) + len(runs)
-    text_size = 0
-    for message in messages:
-        entry_count += len(message.tool_calls)
-        text_size += len(message.reasoning_content)
-        text_size += sum(
-            len(block.text) for block in message.content if isinstance(block, TextContent)
-        )
-        if (
-            entry_count >= _TRANSCRIPT_BACKGROUND_ENTRY_THRESHOLD
-            or text_size >= _TRANSCRIPT_BACKGROUND_TEXT_THRESHOLD
-        ):
-            return True
-    entry_count += sum(len(run.requests) for run in runs)
-    return entry_count >= _TRANSCRIPT_BACKGROUND_ENTRY_THRESHOLD
 
 
 class _ConversationTranscript(RangeSelectionOnly, Vertical):
@@ -314,47 +284,6 @@ class ConversationView(RangeSelectionOnly, VerticalScroll):
 
         return self._history.take_state()
 
-    async def load_messages(
-        self,
-        messages: Iterable[MessageRecord],
-        compactions: Iterable[CompactionRecord] = (),
-        runs: Iterable[RunPresentation] = (),
-        *,
-        mutable_tool_calls: Iterable[tuple[str | None, str | None, str]] = (),
-        held_scroll_y: float | None = None,
-        reusable_history: ConversationHistoryState | None = None,
-    ) -> None:
-        materialized = tuple(messages)
-        compaction_records = tuple(compactions)
-        run_presentations = tuple(runs)
-        mutable_tool_call_keys = frozenset(mutable_tool_calls)
-        if _requires_background_transcript_projection(
-            materialized,
-            compaction_records,
-            run_presentations,
-        ):
-            transcript = await asyncio.to_thread(
-                project_transcript_entries,
-                materialized,
-                compaction_records,
-                run_presentations,
-                mutable_tool_call_keys=mutable_tool_call_keys,
-                show_harness_messages=self.show_harness_messages,
-            )
-        else:
-            transcript = project_transcript_entries(
-                materialized,
-                compaction_records,
-                run_presentations,
-                mutable_tool_call_keys=mutable_tool_call_keys,
-                show_harness_messages=self.show_harness_messages,
-            )
-        await self.load_transcript(
-            transcript,
-            held_scroll_y=held_scroll_y,
-            reusable_history=reusable_history,
-        )
-
     async def load_transcript(
         self,
         transcript: tuple[TranscriptEntry, ...],
@@ -454,9 +383,6 @@ class ConversationView(RangeSelectionOnly, VerticalScroll):
         """Append a committed input with the same role and layout as restored history."""
         entries = project_transcript_entries(
             (message,),
-            (),
-            (),
-            mutable_tool_call_keys=frozenset(),
             show_harness_messages=self.show_harness_messages,
             hide_inherited=self.hide_inherited,
         )

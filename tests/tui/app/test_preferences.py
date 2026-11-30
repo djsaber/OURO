@@ -15,6 +15,7 @@ from ouro.tui.composer.drafts import TuiInputDrafts, TuiInputDraftStore
 from ouro.tui.composer.input import Composer
 from ouro.tui.composer.popup import CommandPopup
 from ouro.tui.conversation.history import ConversationHistory
+from ouro.tui.conversation.transcript import project_transcript_entries
 from ouro.tui.conversation.turn import AssistantTurn
 from ouro.tui.conversation.view import ConversationView
 from ouro.tui.menus.choice import ChoiceScreen
@@ -58,7 +59,7 @@ async def test_thought_display_command_applies_to_history_and_live_output_and_pe
     async with run_ready_app(app, size=(100, 32)) as pilot:
         await pilot.pause()
         conversation = app.query_one(ConversationView)
-        await conversation.load_messages((message,))
+        await conversation.load_transcript(project_transcript_entries((message,)))
         await wait_for_history_render(pilot)
         history = conversation.query_one(ConversationHistory)
         assert "+ Thought" in history.rendered_text
@@ -120,7 +121,7 @@ async def test_thought_display_command_applies_to_history_and_live_output_and_pe
     async with run_ready_app(restarted, size=(100, 32)) as pilot:
         await pilot.pause()
         conversation = restarted.query_one(ConversationView)
-        await conversation.load_messages((message,))
+        await conversation.load_transcript(project_transcript_entries((message,)))
         await wait_for_history_render(pilot)
         history = conversation.query_one(ConversationHistory)
         assert "Historical private thought" not in history.rendered_text
@@ -292,7 +293,9 @@ async def test_theme_loading_ends_after_history_reaches_the_new_theme(
 
     async with run_ready_app(app, size=(100, 32)) as pilot:
         await pilot.pause()
-        await app.query_one(ConversationView).load_messages((message,))
+        await app.query_one(ConversationView).load_transcript(
+            project_transcript_entries((message,))
+        )
         await wait_for_history_render(pilot)
         await pilot.press("ctrl+p")
         await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")

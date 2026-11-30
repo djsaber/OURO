@@ -33,8 +33,8 @@
 不作为 workspace 来源扫描。关闭用户来源或切换 OURO home 后，这些目录也不会通过工作区扫描重新进入目录。
 路径比较使用规范化绝对路径。
 
-显式 `skills.paths` 按各自的 `source` 归入 user 或 workspace；相对路径分别以 `OURO_HOME` 或当前 workspace
-为基准，绝对路径直接使用。需要共享其他环境的技能时，可通过这些显式路径配置。
+本地配置和运行实例在装配时绑定工作区。显式 `skills.paths` 按各自的 `source` 归入 user 或 workspace。
+两种作用域的相对路径分别以 `OURO_HOME` 和绑定的工作区为基准，绝对路径直接使用。
 
 固定目录来源同时记录 Host origin 与 scope，并使用 `<origin>.<scope>` 稳定 id。当前 id 为：
 
@@ -44,7 +44,7 @@
 
 所有固定来源默认启用；`skills.disabled_sources` 只保存关闭项，因此可分别关闭 OURO 原生目录、其他 Host
 目录以及 user/workspace scope。`skills.enabled=false` 是 Host 目录发现总开关。显式 `skills.paths` 各自使用
-`enabled`，默认同样为 true。CLI 与 TUI Actions 复用同一应用层策略；TUI 切换后同步刷新当前 Runtime。
+`enabled`，默认同样为 true。实时配置按保存顺序发布单项和来源策略，发布失败时只恢复本次改变的开关。
 `scan_*` 粗粒度字段无效；来源开关必须使用稳定 source id，避免一个配置同时改变多个 scope。
 
 插件 Skill 不属于目录发现源。它是启用插件 Generation 的 snapshot-bound contribution，由插件授权、启停、

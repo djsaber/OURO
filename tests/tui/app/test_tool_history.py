@@ -193,7 +193,7 @@ async def test_history_load_renders_tool_calls_between_messages(tmp_path: Path) 
     async with run_ready_app(app, size=(100, 32)) as pilot:
         await pilot.pause()
         conversation = app.query_one(ConversationView)
-        await conversation.load_messages(messages)
+        await conversation.load_transcript(project_transcript_entries(messages))
         await wait_for_history_render(pilot)
 
         history = conversation.query_one(ConversationHistory)
@@ -243,9 +243,10 @@ async def test_history_load_keeps_the_active_tool_batch_in_live_rows(tmp_path: P
     async with run_ready_app(app, size=(100, 32)) as pilot:
         await pilot.pause()
         conversation = app.query_one(ConversationView)
-        await conversation.load_messages(
-            (request,),
-            mutable_tool_calls=((run_id, None, tool_call_id),),
+        await conversation.load_transcript(
+            project_transcript_entries(
+                (request,), mutable_tool_call_keys=frozenset(((run_id, None, tool_call_id),))
+            )
         )
         conversation.begin_model_request(run_id=run_id)
         await conversation.sync_tools((active,))
@@ -365,7 +366,7 @@ async def test_history_load_projects_harness_visibility_from_message_record(
     async with run_ready_app(app, size=(100, 32)) as pilot:
         await pilot.pause()
         conversation = app.query_one(ConversationView)
-        await conversation.load_messages(messages)
+        await conversation.load_transcript(project_transcript_entries(messages))
 
         entries = conversation.query_one(ConversationHistory).entries
         assert [(entry.kind, entry.text) for entry in entries] == [
@@ -405,7 +406,7 @@ async def test_history_load_marks_failed_tool_calls(tmp_path: Path) -> None:
     async with run_ready_app(app, size=(100, 32)) as pilot:
         await pilot.pause()
         conversation = app.query_one(ConversationView)
-        await conversation.load_messages(messages)
+        await conversation.load_transcript(project_transcript_entries(messages))
         await wait_for_history_render(pilot)
 
         history = conversation.query_one(ConversationHistory)

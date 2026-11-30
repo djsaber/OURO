@@ -20,7 +20,14 @@ from ouro.plugins.contributions.models import (
     ContributionValidationError,
     PluginContributions,
 )
-from ouro.plugins.manifest import PluginManifest, ToolContributionSpec
+from ouro.plugins.manifest import (
+    ContinuationPolicyContributionSpec,
+    PluginManifest,
+    PromptPolicyContributionSpec,
+    ToolContributionSpec,
+    ToolPolicyContributionSpec,
+    TurnPolicyContributionSpec,
+)
 from ouro.plugins.registry import PluginCommand, PluginCommandArgument
 from ouro.skills.models import SkillMetadata
 from ouro.tools.base import Tool
@@ -381,6 +388,33 @@ def _validate_background_services(
     _validate_declared_set("background service", declarations, actual)
 
 
+def _bind_policy[
+    P: (
+        ContinuationPolicyRegistration,
+        ToolPolicyRegistration,
+        PromptPolicyRegistration,
+        TurnPolicyRegistration,
+    )
+](
+    context: _PreparationContext,
+    policy: P,
+    declaration: ContinuationPolicyContributionSpec
+    | ToolPolicyContributionSpec
+    | PromptPolicyContributionSpec
+    | TurnPolicyContributionSpec,
+) -> P:
+    plugin_id = context.manifest.plugin_id
+    return replace(
+        policy,
+        plugin_id=plugin_id,
+        priority=declaration.priority,
+        timeout_seconds=declaration.timeout_seconds,
+        owner=context.owner.key,
+        generation_id=context.owner.generation_id,
+        active_when_controller_id=_canonical_controller_id(plugin_id, declaration.active_when),
+    )
+
+
 def _prepare_continuation_policies(
     context: _PreparationContext,
 ) -> tuple[ContinuationPolicyRegistration, ...]:
@@ -396,19 +430,7 @@ def _prepare_continuation_policies(
             "continuation policies require sessions.write and background.run permissions"
         )
     return tuple(
-        replace(
-            policy,
-            plugin_id=manifest.plugin_id,
-            priority=declarations[policy.policy_id].priority,
-            timeout_seconds=declarations[policy.policy_id].timeout_seconds,
-            owner=context.owner.key,
-            generation_id=context.owner.generation_id,
-            active_when_controller_id=_canonical_controller_id(
-                manifest.plugin_id,
-                declarations[policy.policy_id].active_when,
-            ),
-        )
-        for policy in actual.values()
+        _bind_policy(context, policy, declarations[policy.policy_id]) for policy in actual.values()
     )
 
 
@@ -421,19 +443,7 @@ def _prepare_tool_policies(context: _PreparationContext) -> tuple[ToolPolicyRegi
     )
     _validate_declared_set("tool policy", declarations, actual)
     return tuple(
-        replace(
-            policy,
-            plugin_id=manifest.plugin_id,
-            priority=declarations[policy.policy_id].priority,
-            timeout_seconds=declarations[policy.policy_id].timeout_seconds,
-            owner=context.owner.key,
-            generation_id=context.owner.generation_id,
-            active_when_controller_id=_canonical_controller_id(
-                manifest.plugin_id,
-                declarations[policy.policy_id].active_when,
-            ),
-        )
-        for policy in actual.values()
+        _bind_policy(context, policy, declarations[policy.policy_id]) for policy in actual.values()
     )
 
 
@@ -451,19 +461,7 @@ def _prepare_prompt_policies(context: _PreparationContext) -> tuple[PromptPolicy
             "prompt policies require sessions.prompt.inspect permission"
         )
     return tuple(
-        replace(
-            policy,
-            plugin_id=manifest.plugin_id,
-            priority=declarations[policy.policy_id].priority,
-            timeout_seconds=declarations[policy.policy_id].timeout_seconds,
-            owner=context.owner.key,
-            generation_id=context.owner.generation_id,
-            active_when_controller_id=_canonical_controller_id(
-                manifest.plugin_id,
-                declarations[policy.policy_id].active_when,
-            ),
-        )
-        for policy in actual.values()
+        _bind_policy(context, policy, declarations[policy.policy_id]) for policy in actual.values()
     )
 
 
@@ -476,17 +474,5 @@ def _prepare_turn_policies(context: _PreparationContext) -> tuple[TurnPolicyRegi
     )
     _validate_declared_set("turn policy", declarations, actual)
     return tuple(
-        replace(
-            policy,
-            plugin_id=manifest.plugin_id,
-            priority=declarations[policy.policy_id].priority,
-            timeout_seconds=declarations[policy.policy_id].timeout_seconds,
-            owner=context.owner.key,
-            generation_id=context.owner.generation_id,
-            active_when_controller_id=_canonical_controller_id(
-                manifest.plugin_id,
-                declarations[policy.policy_id].active_when,
-            ),
-        )
-        for policy in actual.values()
+        _bind_policy(context, policy, declarations[policy.policy_id]) for policy in actual.values()
     )

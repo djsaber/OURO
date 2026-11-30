@@ -6,6 +6,24 @@ from ouro.core.errors import PersistenceError
 from ouro.core.persistence import decode_versioned_record_json
 from ouro.core.state import RunRecord, RunRequestCounts
 
+RUN_SCHEMA = """CREATE TABLE IF NOT EXISTS runs (
+    session_id TEXT NOT NULL,
+    run_id TEXT NOT NULL,
+    started_at TEXT NOT NULL,
+    history_epoch INTEGER NOT NULL,
+    needs_recovery INTEGER NOT NULL,
+    model_round_count INTEGER NOT NULL,
+    summary_request_count INTEGER NOT NULL,
+    payload TEXT NOT NULL,
+    modified_revision INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(session_id, run_id),
+    FOREIGN KEY(session_id) REFERENCES sessions(session_id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS runs_request_counts
+    ON runs(session_id, run_id, model_round_count, summary_request_count);
+CREATE INDEX IF NOT EXISTS runs_pending
+    ON runs(session_id, history_epoch, started_at, run_id) WHERE needs_recovery = 1;"""
+
 
 def read_run(connection: sqlite3.Connection, session_id: str, run_id: str) -> RunRecord:
     row = connection.execute(

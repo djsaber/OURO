@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from textual.widgets import Static
 
-import ouro.tui.conversation.view as conversation_view
+import ouro.tui.app as tui_app
 from ouro.core.compaction import CompactionRecord
 from ouro.core.context import ContextMetrics
 from ouro.core.context_budget import ContextBudget
@@ -19,6 +19,7 @@ from ouro.tui.app import OuroTuiApp
 from ouro.tui.composer.input import Composer
 from ouro.tui.conversation.history import ConversationHistory
 from ouro.tui.conversation.history_models import CompactionPresentation
+from ouro.tui.conversation.transcript import project_transcript_entries
 from ouro.tui.conversation.turn import AssistantTurn
 from ouro.tui.conversation.view import ConversationView
 from ouro.tui.menus.choice import ChoiceScreen
@@ -57,7 +58,7 @@ async def test_assistant_history_restores_reasoning_separately(tmp_path: Path) -
         await pilot.pause()
         conversation = app.query_one(ConversationView)
         await conversation.set_reasoning_expanded(True)
-        await conversation.load_messages((message,))
+        await conversation.load_transcript(project_transcript_entries((message,)))
         await wait_for_history_render(pilot)
 
         history = app.query_one(ConversationHistory)
@@ -121,7 +122,9 @@ async def test_history_restores_each_model_call_timing_with_one_run_summary(
         await pilot.pause()
         conversation = app.query_one(ConversationView)
         presentation = project_run_presentation(run, messages)
-        await conversation.load_messages(messages, runs=(presentation,))
+        await conversation.load_transcript(
+            project_transcript_entries(messages, runs=(presentation,))
+        )
 
         history = conversation.query_one(ConversationHistory)
         await wait_for_history_render(pilot)
@@ -169,9 +172,10 @@ async def test_history_loads_failed_run_summary_with_failure_semantics(tmp_path:
     async with run_ready_app(app, size=(100, 32)) as pilot:
         await pilot.pause()
         conversation = app.query_one(ConversationView)
-        await conversation.load_messages(
-            (message,),
-            runs=(project_run_presentation(run, (message,)),),
+        await conversation.load_transcript(
+            project_transcript_entries(
+                (message,), runs=(project_run_presentation(run, (message,)),)
+            )
         )
         await wait_for_history_render(pilot)
 
@@ -229,7 +233,7 @@ async def test_reloaded_history_renders_identically_to_streamed_output(
                 run_id="run_consistency",
             ),
         )
-        await conversation.load_messages(messages)
+        await conversation.load_transcript(project_transcript_entries(messages))
         await wait_for_history_render(pilot)
         reloaded = conversation.query_one(ConversationHistory).rendered_text
 
@@ -256,7 +260,7 @@ async def test_history_batch_mount_preserves_dialogue_order(tmp_path: Path) -> N
     async with run_ready_app(app, size=(100, 32)) as pilot:
         await pilot.pause()
         conversation = app.query_one(ConversationView)
-        await conversation.load_messages(messages)
+        await conversation.load_transcript(project_transcript_entries(messages))
         await pilot.pause()
 
         history = conversation.query_one(ConversationHistory)
@@ -325,7 +329,7 @@ async def test_history_restores_compaction_boundaries_in_chronological_order(
     async with run_ready_app(app, size=(100, 32)) as pilot:
         await pilot.pause()
         conversation = app.query_one(ConversationView)
-        await conversation.load_messages(messages, compactions)
+        await conversation.load_transcript(project_transcript_entries(messages, compactions))
         await wait_for_history_render(pilot)
 
         history = conversation.query_one(ConversationHistory)
@@ -344,7 +348,9 @@ async def test_history_restores_compaction_boundaries_in_chronological_order(
         ) in history.rendered_text
 
         hidden = messages[0].model_copy(update={"role": "harness"})
-        await conversation.load_messages((hidden, *messages[1:]), compactions)
+        await conversation.load_transcript(
+            project_transcript_entries((hidden, *messages[1:]), compactions)
+        )
         assert [entry.kind for entry in history.entries] == [
             "compaction",
             "assistant",
@@ -354,7 +360,7 @@ async def test_history_restores_compaction_boundaries_in_chronological_order(
 
         invalid = compactions[0].model_copy(update={"history_boundary_message_id": "msg_missing"})
         with pytest.raises(ValueError, match="references missing history boundary"):
-            await conversation.load_messages(messages, (invalid,))
+            await conversation.load_transcript(project_transcript_entries(messages, (invalid,)))
 
 
 @pytest.mark.asyncio
@@ -423,7 +429,7 @@ async def test_persisted_history_uses_a_bounded_widget_tree(tmp_path: Path) -> N
         await pilot.pause()
         conversation = app.query_one(ConversationView)
         initial_widgets = set(conversation.query("*"))
-        await conversation.load_messages(messages)
+        await conversation.load_transcript(project_transcript_entries(messages))
         await pilot.pause()
 
         history = conversation.query_one(ConversationHistory)
@@ -438,46 +444,38 @@ async def test_history_projection_does_not_block_the_event_loop(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    app = OuroTuiApp(application=_application(tmp_path))
-    message = MessageRecord(
-        session_id="ses_projection",
+    application = _application(tmp_path)
+    session = application.runtime.sessions.create(title="Long session").session
+    message = MessageRecord.text(
+        session_id=session.session_id,
         role="assistant",
-        content=[TextContent(text="Projected in a worker" * 4_096)],
+        text="Projected in a worker " * 4096,
+        sequence=1,
     )
+    application.runtime.store.append_message(message)
+    app = OuroTuiApp(application=application)
 
-    async with run_ready_app(app, size=(100, 32)) as pilot:
-        await pilot.pause()
-        entered = threading.Event()
-        release = threading.Event()
-        projection_threads: list[int] = []
-        project_transcript = conversation_view.project_transcript_entries
+    async with run_ready_app(app) as pilot:
+        entered, release = threading.Event(), threading.Event()
+        project = tui_app.project_transcript_entries
+        ui_thread = threading.get_ident()
 
         def blocking_projection(*args, **kwargs):
-            assert threading.get_ident() != event_loop_thread
-            projection_threads.append(threading.get_ident())
+            assert threading.get_ident() != ui_thread
             entered.set()
             release.wait()
-            return project_transcript(*args, **kwargs)
+            return project(*args, **kwargs)
 
-        monkeypatch.setattr(
-            conversation_view,
-            "project_transcript_entries",
-            blocking_projection,
-        )
-        event_loop_thread = threading.get_ident()
-        loading = asyncio.create_task(app.query_one(ConversationView).load_messages((message,)))
-
+        monkeypatch.setattr(tui_app, "project_transcript_entries", blocking_projection)
+        loading = asyncio.create_task(app._open_session(session.session_id))
         try:
-            projection_entered = await asyncio.to_thread(entered.wait, 30)
-            event_loop_remained_responsive = not loading.done()
+            assert await asyncio.to_thread(entered.wait, 15)
+            assert not loading.done()
         finally:
             release.set()
-            await asyncio.gather(loading, return_exceptions=True)
-        await loading
-
-        assert projection_entered is True
-        assert event_loop_remained_responsive is True
-        assert projection_threads != [event_loop_thread]
+            await loading
+        await wait_for_history_render(pilot)
+        assert "Projected in a worker" in app.query_one(ConversationHistory).rendered_text
 
 
 @pytest.mark.asyncio

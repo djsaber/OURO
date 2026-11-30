@@ -1444,6 +1444,9 @@ class LocalSessionStore:
     def read_catalog(self) -> SessionIndex:
         return self._catalog.load()
 
+    def read_catalog_for_sources(self, source_ids: frozenset[str]) -> list[SessionIndexEntry]:
+        return self._catalog.load(source_ids).sessions
+
     def acquire_session_lock(self, session_id: str, run_id: str) -> SessionRunLock | None:
         connections = ExecutionConnections(
             self._session_dir(session_id) / "session-data.sqlite3", create=False

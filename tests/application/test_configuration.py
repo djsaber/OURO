@@ -122,6 +122,19 @@ def test_provider_commands_return_safe_views_and_explicit_effect_scope(
     assert "top-secret" not in provider.model_dump_json()
 
 
+def test_provider_detail_uses_one_snapshot_per_request(tmp_path, monkeypatch):
+    facade = build_local_configuration(tmp_path)
+    identity = facade.add_provider(display_name="First", provider_type="openai").changed_provider_id
+    facade.use_provider(identity)
+    first = facade.providers.snapshot(include_builtin=False)
+    facade.update_provider_settings(identity, display_name="Second")
+    second = facade.providers.snapshot(include_builtin=False)
+    snapshots = iter((first, second))
+    monkeypatch.setattr(facade.providers, "snapshot", lambda *, include_builtin: next(snapshots))
+    assert facade.provider().display_name == "First"
+    assert facade.provider(identity).display_name == "Second"
+
+
 @pytest.mark.parametrize("secret", ("inline-secret", "env:LITERAL_API_KEY"))
 def test_inline_provider_credential_is_never_exposed(tmp_path, secret) -> None:
     facade = build_local_configuration(tmp_path)

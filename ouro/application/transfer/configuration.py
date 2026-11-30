@@ -17,8 +17,6 @@ from ouro.core.errors import ConfigError
 from ouro.mcp.configuration import MCPConfigStore
 from ouro.transfer.archive import ArchiveManifest, DataArchive, DataKind, DataTransferError
 
-CONFIG_KINDS = frozenset({"providers", "provider-templates", "mcp", "agents", "prompts"})
-
 
 def export_configuration(home: Path, kind: DataKind) -> DataArchive:
     if kind == "provider-templates":

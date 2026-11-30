@@ -324,6 +324,7 @@ def test_catalog_read_isolates_one_invalid_projection_entry(
             item for item in payload["sessions"] if item["session_id"] == invalid.session_id
         )
         raw_entry.pop("session_kind")
+        raw_entry["context_source_session_id"] = valid.session_id
         index_path.write_text(json.dumps(payload), encoding="utf-8")
     else:
         with closing(sqlite3.connect(store.database)) as connection:
@@ -334,6 +335,7 @@ def test_catalog_read_isolates_one_invalid_projection_entry(
             assert row is not None
             raw_entry = json.loads(row[0])
             raw_entry.pop("session_kind")
+            raw_entry["context_source_session_id"] = valid.session_id
             connection.execute(
                 "UPDATE session_catalog SET payload = ? WHERE session_id = ?",
                 (json.dumps(raw_entry), invalid.session_id),
@@ -341,6 +343,9 @@ def test_catalog_read_isolates_one_invalid_projection_entry(
             connection.commit()
 
     entries = {entry.session_id: entry for entry in store.read_catalog().sessions}
+    related = store.read_catalog_for_sources(frozenset({valid.session_id}))
+    assert [entry.session_id for entry in related] == [invalid.session_id]
+    assert related[0].catalog_error == entries[invalid.session_id].catalog_error
 
     assert entries[valid.session_id].health == "ok"
     assert entries[invalid.session_id].title == "Invalid"

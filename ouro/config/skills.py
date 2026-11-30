@@ -91,8 +91,9 @@ class SkillConfigManager:
         self.config_path = self._file.path
 
     def snapshot(self) -> SkillConfigSnapshot:
-        raw = self.load_raw()
-        section = raw.get("skills", {})
+        return self._snapshot_from_section(self.load_raw().get("skills"))
+
+    def _snapshot_from_section(self, section: object) -> SkillConfigSnapshot:
         if section is None:
             section = {}
         if not isinstance(section, Mapping):
@@ -122,42 +123,57 @@ class SkillConfigManager:
 
     @atomic_config_update
     def set_skill_enabled(self, name: str, *, enabled: bool) -> SkillConfigSnapshot:
+        self.exchange_enabled(name, enabled=enabled)
+        return self.snapshot()
+
+    @atomic_config_update
+    def exchange_enabled(self, name: str, *, enabled: bool) -> bool:
+        """Set one directory skill's policy and return its value before the write."""
         raw = self.load_raw()
         skills = self._skills_section(raw)
         disabled = {
             str(item) for item in skills.get("disabled", []) if isinstance(item, str) and item
         }
+        previous = name not in disabled
+        if previous == enabled:
+            return previous
         if enabled:
             disabled.discard(name)
         else:
             disabled.add(name)
         skills["disabled"] = sorted(disabled)
         self._write_skills(raw, skills)
-        return self.snapshot()
+        return previous
 
-    @atomic_config_update
     def update_discovery(
         self,
         *,
         enabled: bool | None = None,
         source_updates: Mapping[str, bool] | None = None,
     ) -> SkillConfigSnapshot:
-        """Atomically update Host directory discovery without touching plugin state."""
+        _, saved = self.update_discovery_with_previous(
+            enabled=enabled, source_updates=source_updates
+        )
+        return saved
 
-        current = self.snapshot().config
+    @atomic_config_update
+    def update_discovery_with_previous(
+        self, *, enabled: bool | None = None, source_updates: Mapping[str, bool] | None = None
+    ) -> tuple[SkillConfigSnapshot, SkillConfigSnapshot]:
+        raw = self.load_raw()
+        previous = self._snapshot_from_section(raw.get("skills"))
         updates = dict(source_updates or {})
         unknown = sorted(set(updates) - _SKILL_DISCOVERY_SOURCE_ID_SET)
         if unknown:
             raise ConfigError(f"unknown skill discovery source: {', '.join(unknown)}")
 
-        disabled_sources: set[str] = set(current.disabled_sources)
+        disabled_sources: set[str] = set(previous.config.disabled_sources)
         for source_id, source_enabled in updates.items():
             if source_enabled:
                 disabled_sources.discard(source_id)
             else:
                 disabled_sources.add(source_id)
 
-        raw = self.load_raw()
         skills = self._skills_section(raw)
         if enabled is not None:
             skills["enabled"] = enabled
@@ -165,8 +181,9 @@ class SkillConfigManager:
             skills["disabled_sources"] = sorted(disabled_sources)
         else:
             skills.pop("disabled_sources", None)
+        saved = self._snapshot_from_section(skills)
         self._write_skills(raw, skills)
-        return self.snapshot()
+        return previous, saved
 
     @atomic_config_update
     def record_install(self, name: str, record: ManagedSkillRecord) -> SkillConfigSnapshot:

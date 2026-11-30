@@ -22,26 +22,29 @@ _SENSITIVE_PUBLIC_KEYS = frozenset(
 )
 
 
-class EndpointChanges(TypedDict, total=False):
-    """Fields explicitly submitted by an endpoint editor."""
+class EndpointOptions(TypedDict, total=False):
+    """Creation uses defaults for null options. Updates validate each supplied value."""
 
     display_name: str | None
-    model_id: str
     base_url: str | None
     api_path: str | None
     temperature: float | None
-    context_window: int
+    context_window: int | None
     max_output_tokens: int | None
-    supports_tools: bool
-    supports_image_input: bool
-    supports_audio_input: bool
-    supports_video_input: bool
-    supports_inline_system_messages: bool
-    supports_streaming: bool
-    supports_structured_output: bool
-    reasoning: EndpointReasoningConfig
+    supports_tools: bool | None
+    supports_image_input: bool | None
+    supports_audio_input: bool | None
+    supports_video_input: bool | None
+    supports_inline_system_messages: bool | None
+    supports_streaming: bool | None
+    supports_structured_output: bool | None
+    reasoning: EndpointReasoningConfig | None
     reasoning_text_field: Literal["reasoning_content", "reasoning"] | None
-    request_options: Mapping[str, Any]
+    request_options: Mapping[str, Any] | None
+
+
+class EndpointChanges(EndpointOptions, total=False):
+    model_id: str
 
 
 class ProviderEndpointConfig(OuroModel):

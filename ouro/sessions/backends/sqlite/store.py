@@ -106,8 +106,8 @@ from ouro.sessions.sqlite_drafts import append_chunk as append_draft_chunk
 from ouro.sessions.sqlite_drafts import publish_draft
 from ouro.sessions.sqlite_drafts import read_head as read_draft_head
 from ouro.sessions.sqlite_drafts import read_page as read_draft_page
-from ouro.sessions.sqlite_facts import load_snapshot as load_tool_facts
 from ouro.sessions.sqlite_facts import (
+    TOOL_FACT_SCHEMA,
     load_states,
     read_call_state,
     read_fact,
@@ -115,6 +115,7 @@ from ouro.sessions.sqlite_facts import (
     write_call_state,
     write_fact,
 )
+from ouro.sessions.sqlite_facts import load_snapshot as load_tool_facts
 from ouro.sessions.sqlite_inputs import (
     INPUT_SCHEMA,
     read_input,
@@ -132,6 +133,7 @@ from ouro.sessions.sqlite_observation import (
 )
 from ouro.sessions.sqlite_requests import read_latest_header, read_request_header, write_header
 from ouro.sessions.sqlite_runs import (
+    RUN_SCHEMA,
     read_pending_runs,
     read_request_counts,
     read_run,
@@ -286,43 +288,6 @@ class SQLiteSessionStore:
                         PRIMARY KEY(session_id, run_id, batch_id, tool_call_id),
                         FOREIGN KEY(session_id) REFERENCES sessions(session_id) ON DELETE CASCADE
                     );
-                    CREATE TABLE IF NOT EXISTS tool_call_starts (
-                        session_id TEXT NOT NULL,
-                        run_id TEXT NOT NULL,
-                        batch_id TEXT NOT NULL,
-                        tool_call_id TEXT NOT NULL,
-                        attempt INTEGER NOT NULL,
-                        payload TEXT NOT NULL,
-                        PRIMARY KEY(session_id, run_id, batch_id, tool_call_id, attempt),
-                        FOREIGN KEY(session_id, run_id, batch_id, tool_call_id)
-                            REFERENCES tool_calls(session_id, run_id, batch_id, tool_call_id)
-                            ON DELETE CASCADE
-                    );
-                    CREATE TABLE IF NOT EXISTS tool_outcomes (
-                        session_id TEXT NOT NULL,
-                        run_id TEXT NOT NULL,
-                        batch_id TEXT NOT NULL,
-                        tool_call_id TEXT NOT NULL,
-                        attempt INTEGER NOT NULL,
-                        payload TEXT NOT NULL,
-                        structured TEXT NOT NULL,
-                        PRIMARY KEY(session_id, run_id, batch_id, tool_call_id, attempt),
-                        FOREIGN KEY(session_id, run_id, batch_id, tool_call_id)
-                            REFERENCES tool_calls(session_id, run_id, batch_id, tool_call_id)
-                            ON DELETE CASCADE
-                    );
-                    CREATE TABLE IF NOT EXISTS tool_call_states (
-                        session_id TEXT NOT NULL,
-                        run_id TEXT NOT NULL,
-                        batch_id TEXT NOT NULL,
-                        tool_call_id TEXT NOT NULL,
-                        payload TEXT NOT NULL,
-                        modified_revision INTEGER NOT NULL DEFAULT 0,
-                        PRIMARY KEY(session_id, run_id, batch_id, tool_call_id),
-                        FOREIGN KEY(session_id, run_id, batch_id, tool_call_id)
-                            REFERENCES tool_calls(session_id, run_id, batch_id, tool_call_id)
-                            ON DELETE CASCADE
-                    );
                     CREATE TABLE IF NOT EXISTS input_states (
                         session_id TEXT NOT NULL,
                         input_id TEXT NOT NULL,
@@ -340,24 +305,6 @@ class SQLiteSessionStore:
                     CREATE INDEX IF NOT EXISTS messages_session_queued_input
                         ON messages(
                             session_id, json_extract(payload, '$.input_ref.input_id'));
-                    CREATE TABLE IF NOT EXISTS runs (
-                        session_id TEXT NOT NULL,
-                        run_id TEXT NOT NULL,
-                        started_at TEXT NOT NULL,
-                        history_epoch INTEGER NOT NULL,
-                        needs_recovery INTEGER NOT NULL,
-                        model_round_count INTEGER NOT NULL,
-                        summary_request_count INTEGER NOT NULL,
-                        payload TEXT NOT NULL,
-                        modified_revision INTEGER NOT NULL DEFAULT 0,
-                        PRIMARY KEY(session_id, run_id),
-                        FOREIGN KEY(session_id) REFERENCES sessions(session_id) ON DELETE CASCADE
-                    );
-                    CREATE INDEX IF NOT EXISTS runs_request_counts
-                        ON runs(session_id, run_id, model_round_count, summary_request_count);
-                    CREATE INDEX IF NOT EXISTS runs_pending
-                        ON runs(session_id, history_epoch, started_at, run_id)
-                        WHERE needs_recovery = 1;
                     CREATE TABLE IF NOT EXISTS compactions (
                         row_id INTEGER PRIMARY KEY AUTOINCREMENT,
                         session_id TEXT NOT NULL,
@@ -441,6 +388,8 @@ class SQLiteSessionStore:
                         ON delegations(delivery_status);
                 """
                 + HISTORY_INDEXES
+                + RUN_SCHEMA
+                + TOOL_FACT_SCHEMA
                 + INPUT_SCHEMA
                 + OBSERVATION_SCHEMA
                 + sqlite_resources.RESOURCE_SCHEMA
@@ -1601,14 +1550,29 @@ class SQLiteSessionStore:
     def read_catalog(self) -> SessionIndex:
         return SessionIndex(sessions=sort_catalog_entries(self._catalog_entries()))
 
-    def _catalog_entries(self, session_id: str | None = None) -> list[SessionIndexEntry]:
+    def read_catalog_for_sources(self, source_ids: frozenset[str]) -> list[SessionIndexEntry]:
+        return self._catalog_entries(source_ids=source_ids)
+
+    def _catalog_entries(
+        self,
+        session_id: str | None = None,
+        *,
+        source_ids: frozenset[str] | None = None,
+    ) -> list[SessionIndexEntry]:
         with self._read_connection() as connection:
             query = "SELECT CAST(payload AS BLOB), session_id FROM session_catalog"
-            rows = (
-                connection.execute(query)
-                if session_id is None
-                else connection.execute(query + " WHERE session_id = ?", (session_id,))
-            ).fetchall()
+            params: tuple[str, ...] = ()
+            if source_ids is not None:
+                query += (
+                    " WHERE CASE WHEN json_valid(payload) THEN "
+                    "json_extract(payload, '$.context_source_session_id') "
+                    "IN (SELECT value FROM json_each(?)) ELSE 1 END"
+                )
+                params = (json.dumps(tuple(source_ids)),)
+            elif session_id is not None:
+                query += " WHERE session_id = ?"
+                params = (session_id,)
+            rows = connection.execute(query, params).fetchall()
         entries: list[SessionIndexEntry] = []
         for payload, identity in rows:
             try:
@@ -1623,6 +1587,8 @@ class SQLiteSessionStore:
                     fallback_session_id=identity,
                     error_scope="catalog",
                 )
+                if source_ids is not None and entry.context_source_session_id not in source_ids:
+                    continue
             entries.append(entry)
         return entries
 

@@ -10,7 +10,7 @@ from typing import Any, Literal, Unpack
 from pydantic import ValidationError
 
 from ouro.config.credentials import CredentialRef
-from ouro.config.endpoints import EndpointChanges, ProviderEndpointConfig
+from ouro.config.endpoints import EndpointChanges, EndpointOptions, ProviderEndpointConfig
 from ouro.config.file import JsonConfigFile, atomic_config_update
 from ouro.config.provider_headers import configured_provider_headers
 from ouro.config.provider_models import (
@@ -31,7 +31,6 @@ from ouro.config.provider_templates import ProviderTemplate
 from ouro.config.providers.codec import provider_config_from_mapping, provider_config_to_raw
 from ouro.config.providers.runtime import merge_runtime_options, runtime_options_from_config
 from ouro.config.providers.template_store import template_fingerprint
-from ouro.config.reasoning import EndpointReasoningConfig
 from ouro.core.base import new_id
 from ouro.core.errors import ConfigError, InvalidConfigDataError
 from ouro.core.provider import ProviderRetryPolicy
@@ -81,11 +80,7 @@ class ProviderConfigManager:
         *,
         include_builtin: bool = True,
     ) -> ProviderConfig | None:
-        providers = {
-            provider.provider_id: provider
-            for provider in self.snapshot(include_builtin=include_builtin).providers
-        }
-        return providers.get(provider_id)
+        return self.snapshot(include_builtin=include_builtin).provider(provider_id)
 
     def get_endpoint(
         self,
@@ -809,60 +804,30 @@ class ProviderConfigManager:
         self,
         provider_id: str,
         *,
-        display_name: str | None = None,
         model_id: str,
-        base_url: str | None = None,
-        api_path: str | None = None,
-        temperature: float | None = None,
-        context_window: int | None = None,
-        max_output_tokens: int | None = None,
-        supports_tools: bool | None = None,
-        supports_image_input: bool | None = None,
-        supports_audio_input: bool | None = None,
-        supports_video_input: bool | None = None,
-        supports_inline_system_messages: bool | None = None,
-        supports_streaming: bool | None = None,
-        supports_structured_output: bool | None = None,
-        reasoning: EndpointReasoningConfig | None = None,
-        reasoning_text_field: Literal["reasoning_content", "reasoning"] | None = None,
-        request_options: Mapping[str, Any] | None = None,
         make_default: bool = False,
+        **options: Unpack[EndpointOptions],
     ) -> ProviderEndpointConfig:
-        changes: EndpointChanges = {
-            "model_id": model_id,
-            "reasoning_text_field": reasoning_text_field,
-        }
-        if display_name is not None:
-            changes["display_name"] = display_name
-        if base_url is not None:
-            changes["base_url"] = base_url
-        if api_path is not None:
-            changes["api_path"] = api_path
-        if temperature is not None:
-            changes["temperature"] = temperature
-        if context_window is not None:
-            changes["context_window"] = context_window
-        if max_output_tokens is not None:
-            changes["max_output_tokens"] = max_output_tokens
-        if supports_tools is not None:
-            changes["supports_tools"] = supports_tools
-        if supports_image_input is not None:
-            changes["supports_image_input"] = supports_image_input
-        if supports_audio_input is not None:
-            changes["supports_audio_input"] = supports_audio_input
-        if supports_video_input is not None:
-            changes["supports_video_input"] = supports_video_input
-        if supports_inline_system_messages is not None:
-            changes["supports_inline_system_messages"] = supports_inline_system_messages
-        if supports_streaming is not None:
-            changes["supports_streaming"] = supports_streaming
-        if supports_structured_output is not None:
-            changes["supports_structured_output"] = supports_structured_output
-        if reasoning is not None:
-            changes["reasoning"] = reasoning
-        if request_options is not None:
-            changes["request_options"] = request_options
-        return self._save_endpoint(provider_id, None, changes=changes, make_default=make_default)
+        _, endpoint = self.create_endpoint_with_provider(
+            provider_id, model_id=model_id, make_default=make_default, **options
+        )
+        return endpoint
+
+    def create_endpoint_with_provider(
+        self,
+        provider_id: str,
+        *,
+        model_id: str,
+        make_default: bool = False,
+        **options: Unpack[EndpointOptions],
+    ) -> tuple[ProviderConfig, ProviderEndpointConfig]:
+        unknown = options.keys() - EndpointOptions.__optional_keys__
+        if unknown:
+            raise TypeError(f"unexpected endpoint option: {min(unknown)}")
+        fields = {key: value for key, value in options.items() if value is not None}
+        return self._save_endpoint(
+            provider_id, None, changes={"model_id": model_id, **fields}, make_default=make_default
+        )
 
     def update_endpoint(
         self,
@@ -872,9 +837,10 @@ class ProviderConfigManager:
         make_default: bool = False,
         **changes: Unpack[EndpointChanges],
     ) -> ProviderEndpointConfig:
-        return self._save_endpoint(
+        _, endpoint = self._save_endpoint(
             provider_id, endpoint_id, changes=changes, make_default=make_default
         )
+        return endpoint
 
     @atomic_config_update
     def _save_endpoint(
@@ -882,9 +848,9 @@ class ProviderConfigManager:
         provider_id: str,
         endpoint_id: str | None,
         *,
-        changes: EndpointChanges,
+        changes: Mapping[str, object],
         make_default: bool,
-    ) -> ProviderEndpointConfig:
+    ) -> tuple[ProviderConfig, ProviderEndpointConfig]:
         provider_id = provider_id.strip()
         raw = self.load_raw()
         configured = self._configured_providers(raw)
@@ -927,7 +893,7 @@ class ProviderConfigManager:
             configured=configured,
             default_provider_id=self._default_provider_id(raw, configured),
         )
-        return updated
+        return provider, updated
 
     @atomic_config_update
     def set_default_provider(self, provider_id: str) -> ProviderConfig:

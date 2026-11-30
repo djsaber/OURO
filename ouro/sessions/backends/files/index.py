@@ -143,7 +143,7 @@ class LocalSessionIndex:
                     self._write(previous if previous is not None else self.scan())
                     raise
 
-    def load(self) -> SessionIndex:
+    def load(self, source_ids: frozenset[str] | None = None) -> SessionIndex:
         try:
             payload = json.loads(self.index_path.read_text("utf-8"))
             raw_sessions = payload.get("sessions") if isinstance(payload, dict) else None
@@ -152,6 +152,14 @@ class LocalSessionIndex:
             header = SessionIndex.model_validate({**payload, "sessions": []})
             entries: list[SessionIndexEntry] = []
             for index, raw_entry in enumerate(raw_sessions):
+                if source_ids is not None:
+                    source = (
+                        raw_entry.get("context_source_session_id")
+                        if isinstance(raw_entry, dict)
+                        else None
+                    )
+                    if not isinstance(source, str) or source not in source_ids:
+                        continue
                 try:
                     entry = SessionIndexEntry.model_validate(raw_entry)
                 except ValidationError as exc:
@@ -162,7 +170,11 @@ class LocalSessionIndex:
                         error_scope="catalog",
                     )
                 entries.append(entry)
-            return header.model_copy(update={"sessions": sort_catalog_entries(entries)})
+            return header.model_copy(
+                update={
+                    "sessions": sort_catalog_entries(entries) if source_ids is None else entries
+                }
+            )
         except (OSError, ValidationError, ValueError) as exc:
             raise PersistenceError(
                 f"could not load session index {self.index_path}; rebuild required: {exc}"

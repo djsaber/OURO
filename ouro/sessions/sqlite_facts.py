@@ -23,6 +23,44 @@ from ouro.core.tool_facts import (
 )
 from ouro.sessions.sqlite_runs import read_run
 
+TOOL_FACT_SCHEMA = """CREATE TABLE IF NOT EXISTS tool_call_starts (
+    session_id TEXT NOT NULL,
+    run_id TEXT NOT NULL,
+    batch_id TEXT NOT NULL,
+    tool_call_id TEXT NOT NULL,
+    attempt INTEGER NOT NULL,
+    payload TEXT NOT NULL,
+    PRIMARY KEY(session_id, run_id, batch_id, tool_call_id, attempt),
+    FOREIGN KEY(session_id, run_id, batch_id, tool_call_id)
+        REFERENCES tool_calls(session_id, run_id, batch_id, tool_call_id)
+        ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS tool_outcomes (
+    session_id TEXT NOT NULL,
+    run_id TEXT NOT NULL,
+    batch_id TEXT NOT NULL,
+    tool_call_id TEXT NOT NULL,
+    attempt INTEGER NOT NULL,
+    payload TEXT NOT NULL,
+    structured TEXT NOT NULL,
+    PRIMARY KEY(session_id, run_id, batch_id, tool_call_id, attempt),
+    FOREIGN KEY(session_id, run_id, batch_id, tool_call_id)
+        REFERENCES tool_calls(session_id, run_id, batch_id, tool_call_id)
+        ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS tool_call_states (
+    session_id TEXT NOT NULL,
+    run_id TEXT NOT NULL,
+    batch_id TEXT NOT NULL,
+    tool_call_id TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    modified_revision INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(session_id, run_id, batch_id, tool_call_id),
+    FOREIGN KEY(session_id, run_id, batch_id, tool_call_id)
+        REFERENCES tool_calls(session_id, run_id, batch_id, tool_call_id)
+        ON DELETE CASCADE
+);"""
+
 _STRUCTURED_RESULT = TypeAdapter(dict[str, Any])
 
 

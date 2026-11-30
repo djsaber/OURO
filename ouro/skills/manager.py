@@ -19,7 +19,7 @@ from ouro.config.skills import (
 from ouro.core.errors import SkillManagementError
 from ouro.skills.context import discover_skill_catalog
 from ouro.skills.loader import SkillLoader
-from ouro.skills.models import SkillDiagnostic, SkillMetadata
+from ouro.skills.models import SkillCatalog, SkillDiagnostic, SkillMetadata
 from ouro.skills.parser import SkillDocumentParser
 
 _IGNORED_INSTALL_DIRECTORIES = {".git", ".hg", ".svn", "__pycache__"}
@@ -80,6 +80,11 @@ class SkillManager:
         self.home = self.config.root.expanduser().resolve()
         self.cwd = (Path(cwd) if cwd is not None else Path.cwd()).expanduser().resolve()
         self.parser = SkillDocumentParser()
+
+    def catalog(self, *, include_disabled: bool = False) -> SkillCatalog:
+        return discover_skill_catalog(
+            home=self.home, cwd=self.cwd, include_disabled=include_disabled
+        )
 
     def validate(self, path: str | Path) -> SkillValidationResult:
         target = Path(path).expanduser().resolve()
@@ -199,15 +204,17 @@ class SkillManager:
             )
 
     def set_enabled(self, name: str, *, enabled: bool) -> SkillManagementResult:
-        catalog = discover_skill_catalog(
-            home=self.home,
-            cwd=self.cwd,
-            include_disabled=True,
-        )
-        if name not in catalog.by_name() and name not in self.config.snapshot().config.installed:
-            raise SkillManagementError(f"skill not found: {name}")
-        self.config.set_skill_enabled(name, enabled=enabled)
+        result, _ = self.set_enabled_with_previous(name, enabled=enabled)
+        return result
+
+    def set_enabled_with_previous(
+        self, name: str, *, enabled: bool
+    ) -> tuple[SkillManagementResult, bool]:
+        catalog = self.catalog(include_disabled=True)
         metadata = catalog.by_name().get(name)
+        if metadata is None and name not in self.config.snapshot().config.installed:
+            raise SkillManagementError(f"skill not found: {name}")
+        previous = self.config.exchange_enabled(name, enabled=enabled)
         skills: tuple[ManagedSkillResult, ...] = ()
         if metadata:
             skills = (
@@ -218,7 +225,9 @@ class SkillManager:
                     scope="workspace" if metadata.source == "workspace" else "user",
                 ),
             )
-        return SkillManagementResult(action="enabled" if enabled else "disabled", skills=skills)
+        return SkillManagementResult(
+            action="enabled" if enabled else "disabled", skills=skills
+        ), previous
 
     def _select_skills(
         self,
@@ -393,11 +402,7 @@ class SkillManager:
                     )
 
     def _unmanaged_native_target(self, name: str) -> Path | None:
-        catalog = discover_skill_catalog(
-            home=self.home,
-            cwd=self.cwd,
-            include_disabled=True,
-        )
+        catalog = self.catalog(include_disabled=True)
         metadata = catalog.by_name().get(name)
         if metadata is None:
             return None

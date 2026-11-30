@@ -13,8 +13,8 @@ from ouro.application.contracts.configuration import (
     ProviderView,
 )
 from ouro.cli.errors import report_error
-from ouro.config import EndpointReasoningConfig, ProviderProtocol, ProviderType
-from ouro.config.endpoints import EndpointChanges
+from ouro.config import ProviderProtocol, ProviderType
+from ouro.config.endpoints import EndpointChanges, EndpointOptions
 from ouro.config.provider_models import ProviderRuntimeOptions
 from ouro.core.base import new_id
 from ouro.core.errors import OuroError
@@ -511,51 +511,15 @@ def create_provider_endpoint(
     provider_id: str,
     *,
     home: str | Path | None = None,
-    display_name: str | None = None,
     model: str,
-    base_url: str | None = None,
-    api_path: str | None = None,
-    temperature: float | None = None,
-    context_window: int | None = None,
-    max_output_tokens: int | None = None,
-    supports_tools: bool | None = None,
-    supports_image_input: bool | None = None,
-    supports_audio_input: bool | None = None,
-    supports_video_input: bool | None = None,
-    supports_inline_system_messages: bool | None = None,
-    supports_streaming: bool | None = None,
-    supports_structured_output: bool | None = None,
-    reasoning: EndpointReasoningConfig | None = None,
-    reasoning_text_field: Literal["reasoning_content", "reasoning"] | None = None,
-    request_options: Mapping[str, Any] | None = None,
     make_default: bool = False,
     json_mode: bool = False,
+    **options: Unpack[EndpointOptions],
 ) -> int:
     try:
-        catalog = build_local_configuration(home).add_endpoint(
-            provider_id,
-            display_name=display_name,
-            model=model,
-            base_url=base_url,
-            api_path=api_path,
-            temperature=temperature,
-            context_window=context_window,
-            max_output_tokens=max_output_tokens,
-            supports_tools=supports_tools,
-            supports_image_input=supports_image_input,
-            supports_audio_input=supports_audio_input,
-            supports_video_input=supports_video_input,
-            supports_inline_system_messages=supports_inline_system_messages,
-            supports_streaming=supports_streaming,
-            supports_structured_output=supports_structured_output,
-            reasoning=reasoning,
-            reasoning_text_field=reasoning_text_field,
-            request_options=request_options,
-            make_default=make_default,
+        endpoint = build_local_configuration(home).create_endpoint(
+            provider_id, model=model, make_default=make_default, **options
         )
-        endpoint_id = catalog.changed_endpoint_id
-        assert endpoint_id is not None
-        endpoint = next(item for item in catalog.endpoints if item.endpoint_id == endpoint_id)
     except OuroError as exc:
         return report_error(exc, json_mode=json_mode)
 
@@ -574,7 +538,7 @@ def create_provider_endpoint(
         return 0
     print(
         f"Endpoint added: {endpoint.display_name or endpoint.model_id} "
-        f"({provider_id}/{endpoint_id})"
+        f"({provider_id}/{endpoint.endpoint_id})"
     )
     return 0
 

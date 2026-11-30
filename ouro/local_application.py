@@ -6,7 +6,7 @@ from contextlib import AsyncExitStack, asynccontextmanager, contextmanager, supp
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
 from ouro.application.agents.definitions import AgentDefinitionService
 from ouro.application.agents.service import AgentService
@@ -34,7 +34,6 @@ from ouro.application.transfer.service import (
     DataTransferResult,
     DataTransferService,
 )
-from ouro.application.transfer.sessions import SessionTransferService
 from ouro.application.usage import UsageService
 from ouro.auth.credentials import CredentialService
 from ouro.auth.driver_contracts import AuthDriver
@@ -86,6 +85,9 @@ from ouro.sessions.backends.sqlite.store import SQLiteSessionStore
 from ouro.sessions.portable import SessionTransferStore
 from ouro.skills import SkillMetadata
 from ouro.tools import ToolRegistry, builtin_tools
+
+if TYPE_CHECKING:
+    from ouro.application.transfer.sessions import SessionTransferService
 
 
 @dataclass(frozen=True)
@@ -165,6 +167,7 @@ class LocalApplication:
         self.provider_auth = runtime.provider_auth
         self.mcp = mcp
         self._mcp_edit_lock = asyncio.Lock()
+        self._skill_edit_lock = asyncio.Lock()
         self.plugin_runtime = plugin_runtime
         self.plugins = plugins
         self.supervisor = supervisor or RuntimeSupervisor(runtime)
@@ -187,6 +190,7 @@ class LocalApplication:
         return LiveConfigurationService(
             configuration,
             mcp_edit_lock=self._mcp_edit_lock,
+            skill_edit_lock=self._skill_edit_lock,
             reconcile_mcp=self.mcp.reconcile_config,
             refresh_skills=self.refresh_skills,
             available_skills=self.runtime.available_skills,
@@ -723,6 +727,8 @@ def build_local_data_transfer_service(
     root = resolve_local_home(home)
 
     def session_transfer() -> SessionTransferService:
+        from ouro.application.transfer.sessions import SessionTransferService
+
         store = session_store
         if store is None:
             store = build_local_session_services(root, session_backend=session_backend)._store

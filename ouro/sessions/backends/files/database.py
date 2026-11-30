@@ -10,9 +10,11 @@ from pathlib import Path
 from ouro.core.errors import PersistenceError
 from ouro.sessions.sqlite_connections import ExecutionConnections
 from ouro.sessions.sqlite_drafts import DRAFT_SCHEMA
+from ouro.sessions.sqlite_facts import TOOL_FACT_SCHEMA
 from ouro.sessions.sqlite_inputs import INPUT_SCHEMA
 from ouro.sessions.sqlite_observation import OBSERVATION_SCHEMA
 from ouro.sessions.sqlite_resources import RESOURCE_SCHEMA
+from ouro.sessions.sqlite_runs import RUN_SCHEMA
 
 HISTORY_INDEXES = """
 CREATE INDEX IF NOT EXISTS context_provider_history
@@ -25,23 +27,6 @@ ON locations(run_id, position) WHERE kind = 'assistant_response';
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS sessions (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS runs (
-    session_id TEXT NOT NULL,
-    run_id TEXT NOT NULL,
-    started_at TEXT NOT NULL,
-    history_epoch INTEGER NOT NULL,
-    needs_recovery INTEGER NOT NULL,
-    model_round_count INTEGER NOT NULL,
-    summary_request_count INTEGER NOT NULL,
-    payload TEXT NOT NULL,
-    modified_revision INTEGER NOT NULL DEFAULT 0,
-    PRIMARY KEY(session_id, run_id),
-    FOREIGN KEY(session_id) REFERENCES sessions(session_id) ON DELETE CASCADE
-);
-CREATE INDEX IF NOT EXISTS runs_request_counts
-    ON runs(session_id, run_id, model_round_count, summary_request_count);
-CREATE INDEX IF NOT EXISTS runs_pending
-    ON runs(session_id, history_epoch, started_at, run_id) WHERE needs_recovery = 1;
 CREATE TABLE IF NOT EXISTS locations (
     position INTEGER PRIMARY KEY,
     message_id TEXT NOT NULL UNIQUE,
@@ -76,43 +61,6 @@ CREATE TABLE IF NOT EXISTS tool_calls (
     projection TEXT NOT NULL,
     payload TEXT NOT NULL,
     PRIMARY KEY(session_id, run_id, batch_id, tool_call_id)
-);
-CREATE TABLE IF NOT EXISTS tool_call_starts (
-    session_id TEXT NOT NULL,
-    run_id TEXT NOT NULL,
-    batch_id TEXT NOT NULL,
-    tool_call_id TEXT NOT NULL,
-    attempt INTEGER NOT NULL,
-    payload TEXT NOT NULL,
-    PRIMARY KEY(session_id, run_id, batch_id, tool_call_id, attempt),
-    FOREIGN KEY(session_id, run_id, batch_id, tool_call_id)
-        REFERENCES tool_calls(session_id, run_id, batch_id, tool_call_id)
-        ON DELETE CASCADE
-);
-CREATE TABLE IF NOT EXISTS tool_outcomes (
-    session_id TEXT NOT NULL,
-    run_id TEXT NOT NULL,
-    batch_id TEXT NOT NULL,
-    tool_call_id TEXT NOT NULL,
-    attempt INTEGER NOT NULL,
-    payload TEXT NOT NULL,
-    structured TEXT NOT NULL,
-    PRIMARY KEY(session_id, run_id, batch_id, tool_call_id, attempt),
-    FOREIGN KEY(session_id, run_id, batch_id, tool_call_id)
-        REFERENCES tool_calls(session_id, run_id, batch_id, tool_call_id)
-        ON DELETE CASCADE
-);
-CREATE TABLE IF NOT EXISTS tool_call_states (
-    session_id TEXT NOT NULL,
-    run_id TEXT NOT NULL,
-    batch_id TEXT NOT NULL,
-    tool_call_id TEXT NOT NULL,
-    payload TEXT NOT NULL,
-    modified_revision INTEGER NOT NULL DEFAULT 0,
-    PRIMARY KEY(session_id, run_id, batch_id, tool_call_id),
-    FOREIGN KEY(session_id, run_id, batch_id, tool_call_id)
-        REFERENCES tool_calls(session_id, run_id, batch_id, tool_call_id)
-        ON DELETE CASCADE
 );
 CREATE TABLE IF NOT EXISTS compactions (
     row_id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -186,6 +134,8 @@ def initialize_index(connection: sqlite3.Connection) -> None:
         "BEGIN;\n"
         + _SCHEMA
         + HISTORY_INDEXES
+        + RUN_SCHEMA
+        + TOOL_FACT_SCHEMA
         + INPUT_SCHEMA
         + OBSERVATION_SCHEMA
         + DRAFT_SCHEMA

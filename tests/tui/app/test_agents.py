@@ -15,6 +15,7 @@ from ouro.tui.composer.input import Composer
 from ouro.tui.composer.popup import CommandPopup
 from ouro.tui.conversation.history import ConversationHistory
 from ouro.tui.conversation.messages import ToolNavigationRequested
+from ouro.tui.conversation.transcript import project_transcript_entries
 from ouro.tui.conversation.turn import AssistantTurn
 from ouro.tui.conversation.view import ConversationView
 from ouro.tui.features.configuration.agents import (
@@ -436,7 +437,11 @@ async def test_child_communication_uses_shared_harness_visibility(tmp_path: Path
     async with run_ready_app(app):
         await app._set_harness_messages(enabled)
         conversation = app.query_one(ConversationView)
-        await conversation.load_messages((delegated,))
+        await conversation.load_transcript(
+            project_transcript_entries(
+                (delegated,), show_harness_messages=conversation.show_harness_messages
+            )
+        )
         await conversation.add_input_message(follow_up)
         history = conversation.query_one(ConversationHistory)
         expected = (
@@ -445,7 +450,11 @@ async def test_child_communication_uses_shared_harness_visibility(tmp_path: Path
             else []
         )
         assert [(entry.kind, entry.text) for entry in history.entries] == expected
-        await conversation.load_messages((delegated, follow_up))
+        await conversation.load_transcript(
+            project_transcript_entries(
+                (delegated, follow_up), show_harness_messages=conversation.show_harness_messages
+            )
+        )
         assert [(entry.kind, entry.text) for entry in history.entries] == expected
 
 

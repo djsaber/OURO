@@ -5,7 +5,7 @@ from collections.abc import Callable, Iterable, Mapping
 from contextlib import ExitStack, closing, suppress
 from datetime import datetime
 from time import monotonic
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from ouro.application.contracts.base import Diagnostic
 from ouro.application.contracts.sessions import (
@@ -151,6 +151,11 @@ class SessionTitleGenerator(Protocol):
         session: SessionView,
         messages: tuple[MessageRecord, ...],
     ) -> str: ...
+
+
+@runtime_checkable
+class _SourceCatalog(Protocol):
+    def read_catalog_for_sources(self, source_ids: frozenset[str]) -> list[SessionIndexEntry]: ...
 
 
 class SessionService:
@@ -610,8 +615,12 @@ class SessionService:
             )
 
     def catalog(self, query: SessionCatalogQuery | None = None) -> SessionCatalogResult:
-        index = self._store.read_catalog()
-        entries = index.sessions if query is None else _filter_entries(index.sessions, query)
+        if query and query.context_source_session_ids and isinstance(self._store, _SourceCatalog):
+            entries = self._store.read_catalog_for_sources(query.context_source_session_ids)
+        else:
+            entries = self._store.read_catalog().sessions
+        if query is not None:
+            entries = _filter_entries(entries, query)
         return SessionCatalogResult(
             entries=tuple(
                 SessionCatalogEntry.model_validate(entry.model_dump()) for entry in entries

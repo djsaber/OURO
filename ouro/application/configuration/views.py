@@ -22,6 +22,8 @@ from ouro.application.contracts.configuration import (
     ProviderView,
     SkillDiagnosticView,
     SkillManagementView,
+    SkillPolicyView,
+    SkillSourcePolicyView,
     SkillView,
 )
 from ouro.config import (
@@ -37,6 +39,7 @@ from ouro.config import (
 from ouro.config.endpoints import redact_sensitive_mapping
 from ouro.config.provider_headers import public_provider_headers
 from ouro.config.provider_models import resolve_provider_connection
+from ouro.config.skills import SKILL_DISCOVERY_SOURCE_IDS, SkillConfigSnapshot
 from ouro.core.errors import CredentialError
 from ouro.mcp import MCPServerConfig, mcp_config_to_public_dict
 from ouro.skills import LoadedSkill, SkillDiagnostic, SkillManagementResult, SkillMetadata
@@ -203,6 +206,34 @@ def compaction_view(
         fallback_strategy_id=config.fallback_strategy_id,
         policy=config.policy.model_dump(mode="json"),
         model=CompactionModelConfigView.model_validate(config.model.model_dump()),
+        change=change,
+    )
+
+
+def skill_policy_view(
+    snapshot: SkillConfigSnapshot, *, change: ConfigurationChange | None = None
+) -> SkillPolicyView:
+    config = snapshot.config
+    return SkillPolicyView(
+        config_path=str(snapshot.config_path),
+        enabled=config.enabled,
+        disabled=sorted(config.disabled),
+        disabled_sources=sorted(config.disabled_sources),
+        sources=[
+            SkillSourcePolicyView(
+                source_id=source_id,
+                origin=source_id.rsplit(".", 1)[0],
+                scope="user" if source_id.endswith(".user") else "workspace",
+                enabled=source_id not in config.disabled_sources,
+            )
+            for source_id in SKILL_DISCOVERY_SOURCE_IDS
+        ],
+        paths=[item.model_dump(mode="json") for item in config.paths],
+        max_depth=config.max_depth,
+        max_directories=config.max_directories,
+        installed=[
+            managed_skill_view(name, record) for name, record in sorted(config.installed.items())
+        ],
         change=change,
     )
 

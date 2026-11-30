@@ -166,10 +166,10 @@ def _answer_entries(message: MessageRecord) -> Iterable[TranscriptEntry]:
 
 def project_transcript_entries(
     messages: tuple[MessageRecord, ...],
-    compactions: tuple[CompactionRecord, ...],
-    runs: tuple[RunPresentation, ...],
+    compactions: tuple[CompactionRecord, ...] = (),
+    runs: tuple[RunPresentation, ...] = (),
     *,
-    mutable_tool_call_keys: frozenset[tuple[str | None, str | None, str]],
+    mutable_tool_call_keys: frozenset[tuple[str | None, str | None, str]] = frozenset(),
     show_harness_messages: bool = False,
     hide_inherited: bool = False,
 ) -> tuple[TranscriptEntry, ...]:

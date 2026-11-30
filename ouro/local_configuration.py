@@ -77,6 +77,7 @@ class RuntimeConfigurationResolver:
     def __init__(self, root: str | Path | None = None) -> None:
         self._providers = ProviderConfigManager(root)
         self.root = self._providers.root
+        self._workspace = Path.cwd()
         self._prompts = PromptConfigManager(self.root)
         self.settings = RuntimeSettingsResolver(self.root)
 
@@ -107,7 +108,7 @@ class RuntimeConfigurationResolver:
     def skills(self) -> tuple[SkillMetadata, ...]:
         """Discover the current directory entries and source policy on demand."""
 
-        return tuple(discover_skill_catalog(home=self.root).skills)
+        return tuple(discover_skill_catalog(home=self.root, cwd=self._workspace).skills)
 
     def prompt_context(self, *, system_prompt: str | None = None) -> PromptContext:
         prompts = self._prompts.snapshot().config

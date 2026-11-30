@@ -1,10 +1,15 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Coroutine, Mapping
 
 from ouro.application.configuration.facade import ConfigurationFacade
-from ouro.application.configuration.views import mcp_server_view
+from ouro.application.configuration.views import (
+    configuration_change,
+    mcp_server_view,
+    skill_management_view,
+    skill_policy_view,
+)
 from ouro.application.contracts.configuration import (
     CompactionConfigInput,
     CompactionConfigView,
@@ -30,12 +35,14 @@ class LiveConfigurationService:
         configuration: ConfigurationFacade,
         *,
         mcp_edit_lock: asyncio.Lock,
+        skill_edit_lock: asyncio.Lock,
         reconcile_mcp: Callable[[MCPServerConfig], Awaitable[object]],
         refresh_skills: Callable[[tuple[SkillMetadata, ...]], Awaitable[None]],
         available_skills: Callable[[], Awaitable[tuple[SkillMetadata, ...]]],
     ) -> None:
         self.configuration = configuration
         self._mcp_edit_lock = mcp_edit_lock
+        self._skill_edit_lock = skill_edit_lock
         self._reconcile_mcp = reconcile_mcp
         self._refresh_skills = refresh_skills
         self._available_skills = available_skills
@@ -82,12 +89,7 @@ class LiveConfigurationService:
         self, server_id: str | None, change: MCPServerConfigUpdate, *, reapply: bool
     ) -> MCPServerConfigView:
         async with self._mcp_edit_lock:
-            task = asyncio.create_task(self._apply_mcp_update(server_id, change, reapply=reapply))
-            cancelled = await settle_owned_tasks(task)
-            result = task.result()
-            if cancelled:
-                raise asyncio.CancelledError
-            return result
+            return await _finish_edit(self._apply_mcp_update(server_id, change, reapply=reapply))
 
     async def _apply_mcp_update(
         self, server_id: str | None, change: MCPServerConfigUpdate, *, reapply: bool
@@ -114,27 +116,39 @@ class LiveConfigurationService:
         enabled: bool | None = None,
         source_updates: Mapping[str, bool] | None = None,
     ) -> SkillPolicyView:
-        configuration = self.configuration
         updates = dict(source_updates or {})
-        previous = await asyncio.to_thread(configuration.skill_policy)
         if enabled is None and not updates:
-            return previous
-        saved = await asyncio.to_thread(
-            configuration.update_skill_discovery,
+            return await asyncio.to_thread(self.configuration.skill_policy)
+        async with self._skill_edit_lock:
+            return await _finish_edit(self._apply_skill_discovery(enabled, updates))
+
+    async def _apply_skill_discovery(
+        self, enabled: bool | None, updates: dict[str, bool]
+    ) -> SkillPolicyView:
+        policy = self.configuration.skills.config
+        previous, saved = await asyncio.to_thread(
+            policy.update_discovery_with_previous,
             enabled=enabled,
             source_updates=updates,
         )
         try:
             await self._refresh_runtime_skills()
         except Exception:
-            previous_sources = {source.source_id: source.enabled for source in previous.sources}
-            await asyncio.to_thread(
-                configuration.update_skill_discovery,
-                enabled=previous.enabled if enabled is not None else None,
-                source_updates={source_id: previous_sources[source_id] for source_id in updates},
-            )
+            changed_sources = previous.config.disabled_sources ^ saved.config.disabled_sources
+            changed_enabled = previous.config.enabled != saved.config.enabled
+            if changed_enabled or changed_sources:
+                await asyncio.to_thread(
+                    policy.update_discovery,
+                    enabled=previous.config.enabled if changed_enabled else None,
+                    source_updates={
+                        source: source not in previous.config.disabled_sources
+                        for source in changed_sources
+                    },
+                )
             raise
-        return saved
+        return skill_policy_view(
+            saved, change=configuration_change("skills", "discovery_updated", "next_request")
+        )
 
     async def set_skill_enabled(
         self,
@@ -142,38 +156,39 @@ class LiveConfigurationService:
         *,
         enabled: bool,
     ) -> SkillManagementView:
-        plugin_skill = next(
-            (
-                skill
+        async with self._skill_edit_lock:
+            if any(
+                skill.name == name and _plugin_skill_owner(skill) is not None
                 for skill in await self._available_skills()
-                if skill.name == name and _plugin_skill_owner(skill) is not None
-            ),
-            None,
+            ):
+                raise ConfigError(f"plugin skill {name!r} is managed through its owning plugin")
+            return await _finish_edit(self._apply_skill_enabled(name, enabled))
+
+    async def _apply_skill_enabled(self, name: str, enabled: bool) -> SkillManagementView:
+        manager = self.configuration.skills
+        result, previous = await asyncio.to_thread(
+            manager.set_enabled_with_previous, name, enabled=enabled
         )
-        if plugin_skill is not None:
-            raise ConfigError(f"plugin skill {name!r} is managed through its owning plugin")
-        configuration = self.configuration
-        result = await asyncio.to_thread(configuration.set_skill_enabled, name, enabled=enabled)
         try:
             await self._refresh_runtime_skills()
         except Exception:
-            await asyncio.to_thread(
-                configuration.set_skill_enabled,
-                name,
-                enabled=not enabled,
-            )
+            if previous != enabled:
+                await asyncio.to_thread(manager.config.exchange_enabled, name, enabled=previous)
             raise
-        return result
+        return skill_management_view(result)
 
     async def _refresh_runtime_skills(self) -> None:
-        catalog = await asyncio.to_thread(self.configuration.skill_catalog)
-        skills = tuple(
-            SkillMetadata.model_validate(
-                skill.model_dump(mode="python", exclude={"managed", "install"})
-            )
-            for skill in catalog.skills
-        )
-        await self._refresh_skills(skills)
+        catalog = await asyncio.to_thread(self.configuration.skills.catalog)
+        await self._refresh_skills(tuple(catalog.skills))
+
+
+async def _finish_edit[T](edit: Coroutine[None, None, T]) -> T:
+    task = asyncio.create_task(edit)
+    cancelled = await settle_owned_tasks(task)
+    result = task.result()
+    if cancelled:
+        raise asyncio.CancelledError
+    return result
 
 
 def _plugin_skill_owner(skill: SkillMetadata) -> str | None:

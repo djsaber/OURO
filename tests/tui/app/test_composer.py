@@ -18,6 +18,7 @@ from ouro.tui.composer.input import (
     Composer,
 )
 from ouro.tui.composer.popup import COMMAND_POPUP_MAX_HEIGHT, CommandPopup
+from ouro.tui.conversation.transcript import project_transcript_entries
 from ouro.tui.conversation.view import ConversationView
 from ouro.tui.interactions.approval import INTERACTION_PANEL_MAX_HEIGHT
 from ouro.tui.interactions.bar import InteractionBar
@@ -88,7 +89,7 @@ async def test_conversation_shortcuts_navigate_while_composer_is_focused(
     async with run_ready_app(app, size=(80, 12)) as pilot:
         await pilot.pause()
         conversation = app.query_one(ConversationView)
-        await conversation.load_messages(_scrollable_messages())
+        await conversation.load_transcript(project_transcript_entries(_scrollable_messages()))
         await wait_for_history_render(pilot)
         composer = app.query_one(Composer)
         composer.load_text("draft")

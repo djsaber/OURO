@@ -84,7 +84,6 @@ from ouro.application.transfer.service import (
     DataTransferResult,
 )
 from ouro.config import QueuedInputConsumptionMode
-from ouro.config.endpoints import EndpointChanges
 from ouro.config.prompts import PromptDraft, PromptKind
 from ouro.core.approvals import SESSION_APPROVAL_MODES, SessionApprovalMode
 from ouro.core.base import Metadata, new_id
@@ -1122,7 +1121,12 @@ class TuiController:
         provider_id: str,
         draft: TuiEndpointConfiguration,
     ) -> ProviderEndpointView:
-        return await asyncio.to_thread(self._add_endpoint, provider_id, draft)
+        return await asyncio.to_thread(
+            self._require_configuration().create_endpoint,
+            provider_id,
+            model=draft.model_id,
+            **draft.options(),
+        )
 
     @publishes_status
     async def update_endpoint(
@@ -1133,35 +1137,6 @@ class TuiController:
     ) -> ProviderEndpointView:
         return await asyncio.to_thread(self._update_endpoint, provider_id, endpoint_id, draft)
 
-    def _add_endpoint(
-        self,
-        provider_id: str,
-        draft: TuiEndpointConfiguration,
-    ) -> ProviderEndpointView:
-        configuration = self._require_configuration()
-        catalog = configuration.add_endpoint(
-            provider_id,
-            display_name=draft.display_name,
-            model=draft.model_id,
-            context_window=draft.context_window,
-            max_output_tokens=draft.max_output_tokens,
-            supports_tools=draft.supports_tools,
-            supports_image_input=draft.supports_image_input,
-            supports_audio_input=draft.supports_audio_input,
-            supports_video_input=draft.supports_video_input,
-            supports_inline_system_messages=draft.supports_inline_system_messages,
-            supports_streaming=draft.supports_streaming,
-            supports_structured_output=draft.supports_structured_output,
-            reasoning=draft.reasoning,
-            reasoning_text_field=draft.reasoning_text_field,
-            request_options=draft.request_options,
-        )
-        endpoint_id = catalog.changed_endpoint_id
-        assert endpoint_id is not None
-        return next(
-            endpoint for endpoint in catalog.endpoints if endpoint.endpoint_id == endpoint_id
-        )
-
     def _update_endpoint(
         self,
         provider_id: str,
@@ -1169,25 +1144,9 @@ class TuiController:
         draft: TuiEndpointConfiguration,
     ) -> ProviderEndpointView:
         configuration = self._require_configuration()
-        changes: EndpointChanges = {
-            "display_name": draft.display_name,
-            "model_id": draft.model_id,
-            "context_window": draft.context_window,
-            "max_output_tokens": draft.max_output_tokens,
-            "supports_tools": draft.supports_tools,
-            "supports_image_input": draft.supports_image_input,
-            "supports_audio_input": draft.supports_audio_input,
-            "supports_video_input": draft.supports_video_input,
-            "supports_inline_system_messages": draft.supports_inline_system_messages,
-            "supports_streaming": draft.supports_streaming,
-            "supports_structured_output": draft.supports_structured_output,
-            "reasoning_text_field": draft.reasoning_text_field,
-        }
-        if draft.reasoning is not None:
-            changes["reasoning"] = draft.reasoning
-        if draft.request_options is not None:
-            changes["request_options"] = draft.request_options
-        catalog = configuration.update_endpoint(provider_id, endpoint_id, **changes)
+        catalog = configuration.update_endpoint(
+            provider_id, endpoint_id, model_id=draft.model_id, **draft.options()
+        )
         return next(
             endpoint for endpoint in catalog.endpoints if endpoint.endpoint_id == endpoint_id
         )

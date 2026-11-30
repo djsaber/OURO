@@ -4492,7 +4492,6 @@ class OuroTuiApp(App[int]):
             window.messages,
             window.compactions,
             presentations,
-            mutable_tool_call_keys=frozenset(),
             show_harness_messages=show_harness_messages,
             hide_inherited=hide_inherited,
         )

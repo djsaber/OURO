@@ -18,6 +18,7 @@ from ouro.application.contracts.sessions import (
 )
 from ouro.application.observations.sessions import SessionObservation
 from ouro.config import EndpointReasoningConfig, ProviderProtocol, ProviderType
+from ouro.config.endpoints import EndpointOptions
 from ouro.core.agents import ExecutionMode, ToolSelection
 from ouro.core.approvals import SessionApprovalMode, ToolPermissionControl
 from ouro.core.base import OuroModel
@@ -132,6 +133,26 @@ class TuiEndpointConfiguration:
     reasoning_text_field: Literal["reasoning_content", "reasoning"] | None = None
     reasoning: EndpointReasoningConfig | None = None
     request_options: dict[str, object] | None = None
+
+    def options(self) -> EndpointOptions:
+        changes: EndpointOptions = {
+            "display_name": self.display_name,
+            "context_window": self.context_window,
+            "max_output_tokens": self.max_output_tokens,
+            "supports_tools": self.supports_tools,
+            "supports_image_input": self.supports_image_input,
+            "supports_audio_input": self.supports_audio_input,
+            "supports_video_input": self.supports_video_input,
+            "supports_inline_system_messages": self.supports_inline_system_messages,
+            "supports_streaming": self.supports_streaming,
+            "supports_structured_output": self.supports_structured_output,
+            "reasoning_text_field": self.reasoning_text_field,
+        }
+        if self.reasoning is not None:
+            changes["reasoning"] = self.reasoning
+        if self.request_options is not None:
+            changes["request_options"] = self.request_options
+        return changes
 
 
 @dataclass(frozen=True)

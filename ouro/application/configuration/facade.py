@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, Literal, Unpack
+from typing import Any, Unpack
 
 from ouro.application.configuration.views import (
     compaction_view,
@@ -10,13 +10,13 @@ from ouro.application.configuration.views import (
     endpoint_catalog_view,
     endpoint_view,
     loaded_skill_view,
-    managed_skill_view,
     mcp_server_view,
     provider_template_update_view,
     provider_template_view,
     provider_view,
     skill_diagnostic_view,
     skill_management_view,
+    skill_policy_view,
     skill_view,
 )
 from ouro.application.contracts.base import Diagnostic
@@ -45,7 +45,6 @@ from ouro.application.contracts.configuration import (
     SkillManagementView,
     SkillPolicyView,
     SkillRootView,
-    SkillSourcePolicyView,
     SkillsPromptView,
     SkillValidationView,
     SystemPromptConfigView,
@@ -59,7 +58,6 @@ from ouro.config import (
     CompactionConfig,
     CompactionConfigManager,
     CompactionModelConfig,
-    EndpointReasoningConfig,
     PermissionConfigManager,
     PromptConfigManager,
     ProviderConfig,
@@ -74,9 +72,9 @@ from ouro.config import (
     ToolExecutionConfigManager,
 )
 from ouro.config.compaction import CompactionRequestChanges
-from ouro.config.endpoints import EndpointChanges
+from ouro.config.endpoints import EndpointChanges, EndpointOptions
 from ouro.config.prompts import PromptConfigSnapshot, PromptDraft, PromptKind
-from ouro.config.skills import SKILL_DISCOVERY_SOURCE_IDS, SkillInstallScope
+from ouro.config.skills import SkillInstallScope
 from ouro.core.agents import ExecutionMode
 from ouro.core.compaction import CompactionPolicy
 from ouro.core.context import compose_system_prompt
@@ -96,7 +94,6 @@ from ouro.prompts import render_agent_skills_prompt
 from ouro.skills import (
     SkillManager,
     default_skill_roots,
-    discover_skill_catalog,
     load_skill_from_metadata,
 )
 
@@ -130,7 +127,6 @@ class ConfigurationFacade:
         self.compaction = compaction
         self.mcp = mcp
         self.skills = skills
-        self._skill_policy = self.skills.config
         self.root = self.providers.root
         self.config_path = self.root / "config" / "config.json"
 
@@ -265,7 +261,7 @@ class ConfigurationFacade:
         )
         if target_id is None:
             raise ConfigError("default provider is not configured")
-        provider = self.providers.get_provider(target_id, include_builtin=False)
+        provider = snapshot.provider(target_id)
         if provider is None:
             raise ConfigError(f"provider not found: {target_id}")
         return provider_view(
@@ -675,51 +671,31 @@ class ConfigurationFacade:
         self,
         provider_id: str,
         *,
-        display_name: str | None = None,
         model: str,
-        base_url: str | None = None,
-        api_path: str | None = None,
-        temperature: float | None = None,
-        context_window: int | None = None,
-        max_output_tokens: int | None = None,
-        supports_tools: bool | None = None,
-        supports_image_input: bool | None = None,
-        supports_audio_input: bool | None = None,
-        supports_video_input: bool | None = None,
-        supports_inline_system_messages: bool | None = None,
-        supports_streaming: bool | None = None,
-        supports_structured_output: bool | None = None,
-        reasoning: EndpointReasoningConfig | None = None,
-        reasoning_text_field: Literal["reasoning_content", "reasoning"] | None = None,
-        request_options: Mapping[str, Any] | None = None,
         make_default: bool = False,
+        **options: Unpack[EndpointOptions],
     ) -> ProviderEndpointCatalogView:
-        created = self.providers.create_endpoint(
-            provider_id,
-            display_name=display_name,
-            model_id=model,
-            base_url=base_url,
-            api_path=api_path,
-            temperature=temperature,
-            context_window=context_window,
-            max_output_tokens=max_output_tokens,
-            supports_tools=supports_tools,
-            supports_image_input=supports_image_input,
-            supports_audio_input=supports_audio_input,
-            supports_video_input=supports_video_input,
-            supports_inline_system_messages=supports_inline_system_messages,
-            supports_streaming=supports_streaming,
-            supports_structured_output=supports_structured_output,
-            reasoning=reasoning,
-            reasoning_text_field=reasoning_text_field,
-            request_options=request_options,
-            make_default=make_default,
+        provider, created = self.providers.create_endpoint_with_provider(
+            provider_id, model_id=model, make_default=make_default, **options
         )
         return endpoint_catalog_view(
-            self._require_provider(provider_id),
+            provider,
             change=configuration_change("providers", "endpoint_created", "next_request"),
             changed_endpoint_id=created.endpoint_id,
         )
+
+    def create_endpoint(
+        self,
+        provider_id: str,
+        *,
+        model: str,
+        make_default: bool = False,
+        **options: Unpack[EndpointOptions],
+    ) -> ProviderEndpointView:
+        provider, created = self.providers.create_endpoint_with_provider(
+            provider_id, model_id=model, make_default=make_default, **options
+        )
+        return endpoint_view(created, default_endpoint=provider.default_endpoint)
 
     def update_endpoint(
         self,
@@ -1089,35 +1065,11 @@ class ConfigurationFacade:
         *,
         change: ConfigurationChange | None = None,
     ) -> SkillPolicyView:
-        snapshot = self._skill_policy.snapshot()
-        config = snapshot.config
-        return SkillPolicyView(
-            config_path=str(snapshot.config_path),
-            enabled=config.enabled,
-            disabled=sorted(config.disabled),
-            disabled_sources=sorted(config.disabled_sources),
-            sources=[
-                SkillSourcePolicyView(
-                    source_id=source_id,
-                    origin=source_id.rsplit(".", 1)[0],
-                    scope="user" if source_id.endswith(".user") else "workspace",
-                    enabled=source_id not in config.disabled_sources,
-                )
-                for source_id in SKILL_DISCOVERY_SOURCE_IDS
-            ],
-            paths=[item.model_dump(mode="json") for item in config.paths],
-            max_depth=config.max_depth,
-            max_directories=config.max_directories,
-            installed=[
-                managed_skill_view(name, record)
-                for name, record in sorted(config.installed.items())
-            ],
-            change=change,
-        )
+        return skill_policy_view(self.skills.config.snapshot(), change=change)
 
     def skill_catalog(self, *, include_disabled: bool = False) -> SkillCatalogView:
-        catalog = discover_skill_catalog(home=self.root, include_disabled=include_disabled)
-        installed = self._skill_policy.snapshot().config.installed
+        catalog = self.skills.catalog(include_disabled=include_disabled)
+        installed = self.skills.config.snapshot().config.installed
         return SkillCatalogView(
             roots=self.skill_roots(),
             skills=[skill_view(skill, installed=installed) for skill in catalog.skills],
@@ -1134,26 +1086,26 @@ class ConfigurationFacade:
                 enabled=root.enabled,
                 exists=root.path.exists(),
             )
-            for root in default_skill_roots(home=self.root)
+            for root in default_skill_roots(home=self.skills.home, cwd=self.skills.cwd)
         ]
 
     def skill(self, name: str) -> LoadedSkillView:
-        catalog = discover_skill_catalog(home=self.root, include_disabled=True)
+        catalog = self.skills.catalog(include_disabled=True)
         metadata = next((item for item in catalog.skills if item.name == name), None)
         if metadata is None:
             raise ConfigError(f"skill not found: {name}")
         return loaded_skill_view(
             load_skill_from_metadata(metadata),
-            installed=self._skill_policy.snapshot().config.installed,
+            installed=self.skills.config.snapshot().config.installed,
         )
 
     def skills_prompt(self) -> SkillsPromptView:
-        skills = discover_skill_catalog(home=self.root).skills
+        skills = self.skills.catalog().skills
         return SkillsPromptView(skill_count=len(skills), prompt=render_agent_skills_prompt(skills))
 
     def validate_skills(self, path: str | Path | None = None) -> SkillValidationView:
         if path is None:
-            catalog = discover_skill_catalog(home=self.root, include_disabled=True)
+            catalog = self.skills.catalog(include_disabled=True)
             valid = bool(catalog.skills) and not any(
                 item.level == "error" for item in catalog.diagnostics
             )
@@ -1205,12 +1157,9 @@ class ConfigurationFacade:
         enabled: bool | None = None,
         source_updates: Mapping[str, bool] | None = None,
     ) -> SkillPolicyView:
-        self._skill_policy.update_discovery(
-            enabled=enabled,
-            source_updates=source_updates,
-        )
-        return self.skill_policy(
-            change=configuration_change("skills", "discovery_updated", "next_request")
+        saved = self.skills.config.update_discovery(enabled=enabled, source_updates=source_updates)
+        return skill_policy_view(
+            saved, change=configuration_change("skills", "discovery_updated", "next_request")
         )
 
     def _require_provider(self, provider_id: str) -> ProviderConfig:

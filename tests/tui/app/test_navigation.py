@@ -9,6 +9,7 @@ from ouro.tui.app import OuroTuiApp
 from ouro.tui.composer.input import Composer
 from ouro.tui.composer.popup import CommandPopup
 from ouro.tui.conversation.history import ConversationHistory
+from ouro.tui.conversation.transcript import project_transcript_entries
 from ouro.tui.conversation.view import ConversationView
 from ouro.tui.menus.choice import ChoiceScreen
 from tests.tui.app.support import _application
@@ -94,7 +95,7 @@ async def test_navigate_to_top_scrolls_to_first_message(tmp_path: Path) -> None:
     async with run_ready_app(app, size=(80, 12)) as pilot:
         await pilot.pause()
         conversation = app.query_one(ConversationView)
-        await conversation.load_messages(_scrollable_messages())
+        await conversation.load_transcript(project_transcript_entries(_scrollable_messages()))
         await wait_for_history_render(pilot)
         await pilot.pause()
         assert conversation.scroll_y > 0
@@ -111,7 +112,7 @@ async def test_navigate_to_bottom_scrolls_to_latest(tmp_path: Path) -> None:
     async with run_ready_app(app, size=(80, 12)) as pilot:
         await pilot.pause()
         conversation = app.query_one(ConversationView)
-        await conversation.load_messages(_scrollable_messages())
+        await conversation.load_transcript(project_transcript_entries(_scrollable_messages()))
         await wait_for_history_render(pilot)
         await pilot.pause()
 
@@ -133,7 +134,7 @@ async def test_conversation_shortcuts_navigate_adjacent_user_messages(
     async with run_ready_app(app, size=(80, 12)) as pilot:
         await pilot.pause()
         conversation = app.query_one(ConversationView)
-        await conversation.load_messages(_scrollable_messages())
+        await conversation.load_transcript(project_transcript_entries(_scrollable_messages()))
         await wait_for_history_render(pilot)
         history = conversation.query_one(ConversationHistory)
         composer = app.query_one(Composer)
@@ -177,7 +178,7 @@ async def test_navigate_to_user_message_scrolls_to_target(tmp_path: Path) -> Non
     async with run_ready_app(app, size=(80, 12)) as pilot:
         await pilot.pause()
         conversation = app.query_one(ConversationView)
-        await conversation.load_messages(_scrollable_messages())
+        await conversation.load_transcript(project_transcript_entries(_scrollable_messages()))
         await wait_for_history_render(pilot)
         await pilot.pause()
         assert conversation.scroll_y > 0
@@ -197,7 +198,7 @@ async def test_navigate_options_list_user_messages(tmp_path: Path) -> None:
     async with run_ready_app(app, size=(80, 12)) as pilot:
         await pilot.pause()
         conversation = app.query_one(ConversationView)
-        await conversation.load_messages(_scrollable_messages())
+        await conversation.load_transcript(project_transcript_entries(_scrollable_messages()))
         await pilot.pause()
 
         options = app._navigate_options()
@@ -298,7 +299,7 @@ async def test_child_shortcuts_navigate_runs_without_user_messages(tmp_path, har
                 ("assistant", "\n\n".join(f"Answer {index} line {n}" for n in range(12))),
             )
         )
-        await conversation.load_messages(messages)
+        await conversation.load_transcript(project_transcript_entries(messages))
         await wait_for_history_render(pilot)
         await pilot.pause()
         bottom = conversation.scroll_y

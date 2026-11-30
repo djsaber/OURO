@@ -2,16 +2,9 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from ouro.application.contracts.base import ApplicationDTO, Diagnostic
-from ouro.application.transfer.configuration import (
-    CONFIG_KINDS,
-    export_configuration,
-    import_configuration,
-)
-from ouro.application.transfer.sessions import SessionTransferService, session_archive_index
-from ouro.skills.loader import SkillLoader
 from ouro.transfer.archive import (
     DATA_KINDS,
     ArchiveManifest,
@@ -21,7 +14,9 @@ from ouro.transfer.archive import (
     read_archive_index,
     write_archive,
 )
-from ouro.transfer.skills import export_skills, import_skills
+
+if TYPE_CHECKING:
+    from ouro.application.transfer.sessions import SessionTransferService
 
 TransferAction = Literal["export", "import"]
 
@@ -69,13 +64,14 @@ class DataTransferService:
                 if index.kind != "sessions":
                     raise DataTransferError("archive does not contain Sessions")
                 if isinstance(index, ArchiveManifest):
+                    from ouro.application.transfer.sessions import session_archive_index
+
                     index = session_archive_index(index)
                 return tuple(
                     DataTransferItem(identity=item.identity, label=item.label)
                     for item in index.items
                 )
-            else:
-                records = self.sessions().sessions.read_catalog().sessions
+            records = self.sessions().sessions.read_catalog().sessions
             return tuple(
                 DataTransferItem(
                     identity=record.session_id, label=record.title or "Untitled session"
@@ -84,6 +80,8 @@ class DataTransferService:
                 if record.session_kind == "primary"
             )
         if request.kind == "skills" and request.action == "export":
+            from ouro.skills.loader import SkillLoader
+
             return tuple(
                 DataTransferItem(identity=skill.name, label=skill.name)
                 for skill in SkillLoader(self.home / "skills").load_catalog().skills
@@ -102,28 +100,36 @@ class DataTransferService:
         skipped = replaced = 0
         try:
             if request.action == "export":
-                if request.kind in CONFIG_KINDS:
-                    archive = export_configuration(self.home, request.kind)
-                    count = 1
+                if request.kind == "sessions":
+                    archive = self.sessions().export(request.identities)
+                    count = len(archive.manifest.data["bundle"]["sessions"])
                 elif request.kind == "skills":
+                    from ouro.transfer.skills import export_skills
+
                     archive = export_skills(self.home, request.identities)
                     count = len(archive.manifest.data["names"])
                 else:
-                    archive = self.sessions().export(request.identities)
-                    count = len(archive.manifest.data["bundle"]["sessions"])
+                    from ouro.application.transfer.configuration import export_configuration
+
+                    archive = export_configuration(self.home, request.kind)
+                    count = 1
                 write_archive(path, archive, replace=request.replace)
             else:
                 archive = read_archive(path, request.kind)
-                if request.kind in CONFIG_KINDS:
-                    count = import_configuration(self.home, archive, replace=request.replace)
-                elif request.kind == "skills":
-                    count = import_skills(self.home, archive, replace=request.replace)
-                else:
+                if request.kind == "sessions":
                     imported = self.sessions().import_data(
                         archive, request.identities, replace=request.replace
                     )
                     count, diagnostics = imported.count, imported.diagnostics
                     skipped, replaced = imported.skipped, imported.replaced
+                elif request.kind == "skills":
+                    from ouro.transfer.skills import import_skills
+
+                    count = import_skills(self.home, archive, replace=request.replace)
+                else:
+                    from ouro.application.transfer.configuration import import_configuration
+
+                    count = import_configuration(self.home, archive, replace=request.replace)
         except OSError as exc:
             raise DataTransferError(f"could not {request.action} {request.kind} data") from exc
         return DataTransferResult(

@@ -48,9 +48,9 @@ ConfiguredModelCatalog，负责配置路由、adapter 配置缓存键、并发�
 AgentDefinitionService 显式接收默认模型路由查询，在调用时取得当前路由；Agent 配置不提供 Provider 配置的装配信息。
 Provider 构造参数统一使用 `config/provider_models.py` 的 ProviderRuntimeOptions。
 
-`application/configuration/live.py` 拥有配置保存、运行生效和失败补偿的完整流程。LocalApplication
-将 MCP 协调、Skills 刷新和当前技能查询绑定到该用例。TUI 转换表单并呈现结果；离线 CLI 使用
-ConfigurationFacade 修改配置，不启动运行环境。配置管理器拥有原子写入与锁边界。
+`application/configuration/live.py` 负责配置保存、运行时发布和失败补偿。LocalApplication 装配 MCP
+协调与 Skill 目录，每个运行实例分别串行处理同类编辑。配置管理器在文件事务内取得写入前后的状态。
+TUI 转换表单并呈现结果。离线 CLI 直接使用 ConfigurationFacade 修改配置。
 压缩配置的在线保存由 LiveConfigurationService 解析所选模型的运行适配器并校验推理选项，再调用 ConfigurationFacade
 保存持久配置。运行目录可以由嵌入宿主注入，其模型能力与磁盘配置各自保留约束；TUI 只转换表单和路由格式。
 
