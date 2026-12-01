@@ -19,6 +19,7 @@ from ouro.application.plugins.configuration import (
     PluginConfigurationValidationError,
 )
 from ouro.application.plugins.service import PluginService
+from ouro.cli.output import print_json
 from ouro.core.base import OuroModel
 from ouro.core.errors import OuroError
 from ouro.core.redaction import redact_text
@@ -87,7 +88,7 @@ def _run_plugin_command(args) -> int:
         service = build_local_plugin_maintenance_service(home, session_backend=args.session_backend)
         removed = service.gc()
         if args.json:
-            print(json.dumps({"removed": removed}, ensure_ascii=False))
+            print_json({"removed": removed})
         else:
             print(f"Removed {len(removed)} unreferenced plugin paths.")
         return 0
@@ -419,24 +420,13 @@ def _emit(value, *, json_mode: bool) -> int:
         if value.retained_by:
             print("Package code retained by: " + ", ".join(value.retained_by))
     else:
-        print(
-            json.dumps(
-                value.model_dump(mode="json", exclude_none=True),
-                ensure_ascii=False,
-                indent=2,
-            )
-        )
+        print_json(value.model_dump(mode="json", exclude_none=True), indent=2)
     return 0
 
 
 def _emit_many(values: Sequence[OuroModel], *, json_mode: bool) -> int:
     if json_mode:
-        print(
-            json.dumps(
-                [value.model_dump(mode="json", exclude_none=True) for value in values],
-                ensure_ascii=False,
-            )
-        )
+        print_json([value.model_dump(mode="json", exclude_none=True) for value in values])
     else:
         for value in values:
             raw = value.model_dump(mode="json", exclude_none=True)

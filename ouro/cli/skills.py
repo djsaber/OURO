@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -12,6 +11,7 @@ from ouro.application.contracts.configuration import (
     SkillRootView,
     SkillView,
 )
+from ouro.cli.output import print_json
 from ouro.config.skills import SkillInstallScope
 from ouro.core.errors import ConfigError, OuroError
 from ouro.local_configuration import build_local_configuration
@@ -29,27 +29,24 @@ def list_skills(
         _print_skill_error(str(exc), json_mode=json_mode)
         return 1
     if json_mode:
-        print(
-            json.dumps(
-                {
-                    "status": "ok",
-                    "roots": [_skill_root_to_dict(root) for root in catalog.roots],
-                    "skills": [
-                        {
-                            **_skill_metadata_to_dict(skill),
-                            "managed": skill.managed,
-                            "install": (
-                                skill.install.model_dump(mode="json", exclude={"name"})
-                                if skill.install is not None
-                                else None
-                            ),
-                        }
-                        for skill in catalog.skills
-                    ],
-                    "diagnostics": [item.model_dump(mode="json") for item in catalog.diagnostics],
-                },
-                ensure_ascii=False,
-            )
+        print_json(
+            {
+                "status": "ok",
+                "roots": [_skill_root_to_dict(root) for root in catalog.roots],
+                "skills": [
+                    {
+                        **_skill_metadata_to_dict(skill),
+                        "managed": skill.managed,
+                        "install": (
+                            skill.install.model_dump(mode="json", exclude={"name"})
+                            if skill.install is not None
+                            else None
+                        ),
+                    }
+                    for skill in catalog.skills
+                ],
+                "diagnostics": [item.model_dump(mode="json") for item in catalog.diagnostics],
+            }
         )
         return 0
 
@@ -86,14 +83,11 @@ def show_skill(
         return 1
 
     if json_mode:
-        print(
-            json.dumps(
-                {
-                    "status": "ok",
-                    "skill": _loaded_skill_to_dict(loaded),
-                },
-                ensure_ascii=False,
-            )
+        print_json(
+            {
+                "status": "ok",
+                "skill": _loaded_skill_to_dict(loaded),
+            }
         )
         return 0
 
@@ -128,14 +122,11 @@ def show_skill_roots(
         _print_skill_error(str(exc), json_mode=json_mode)
         return 1
     if json_mode:
-        print(
-            json.dumps(
-                {
-                    "status": "ok",
-                    "roots": [_skill_root_to_dict(root) for root in roots],
-                },
-                ensure_ascii=False,
-            )
+        print_json(
+            {
+                "status": "ok",
+                "roots": [_skill_root_to_dict(root) for root in roots],
+            }
         )
         return 0
 
@@ -159,15 +150,12 @@ def show_skills_prompt(
         _print_skill_error(str(exc), json_mode=json_mode)
         return 1
     if json_mode:
-        print(
-            json.dumps(
-                {
-                    "status": "ok",
-                    "skill_count": prompt.skill_count,
-                    "prompt": prompt.prompt,
-                },
-                ensure_ascii=False,
-            )
+        print_json(
+            {
+                "status": "ok",
+                "skill_count": prompt.skill_count,
+                "prompt": prompt.prompt,
+            }
         )
         return 0
 
@@ -194,7 +182,7 @@ def validate_skills(
         "diagnostics": [item.model_dump(mode="json") for item in result.diagnostics],
     }
     if json_mode:
-        print(json.dumps(payload, ensure_ascii=False))
+        print_json(payload)
     else:
         print(f"Validated {len(result.skills)} skill(s): {'valid' if result.valid else 'failed'}")
         _print_diagnostics(result.diagnostics)
@@ -287,7 +275,7 @@ def _skill_root_to_dict(root: SkillRootView) -> dict[str, str | bool]:
 
 def _print_skill_error(message: str, *, json_mode: bool) -> None:
     if json_mode:
-        print(json.dumps({"status": "failed", "error": message}, ensure_ascii=False))
+        print_json({"status": "failed", "error": message})
     else:
         print(f"Error: {message}", file=sys.stderr)
 
@@ -311,7 +299,7 @@ def _run_management(
         _print_skill_error(str(exc), json_mode=json_mode)
         return 1
     if json_mode:
-        print(json.dumps(_management_result_to_dict(result), ensure_ascii=False))
+        print_json(_management_result_to_dict(result))
     else:
         if result.skills:
             for skill in result.skills:

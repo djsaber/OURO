@@ -4,14 +4,15 @@ from __future__ import annotations
 
 import argparse
 
+from ouro.cli.parsers.arguments import _add_command_options
+
 
 def _add_skills_parser(subparsers: argparse._SubParsersAction) -> None:
     skills_parser = subparsers.add_parser("skills", help="Manage Agent Skills")
     skills_subparsers = skills_parser.add_subparsers(dest="skills_command", required=True)
 
     skills_list_parser = skills_subparsers.add_parser("list", help="List available skills")
-    skills_list_parser.add_argument("--home", metavar="HOME", help="Override OURO_HOME")
-    skills_list_parser.add_argument("--json", action="store_true", help="Print JSON")
+    _add_command_options(skills_list_parser)
     skills_list_parser.add_argument(
         "--all",
         dest="skills_all",
@@ -21,27 +22,23 @@ def _add_skills_parser(subparsers: argparse._SubParsersAction) -> None:
 
     skills_show_parser = skills_subparsers.add_parser("show", help="Show a skill")
     skills_show_parser.add_argument("skill_name", help="Skill name")
-    skills_show_parser.add_argument("--home", metavar="HOME", help="Override OURO_HOME")
-    skills_show_parser.add_argument("--json", action="store_true", help="Print JSON")
+    _add_command_options(skills_show_parser)
 
     skills_roots_parser = skills_subparsers.add_parser("roots", help="Show skill search roots")
-    skills_roots_parser.add_argument("--home", metavar="HOME", help="Override OURO_HOME")
-    skills_roots_parser.add_argument("--json", action="store_true", help="Print JSON")
+    _add_command_options(skills_roots_parser)
 
     skills_prompt_parser = skills_subparsers.add_parser(
         "prompt",
         help="Preview injected skills prompt",
     )
-    skills_prompt_parser.add_argument("--home", metavar="HOME", help="Override OURO_HOME")
-    skills_prompt_parser.add_argument("--json", action="store_true", help="Print JSON")
+    _add_command_options(skills_prompt_parser)
 
     skills_validate_parser = skills_subparsers.add_parser(
         "validate",
         help="Validate one skill, a skill collection, or all discovered skills",
     )
     skills_validate_parser.add_argument("path", nargs="?", help="SKILL.md or directory")
-    skills_validate_parser.add_argument("--home", metavar="HOME", help="Override OURO_HOME")
-    skills_validate_parser.add_argument("--json", action="store_true", help="Print JSON")
+    _add_command_options(skills_validate_parser)
 
     skills_install_parser = skills_subparsers.add_parser(
         "install",
@@ -76,8 +73,7 @@ def _add_skills_parser(subparsers: argparse._SubParsersAction) -> None:
         help="Update an Ouro-managed skill from its recorded source",
     )
     skills_update_parser.add_argument("skill_name", help="Skill name")
-    skills_update_parser.add_argument("--home", metavar="HOME", help="Override OURO_HOME")
-    skills_update_parser.add_argument("--json", action="store_true", help="Print JSON")
+    _add_command_options(skills_update_parser)
 
     skills_remove_parser = skills_subparsers.add_parser(
         "remove",
@@ -98,5 +94,4 @@ def _add_skills_parser(subparsers: argparse._SubParsersAction) -> None:
     ):
         command_parser = skills_subparsers.add_parser(command, help=help_text)
         command_parser.add_argument("skill_name", help="Skill name")
-        command_parser.add_argument("--home", metavar="HOME", help="Override OURO_HOME")
-        command_parser.add_argument("--json", action="store_true", help="Print JSON")
+        _add_command_options(command_parser)

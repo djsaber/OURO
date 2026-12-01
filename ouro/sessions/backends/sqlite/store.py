@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import re
 import sqlite3
 import threading
 from collections.abc import Callable, Generator, Iterable, Mapping
@@ -17,7 +16,6 @@ from pydantic import ValidationError
 from ouro.core.agents import DelegationRecord
 from ouro.core.base import VersionedOuroModel, new_id, utc_now
 from ouro.core.compaction import CompactionRecord
-from ouro.core.content import media_resource_ids
 from ouro.core.context_snapshots import (
     ContextSnapshotRecord,
     ModelRequestHeader,
@@ -35,49 +33,48 @@ from ouro.core.message_content import (
     decode_message_content,
     materialize_owned_message,
 )
-from ouro.core.message_frames import MessageTruncation
 from ouro.core.message_statistics import RunMessageCounts, RunResultReferences
 from ouro.core.messages import MessageFact, MessageRecord
 from ouro.core.persistence import decode_versioned_record_json
 from ouro.core.provider import ProviderRetryNotice
-from ouro.core.resources import ResourceRecord, ResourceSource, SessionResourceReference
+from ouro.core.resources import ResourceRecord, SessionResourceReference
 from ouro.core.response_drafts import ResponseDraftChunk, ResponseDraftHead, ResponseDraftPage
 from ouro.core.session_commits import (
     SessionCommit,
     SessionCommitConflict,
     SessionCommitResult,
-    SessionCommitStep,
 )
-from ouro.core.session_extensions import SessionExtensionStateRecord
 from ouro.core.session_facts import SessionFactPage
 from ouro.core.session_observation import FactCursor
 from ouro.core.session_ports import RuntimeSessionSnapshot, SessionHistorySnapshot, SessionSnapshot
 from ouro.core.session_queries import SessionIndexEntry, SessionRemovalEntry
-from ouro.core.state import RunRecord, RunRequestCounts, SessionRecord
+from ouro.core.state import RunRecord, SessionRecord
 from ouro.core.tool_batches import ToolCallState, validate_call_states
 from ouro.core.tool_facts import (
     ToolCallFacts,
     ToolCallIdentity,
     ToolCallRecord,
-    ToolCallStart,
     ToolOutcomeRecord,
 )
 from ouro.local_locks import FileMutationLock, is_lock_held
 from ouro.resources.files import (
-    create_resource,
     read_resource_content,
     require_published_resource,
     session_resource_directory,
     write_resource_contents,
 )
 from ouro.resources.media import (
-    capture_outcome_media,
     materialize_context_media,
     materialize_message_media,
     materialize_outcome_media,
 )
 from ouro.resources.prepared import validate_prepared_resources
 from ouro.sessions import sqlite_resources
+from ouro.sessions.backends.records import (
+    NativeSessionRecords,
+    validated_page_args,
+    validated_record_id,
+)
 from ouro.sessions.backends.sqlite.commits import SQLiteSessionCommits
 from ouro.sessions.backends.sqlite.messages import (
     HISTORY_INDEXES,
@@ -98,6 +95,7 @@ from ouro.sessions.index import (
 )
 from ouro.sessions.locks import SessionRunLock
 from ouro.sessions.message_reads import check_referenced_media, resolve_messages
+from ouro.sessions.outcome_media import capture_commit_outcomes, capture_stored_outcome
 from ouro.sessions.portable import SessionBundle, populate_sessions
 from ouro.sessions.snapshots import prepare_session_snapshot
 from ouro.sessions.sqlite_compactions import insert_compaction
@@ -109,7 +107,6 @@ from ouro.sessions.sqlite_drafts import read_page as read_draft_page
 from ouro.sessions.sqlite_facts import (
     TOOL_FACT_SCHEMA,
     load_states,
-    read_call_state,
     read_fact,
     run_has_tool_error,
     write_call_state,
@@ -120,7 +117,6 @@ from ouro.sessions.sqlite_inputs import (
     INPUT_SCHEMA,
     read_input,
     read_inputs,
-    read_state,
     read_states,
     write_input,
     write_state,
@@ -131,11 +127,10 @@ from ouro.sessions.sqlite_observation import (
     read_changes,
     read_revision,
 )
-from ouro.sessions.sqlite_requests import read_latest_header, read_request_header, write_header
+from ouro.sessions.sqlite_requests import write_header
 from ouro.sessions.sqlite_runs import (
     RUN_SCHEMA,
     read_pending_runs,
-    read_request_counts,
     read_run,
     read_run_abort,
     write_run,
@@ -148,11 +143,10 @@ from ouro.sessions.sqlite_sessions import (
     session_fields,
 )
 
-_RECORD_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}\Z")
 SQLITE_SCHEMA_VERSION = 31
 
 
-class SQLiteSessionStore:
+class SQLiteSessionStore(NativeSessionRecords):
     """SQLite implementation of OURO's canonical Session persistence contract."""
 
     def __init__(self, database: str | Path) -> None:
@@ -414,29 +408,6 @@ class SQLiteSessionStore:
             if connection is not None:
                 self._connections.return_connection(connection)
 
-    def create_session(self, session: SessionRecord) -> None:
-        self.create_session_snapshot(session, [])
-
-    def load_tool_call(
-        self, session_id: str, identity: ToolCallIdentity, *, include_arguments: bool = True
-    ) -> ToolCallRecord | None:
-        with self._read_connection() as connection:
-            require_session(connection, session_id)
-            return read_fact(
-                connection,
-                session_id,
-                identity,
-                ToolCallRecord,
-                include_arguments=include_arguments,
-            )
-
-    def load_tool_call_start(
-        self, session_id: str, identity: ToolCallIdentity, attempt: int
-    ) -> ToolCallStart | None:
-        with self._read_connection() as connection:
-            require_session(connection, session_id)
-            return read_fact(connection, session_id, identity, ToolCallStart, attempt=attempt)
-
     def load_tool_outcome(
         self, session_id: str, identity: ToolCallIdentity, attempt: int
     ) -> ToolOutcomeRecord | None:
@@ -448,44 +419,6 @@ class SQLiteSessionStore:
             return materialize_outcome_media(
                 outcome, lambda resource_id: self._read_media(session_id, resource_id)
             )
-
-    def _capture_tool_outcome(self, outcome: ToolOutcomeRecord) -> ToolOutcomeRecord:
-        connection = self._transaction_connection()
-        for identity in media_resource_ids(outcome.value.content_blocks):
-            require_published_resource(
-                session_resource_directory(self.database.parent, outcome.session_id),
-                self.load_resource_reference(outcome.session_id, identity),
-            )
-        previous = read_fact(
-            connection,
-            outcome.session_id,
-            outcome.identity,
-            ToolOutcomeRecord,
-            attempt=outcome.attempt,
-        )
-        if previous == outcome:
-            return outcome
-
-        def read(identity: str) -> bytes:
-            return self._read_media(outcome.session_id, identity)
-
-        def publish(source: ResourceSource, media_type: str, content: bytes) -> ResourceRecord:
-            record = create_resource(
-                self.database.parent,
-                outcome.session_id,
-                (content,),
-                source=source,
-                media_type=media_type,
-                internal=True,
-            )
-            self.attach_resource_reference(
-                outcome.session_id, SessionResourceReference(**record.model_dump())
-            )
-            return record
-
-        value = materialize_outcome_media(outcome, read)
-        assert value is not None
-        return capture_outcome_media(value, materialize_outcome_media(previous, read), publish)
 
     def tool_outcomes_use_resource(self, session_id: str, resource_id: str) -> bool:
         with self._read_connection() as connection:
@@ -502,23 +435,6 @@ class SQLiteSessionStore:
                 ).fetchone()
                 is not None
             )
-
-    def load_input(self, session_id: str, input_id: str) -> InputRecord | None:
-        with self._read_connection() as connection:
-            require_session(connection, session_id)
-            return read_input(connection, session_id, input_id)
-
-    def load_tool_call_state(
-        self, session_id: str, identity: ToolCallIdentity
-    ) -> ToolCallState | None:
-        with self._read_connection() as connection:
-            require_session(connection, session_id)
-            return read_call_state(connection, session_id, identity)
-
-    def load_input_state(self, session_id: str, input_id: str) -> InputState | None:
-        with self._read_connection() as connection:
-            require_session(connection, session_id)
-            return read_state(connection, session_id, input_id)
 
     def create_delegation(self, delegation: DelegationRecord) -> DelegationRecord:
         with self.session_mutation(delegation.root_session_id):
@@ -769,14 +685,6 @@ class SQLiteSessionStore:
             except sqlite3.IntegrityError as exc:
                 raise PersistenceError(f"session already exists: {session.session_id}") from exc
 
-    def save_session(self, session: SessionRecord) -> None:
-        with self.session_mutation(session.session_id):
-            current = self.load_session_record(session.session_id)
-            if session.history_epoch != current.history_epoch:
-                raise SessionCommitConflict("Session history changed; stale Session write rejected")
-            state = self.load_harness(session.session_id, current.harness_version).state
-            self.commit_session(SessionCommit.for_session_update(current, session, state))
-
     def trash_session_tree(
         self,
         root_session_id: str,
@@ -785,12 +693,12 @@ class SQLiteSessionStore:
         validate_scope: Callable[[], None] | None = None,
         on_catalog_error: Callable[[str], None] | None = None,
     ) -> str:
-        _validated_record_id(root_session_id, kind="session")
+        validated_record_id(root_session_id, kind="session")
         normalized = tuple(dict.fromkeys(session_ids))
         if not normalized:
             raise ValueError("session tree cannot be empty")
         for session_id in normalized:
-            _validated_record_id(session_id, kind="session")
+            validated_record_id(session_id, kind="session")
         with ExitStack() as resource_locks:
             for identity in sorted(normalized):
                 resource_locks.enter_context(self._resource_lock(identity))
@@ -825,24 +733,6 @@ class SQLiteSessionStore:
                     self._retire_resource_directory(session_id, trash_id)
                 return trash_id
 
-    def append_message(self, message: MessageRecord) -> None:
-        self.append_messages([message])
-
-    def append_messages(self, messages: list[MessageRecord]) -> None:
-        if not messages:
-            return
-        with self.session_mutation(messages[0].session_id):
-            current = self.load_session_record(messages[0].session_id)
-            result = self.commit_session(
-                SessionCommit(
-                    before=current,
-                    steps=tuple(SessionCommitStep(message=item) for item in messages),
-                )
-            )
-            for supplied, stored in zip(messages, result.messages, strict=True):
-                supplied.sequence = stored.sequence
-                supplied.before_harness_version = stored.before_harness_version
-
     def load_messages_tail(
         self, session_id: str, *, limit: int = 100, include_media: bool = True
     ) -> list[MessageRecord]:
@@ -874,19 +764,6 @@ class SQLiteSessionStore:
                 for row in rows:
                     yield row[0], self._materialize_message(connection, row[1], "message history")
 
-    def truncate_messages(
-        self, session_id: str, *, before_message_id: str, expected_last_message_id: str
-    ) -> MessageTruncation:
-        with self.session_mutation(session_id):
-            current = self.load_session_record(session_id)
-            if current.last_message_id != expected_last_message_id:
-                raise SessionCommitConflict("session history changed; reload before truncating")
-            result = self.commit_session(
-                SessionCommit(before=current, before_message_id=before_message_id)
-            )
-            assert result.truncation is not None
-            return result.truncation
-
     def load_harness(self, session_id: str, version_id: str | None = None) -> HarnessVersion:
         with self._read_connection() as connection:
             commits = SQLiteSessionCommits(connection)
@@ -895,27 +772,24 @@ class SQLiteSessionStore:
             return commits.load_harness(session_id, version_id)
 
     def commit_session(self, request: SessionCommit) -> SessionCommitResult:
-        with self.session_mutation(request.before.session_id):
+        session_id = request.before.session_id
+        with self.session_mutation(session_id):
+            connection = self._transaction_connection()
             try:
                 if request.tool_facts.outcomes:
-                    request = request.model_copy(
-                        update={
-                            "tool_facts": request.tool_facts.model_copy(
-                                update={
-                                    "outcomes": tuple(
-                                        self._capture_tool_outcome(outcome)
-                                        for outcome in request.tool_facts.outcomes
-                                    )
-                                }
-                            )
-                        }
+                    require_session(connection, session_id)
+                    request = capture_commit_outcomes(
+                        connection,
+                        self.database.parent,
+                        request,
+                        partial(self.attach_resource_reference, session_id),
                     )
                 for identity in request.media_resource_ids:
                     require_published_resource(
-                        session_resource_directory(self.database.parent, request.before.session_id),
-                        self.load_resource_reference(request.before.session_id, identity),
+                        session_resource_directory(self.database.parent, session_id),
+                        self.load_resource_reference(session_id, identity),
                     )
-                return SQLiteSessionCommits(self._transaction_connection()).commit(request)
+                return SQLiteSessionCommits(connection).commit(request)
             except sqlite3.IntegrityError as exc:
                 raise SessionCommitConflict(
                     f"Session commit violates record identity: {exc}"
@@ -926,7 +800,12 @@ class SQLiteSessionStore:
             connection = self._transaction_connection()
             require_session(connection, outcome.session_id)
             try:
-                outcome = self._capture_tool_outcome(outcome)
+                outcome = capture_stored_outcome(
+                    connection,
+                    self.database.parent,
+                    outcome,
+                    partial(self.attach_resource_reference, outcome.session_id),
+                )
                 saved = SQLiteSessionCommits(connection).commit_outcome(outcome)
                 value = materialize_outcome_media(
                     saved, lambda identity: self._read_media(outcome.session_id, identity)
@@ -1059,16 +938,6 @@ class SQLiteSessionStore:
                 raise PersistenceError("context header and input have different identities")
             return header, body
 
-    def load_latest_context_header(self, session_id: str) -> ModelRequestHeader | None:
-        with self._read_connection() as connection:
-            require_session(connection, session_id)
-            return read_latest_header(connection, session_id)
-
-    def load_request_header(self, session_id: str, context_id: str) -> ModelRequestHeader | None:
-        with self._read_connection() as connection:
-            require_session(connection, session_id)
-            return read_request_header(connection, session_id, context_id)
-
     def load_session(self, session_id: str) -> SessionSnapshot:
         with self.session_read(session_id) as connection:
             session = read_session(connection, session_id)
@@ -1183,11 +1052,6 @@ class SQLiteSessionStore:
         with self._read_connection() as connection:
             return SQLiteSessionCommits(connection).load_session_harness(session_id)
 
-    def load_active_compaction(self, session_id: str) -> CompactionRecord | None:
-        with self.session_read(session_id):
-            identity = self.load_session_record(session_id).context_selection.compaction_id
-            return self.load_compaction(session_id, identity) if identity is not None else None
-
     def load_compaction(self, session_id: str, compaction_id: str) -> CompactionRecord:
         with self.session_read(session_id) as connection:
             row = connection.execute(
@@ -1284,7 +1148,7 @@ class SQLiteSessionStore:
         cursor: int = 0,
         limit: int = 100,
     ) -> tuple[list[MessageRecord], int | None]:
-        cursor, limit = _validated_page_args(cursor, limit)
+        cursor, limit = validated_page_args(cursor, limit)
         with self.session_read(session_id) as connection:
             require_session(connection, session_id)
             rows = connection.execute(
@@ -1463,11 +1327,6 @@ class SQLiteSessionStore:
         with self._read_connection() as connection:
             return read_run_abort(connection, session_id, run_id)
 
-    def load_run_request_counts(self, session_id: str) -> tuple[RunRequestCounts, ...]:
-        with self._read_connection() as connection:
-            require_session(connection, session_id)
-            return read_request_counts(connection, session_id)
-
     def load_runs(self, session_id: str) -> list[RunRecord]:
         with self._read_connection() as connection:
             require_session(connection, session_id)
@@ -1495,18 +1354,6 @@ class SQLiteSessionStore:
                 ) or SessionRemovalEntry(session_id=identity)
             return entries
 
-    def load_resource_references(self, session_id: str) -> list[SessionResourceReference]:
-        with self._read_connection() as connection:
-            require_session(connection, session_id)
-            return sqlite_resources.read_references(connection, session_id)
-
-    def load_resource_reference(
-        self, session_id: str, resource_id: str
-    ) -> SessionResourceReference:
-        with self._read_connection() as connection:
-            require_session(connection, session_id)
-            return sqlite_resources.read_reference(connection, session_id, resource_id)
-
     def attach_resource_reference(
         self, session_id: str, reference: SessionResourceReference
     ) -> None:
@@ -1520,9 +1367,6 @@ class SQLiteSessionStore:
             sqlite_resources.remove_reference(
                 self._transaction_connection(), session_id, resource_id
             )
-
-    def load_session_extension_states(self, session_id: str) -> list[SessionExtensionStateRecord]:
-        return list(self.load_harness(session_id).state.states)
 
     def refresh_catalog(
         self,
@@ -1616,6 +1460,12 @@ class SQLiteSessionStore:
             ) from exc
 
     @contextmanager
+    def _record_connection(self, session_id: str) -> Generator[sqlite3.Connection]:
+        with self._read_connection() as connection:
+            require_session(connection, session_id)
+            yield connection
+
+    @contextmanager
     def session_read(self, session_id: str) -> Generator[sqlite3.Connection]:
         previous_session = getattr(self._read_state, "session_id", None)
         # Removing or replacing published files requires the SQLite writer. A read
@@ -1638,11 +1488,11 @@ class SQLiteSessionStore:
                 self._read_state.session_id = previous_session
 
     def _resource_lock(self, session_id: str) -> FileMutationLock:
-        identity = _validated_record_id(session_id, kind="session")
+        identity = validated_record_id(session_id, kind="session")
         return FileMutationLock(self.database.parent / "locks" / "resources" / f"{identity}.lock")
 
     def session_mutation(self, session_id: str) -> AbstractContextManager[object, None]:
-        _validated_record_id(session_id, kind="session")
+        validated_record_id(session_id, kind="session")
         return _SQLiteMutation(self)
 
     def is_session_locked(self, session_id: str) -> bool:
@@ -1994,7 +1844,7 @@ class SQLiteSessionStore:
         return state.connection
 
     def _lock_path(self, session_id: str) -> Path:
-        return self._locks_dir / f"{_validated_record_id(session_id, kind='session')}.lock"
+        return self._locks_dir / f"{validated_record_id(session_id, kind='session')}.lock"
 
 
 def _trash_text(value: bytes) -> str | dict[str, str]:
@@ -2082,17 +1932,3 @@ class _SQLiteMutation(AbstractContextManager[object, None]):
             self.store._connections.return_connection(state.connection)
             state.resource_locks.close()
             del self.store._transaction_state.value
-
-
-def _validated_record_id(value: str, *, kind: str) -> str:
-    if not _RECORD_ID.fullmatch(value):
-        raise ValueError(f"invalid {kind} id: {value!r}")
-    return value
-
-
-def _validated_page_args(cursor: int, limit: int) -> tuple[int, int]:
-    if cursor < 0:
-        raise ValueError("cursor must be non-negative")
-    if not 1 <= limit <= 1000:
-        raise ValueError("limit must be between 1 and 1000")
-    return cursor, limit

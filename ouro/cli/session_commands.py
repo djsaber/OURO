@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import sys
 from pathlib import Path
 from typing import Any
@@ -18,6 +17,7 @@ from ouro.cli.context_output import (
     render_context_status,
 )
 from ouro.cli.errors import report_error
+from ouro.cli.output import print_json
 from ouro.core.approvals import SessionApprovalMode
 from ouro.core.compaction import CompactionCommandResult
 from ouro.core.errors import OuroError
@@ -55,14 +55,11 @@ def list_sessions(
         return report_error(exc, json_mode=json_mode)
 
     if json_mode:
-        print(
-            json.dumps(
-                {
-                    "status": "ok",
-                    "sessions": [session.model_dump(mode="json") for session in sessions],
-                },
-                ensure_ascii=False,
-            )
+        print_json(
+            {
+                "status": "ok",
+                "sessions": [session.model_dump(mode="json") for session in sessions],
+            }
         )
         return 0
 
@@ -93,12 +90,7 @@ def rename_session(
     except (OuroError, FileNotFoundError, RuntimeError, ValueError) as exc:
         return report_error(exc, json_mode=json_mode)
     if json_mode:
-        print(
-            json.dumps(
-                {"status": "ok", "session": result.session.model_dump(mode="json")},
-                ensure_ascii=False,
-            )
-        )
+        print_json({"status": "ok", "session": result.session.model_dump(mode="json")})
     else:
         print(f"Session renamed: {result.session.session_id} -> {result.session.title}")
     return 0
@@ -117,12 +109,7 @@ def set_session_tags(
     except (OuroError, FileNotFoundError, ValueError) as exc:
         return report_error(exc, json_mode=json_mode)
     if json_mode:
-        print(
-            json.dumps(
-                {"status": "ok", "session": result.session.model_dump(mode="json")},
-                ensure_ascii=False,
-            )
-        )
+        print_json({"status": "ok", "session": result.session.model_dump(mode="json")})
     else:
         rendered = ", ".join(result.session.tags) or "none"
         print(f"Session tags: {session_id} -> {rendered}")
@@ -142,12 +129,7 @@ def set_session_approval_mode(
     except (OuroError, FileNotFoundError, ValueError) as exc:
         return report_error(exc, json_mode=json_mode)
     if json_mode:
-        print(
-            json.dumps(
-                {"status": "ok", "session": result.session.model_dump(mode="json")},
-                ensure_ascii=False,
-            )
-        )
+        print_json({"status": "ok", "session": result.session.model_dump(mode="json")})
     else:
         print(f"Session approval mode: {session_id} -> {result.session.approval_mode}")
     return 0
@@ -166,12 +148,7 @@ def set_session_afk_mode(
     except (OuroError, FileNotFoundError, ValueError) as exc:
         return report_error(exc, json_mode=json_mode)
     if json_mode:
-        print(
-            json.dumps(
-                {"status": "ok", "session": result.session.model_dump(mode="json")},
-                ensure_ascii=False,
-            )
-        )
+        print_json({"status": "ok", "session": result.session.model_dump(mode="json")})
     else:
         state = "enabled" if enabled else "disabled"
         print(f"Session AFK mode {state}: {session_id}")
@@ -191,12 +168,7 @@ def archive_session(
     except (OuroError, FileNotFoundError) as exc:
         return report_error(exc, json_mode=json_mode)
     if json_mode:
-        print(
-            json.dumps(
-                {"status": "ok", "session": result.session.model_dump(mode="json")},
-                ensure_ascii=False,
-            )
-        )
+        print_json({"status": "ok", "session": result.session.model_dump(mode="json")})
     else:
         verb = "archived" if archived else "unarchived"
         print(f"Session {verb}: {session_id}")
@@ -216,12 +188,7 @@ def pin_session(
     except (OuroError, FileNotFoundError) as exc:
         return report_error(exc, json_mode=json_mode)
     if json_mode:
-        print(
-            json.dumps(
-                {"status": "ok", "session": result.session.model_dump(mode="json")},
-                ensure_ascii=False,
-            )
-        )
+        print_json({"status": "ok", "session": result.session.model_dump(mode="json")})
     else:
         verb = "pinned" if pinned else "unpinned"
         print(f"Session {verb}: {session_id}")
@@ -241,7 +208,7 @@ def branch_session(
     except (OuroError, FileNotFoundError) as exc:
         return report_error(exc, json_mode=json_mode)
     if json_mode:
-        print(json.dumps({"status": "ok", **result.model_dump(mode="json")}, ensure_ascii=False))
+        print_json({"status": "ok", **result.model_dump(mode="json")})
     else:
         print(f"Session branched: {session_id} -> {result.session.session_id}")
     return 0
@@ -263,19 +230,16 @@ def show_session(
         return report_error(exc, json_mode=json_mode)
 
     if json_mode:
-        print(
-            json.dumps(
-                {
-                    "status": "ok",
-                    "session": snapshot.session.model_dump(mode="json"),
-                    "recent_run": (
-                        snapshot.recent_run.model_dump(mode="json")
-                        if snapshot.recent_run is not None
-                        else None
-                    ),
-                },
-                ensure_ascii=False,
-            )
+        print_json(
+            {
+                "status": "ok",
+                "session": snapshot.session.model_dump(mode="json"),
+                "recent_run": (
+                    snapshot.recent_run.model_dump(mode="json")
+                    if snapshot.recent_run is not None
+                    else None
+                ),
+            }
         )
         return 0
 
@@ -312,15 +276,12 @@ def show_session_summaries(
         return report_error(exc, json_mode=json_mode)
 
     if json_mode:
-        print(
-            json.dumps(
-                {
-                    "status": "ok",
-                    "session_id": session_id,
-                    "summaries": [item.model_dump(mode="json") for item in summaries],
-                },
-                ensure_ascii=False,
-            )
+        print_json(
+            {
+                "status": "ok",
+                "session_id": session_id,
+                "summaries": [item.model_dump(mode="json") for item in summaries],
+            }
         )
     elif not summaries:
         print(f"No summaries for session {session_id}.")
@@ -366,7 +327,7 @@ async def show_session_context(
                     "provider_context": snapshot.provider_context.model_dump(mode="json"),
                 }
             )
-        print(json.dumps(payload, ensure_ascii=False))
+        print_json(payload)
     elif snapshot is not None:
         print(render_context_snapshot(snapshot))
     elif status is not None:
@@ -401,7 +362,7 @@ def remove_session(
                 root_session_id, session_ids = sessions.trash_scope(session_id)
                 if not _confirm_session_removal(root_session_id, session_ids):
                     if json_mode:
-                        print(json.dumps({"status": "cancelled"}, ensure_ascii=False))
+                        print_json({"status": "cancelled"})
                     else:
                         print("Cancelled.")
                     return 0
@@ -425,16 +386,13 @@ def remove_session(
         )
 
     if json_mode:
-        print(
-            json.dumps(
-                {
-                    "status": "ok",
-                    "removed": list(result.session_ids),
-                    "root_session_id": result.session_id,
-                    "trash_id": result.trash_id,
-                },
-                ensure_ascii=False,
-            )
+        print_json(
+            {
+                "status": "ok",
+                "removed": list(result.session_ids),
+                "root_session_id": result.session_id,
+                "trash_id": result.trash_id,
+            }
         )
     else:
         print(
@@ -467,17 +425,14 @@ def list_session_messages(
         return report_error(ouro_exc, json_mode=json_mode)
 
     if json_mode:
-        print(
-            json.dumps(
-                {
-                    "status": "ok",
-                    "messages": [
-                        message_record.model_dump(mode="json") for message_record in page.messages
-                    ],
-                    "next_cursor": page.next_cursor,
-                },
-                ensure_ascii=False,
-            )
+        print_json(
+            {
+                "status": "ok",
+                "messages": [
+                    message_record.model_dump(mode="json") for message_record in page.messages
+                ],
+                "next_cursor": page.next_cursor,
+            }
         )
         return 0
 
@@ -525,25 +480,22 @@ def _print_compaction_result(result: CompactionCommandResult, *, json_mode: bool
             if result.run.status == "aborted"
             else ("skipped" if result.skipped else "ok")
         )
-        print(
-            json.dumps(
-                {
-                    "status": status,
-                    "session_id": result.session.session_id,
-                    "run_id": result.run.run_id,
-                    "skipped": result.skipped,
-                    "compaction_id": compaction_id,
-                    "covered_message_count": covered_count,
-                    "model_provider": compaction.model_provider if compaction else None,
-                    "model_endpoint_id": compaction.model_endpoint_id if compaction else None,
-                    "model_id": compaction.model_id if compaction else None,
-                    "model_route": compaction.metadata.get("model_route") if compaction else None,
-                    "model_fallback_reason": compaction.metadata.get("model_fallback_reason")
-                    if compaction
-                    else None,
-                },
-                ensure_ascii=False,
-            )
+        print_json(
+            {
+                "status": status,
+                "session_id": result.session.session_id,
+                "run_id": result.run.run_id,
+                "skipped": result.skipped,
+                "compaction_id": compaction_id,
+                "covered_message_count": covered_count,
+                "model_provider": compaction.model_provider if compaction else None,
+                "model_endpoint_id": compaction.model_endpoint_id if compaction else None,
+                "model_id": compaction.model_id if compaction else None,
+                "model_route": compaction.metadata.get("model_route") if compaction else None,
+                "model_fallback_reason": compaction.metadata.get("model_fallback_reason")
+                if compaction
+                else None,
+            }
         )
         return 0
 

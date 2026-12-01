@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 
-from ouro.cli.parsers.arguments import _json_object, _output_limit
+from ouro.cli.parsers.arguments import _add_command_options, _json_object, _output_limit
 from ouro.config.provider_models import CONFIGURABLE_PROVIDER_TYPES
 from ouro.config.reasoning import (
     REASONING_EFFORT_PRESETS,
@@ -38,13 +38,11 @@ then create its model route with 'ouro provider endpoint add'.""",
     _add_provider_auth_parser(provider_subparsers)
 
     provider_list_parser = provider_subparsers.add_parser("list", help="List providers")
-    provider_list_parser.add_argument("--home", metavar="HOME", help="Override OURO_HOME")
-    provider_list_parser.add_argument("--json", action="store_true", help="Print JSON")
+    _add_command_options(provider_list_parser)
 
     provider_show_parser = provider_subparsers.add_parser("show", help="Show a provider")
     provider_show_parser.add_argument("provider_id", nargs="?", help="Provider/supplier id")
-    provider_show_parser.add_argument("--home", metavar="HOME", help="Override OURO_HOME")
-    provider_show_parser.add_argument("--json", action="store_true", help="Print JSON")
+    _add_command_options(provider_show_parser)
 
     provider_templates_parser = provider_subparsers.add_parser(
         "templates",
@@ -55,8 +53,7 @@ then create its model route with 'ouro provider endpoint add'.""",
         ),
     )
     provider_templates_parser.add_argument("template_id", nargs="?", help="Template id")
-    provider_templates_parser.add_argument("--home", metavar="HOME", help="Override OURO_HOME")
-    provider_templates_parser.add_argument("--json", action="store_true", help="Print JSON")
+    _add_command_options(provider_templates_parser)
 
     provider_restore_template_parser = provider_subparsers.add_parser(
         "restore-template",
@@ -132,13 +129,11 @@ OURO generates the Provider id. Use 'provider update' for an existing Provider o
 
     provider_use_parser = provider_subparsers.add_parser("use", help="Set default provider")
     provider_use_parser.add_argument("provider_id", help="Provider/supplier id")
-    provider_use_parser.add_argument("--home", metavar="HOME", help="Override OURO_HOME")
-    provider_use_parser.add_argument("--json", action="store_true", help="Print JSON")
+    _add_command_options(provider_use_parser)
 
     provider_remove_parser = provider_subparsers.add_parser("remove", help="Remove a provider")
     provider_remove_parser.add_argument("provider_id", help="Provider/supplier id")
-    provider_remove_parser.add_argument("--home", metavar="HOME", help="Override OURO_HOME")
-    provider_remove_parser.add_argument("--json", action="store_true", help="Print JSON")
+    _add_command_options(provider_remove_parser)
 
     provider_check_parser = provider_subparsers.add_parser(
         "check",
@@ -149,8 +144,7 @@ OURO generates the Provider id. Use 'provider update' for an existing Provider o
         ),
     )
     provider_check_parser.add_argument("provider_id", nargs="?", help="Provider/supplier id")
-    provider_check_parser.add_argument("--home", metavar="HOME", help="Override OURO_HOME")
-    provider_check_parser.add_argument("--json", action="store_true", help="Print JSON")
+    _add_command_options(provider_check_parser)
     _add_provider_args(
         provider_check_parser,
         prefix="provider_check_",
@@ -178,14 +172,12 @@ Use 'ouro provider endpoint add --help' for custom capability and reasoning cont
 
     endpoint_list_parser = endpoint_subparsers.add_parser("list", help="List endpoints")
     endpoint_list_parser.add_argument("provider_id", help="Provider/supplier id")
-    endpoint_list_parser.add_argument("--home", metavar="HOME", help="Override OURO_HOME")
-    endpoint_list_parser.add_argument("--json", action="store_true", help="Print JSON")
+    _add_command_options(endpoint_list_parser)
 
     endpoint_show_parser = endpoint_subparsers.add_parser("show", help="Show an endpoint")
     endpoint_show_parser.add_argument("provider_id", help="Provider/supplier id")
     endpoint_show_parser.add_argument("endpoint_id", nargs="?", help="Endpoint id")
-    endpoint_show_parser.add_argument("--home", metavar="HOME", help="Override OURO_HOME")
-    endpoint_show_parser.add_argument("--json", action="store_true", help="Print JSON")
+    _add_command_options(endpoint_show_parser)
 
     endpoint_add_parser = endpoint_subparsers.add_parser(
         "add",
@@ -239,14 +231,12 @@ contracts are rejected before configuration is written.""",
     endpoint_use_parser = endpoint_subparsers.add_parser("use", help="Set default endpoint")
     endpoint_use_parser.add_argument("provider_id", help="Provider/supplier id")
     endpoint_use_parser.add_argument("endpoint_id", help="Endpoint id")
-    endpoint_use_parser.add_argument("--home", metavar="HOME", help="Override OURO_HOME")
-    endpoint_use_parser.add_argument("--json", action="store_true", help="Print JSON")
+    _add_command_options(endpoint_use_parser)
 
     endpoint_remove_parser = endpoint_subparsers.add_parser("remove", help="Remove an endpoint")
     endpoint_remove_parser.add_argument("provider_id", help="Provider/supplier id")
     endpoint_remove_parser.add_argument("endpoint_id", help="Endpoint id")
-    endpoint_remove_parser.add_argument("--home", metavar="HOME", help="Override OURO_HOME")
-    endpoint_remove_parser.add_argument("--json", action="store_true", help="Print JSON")
+    _add_command_options(endpoint_remove_parser)
 
 
 def _add_endpoint_mutation_args(

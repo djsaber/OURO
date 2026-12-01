@@ -3,9 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
-from dataclasses import dataclass
-from typing import Any
 
 from ouro.core.callbacks import invoke_owned_callback
 from ouro.core.cancellation import AbortSignal
@@ -39,27 +36,12 @@ from ouro.core.session_controls import (
 from ouro.core.system_prompts import SystemPromptFragment, SystemPromptRegistration
 from ouro.plugins.contributions.models import CommandBinding
 from ouro.plugins.harness_calls import bind_context_callback, invoke_plugin_callback
-from ouro.plugins.inprocess.policies import (
-    _adapt_continuation_policy,
-    _adapt_prompt_policy,
-    _adapt_tool_policy,
-    _adapt_turn_policy,
-)
-from ouro.plugins.inprocess.tools import _adapt_tool
 from ouro.plugins.invocation import plugin_invocation
-from ouro.plugins.providers import adapt_provider
 from ouro.plugins.registry import PluginCommand, PluginCommandRequest, PluginCommandResult
-from ouro.plugins.run_drivers import adapt_run_driver
 from ouro.sdk.plugins import v7 as sdk
 
 
-@dataclass(frozen=True)
-class SDKContributionAdapter:
-    attribute: str
-    adapt: Callable[..., Any]
-
-
-def _adapt_observer(
+def adapt_observer(
     contribution: sdk.ObserverContribution, *, owner_id: str
 ) -> ObserverRegistration:
     async def handler(observation: Observation) -> None:
@@ -159,7 +141,7 @@ def _sdk_observation(observation: Observation) -> sdk.Observation:
     raise TypeError(f"unsupported observation: {type(observation).__name__}")
 
 
-def _adapt_command(
+def adapt_command(
     contribution: sdk.CommandContribution | CommandBinding, *, owner_id: str
 ) -> PluginCommand:
     async def handler(request: PluginCommandRequest) -> PluginCommandResult:
@@ -218,7 +200,7 @@ def _adapt_command(
     )
 
 
-def _adapt_session_controller(
+def adapt_session_controller(
     contribution: sdk.SessionControllerContribution,
     *,
     owner_id: str,
@@ -263,7 +245,7 @@ def _adapt_session_controller(
     )
 
 
-def _adapt_context(
+def adapt_context(
     contribution: sdk.ContextContribution, *, owner_id: str
 ) -> ContextProviderRegistration:
     async def handler(call: ContextProviderCall) -> ContextProviderResult:
@@ -312,7 +294,7 @@ def _adapt_context(
     )
 
 
-def _adapt_system_prompt(
+def adapt_system_prompt(
     contribution: sdk.SystemPromptContribution, *, owner_id: str
 ) -> SystemPromptRegistration:
     async def handler(workspace: str | None) -> SystemPromptFragment:
@@ -339,7 +321,7 @@ def _adapt_system_prompt(
     )
 
 
-class _SDKCompactionStrategy:
+class SDKCompactionStrategy:
     def __init__(self, contribution: sdk.CompactionContribution, *, owner_id: str) -> None:
         self._owner_id = owner_id
         self.strategy_id = contribution.id
@@ -403,7 +385,7 @@ class _SDKCompactionCancellationContext:
             await asyncio.sleep(min(self._poll_interval, remaining))
 
 
-class _SDKBackgroundService:
+class SDKBackgroundService:
     def __init__(self, contribution: sdk.BackgroundServiceContribution, *, owner_id: str) -> None:
         del owner_id
         self.service_id = contribution.id
@@ -415,58 +397,3 @@ class _SDKBackgroundService:
 
     async def stop(self) -> None:
         await invoke_owned_callback(self._stop)
-
-
-PROVIDER_SDK_ADAPTER = SDKContributionAdapter("providers", adapt_provider)
-
-
-RUN_DRIVER_SDK_ADAPTER = SDKContributionAdapter("run_drivers", adapt_run_driver)
-
-
-TOOL_SDK_ADAPTER = SDKContributionAdapter("tools", _adapt_tool)
-
-
-OBSERVER_SDK_ADAPTER = SDKContributionAdapter("observers", _adapt_observer)
-
-
-COMMAND_SDK_ADAPTER = SDKContributionAdapter("commands", _adapt_command)
-
-
-CONTEXT_SDK_ADAPTER = SDKContributionAdapter("context_providers", _adapt_context)
-SYSTEM_PROMPT_SDK_ADAPTER = SDKContributionAdapter("system_prompt_providers", _adapt_system_prompt)
-
-
-COMPACTION_SDK_ADAPTER = SDKContributionAdapter(
-    "compaction_strategies",
-    _SDKCompactionStrategy,
-)
-
-
-BACKGROUND_SERVICE_SDK_ADAPTER = SDKContributionAdapter(
-    "background_services",
-    _SDKBackgroundService,
-)
-
-
-CONTINUATION_SDK_ADAPTER = SDKContributionAdapter(
-    "continuation_policies",
-    _adapt_continuation_policy,
-)
-
-
-PROMPT_POLICY_SDK_ADAPTER = SDKContributionAdapter(
-    "prompt_policies",
-    _adapt_prompt_policy,
-)
-
-
-TOOL_POLICY_SDK_ADAPTER = SDKContributionAdapter("tool_policies", _adapt_tool_policy)
-
-
-TURN_POLICY_SDK_ADAPTER = SDKContributionAdapter("turn_policies", _adapt_turn_policy)
-
-
-SESSION_CONTROLLER_SDK_ADAPTER = SDKContributionAdapter(
-    "session_controllers",
-    _adapt_session_controller,
-)

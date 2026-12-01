@@ -31,55 +31,37 @@ class ProviderConfigurationWorkflows:
     def __init__(self, navigation: WorkflowNavigation) -> None:
         self._ui = navigation
 
-    async def _choose_providers(self, *, menu: ChoiceScreen | None = None) -> None:
-        try:
-            catalog = await self._ui.controller().provider_catalog()
-        except Exception as exc:  # noqa: BLE001 - configuration errors are user-visible.
-            self._ui.notify_error(exc, title="Could not load providers")
-            return
-        choices = _provider_catalog_choices(catalog.providers, theme=self._ui.theme())
-        if menu is not None:
-
-            async def refresh_providers() -> tuple[Choice, ...] | None:
-                try:
-                    refreshed = await self._ui.controller().provider_catalog()
-                except Exception as exc:  # noqa: BLE001
-                    self._ui.notify_error(exc, title="Could not load providers")
-                    return None
-                return _provider_catalog_choices(
-                    refreshed.providers,
-                    theme=self._ui.theme(),
-                )
-
-            async def select_provider(provider_id: str) -> tuple[Choice, ...] | None:
-                if provider_id == "add-provider":
-                    await self._add_provider(menu=menu)
-                    return None
+    async def _choose_providers(self, *, menu: ChoiceScreen) -> None:
+        async def refresh_providers() -> tuple[Choice, ...] | None:
+            try:
                 refreshed = await self._ui.controller().provider_catalog()
-                provider = next(
-                    item for item in refreshed.providers if item.provider_id == provider_id
-                )
-                await self._manage_provider(provider, menu=menu)
+            except Exception as exc:  # noqa: BLE001
+                self._ui.notify_error(exc, title="Could not load providers")
                 return None
-
-            menu.push_page(
-                title="PROVIDERS",
-                placeholder="Filter providers…",
-                choices=choices,
-                on_select=select_provider,
-                on_refresh=refresh_providers,
+            return _provider_catalog_choices(
+                refreshed.providers,
+                theme=self._ui.theme(),
             )
+
+        async def select_provider(provider_id: str) -> tuple[Choice, ...] | None:
+            if provider_id == "add-provider":
+                await self._add_provider(menu=menu)
+                return None
+            refreshed = await self._ui.controller().provider_catalog()
+            provider = next(item for item in refreshed.providers if item.provider_id == provider_id)
+            await self._manage_provider(provider, menu=menu)
+            return None
+
+        choices = await refresh_providers()
+        if choices is None:
             return
-        selected = await self._ui.choose(
-            ChoiceScreen(title="PROVIDERS", placeholder="Filter providers…", choices=choices)
+        menu.push_page(
+            title="PROVIDERS",
+            placeholder="Filter providers…",
+            choices=choices,
+            on_select=select_provider,
+            on_refresh=refresh_providers,
         )
-        if selected is None:
-            return
-        if selected == "add-provider":
-            await self._add_provider()
-            return
-        provider = next(item for item in catalog.providers if item.provider_id == selected)
-        await self._manage_provider(provider)
 
     async def _add_provider(self, *, menu: ChoiceScreen | None = None) -> None:
         try:
@@ -176,108 +158,69 @@ class ProviderConfigurationWorkflows:
         self,
         provider: ProviderView,
         *,
-        menu: ChoiceScreen | None = None,
+        menu: ChoiceScreen,
     ) -> None:
         choices = _provider_management_choices(provider, theme=self._ui.theme())
-        if menu is not None:
 
-            async def refresh_provider_actions() -> tuple[Choice, ...] | None:
-                nonlocal provider
-                try:
-                    catalog = await self._ui.controller().provider_catalog()
-                except Exception as exc:  # noqa: BLE001
-                    self._ui.notify_error(exc, title="Could not load providers")
-                    return None
-                refreshed = next(
-                    (
-                        item
-                        for item in catalog.providers
-                        if item.provider_id == provider.provider_id
-                    ),
-                    None,
-                )
-                if refreshed is None:
-                    return ()
-                provider = refreshed
-                return _provider_management_choices(provider, theme=self._ui.theme())
-
-            async def select_action(selected: str) -> tuple[Choice, ...] | None:
-                nonlocal provider
-                if selected == "authentication":
-                    await self._manage_provider_authentication(provider, menu=menu)
-                elif selected == "edit":
-                    await self._edit_provider(provider, menu=menu)
-                elif selected == "update-template":
-                    saved = await self._update_provider_template(provider)
-                    if saved is None:
-                        return None
-                    provider = saved
-                    catalog = await self._ui.controller().provider_catalog()
-                    menu.update_parent_choices(
-                        _provider_catalog_choices(
-                            catalog.providers,
-                            theme=self._ui.theme(),
-                        ),
-                        initial_value=provider.provider_id,
-                    )
-                    return _provider_management_choices(provider, theme=self._ui.theme())
-                elif selected == "toggle":
-                    saved = await self._set_provider_enabled(
-                        provider,
-                        enabled=not provider.enabled,
-                    )
-                    if saved is None:
-                        return None
-                    provider = saved
-                    catalog = await self._ui.controller().provider_catalog()
-                    menu.update_parent_choices(
-                        _provider_catalog_choices(
-                            catalog.providers,
-                            theme=self._ui.theme(),
-                        ),
-                        initial_value=provider.provider_id,
-                    )
-                    return _provider_management_choices(provider, theme=self._ui.theme())
-                elif selected == "endpoints":
-                    await self._choose_endpoints(provider, menu=menu)
-                elif selected == "remove":
-                    if await self._remove_provider(provider, menu=menu):
-                        await menu.pop_page_refreshed()
+        async def refresh_provider_actions() -> tuple[Choice, ...] | None:
+            nonlocal provider
+            try:
+                catalog = await self._ui.controller().provider_catalog()
+            except Exception as exc:  # noqa: BLE001
+                self._ui.notify_error(exc, title="Could not load providers")
                 return None
+            refreshed = next(
+                (item for item in catalog.providers if item.provider_id == provider.provider_id),
+                None,
+            )
+            if refreshed is None:
+                return ()
+            provider = refreshed
+            return _provider_management_choices(provider, theme=self._ui.theme())
 
-            menu.push_page(
-                title=self._ui.theme().inline_separator.join(("PROVIDER", provider.display_name)),
-                placeholder=None,
-                choices=choices,
-                on_select=select_action,
-                on_refresh=refresh_provider_actions,
-            )
-            return
-        selected = await self._ui.choose(
-            ChoiceScreen(
-                title=self._ui.theme().inline_separator.join(("PROVIDER", provider.display_name)),
-                placeholder=None,
-                choices=choices,
-            )
+        async def select_action(selected: str) -> tuple[Choice, ...] | None:
+            nonlocal provider
+            if selected == "authentication":
+                await self._manage_provider_authentication(provider, menu=menu)
+            elif selected == "edit":
+                await self._edit_provider(provider, menu=menu)
+            elif selected in {"update-template", "toggle"}:
+                if selected == "toggle":
+                    saved = await self._set_provider_enabled(provider, enabled=not provider.enabled)
+                else:
+                    saved = await self._update_provider_template(provider)
+                if saved is None:
+                    return None
+                provider = saved
+                catalog = await self._ui.controller().provider_catalog()
+                menu.update_parent_choices(
+                    _provider_catalog_choices(
+                        catalog.providers,
+                        theme=self._ui.theme(),
+                    ),
+                    initial_value=provider.provider_id,
+                )
+                return _provider_management_choices(provider, theme=self._ui.theme())
+            elif selected == "endpoints":
+                await self._choose_endpoints(provider, menu=menu)
+            elif selected == "remove":
+                if await self._remove_provider(provider, menu=menu):
+                    await menu.pop_page_refreshed()
+            return None
+
+        menu.push_page(
+            title=self._ui.theme().inline_separator.join(("PROVIDER", provider.display_name)),
+            placeholder=None,
+            choices=choices,
+            on_select=select_action,
+            on_refresh=refresh_provider_actions,
         )
-        if selected == "authentication":
-            await self._manage_provider_authentication(provider)
-        elif selected == "edit":
-            await self._edit_provider(provider)
-        elif selected == "update-template":
-            await self._update_provider_template(provider)
-        elif selected == "toggle":
-            await self._set_provider_enabled(provider, enabled=not provider.enabled)
-        elif selected == "endpoints":
-            await self._choose_endpoints(provider)
-        elif selected == "remove":
-            await self._remove_provider(provider)
 
     async def _manage_provider_authentication(
         self,
         provider: ProviderView,
         *,
-        menu: ChoiceScreen | None = None,
+        menu: ChoiceScreen,
     ) -> None:
         try:
             service = self._ui.controller().provider_auth()
@@ -293,17 +236,13 @@ class ProviderConfigurationWorkflows:
         screen = ProviderAuthenticationScreen(
             service, provider.provider_id, provider_names=provider_names, theme=self._ui.theme()
         )
-        if menu is not None:
-            await menu.open_child(screen)
-        else:
-            await screen.prepare()
-            await self._ui.choose(screen)
+        await menu.open_child(screen)
 
     async def _edit_provider(
         self,
         provider: ProviderView,
         *,
-        menu: ChoiceScreen | None = None,
+        menu: ChoiceScreen,
     ) -> None:
         try:
             templates = await self._ui.controller().provider_templates()
@@ -316,7 +255,7 @@ class ProviderConfigurationWorkflows:
             existing=provider,
             theme=self._ui.theme(),
         )
-        draft = await (menu.open_child(screen) if menu is not None else self._ui.choose(screen))
+        draft = await menu.open_child(screen)
         if draft is None:
             return
         provider_draft = cast(TuiProviderConfiguration, draft)
@@ -374,7 +313,7 @@ class ProviderConfigurationWorkflows:
         self,
         provider: ProviderView,
         *,
-        menu: ChoiceScreen | None = None,
+        menu: ChoiceScreen,
     ) -> bool:
         if provider.default:
             return False
@@ -385,7 +324,7 @@ class ProviderConfigurationWorkflows:
             ),
             confirm_label="Delete",
         )
-        selected = await (menu.open_child(screen) if menu is not None else self._ui.choose(screen))
+        selected = await menu.open_child(screen)
         if not ConfirmationScreen.confirmed(selected):
             return False
         try:
@@ -413,7 +352,7 @@ class ProviderConfigurationWorkflows:
         self,
         action: str,
         *,
-        menu: ChoiceScreen | None = None,
+        menu: ChoiceScreen,
     ) -> None:
         if action not in {"list", "add", "use"}:
             self._ui.notify_error(f"Unknown endpoint action: {action}")
@@ -427,155 +366,92 @@ class ProviderConfigurationWorkflows:
             providers = _sorted_providers(catalog.providers)
             if not providers:
                 return
-            if menu is not None:
-                providers_by_id = {provider.provider_id: provider for provider in providers}
+            providers_by_id = {provider.provider_id: provider for provider in providers}
 
-                async def refresh_provider_choices() -> tuple[Choice, ...] | None:
-                    try:
-                        refreshed = await self._ui.controller().provider_catalog()
-                    except Exception as exc:  # noqa: BLE001
-                        self._ui.notify_error(exc, title="Could not load providers")
-                        return None
-                    providers_by_id.clear()
-                    providers_by_id.update(
-                        {provider.provider_id: provider for provider in refreshed.providers}
-                    )
-                    return tuple(
-                        _provider_choice(provider, theme=self._ui.theme())
-                        for provider in _sorted_providers(tuple(providers_by_id.values()))
-                    )
-
-                async def select_provider(provider_id: str) -> tuple[Choice, ...] | None:
-                    await self._edit_endpoint(
-                        providers_by_id[provider_id],
-                        None,
-                        menu=menu,
-                    )
+            async def refresh_provider_choices() -> tuple[Choice, ...] | None:
+                try:
+                    refreshed = await self._ui.controller().provider_catalog()
+                except Exception as exc:  # noqa: BLE001
+                    self._ui.notify_error(exc, title="Could not load providers")
                     return None
+                providers_by_id.clear()
+                providers_by_id.update(
+                    {provider.provider_id: provider for provider in refreshed.providers}
+                )
+                return tuple(
+                    _provider_choice(provider, theme=self._ui.theme())
+                    for provider in _sorted_providers(tuple(providers_by_id.values()))
+                )
 
-                menu.push_page(
-                    title=self._ui.theme().inline_separator.join(("ADD ENDPOINT", "PROVIDER")),
-                    placeholder="Choose a provider…",
-                    choices=tuple(
-                        _provider_choice(provider, theme=self._ui.theme()) for provider in providers
-                    ),
-                    on_select=select_provider,
-                    on_refresh=refresh_provider_choices,
+            async def select_provider(provider_id: str) -> tuple[Choice, ...] | None:
+                await self._edit_endpoint(
+                    providers_by_id[provider_id],
+                    None,
+                    menu=menu,
                 )
-                return
-            provider_id = await self._ui.choose(
-                ChoiceScreen(
-                    title=self._ui.theme().inline_separator.join(("ADD ENDPOINT", "PROVIDER")),
-                    placeholder="Choose a provider…",
-                    choices=tuple(
-                        _provider_choice(provider, theme=self._ui.theme()) for provider in providers
-                    ),
-                )
+                return None
+
+            menu.push_page(
+                title=self._ui.theme().inline_separator.join(("ADD ENDPOINT", "PROVIDER")),
+                placeholder="Choose a provider…",
+                choices=tuple(
+                    _provider_choice(provider, theme=self._ui.theme()) for provider in providers
+                ),
+                on_select=select_provider,
+                on_refresh=refresh_provider_choices,
             )
-            if provider_id is None:
-                return
-            provider = next(item for item in providers if item.provider_id == provider_id)
-            await self._edit_endpoint(provider, None)
             return
 
         routes = _endpoint_routes(catalog.providers)
         if not routes:
             return
-        default_endpoint = _global_default_endpoint(catalog.providers)
-        selected_endpoint = await self._ui.controller().selected_model_key()
-        choices = tuple(
-            _endpoint_route_choice(
-                provider,
-                endpoint,
-                default_endpoint=default_endpoint,
-                selected_endpoint=selected_endpoint,
-                theme=self._ui.theme(),
+
+        async def route_choices(providers: list[ProviderView]) -> tuple[Choice, ...]:
+            default_endpoint = _global_default_endpoint(providers)
+            selected_endpoint = await self._ui.controller().selected_model_key()
+            return tuple(
+                _endpoint_route_choice(
+                    provider,
+                    endpoint,
+                    default_endpoint=default_endpoint,
+                    selected_endpoint=selected_endpoint,
+                    theme=self._ui.theme(),
+                )
+                for provider, endpoint in routes.values()
             )
-            for provider, endpoint in routes.values()
-        )
 
         async def refresh_routes() -> tuple[Choice, ...] | None:
+            nonlocal routes
             try:
                 refreshed = await self._ui.controller().provider_catalog()
             except Exception as exc:  # noqa: BLE001
                 self._ui.notify_error(exc, title="Could not load model endpoints")
                 return None
-            routes.clear()
-            routes.update(_endpoint_routes(refreshed.providers))
-            default_endpoint = _global_default_endpoint(refreshed.providers)
-            selected_endpoint = await self._ui.controller().selected_model_key()
-            return tuple(
-                _endpoint_route_choice(
-                    item,
-                    candidate,
-                    default_endpoint=default_endpoint,
-                    selected_endpoint=selected_endpoint,
-                    theme=self._ui.theme(),
-                )
-                for item, candidate in routes.values()
-            )
+            routes = _endpoint_routes(refreshed.providers)
+            return await route_choices(refreshed.providers)
 
-        if action == "use":
-
-            async def set_default_route(route: str) -> tuple[Choice, ...] | None:
-                provider, endpoint = routes[route]
-                if not await self._use_endpoint(provider.provider_id, endpoint.endpoint_id):
-                    return None
-                return await refresh_routes()
-
-            if menu is not None:
-                menu.push_page(
-                    title="SET DEFAULT ENDPOINT",
-                    placeholder="Filter endpoints…",
-                    choices=choices,
-                    on_select=set_default_route,
-                    on_refresh=refresh_routes,
-                )
+        async def select_route(route: str) -> tuple[Choice, ...] | None:
+            provider, endpoint = routes[route]
+            if action == "use":
+                if await self._use_endpoint(provider.provider_id, endpoint.endpoint_id):
+                    return await refresh_routes()
             else:
-                await self._ui.choose(
-                    ChoiceScreen(
-                        title="SET DEFAULT ENDPOINT",
-                        placeholder="Filter endpoints…",
-                        choices=choices,
-                        on_select=set_default_route,
-                        on_refresh=refresh_routes,
-                    )
-                )
-            return
-
-        if menu is not None:
-
-            async def select_route(route: str) -> tuple[Choice, ...] | None:
-                provider, endpoint = routes[route]
                 await self._manage_endpoint(provider, endpoint, menu=menu)
-                return None
+            return None
 
-            menu.push_page(
-                title="ENDPOINTS",
-                placeholder="Filter endpoints…",
-                choices=choices,
-                on_select=select_route,
-                on_refresh=refresh_routes,
-            )
-            return
-
-        route = await self._ui.choose(
-            ChoiceScreen(
-                title="ENDPOINTS",
-                placeholder="Filter endpoints…",
-                choices=choices,
-            )
+        menu.push_page(
+            title="SET DEFAULT ENDPOINT" if action == "use" else "ENDPOINTS",
+            placeholder="Filter endpoints…",
+            choices=await route_choices(catalog.providers),
+            on_select=select_route,
+            on_refresh=refresh_routes,
         )
-        if route is None:
-            return
-        provider, endpoint = routes[route]
-        await self._manage_endpoint(provider, endpoint)
 
     async def _choose_endpoints(
         self,
         provider: ProviderView,
         *,
-        menu: ChoiceScreen | None = None,
+        menu: ChoiceScreen,
     ) -> None:
         try:
             catalog = await self._ui.controller().provider_endpoints(provider.provider_id)
@@ -590,174 +466,131 @@ class ProviderConfigurationWorkflows:
             include_add=True,
             theme=self._ui.theme(),
         )
-        if menu is not None:
-            endpoints = {endpoint.endpoint_id: endpoint for endpoint in candidates}
+        endpoints = {endpoint.endpoint_id: endpoint for endpoint in candidates}
 
-            async def refresh_endpoints() -> tuple[Choice, ...] | None:
-                nonlocal provider
-                try:
-                    refreshed = await self._ui.controller().provider_catalog()
-                except Exception as exc:  # noqa: BLE001
-                    self._ui.notify_error(exc, title="Could not load model endpoints")
-                    return None
-                current_provider = next(
-                    (
-                        item
-                        for item in refreshed.providers
-                        if item.provider_id == provider.provider_id
-                    ),
-                    None,
-                )
-                if current_provider is None:
-                    return ()
-                provider = current_provider
-                refreshed_candidates = _sorted_endpoints(provider.endpoints)
-                endpoints.clear()
-                endpoints.update(
-                    {endpoint.endpoint_id: endpoint for endpoint in refreshed_candidates}
-                )
-                return _provider_endpoint_choices(
-                    provider,
-                    refreshed_candidates,
-                    selected_endpoint=await self._ui.controller().selected_model_key(),
-                    include_add=True,
-                    theme=self._ui.theme(),
-                )
-
-            async def select_endpoint(endpoint_id: str) -> tuple[Choice, ...] | None:
-                if endpoint_id == "add-endpoint":
-                    await self._edit_endpoint(provider, None, menu=menu)
-                    return await refresh_endpoints()
-                endpoint = endpoints[endpoint_id]
-                await self._manage_endpoint(provider, endpoint, menu=menu)
+        async def refresh_endpoints() -> tuple[Choice, ...] | None:
+            nonlocal provider
+            try:
+                refreshed = await self._ui.controller().provider_catalog()
+            except Exception as exc:  # noqa: BLE001
+                self._ui.notify_error(exc, title="Could not load model endpoints")
                 return None
+            current_provider = next(
+                (item for item in refreshed.providers if item.provider_id == provider.provider_id),
+                None,
+            )
+            if current_provider is None:
+                return ()
+            provider = current_provider
+            refreshed_candidates = _sorted_endpoints(provider.endpoints)
+            endpoints.clear()
+            endpoints.update({endpoint.endpoint_id: endpoint for endpoint in refreshed_candidates})
+            return _provider_endpoint_choices(
+                provider,
+                refreshed_candidates,
+                selected_endpoint=await self._ui.controller().selected_model_key(),
+                include_add=True,
+                theme=self._ui.theme(),
+            )
 
-            menu.push_page(
-                title=self._ui.theme().inline_separator.join(("ENDPOINTS", provider.display_name)),
-                placeholder="Filter endpoints…",
-                choices=choices,
-                on_select=select_endpoint,
-                on_refresh=refresh_endpoints,
-            )
-            return
-        selected = await self._ui.choose(
-            ChoiceScreen(
-                title=self._ui.theme().inline_separator.join(("ENDPOINTS", provider.display_name)),
-                placeholder="Filter endpoints…",
-                choices=choices,
-            )
+        async def select_endpoint(endpoint_id: str) -> tuple[Choice, ...] | None:
+            if endpoint_id == "add-endpoint":
+                await self._edit_endpoint(provider, None, menu=menu)
+                return await refresh_endpoints()
+            endpoint = endpoints[endpoint_id]
+            await self._manage_endpoint(provider, endpoint, menu=menu)
+            return None
+
+        menu.push_page(
+            title=self._ui.theme().inline_separator.join(("ENDPOINTS", provider.display_name)),
+            placeholder="Filter endpoints…",
+            choices=choices,
+            on_select=select_endpoint,
+            on_refresh=refresh_endpoints,
         )
-        if selected is None:
-            return
-        if selected == "add-endpoint":
-            await self._edit_endpoint(provider, None)
-            return
-        endpoint = next(item for item in candidates if item.endpoint_id == selected)
-        await self._manage_endpoint(provider, endpoint)
 
     async def _manage_endpoint(
         self,
         provider: ProviderView,
         endpoint: ProviderEndpointView,
         *,
-        menu: ChoiceScreen | None = None,
+        menu: ChoiceScreen,
     ) -> None:
         choices = _endpoint_management_choices(
             provider,
             endpoint,
             theme=self._ui.theme(),
         )
-        if menu is not None:
 
-            async def refresh_endpoint_actions() -> tuple[Choice, ...] | None:
-                nonlocal provider, endpoint
-                try:
-                    catalog = await self._ui.controller().provider_catalog()
-                except Exception as exc:  # noqa: BLE001
-                    self._ui.notify_error(exc, title="Could not load model endpoints")
-                    return None
-                refreshed_provider = next(
-                    (
-                        item
-                        for item in catalog.providers
-                        if item.provider_id == provider.provider_id
-                    ),
-                    None,
-                )
-                if refreshed_provider is None:
-                    return ()
-                refreshed_endpoint = next(
-                    (
-                        item
-                        for item in refreshed_provider.endpoints
-                        if item.endpoint_id == endpoint.endpoint_id
-                    ),
-                    None,
-                )
-                if refreshed_endpoint is None:
-                    return ()
-                provider = refreshed_provider
-                endpoint = refreshed_endpoint
-                return _endpoint_management_choices(
+        async def refresh_endpoint_actions() -> tuple[Choice, ...] | None:
+            nonlocal provider, endpoint
+            try:
+                catalog = await self._ui.controller().provider_catalog()
+            except Exception as exc:  # noqa: BLE001
+                self._ui.notify_error(exc, title="Could not load model endpoints")
+                return None
+            refreshed_provider = next(
+                (item for item in catalog.providers if item.provider_id == provider.provider_id),
+                None,
+            )
+            if refreshed_provider is None:
+                return ()
+            refreshed_endpoint = next(
+                (
+                    item
+                    for item in refreshed_provider.endpoints
+                    if item.endpoint_id == endpoint.endpoint_id
+                ),
+                None,
+            )
+            if refreshed_endpoint is None:
+                return ()
+            provider = refreshed_provider
+            endpoint = refreshed_endpoint
+            return _endpoint_management_choices(
+                provider,
+                endpoint,
+                theme=self._ui.theme(),
+            )
+
+        async def select_action(selected: str) -> tuple[Choice, ...] | None:
+            if selected == "edit":
+                await self._edit_endpoint(provider, endpoint, menu=menu)
+            elif selected == "use":
+                if await self._use_endpoint(provider.provider_id, endpoint.endpoint_id):
+                    return await refresh_endpoint_actions()
+            elif selected == "remove":
+                if await self._remove_endpoint(
                     provider,
                     endpoint,
-                    theme=self._ui.theme(),
-                )
+                    menu=menu,
+                ):
+                    await menu.pop_page_refreshed()
+            return None
 
-            async def select_action(selected: str) -> tuple[Choice, ...] | None:
-                if selected == "edit":
-                    await self._edit_endpoint(provider, endpoint, menu=menu)
-                elif selected == "use":
-                    if await self._use_endpoint(provider.provider_id, endpoint.endpoint_id):
-                        return await refresh_endpoint_actions()
-                elif selected == "remove":
-                    if await self._remove_endpoint(
-                        provider,
-                        endpoint,
-                        menu=menu,
-                    ):
-                        await menu.pop_page_refreshed()
-                return None
-
-            menu.push_page(
-                title=self._ui.theme().inline_separator.join(
-                    ("ENDPOINT", endpoint.display_name or endpoint.model_id)
-                ),
-                placeholder=None,
-                choices=choices,
-                on_select=select_action,
-                on_refresh=refresh_endpoint_actions,
-            )
-            return
-        selected = await self._ui.choose(
-            ChoiceScreen(
-                title=self._ui.theme().inline_separator.join(
-                    ("ENDPOINT", endpoint.display_name or endpoint.model_id)
-                ),
-                placeholder=None,
-                choices=choices,
-            )
+        menu.push_page(
+            title=self._ui.theme().inline_separator.join(
+                ("ENDPOINT", endpoint.display_name or endpoint.model_id)
+            ),
+            placeholder=None,
+            choices=choices,
+            on_select=select_action,
+            on_refresh=refresh_endpoint_actions,
         )
-        if selected == "edit":
-            await self._edit_endpoint(provider, endpoint)
-        elif selected == "use":
-            await self._use_endpoint(provider.provider_id, endpoint.endpoint_id)
-        elif selected == "remove":
-            await self._remove_endpoint(provider, endpoint)
 
     async def _edit_endpoint(
         self,
         provider: ProviderView,
         existing: ProviderEndpointView | None,
         *,
-        menu: ChoiceScreen | None = None,
+        menu: ChoiceScreen,
     ) -> None:
         screen = EndpointConfigurationScreen(
             provider,
             existing=existing,
             theme=self._ui.theme(),
         )
-        draft = await (menu.open_child(screen) if menu is not None else self._ui.choose(screen))
+        draft = await menu.open_child(screen)
         if draft is None:
             return
         endpoint_draft = cast(TuiEndpointConfiguration, draft)
@@ -794,7 +627,7 @@ class ProviderConfigurationWorkflows:
         provider: ProviderView,
         endpoint: ProviderEndpointView,
         *,
-        menu: ChoiceScreen | None = None,
+        menu: ChoiceScreen,
     ) -> bool:
         if _is_global_default_endpoint(provider, endpoint):
             return False
@@ -804,7 +637,7 @@ class ProviderConfigurationWorkflows:
             message=f"Delete {endpoint_label} from {provider.display_name}?",
             confirm_label="Delete",
         )
-        selected = await (menu.open_child(screen) if menu is not None else self._ui.choose(screen))
+        selected = await menu.open_child(screen)
         if not ConfirmationScreen.confirmed(selected):
             return False
         try:

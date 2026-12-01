@@ -12,7 +12,7 @@ from ouro.tui.features.tasks.screens import (
     TASK_STATUS_LABELS,
     TaskConfigurationScreen,
 )
-from ouro.tui.menus.choice import ChoiceScreen
+from ouro.tui.menus.choice import ChoiceScreen, open_navigation_menu
 from ouro.tui.menus.confirmation import ConfirmationScreen
 from ouro.tui.menus.models import Choice
 from ouro.tui.menus.workflows import WorkflowNavigation
@@ -37,7 +37,6 @@ class TaskManagementWorkflows:
         self, *, menu: ChoiceScreen | None = None, switch: bool = False
     ) -> None:
         revision = menu.page_revision if menu is not None else None
-        task_menu: ChoiceScreen
         offset = 0
 
         async def choices() -> tuple[Choice, ...]:
@@ -80,35 +79,22 @@ class TaskManagementWorkflows:
         except Exception as exc:
             self._ui.notify_error(exc, title="Could not load tasks")
             return
-        if menu is not None:
-            if not menu.is_attached or menu.page_revision != revision:
-                return
-            task_menu = menu
-            navigate = menu.switch_page if switch else menu.push_page
-            navigate(
-                navigation_id="tasks",
-                retain_for_switching=True,
-                title="Tasks",
-                placeholder="Filter tasks…",
-                choices=rows,
-                on_select=select,
-                on_refresh=choices,
-            )
-        else:
-            task_menu = ChoiceScreen(
-                navigation_id="tasks",
-                retain_for_switching=True,
-                title="Tasks",
-                placeholder="Filter tasks…",
-                choices=rows,
-                on_select=select,
-                on_refresh=choices,
-            )
-            self._ui.show(task_menu)
+        if menu is not None and (not menu.is_attached or menu.page_revision != revision):
+            return
+        task_menu = open_navigation_menu(
+            self._ui.show,
+            menu,
+            switch=switch,
+            navigation_id="tasks",
+            retain_for_switching=True,
+            title="Tasks",
+            placeholder="Filter tasks…",
+            choices=rows,
+            on_select=select,
+            on_refresh=choices,
+        )
 
-    async def _edit_task(
-        self, task: TaskRecord | None, *, menu: ChoiceScreen | None = None
-    ) -> None:
+    async def _edit_task(self, task: TaskRecord | None, *, menu: ChoiceScreen) -> None:
         try:
             plugin_task = task is not None and isinstance(
                 task.configuration.target, PluginTaskTarget
@@ -130,7 +116,7 @@ class TaskManagementWorkflows:
                 system_default_model=system_default_model,
                 configuration=task.configuration if task else None,
             )
-            draft = await (menu.open_child(screen) if menu is not None else self._ui.choose(screen))
+            draft = await menu.open_child(screen)
             if draft is None:
                 return
             await self._ui.controller().save_task(cast(TaskConfiguration, draft), existing=task)

@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-import json
 import sys
 from pathlib import Path
 from typing import Any
 
 from ouro.cli.errors import report_error
+from ouro.cli.output import print_json
 from ouro.core.errors import OuroError
 from ouro.local_configuration import build_local_configuration
 from ouro.mcp import MCPServerConfigUpdate
@@ -23,11 +23,7 @@ def list_mcp_configs(
 
     servers = [config.model_dump(mode="json") for config in snapshot.servers]
     if json_mode:
-        _print_json(
-            status="ok",
-            config_path=snapshot.config_path,
-            servers=servers,
-        )
+        print_json({"status": "ok", "config_path": snapshot.config_path, "servers": servers})
         return 0
 
     lines = ["MCP servers:"]
@@ -58,11 +54,7 @@ def show_mcp_config(
 
     public = config.model_dump(mode="json")
     if json_mode:
-        _print_json(
-            status="ok",
-            config_path=str(facade.mcp.config_path),
-            server=public,
-        )
+        print_json({"status": "ok", "config_path": str(facade.mcp.config_path), "server": public})
         return 0
 
     target = public["command"] if public["transport"] == "stdio" else public["url"]
@@ -99,11 +91,7 @@ def set_mcp_config(
 
     public = config.model_dump(mode="json")
     if json_mode:
-        _print_json(
-            status="ok",
-            config_path=str(facade.mcp.config_path),
-            server=public,
-        )
+        print_json({"status": "ok", "config_path": str(facade.mcp.config_path), "server": public})
         return 0
     print(f"MCP server saved: {config.name}")
     return 0
@@ -123,11 +111,7 @@ def remove_mcp_config(
         return report_error(exc, json_mode=json_mode)
 
     if json_mode:
-        _print_json(
-            status="ok",
-            config_path=catalog.config_path,
-            removed=server_name,
-        )
+        print_json({"status": "ok", "config_path": catalog.config_path, "removed": server_name})
         return 0
     print(f"MCP server removed: {server_name}")
     return 0
@@ -160,7 +144,7 @@ async def check_mcp_connection(
     }
 
     if json_mode:
-        print(json.dumps(result, ensure_ascii=False))
+        print_json(result)
     elif result["status"] == "ok":
         info = result["server_info"]
         implementation_name = info["name"] if isinstance(info, dict) else config.name
@@ -168,7 +152,3 @@ async def check_mcp_connection(
     else:
         print(f"MCP check failed: {server_name} - {result['error']}", file=sys.stderr)
     return 0 if result["status"] == "ok" else 3
-
-
-def _print_json(**payload: Any) -> None:
-    print(json.dumps(payload, ensure_ascii=False))

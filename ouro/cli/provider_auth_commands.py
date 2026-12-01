@@ -2,13 +2,13 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import json
 import sys
 import webbrowser
 
 from ouro.application.contracts.provider_auth import CredentialView, LoginChallenge, LoginOperation
 from ouro.application.provider_auth.service import AuthError, ProviderAuthService
 from ouro.cli.errors import error_exit_code
+from ouro.cli.output import print_json
 from ouro.core.errors import ConfigError, OuroError
 from ouro.local_application import open_local_provider_auth
 
@@ -23,7 +23,7 @@ async def run_provider_auth_command(args: argparse.Namespace) -> int:
     except OuroError as error:
         return _print_error(error, json_mode=args.json)
     if args.json:
-        print(json.dumps(payload, ensure_ascii=False))
+        print_json(payload)
     else:
         print(text, file=sys.stdout if code == 0 else sys.stderr)
     return code
@@ -151,7 +151,7 @@ def _print_error(error: OuroError, *, json_mode: bool) -> int:
     if isinstance(error, AuthError):
         payload["error_code"] = error.code
     if json_mode:
-        print(json.dumps(payload, ensure_ascii=False))
+        print_json(payload)
     else:
         print(f"Error: {error}", file=sys.stderr)
     return code

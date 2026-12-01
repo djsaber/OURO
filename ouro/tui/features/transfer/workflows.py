@@ -371,19 +371,17 @@ class DataTransferWorkflow:
             return
         self.open("export", "sessions", current_session_id=session_id)
 
-    def choose(self, *, menu: ChoiceScreen | None = None) -> None:
-        picker: ChoiceScreen
-
+    def choose(self, *, menu: ChoiceScreen) -> None:
         async def select_action(selected: str) -> None:
             action = cast(TransferAction, selected)
             if action == "import":
-                self.open("import", None, menu=picker)
+                self.open("import", None, menu=menu)
                 return
 
             async def select_kind(kind: str) -> None:
-                self.open(action, cast(DataKind, kind), menu=picker)
+                self.open(action, cast(DataKind, kind), menu=menu)
 
-            picker.push_page(
+            menu.push_page(
                 title=f"{action.upper()} DATA",
                 placeholder=None,
                 choices=tuple(Choice(kind, TRANSFER_KIND_LABELS[kind]) for kind in DATA_KINDS),
@@ -391,22 +389,12 @@ class DataTransferWorkflow:
             )
 
         choices = (Choice("import", "Import data"), Choice("export", "Export data"))
-        if menu is not None:
-            picker = menu
-            picker.push_page(
-                title="DATA",
-                placeholder=None,
-                choices=choices,
-                on_select=select_action,
-            )
-        else:
-            picker = ChoiceScreen(
-                title="DATA",
-                placeholder=None,
-                choices=choices,
-                on_select=select_action,
-            )
-            self._show(picker)
+        menu.push_page(
+            title="DATA",
+            placeholder=None,
+            choices=choices,
+            on_select=select_action,
+        )
 
     def open(
         self,

@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import Unpack
 
 from ouro.cli.errors import report_error
+from ouro.cli.output import print_json
 from ouro.config import QueuedInputConsumptionMode
 from ouro.config.compaction import CompactionRequestChanges
 from ouro.core.agents import ExecutionMode
@@ -42,14 +42,11 @@ def show_permissions_config(
         return report_error(exc, json_mode=json_mode)
 
     if json_mode:
-        print(
-            json.dumps(
-                {
-                    "status": "ok",
-                    **config.model_dump(exclude={"change"}),
-                },
-                ensure_ascii=False,
-            )
+        print_json(
+            {
+                "status": "ok",
+                **config.model_dump(exclude={"change"}),
+            }
         )
         return 0
 
@@ -102,15 +99,12 @@ def show_skill_discovery_config(
 
     public = config.model_dump(exclude={"config_path", "change"})
     if json_mode:
-        print(
-            json.dumps(
-                {
-                    "status": "ok",
-                    "config_path": config.config_path,
-                    "skills": public,
-                },
-                ensure_ascii=False,
-            )
+        print_json(
+            {
+                "status": "ok",
+                "config_path": config.config_path,
+                "skills": public,
+            }
         )
         return 0
 
@@ -165,15 +159,12 @@ def show_compaction_config(
 
     public = config.model_dump(exclude={"config_path", "change"}, exclude_none=True)
     if json_mode:
-        print(
-            json.dumps(
-                {
-                    "status": "ok",
-                    "config_path": config.config_path,
-                    "compaction": public,
-                },
-                ensure_ascii=False,
-            )
+        print_json(
+            {
+                "status": "ok",
+                "config_path": config.config_path,
+                "compaction": public,
+            }
         )
         return 0
 
@@ -226,15 +217,12 @@ def show_tool_execution_config(
 
     public = config.model_dump(exclude={"config_path", "change"})
     if json_mode:
-        print(
-            json.dumps(
-                {
-                    "status": "ok",
-                    "config_path": config.config_path,
-                    "tool_execution": public,
-                },
-                ensure_ascii=False,
-            )
+        print_json(
+            {
+                "status": "ok",
+                "config_path": config.config_path,
+                "tool_execution": public,
+            }
         )
         return 0
     print(
@@ -268,15 +256,12 @@ def show_queued_input_config(
 
     public = config.model_dump(exclude={"config_path", "change"})
     if json_mode:
-        print(
-            json.dumps(
-                {
-                    "status": "ok",
-                    "config_path": config.config_path,
-                    "queued_inputs": public,
-                },
-                ensure_ascii=False,
-            )
+        print_json(
+            {
+                "status": "ok",
+                "config_path": config.config_path,
+                "queued_inputs": public,
+            }
         )
         return 0
     print(
@@ -327,15 +312,12 @@ def show_run_budget_config(
 
     public = policy.model_dump(exclude={"config_path", "change"}, exclude_none=True)
     if json_mode:
-        print(
-            json.dumps(
-                {
-                    "status": "ok",
-                    "config_path": policy.config_path,
-                    "run_budget": public,
-                },
-                ensure_ascii=False,
-            )
+        print_json(
+            {
+                "status": "ok",
+                "config_path": policy.config_path,
+                "run_budget": public,
+            }
         )
         return 0
     print(
@@ -403,18 +385,15 @@ def show_agent_runtime_config(
 
     public = config.model_dump(exclude={"config_path", "change"}, exclude_none=True)
     if json_mode:
-        print(
-            json.dumps(
-                {
-                    "status": "ok",
-                    "config_path": config.config_path,
-                    "agents": public,
-                    "change": (
-                        config.change.model_dump(mode="json") if config.change is not None else None
-                    ),
-                },
-                ensure_ascii=False,
-            )
+        print_json(
+            {
+                "status": "ok",
+                "config_path": config.config_path,
+                "agents": public,
+                "change": (
+                    config.change.model_dump(mode="json") if config.change is not None else None
+                ),
+            }
         )
         return 0
     print(

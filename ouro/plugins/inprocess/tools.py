@@ -21,7 +21,7 @@ from ouro.tools import (
 )
 
 
-def _adapt_tool(contribution: sdk.ToolContribution, *, owner_id: str) -> Tool:
+def adapt_tool(contribution: sdk.ToolContribution, *, owner_id: str) -> Tool:
     execute_callback = bind_context_callback(contribution.handler)
     resume_callback = (
         bind_context_callback(contribution.resume_handler)

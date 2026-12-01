@@ -1,0 +1,156 @@
+"""Record operations shared by the two native Session backends."""
+
+from __future__ import annotations
+
+import re
+import sqlite3
+from abc import abstractmethod
+from contextlib import AbstractContextManager
+
+from ouro.core.compaction import CompactionRecord
+from ouro.core.context_snapshots import ModelRequestHeader
+from ouro.core.inputs import InputRecord, InputState
+from ouro.core.message_frames import MessageTruncation
+from ouro.core.messages import MessageRecord
+from ouro.core.resources import SessionResourceReference
+from ouro.core.session_commits import SessionCommit, SessionCommitConflict, SessionCommitStep
+from ouro.core.session_extensions import SessionExtensionStateRecord
+from ouro.core.session_ports import SessionRepository
+from ouro.core.state import RunRequestCounts, SessionRecord
+from ouro.core.tool_batches import ToolCallState
+from ouro.core.tool_facts import ToolCallIdentity, ToolCallRecord, ToolCallStart
+from ouro.sessions import sqlite_facts, sqlite_resources
+from ouro.sessions.sqlite_inputs import read_input, read_state
+from ouro.sessions.sqlite_requests import read_latest_header, read_request_header
+from ouro.sessions.sqlite_runs import read_request_counts
+
+RECORD_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}\Z")
+
+
+class NativeSessionRecords(SessionRepository):
+    """Compose atomic Session writes and read the native fact tables."""
+
+    @abstractmethod
+    def _record_connection(self, session_id: str) -> AbstractContextManager[sqlite3.Connection]:
+        """Open a consistent fact reader and require the Session to exist."""
+        ...
+
+    def create_session(self, session: SessionRecord) -> None:
+        self.create_session_snapshot(session, [])
+
+    def save_session(self, session: SessionRecord) -> None:
+        with self.session_mutation(session.session_id):
+            current = self.load_session_record(session.session_id)
+            if session.history_epoch != current.history_epoch:
+                raise SessionCommitConflict("Session history changed; stale Session write rejected")
+            state = self.load_harness(session.session_id, current.harness_version).state
+            self.commit_session(SessionCommit.for_session_update(current, session, state))
+
+    def append_message(self, message: MessageRecord) -> None:
+        self.append_messages([message])
+
+    def append_messages(self, messages: list[MessageRecord]) -> None:
+        if not messages:
+            return
+        with self.session_mutation(messages[0].session_id):
+            current = self.load_session_record(messages[0].session_id)
+            result = self.commit_session(
+                SessionCommit(
+                    before=current,
+                    steps=tuple(SessionCommitStep(message=item) for item in messages),
+                )
+            )
+            for supplied, stored in zip(messages, result.messages, strict=True):
+                supplied.sequence = stored.sequence
+                supplied.before_harness_version = stored.before_harness_version
+
+    def truncate_messages(
+        self, session_id: str, *, before_message_id: str, expected_last_message_id: str
+    ) -> MessageTruncation:
+        with self.session_mutation(session_id):
+            current = self.load_session_record(session_id)
+            if current.last_message_id != expected_last_message_id:
+                raise SessionCommitConflict("session history changed; reload before truncating")
+            result = self.commit_session(
+                SessionCommit(before=current, before_message_id=before_message_id)
+            )
+            assert result.truncation is not None
+            return result.truncation
+
+    def load_active_compaction(self, session_id: str) -> CompactionRecord | None:
+        with self.session_read(session_id):
+            identity = self.load_session_record(session_id).context_selection.compaction_id
+            return self.load_compaction(session_id, identity) if identity is not None else None
+
+    def load_session_extension_states(self, session_id: str) -> list[SessionExtensionStateRecord]:
+        return list(self.load_harness(session_id).state.states)
+
+    def load_tool_call(
+        self, session_id: str, identity: ToolCallIdentity, *, include_arguments: bool = True
+    ) -> ToolCallRecord | None:
+        with self._record_connection(session_id) as connection:
+            return sqlite_facts.read_fact(
+                connection,
+                session_id,
+                identity,
+                ToolCallRecord,
+                include_arguments=include_arguments,
+            )
+
+    def load_tool_call_start(
+        self, session_id: str, identity: ToolCallIdentity, attempt: int
+    ) -> ToolCallStart | None:
+        with self._record_connection(session_id) as connection:
+            return sqlite_facts.read_fact(
+                connection, session_id, identity, ToolCallStart, attempt=attempt
+            )
+
+    def load_tool_call_state(
+        self, session_id: str, identity: ToolCallIdentity
+    ) -> ToolCallState | None:
+        with self._record_connection(session_id) as connection:
+            return sqlite_facts.read_call_state(connection, session_id, identity)
+
+    def load_input(self, session_id: str, input_id: str) -> InputRecord | None:
+        with self._record_connection(session_id) as connection:
+            return read_input(connection, session_id, input_id)
+
+    def load_input_state(self, session_id: str, input_id: str) -> InputState | None:
+        with self._record_connection(session_id) as connection:
+            return read_state(connection, session_id, input_id)
+
+    def load_resource_references(self, session_id: str) -> list[SessionResourceReference]:
+        with self._record_connection(session_id) as connection:
+            return sqlite_resources.read_references(connection, session_id)
+
+    def load_resource_reference(
+        self, session_id: str, resource_id: str
+    ) -> SessionResourceReference:
+        with self._record_connection(session_id) as connection:
+            return sqlite_resources.read_reference(connection, session_id, resource_id)
+
+    def load_request_header(self, session_id: str, context_id: str) -> ModelRequestHeader | None:
+        with self._record_connection(session_id) as connection:
+            return read_request_header(connection, session_id, context_id)
+
+    def load_latest_context_header(self, session_id: str) -> ModelRequestHeader | None:
+        with self._record_connection(session_id) as connection:
+            return read_latest_header(connection, session_id)
+
+    def load_run_request_counts(self, session_id: str) -> tuple[RunRequestCounts, ...]:
+        with self._record_connection(session_id) as connection:
+            return read_request_counts(connection, session_id)
+
+
+def validated_record_id(value: str, *, kind: str) -> str:
+    if not RECORD_ID.fullmatch(value):
+        raise ValueError(f"invalid {kind} id: {value!r}")
+    return value
+
+
+def validated_page_args(cursor: int, limit: int) -> tuple[int, int]:
+    if cursor < 0:
+        raise ValueError("cursor must be non-negative")
+    if not 1 <= limit <= 1000:
+        raise ValueError("limit must be between 1 and 1000")
+    return cursor, limit

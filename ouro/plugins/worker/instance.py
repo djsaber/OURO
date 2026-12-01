@@ -202,10 +202,10 @@ class WorkerPluginInstance:
             adapter = contribution_type.sdk
             assert adapter is not None
             values = [
-                adapter.adapt(item, owner_id=self.manifest.plugin_id)
+                adapter(item, owner_id=self.manifest.plugin_id)
                 for item in build(self, raw, available)
             ]
-            setattr(contributions, adapter.attribute, values)
+            setattr(contributions, contribution_type.kind, values)
         return contributions
 
     async def start(self) -> None:

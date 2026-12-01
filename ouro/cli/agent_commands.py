@@ -6,6 +6,7 @@ from typing import Any
 
 from ouro.application.contracts.agents import SpawnAgentRequest
 from ouro.cli.errors import report_error
+from ouro.cli.output import print_json
 from ouro.core.agents import ToolSelection
 from ouro.core.errors import ConfigError, OuroError
 from ouro.local_application import LocalApplication, open_local_agent_definitions
@@ -205,7 +206,7 @@ def _tool_selection(args: argparse.Namespace) -> ToolSelection:
 
 def _print_success(payload: dict[str, Any], *, text: str, json_mode: bool) -> None:
     if json_mode:
-        print(json.dumps({"status": "ok", **payload}, ensure_ascii=False))
+        print_json({"status": "ok", **payload})
     else:
         print(text)
 

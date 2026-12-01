@@ -13,6 +13,7 @@ from ouro.application.contracts.configuration import (
     ProviderView,
 )
 from ouro.cli.errors import report_error
+from ouro.cli.output import print_json
 from ouro.config import ProviderProtocol, ProviderType
 from ouro.config.endpoints import EndpointChanges, EndpointOptions
 from ouro.config.provider_models import ProviderRuntimeOptions
@@ -45,14 +46,11 @@ async def check_provider_connection(
         return report_error(exc, json_mode=json_mode)
 
     if json_mode:
-        print(
-            json.dumps(
-                {
-                    "status": "ok" if result.ok else "failed",
-                    **result.model_dump(mode="json"),
-                },
-                ensure_ascii=False,
-            )
+        print_json(
+            {
+                "status": "ok" if result.ok else "failed",
+                **result.model_dump(mode="json"),
+            }
         )
     elif result.ok:
         target = _checked_target_label(
@@ -86,16 +84,13 @@ def list_provider_configs(
 
     providers = [_provider_to_public(provider) for provider in catalog.providers]
     if json_mode:
-        print(
-            json.dumps(
-                {
-                    "status": "ok",
-                    "default": catalog.default_provider_id,
-                    "config_path": catalog.config_path,
-                    "providers": providers,
-                },
-                ensure_ascii=False,
-            )
+        print_json(
+            {
+                "status": "ok",
+                "default": catalog.default_provider_id,
+                "config_path": catalog.config_path,
+                "providers": providers,
+            }
         )
         return 0
 
@@ -128,12 +123,7 @@ def list_provider_templates(
 
     public = [_template_to_public(template) for template in catalog.templates]
     if json_mode:
-        print(
-            json.dumps(
-                {"status": "ok", "templates": public, "notices": catalog.notices},
-                ensure_ascii=False,
-            )
-        )
+        print_json({"status": "ok", "templates": public, "notices": catalog.notices})
         return 0
 
     lines = ["Provider templates:"]
@@ -174,12 +164,7 @@ def restore_provider_template(
         return report_error(exc, json_mode=json_mode)
 
     if json_mode:
-        print(
-            json.dumps(
-                {"status": "ok", "template": _template_to_public(template)},
-                ensure_ascii=False,
-            )
-        )
+        print_json({"status": "ok", "template": _template_to_public(template)})
         return 0
 
     print(
@@ -203,15 +188,12 @@ def show_provider_config(
 
     public = _provider_to_public(provider)
     if json_mode:
-        print(
-            json.dumps(
-                {
-                    "status": "ok",
-                    "config_path": str(facade.config_path),
-                    "provider": public,
-                },
-                ensure_ascii=False,
-            )
+        print_json(
+            {
+                "status": "ok",
+                "config_path": str(facade.config_path),
+                "provider": public,
+            }
         )
         return 0
 
@@ -349,17 +331,14 @@ def mutate_provider_config(
             if catalog.template_update is not None
             else None
         )
-        print(
-            json.dumps(
-                {
-                    "status": "ok",
-                    "operation": operation,
-                    "config_path": catalog.config_path,
-                    "provider": public,
-                    "template_update": template_update,
-                },
-                ensure_ascii=False,
-            )
+        print_json(
+            {
+                "status": "ok",
+                "operation": operation,
+                "config_path": catalog.config_path,
+                "provider": public,
+                "template_update": template_update,
+            }
         )
         return 0
     suffix = " and set as default" if public["default"] else ""
@@ -386,16 +365,13 @@ def use_provider_config(
 
     public = _provider_to_public(provider)
     if json_mode:
-        print(
-            json.dumps(
-                {
-                    "status": "ok",
-                    "default": provider.provider_id,
-                    "config_path": catalog.config_path,
-                    "provider": public,
-                },
-                ensure_ascii=False,
-            )
+        print_json(
+            {
+                "status": "ok",
+                "default": provider.provider_id,
+                "config_path": catalog.config_path,
+                "provider": public,
+            }
         )
         return 0
     print(f"Default provider: {provider.provider_id}")
@@ -414,16 +390,13 @@ def remove_provider_config(
         return report_error(exc, json_mode=json_mode)
 
     if json_mode:
-        print(
-            json.dumps(
-                {
-                    "status": "ok",
-                    "removed": provider_id,
-                    "default": catalog.default_provider_id,
-                    "config_path": catalog.config_path,
-                },
-                ensure_ascii=False,
-            )
+        print_json(
+            {
+                "status": "ok",
+                "removed": provider_id,
+                "default": catalog.default_provider_id,
+                "config_path": catalog.config_path,
+            }
         )
         return 0
     print(f"Provider removed: {provider_id}")
@@ -443,16 +416,13 @@ def list_provider_endpoints(
 
     endpoints = [_endpoint_to_public(endpoint) for endpoint in catalog.endpoints]
     if json_mode:
-        print(
-            json.dumps(
-                {
-                    "status": "ok",
-                    "provider_id": catalog.provider_id,
-                    "default_endpoint": catalog.default_endpoint,
-                    "endpoints": endpoints,
-                },
-                ensure_ascii=False,
-            )
+        print_json(
+            {
+                "status": "ok",
+                "provider_id": catalog.provider_id,
+                "default_endpoint": catalog.default_endpoint,
+                "endpoints": endpoints,
+            }
         )
         return 0
 
@@ -485,15 +455,12 @@ def show_provider_endpoint(
 
     public = _endpoint_to_public(endpoint)
     if json_mode:
-        print(
-            json.dumps(
-                {
-                    "status": "ok",
-                    "provider_id": provider_id,
-                    "endpoint": public,
-                },
-                ensure_ascii=False,
-            )
+        print_json(
+            {
+                "status": "ok",
+                "provider_id": provider_id,
+                "endpoint": public,
+            }
         )
         return 0
     lines = [f"Endpoint: {provider_id}/{endpoint.endpoint_id}"]
@@ -525,15 +492,12 @@ def create_provider_endpoint(
 
     public = _endpoint_to_public(endpoint)
     if json_mode:
-        print(
-            json.dumps(
-                {
-                    "status": "ok",
-                    "provider_id": provider_id,
-                    "endpoint": public,
-                },
-                ensure_ascii=False,
-            )
+        print_json(
+            {
+                "status": "ok",
+                "provider_id": provider_id,
+                "endpoint": public,
+            }
         )
         return 0
     print(
@@ -562,15 +526,12 @@ def update_provider_endpoint(
 
     public = _endpoint_to_public(endpoint)
     if json_mode:
-        print(
-            json.dumps(
-                {
-                    "status": "ok",
-                    "provider_id": provider_id,
-                    "endpoint": public,
-                },
-                ensure_ascii=False,
-            )
+        print_json(
+            {
+                "status": "ok",
+                "provider_id": provider_id,
+                "endpoint": public,
+            }
         )
         return 0
     print(
@@ -593,15 +554,12 @@ def use_provider_endpoint(
     except OuroError as exc:
         return report_error(exc, json_mode=json_mode)
     if json_mode:
-        print(
-            json.dumps(
-                {
-                    "status": "ok",
-                    "provider_id": provider_id,
-                    "default_endpoint": endpoint.endpoint_id,
-                },
-                ensure_ascii=False,
-            )
+        print_json(
+            {
+                "status": "ok",
+                "provider_id": provider_id,
+                "default_endpoint": endpoint.endpoint_id,
+            }
         )
         return 0
     print(f"Default endpoint: {provider_id}/{endpoint.endpoint_id}")
@@ -622,17 +580,14 @@ def remove_provider_endpoint(
     except OuroError as exc:
         return report_error(exc, json_mode=json_mode)
     if json_mode:
-        print(
-            json.dumps(
-                {
-                    "status": "ok",
-                    "provider_id": provider_id,
-                    "removed": endpoint_id,
-                    "default_endpoint": catalog.default_endpoint,
-                    "default_provider": providers.default_provider_id,
-                },
-                ensure_ascii=False,
-            )
+        print_json(
+            {
+                "status": "ok",
+                "provider_id": provider_id,
+                "removed": endpoint_id,
+                "default_endpoint": catalog.default_endpoint,
+                "default_provider": providers.default_provider_id,
+            }
         )
         return 0
     print(

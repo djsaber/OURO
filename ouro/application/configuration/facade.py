@@ -11,13 +11,17 @@ from ouro.application.configuration.views import (
     endpoint_view,
     loaded_skill_view,
     mcp_server_view,
+    permission_view,
     provider_template_update_view,
     provider_template_view,
     provider_view,
+    queued_input_view,
+    run_budget_view,
     skill_diagnostic_view,
     skill_management_view,
     skill_policy_view,
     skill_view,
+    tool_execution_view,
 )
 from ouro.application.contracts.base import Diagnostic
 from ouro.application.contracts.configuration import (
@@ -802,36 +806,30 @@ class ConfigurationFacade:
         *,
         change: ConfigurationChange | None = None,
     ) -> PermissionConfigView:
-        snapshot = self.permissions.snapshot()
-        return PermissionConfigView(
-            config_path=str(snapshot.config_path),
-            tools=snapshot.tools,
-            plugins=snapshot.plugins,
-            change=change,
-        )
+        return permission_view(self.permissions.snapshot(), change)
 
     def set_tool_permission(self, tool_name: str, mode: PermissionMode) -> PermissionConfigView:
-        self.permissions.set_tool_mode(tool_name, mode)
-        return self.permission_config(
-            change=configuration_change("permissions", "tool_mode_saved", "next_request")
+        saved = self.permissions.set_tool_mode(tool_name, mode)
+        return permission_view(
+            saved, configuration_change("permissions", "tool_mode_saved", "next_request")
         )
 
     def clear_tool_permission(self, tool_name: str) -> PermissionConfigView:
-        self.permissions.clear_tool_mode(tool_name)
-        return self.permission_config(
-            change=configuration_change("permissions", "tool_mode_cleared", "next_request")
+        saved = self.permissions.clear_tool_mode(tool_name)
+        return permission_view(
+            saved, configuration_change("permissions", "tool_mode_cleared", "next_request")
         )
 
     def set_plugin_permission(self, plugin_id: str, mode: PermissionMode) -> PermissionConfigView:
-        self.permissions.set_plugin_mode(plugin_id, mode)
-        return self.permission_config(
-            change=configuration_change("permissions", "plugin_mode_saved", "next_request")
+        saved = self.permissions.set_plugin_mode(plugin_id, mode)
+        return permission_view(
+            saved, configuration_change("permissions", "plugin_mode_saved", "next_request")
         )
 
     def clear_plugin_permission(self, plugin_id: str) -> PermissionConfigView:
-        self.permissions.clear_plugin_mode(plugin_id)
-        return self.permission_config(
-            change=configuration_change("permissions", "plugin_mode_cleared", "next_request")
+        saved = self.permissions.clear_plugin_mode(plugin_id)
+        return permission_view(
+            saved, configuration_change("permissions", "plugin_mode_cleared", "next_request")
         )
 
     def tool_execution_config(
@@ -839,13 +837,8 @@ class ConfigurationFacade:
         *,
         change: ConfigurationChange | None = None,
     ) -> ToolExecutionConfigView:
-        config = self.tool_execution.snapshot()
-        return ToolExecutionConfigView(
-            config_path=str(self.tool_execution.file.path),
-            mode=config.mode,
-            max_concurrency=config.max_concurrency,
-            max_output_chars=config.max_output_chars,
-            change=change,
+        return tool_execution_view(
+            self.tool_execution.snapshot(), self.tool_execution.file.path, change
         )
 
     def update_tool_execution(
@@ -855,13 +848,15 @@ class ConfigurationFacade:
         max_concurrency: int | None = None,
         max_output_chars: int | None = None,
     ) -> ToolExecutionConfigView:
-        self.tool_execution.update(
+        saved = self.tool_execution.update(
             mode=mode,
             max_concurrency=max_concurrency,
             max_output_chars=max_output_chars,
         )
-        return self.tool_execution_config(
-            change=configuration_change("tool_execution", "updated", "next_request")
+        return tool_execution_view(
+            saved,
+            self.tool_execution.file.path,
+            configuration_change("tool_execution", "updated", "next_request"),
         )
 
     def queued_input_config(
@@ -869,11 +864,8 @@ class ConfigurationFacade:
         *,
         change: ConfigurationChange | None = None,
     ) -> QueuedInputConfigView:
-        config = self.queued_inputs.snapshot()
-        return QueuedInputConfigView(
-            config_path=str(self.queued_inputs.file.path),
-            consumption_mode=config.consumption_mode,
-            change=change,
+        return queued_input_view(
+            self.queued_inputs.snapshot(), self.queued_inputs.file.path, change
         )
 
     def update_queued_inputs(
@@ -881,9 +873,11 @@ class ConfigurationFacade:
         *,
         consumption_mode: QueuedInputConsumptionMode,
     ) -> QueuedInputConfigView:
-        self.queued_inputs.update(consumption_mode=consumption_mode)
-        return self.queued_input_config(
-            change=configuration_change("queued_inputs", "updated", "next_request")
+        saved = self.queued_inputs.update(consumption_mode=consumption_mode)
+        return queued_input_view(
+            saved,
+            self.queued_inputs.file.path,
+            configuration_change("queued_inputs", "updated", "next_request"),
         )
 
     def run_budget_config(
@@ -891,12 +885,7 @@ class ConfigurationFacade:
         *,
         change: ConfigurationChange | None = None,
     ) -> RunBudgetConfigView:
-        policy = self.run_budget.snapshot()
-        return RunBudgetConfigView(
-            config_path=str(self.run_budget.file.path),
-            **policy.model_dump(),
-            change=change,
-        )
+        return run_budget_view(self.run_budget.snapshot(), self.run_budget.file.path, change)
 
     def update_run_budget(
         self,
@@ -907,15 +896,17 @@ class ConfigurationFacade:
         max_elapsed_seconds: float | None = None,
         clear: bool = False,
     ) -> RunBudgetConfigView:
-        self.run_budget.update(
+        saved = self.run_budget.update(
             max_model_rounds=max_model_rounds,
             max_input_tokens=max_input_tokens,
             max_output_tokens=max_output_tokens,
             max_elapsed_seconds=max_elapsed_seconds,
             clear=clear,
         )
-        return self.run_budget_config(
-            change=configuration_change("run_budget", "updated", "next_request")
+        return run_budget_view(
+            saved,
+            self.run_budget.file.path,
+            configuration_change("run_budget", "updated", "next_request"),
         )
 
     def agent_runtime_config(

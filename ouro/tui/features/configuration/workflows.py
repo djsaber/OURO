@@ -10,7 +10,7 @@ from ouro.application.contracts.configuration import MCPServerConfigView, SkillP
 from ouro.config import QueuedInputConsumptionMode
 from ouro.core.tools import PermissionMode
 from ouro.tui.features.providers.model_menus import model_selection_label
-from ouro.tui.menus.choice import ChoiceScreen
+from ouro.tui.menus.choice import ChoiceScreen, open_navigation_menu
 from ouro.tui.menus.confirmation import ConfirmationScreen
 from ouro.tui.menus.models import Choice
 from ouro.tui.menus.sorting import display_sort_key, sorted_agent_definitions
@@ -91,7 +91,7 @@ class ConfigurationWorkflows:
         self._sync_mcp_status = sync_mcp_status
         self._manage_plugin = manage_plugin
 
-    async def _configure_queued_inputs(self, *, menu: ChoiceScreen | None = None) -> None:
+    async def _configure_queued_inputs(self, *, menu: ChoiceScreen) -> None:
         try:
             config = await self._ui.controller().queued_input_configuration()
         except Exception as exc:  # noqa: BLE001 - configuration errors are user-visible.
@@ -123,26 +123,15 @@ class ConfigurationWorkflows:
             )
             return choices(saved.consumption_mode)
 
-        if menu is not None:
-            menu.push_page(
-                title="QUEUED MESSAGES",
-                placeholder=None,
-                choices=choices(config.consumption_mode),
-                initial_value=config.consumption_mode,
-                on_select=select_mode,
-            )
-            return
-        await self._ui.choose(
-            ChoiceScreen(
-                title="QUEUED MESSAGES",
-                placeholder=None,
-                choices=choices(config.consumption_mode),
-                initial_value=config.consumption_mode,
-                on_select=select_mode,
-            )
+        menu.push_page(
+            title="QUEUED MESSAGES",
+            placeholder=None,
+            choices=choices(config.consumption_mode),
+            initial_value=config.consumption_mode,
+            on_select=select_mode,
         )
 
-    async def _configure_compaction(self, *, menu: ChoiceScreen | None = None) -> None:
+    async def _configure_compaction(self, *, menu: ChoiceScreen) -> None:
         from ouro.tui.features.configuration.compaction import CompactionConfigurationScreen
 
         try:
@@ -159,7 +148,7 @@ class ConfigurationWorkflows:
             theme=self._ui.theme(),
             system_default_model=await self._ui.controller().configured_default_model(),
         )
-        draft = await (menu.open_child(screen) if menu is not None else self._ui.choose(screen))
+        draft = await menu.open_child(screen)
         if draft is None:
             return
         compaction_draft = cast(TuiCompactionConfiguration, draft)
@@ -184,7 +173,7 @@ class ConfigurationWorkflows:
             f"Compaction settings saved for the next request. Model: {label}.", markup=False
         )
 
-    async def _configure_tools(self, *, menu: ChoiceScreen | None = None) -> None:
+    async def _configure_tools(self, *, menu: ChoiceScreen) -> None:
         from ouro.tui.features.configuration.tools import ToolConfigurationScreen
 
         try:
@@ -206,7 +195,7 @@ class ConfigurationWorkflows:
                 return None
 
         screen = ToolConfigurationScreen(current, tools=tools, on_permission=save_permission)
-        draft = await (menu.open_child(screen) if menu is not None else self._ui.choose(screen))
+        draft = await menu.open_child(screen)
         if draft is None:
             return
         try:
@@ -221,7 +210,7 @@ class ConfigurationWorkflows:
             markup=False,
         )
 
-    async def _configure_agent_policy(self, *, menu: ChoiceScreen | None = None) -> None:
+    async def _configure_agent_policy(self, *, menu: ChoiceScreen) -> None:
         from ouro.tui.features.configuration.agents import AgentDispatchPolicyScreen
 
         try:
@@ -235,7 +224,7 @@ class ConfigurationWorkflows:
             models=models,
             theme=self._ui.theme(),
         )
-        draft = await (menu.open_child(screen) if menu is not None else self._ui.choose(screen))
+        draft = await menu.open_child(screen)
         if draft is None:
             return
         try:
@@ -249,14 +238,13 @@ class ConfigurationWorkflows:
     async def _choose_agent_definitions(
         self,
         *,
-        menu: ChoiceScreen | None = None,
+        menu: ChoiceScreen,
     ) -> None:
         try:
             catalog = await self._ui.controller().agent_definition_catalog()
         except Exception as exc:  # noqa: BLE001 - catalog errors are user-visible.
             self._ui.notify_error(exc, title="Could not load subagents")
             return
-        screen: ChoiceScreen
 
         async def refresh_definitions() -> tuple[Choice, ...] | None:
             try:
@@ -281,22 +269,11 @@ class ConfigurationWorkflows:
             await self._manage_agent_definition(
                 definition,
                 expected_revision=current.revision,
-                menu=screen,
+                menu=menu,
             )
             return None
 
-        if menu is not None:
-            screen = menu
-            screen.push_page(
-                title="SUBAGENTS",
-                description=_agent_catalog_notice(catalog),
-                placeholder="Filter subagents…",
-                choices=_agent_definition_choices(catalog.definitions, theme=self._ui.theme()),
-                on_select=select_definition,
-                on_refresh=refresh_definitions,
-            )
-            return
-        screen = ChoiceScreen(
+        menu.push_page(
             title="SUBAGENTS",
             description=_agent_catalog_notice(catalog),
             placeholder="Filter subagents…",
@@ -304,7 +281,6 @@ class ConfigurationWorkflows:
             on_select=select_definition,
             on_refresh=refresh_definitions,
         )
-        await self._ui.choose(screen)
 
     async def _manage_agent_definition(
         self,
@@ -368,7 +344,7 @@ class ConfigurationWorkflows:
             on_select=select_action,
         )
 
-    async def _create_agent_definition(self, *, menu: ChoiceScreen | None = None) -> None:
+    async def _create_agent_definition(self, *, menu: ChoiceScreen) -> None:
         from ouro.tui.features.configuration.agents import AgentDefinitionConfigurationScreen
 
         try:
@@ -384,7 +360,7 @@ class ConfigurationWorkflows:
             theme=self._ui.theme(),
             system_default_model=await self._ui.controller().configured_default_model(),
         )
-        draft = await (menu.open_child(screen) if menu is not None else self._ui.choose(screen))
+        draft = await menu.open_child(screen)
         if draft is None:
             return
         definition = cast(TuiAgentDefinitionConfiguration, draft)
@@ -402,7 +378,7 @@ class ConfigurationWorkflows:
         agent_id: str,
         *,
         expected_revision: int,
-        menu: ChoiceScreen | None = None,
+        menu: ChoiceScreen,
     ) -> AgentDefinitionCatalogView | None:
         from ouro.tui.features.configuration.agents import AgentDefinitionConfigurationScreen
 
@@ -420,7 +396,7 @@ class ConfigurationWorkflows:
             theme=self._ui.theme(),
             system_default_model=await self._ui.controller().configured_default_model(),
         )
-        draft = await (menu.open_child(screen) if menu is not None else self._ui.choose(screen))
+        draft = await menu.open_child(screen)
         if draft is None:
             return None
         definition = cast(TuiAgentDefinitionConfiguration, draft)
@@ -440,7 +416,7 @@ class ConfigurationWorkflows:
         agent_id: str,
         *,
         expected_revision: int,
-        menu: ChoiceScreen | None = None,
+        menu: ChoiceScreen,
     ) -> AgentDefinitionCatalogView | None:
         screen = ConfirmationScreen(
             title="DELETE SUBAGENT",
@@ -449,7 +425,7 @@ class ConfigurationWorkflows:
             ),
             confirm_label="Delete",
         )
-        selected = await (menu.open_child(screen) if menu is not None else self._ui.choose(screen))
+        selected = await menu.open_child(screen)
         if not ConfirmationScreen.confirmed(selected):
             return None
         try:
@@ -462,7 +438,7 @@ class ConfigurationWorkflows:
             return None
         return saved
 
-    async def _choose_mcp(self, *, menu: ChoiceScreen | None = None) -> None:
+    async def _choose_mcp(self, *, menu: ChoiceScreen) -> None:
         async def refresh_servers() -> tuple[Choice, ...] | None:
             try:
                 configs = await self._ui.controller().mcp_configurations()
@@ -476,193 +452,153 @@ class ConfigurationWorkflows:
         choices = await refresh_servers()
         if choices is None:
             return
-        if menu is not None:
 
-            async def select_server(server_id: str) -> tuple[Choice, ...] | None:
-                if server_id == "+":
-                    await self._edit_mcp(None, menu=menu)
-                else:
-                    await self._manage_mcp(server_id, menu=menu)
-                return None
+        async def select_server(server_id: str) -> tuple[Choice, ...] | None:
+            if server_id == "+":
+                await self._edit_mcp(None, menu=menu)
+            else:
+                await self._manage_mcp(server_id, menu=menu)
+            return None
 
-            menu.push_page(
-                title="MCPs",
-                placeholder="Filter MCPs…",
-                choices=choices,
-                on_select=select_server,
-                on_refresh=refresh_servers,
-            )
-            return
-        selected = await self._ui.choose(
-            ChoiceScreen(title="MCPs", placeholder="Filter MCPs…", choices=choices)
+        menu.push_page(
+            title="MCPs",
+            placeholder="Filter MCPs…",
+            choices=choices,
+            on_select=select_server,
+            on_refresh=refresh_servers,
         )
-        if selected == "+":
-            await self._edit_mcp(None)
-        elif selected is not None:
-            await self._manage_mcp(selected)
 
     async def _manage_mcp(
         self,
         server_id: str,
         *,
-        menu: ChoiceScreen | None = None,
+        menu: ChoiceScreen,
     ) -> None:
-        try:
-            config = await self._ui.controller().mcp_configuration(server_id)
-            self._sync_mcp_status()
-            status = next(
-                (
-                    item
-                    for item in self._ui.controller().mcp_servers()
-                    if item.server_id == server_id
-                ),
-                None,
-            )
-        except Exception as exc:  # noqa: BLE001
-            self._ui.notify_error(exc, title="Could not load MCP servers")
-            return
+        config: MCPServerConfigView
+        status: McpServerStatus | None
+        loading_action: str | None = None
 
-        actions = _mcp_management_choices(config, status, theme=self._ui.theme())
-
-        if menu is not None:
-            loading_action: str | None = None
-
-            async def refresh_mcp_actions() -> tuple[Choice, ...] | None:
-                nonlocal config, status
-                try:
-                    config = await self._ui.controller().mcp_configuration(server_id)
-                    self._sync_mcp_status()
-                    status = next(
-                        (
-                            item
-                            for item in self._ui.controller().mcp_servers()
-                            if item.server_id == server_id
-                        ),
-                        None,
-                    )
-                except Exception as exc:  # noqa: BLE001
-                    self._ui.notify_error(exc, title="Could not load MCP servers")
-                    return None
-                return _mcp_management_choices(
-                    config,
-                    status,
-                    loading_action=loading_action,
-                    theme=self._ui.theme(),
+        async def refresh_mcp_actions() -> tuple[Choice, ...] | None:
+            nonlocal config, status
+            try:
+                config = await self._ui.controller().mcp_configuration(server_id)
+                self._sync_mcp_status()
+                status = next(
+                    (
+                        item
+                        for item in self._ui.controller().mcp_servers()
+                        if item.server_id == server_id
+                    ),
+                    None,
                 )
+            except Exception as exc:  # noqa: BLE001
+                self._ui.notify_error(exc, title="Could not load MCP servers")
+                return None
+            return _mcp_management_choices(
+                config,
+                status,
+                loading_action=loading_action,
+                theme=self._ui.theme(),
+            )
 
-            async def finish_runtime_action(action: str, page_revision: int) -> None:
-                nonlocal config, status, loading_action
-                try:
-                    await self._run_mcp_action(server_id, action)
-                finally:
-                    loading_action = None
-                try:
-                    configs = await self._ui.controller().mcp_configurations()
-                    runtime = {item.server_id: item for item in self._ui.controller().mcp_servers()}
-                    config = next(item for item in configs if item.server_id == server_id)
-                    status = runtime.get(server_id)
-                except Exception as exc:  # noqa: BLE001
-                    self._ui.notify_error(exc, title="Could not load MCP servers")
-                    return
-                if menu.update_choices(
-                    _mcp_management_choices(config, status, theme=self._ui.theme()),
-                    expected_revision=page_revision,
-                    preferred_value=action,
+        async def finish_runtime_action(action: str, page_revision: int) -> None:
+            nonlocal config, status, loading_action
+            try:
+                await self._run_mcp_action(server_id, action)
+            finally:
+                loading_action = None
+            try:
+                configs = await self._ui.controller().mcp_configurations()
+                runtime = {item.server_id: item for item in self._ui.controller().mcp_servers()}
+                config = next(item for item in configs if item.server_id == server_id)
+                status = runtime.get(server_id)
+            except Exception as exc:  # noqa: BLE001
+                self._ui.notify_error(exc, title="Could not load MCP servers")
+                return
+            if menu.update_choices(
+                _mcp_management_choices(config, status, theme=self._ui.theme()),
+                expected_revision=page_revision,
+                preferred_value=action,
+            ):
+                menu.update_parent_choices(
+                    _mcp_choices(configs, runtime, theme=self._ui.theme()),
+                    initial_value=server_id,
+                )
+            else:
+                await menu.refresh_choices()
+
+        async def select_action(selected: str) -> tuple[Choice, ...] | None:
+            nonlocal config, status, loading_action
+            if selected == "edit":
+                saved = await self._edit_mcp(config, menu=menu)
+                if saved is not None:
+                    config = saved
+                    menu.update_choices(
+                        _mcp_management_choices(config, status, theme=self._ui.theme()),
+                        title=f"MCP{self._ui.theme().inline_separator}{config.name}",
+                    )
+            elif selected == "toggle":
+                if not await self._set_mcp_enabled(
+                    server_id,
+                    enabled=not config.enabled,
                 ):
-                    menu.update_parent_choices(
-                        _mcp_choices(configs, runtime, theme=self._ui.theme()),
-                        initial_value=server_id,
-                    )
-                else:
-                    await menu.refresh_choices()
-
-            async def select_action(selected: str) -> tuple[Choice, ...] | None:
-                nonlocal config, status, loading_action
-                if selected == "edit":
-                    saved = await self._edit_mcp(config, menu=menu)
-                    if saved is not None:
-                        config = saved
-                        menu.update_choices(
-                            _mcp_management_choices(config, status, theme=self._ui.theme()),
-                            title=f"MCP{self._ui.theme().inline_separator}{config.name}",
-                        )
-                elif selected == "toggle":
-                    if not await self._set_mcp_enabled(
-                        server_id,
-                        enabled=not config.enabled,
-                    ):
-                        return None
-                    configs = await self._ui.controller().mcp_configurations()
-                    runtime = {item.server_id: item for item in self._ui.controller().mcp_servers()}
-                    config = next(item for item in configs if item.server_id == server_id)
-                    status = runtime.get(server_id)
-                    menu.update_parent_choices(
-                        _mcp_choices(configs, runtime, theme=self._ui.theme()),
-                        initial_value=server_id,
-                    )
-                    return _mcp_management_choices(config, status, theme=self._ui.theme())
-                elif selected == "check":
-                    await self._check_mcp(server_id)
-                elif selected in {"start", "stop", "restart", "refresh"}:
-                    if loading_action is not None:
-                        return _mcp_management_choices(
-                            config,
-                            status,
-                            loading_action=loading_action,
-                            theme=self._ui.theme(),
-                        )
-                    loading_action = selected
-                    self._ui.start(
-                        partial(finish_runtime_action, selected, menu.page_revision),
-                        group=f"mcp-menu-{server_id}",
-                    )
+                    return None
+                configs = await self._ui.controller().mcp_configurations()
+                runtime = {item.server_id: item for item in self._ui.controller().mcp_servers()}
+                config = next(item for item in configs if item.server_id == server_id)
+                status = runtime.get(server_id)
+                menu.update_parent_choices(
+                    _mcp_choices(configs, runtime, theme=self._ui.theme()),
+                    initial_value=server_id,
+                )
+                return _mcp_management_choices(config, status, theme=self._ui.theme())
+            elif selected == "check":
+                await self._check_mcp(server_id)
+            elif selected in {"start", "stop", "restart", "refresh"}:
+                if loading_action is not None:
                     return _mcp_management_choices(
                         config,
                         status,
                         loading_action=loading_action,
                         theme=self._ui.theme(),
                     )
-                elif selected == "remove":
-                    if await self._remove_mcp(config, menu=menu):
-                        await menu.pop_page_refreshed()
-                return None
+                loading_action = selected
+                self._ui.start(
+                    partial(finish_runtime_action, selected, menu.page_revision),
+                    group=f"mcp-menu-{server_id}",
+                )
+                return _mcp_management_choices(
+                    config,
+                    status,
+                    loading_action=loading_action,
+                    theme=self._ui.theme(),
+                )
+            elif selected == "remove":
+                if await self._remove_mcp(config, menu=menu):
+                    await menu.pop_page_refreshed()
+            return None
 
-            menu.push_page(
-                title=f"MCP{self._ui.theme().inline_separator}{config.name}",
-                placeholder=None,
-                choices=actions,
-                on_select=select_action,
-                on_refresh=refresh_mcp_actions,
-            )
+        actions = await refresh_mcp_actions()
+        if actions is None:
             return
-        selected = await self._ui.choose(
-            ChoiceScreen(
-                title=f"MCP{self._ui.theme().inline_separator}{config.name}",
-                placeholder=None,
-                choices=actions,
-            )
+        menu.push_page(
+            title=f"MCP{self._ui.theme().inline_separator}{config.name}",
+            placeholder=None,
+            choices=actions,
+            on_select=select_action,
+            on_refresh=refresh_mcp_actions,
         )
-        if selected == "edit":
-            await self._edit_mcp(config)
-        elif selected == "toggle":
-            await self._set_mcp_enabled(server_id, enabled=not config.enabled)
-        elif selected == "check":
-            await self._check_mcp(server_id)
-        elif selected in {"start", "stop", "restart", "refresh"}:
-            await self._run_mcp_action(server_id, selected)
-        elif selected == "remove":
-            await self._remove_mcp(config)
 
     async def _edit_mcp(
         self,
         existing: MCPServerConfigView | None,
         *,
-        menu: ChoiceScreen | None = None,
+        menu: ChoiceScreen,
     ) -> MCPServerConfigView | None:
         from ouro.tui.features.configuration.mcp import MCPConfigurationScreen
 
         screen = MCPConfigurationScreen(existing, theme=self._ui.theme())
-        draft = await (menu.open_child(screen) if menu is not None else self._ui.choose(screen))
+        draft = await menu.open_child(screen)
         if draft is None:
             return None
         mcp_draft = cast(TuiMCPServerConfiguration, draft)
@@ -722,14 +658,14 @@ class ConfigurationWorkflows:
         self,
         config: MCPServerConfigView,
         *,
-        menu: ChoiceScreen | None = None,
+        menu: ChoiceScreen,
     ) -> bool:
         screen = ConfirmationScreen(
             title="DELETE MCP",
             message=f"Remove {config.name} from your MCP servers after the next restart?",
             confirm_label="Delete",
         )
-        selected = await (menu.open_child(screen) if menu is not None else self._ui.choose(screen))
+        selected = await menu.open_child(screen)
         if not ConfirmationScreen.confirmed(selected):
             return False
         try:
@@ -755,7 +691,7 @@ class ConfigurationWorkflows:
     async def _configure_skill_sources(
         self,
         *,
-        menu: ChoiceScreen | None = None,
+        menu: ChoiceScreen,
     ) -> None:
         try:
             policy = await self._ui.controller().skill_policy()
@@ -800,216 +736,60 @@ class ConfigurationWorkflows:
                 "↑/↓ move",
                 "←/→ group",
                 "Enter toggle",
-                "Esc back" if menu is not None else "Esc close",
+                "Esc back",
             )
         )
-        if menu is not None:
-            menu.push_page(
-                title="SKILL SOURCES",
-                placeholder=None,
-                choices=choices,
-                on_select=toggle_source,
-                on_refresh=refresh_sources,
-                interaction_hint=hint,
-            )
-            return
-        await self._ui.choose(
-            ChoiceScreen(
-                title="SKILL SOURCES",
-                placeholder=None,
-                choices=choices,
-                on_select=toggle_source,
-                on_refresh=refresh_sources,
-                interaction_hint=hint,
-            )
+        menu.push_page(
+            title="SKILL SOURCES",
+            placeholder=None,
+            choices=choices,
+            on_select=toggle_source,
+            on_refresh=refresh_sources,
+            interaction_hint=hint,
         )
 
     async def _choose_skills(
         self,
-        selector: str | None = None,
         *,
         menu: ChoiceScreen | None = None,
         switch: bool = False,
     ) -> None:
         revision = menu.page_revision if menu is not None else None
-        try:
-            with self._ui.loading(None):
-                catalog = await self._ui.controller().skill_catalog()
-        except Exception as exc:  # noqa: BLE001
-            self._ui.notify_error(exc, title="Could not load skills")
+
+        async def refresh_skills() -> tuple[Choice, ...] | None:
+            try:
+                with self._ui.loading(None):
+                    refreshed = await self._ui.controller().skill_catalog()
+            except Exception as exc:  # noqa: BLE001
+                self._ui.notify_error(exc, title="Could not load skills")
+                return None
+            return _skill_choices(refreshed.skills, theme=self._ui.theme())
+
+        async def select_skill(name: str) -> None:
+            await self._manage_skill(name, menu=skill_menu)
+
+        choices = await refresh_skills()
+        if choices is None:
             return
         if menu is not None and (not menu.is_attached or menu.page_revision != revision):
             return
-        if selector is None:
-            choices = _skill_choices(catalog.skills, theme=self._ui.theme())
-            skill_menu: ChoiceScreen
-            skills = {skill.name: skill for skill in catalog.skills}
-
-            async def refresh_skills() -> tuple[Choice, ...] | None:
-                try:
-                    with self._ui.loading(None):
-                        refreshed = await self._ui.controller().skill_catalog()
-                except Exception as exc:  # noqa: BLE001
-                    self._ui.notify_error(exc, title="Could not load skills")
-                    return None
-                skills.clear()
-                skills.update({skill.name: skill for skill in refreshed.skills})
-                return _skill_choices(refreshed.skills, theme=self._ui.theme())
-
-            async def select_skill(name: str) -> tuple[Choice, ...] | None:
-                if name not in skills:
-                    return None
-                await self._manage_skill(name, menu=skill_menu)
-                return None
-
-            if menu is not None:
-                skill_menu = menu
-                navigate = menu.switch_page if switch else menu.push_page
-                navigate(
-                    navigation_id="skills",
-                    title="SKILLS",
-                    placeholder="Filter skills…",
-                    choices=choices,
-                    on_select=select_skill,
-                    on_refresh=refresh_skills,
-                )
-                return
-            skill_menu = ChoiceScreen(
-                navigation_id="skills",
-                title="SKILLS",
-                placeholder="Filter skills…",
-                choices=choices,
-                on_select=select_skill,
-                on_refresh=refresh_skills,
-            )
-            self._ui.show(skill_menu)
-            return
-        if not any(item.name == selector for item in catalog.skills):
-            self._ui.notify_error(f"Skill not found: {selector}")
-            return
-        await self._manage_skill(selector)
-
-    async def _choose_skill_action(
-        self,
-        action: str,
-        *,
-        menu: ChoiceScreen | None = None,
-    ) -> None:
-        if action not in {"toggle", "update", "remove"}:
-            self._ui.notify_error(f"Unknown skill action: {action}")
-            return
-        try:
-            with self._ui.loading(None):
-                catalog = await self._ui.controller().skill_catalog()
-        except Exception as exc:  # noqa: BLE001
-            self._ui.notify_error(exc, title="Could not load skills")
-            return
-        candidates = (
-            tuple(skill for skill in catalog.skills if skill.managed)
-            if action in {"update", "remove"}
-            else catalog.skills
+        skill_menu = open_navigation_menu(
+            self._ui.show,
+            menu,
+            switch=switch,
+            navigation_id="skills",
+            title="SKILLS",
+            placeholder="Filter skills…",
+            choices=choices,
+            on_select=select_skill,
+            on_refresh=refresh_skills,
         )
-        if not candidates:
-            return
-        action_label = {
-            "toggle": "ENABLE OR DISABLE",
-            "update": "UPDATE",
-            "remove": "DELETE",
-        }[action]
-        choices = tuple(_skill_choice(skill, theme=self._ui.theme()) for skill in candidates)
-        if action == "toggle":
-            skills = {skill.name: skill for skill in candidates}
-
-            async def toggle_skill(name: str) -> tuple[Choice, ...] | None:
-                skill = skills[name]
-                if not await self._set_skill_enabled(name, enabled=not skill.enabled):
-                    return None
-                try:
-                    with self._ui.loading(None):
-                        refreshed = await self._ui.controller().skill_catalog()
-                except Exception as exc:  # noqa: BLE001
-                    self._ui.notify_error(exc, title="Skill settings")
-                    return None
-                skills.clear()
-                skills.update({skill.name: skill for skill in refreshed.skills})
-                return tuple(
-                    _skill_choice(skill, theme=self._ui.theme()) for skill in skills.values()
-                )
-
-            if menu is not None:
-                menu.push_page(
-                    title=f"{action_label} SKILL",
-                    placeholder="Filter skills…",
-                    choices=choices,
-                    on_select=toggle_skill,
-                )
-            else:
-                await self._ui.choose(
-                    ChoiceScreen(
-                        title=f"{action_label} SKILL",
-                        placeholder="Filter skills…",
-                        choices=choices,
-                        on_select=toggle_skill,
-                    )
-                )
-            return
-        if menu is not None:
-            skills = {skill.name: skill for skill in candidates}
-
-            async def refresh_skill_candidates() -> tuple[Choice, ...] | None:
-                try:
-                    with self._ui.loading(None):
-                        refreshed = await self._ui.controller().skill_catalog()
-                except Exception as exc:  # noqa: BLE001
-                    self._ui.notify_error(exc, title="Could not load skills")
-                    return None
-                refreshed_candidates = (
-                    tuple(skill for skill in refreshed.skills if skill.managed)
-                    if action in {"update", "remove"}
-                    else refreshed.skills
-                )
-                skills.clear()
-                skills.update({skill.name: skill for skill in refreshed_candidates})
-                return tuple(
-                    _skill_choice(skill, theme=self._ui.theme()) for skill in refreshed_candidates
-                )
-
-            async def select_skill(name: str) -> tuple[Choice, ...] | None:
-                skill = skills[name]
-                if action == "update":
-                    await self._update_skill(skill.name)
-                else:
-                    await self._remove_skill(skill.name, menu=menu)
-                return None
-
-            menu.push_page(
-                title=f"{action_label} SKILL",
-                placeholder="Filter skills…",
-                choices=choices,
-                on_select=select_skill,
-                on_refresh=refresh_skill_candidates,
-            )
-            return
-        selected = await self._ui.choose(
-            ChoiceScreen(
-                title=f"{action_label} SKILL",
-                placeholder="Filter skills…",
-                choices=choices,
-            )
-        )
-        if selected is None:
-            return
-        skill = next(item for item in candidates if item.name == selected)
-        if action == "update":
-            await self._update_skill(skill.name)
-        else:
-            await self._remove_skill(skill.name)
 
     async def _manage_skill(
         self,
         name: str,
         *,
-        menu: ChoiceScreen | None = None,
+        menu: ChoiceScreen,
     ) -> None:
         try:
             with self._ui.loading(None):
@@ -1030,83 +810,67 @@ class ConfigurationWorkflows:
             return
 
         actions = _skill_management_choices(skill)
-        if menu is not None:
 
-            async def refresh_skill_actions() -> tuple[Choice, ...] | None:
-                nonlocal skill
-                try:
-                    with self._ui.loading(None):
-                        catalog = await self._ui.controller().skill_catalog()
-                except Exception as exc:  # noqa: BLE001
-                    self._ui.notify_error(exc, title="Could not load skills")
+        async def refresh_skill_actions() -> tuple[Choice, ...] | None:
+            nonlocal skill
+            try:
+                with self._ui.loading(None):
+                    catalog = await self._ui.controller().skill_catalog()
+            except Exception as exc:  # noqa: BLE001
+                self._ui.notify_error(exc, title="Could not load skills")
+                return None
+            refreshed = next(
+                (item for item in catalog.skills if item.name == name),
+                None,
+            )
+            if refreshed is None:
+                return ()
+            skill = refreshed
+            return _skill_management_choices(skill)
+
+        async def select_action(selected: str) -> tuple[Choice, ...] | None:
+            nonlocal skill
+            if selected in {"enable", "disable"}:
+                if not await self._set_skill_enabled(
+                    name,
+                    enabled=selected == "enable",
+                ):
                     return None
+                with self._ui.loading(None):
+                    catalog = await self._ui.controller().skill_catalog()
                 refreshed = next(
                     (item for item in catalog.skills if item.name == name),
                     None,
                 )
                 if refreshed is None:
-                    return ()
+                    self._ui.notify_error(f"The skill {name} is no longer listed.")
+                    return None
                 skill = refreshed
+                menu.update_parent_choices(
+                    _skill_choices(catalog.skills, theme=self._ui.theme()),
+                    initial_value=name,
+                )
                 return _skill_management_choices(skill)
+            elif selected == "update":
+                await self._update_skill(name)
+            elif selected == "remove":
+                await self._remove_skill(name, menu=menu)
+            return None
 
-            async def select_action(selected: str) -> tuple[Choice, ...] | None:
-                nonlocal skill
-                if selected in {"enable", "disable"}:
-                    if not await self._set_skill_enabled(
-                        name,
-                        enabled=selected == "enable",
-                    ):
-                        return None
-                    with self._ui.loading(None):
-                        catalog = await self._ui.controller().skill_catalog()
-                    refreshed = next(
-                        (item for item in catalog.skills if item.name == name),
-                        None,
-                    )
-                    if refreshed is None:
-                        self._ui.notify_error(f"The skill {name} is no longer listed.")
-                        return None
-                    skill = refreshed
-                    menu.update_parent_choices(
-                        _skill_choices(catalog.skills, theme=self._ui.theme()),
-                        initial_value=name,
-                    )
-                    return _skill_management_choices(skill)
-                elif selected == "update":
-                    await self._update_skill(name)
-                elif selected == "remove":
-                    await self._remove_skill(name, menu=menu)
-                return None
-
-            menu.push_page(
-                title=f"SKILL{self._ui.theme().inline_separator}{name}",
-                description=f"{skill.description}\n\n{skill.location}",
-                placeholder=None,
-                choices=actions,
-                on_select=select_action,
-                on_refresh=refresh_skill_actions,
-            )
-            return
-        selected = await self._ui.choose(
-            ChoiceScreen(
-                title=f"SKILL{self._ui.theme().inline_separator}{name}",
-                description=f"{skill.description}\n\n{skill.location}",
-                placeholder=None,
-                choices=actions,
-            )
+        menu.push_page(
+            title=f"SKILL{self._ui.theme().inline_separator}{name}",
+            description=f"{skill.description}\n\n{skill.location}",
+            placeholder=None,
+            choices=actions,
+            on_select=select_action,
+            on_refresh=refresh_skill_actions,
         )
-        if selected in {"enable", "disable"}:
-            await self._set_skill_enabled(name, enabled=selected == "enable")
-        elif selected == "update":
-            await self._update_skill(name)
-        elif selected == "remove":
-            await self._remove_skill(name)
 
-    async def _install_skill(self, *, menu: ChoiceScreen | None = None) -> None:
+    async def _install_skill(self, *, menu: ChoiceScreen) -> None:
         from ouro.tui.features.configuration.skills import SkillInstallScreen
 
         screen = SkillInstallScreen()
-        draft = await (menu.open_child(screen) if menu is not None else self._ui.choose(screen))
+        draft = await menu.open_child(screen)
         if draft is None:
             return
         skill_draft = cast(TuiSkillInstallConfiguration, draft)
@@ -1142,14 +906,14 @@ class ConfigurationWorkflows:
         self,
         name: str,
         *,
-        menu: ChoiceScreen | None = None,
+        menu: ChoiceScreen,
     ) -> None:
         screen = ConfirmationScreen(
             title="DELETE SKILL",
             message=f"Delete the skill {name}? The change takes effect when OURO restarts.",
             confirm_label="Delete",
         )
-        selected = await (menu.open_child(screen) if menu is not None else self._ui.choose(screen))
+        selected = await menu.open_child(screen)
         if not ConfirmationScreen.confirmed(selected):
             return
         try:

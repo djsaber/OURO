@@ -22,7 +22,7 @@ from ouro.plugins.harness_calls import invoke_plugin_callback
 from ouro.sdk.plugins import v7 as sdk
 
 
-def _adapt_continuation_policy(
+def adapt_continuation_policy(
     contribution: sdk.ContinuationPolicyContribution,
     *,
     owner_id: str,
@@ -82,7 +82,7 @@ def _adapt_continuation_policy(
     )
 
 
-def _adapt_tool_policy(
+def adapt_tool_policy(
     contribution: sdk.ToolPolicyContribution,
     *,
     owner_id: str,
@@ -122,7 +122,7 @@ def _adapt_tool_policy(
     )
 
 
-def _adapt_prompt_policy(
+def adapt_prompt_policy(
     contribution: sdk.PromptPolicyContribution,
     *,
     owner_id: str,
@@ -178,7 +178,7 @@ def _adapt_prompt_policy(
     )
 
 
-def _adapt_turn_policy(
+def adapt_turn_policy(
     contribution: sdk.TurnPolicyContribution,
     *,
     owner_id: str,

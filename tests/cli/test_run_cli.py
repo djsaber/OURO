@@ -9,7 +9,7 @@ from ouro.application.context.summary import LLMSummaryCompactionStrategy
 from ouro.application.runtime.environment import RuntimeEnvironment
 from ouro.application.runtime.service import RuntimeService
 from ouro.cli.main import main
-from ouro.cli.run import run_json, run_print
+from ouro.cli.run import run_prompt
 from ouro.config import ProviderConfigManager, openai_chat_completions_effort_reasoning
 from ouro.config.provider_models import ProviderRuntimeOptions
 from ouro.core.adapter import RuntimeAdapter
@@ -119,7 +119,7 @@ async def test_run_print_reports_invalid_live_prompt_configuration(tmp_path, cap
         lambda home, **kwargs: LocalApplication.from_runtime(runtime, home=home),
     )
 
-    code = await run_print("hello", home=tmp_path)
+    code = await run_prompt("hello", home=tmp_path)
 
     captured = capsys.readouterr()
     assert code == 4
@@ -190,7 +190,7 @@ async def test_run_print_reports_failed_runtime_result(
 
     monkeypatch.setattr("ouro.cli.run.LocalApplication.build", fake_application)
 
-    code = await run_print("hello", home=tmp_path)
+    code = await run_prompt("hello", home=tmp_path)
 
     captured = capsys.readouterr()
     assert code == 1
@@ -239,7 +239,7 @@ async def test_run_print_does_not_wait_for_configured_mcp_tool(
         lambda home, **kwargs: LocalApplication.from_runtime(runtime, home=home),
     )
 
-    code = await run_print("use MCP", home=tmp_path)
+    code = await run_prompt("use MCP", home=tmp_path)
 
     captured = capsys.readouterr()
     assert code == 0
@@ -294,7 +294,7 @@ async def test_run_json_composes_mcp_without_corrupting_machine_output(
         lambda home, **kwargs: LocalApplication.from_runtime(runtime, home=home),
     )
 
-    code = await run_json("use MCP", home=tmp_path)
+    code = await run_prompt("use MCP", home=tmp_path, json_mode=True)
 
     captured = capsys.readouterr()
     payload = json.loads(captured.out)
@@ -335,7 +335,7 @@ async def test_run_print_isolates_mcp_start_failure(
         lambda home, **kwargs: LocalApplication.from_runtime(runtime, home=home),
     )
 
-    code = await run_print("hello", home=tmp_path)
+    code = await run_prompt("hello", home=tmp_path)
 
     captured = capsys.readouterr()
     assert code == 0
@@ -369,11 +369,11 @@ def test_run_mode_can_continue_existing_session(tmp_path, capsys) -> None:
 def test_run_mode_passes_system_prompt_override(monkeypatch) -> None:
     calls = []
 
-    async def fake_run_print(prompt, **kwargs):
+    async def fake_run_prompt(prompt, **kwargs):
         calls.append((prompt, kwargs["system_prompt"]))
         return 0
 
-    monkeypatch.setattr("ouro.cli.run.run_print", fake_run_print)
+    monkeypatch.setattr("ouro.cli.run.run_prompt", fake_run_prompt)
 
     code = main(["run", "--system-prompt", "Custom", "hello"])
 
@@ -384,11 +384,11 @@ def test_run_mode_passes_system_prompt_override(monkeypatch) -> None:
 def test_run_mode_passes_repeatable_resource_references(monkeypatch) -> None:
     calls = []
 
-    async def fake_run_print(prompt, **kwargs):
+    async def fake_run_prompt(prompt, **kwargs):
         calls.append((prompt, kwargs["session_id"], kwargs["resource_refs"]))
         return 0
 
-    monkeypatch.setattr("ouro.cli.run.run_print", fake_run_print)
+    monkeypatch.setattr("ouro.cli.run.run_prompt", fake_run_prompt)
 
     code = main(
         [
@@ -417,11 +417,11 @@ def test_run_mode_passes_repeatable_resource_references(monkeypatch) -> None:
 def test_run_mode_passes_endpoint_capability_overrides(monkeypatch) -> None:
     calls = []
 
-    async def fake_run_print(prompt, **kwargs):
+    async def fake_run_prompt(prompt, **kwargs):
         calls.append((prompt, kwargs["provider_options"]))
         return 0
 
-    monkeypatch.setattr("ouro.cli.run.run_print", fake_run_print)
+    monkeypatch.setattr("ouro.cli.run.run_prompt", fake_run_prompt)
 
     code = main(
         [

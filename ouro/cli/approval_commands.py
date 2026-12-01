@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-import json
 import sys
 from pathlib import Path
 
 from ouro.cli.errors import report_error
+from ouro.cli.output import print_json
 from ouro.core.errors import OuroError
 from ouro.core.results import RunResult
 from ouro.deployment import SessionBackend
@@ -87,20 +87,17 @@ async def abort_run_command(
 
 def _print_run_result(result: RunResult, *, json_mode: bool) -> int:
     if json_mode:
-        print(
-            json.dumps(
-                {
-                    "status": result.run.status,
-                    "session_id": result.session.session_id,
-                    "run_id": result.run.run_id,
-                    "final_text": result.final_text,
-                    "error": result.run.error,
-                    "error_code": result.error_code,
-                    "usage": result.usage,
-                    "had_tool_error": result.had_tool_error,
-                },
-                ensure_ascii=False,
-            )
+        print_json(
+            {
+                "status": result.run.status,
+                "session_id": result.session.session_id,
+                "run_id": result.run.run_id,
+                "final_text": result.final_text,
+                "error": result.run.error,
+                "error_code": result.error_code,
+                "usage": result.usage,
+                "had_tool_error": result.had_tool_error,
+            }
         )
     else:
         if result.run.status == "aborted":

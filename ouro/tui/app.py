@@ -136,7 +136,7 @@ from ouro.tui.interactions.forms import project_question_form
 from ouro.tui.interactions.plan import PlanConfirmationPanel
 from ouro.tui.interactions.plan_form import project_plan_confirmation
 from ouro.tui.interactions.questions import AskUserPanel
-from ouro.tui.menus.choice import ChoiceScreen, loading_menu
+from ouro.tui.menus.choice import ChoiceScreen, loading_menu, open_navigation_menu
 from ouro.tui.menus.editable import EditableChoiceScreen
 from ouro.tui.menus.help import help_choices
 from ouro.tui.menus.labels import MODEL_THINKING_LABEL, THINKING_LABELS, TOOL_APPROVAL_LABEL
@@ -606,7 +606,7 @@ class OuroTuiApp(App[int]):
         self,
         action_id: str,
         *,
-        menu: ChoiceScreen | None = None,
+        menu: ChoiceScreen,
     ) -> None:
         if action_id == "tasks.list":
             await self._tasks._choose_tasks(menu=menu)
@@ -654,10 +654,6 @@ class OuroTuiApp(App[int]):
             await self._configuration._install_skill(menu=menu)
         elif action_id == "skills.sources":
             await self._configuration._configure_skill_sources(menu=menu)
-        elif action_id.startswith("skills."):
-            await self._configuration._choose_skill_action(
-                action_id.removeprefix("skills."), menu=menu
-            )
         elif action_id == "queued_inputs.delivery":
             await self._configuration._configure_queued_inputs(menu=menu)
         elif action_id == "compaction.policy":
@@ -4894,7 +4890,6 @@ class OuroTuiApp(App[int]):
         switch: bool = False,
     ) -> None:
         choices = self._action_choices()
-        action_screen: ChoiceScreen
 
         async def refresh_actions() -> tuple[Choice, ...]:
             return self._action_choices()
@@ -4946,20 +4941,10 @@ class OuroTuiApp(App[int]):
             await self._dispatch_command(action_id)
             return None
 
-        if menu is not None:
-            action_screen = menu
-            navigate = menu.switch_page if switch else menu.push_page
-            navigate(
-                navigation_id=_MENU_ACTIONS,
-                retain_for_switching=True,
-                title="ACTIONS",
-                placeholder="Type an action…",
-                choices=choices,
-                on_select=select_action,
-                on_refresh=refresh_actions,
-            )
-            return
-        action_screen = ChoiceScreen(
+        action_screen = open_navigation_menu(
+            self.push_screen,
+            menu,
+            switch=switch,
             navigation_id=_MENU_ACTIONS,
             retain_for_switching=True,
             title="ACTIONS",
@@ -4968,7 +4953,6 @@ class OuroTuiApp(App[int]):
             on_select=select_action,
             on_refresh=refresh_actions,
         )
-        self.push_screen(action_screen)
 
     def _action_choices(self) -> tuple[Choice, ...]:
         """Project Actions from the current preferences and visual theme."""
@@ -5747,26 +5731,16 @@ class OuroTuiApp(App[int]):
         async def keep_help_open(_selected: str) -> None:
             return None
 
-        if menu is not None:
-            navigate = menu.switch_page if switch else menu.push_page
-            navigate(
-                navigation_id=_MENU_HELP,
-                title="KEYBOARD HELP",
-                placeholder="Filter shortcuts and commands…",
-                choices=choices,
-                on_select=keep_help_open,
-                interaction_hint=hint,
-            )
-            return
-        self.push_screen(
-            ChoiceScreen(
-                navigation_id=_MENU_HELP,
-                title="KEYBOARD HELP",
-                placeholder="Filter shortcuts and commands…",
-                choices=choices,
-                on_select=keep_help_open,
-                interaction_hint=hint,
-            )
+        open_navigation_menu(
+            self.push_screen,
+            menu,
+            switch=switch,
+            navigation_id=_MENU_HELP,
+            title="KEYBOARD HELP",
+            placeholder="Filter shortcuts and commands…",
+            choices=choices,
+            on_select=keep_help_open,
+            interaction_hint=hint,
         )
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:

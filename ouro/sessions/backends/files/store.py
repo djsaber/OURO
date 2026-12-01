@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import shutil
 import sqlite3
 from collections import OrderedDict
@@ -22,7 +21,6 @@ from pydantic import ValidationError
 from ouro.core.agents import DelegationRecord
 from ouro.core.base import OuroModel, new_id, utc_now
 from ouro.core.compaction import CompactionRecord
-from ouro.core.content import media_resource_ids
 from ouro.core.context_snapshots import (
     ContextSnapshotRecord,
     ModelRequestHeader,
@@ -37,33 +35,25 @@ from ouro.core.errors import (
 )
 from ouro.core.harness import HarnessVersion
 from ouro.core.inputs import InputRecord, InputState
-from ouro.core.message_frames import MessageTruncation
 from ouro.core.message_statistics import RunMessageCounts, RunResultReferences
 from ouro.core.messages import MessageFact, MessageRecord
 from ouro.core.persistence import decode_versioned_record_json
 from ouro.core.provider import ProviderRetryNotice
-from ouro.core.resources import ResourceRecord, ResourceSource, SessionResourceReference
+from ouro.core.resources import ResourceRecord, SessionResourceReference
 from ouro.core.response_drafts import ResponseDraftChunk, ResponseDraftHead, ResponseDraftPage
 from ouro.core.session_commits import (
     SessionCommit,
-    SessionCommitConflict,
     SessionCommitResult,
-    SessionCommitStep,
-)
-from ouro.core.session_extensions import (
-    SessionExtensionStateRecord,
 )
 from ouro.core.session_facts import SessionFactPage
 from ouro.core.session_observation import FactCursor
 from ouro.core.session_ports import RuntimeSessionSnapshot, SessionHistorySnapshot, SessionSnapshot
 from ouro.core.session_queries import SessionIndexEntry, SessionRemovalEntry
-from ouro.core.state import RunRecord, RunRequestCounts, SessionRecord
+from ouro.core.state import RunRecord, SessionRecord
 from ouro.core.tool_batches import ToolCallState, validate_call_states
 from ouro.core.tool_facts import (
     ToolCallFacts,
     ToolCallIdentity,
-    ToolCallRecord,
-    ToolCallStart,
     ToolOutcomeRecord,
 )
 from ouro.local_io import (
@@ -75,13 +65,11 @@ from ouro.local_io import (
 )
 from ouro.local_locks import FileMutationLock, is_lock_held
 from ouro.resources.files import (
-    create_resource,
     read_resource_content,
     require_published_resource,
     write_resource_contents,
 )
 from ouro.resources.media import (
-    capture_outcome_media,
     materialize_context_media,
     materialize_outcome_media,
 )
@@ -114,9 +102,16 @@ from ouro.sessions.backends.files.journal import reverse_jsonl
 from ouro.sessions.backends.files.messages import (
     FileMessageRecords,
 )
+from ouro.sessions.backends.records import (
+    RECORD_ID,
+    NativeSessionRecords,
+    validated_page_args,
+    validated_record_id,
+)
 from ouro.sessions.index import SessionIndex
 from ouro.sessions.layout import DATA_LAYOUT_VERSION, DataLayoutManifest
 from ouro.sessions.locks import SessionMutationLock, SessionRunLock
+from ouro.sessions.outcome_media import capture_commit_outcomes, capture_stored_outcome
 from ouro.sessions.portable import SessionBundle, populate_sessions
 from ouro.sessions.snapshots import prepare_session_snapshot
 from ouro.sessions.sqlite_compactions import insert_compaction
@@ -128,15 +123,12 @@ from ouro.sessions.sqlite_drafts import read_page as read_draft_page
 from ouro.sessions.sqlite_facts import load_snapshot as load_tool_facts
 from ouro.sessions.sqlite_facts import (
     load_states,
-    read_call_state,
     run_has_tool_error,
     write_call_state,
     write_facts,
 )
 from ouro.sessions.sqlite_inputs import (
-    read_input,
     read_inputs,
-    read_state,
     read_states,
     write_input,
     write_state,
@@ -150,7 +142,6 @@ from ouro.sessions.sqlite_requests import (
 )
 from ouro.sessions.sqlite_runs import (
     read_pending_runs,
-    read_request_counts,
     read_run,
     read_run_abort,
     read_runs,
@@ -162,10 +153,8 @@ from ouro.sessions.sqlite_sessions import (
     write_session,
 )
 
-_RECORD_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}\Z")
 
-
-class LocalSessionStore:
+class LocalSessionStore(NativeSessionRecords):
     def __init__(self, root: str | Path | None = None) -> None:
         root_value = root if root is not None else os.environ.get("OURO_HOME")
         self.root = Path(root_value) if root_value is not None else Path.home() / ".ouro"
@@ -196,33 +185,6 @@ class LocalSessionStore:
         self._recover_trash_staging()
         self._catalog.try_initialize()
 
-    def create_session(self, session: SessionRecord) -> None:
-        self.create_session_snapshot(session, [])
-
-    def load_tool_call(
-        self, session_id: str, identity: ToolCallIdentity, *, include_arguments: bool = True
-    ) -> ToolCallRecord | None:
-        with self.session_read(session_id) as reader:
-            return sqlite_facts.read_fact(
-                reader.connection(),
-                session_id,
-                identity,
-                ToolCallRecord,
-                include_arguments=include_arguments,
-            )
-
-    def load_tool_call_start(
-        self, session_id: str, identity: ToolCallIdentity, attempt: int
-    ) -> ToolCallStart | None:
-        with self.session_read(session_id) as reader:
-            return sqlite_facts.read_fact(
-                reader.connection(),
-                session_id,
-                identity,
-                ToolCallStart,
-                attempt=attempt,
-            )
-
     def load_tool_outcome(
         self, session_id: str, identity: ToolCallIdentity, attempt: int
     ) -> ToolOutcomeRecord | None:
@@ -241,46 +203,6 @@ class LocalSessionStore:
                 ),
             )
 
-    def _capture_tool_outcome(
-        self, outcome: ToolOutcomeRecord, resources: list[SessionResourceReference]
-    ) -> ToolOutcomeRecord:
-        directory = self._require_session_dir(outcome.session_id)
-        with self.session_read(outcome.session_id) as reader:
-            connection = reader.connection()
-            for identity in media_resource_ids(outcome.value.content_blocks):
-                require_published_resource(
-                    directory / "resources" / "files",
-                    sqlite_resources.read_reference(connection, outcome.session_id, identity),
-                )
-            previous = sqlite_facts.read_fact(
-                connection,
-                outcome.session_id,
-                outcome.identity,
-                ToolOutcomeRecord,
-                attempt=outcome.attempt,
-            )
-            if previous == outcome:
-                return outcome
-
-            def read(identity: str) -> bytes:
-                return self._messages.media(connection, directory, identity)
-
-            def publish(source: ResourceSource, media_type: str, content: bytes) -> ResourceRecord:
-                record = create_resource(
-                    self.root,
-                    outcome.session_id,
-                    (content,),
-                    source=source,
-                    media_type=media_type,
-                    internal=True,
-                )
-                resources.append(SessionResourceReference(**record.model_dump()))
-                return record
-
-            value = materialize_outcome_media(outcome, read)
-            assert value is not None
-            return capture_outcome_media(value, materialize_outcome_media(previous, read), publish)
-
     def tool_outcomes_use_resource(self, session_id: str, resource_id: str) -> bool:
         with self.session_read(session_id) as scope:
             for record in sqlite_facts.read_facts(
@@ -289,20 +211,6 @@ class LocalSessionStore:
                 if resource_id in record.value.referenced_resource_ids:
                     return True
             return False
-
-    def load_tool_call_state(
-        self, session_id: str, identity: ToolCallIdentity
-    ) -> ToolCallState | None:
-        with self.session_read(session_id) as reader:
-            return read_call_state(reader.connection(), session_id, identity)
-
-    def load_input(self, session_id: str, input_id: str) -> InputRecord | None:
-        with self.session_read(session_id) as reader:
-            return read_input(reader.connection(), session_id, input_id)
-
-    def load_input_state(self, session_id: str, input_id: str) -> InputState | None:
-        with self.session_read(session_id) as reader:
-            return read_state(reader.connection(), session_id, input_id)
 
     def import_bundle(
         self,
@@ -391,7 +299,7 @@ class LocalSessionStore:
                 raise PersistenceError(f"could not load delegation {delegation_id}: {exc}") from exc
 
     def load_delegation_by_id(self, delegation_id: str) -> DelegationRecord:
-        validated = _validated_record_id(delegation_id, kind="delegation")
+        validated = validated_record_id(delegation_id, kind="delegation")
         with self._delegation_path_lock:
             cached = self._delegation_paths.get(validated)
             if cached is not None:
@@ -636,14 +544,6 @@ class LocalSessionStore:
                 raise
             raise PersistenceError(f"could not create session {session.session_id}: {exc}") from exc
 
-    def save_session(self, session: SessionRecord) -> None:
-        with self.session_mutation(session.session_id):
-            current = self.load_session_record(session.session_id)
-            if session.history_epoch != current.history_epoch:
-                raise SessionCommitConflict("Session history changed; stale Session write rejected")
-            state = self.load_harness(session.session_id, current.harness_version).state
-            self.commit_session(SessionCommit.for_session_update(current, session, state))
-
     def trash_session_tree(
         self,
         root_session_id: str,
@@ -652,7 +552,7 @@ class LocalSessionStore:
         validate_scope: Callable[[], None] | None = None,
         on_catalog_error: Callable[[str], None] | None = None,
     ) -> str:
-        _validated_record_id(root_session_id, kind="session")
+        validated_record_id(root_session_id, kind="session")
         normalized = tuple(dict.fromkeys(session_ids))
         if not normalized:
             raise ValueError("session tree cannot be empty")
@@ -734,24 +634,6 @@ class LocalSessionStore:
             ) from exc
         return trash_id, error
 
-    def append_message(self, message: MessageRecord) -> None:
-        self.append_messages([message])
-
-    def append_messages(self, messages: list[MessageRecord]) -> None:
-        if not messages:
-            return
-        with self.session_mutation(messages[0].session_id):
-            current = self.load_session_record(messages[0].session_id)
-            result = self.commit_session(
-                SessionCommit(
-                    before=current,
-                    steps=tuple(SessionCommitStep(message=item) for item in messages),
-                )
-            )
-            for supplied, stored in zip(messages, result.messages, strict=True):
-                supplied.sequence = stored.sequence
-                supplied.before_harness_version = stored.before_harness_version
-
     def load_messages_tail(
         self, session_id: str, *, limit: int = 100, include_media: bool = True
     ) -> list[MessageRecord]:
@@ -790,22 +672,6 @@ class LocalSessionStore:
                         ),
                     )
 
-    def truncate_messages(
-        self, session_id: str, *, before_message_id: str, expected_last_message_id: str
-    ) -> MessageTruncation:
-        with self.session_mutation(session_id):
-            current = self.load_session_record(session_id)
-            if current.last_message_id != expected_last_message_id:
-                raise SessionCommitConflict("session history changed; reload before truncating")
-            result = self.commit_session(
-                SessionCommit(
-                    before=current,
-                    before_message_id=before_message_id,
-                )
-            )
-            assert result.truncation is not None
-            return result.truncation
-
     def load_harness(self, session_id: str, version_id: str | None = None) -> HarnessVersion:
         with self.session_read(session_id):
             if version_id is None:
@@ -813,49 +679,41 @@ class LocalSessionStore:
             return self._commits.load_harness(session_id, version_id)
 
     def commit_session(self, request: SessionCommit) -> SessionCommitResult:
-        with self.session_mutation(request.before.session_id):
+        session_id = request.before.session_id
+        with self.session_mutation(session_id):
             try:
                 resources: list[SessionResourceReference] = []
                 if request.tool_facts.outcomes:
-                    request = request.model_copy(
-                        update={
-                            "tool_facts": request.tool_facts.model_copy(
-                                update={
-                                    "outcomes": tuple(
-                                        self._capture_tool_outcome(outcome, resources)
-                                        for outcome in request.tool_facts.outcomes
-                                    )
-                                }
-                            )
-                        }
-                    )
+                    with self._record_connection(session_id) as connection:
+                        request = capture_commit_outcomes(
+                            connection, self.root, request, resources.append
+                        )
                 captured = {record.resource_id: record for record in resources}
                 for identity in request.media_resource_ids:
                     require_published_resource(
-                        self._require_session_dir(request.before.session_id)
-                        / "resources"
-                        / "files",
+                        self._require_session_dir(session_id) / "resources" / "files",
                         captured[identity]
                         if identity in captured
-                        else self.load_resource_reference(request.before.session_id, identity),
+                        else self.load_resource_reference(session_id, identity),
                     )
                 return self._commits.commit(request, tuple(resources))
             except OSError as exc:
-                raise PersistenceError(
-                    f"could not commit Session {request.before.session_id}: {exc}"
-                ) from exc
+                raise PersistenceError(f"could not commit Session {session_id}: {exc}") from exc
 
     def commit_tool_outcome(self, outcome: ToolOutcomeRecord) -> ToolOutcomeRecord:
         with self.session_mutation(outcome.session_id):
-            self._require_session_dir(outcome.session_id)
+            directory = self._require_session_dir(outcome.session_id)
             try:
                 resources: list[SessionResourceReference] = []
-                outcome = self._capture_tool_outcome(outcome, resources)
+                with self._record_connection(outcome.session_id) as connection:
+                    outcome = capture_stored_outcome(
+                        connection, self.root, outcome, resources.append
+                    )
                 saved = self._commits.commit_outcome(outcome, tuple(resources))
                 value = materialize_outcome_media(
                     saved,
                     lambda identity: read_resource_content(
-                        self._require_session_dir(outcome.session_id) / "resources" / "files",
+                        directory / "resources" / "files",
                         self.load_resource_reference(outcome.session_id, identity),
                     ),
                 )
@@ -953,16 +811,6 @@ class LocalSessionStore:
                     advance_revision(connection, session_id)
             return completed
 
-    def load_request_header(self, session_id: str, context_id: str) -> ModelRequestHeader | None:
-        with self.session_read(session_id) as reader:
-            self._require_session_dir(session_id)
-            return read_request_header(reader.connection(), session_id, context_id)
-
-    def load_latest_context_header(self, session_id: str) -> ModelRequestHeader | None:
-        with self.session_read(session_id) as reader:
-            self._require_session_dir(session_id)
-            return read_latest_header(reader.connection(), session_id)
-
     def load_latest_context(self, session_id: str) -> ContextSnapshotRecord | None:
         with self.session_read(session_id) as reader:
             try:
@@ -1050,10 +898,6 @@ class LocalSessionStore:
         with self.session_read(session_id):
             return self._load_session_history(session_id)
 
-    def load_run_request_counts(self, session_id: str) -> tuple[RunRequestCounts, ...]:
-        with self.session_read(session_id) as reader:
-            return read_request_counts(reader.connection(), session_id)
-
     def load_runs(self, session_id: str) -> list[RunRecord]:
         with self.session_read(session_id):
             return self._load_runs(session_id)
@@ -1096,11 +940,6 @@ class LocalSessionStore:
                 f"{session.context_selection.compaction_id}"
             )
         return snapshot
-
-    def load_active_compaction(self, session_id: str) -> CompactionRecord | None:
-        with self.session_read(session_id):
-            identity = self.load_session_record(session_id).context_selection.compaction_id
-            return self.load_compaction(session_id, identity) if identity is not None else None
 
     def load_compaction(self, session_id: str, compaction_id: str) -> CompactionRecord:
         with self.session_read(session_id) as reader:
@@ -1201,7 +1040,7 @@ class LocalSessionStore:
         cursor: int = 0,
         limit: int = 100,
     ) -> tuple[list[MessageRecord], int | None]:
-        cursor, limit = _validated_page_args(cursor, limit)
+        cursor, limit = validated_page_args(cursor, limit)
         with self.session_read(session_id) as reader:
             return self._messages.page(
                 reader.connection(),
@@ -1376,7 +1215,7 @@ class LocalSessionStore:
         entries = {}
         for directory in self.sessions_dir.iterdir():
             identity = directory.name
-            if not _RECORD_ID.fullmatch(identity) or not directory.is_dir():
+            if not RECORD_ID.fullmatch(identity) or not directory.is_dir():
                 continue
             projected = catalog().get(identity) if from_catalog else None
             if projected and projected.session_kind and projected.catalog_error is None:
@@ -1402,16 +1241,6 @@ class LocalSessionStore:
             entries[identity] = entry or SessionRemovalEntry(session_id=identity)
         return entries
 
-    def load_resource_references(self, session_id: str) -> list[SessionResourceReference]:
-        with self.session_read(session_id) as reader:
-            return sqlite_resources.read_references(reader.connection(), session_id)
-
-    def load_resource_reference(
-        self, session_id: str, resource_id: str
-    ) -> SessionResourceReference:
-        with self.session_read(session_id) as reader:
-            return sqlite_resources.read_reference(reader.connection(), session_id, resource_id)
-
     def attach_resource_reference(
         self, session_id: str, reference: SessionResourceReference
     ) -> None:
@@ -1425,9 +1254,6 @@ class LocalSessionStore:
             self._require_session_dir(session_id)
             with self._commits.connect(session_id, mode="rw") as connection:
                 sqlite_resources.remove_reference(connection, session_id, resource_id)
-
-    def load_session_extension_states(self, session_id: str) -> list[SessionExtensionStateRecord]:
-        return list(self.load_harness(session_id).state.states)
 
     def scan_catalog(self) -> SessionIndex:
         return self._catalog.scan()
@@ -1473,6 +1299,11 @@ class LocalSessionStore:
             ) from exc
 
     @contextmanager
+    def _record_connection(self, session_id: str) -> Generator[sqlite3.Connection]:
+        with self.session_read(session_id) as reader:
+            yield reader.connection()
+
+    @contextmanager
     def session_read(self, session_id: str) -> Generator[_SessionRead]:
         current = getattr(self._read_state, "scopes", {}).get(session_id)
         if current is not None:
@@ -1493,7 +1324,7 @@ class LocalSessionStore:
             ) from exc
 
     def _session_dir(self, session_id: str) -> Path:
-        return self.sessions_dir / _validated_record_id(session_id, kind="session")
+        return self.sessions_dir / validated_record_id(session_id, kind="session")
 
     def _require_session_dir(self, session_id: str) -> Path:
         session_dir = self._session_dir(session_id)
@@ -1568,7 +1399,7 @@ class LocalSessionStore:
             if not isinstance(session_ids, list) or not session_ids:
                 raise ValueError("trash tree manifest has no session ids")
             normalized = tuple(
-                _validated_record_id(str(session_id), kind="session") for session_id in session_ids
+                validated_record_id(str(session_id), kind="session") for session_id in session_ids
             )
             target_name = staging_dir.name.removeprefix(".").removesuffix(".staging")
             target_dir = self.trash_sessions_dir / target_name
@@ -1590,11 +1421,11 @@ class LocalSessionStore:
             ) from exc
 
     def _lock_path(self, session_id: str) -> Path:
-        validated = _validated_record_id(session_id, kind="session")
+        validated = validated_record_id(session_id, kind="session")
         return self.session_locks_dir / f"{validated}.lock"
 
     def _mutation_lock_path(self, session_id: str) -> Path:
-        validated = _validated_record_id(session_id, kind="session")
+        validated = validated_record_id(session_id, kind="session")
         return self.session_mutation_locks_dir / f"{validated}.lock"
 
     def _write_model_atomic(self, path: Path, model: OuroModel) -> None:
@@ -1618,20 +1449,6 @@ class LocalSessionStore:
 
 def _run_sort_key(run: RunRecord) -> tuple[str, str]:
     return (str(run.started_at), run.run_id)
-
-
-def _validated_record_id(value: str, *, kind: str) -> str:
-    if not _RECORD_ID.fullmatch(value):
-        raise ValueError(f"invalid {kind} id: {value!r}")
-    return value
-
-
-def _validated_page_args(cursor: int, limit: int) -> tuple[int, int]:
-    if cursor < 0:
-        raise ValueError("cursor must be non-negative")
-    if not 1 <= limit <= 1000:
-        raise ValueError("limit must be between 1 and 1000")
-    return cursor, limit
 
 
 class _SessionRead(SessionMutationLock):

@@ -1,12 +1,12 @@
 from __future__ import annotations
 
-import json
 import sys
 from pathlib import Path
 
 from ouro.application.contracts.base import ApplicationStartupReport
 from ouro.application.inputs.queue import QueuedInputMode
-from ouro.cli.errors import error_exit_code
+from ouro.cli.errors import report_error
+from ouro.cli.output import print_json
 from ouro.config.provider_models import ProviderRuntimeOptions
 from ouro.core.approvals import SessionApprovalMode
 from ouro.core.errors import OuroError
@@ -20,9 +20,10 @@ _DIM_ITALIC = "\x1b[2;3m"
 _RESET = "\x1b[0m"
 
 
-async def run_print(
+async def run_prompt(
     prompt: str,
     *,
+    json_mode: bool = False,
     home: str | Path | None = None,
     session_id: str | None = None,
     title: str | None = None,
@@ -35,7 +36,7 @@ async def run_print(
     session_backend: SessionBackend | None = None,
     task_backend: TaskBackend | None = None,
 ) -> int:
-    printer = _RunPrinter()
+    printer = None if json_mode else _RunPrinter()
     try:
         application = LocalApplication.build(
             home,
@@ -45,9 +46,12 @@ async def run_print(
             task_backend=task_backend,
         )
         runtime = application.runtime
-        runtime.add_event_sink(printer)
+        if printer is not None:
+            runtime.add_event_sink(printer)
         async with application:
-            _print_startup_diagnostics(application.startup_report)
+            startup = application.startup_report
+            if printer is not None:
+                _print_startup_diagnostics(startup)
             result = await runtime.run(
                 prompt,
                 session_id=session_id,
@@ -58,88 +62,37 @@ async def run_print(
                 resource_refs=resource_refs,
             )
     except OuroError as exc:
-        print(f"Error: {exc}", file=sys.stderr)
-        return error_exit_code(exc)
-    printer.finish(result.final_text)
-    if result.run.status == "completed":
-        return 0
-    if result.run.status == "failed":
-        print(f"Run failed: {result.run.error or 'unknown error'}", file=sys.stderr)
-        return _run_exit_code(result)
-    print(f"Run stopped with status: {result.run.status}", file=sys.stderr)
+        return report_error(exc, json_mode=json_mode)
+
+    if printer is None:
+        _print_run_result(result, startup)
+    else:
+        printer.finish(result.final_text)
+        if result.run.status == "failed":
+            print(f"Run failed: {result.run.error or 'unknown error'}", file=sys.stderr)
+        elif result.run.status != "completed":
+            print(f"Run stopped with status: {result.run.status}", file=sys.stderr)
     return _run_exit_code(result)
 
 
-async def run_json(
-    prompt: str,
-    *,
-    home: str | Path | None = None,
-    session_id: str | None = None,
-    title: str | None = None,
-    provider_options: ProviderRuntimeOptions | None = None,
-    system_prompt: str | None = None,
-    queue_mode: QueuedInputMode = "follow_up",
-    approval_mode: SessionApprovalMode | None = None,
-    interaction_mode: SessionInteractionMode | None = None,
-    resource_refs: list[str] | None = None,
-    session_backend: SessionBackend | None = None,
-    task_backend: TaskBackend | None = None,
-) -> int:
-    startup_report = ApplicationStartupReport()
-    try:
-        application = LocalApplication.build(
-            home,
-            provider_options=provider_options,
-            system_prompt=system_prompt,
-            session_backend=session_backend,
-            task_backend=task_backend,
-        )
-        runtime = application.runtime
-        async with application:
-            startup_report = application.startup_report
-            result = await runtime.run(
-                prompt,
-                session_id=session_id,
-                title=title,
-                queue_mode=queue_mode,
-                approval_mode=approval_mode,
-                interaction_mode=interaction_mode,
-                resource_refs=resource_refs,
-            )
-    except OuroError as exc:
-        print(
-            json.dumps(
-                {
-                    "status": "failed",
-                    "error": str(exc),
-                    "error_type": type(exc).__name__,
-                },
-                ensure_ascii=False,
-            )
-        )
-        return error_exit_code(exc)
-    print(
-        json.dumps(
-            {
-                "session_id": result.session.session_id,
-                "run_id": result.run.run_id,
-                "status": result.run.status,
-                "approval_mode": result.session.approval_mode,
-                "interaction_mode": result.session.interaction_mode,
-                "final_text": result.final_text,
-                "error": result.run.error,
-                "error_code": result.error_code,
-                "usage": result.usage,
-                "had_tool_error": result.had_tool_error,
-                "startup_diagnostics": [
-                    item.model_dump(mode="json", exclude_none=True)
-                    for item in startup_report.diagnostics
-                ],
-            },
-            ensure_ascii=False,
-        )
+def _print_run_result(result: RunResult, startup: ApplicationStartupReport) -> None:
+    print_json(
+        {
+            "session_id": result.session.session_id,
+            "run_id": result.run.run_id,
+            "status": result.run.status,
+            "approval_mode": result.session.approval_mode,
+            "interaction_mode": result.session.interaction_mode,
+            "final_text": result.final_text,
+            "error": result.run.error,
+            "error_code": result.error_code,
+            "usage": result.usage,
+            "had_tool_error": result.had_tool_error,
+            "startup_diagnostics": [
+                item.model_dump(mode="json", exclude_none=True) for item in startup.diagnostics
+            ],
+        }
     )
-    return _run_exit_code(result)
 
 
 def _run_exit_code(result: RunResult) -> int:

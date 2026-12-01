@@ -8,7 +8,7 @@ from ouro.application.contracts.plugin_configuration import PluginConfigurationR
 from ouro.application.contracts.plugins import PluginDetail, PluginSummary
 from ouro.tui.features.plugins.configuration import PluginConfigurationScreen
 from ouro.tui.features.plugins.install import PluginInstallScreen
-from ouro.tui.menus.choice import ChoiceScreen
+from ouro.tui.menus.choice import ChoiceScreen, open_navigation_menu
 from ouro.tui.menus.confirmation import ConfirmationScreen
 from ouro.tui.menus.models import Choice
 from ouro.tui.menus.workflows import WorkflowNavigation
@@ -48,44 +48,29 @@ class PluginManagementWorkflows:
         switch: bool = False,
     ) -> None:
         revision = menu.page_revision if menu is not None else None
-        try:
-            with self._ui.loading(None):
-                plugins = await self._ui.controller().plugins()
-        except Exception as exc:  # noqa: BLE001 - application errors are user-visible.
-            self._ui.notify_error(exc, title="Could not load plugins")
-            return
-        if not plugins:
-            return
-        if menu is not None and (not menu.is_attached or menu.page_revision != revision):
-            return
-        choices = _plugin_choices(plugins)
-        plugin_menu: ChoiceScreen
 
         async def refresh_plugins() -> tuple[Choice, ...] | None:
             try:
                 with self._ui.loading(None):
-                    return _plugin_choices(await self._ui.controller().plugins())
+                    plugins = await self._ui.controller().plugins()
             except Exception as exc:  # noqa: BLE001
                 self._ui.notify_error(exc, title="Could not load plugins")
                 return None
+            return _plugin_choices(plugins)
 
-        async def select_plugin(plugin_id: str) -> tuple[Choice, ...] | None:
+        async def select_plugin(plugin_id: str) -> None:
             await self._manage_plugin(plugin_id, menu=plugin_menu)
-            return None
 
-        if menu is not None:
-            plugin_menu = menu
-            navigate = menu.switch_page if switch else menu.push_page
-            navigate(
-                navigation_id="plugins",
-                title="PLUGINS",
-                placeholder="Filter plugins…",
-                choices=choices,
-                on_select=select_plugin,
-                on_refresh=refresh_plugins,
-            )
+        choices = await refresh_plugins()
+        if not choices:
             return
-        plugin_menu = ChoiceScreen(
+        if menu is not None and (not menu.is_attached or menu.page_revision != revision):
+            return
+
+        plugin_menu = open_navigation_menu(
+            self._ui.show,
+            menu,
+            switch=switch,
             navigation_id="plugins",
             title="PLUGINS",
             placeholder="Filter plugins…",
@@ -93,13 +78,12 @@ class PluginManagementWorkflows:
             on_select=select_plugin,
             on_refresh=refresh_plugins,
         )
-        self._ui.show(plugin_menu)
 
     async def _manage_plugin(
         self,
         plugin_id: str,
         *,
-        menu: ChoiceScreen | None = None,
+        menu: ChoiceScreen,
     ) -> None:
         try:
             plugin = await self._ui.controller().plugin(plugin_id)
@@ -124,46 +108,30 @@ class PluginManagementWorkflows:
                         menu=menu,
                     )
                     return None
-                if menu is not None:
-                    refreshed = await self._ui.controller().plugin(plugin_id)
-                    return _plugin_action_choices(refreshed, theme=self._ui.theme())
-                return None
+                refreshed = await self._ui.controller().plugin(plugin_id)
+                return _plugin_action_choices(refreshed, theme=self._ui.theme())
 
         choices = _plugin_action_choices(plugin, theme=self._ui.theme())
-        if menu is not None:
 
-            async def refresh_plugin_actions() -> tuple[Choice, ...] | None:
-                try:
-                    refreshed = await self._ui.controller().plugin(plugin_id)
-                    return _plugin_action_choices(refreshed, theme=self._ui.theme())
-                except Exception as exc:  # noqa: BLE001
-                    self._ui.notify_error(exc, title="Could not load plugins")
-                    return None
+        async def refresh_plugin_actions() -> tuple[Choice, ...] | None:
+            try:
+                refreshed = await self._ui.controller().plugin(plugin_id)
+                return _plugin_action_choices(refreshed, theme=self._ui.theme())
+            except Exception as exc:  # noqa: BLE001
+                self._ui.notify_error(exc, title="Could not load plugins")
+                return None
 
-            menu.push_page(
-                title=self._ui.theme().inline_separator.join(("PLUGIN", plugin.name)),
-                description=_plugin_description(plugin, theme=self._ui.theme()),
-                placeholder=None,
-                choices=choices,
-                on_select=select_action,
-                on_refresh=refresh_plugin_actions,
-            )
-            return
-        menu = ChoiceScreen(
+        menu.push_page(
             title=self._ui.theme().inline_separator.join(("PLUGIN", plugin.name)),
             description=_plugin_description(plugin, theme=self._ui.theme()),
             placeholder=None,
             choices=choices,
             on_select=select_action,
+            on_refresh=refresh_plugin_actions,
         )
-        await self._ui.choose(menu)
 
-    async def _install_plugin(self, *, menu: ChoiceScreen | None = None) -> None:
-        draft = await (
-            menu.open_child(PluginInstallScreen())
-            if menu is not None
-            else self._ui.choose(PluginInstallScreen())
-        )
+    async def _install_plugin(self, *, menu: ChoiceScreen) -> None:
+        draft = await menu.open_child(PluginInstallScreen())
         if draft is None:
             return
         try:
@@ -186,7 +154,7 @@ class PluginManagementWorkflows:
         self,
         plugin_id: str,
         *,
-        menu: ChoiceScreen | None,
+        menu: ChoiceScreen,
     ) -> None:
         try:
             with self._ui.loading("configure"):
@@ -211,9 +179,7 @@ class PluginManagementWorkflows:
                 reload=reload_configuration,
                 theme=self._ui.theme(),
             )
-            result = await (
-                menu.open_child(screen) if menu is not None else self._ui.choose(screen)
-            )
+            result = await menu.open_child(screen)
         except Exception as exc:  # noqa: BLE001
             self._ui.notify_error(exc, title="Plugin settings")
             return
@@ -258,7 +224,7 @@ class PluginManagementWorkflows:
         self,
         plugin_id: str,
         *,
-        menu: ChoiceScreen | None,
+        menu: ChoiceScreen,
     ) -> None:
         plugin = await self._ui.controller().plugin(plugin_id)
         selected_install = next(
@@ -281,12 +247,11 @@ class PluginManagementWorkflows:
                         plugin_id,
                         package_digest,
                     )
-                    if menu is not None:
-                        refreshed = await self._ui.controller().plugin(plugin_id)
-                        menu.update_parent_choices(
-                            _plugin_action_choices(refreshed, theme=self._ui.theme()),
-                            description=_plugin_description(refreshed, theme=self._ui.theme()),
-                        )
+                    refreshed = await self._ui.controller().plugin(plugin_id)
+                    menu.update_parent_choices(
+                        _plugin_action_choices(refreshed, theme=self._ui.theme()),
+                        description=_plugin_description(refreshed, theme=self._ui.theme()),
+                    )
             except Exception as exc:  # noqa: BLE001
                 self._ui.notify_error(exc, title="Plugin versions")
                 return None
@@ -305,56 +270,31 @@ class PluginManagementWorkflows:
                 for choice in choices
             )
 
-        if menu is not None:
-            menu.push_page(
-                title=self._ui.theme().inline_separator.join(("PLUGIN VERSIONS", plugin.name)),
-                placeholder="Filter versions…",
-                choices=choices,
-                initial_value=selected_install,
-                on_select=select_install,
-            )
-            return
-        await self._ui.choose(
-            ChoiceScreen(
-                title=self._ui.theme().inline_separator.join(("PLUGIN VERSIONS", plugin.name)),
-                placeholder="Filter versions…",
-                choices=choices,
-                initial_value=selected_install,
-                on_select=select_install,
-            )
+        menu.push_page(
+            title=self._ui.theme().inline_separator.join(("PLUGIN VERSIONS", plugin.name)),
+            placeholder="Filter versions…",
+            choices=choices,
+            initial_value=selected_install,
+            on_select=select_install,
         )
 
     async def _remove_plugin(
         self,
         plugin_id: str,
         *,
-        menu: ChoiceScreen | None,
+        menu: ChoiceScreen,
     ) -> None:
-        revision = menu.page_revision if menu is not None else None
+        revision = menu.page_revision
         plugin = await self._ui.controller().plugin(plugin_id)
-        if menu is not None and (not menu.is_attached or menu.page_revision != revision):
+        if not menu.is_attached or menu.page_revision != revision:
             return
-        selected = await (
-            menu.open_child(
-                ConfirmationScreen(
-                    title="DELETE PLUGIN",
-                    message=(
-                        f"Delete the current version of {plugin.name}? "
-                        "Your plugin data will be kept."
-                    ),
-                    confirm_label="Delete",
-                )
-            )
-            if menu is not None
-            else self._ui.choose(
-                ConfirmationScreen(
-                    title="DELETE PLUGIN",
-                    message=(
-                        f"Delete the current version of {plugin.name}? "
-                        "Your plugin data will be kept."
-                    ),
-                    confirm_label="Delete",
-                )
+        selected = await menu.open_child(
+            ConfirmationScreen(
+                title="DELETE PLUGIN",
+                message=(
+                    f"Delete the current version of {plugin.name}? Your plugin data will be kept."
+                ),
+                confirm_label="Delete",
             )
         )
         if not ConfirmationScreen.confirmed(selected):
@@ -365,16 +305,15 @@ class PluginManagementWorkflows:
         except Exception as exc:  # noqa: BLE001
             self._ui.notify_error(exc, title="Could not delete the plugin")
             return
-        if menu is not None:
-            with self._ui.loading(None):
-                choices = _plugin_choices(await self._ui.controller().plugins())
-            if not menu.is_attached or menu.page_revision != revision:
-                return
-            if not menu.pop_page(
-                choices=choices,
-                initial_value=plugin_id,
-            ):
-                menu.dismiss(None)
+        with self._ui.loading(None):
+            choices = _plugin_choices(await self._ui.controller().plugins())
+        if not menu.is_attached or menu.page_revision != revision:
+            return
+        if not menu.pop_page(
+            choices=choices,
+            initial_value=plugin_id,
+        ):
+            menu.dismiss(None)
 
 
 def _plugin_choices(plugins: tuple[PluginSummary, ...]) -> tuple[Choice, ...]:

@@ -1,10 +1,10 @@
 from __future__ import annotations
 
 import re
-from typing import Any, Literal, get_args
+from typing import Annotated, Any, Literal, get_args
 
 from jsonschema import Draft202012Validator
-from pydantic import ConfigDict, Field, field_validator, model_validator
+from pydantic import AfterValidator, ConfigDict, Field, field_validator, model_validator
 
 from ouro.core.base import Metadata, MetadataField, OuroModel
 from ouro.core.events import EventType
@@ -74,6 +74,16 @@ _PLUGIN_ID = re.compile(
 _EXPOSED_TOOL = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,127}\Z")
 
 
+def _validate_local_id(value: str) -> str:
+    normalized = value.strip().lower()
+    if _IDENTIFIER.fullmatch(normalized) is None:
+        raise ValueError("contribution id must be a lowercase stable identifier")
+    return normalized
+
+
+LocalContributionId = Annotated[str, AfterValidator(_validate_local_id)]
+
+
 class PermissionRequest(OuroModel):
     id: str
     scopes: list[str] = Field(default_factory=list)
@@ -139,8 +149,8 @@ class ToolContributionPolicy(OuroModel):
     batch_behavior: ToolBatchBehavior = "compatible"
     resumable: bool = False
     supports_unattended: bool = False
-    active_when: str | None = None
-    interaction_controller: str | None = None
+    active_when: LocalContributionId | None = None
+    interaction_controller: LocalContributionId | None = None
 
     @model_validator(mode="after")
     def validate_tool_contract(self) -> ToolContributionPolicy:
@@ -152,31 +162,16 @@ class ToolContributionPolicy(OuroModel):
             raise ValueError("interaction controller binding requires a resumable tool")
         return self
 
-    @field_validator("active_when", "interaction_controller")
-    @classmethod
-    def _validate_controller_reference(cls, value: str | None) -> str | None:
-        return _validate_local_id(value) if value is not None else None
-
 
 class ToolGroupSpec(ToolContributionPolicy):
-    id: str
-
-    @field_validator("id")
-    @classmethod
-    def _validate_id(cls, value: str) -> str:
-        return _validate_local_id(value)
+    id: LocalContributionId
 
 
 class ToolContributionSpec(ToolContributionPolicy):
-    id: str
+    id: LocalContributionId
     exposed_name: str
     description: str
     optional: bool = False
-
-    @field_validator("id")
-    @classmethod
-    def _validate_id(cls, value: str) -> str:
-        return _validate_local_id(value)
 
     @field_validator("exposed_name")
     @classmethod
@@ -201,17 +196,12 @@ class CommandArgumentOptionSpec(OuroModel):
 
 
 class CommandContributionSpec(OuroModel):
-    id: str
+    id: LocalContributionId
     description: str
     usage: str = ""
     argument_options: list[CommandArgumentOptionSpec] = Field(default_factory=list)
     optional: bool = False
     requires_session: bool = False
-
-    @field_validator("id")
-    @classmethod
-    def _validate_id(cls, value: str) -> str:
-        return _validate_local_id(value)
 
     @model_validator(mode="after")
     def _validate_argument_options(self) -> CommandContributionSpec:
@@ -232,16 +222,11 @@ class SessionControlClaimSpec(OuroModel):
 
 
 class SessionControllerContributionSpec(OuroModel):
-    id: str
+    id: LocalContributionId
     description: str
     claims: list[SessionControlClaimSpec] = Field(min_length=1)
     timeout_seconds: float = Field(default=5.0, gt=0, le=30)
     optional: bool = False
-
-    @field_validator("id")
-    @classmethod
-    def _validate_id(cls, value: str) -> str:
-        return _validate_local_id(value)
 
     @model_validator(mode="after")
     def _validate_claims(self) -> SessionControllerContributionSpec:
@@ -252,18 +237,13 @@ class SessionControllerContributionSpec(OuroModel):
 
 
 class ObserverContributionSpec(OuroModel):
-    id: str
+    id: LocalContributionId
     event: ObservationName
     priority: int = Field(default=100, ge=-10_000, le=10_000)
     timeout_seconds: float = Field(default=1.0, gt=0, le=10)
     event_types: list[str] = Field(default_factory=list)
-    active_when: str | None = None
+    active_when: LocalContributionId | None = None
     optional: bool = False
-
-    @field_validator("id", "active_when")
-    @classmethod
-    def _validate_id(cls, value: str | None) -> str | None:
-        return _validate_local_id(value) if value is not None else None
 
     @model_validator(mode="after")
     def _validate_event_types(self) -> ObserverContributionSpec:
@@ -277,80 +257,42 @@ class ObserverContributionSpec(OuroModel):
         return self
 
 
-class ContinuationPolicyContributionSpec(OuroModel):
-    id: str
+class _PolicyContributionSpec(OuroModel):
+    id: LocalContributionId
     priority: int = Field(default=100, ge=-10_000, le=10_000)
+    timeout_seconds: float = Field(default=5.0, gt=0, le=30)
+    active_when: LocalContributionId | None = None
+    optional: bool = False
+
+
+class ContinuationPolicyContributionSpec(_PolicyContributionSpec):
     timeout_seconds: float = Field(default=10.0, gt=0, le=30)
-    active_when: str | None = None
-    optional: bool = False
-
-    @field_validator("id", "active_when")
-    @classmethod
-    def _validate_id(cls, value: str | None) -> str | None:
-        return _validate_local_id(value) if value is not None else None
 
 
-class ToolPolicyContributionSpec(OuroModel):
-    id: str
-    priority: int = Field(default=100, ge=-10_000, le=10_000)
-    timeout_seconds: float = Field(default=5.0, gt=0, le=30)
-    active_when: str | None = None
-    optional: bool = False
-
-    @field_validator("id", "active_when")
-    @classmethod
-    def _validate_id(cls, value: str | None) -> str | None:
-        return _validate_local_id(value) if value is not None else None
+class ToolPolicyContributionSpec(_PolicyContributionSpec):
+    pass
 
 
-class PromptPolicyContributionSpec(OuroModel):
-    id: str
-    priority: int = Field(default=100, ge=-10_000, le=10_000)
-    timeout_seconds: float = Field(default=5.0, gt=0, le=30)
-    active_when: str | None = None
-    optional: bool = False
-
-    @field_validator("id", "active_when")
-    @classmethod
-    def _validate_id(cls, value: str | None) -> str | None:
-        return _validate_local_id(value) if value is not None else None
+class PromptPolicyContributionSpec(_PolicyContributionSpec):
+    pass
 
 
 class RequestProviderSpec(OuroModel):
-    id: str
+    id: LocalContributionId
     priority: int = Field(default=100, ge=-10_000, le=10_000)
     timeout_seconds: float = Field(default=10.0, gt=0, le=30)
     failure_mode: Literal["omit", "block"] = "omit"
-    active_when: str | None = None
+    active_when: LocalContributionId | None = None
     optional: bool = False
 
-    @field_validator("id", "active_when")
-    @classmethod
-    def _validate_id(cls, value: str | None) -> str | None:
-        return _validate_local_id(value) if value is not None else None
 
-
-class TurnPolicyContributionSpec(OuroModel):
-    id: str
-    priority: int = Field(default=100, ge=-10_000, le=10_000)
-    timeout_seconds: float = Field(default=5.0, gt=0, le=30)
-    active_when: str | None = None
-    optional: bool = False
-
-    @field_validator("id", "active_when")
-    @classmethod
-    def _validate_id(cls, value: str | None) -> str | None:
-        return _validate_local_id(value) if value is not None else None
+class TurnPolicyContributionSpec(_PolicyContributionSpec):
+    pass
 
 
 class NamedContributionSpec(OuroModel):
-    id: str
+    id: LocalContributionId
     optional: bool = False
-
-    @field_validator("id")
-    @classmethod
-    def _validate_id(cls, value: str) -> str:
-        return _validate_local_id(value)
 
 
 class PathContributionSpec(NamedContributionSpec):
@@ -492,13 +434,8 @@ class ServiceMethodSpec(OuroModel):
 
 
 class ServiceExportSpec(OuroModel):
-    id: str
+    id: LocalContributionId
     methods: dict[str, ServiceMethodSpec] = Field(min_length=1)
-
-    @field_validator("id")
-    @classmethod
-    def _validate_id(cls, value: str) -> str:
-        return _validate_local_id(value)
 
     @field_validator("methods")
     @classmethod
@@ -613,13 +550,6 @@ def validate_plugin_id(value: str) -> str:
 
 def plugin_module_namespace(namespace: str) -> str:
     return namespace if namespace.endswith("_plugin") else f"{namespace}_plugin"
-
-
-def _validate_local_id(value: str) -> str:
-    normalized = value.strip().lower()
-    if _IDENTIFIER.fullmatch(normalized) is None:
-        raise ValueError("contribution id must be a lowercase stable identifier")
-    return normalized
 
 
 def _validate_entrypoint(value: str) -> None:

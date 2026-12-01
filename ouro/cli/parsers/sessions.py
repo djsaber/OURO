@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import argparse
 
-from ouro.cli.parsers.arguments import _add_session_backend_arg, _canonical_choice
+from ouro.cli.parsers.arguments import (
+    _add_command_options,
+    _add_session_backend_arg,
+    _canonical_choice,
+)
 from ouro.core.approvals import SESSION_APPROVAL_MODES
 
 
@@ -16,9 +20,7 @@ def _add_session_parser(subparsers: argparse._SubParsersAction) -> None:
     )
 
     list_parser = session_subparsers.add_parser("list", help="List sessions")
-    list_parser.add_argument("--home", metavar="HOME", help="Override OURO_HOME")
-    _add_session_backend_arg(list_parser)
-    list_parser.add_argument("--json", action="store_true", help="Print JSON")
+    _add_command_options(list_parser, session_backend=True)
     list_parser.add_argument("--search", help="Search title, preview, workspace, model, and tags")
     list_parser.add_argument(
         "--status",
@@ -76,17 +78,13 @@ def _add_session_parser(subparsers: argparse._SubParsersAction) -> None:
 
     show_parser = session_subparsers.add_parser("show", help="Show session details")
     show_parser.add_argument("session_id", help="Session id")
-    show_parser.add_argument("--home", metavar="HOME", help="Override OURO_HOME")
-    _add_session_backend_arg(show_parser)
-    show_parser.add_argument("--json", action="store_true", help="Print JSON")
+    _add_command_options(show_parser, session_backend=True)
 
     summary_parser = session_subparsers.add_parser(
         "summary", help="Show all saved session compaction summaries"
     )
     summary_parser.add_argument("session_id", help="Session id")
-    summary_parser.add_argument("--home", metavar="HOME", help="Override OURO_HOME")
-    _add_session_backend_arg(summary_parser)
-    summary_parser.add_argument("--json", action="store_true", help="Print JSON")
+    _add_command_options(summary_parser, session_backend=True)
 
     context_parser = session_subparsers.add_parser(
         "context",
@@ -98,16 +96,12 @@ def _add_session_parser(subparsers: argparse._SubParsersAction) -> None:
         action="store_true",
         help="Include the exact provider-neutral content from that request",
     )
-    context_parser.add_argument("--home", metavar="HOME", help="Override OURO_HOME")
-    _add_session_backend_arg(context_parser)
-    context_parser.add_argument("--json", action="store_true", help="Print JSON")
+    _add_command_options(context_parser, session_backend=True)
 
     rename_parser = session_subparsers.add_parser("rename", help="Rename a session")
     rename_parser.add_argument("session_id", help="Session id")
     rename_parser.add_argument("title", help="New title")
-    rename_parser.add_argument("--home", metavar="HOME", help="Override OURO_HOME")
-    _add_session_backend_arg(rename_parser)
-    rename_parser.add_argument("--json", action="store_true", help="Print JSON")
+    _add_command_options(rename_parser, session_backend=True)
 
     tags_parser = session_subparsers.add_parser(
         "tags",
@@ -115,9 +109,7 @@ def _add_session_parser(subparsers: argparse._SubParsersAction) -> None:
     )
     tags_parser.add_argument("session_id", help="Session id")
     tags_parser.add_argument("tags", nargs="*", metavar="TAG", help="Complete replacement tag set")
-    tags_parser.add_argument("--home", metavar="HOME", help="Override OURO_HOME")
-    _add_session_backend_arg(tags_parser)
-    tags_parser.add_argument("--json", action="store_true", help="Print JSON")
+    _add_command_options(tags_parser, session_backend=True)
 
     approval_mode_parser = session_subparsers.add_parser(
         "approval-mode",
@@ -129,9 +121,7 @@ def _add_session_parser(subparsers: argparse._SubParsersAction) -> None:
         choices=SESSION_APPROVAL_MODES,
         help="Session approval mode",
     )
-    approval_mode_parser.add_argument("--home", metavar="HOME", help="Override OURO_HOME")
-    _add_session_backend_arg(approval_mode_parser)
-    approval_mode_parser.add_argument("--json", action="store_true", help="Print JSON")
+    _add_command_options(approval_mode_parser, session_backend=True)
 
     afk_parser = session_subparsers.add_parser(
         "afk",
@@ -139,9 +129,7 @@ def _add_session_parser(subparsers: argparse._SubParsersAction) -> None:
     )
     afk_parser.add_argument("session_id", help="Session id")
     afk_parser.add_argument("state", choices=["on", "off"], help="AFK mode state")
-    afk_parser.add_argument("--home", metavar="HOME", help="Override OURO_HOME")
-    _add_session_backend_arg(afk_parser)
-    afk_parser.add_argument("--json", action="store_true", help="Print JSON")
+    _add_command_options(afk_parser, session_backend=True)
 
     for command, help_text in (
         ("archive", "Archive a session"),
@@ -151,16 +139,12 @@ def _add_session_parser(subparsers: argparse._SubParsersAction) -> None:
     ):
         state_parser = session_subparsers.add_parser(command, help=help_text)
         state_parser.add_argument("session_id", help="Session id")
-        state_parser.add_argument("--home", metavar="HOME", help="Override OURO_HOME")
-        _add_session_backend_arg(state_parser)
-        state_parser.add_argument("--json", action="store_true", help="Print JSON")
+        _add_command_options(state_parser, session_backend=True)
 
     branch_parser = session_subparsers.add_parser("branch", help="Branch at a message boundary")
     branch_parser.add_argument("session_id", help="Source session id")
     branch_parser.add_argument("message_id", help="Canonical source message id")
-    branch_parser.add_argument("--home", metavar="HOME", help="Override OURO_HOME")
-    _add_session_backend_arg(branch_parser)
-    branch_parser.add_argument("--json", action="store_true", help="Print JSON")
+    _add_command_options(branch_parser, session_backend=True)
 
     remove_parser = session_subparsers.add_parser("remove", help="Remove a session")
     remove_parser.add_argument("session_id", help="Session id")
@@ -182,6 +166,4 @@ def _add_session_parser(subparsers: argparse._SubParsersAction) -> None:
         help="Summarize and compress older session context",
     )
     compact_parser.add_argument("session_id", help="Session id")
-    compact_parser.add_argument("--home", metavar="HOME", help="Override OURO_HOME")
-    _add_session_backend_arg(compact_parser)
-    compact_parser.add_argument("--json", action="store_true", help="Print JSON")
+    _add_command_options(compact_parser, session_backend=True)

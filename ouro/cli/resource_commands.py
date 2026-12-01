@@ -5,6 +5,7 @@ from pathlib import Path
 
 from ouro.application.resources import ResourceService
 from ouro.cli.errors import report_error
+from ouro.cli.output import print_json
 from ouro.core.errors import OuroError
 from ouro.deployment import SessionBackend
 from ouro.local_application import build_local_session_services
@@ -34,7 +35,7 @@ def import_resource(
         "diagnostics": [item.model_dump(mode="json") for item in result.diagnostics],
     }
     if json_mode:
-        print(json.dumps(payload, ensure_ascii=False))
+        print_json(payload)
     else:
         action = "Imported" if result.created else "Attached existing"
         print(f"{action} resource: {result.resource.resource_id}")
@@ -53,15 +54,12 @@ def list_resources(
     except (OuroError, OSError, ValueError) as exc:
         return report_error(exc, json_mode=json_mode)
     if json_mode:
-        print(
-            json.dumps(
-                {
-                    "status": "ok",
-                    "session_id": session_id,
-                    "resources": [item.model_dump(mode="json") for item in result.resources],
-                },
-                ensure_ascii=False,
-            )
+        print_json(
+            {
+                "status": "ok",
+                "session_id": session_id,
+                "resources": [item.model_dump(mode="json") for item in result.resources],
+            }
         )
     elif not result.resources:
         print("No resources.")
@@ -87,12 +85,7 @@ def show_resource(
     except (OuroError, OSError, ValueError) as exc:
         return report_error(exc, json_mode=json_mode)
     if json_mode:
-        print(
-            json.dumps(
-                {"status": "ok", "resource": resource.model_dump(mode="json")},
-                ensure_ascii=False,
-            )
-        )
+        print_json({"status": "ok", "resource": resource.model_dump(mode="json")})
     else:
         print(
             "\n".join(
@@ -129,15 +122,12 @@ def export_resource(
     except (OuroError, OSError, ValueError) as exc:
         return report_error(exc, json_mode=json_mode)
     if json_mode:
-        print(
-            json.dumps(
-                {
-                    "status": "ok",
-                    "resource_id": resource_id,
-                    "path": str(result.destination),
-                },
-                ensure_ascii=False,
-            )
+        print_json(
+            {
+                "status": "ok",
+                "resource_id": resource_id,
+                "path": str(result.destination),
+            }
         )
     else:
         print(f"Exported resource to: {result.destination}")
@@ -163,7 +153,7 @@ def remove_resource(
     except (OuroError, OSError, ValueError) as exc:
         return report_error(exc, json_mode=json_mode)
     if json_mode:
-        print(json.dumps({"status": "ok", **result.model_dump(mode="json")}, ensure_ascii=False))
+        print_json({"status": "ok", **result.model_dump(mode="json")})
     else:
         print(f"Removed resource reference: {resource_id}")
     return 0

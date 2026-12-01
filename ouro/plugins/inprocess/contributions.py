@@ -19,8 +19,8 @@ def adapt_sdk_contributions(
         adapter = contribution_type.sdk
         if adapter is None:
             continue
-        source = getattr(contributions, adapter.attribute)
+        source = getattr(contributions, contribution_type.kind)
         setattr(
-            adapted, adapter.attribute, [adapter.adapt(item, owner_id=owner_id) for item in source]
+            adapted, contribution_type.kind, [adapter(item, owner_id=owner_id) for item in source]
         )
     return adapted

@@ -63,6 +63,14 @@ class JsonConfigFile:
             self._write_unlocked(raw)
 
     @contextmanager
+    def edit(self) -> Generator[dict[str, Any]]:
+        """Read once under the mutation lock and publish the document on success."""
+        with self.mutation():
+            document = self.read()
+            yield document
+            self._write_unlocked(document)
+
+    @contextmanager
     def mutation(
         self, *, timeout: float = 10.0, cancel_event: threading.Event | None = None
     ) -> Generator[None]:

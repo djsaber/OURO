@@ -1,12 +1,12 @@
 from __future__ import annotations
 
-import json
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import TypedDict, Unpack
 
 from ouro.application.usage import UsageService
 from ouro.cli.errors import report_error
+from ouro.cli.output import print_json
 from ouro.core.billing import BillingMode, UsageFilter, UsagePurpose
 from ouro.core.errors import OuroError
 from ouro.core.usage_queries import UsageEntryCursor, UsageGroupBy, UsageTotals
@@ -39,7 +39,7 @@ def summarize_usage(
     except (OuroError, ValueError) as exc:
         return report_error(exc, json_mode=json_mode)
     if json_mode:
-        print(json.dumps({"status": "ok", **result.model_dump(mode="json")}, ensure_ascii=False))
+        print_json({"status": "ok", **result.model_dump(mode="json")})
         return 0
 
     print("Usage summary:")
@@ -77,7 +77,7 @@ def list_usage(
     except (OuroError, ValueError) as exc:
         return report_error(exc, json_mode=json_mode)
     if json_mode:
-        print(json.dumps({"status": "ok", **result.model_dump(mode="json")}, ensure_ascii=False))
+        print_json({"status": "ok", **result.model_dump(mode="json")})
         return 0
     if not result.entries:
         print("No provider usage entries.")
@@ -113,9 +113,9 @@ def show_usage_entry(
         return report_error(exc, json_mode=json_mode)
     payload = entry.model_dump(mode="json")
     if json_mode:
-        print(json.dumps({"status": "ok", "entry": payload}, ensure_ascii=False))
+        print_json({"status": "ok", "entry": payload})
     else:
-        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        print_json(payload, indent=2)
     return 0
 
 
@@ -148,7 +148,7 @@ def modify_usage_entry(
     except (OuroError, ValueError) as exc:
         return report_error(exc, json_mode=json_mode)
     if json_mode:
-        print(json.dumps({"status": "ok", **result.model_dump(mode="json")}, ensure_ascii=False))
+        print_json({"status": "ok", **result.model_dump(mode="json")})
     else:
         assert result.entry is not None
         print(f"Usage entry updated: {result.entry.entry_id} revision {result.entry.revision}")
@@ -176,7 +176,7 @@ def reset_usage(
     except (OuroError, ValueError) as exc:
         return report_error(exc, json_mode=json_mode)
     if json_mode:
-        print(json.dumps({"status": "ok", **result.model_dump(mode="json")}, ensure_ascii=False))
+        print_json({"status": "ok", **result.model_dump(mode="json")})
     else:
         print(
             f"Usage reset: {result.affected_count} entries, "
@@ -197,7 +197,7 @@ def audit_usage(
     except (OuroError, ValueError) as exc:
         return report_error(exc, json_mode=json_mode)
     if json_mode:
-        print(json.dumps({"status": "ok", **result.model_dump(mode="json")}, ensure_ascii=False))
+        print_json({"status": "ok", **result.model_dump(mode="json")})
         return 0
     if not result.events:
         print("No usage ledger events.")

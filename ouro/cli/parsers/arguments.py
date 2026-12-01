@@ -23,6 +23,14 @@ def _add_session_backend_arg(
     )
 
 
+def _add_command_options(parser: argparse.ArgumentParser, *, session_backend: bool = False) -> None:
+    """Register the common home and JSON options in their CLI help order."""
+    parser.add_argument("--home", metavar="HOME", help="Override OURO_HOME")
+    if session_backend:
+        _add_session_backend_arg(parser)
+    parser.add_argument("--json", action="store_true", help="Print JSON")
+
+
 def _add_task_backend_arg(parser: argparse.ArgumentParser, *, dest: str) -> None:
     parser.add_argument(
         "--task-backend",

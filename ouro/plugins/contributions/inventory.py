@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any, Protocol
 
 from ouro.plugins.contributions.preparation_adapters import (
     BACKGROUND_SERVICE_PREPARATION_ADAPTER,
@@ -35,28 +36,29 @@ from ouro.plugins.contributions.projection_adapters import (
     ContributionProjectionAdapter,
 )
 from ouro.plugins.inprocess.adapters import (
-    BACKGROUND_SERVICE_SDK_ADAPTER,
-    COMMAND_SDK_ADAPTER,
-    COMPACTION_SDK_ADAPTER,
-    CONTEXT_SDK_ADAPTER,
-    CONTINUATION_SDK_ADAPTER,
-    OBSERVER_SDK_ADAPTER,
-    PROMPT_POLICY_SDK_ADAPTER,
-    PROVIDER_SDK_ADAPTER,
-    RUN_DRIVER_SDK_ADAPTER,
-    SESSION_CONTROLLER_SDK_ADAPTER,
-    SYSTEM_PROMPT_SDK_ADAPTER,
-    TOOL_POLICY_SDK_ADAPTER,
-    TOOL_SDK_ADAPTER,
-    TURN_POLICY_SDK_ADAPTER,
-    SDKContributionAdapter,
+    SDKBackgroundService,
+    SDKCompactionStrategy,
+    adapt_command,
+    adapt_context,
+    adapt_observer,
+    adapt_session_controller,
+    adapt_system_prompt,
 )
+from ouro.plugins.inprocess.policies import (
+    adapt_continuation_policy,
+    adapt_prompt_policy,
+    adapt_tool_policy,
+    adapt_turn_policy,
+)
+from ouro.plugins.inprocess.tools import adapt_tool
 from ouro.plugins.lifecycle.generation_resources import (
     MCP_RESOURCE_ADAPTER,
     SKILL_RESOURCE_ADAPTER,
     GenerationResourceAdapter,
 )
 from ouro.plugins.manifest import PluginCapability
+from ouro.plugins.providers import adapt_provider
+from ouro.plugins.run_drivers import adapt_run_driver
 from ouro.plugins.worker.adapters import (
     WorkerContributionBuilder,
     worker_background_services,
@@ -76,6 +78,10 @@ from ouro.plugins.worker.adapters import (
 )
 
 
+class SDKContributionAdapter(Protocol):
+    def __call__(self, contribution: Any, /, *, owner_id: str) -> object: ...
+
+
 @dataclass(frozen=True)
 class ContributionTypeAdapter:
     """Closed Host composition record for one stable contribution type."""
@@ -93,56 +99,56 @@ _CONTRIBUTION_TYPE_ADAPTERS: tuple[ContributionTypeAdapter, ...] = (
         "providers",
         PROVIDER_PREPARATION_ADAPTER,
         PROVIDER_PROJECTION_ADAPTER,
-        sdk=PROVIDER_SDK_ADAPTER,
+        sdk=adapt_provider,
         worker=worker_providers,
     ),
     ContributionTypeAdapter(
         "run_drivers",
         RUN_DRIVER_PREPARATION_ADAPTER,
         RUN_DRIVER_PROJECTION_ADAPTER,
-        sdk=RUN_DRIVER_SDK_ADAPTER,
+        sdk=adapt_run_driver,
         worker=worker_run_drivers,
     ),
     ContributionTypeAdapter(
         "tools",
         TOOL_PREPARATION_ADAPTER,
         TOOL_PROJECTION_ADAPTER,
-        sdk=TOOL_SDK_ADAPTER,
+        sdk=adapt_tool,
         worker=worker_tools,
     ),
     ContributionTypeAdapter(
         "observers",
         OBSERVER_PREPARATION_ADAPTER,
         OBSERVER_PROJECTION_ADAPTER,
-        sdk=OBSERVER_SDK_ADAPTER,
+        sdk=adapt_observer,
         worker=worker_observers,
     ),
     ContributionTypeAdapter(
         "commands",
         COMMAND_PREPARATION_ADAPTER,
         COMMAND_PROJECTION_ADAPTER,
-        sdk=COMMAND_SDK_ADAPTER,
+        sdk=adapt_command,
         worker=worker_commands,
     ),
     ContributionTypeAdapter(
         "context_providers",
         CONTEXT_PROVIDERS,
         CONTEXT_PROVIDERS,
-        sdk=CONTEXT_SDK_ADAPTER,
+        sdk=adapt_context,
         worker=worker_context_providers,
     ),
     ContributionTypeAdapter(
         "system_prompt_providers",
         SYSTEM_PROMPT_PROVIDERS,
         SYSTEM_PROMPT_PROVIDERS,
-        sdk=SYSTEM_PROMPT_SDK_ADAPTER,
+        sdk=adapt_system_prompt,
         worker=worker_system_prompts,
     ),
     ContributionTypeAdapter(
         "compaction_strategies",
         COMPACTION_PREPARATION_ADAPTER,
         COMPACTION_PROJECTION_ADAPTER,
-        sdk=COMPACTION_SDK_ADAPTER,
+        sdk=SDKCompactionStrategy,
         worker=worker_compaction_strategies,
     ),
     ContributionTypeAdapter(
@@ -158,42 +164,42 @@ _CONTRIBUTION_TYPE_ADAPTERS: tuple[ContributionTypeAdapter, ...] = (
     ContributionTypeAdapter(
         "background_services",
         BACKGROUND_SERVICE_PREPARATION_ADAPTER,
-        sdk=BACKGROUND_SERVICE_SDK_ADAPTER,
+        sdk=SDKBackgroundService,
         worker=worker_background_services,
     ),
     ContributionTypeAdapter(
         "continuation_policies",
         CONTINUATION_PREPARATION_ADAPTER,
         CONTINUATION_PROJECTION_ADAPTER,
-        sdk=CONTINUATION_SDK_ADAPTER,
+        sdk=adapt_continuation_policy,
         worker=worker_continuation_policies,
     ),
     ContributionTypeAdapter(
         "prompt_policies",
         PROMPT_POLICY_PREPARATION_ADAPTER,
         PROMPT_POLICY_PROJECTION_ADAPTER,
-        sdk=PROMPT_POLICY_SDK_ADAPTER,
+        sdk=adapt_prompt_policy,
         worker=worker_prompt_policies,
     ),
     ContributionTypeAdapter(
         "turn_policies",
         TURN_POLICY_PREPARATION_ADAPTER,
         TURN_POLICY_PROJECTION_ADAPTER,
-        sdk=TURN_POLICY_SDK_ADAPTER,
+        sdk=adapt_turn_policy,
         worker=worker_turn_policies,
     ),
     ContributionTypeAdapter(
         "tool_policies",
         TOOL_POLICY_PREPARATION_ADAPTER,
         TOOL_POLICY_PROJECTION_ADAPTER,
-        sdk=TOOL_POLICY_SDK_ADAPTER,
+        sdk=adapt_tool_policy,
         worker=worker_tool_policies,
     ),
     ContributionTypeAdapter(
         "session_controllers",
         SESSION_CONTROLLER_PREPARATION_ADAPTER,
         SESSION_CONTROLLER_PROJECTION_ADAPTER,
-        sdk=SESSION_CONTROLLER_SDK_ADAPTER,
+        sdk=adapt_session_controller,
         worker=worker_session_controllers,
     ),
 )

@@ -5,9 +5,9 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable, Generator
 from contextlib import AbstractContextManager, contextmanager, nullcontext
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from functools import partial
-from typing import cast
+from typing import Required, TypedDict, Unpack, cast
 
 from rich.text import Text
 from textual import events
@@ -42,16 +42,12 @@ from ouro.tui.text_inputs import TuiInput
 from ouro.tui.theme import DEFAULT_TUI_THEME, TuiTheme, label_text, theme_for
 
 
-@dataclass(frozen=True)
-class _ChoicePage:
-    navigation_id: MenuDestination | None
-    retain_for_switching: bool
-    title: str
+class ChoicePageOptions(TypedDict, total=False):
+    title: Required[str]
+    placeholder: Required[str | None]
+    choices: Required[tuple[Choice, ...]]
     description: str
-    placeholder: str | None
-    choices: tuple[Choice, ...]
     initial_value: str | None
-    filter_value: str
     on_highlight: Callable[[str], None] | None
     on_select: ChoiceSelectionHandler | None
     on_refresh: ChoiceRefreshHandler | None
@@ -59,7 +55,13 @@ class _ChoicePage:
     on_adjust: ChoiceAdjustmentHandler | None
     on_tab: ChoiceTabHandler | None
     retain_focus_position_on_select: bool
+    retain_for_switching: bool
     interaction_hint: str | None
+
+
+class _SavedPage(ChoicePageOptions):
+    navigation_id: MenuDestination | None
+    filter_value: str
 
 
 class ChoiceScreen(ModalScreen[str | None]):
@@ -84,6 +86,23 @@ class ChoiceScreen(ModalScreen[str | None]):
     ]
 
     def __init__(
+        self, *, navigation_id: MenuDestination | None = None, **page: Unpack[ChoicePageOptions]
+    ) -> None:
+        super().__init__()
+        self._set_page(navigation_id=navigation_id, **page)
+        self._page_stack: list[_SavedPage] = []
+        self._child_background: Color | None = None
+        self._page_revision = 0
+        self._spinner_frame = 0
+        self._spinner_timer: Timer | None = None
+        self._pending_selections: set[tuple[int, str]] = set()
+        self._loading_requests: dict[object, tuple[int, str | None]] = {}
+        self._loading_values: set[str | None] = set()
+        self._hint: str | None = None
+        self._accent_preview: Color | None = None
+        self._highlight_callback_pending = False
+
+    def _set_page(
         self,
         *,
         title: str,
@@ -102,7 +121,6 @@ class ChoiceScreen(ModalScreen[str | None]):
         retain_for_switching: bool = False,
         interaction_hint: str | None = None,
     ) -> None:
-        super().__init__()
         self._title = title
         self._description = description.strip()
         self._placeholder = placeholder
@@ -118,17 +136,6 @@ class ChoiceScreen(ModalScreen[str | None]):
         self._navigation_id = navigation_id
         self._retain_for_switching = retain_for_switching
         self._interaction_hint = interaction_hint
-        self._page_stack: list[_ChoicePage] = []
-        self._child_background: Color | None = None
-        self._page_revision = 0
-        self._spinner_frame = 0
-        self._spinner_timer: Timer | None = None
-        self._pending_selections: set[tuple[int, str]] = set()
-        self._loading_requests: dict[object, tuple[int, str | None]] = {}
-        self._loading_values: set[str | None] = set()
-        self._hint: str | None = None
-        self._accent_preview: Color | None = None
-        self._highlight_callback_pending = False
 
     @property
     def navigation_id(self) -> MenuDestination | None:
@@ -140,7 +147,7 @@ class ChoiceScreen(ModalScreen[str | None]):
     def navigation_root_id(self) -> MenuDestination | None:
         """Identify the root that owns this menu's in-place page history."""
 
-        return self._page_stack[0].navigation_id if self._page_stack else self._navigation_id
+        return self._page_stack[0]["navigation_id"] if self._page_stack else self._navigation_id
 
     @property
     def page_revision(self) -> int:
@@ -302,22 +309,9 @@ class ChoiceScreen(ModalScreen[str | None]):
     def replace_page(
         self,
         *,
-        title: str,
-        placeholder: str | None,
-        choices: tuple[Choice, ...],
-        description: str = "",
-        initial_value: str | None = None,
-        filter_value: str = "",
-        on_highlight: Callable[[str], None] | None = None,
-        on_select: ChoiceSelectionHandler | None = None,
-        on_refresh: ChoiceRefreshHandler | None = None,
-        on_cancel: ChoiceCancelHandler | None = None,
-        on_adjust: ChoiceAdjustmentHandler | None = None,
-        on_tab: ChoiceTabHandler | None = None,
-        retain_focus_position_on_select: bool = False,
         navigation_id: MenuDestination | None = None,
-        retain_for_switching: bool = False,
-        interaction_hint: str | None = None,
+        filter_value: str = "",
+        **page: Unpack[ChoicePageOptions],
     ) -> None:
         """Replace one menu level without stacking another modal screen."""
 
@@ -326,51 +320,25 @@ class ChoiceScreen(ModalScreen[str | None]):
         self.clear_accent_preview()
         self._page_revision += 1
         self._loading_values.clear()
-        self._title = title
-        self._placeholder = placeholder
-        self._choices = choices
-        self._on_highlight = on_highlight
-        self._on_select = on_select
-        self._on_refresh = on_refresh
-        self._on_cancel = on_cancel
-        self._on_adjust = on_adjust
-        self._on_tab = on_tab
-        self._retain_focus_position_on_select = retain_focus_position_on_select
-        self._navigation_id = navigation_id
-        self._retain_for_switching = retain_for_switching
-        self._interaction_hint = interaction_hint
-        self.query_one("#choice-title", Static).update(label_text(title, theme=theme_for(self)))
-        self._update_description(description)
+        self._set_page(navigation_id=navigation_id, **page)
+        self.query_one("#choice-title", Static).update(
+            label_text(self._title, theme=theme_for(self))
+        )
+        self._update_description(self._description)
         filter_input = self.query_one("#choice-filter", Input)
-        filter_input.placeholder = placeholder or ""
-        self._set_filter_visible(placeholder is not None)
-        if placeholder is None:
+        filter_input.placeholder = self._placeholder or ""
+        self._set_filter_visible(self._placeholder is not None)
+        if self._placeholder is None:
             filter_value = ""
         with self.prevent(Input.Changed):
             filter_input.value = filter_value
         filter_input.cursor_position = len(filter_value)
-        self._refresh_options(needle=filter_value, preferred_value=initial_value)
-        self._show_hint(interaction_hint)
+        self._refresh_options(needle=filter_value, preferred_value=self._initial_value)
+        self._show_hint(self._interaction_hint)
         self._focus_menu()
 
     def switch_page(
-        self,
-        *,
-        navigation_id: MenuDestination,
-        title: str,
-        placeholder: str | None,
-        choices: tuple[Choice, ...],
-        description: str = "",
-        initial_value: str | None = None,
-        on_highlight: Callable[[str], None] | None = None,
-        on_select: ChoiceSelectionHandler | None = None,
-        on_refresh: ChoiceRefreshHandler | None = None,
-        on_cancel: ChoiceCancelHandler | None = None,
-        on_adjust: ChoiceAdjustmentHandler | None = None,
-        on_tab: ChoiceTabHandler | None = None,
-        retain_focus_position_on_select: bool = False,
-        retain_for_switching: bool = False,
-        interaction_hint: str | None = None,
+        self, *, navigation_id: MenuDestination, **page: Unpack[ChoicePageOptions]
     ) -> None:
         """Switch keyboard menu destinations without creating another modal.
 
@@ -382,69 +350,22 @@ class ChoiceScreen(ModalScreen[str | None]):
         if not self._accepts_choice_updates() or self._navigation_id == navigation_id:
             return
         root = self._page_stack[0] if self._page_stack else self._page()
-        returning_to_root = root.retain_for_switching and navigation_id == root.navigation_id
-        self._page_stack = [root] if root.retain_for_switching and not returning_to_root else []
-        self.replace_page(
-            navigation_id=navigation_id,
-            title=title,
-            description=description,
-            placeholder=placeholder,
-            choices=choices,
-            initial_value=initial_value,
-            on_highlight=on_highlight,
-            on_select=on_select,
-            on_refresh=on_refresh,
-            on_cancel=on_cancel,
-            on_adjust=on_adjust,
-            on_tab=on_tab,
-            retain_focus_position_on_select=retain_focus_position_on_select,
-            retain_for_switching=(
-                root.retain_for_switching if returning_to_root else retain_for_switching
-            ),
-            interaction_hint=interaction_hint,
-        )
+        retain_root = root.get("retain_for_switching", False)
+        returning_to_root = retain_root and navigation_id == root["navigation_id"]
+        self._page_stack = [root] if retain_root and not returning_to_root else []
+        if returning_to_root:
+            page["retain_for_switching"] = True
+        self.replace_page(navigation_id=navigation_id, **page)
 
     def push_page(
-        self,
-        *,
-        title: str,
-        placeholder: str | None,
-        choices: tuple[Choice, ...],
-        description: str = "",
-        initial_value: str | None = None,
-        on_highlight: Callable[[str], None] | None = None,
-        on_select: ChoiceSelectionHandler | None = None,
-        on_refresh: ChoiceRefreshHandler | None = None,
-        on_cancel: ChoiceCancelHandler | None = None,
-        on_adjust: ChoiceAdjustmentHandler | None = None,
-        on_tab: ChoiceTabHandler | None = None,
-        retain_focus_position_on_select: bool = False,
-        navigation_id: MenuDestination | None = None,
-        retain_for_switching: bool = False,
-        interaction_hint: str | None = None,
+        self, *, navigation_id: MenuDestination | None = None, **page: Unpack[ChoicePageOptions]
     ) -> None:
         """Navigate to a grouped submenu while retaining the current page for Esc."""
 
         if not self._accepts_choice_updates():
             return
         self._page_stack.append(self._page())
-        self.replace_page(
-            title=title,
-            description=description,
-            placeholder=placeholder,
-            choices=choices,
-            initial_value=initial_value,
-            on_highlight=on_highlight,
-            on_select=on_select,
-            on_refresh=on_refresh,
-            on_cancel=on_cancel,
-            on_adjust=on_adjust,
-            on_tab=on_tab,
-            retain_focus_position_on_select=retain_focus_position_on_select,
-            navigation_id=navigation_id,
-            retain_for_switching=retain_for_switching,
-            interaction_hint=interaction_hint,
-        )
+        self.replace_page(navigation_id=navigation_id, **page)
 
     def pop_page(
         self,
@@ -457,24 +378,12 @@ class ChoiceScreen(ModalScreen[str | None]):
         if not self._page_stack:
             return False
         page = self._page_stack.pop()
-        self.replace_page(
-            title=page.title,
-            description=page.description,
-            placeholder=page.placeholder,
-            choices=choices if choices is not None else page.choices,
-            initial_value=initial_value if initial_value is not None else page.initial_value,
-            filter_value=page.filter_value if initial_value is None else "",
-            on_highlight=page.on_highlight,
-            on_select=page.on_select,
-            on_refresh=page.on_refresh,
-            on_cancel=page.on_cancel,
-            on_adjust=page.on_adjust,
-            on_tab=page.on_tab,
-            retain_focus_position_on_select=page.retain_focus_position_on_select,
-            navigation_id=page.navigation_id,
-            retain_for_switching=page.retain_for_switching,
-            interaction_hint=page.interaction_hint,
-        )
+        if choices is not None:
+            page["choices"] = choices
+        if initial_value is not None:
+            page["initial_value"] = initial_value
+            page["filter_value"] = ""
+        self.replace_page(**page)
         return True
 
     async def pop_page_refreshed(self) -> bool:
@@ -484,7 +393,8 @@ class ChoiceScreen(ModalScreen[str | None]):
             return False
         page = self._page_stack[-1]
         revision = self._page_revision
-        choices = await page.on_refresh() if page.on_refresh is not None else None
+        refresh = page.get("on_refresh")
+        choices = await refresh() if refresh is not None else None
         if self._accepts_choice_updates() and revision == self._page_revision:
             self.pop_page(choices=choices)
         return True
@@ -501,12 +411,11 @@ class ChoiceScreen(ModalScreen[str | None]):
         if not self._page_stack:
             return False
         parent = self._page_stack[-1]
-        self._page_stack[-1] = replace(
-            parent,
-            choices=choices,
-            description=description if description is not None else parent.description,
-            initial_value=initial_value if initial_value is not None else parent.initial_value,
-        )
+        parent["choices"] = choices
+        if description is not None:
+            parent["description"] = description
+        if initial_value is not None:
+            parent["initial_value"] = initial_value
         return True
 
     def update_choices(
@@ -661,8 +570,8 @@ class ChoiceScreen(ModalScreen[str | None]):
         self.refresh(layout=True)
         self._focus_menu()
 
-    def _page(self) -> _ChoicePage:
-        return _ChoicePage(
+    def _page(self) -> _SavedPage:
+        return _SavedPage(
             navigation_id=self._navigation_id,
             retain_for_switching=self._retain_for_switching,
             title=self._title,
@@ -1170,3 +1079,22 @@ def loading_menu(app: App, value: str | None = None) -> AbstractContextManager[N
 
     screen = app.screen
     return screen.loading_choice(value) if isinstance(screen, ChoiceScreen) else nullcontext()
+
+
+def open_navigation_menu(
+    show: Callable[[ChoiceScreen], object],
+    menu: ChoiceScreen | None,
+    *,
+    switch: bool,
+    navigation_id: MenuDestination,
+    **page: Unpack[ChoicePageOptions],
+) -> ChoiceScreen:
+    """Show a keyboard destination on a new screen or the current navigation stack."""
+    if menu is None:
+        menu = ChoiceScreen(navigation_id=navigation_id, **page)
+        show(menu)
+    elif switch:
+        menu.switch_page(navigation_id=navigation_id, **page)
+    else:
+        menu.push_page(navigation_id=navigation_id, **page)
+    return menu

@@ -20,7 +20,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 def _main(argv: Sequence[str] | None = None) -> int:
     arguments = list(sys.argv[1:] if argv is None else argv)
     with TerminalStartup(enabled=not arguments) as startup:
-        from ouro.cli.errors import error_exit_code
+        from ouro.cli.errors import report_error
         from ouro.core.errors import OuroError
         from ouro.deployment import access_home
 
@@ -54,22 +54,10 @@ def _main(argv: Sequence[str] | None = None) -> int:
                 return dispatch(args)
         except OuroError as exc:
             startup.close()
-            if bool(getattr(args, "json", False) or getattr(args, "json_mode", False)):
-                import json
-
-                print(
-                    json.dumps(
-                        {
-                            "status": "failed",
-                            "error": str(exc),
-                            "error_type": type(exc).__name__,
-                        },
-                        ensure_ascii=False,
-                    )
-                )
-            else:
-                print(f"Error: {exc}", file=sys.stderr)
-            return error_exit_code(exc)
+            return report_error(
+                exc,
+                json_mode=bool(getattr(args, "json", False) or getattr(args, "json_mode", False)),
+            )
 
 
 def _validate_host_options(args: argparse.Namespace) -> None:

@@ -810,10 +810,6 @@ def test_a_new_outcome_reads_and_writes_only_its_call_facts(
 
             patch.setattr(store, "_connect", guarded_connect)
         assert store.commit_tool_outcome(outcomes[-1]) == outcomes[-1]
-    assert reads == (
-        [ToolOutcomeRecord, ToolCallRecord, ToolCallStart, ToolOutcomeRecord]
-        if isinstance(store, LocalSessionStore)
-        else [ToolCallRecord, ToolCallStart, ToolOutcomeRecord]
-    )
+    assert reads == [ToolOutcomeRecord, ToolCallRecord, ToolCallStart, ToolOutcomeRecord]
     assert store.load_session_record(session.session_id) == before
     assert store.load_tool_outcome(session.session_id, selected, 1) == outcomes[-1]

@@ -198,6 +198,23 @@ def test_foreign_media_id_in_independent_outcome_is_rejected(store):
     assert store.load_tool_outcome(session.session_id, call.identity, 1) is None
 
 
+def test_sqlite_media_commit_after_session_removal_reports_missing_session(tmp_path):
+    store = SQLiteSessionStore(tmp_path / "sessions.db")
+    store.initialize()
+    session, _, call, start, outcome = facts(store)
+    commit(store, session, calls=(call,), starts=(start,))
+    saved = store.commit_tool_outcome(image_outcome(outcome))
+    pending = SessionCommit(
+        before=store.load_session_record(session.session_id),
+        tool_facts=ToolCallFacts(outcomes=(saved,)),
+    )
+
+    store.trash_session_tree(session.session_id, (session.session_id,))
+
+    with pytest.raises(FileNotFoundError, match=session.session_id):
+        store.commit_session(pending)
+
+
 def test_tool_media_branch_and_transfer_keep_reference_only_outcome(store, tmp_path):
     session, run, call, start, outcome = facts(store)
     outcome = image_outcome(outcome)

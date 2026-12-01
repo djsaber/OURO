@@ -49,7 +49,7 @@ def dispatch(args: argparse.Namespace) -> int:
 
 
 def _run_command(args: argparse.Namespace) -> int:
-    from ouro.cli.run import run_json, run_print
+    from ouro.cli.run import run_prompt
 
     prompt = " ".join(args.prompt)
     home = args.run_home or args.home
@@ -57,10 +57,10 @@ def _run_command(args: argparse.Namespace) -> int:
     system_prompt = (
         args.run_system_prompt if args.run_system_prompt is not None else args.system_prompt
     )
-    run = run_json if args.json_mode else run_print
     return asyncio.run(
-        run(
+        run_prompt(
             prompt,
+            json_mode=args.json_mode,
             home=home,
             session_id=args.session_id,
             title=args.title,

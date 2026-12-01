@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import argparse
-import json
 import sys
 from pathlib import Path
 
 from ouro.application.contracts.configuration import SystemPromptConfigView
 from ouro.cli.errors import error_exit_code
+from ouro.cli.output import print_json
 from ouro.config.prompts import PromptDraft
 from ouro.core.errors import ConfigError, OuroError
 from ouro.local_configuration import build_local_configuration
@@ -19,12 +19,12 @@ def run_prompt_command(args: argparse.Namespace) -> int:
         view = _execute(args)
     except (OuroError, OSError, ValueError) as exc:
         if args.json:
-            print(json.dumps({"status": "error", "error": str(exc)}, ensure_ascii=False))
+            print_json({"status": "error", "error": str(exc)})
         else:
             print(str(exc), file=sys.stderr)
         return error_exit_code(exc) if isinstance(exc, OuroError) else 2
     if args.json:
-        print(json.dumps({"status": "ok", **view.model_dump(mode="json")}, ensure_ascii=False))
+        print_json({"status": "ok", **view.model_dump(mode="json")})
     else:
         print(f"Config: {view.config_path} (revision {view.config.revision})")
         for kind in ("replacement", "addition"):

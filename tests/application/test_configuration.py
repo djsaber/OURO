@@ -202,6 +202,34 @@ def test_configuration_section_commands_preserve_other_sections(tmp_path) -> Non
     assert overview.compaction.model.temperature == 0.1
 
 
+def test_queued_input_update_returns_its_own_commit(tmp_path, monkeypatch) -> None:
+    facade = build_local_configuration(tmp_path)
+    update = facade.queued_inputs.update
+
+    def update_then_replace(*, consumption_mode):
+        saved = update(consumption_mode=consumption_mode)
+        update(consumption_mode="one_by_one")
+        return saved
+
+    monkeypatch.setattr(facade.queued_inputs, "update", update_then_replace)
+    saved = facade.update_queued_inputs(consumption_mode="all_at_once")
+
+    assert saved.consumption_mode == "all_at_once"
+    assert facade.queued_input_config().consumption_mode == "one_by_one"
+
+
+def test_invalid_tool_config_cannot_be_overwritten_by_partial_edit(tmp_path) -> None:
+    facade = build_local_configuration(tmp_path)
+    file = facade.tool_execution.file
+    file.write({"tool_execution": {"max_concurrency": 0}, "other": {"keep": True}})
+    original = file.path.read_bytes()
+
+    with pytest.raises(ConfigError, match="max_concurrency"):
+        facade.update_tool_execution(max_concurrency=2)
+
+    assert file.path.read_bytes() == original
+
+
 def test_complete_compaction_configuration_is_saved_atomically(tmp_path) -> None:
     facade = build_local_configuration(tmp_path)
 

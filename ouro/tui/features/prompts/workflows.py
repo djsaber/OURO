@@ -16,7 +16,7 @@ class PromptWorkflows:
     def __init__(self, navigation: WorkflowNavigation) -> None:
         self._ui = navigation
 
-    async def _configure_prompts(self, *, menu: ChoiceScreen | None = None) -> None:
+    async def _configure_prompts(self, *, menu: ChoiceScreen) -> None:
         try:
             current = await self._ui.controller().prompt_configuration()
         except Exception as exc:  # noqa: BLE001 - report configuration errors at the UI boundary.
@@ -36,7 +36,7 @@ class PromptWorkflows:
                 prefix, identity = value.split(":", 1)
                 if prefix == "add":
                     kind = cast(PromptKind, identity)
-                    draft = await screen.open_child(PromptEntryScreen(kind))
+                    draft = await menu.open_child(PromptEntryScreen(kind))
                     if draft is not None:
                         await self._ui.controller().save_prompt(
                             kind,
@@ -63,7 +63,7 @@ class PromptWorkflows:
             async def action(value: str) -> tuple[Choice, ...] | None:
                 try:
                     if value == "edit":
-                        draft = await screen.open_child(PromptEntryScreen(kind, entry))
+                        draft = await menu.open_child(PromptEntryScreen(kind, entry))
                         if draft is None:
                             return None
                         await self._ui.controller().save_prompt(
@@ -84,7 +84,7 @@ class PromptWorkflows:
                             expected_revision=revision,
                         )
                     elif value == "delete":
-                        confirmed = await screen.open_child(
+                        confirmed = await menu.open_child(
                             ConfirmationScreen(
                                 title="DELETE PROMPT",
                                 message=f"Delete {prompt_label(entry)}?",
@@ -101,10 +101,10 @@ class PromptWorkflows:
                     self._ui.notify("Prompt changes saved. They apply from the next model request.")
                 except Exception as exc:  # noqa: BLE001 - revision and I/O errors stay visible.
                     self._ui.notify_error(exc, title="Prompt settings")
-                screen.pop_page(choices=await refresh(), initial_value=f"{kind}:{entry_id}")
+                menu.pop_page(choices=await refresh(), initial_value=f"{kind}:{entry_id}")
                 return None
 
-            screen.push_page(
+            menu.push_page(
                 title=f"PROMPT · {prompt_label(entry)}",
                 placeholder=None,
                 choices=(
@@ -133,21 +133,10 @@ class PromptWorkflows:
                 on_select=action,
             )
 
-        if menu is not None:
-            screen = menu
-            screen.push_page(
-                title="PROMPTS",
-                placeholder="Filter prompts…",
-                choices=prompt_choices(current.config),
-                on_select=select,
-                on_refresh=refresh,
-            )
-        else:
-            screen = ChoiceScreen(
-                title="PROMPTS",
-                placeholder="Filter prompts…",
-                choices=prompt_choices(current.config),
-                on_select=select,
-                on_refresh=refresh,
-            )
-            await self._ui.choose(screen)
+        menu.push_page(
+            title="PROMPTS",
+            placeholder="Filter prompts…",
+            choices=prompt_choices(current.config),
+            on_select=select,
+            on_refresh=refresh,
+        )
