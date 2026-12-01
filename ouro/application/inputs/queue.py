@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from itertools import islice
 
@@ -14,11 +14,10 @@ from ouro.core.input_content import InputSkillReference
 from ouro.core.inputs import InputRecord, InputState, InputStateChange
 from ouro.core.inputs import QueuedInput as QueuedInput
 from ouro.core.inputs import QueuedInputMode as QueuedInputMode
-from ouro.core.inputs import QueuedInputSource as QueuedInputSource
 from ouro.core.messages import MessageRecord
 from ouro.core.run_drivers import RunDriverBinding
-from ouro.core.session_commits import SessionCommit, SessionCommitConflict
-from ouro.core.session_controls import HostSessionInput, SessionInputRequest
+from ouro.core.session_commits import SessionCommit, SessionCommitConflict, SessionCommitResult
+from ouro.core.session_controls import AttributedSessionInputBatch, HostSessionInput
 from ouro.core.session_ports import PendingInputReader, RuntimeSessionSnapshot, SessionRepository
 from ouro.core.state import RunRecord, SessionRecord
 
@@ -27,7 +26,35 @@ from ouro.core.state import RunRecord, SessionRecord
 class InputQueueChange:
     inputs: tuple[InputRecord, ...]
     changes: tuple[InputStateChange, ...]
-    superseded: tuple[QueuedInput, ...] = ()
+
+    def batch_event(self, session: SessionRecord, *, queue_size: int | None = None) -> EventRecord:
+        """A command identifies its first input; a standalone enqueue reports the queue size."""
+        first = self.inputs[0].item
+        payload: dict[str, object] = {
+            "batch_id": first.batch_id,
+            "queue_ids": [record.item.queue_id for record in self.inputs],
+            "batch_size": len(self.inputs),
+            "mode": first.mode,
+            "plugin_id": first.plugin_id,
+            "contribution_id": first.contribution_id,
+            "coalesce_key": first.coalesce_key,
+            "superseded_queue_ids": [change.input_id for change in self.changes],
+        }
+        if queue_size is None:
+            payload.update(
+                queue_id=first.queue_id,
+                source=first.source,
+                role=first.role,
+                semantic_tag=first.semantic_tag,
+            )
+        else:
+            payload["queue_size"] = queue_size
+        return EventRecord(
+            session_id=session.session_id,
+            run_id=session.active_run_id,
+            event_type="session_input_batch_queued",
+            payload=payload,
+        )
 
 
 class PendingInputs:
@@ -139,44 +166,35 @@ class QueuedInputQueue(PendingInputs):
         request: HostSessionInput,
         *,
         select_driver: Callable[[str | None], RunDriverBinding | None] | None = None,
-    ) -> tuple[HostInputReceipt, QueuedInput | None, SessionRecord, tuple[EventRecord, ...]]:
+    ) -> tuple[HostInputReceipt, tuple[EventRecord, ...]]:
         queue_id = request.queue_id or new_id("queued")
         with self.store.session_read(session_id):
             session = self.store.load_session_record(session_id)
-            if request.history_epoch is not None and request.history_epoch != session.history_epoch:
-                raise SessionCommitConflict("Host input belongs to withdrawn Session history")
-            record = self.store.load_input(session_id, queue_id)
-            if record is not None:
-                return self._host_receipt(session, request, record), None, session, ()
-        # Driver selection may invoke Host policy; it must not own a storage lock.
+            if receipt := self._host_receipt(session, request, queue_id):
+                return receipt, ()
+        # A retry uses its original binding. Select new work outside the storage lock.
         if request.driver_id is not None and select_driver is None:
             raise ValueError("Host input Driver selection is unavailable")
         driver = select_driver(request.driver_id) if select_driver is not None else None
         with self.store.session_mutation(session_id):
             session = self.store.load_session_record(session_id)
-            if request.history_epoch is not None and request.history_epoch != session.history_epoch:
-                raise SessionCommitConflict("Host input belongs to withdrawn Session history")
-            record = self.store.load_input(session_id, queue_id)
-            if record is not None:
-                return self._host_receipt(session, request, record), None, session, ()
-            session, item, _, events = self.enqueue(
-                session_id,
-                queued_host_input(session, request, queue_id=queue_id, driver=driver),
-            )
+            if receipt := self._host_receipt(session, request, queue_id):
+                return receipt, ()
+            item = queued_host_input(session, request, queue_id=queue_id, driver=driver)
+            committed = self._commit_input(session, item)
         return (
-            HostInputReceipt(
-                session_id=session_id,
-                queue_id=queue_id,
-                accepted_at=item.queued_at,
-            ),
-            item,
-            session,
-            events,
+            HostInputReceipt(session_id=session_id, queue_id=queue_id, accepted_at=item.queued_at),
+            committed.events,
         )
 
     def _host_receipt(
-        self, session: SessionRecord, request: HostSessionInput, record: InputRecord
-    ) -> HostInputReceipt:
+        self, session: SessionRecord, request: HostSessionInput, queue_id: str
+    ) -> HostInputReceipt | None:
+        if request.history_epoch is not None and request.history_epoch != session.history_epoch:
+            raise SessionCommitConflict("Host input belongs to withdrawn Session history")
+        record = self.store.load_input(session.session_id, queue_id)
+        if record is None:
+            return None
         existing = record.item
         validate_host_input(record, request)
         state = self._state(session.session_id, existing.queue_id)
@@ -201,7 +219,7 @@ class QueuedInputQueue(PendingInputs):
         item: QueuedInput,
         *,
         session_settings: InputSessionSettings | None = None,
-    ) -> tuple[SessionRecord, QueuedInput, int, tuple[EventRecord, ...]]:
+    ) -> tuple[SessionRecord, QueuedInput, tuple[EventRecord, ...]]:
         with self.store.session_mutation(session_id):
             latest = self.store.load_session_record(session_id)
             if item.history_epoch != latest.history_epoch:
@@ -215,121 +233,87 @@ class QueuedInputQueue(PendingInputs):
                     raise ValueError(
                         "Input was already accepted and has been withdrawn or cancelled"
                     )
-                return latest, record.item, len(latest.pending_input_ids), ()
-            staged = self.stage_batch(latest, (item,))
-            configured = session_settings.apply(latest) if session_settings is not None else latest
-            if configured is not latest and self.store.is_session_locked(latest.session_id):
-                assert session_settings is not None
-                session_settings.apply(latest, executing=True)
-            committed = self.store.commit_session(
-                SessionCommit(
-                    before=latest,
-                    after=configured if configured is not latest else None,
-                    inputs=staged.inputs,
-                    input_changes=staged.changes,
-                    events=(
-                        queued_input_event(
-                            latest, item, len(latest.pending_input_ids) + 1 - len(staged.superseded)
-                        ),
-                    ),
-                )
-            )
-        return committed.session, item, len(committed.session.pending_input_ids), committed.events
+                return latest, record.item, ()
+            committed = self._commit_input(latest, item, session_settings)
+        return committed.session, item, committed.events
 
-    def enqueue_batch(
+    def _commit_input(
         self,
-        *,
-        snapshot: RuntimeSessionSnapshot,
-        inputs: tuple[SessionInputRequest, ...],
-        source: QueuedInputSource,
-        plugin_id: str,
-        contribution_id: str,
-        generation_id: str,
-        execution_contract_hash: str,
-        driver: RunDriverBinding | None = None,
-        coalesce_key: str | None = None,
-        caused_by_run_id: str | None = None,
-        session_control_controller_id: str | None = None,
-        session_control_activation_id: str | None = None,
-    ) -> tuple[
-        SessionRecord,
-        tuple[QueuedInput, ...],
-        int,
-        tuple[QueuedInput, ...],
-        tuple[EventRecord, ...],
-    ]:
-        """Atomically enqueue one ordered input unit and supersede its pending projection."""
-
-        if not inputs:
-            raise ValueError("queued input batch cannot be empty")
-        if len({item.mode for item in inputs}) != 1:
-            raise ValueError("all inputs in a queued batch must use the same mode")
-        batch_id = new_id("batch")
-        queued_items = tuple(
-            QueuedInput(
-                history_epoch=snapshot.session.history_epoch,
-                queue_id=new_id("queued"),
-                prompt=item.prompt,
-                driver=driver,
-                mode=item.mode,
-                title=item.title,
-                queued_at=utc_now(),
-                source=source,
-                role=item.role,
-                semantic_tag=item.semantic_tag,
-                semantic_attributes=item.semantic_attributes,
-                batch_id=batch_id,
-                batch_index=index,
-                batch_size=len(inputs),
-                coalesce_key=coalesce_key,
-                plugin_id=plugin_id,
-                contribution_id=contribution_id,
-                generation_id=generation_id,
-                execution_contract_hash=execution_contract_hash,
-                caused_by_run_id=caused_by_run_id,
-                session_control_controller_id=session_control_controller_id,
-                session_control_activation_id=session_control_activation_id,
+        session: SessionRecord,
+        item: QueuedInput,
+        settings: InputSessionSettings | None = None,
+    ) -> SessionCommitResult:
+        """Publish one new input under the mutation that checked its identity."""
+        staged = self.stage_batch(session, (item,))
+        configured = settings.apply(session) if settings is not None else session
+        if configured is not session and self.store.is_session_locked(session.session_id):
+            assert settings is not None
+            settings.apply(session, executing=True)
+        return self.store.commit_session(
+            SessionCommit(
+                before=session,
+                after=configured if configured is not session else None,
+                inputs=staged.inputs,
+                input_changes=staged.changes,
+                events=(
+                    queued_input_event(
+                        session, item, len(session.pending_input_ids) + 1 - len(staged.changes)
+                    ),
+                ),
             )
-            for index, item in enumerate(inputs)
         )
-        with self.store.session_mutation(snapshot.session.session_id):
-            latest = self.store.load_session_record(snapshot.session.session_id)
-            staged = self.stage_batch(latest, queued_items)
+
+    def enqueue_plugin_batch(
+        self,
+        session: SessionRecord,
+        batch: AttributedSessionInputBatch,
+        *,
+        driver: RunDriverBinding | None = None,
+        caused_by_run_id: str | None = None,
+    ) -> tuple[SessionCommitResult, tuple[QueuedInput, ...]]:
+        """Atomically enqueue one ordered input unit and supersede its pending projection."""
+        items = queued_plugin_batch(
+            session, batch, driver=driver, caused_by_run_id=caused_by_run_id
+        )
+        with self.store.session_mutation(session.session_id):
+            latest = self.store.load_session_record(session.session_id)
+            staged = self.stage_batch(latest, items)
+            queue_size = len(latest.pending_input_ids) + len(staged.inputs) - len(staged.changes)
             committed = self.store.commit_session(
                 SessionCommit(
                     before=latest,
                     inputs=staged.inputs,
                     input_changes=staged.changes,
-                    events=(
-                        EventRecord(
-                            session_id=latest.session_id,
-                            run_id=latest.active_run_id,
-                            event_type="session_input_batch_queued",
-                            payload={
-                                "batch_id": batch_id,
-                                "queue_ids": [item.queue_id for item in queued_items],
-                                "batch_size": len(queued_items),
-                                "mode": queued_items[0].mode,
-                                "queue_size": len(latest.pending_input_ids)
-                                + len(queued_items)
-                                - len(staged.superseded),
-                                "plugin_id": plugin_id,
-                                "contribution_id": contribution_id,
-                                "coalesce_key": coalesce_key,
-                                "superseded_queue_ids": [
-                                    item.queue_id for item in staged.superseded
-                                ],
-                            },
-                        ),
-                    ),
+                    events=(staged.batch_event(latest, queue_size=queue_size),),
                 )
             )
-        return (
-            committed.session,
-            queued_items,
-            len(committed.session.pending_input_ids),
-            staged.superseded,
-            committed.events,
+        return committed, items
+
+    def stage_command_batches(
+        self,
+        request: SessionCommit,
+        batches: tuple[tuple[QueuedInput, ...], ...],
+    ) -> SessionCommit:
+        """Resolve replacements against the queue under the command's commit lock."""
+        session = request.before
+        if any(items[0].coalesce_key is not None for items in batches):
+            session = self.store.load_session_record(session.session_id)
+        inputs = list(request.inputs)
+        changes = {change.input_id: change for change in request.input_changes}
+        events = list(request.events)
+        for items in batches:
+            staged = self.stage_batch(
+                session, items, staged_inputs=inputs, cancelled_ids=changes.keys()
+            )
+            inputs.extend(staged.inputs)
+            changes.update((change.input_id, change) for change in staged.changes)
+            events.append(staged.batch_event(request.before))
+        return request.model_copy(
+            update={
+                "inputs": tuple(inputs),
+                "input_changes": tuple(changes.values()),
+                "events": tuple(events),
+            }
         )
 
     def stage_batch(
@@ -337,17 +321,14 @@ class QueuedInputQueue(PendingInputs):
         session: SessionRecord,
         queued_items: tuple[QueuedInput, ...],
         *,
-        staged_inputs: tuple[InputRecord, ...] = (),
-        cancelled_ids: frozenset[str] = frozenset(),
+        staged_inputs: Sequence[InputRecord] = (),
+        cancelled_ids: Collection[str] = (),
     ) -> InputQueueChange:
-        if not queued_items:
-            raise ValueError("queued input batch cannot be empty")
-        if any(item.history_epoch != session.history_epoch for item in queued_items):
-            raise SessionCommitConflict("Queued input belongs to withdrawn Session history")
+        """Stage a bound unit against the Session history used for this write."""
         first = queued_items[0]
-        if any(item.driver != first.driver for item in queued_items):
-            raise ValueError("an atomic input batch must select one Driver contract")
-        superseded = []
+        if first.history_epoch != session.history_epoch:
+            raise SessionCommitConflict("Queued input belongs to withdrawn Session history")
+        changes = []
         if first.coalesce_key is not None:
             prepared = {record.item.queue_id: record for record in staged_inputs}
             for input_id in (*session.pending_input_ids, *prepared):
@@ -370,15 +351,12 @@ class QueuedInputQueue(PendingInputs):
                         else self._pending_item(session, state)
                     )
                     if item is not None:
-                        superseded.append(item)
+                        changes.append(InputStateChange(input_id=item.queue_id, status="cancelled"))
         return InputQueueChange(
             inputs=tuple(
                 InputRecord(session_id=session.session_id, item=item) for item in queued_items
             ),
-            changes=tuple(
-                InputStateChange(input_id=item.queue_id, status="cancelled") for item in superseded
-            ),
-            superseded=tuple(superseded),
+            changes=tuple(changes),
         )
 
     def eligible(
@@ -431,7 +409,7 @@ class QueuedInputQueue(PendingInputs):
             return units
 
     def matches_pending(self, session: SessionRecord, inputs: Sequence[QueuedInput]) -> bool:
-        """Revalidate only the selected identities under the caller's Session mutation."""
+        """An archive replacement can reuse selected IDs before execution acquires the lock."""
         for item in inputs:
             state = self._state(session.session_id, item.queue_id)
             if state.status != "pending" or self._pending_item(session, state) != item:
@@ -563,22 +541,6 @@ def project_pending_user_inputs(
     )
 
 
-def consumption_changes(
-    input_ids: tuple[str, ...],
-    messages: list[MessageRecord] | tuple[MessageRecord, ...],
-) -> tuple[InputStateChange, ...]:
-    return tuple(
-        InputStateChange(
-            input_id=identity,
-            status="consumed",
-            message_ids=tuple(
-                message.message_id for message in messages if message.input_id == identity
-            ),
-        )
-        for identity in input_ids
-    )
-
-
 def project_queued_user_input(
     item: QueuedInput, *, waiting_on_run_id: str | None
 ) -> QueuedUserInputView:
@@ -624,6 +586,41 @@ def same_input_submission(accepted: InputRecord, proposed: InputRecord) -> bool:
         == (second.driver.driver_id if second.driver else None)
         and [(item.name, item.text_offset, item.order) for item in first.skill_activations]
         == [(item.name, item.text_offset, item.order) for item in second.skill_activations]
+    )
+
+
+def queued_plugin_batch(
+    session: SessionRecord,
+    batch: AttributedSessionInputBatch,
+    *,
+    driver: RunDriverBinding | None,
+    caused_by_run_id: str | None,
+) -> tuple[QueuedInput, ...]:
+    batch_id = new_id("batch")
+    return tuple(
+        QueuedInput(
+            history_epoch=session.history_epoch,
+            queue_id=new_id("queued"),
+            prompt=item.prompt,
+            driver=driver,
+            mode=item.mode,
+            title=item.title,
+            queued_at=utc_now(),
+            source="plugin",
+            role=item.role,
+            semantic_tag=item.semantic_tag,
+            semantic_attributes=item.semantic_attributes,
+            batch_id=batch_id,
+            batch_index=index,
+            batch_size=len(batch.inputs),
+            coalesce_key=batch.coalesce_key,
+            plugin_id=item.plugin_id,
+            contribution_id=item.contribution_id,
+            generation_id=item.generation_id,
+            execution_contract_hash=item.execution_contract_hash,
+            caused_by_run_id=caused_by_run_id,
+        )
+        for index, item in enumerate(batch.inputs)
     )
 
 

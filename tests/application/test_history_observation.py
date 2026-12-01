@@ -116,7 +116,7 @@ def test_observing_invalid_pending_input_does_not_repair_durable_state(store):
     session = SessionRecord()
     store.create_session(session)
     queue = QueuedInputQueue(store)
-    session, item, _, _ = queue.enqueue(
+    session, item, _ = queue.enqueue(
         session_id=session.session_id,
         item=queued_input(
             store.load_runtime_session(session.session_id).session,

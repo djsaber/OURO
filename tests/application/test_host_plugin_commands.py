@@ -476,6 +476,64 @@ async def test_command_inputs_keep_fifo_batch_boundaries_and_attribution(system,
         assert len(system.calls) == 1
 
 
+async def test_command_coalesces_persisted_and_new_batches_without_blocking_host(
+    system, monkeypatch
+):
+    session = system.runtime.create_session()
+    session_id = session.session_id
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def command(call):
+        if call.argument == "intermediate latest":
+            entered.set()
+            await release.wait()
+        return PluginCommandResult(
+            command_id=call.command_id,
+            session_input_batches=[
+                SessionInputBatchRequest(
+                    inputs=(SessionInputRequest(prompt=word),), coalesce_key="progress"
+                )
+                for word in call.argument.split()
+            ],
+        )
+
+    service = system.plugins(handler=command)
+    standalone = await service.execute_command(
+        "dev.example:example", "old", session_id=None, workspace=None
+    )
+    loop_thread = threading.get_ident()
+    load_state = system.store.load_input_state
+
+    def read_state(*args):
+        assert threading.get_ident() != loop_thread
+        return load_state(*args)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(system.store, "load_input_state", read_state)
+        submitting = asyncio.create_task(
+            submit_plugin_command(
+                service, system.runtime, "example", "intermediate latest", session_id=session_id
+            )
+        )
+        try:
+            await asyncio.wait_for(entered.wait(), 60)
+            _, old = await asyncio.to_thread(
+                system.runtime.queued_inputs.enqueue_plugin_batch,
+                session,
+                standalone.session_input_batches[0],
+            )
+        finally:
+            release.set()
+            new = await submitting
+    intermediate, latest = new.execution.accepted_inputs
+    for input_id in (old[0].queue_id, intermediate.queue_id):
+        assert load_state(session_id, input_id).status == "cancelled"
+    assert system.store.load_session_record(session_id).pending_input_ids == (latest.queue_id,)
+    result = await system.runtime.consume_host_input(latest)
+    assert result.run.status == "completed"
+    assert load_state(session_id, latest.queue_id).status == "consumed"
+
+
 async def test_required_session_is_reported_before_command_failure(system):
     seen = []
 

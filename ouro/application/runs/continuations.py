@@ -499,7 +499,7 @@ class RunContinuationService:
                     queued = True
                     events = (
                         queued_input_event(
-                            before, item, len(before.pending_input_ids) + 1 - len(staged.superseded)
+                            before, item, len(before.pending_input_ids) + 1 - len(staged.changes)
                         ),
                     )
             resolved = _resolved_run(

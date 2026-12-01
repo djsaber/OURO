@@ -361,7 +361,7 @@ async def test_import_queue_cancel_and_draft_restart_restore_exact_input(tmp_pat
         session_id = app._controller.session_id
         snapshot = runtime.store.load_session(session_id)
         assert not snapshot.runs and not snapshot.messages
-        _, queued, _, _ = runtime.queued_inputs.enqueue(
+        _, queued, _ = runtime.queued_inputs.enqueue(
             session_id=snapshot.session.session_id,
             item=queued_input(
                 snapshot.session,

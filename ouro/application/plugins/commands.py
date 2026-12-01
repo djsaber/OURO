@@ -7,15 +7,12 @@ from typing import TYPE_CHECKING
 from ouro.application.contracts.execution import HostInputReceipt
 from ouro.application.contracts.plugins import PluginCommandExecutionView
 from ouro.application.harness import capture_session_harness
-from ouro.application.inputs.queue import QueuedInput, QueuedInputQueue
+from ouro.application.inputs.queue import queued_plugin_batch
 from ouro.application.session_controls import SessionControlCoordinator
 from ouro.application.usage import UsageService
 from ouro.core.approvals import SessionApprovalMode
-from ouro.core.base import new_id, utc_now
 from ouro.core.callbacks import run_blocking
-from ouro.core.events import EventRecord
 from ouro.core.harness_calls import HarnessCallSnapshot, accept_state_changes
-from ouro.core.inputs import InputRecord, InputStateChange
 from ouro.core.interactions import SessionInteractionMode
 from ouro.core.reasoning import ReasoningRequest
 from ouro.core.results import RunResult
@@ -175,9 +172,10 @@ async def execute_plugin_command(
         workspace=workspace,
         harness=draft,
     )
-    commit_request: SessionCommit | None = None
     controls = []
-    receipts = []
+    receipts: tuple[HostInputReceipt, ...] = ()
+    continuation_request = None
+    stopped_run_id = None
     if result.session_control_transitions and before is None:
         raise ValueError("plugin command Session control transitions require a target Session")
     if before is not None:
@@ -203,135 +201,66 @@ async def execute_plugin_command(
                 workspace=workspace,
             )
             controls.append(control)
-        after = before
-        queue = QueuedInputQueue(store)
-        events = []
-        accepted_inputs: list[InputRecord] = []
-        input_changes: dict[str, InputStateChange] = {}
-        for batch, driver in selected_batches:
-            batch_id = new_id("batch")
-            items = tuple(
-                QueuedInput(
-                    queue_id=new_id("queued"),
-                    queued_at=utc_now(),
-                    history_epoch=before.history_epoch,
-                    source="plugin",
-                    prompt=item.prompt,
-                    driver=driver,
-                    mode=item.mode,
-                    title=item.title,
-                    role=item.role,
-                    semantic_tag=item.semantic_tag,
-                    semantic_attributes=item.semantic_attributes,
-                    plugin_id=item.plugin_id,
-                    contribution_id=item.contribution_id,
-                    generation_id=item.generation_id,
-                    execution_contract_hash=item.execution_contract_hash,
-                    caused_by_run_id=before.active_run_id,
-                    batch_id=batch_id,
-                    batch_index=index,
-                    batch_size=len(batch.inputs),
-                    coalesce_key=batch.coalesce_key,
-                )
-                for index, item in enumerate(batch.inputs)
-            )
-            staged = queue.stage_batch(
-                after,
-                items,
-                staged_inputs=tuple(accepted_inputs),
-                cancelled_ids=frozenset(input_changes),
-            )
-            accepted_inputs.extend(staged.inputs)
-            input_changes.update((change.input_id, change) for change in staged.changes)
-            superseded = staged.superseded
-            receipts.append(
-                HostInputReceipt(
-                    session_id=before.session_id,
-                    queue_id=items[0].queue_id,
-                    accepted_at=items[0].queued_at,
-                )
-            )
-            events.append(
-                EventRecord(
-                    session_id=before.session_id,
-                    run_id=before.active_run_id,
-                    event_type="session_input_batch_queued",
-                    payload={
-                        "queue_id": items[0].queue_id,
-                        "source": "plugin",
-                        "role": items[0].role,
-                        "semantic_tag": items[0].semantic_tag,
-                        "batch_id": batch_id,
-                        "queue_ids": [item.queue_id for item in items],
-                        "batch_size": len(items),
-                        "mode": items[0].mode,
-                        "plugin_id": items[0].plugin_id,
-                        "contribution_id": items[0].contribution_id,
-                        "coalesce_key": batch.coalesce_key,
-                        "superseded_queue_ids": [item.queue_id for item in superseded],
-                    },
-                )
-            )
         if (
             result.harness_change is not None
             or any(item.changed for item in controls)
             or batches
             or result.run_action is not None
         ):
-            commit_request = SessionCommit(
+            command_batches = tuple(
+                queued_plugin_batch(
+                    before, batch, driver=driver, caused_by_run_id=before.active_run_id
+                )
+                for batch, driver in selected_batches
+            )
+            request = SessionCommit(
                 before=before,
-                after=after,
                 steps=(SessionCommitStep(harness=draft.state),),
-                events=tuple(events),
-                inputs=tuple(accepted_inputs),
-                input_changes=tuple(input_changes.values()),
+            )
+            if result.run_action is not None:
+                if result.run_action == "continue":
+                    continuation_request = SessionContinuationRequest(
+                        request_id=request.operation_id,
+                        history_epoch=before.history_epoch,
+                        control_revision=draft.state.controls.revision,
+                    )
+                request.after = before.model_copy(
+                    update={"continuation_request": continuation_request}
+                )
+            committed = await coordinator.commit_async(
+                request,
+                command_batches=command_batches,
+                released_activation_ids=tuple(
+                    identity for item in controls for identity in item.released_activation_ids
+                ),
+                stop_run_reason=f"Stopped by /{command_id}"
+                if result.run_action == "stop"
+                else None,
+            )
+            stopped_run_id = committed.stop_requested_run_id
+            controls = [coordinator.with_cancellations(item, committed) for item in controls]
+            receipts = tuple(
+                HostInputReceipt(
+                    session_id=before.session_id,
+                    queue_id=items[0].queue_id,
+                    accepted_at=items[0].queued_at,
+                )
+                for items in command_batches
             )
     parts = [result.output] if result.output else []
     parts.extend(item.output for item in controls if item.output)
     data = dict(result.data)
     if controls:
         data["session_controls"] = [item.model_dump(mode="json") for item in controls]
-    view = PluginCommandExecutionView(
+    return PluginCommandExecutionView(
         command_id=result.command_id,
         run_action=result.run_action,
         output="\n".join(parts),
         data=data,
         command_output=result.output,
         command_data=dict(result.data),
-        accepted_inputs=tuple(receipts),
+        accepted_inputs=receipts,
+        continuation_request=continuation_request,
+        stop_requested_run_id=stopped_run_id,
         session_input_batches=list(result.session_input_batches) if before is None else [],
     )
-    if commit_request is not None:
-        assert before is not None and draft is not None
-        if result.run_action is not None:
-            continuation_request = (
-                SessionContinuationRequest(
-                    request_id=commit_request.operation_id,
-                    history_epoch=before.history_epoch,
-                    control_revision=draft.state.controls.revision,
-                )
-                if result.run_action == "continue"
-                else None
-            )
-            commit_request = commit_request.model_copy(
-                update={
-                    "after": after.model_copy(update={"continuation_request": continuation_request})
-                }
-            )
-            view = view.model_copy(update={"continuation_request": continuation_request})
-        committed = await coordinator.commit_async(
-            commit_request,
-            released_activation_ids=tuple(
-                identity for item in controls for identity in item.released_activation_ids
-            ),
-            stop_run_reason=f"Stopped by /{command_id}" if result.run_action == "stop" else None,
-        )
-        view = view.model_copy(update={"stop_requested_run_id": committed.stop_requested_run_id})
-        if controls:
-            data = dict(view.data)
-            data["session_controls"] = [
-                coordinator.with_cancellations(item, committed).model_dump(mode="json")
-                for item in controls
-            ]
-            view = view.model_copy(update={"data": data})
-    return view

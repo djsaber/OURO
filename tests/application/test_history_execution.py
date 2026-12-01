@@ -19,9 +19,9 @@ from ouro.core.messages import (
 from ouro.core.provider import ModelMetadata
 from ouro.core.session_commits import SessionCommit, SessionCommitConflict, SessionCommitStep
 from ouro.core.session_controls import (
+    AttributedSessionInputBatch,
     SessionControlActivation,
     SessionControlState,
-    SessionInputRequest,
 )
 from ouro.core.session_extensions import SessionExtensionStateRecord
 from ouro.core.state import RunContinuationCheckpoint, RunRecord, SessionRecord
@@ -32,7 +32,7 @@ from ouro.sessions.backends.files.store import LocalSessionStore
 from ouro.sessions.backends.sqlite.store import SQLiteSessionStore
 from ouro.tools import ToolRegistry
 from tests.event_capture import recorded_events
-from tests.input_facts import queued_input
+from tests.input_facts import attributed_input, queued_input
 from tests.tool_batches import bind_tool_messages, persist_tool_batch
 
 
@@ -240,14 +240,9 @@ async def test_exact_cut_then_continue_preserves_prefix_and_ignores_old_checkpoi
 
 
 def queued_batch(runtime, session):
-    _, inputs, _, _, _ = runtime.queued_inputs.enqueue_batch(
-        snapshot=runtime.store.load_runtime_session(session.session_id),
-        inputs=(SessionInputRequest(prompt="first"), SessionInputRequest(prompt="second")),
-        source="plugin",
-        plugin_id="test.plugin",
-        contribution_id="command",
-        generation_id="generation",
-        execution_contract_hash="contract",
+    _, inputs = runtime.queued_inputs.enqueue_plugin_batch(
+        session,
+        AttributedSessionInputBatch(inputs=(attributed_input("first"), attributed_input("second"))),
     )
     return inputs
 
@@ -326,7 +321,7 @@ async def test_queue_consumption_failure_is_one_native_decision(
 async def test_cancel_and_consume_compete_on_the_exact_queue_identity(store, winner):
     runtime = runtime_for(store)
     session = runtime.create_session(title="Queue race")
-    _, item, _, _ = runtime.queued_inputs.enqueue(
+    _, item, _ = runtime.queued_inputs.enqueue(
         session_id=session.session_id,
         item=queued_input(
             store.load_runtime_session(session.session_id).session,
@@ -447,7 +442,7 @@ async def test_retained_user_queue_rechecks_policy_and_old_automatic_batch_canno
     runtime = runtime_for(store)
     try:
         first = await runtime.run("original")
-        _, user, _, _ = runtime.queued_inputs.enqueue(
+        _, user, _ = runtime.queued_inputs.enqueue(
             session_id=first.session.session_id,
             item=queued_input(
                 store.load_runtime_session(first.session.session_id).session,

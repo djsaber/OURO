@@ -12,7 +12,13 @@ from ouro.core.errors import PersistenceError
 from ouro.core.input_content import InputContent, InputFile
 from ouro.core.message_roles import MessageRole
 from ouro.core.message_semantics import MessageSemantics, SemanticTag
-from ouro.core.messages import MessageRecord, SkillActivationContent, TextContent
+from ouro.core.messages import (
+    ContentBlock,
+    InputMessageReference,
+    MessageRecord,
+    SkillActivationContent,
+    TextContent,
+)
 from ouro.core.run_drivers import RunDriverBinding
 from ouro.core.session_controls import SessionInputMode
 
@@ -178,6 +184,64 @@ class QueuedInput(MessageSemantics):
             raise ValueError("skill activation is only valid on direct user input")
         return self
 
+    def message_content(self) -> list[ContentBlock]:
+        """Materialize independent, ordered blocks for execution or history."""
+        blocks: list[ContentBlock] = [skill.model_copy() for skill in self.skill_activations]
+        if self.prompt:
+            blocks.append(TextContent(text=self.prompt))
+        return blocks
+
+    def to_message(
+        self, session_id: str, run_id: str, *, sequence: int, queued: bool
+    ) -> MessageRecord:
+        """Bind the accepted body and its provenance to one position in the Run."""
+        metadata: dict[str, object] = {
+            "session_input_source": self.source,
+            "session_input_mode": self.mode,
+        }
+        if self.driver is not None:
+            metadata["input_driver_id"] = self.driver.driver_id
+        if queued:
+            metadata["queued_input_mode"] = self.mode
+        if self.batch_id is not None:
+            metadata.update(
+                session_input_batch_id=self.batch_id,
+                session_input_batch_index=self.batch_index,
+                session_input_batch_size=self.batch_size,
+                session_input_coalesce_key=self.coalesce_key,
+            )
+        if self.source == "delegation":
+            metadata["delegation_id"] = self.delegation_id
+            if self.caused_by_run_id is not None:
+                metadata["caused_by_run_id"] = self.caused_by_run_id
+        elif self.source == "host":
+            metadata.update(
+                host_source_id=self.host_source_id, caused_by_run_id=self.caused_by_run_id
+            )
+        elif self.source == "plugin":
+            metadata.update(
+                plugin_id=self.plugin_id,
+                contribution_id=self.contribution_id,
+                generation_id=self.generation_id,
+                execution_contract_hash=self.execution_contract_hash,
+                caused_by_run_id=self.caused_by_run_id,
+                continuation_decision_id=self.continuation_decision_id,
+            )
+        return MessageRecord(
+            session_id=session_id,
+            run_id=run_id,
+            sequence=sequence,
+            role=self.role,
+            semantic_tag=self.semantic_tag,
+            semantic_attributes=self.semantic_attributes,
+            resource_refs=list(dict.fromkeys(self.resource_refs)),
+            metadata=metadata,
+            content=self.message_content(),
+            input_ref=InputMessageReference(
+                input_id=self.queue_id, attachments_from_input=bool(self.attachments)
+            ),
+        )
+
 
 class InputRecord(VersionedOuroModel):
     """Immutable accepted intent, including its fixed attachment and skill units."""
@@ -223,9 +287,7 @@ def resolve_input_content(fact: MessageRecord, record: InputRecord | None = None
     values: dict[str, Any] = {}
     if reference.part == "body":
         values["semantic_attributes"] = item.semantic_attributes.copy()
-        values["content"] = [skill.model_copy() for skill in item.skill_activations]
-        if item.prompt:
-            values["content"].append(TextContent(text=item.prompt))
+        values["content"] = item.message_content()
     if reference.attachments_from_input:
         offsets = {"text_offset": 0} if reference.part == "attachments" else None
         values["input_attachments"] = tuple(
@@ -296,6 +358,24 @@ class InputStateChange(OuroModel):
         if len(set(self.message_ids)) != len(self.message_ids):
             raise ValueError("input consumption contains duplicate message identities")
         return self
+
+
+def consumption_changes(
+    input_ids: tuple[str, ...], messages: Sequence[MessageRecord]
+) -> tuple[InputStateChange, ...]:
+    """Link each consumed input to the messages published with it, in frame order."""
+    if not input_ids:
+        return ()
+    members: dict[str, list[str]] = {}
+    for message in messages:
+        if reference := message.input_ref:
+            members.setdefault(reference.input_id, []).append(message.message_id)
+    return tuple(
+        InputStateChange(
+            input_id=identity, status="consumed", message_ids=tuple(members.get(identity, ()))
+        )
+        for identity in input_ids
+    )
 
 
 def validate_input_snapshot(

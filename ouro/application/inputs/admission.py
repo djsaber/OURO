@@ -353,7 +353,7 @@ class InputAdmissionService:
                 queued_input = incoming.materialize(
                     snapshot.session.history_epoch, enqueue=True, active=active_run
                 )
-            session, queued_input, _, events = await run_blocking(
+            session, queued_input, events = await run_blocking(
                 self.queued_inputs.enqueue,
                 session_id=snapshot.session.session_id,
                 item=queued_input,

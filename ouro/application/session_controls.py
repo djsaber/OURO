@@ -4,7 +4,7 @@ import asyncio
 from dataclasses import dataclass
 
 from ouro.application.harness import capture_session_harness
-from ouro.application.inputs.queue import PendingInputs
+from ouro.application.inputs.queue import PendingInputs, QueuedInputQueue
 from ouro.application.runs.tool_batches import load_tool_batch, prepare_batch_changes
 from ouro.application.usage import UsageService
 from ouro.core.base import new_id, utc_now
@@ -13,7 +13,7 @@ from ouro.core.cancellation import settle_owned_tasks
 from ouro.core.errors import OuroError, PersistenceError
 from ouro.core.events import EventRecord
 from ouro.core.harness_calls import HarnessCallSnapshot, accept_state_changes
-from ouro.core.inputs import InputStateChange
+from ouro.core.inputs import InputStateChange, QueuedInput
 from ouro.core.run_transitions import plan_run_transition
 from ouro.core.session_commits import (
     SessionCommit,
@@ -308,12 +308,17 @@ class SessionControlCoordinator:
         self,
         request: SessionCommit,
         *,
+        command_batches: tuple[tuple[QueuedInput, ...], ...] = (),
         released_activation_ids: tuple[str, ...] = (),
         resolving_tool_call_id: str | None = None,
         stop_run_reason: str | None = None,
     ) -> SessionControlCommitOutcome:
         """Commit state, released controllers' pending work and an optional execution stop."""
         with self.store.session_mutation(request.before.session_id):
+            if command_batches:
+                request = QueuedInputQueue(self.store).stage_command_batches(
+                    request, command_batches
+                )
             after = (request.after or request.before).model_copy(
                 update={"updated_at": utc_now(), "last_activity_at": utc_now()},
             )
@@ -440,6 +445,7 @@ class SessionControlCoordinator:
         self,
         request: SessionCommit,
         *,
+        command_batches: tuple[tuple[QueuedInput, ...], ...] = (),
         released_activation_ids: tuple[str, ...] = (),
         resolving_tool_call_id: str | None = None,
         stop_run_reason: str | None = None,
@@ -449,6 +455,7 @@ class SessionControlCoordinator:
             run_blocking(
                 self.commit,
                 request,
+                command_batches=command_batches,
                 released_activation_ids=released_activation_ids,
                 resolving_tool_call_id=resolving_tool_call_id,
                 stop_run_reason=stop_run_reason,

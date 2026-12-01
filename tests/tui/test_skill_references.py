@@ -260,7 +260,7 @@ async def test_unqueue_restores_multiple_skills_and_files_after_an_existing_draf
             )
             for item in original.skills
         )
-        _, queued, _, _ = runtime.queued_inputs.enqueue(
+        _, queued, _ = runtime.queued_inputs.enqueue(
             session_id=session.session_id,
             item=queued_input(
                 runtime.store.load_runtime_session(session.session_id).session,

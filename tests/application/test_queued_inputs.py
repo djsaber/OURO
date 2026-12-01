@@ -4,15 +4,17 @@ from threading import Barrier
 import pytest
 from pydantic import ValidationError
 
-from ouro.application.inputs.queue import QueuedInputQueue, consumption_changes
+from ouro.application.inputs.queue import QueuedInputQueue
 from ouro.core.errors import PersistenceError
+from ouro.core.inputs import consumption_changes
 from ouro.core.messages import InputMessageReference, MessageRecord, SkillActivationContent
+from ouro.core.run_drivers import DEFAULT_DRIVER_ID, RunDriverBinding
 from ouro.core.session_commits import SessionCommit, SessionCommitStep
-from ouro.core.session_controls import HostSessionInput, SessionInputRequest
+from ouro.core.session_controls import AttributedSessionInputBatch, HostSessionInput
 from ouro.core.state import RunRecord, SessionRecord
 from ouro.sessions.backends.files.store import LocalSessionStore
 from ouro.sessions.backends.sqlite.store import SQLiteSessionStore
-from tests.input_facts import queued_input
+from tests.input_facts import attributed_input, queued_input
 from tests.session_storage import session_connection
 
 
@@ -25,7 +27,7 @@ def test_queued_input_queue_persists_items_fifo_and_clears_when_empty(tmp_path) 
     queue = QueuedInputQueue(store)
 
     snapshot = store.load_session(session.session_id)
-    session, _, _, _ = queue.enqueue(
+    session, _, _ = queue.enqueue(
         session_id=snapshot.session.session_id,
         item=queued_input(
             snapshot.session,
@@ -33,7 +35,7 @@ def test_queued_input_queue_persists_items_fifo_and_clears_when_empty(tmp_path) 
         ),
     )
     snapshot = store.load_session(session.session_id)
-    session, _, size, _ = queue.enqueue(
+    session, _, events = queue.enqueue(
         session_id=snapshot.session.session_id,
         item=queued_input(
             snapshot.session,
@@ -43,7 +45,7 @@ def test_queued_input_queue_persists_items_fifo_and_clears_when_empty(tmp_path) 
     )
 
     snapshot = store.load_session(session.session_id)
-    assert size == 2
+    assert events[0].payload["queue_size"] == len(snapshot.session.pending_input_ids) == 2
     pending = queue.eligible(snapshot)
     assert pending[0].prompt == "first"
     assert pending[1].title == "Second"
@@ -71,46 +73,24 @@ def test_atomic_batch_is_one_ordered_unit_and_coalesces_only_its_owner(tmp_path)
     session = SessionRecord(title="Atomic batches")
     store.create_session(session)
     queue = QueuedInputQueue(store)
-    attribution = {
-        "source": "plugin",
-        "plugin_id": "dev.example.goal",
-        "contribution_id": "goal",
-        "generation_id": "generation_1",
-        "execution_contract_hash": "contract_1",
-    }
 
-    _, first, _, _, _ = queue.enqueue_batch(
-        snapshot=store.load_session(session.session_id),
-        inputs=(
-            SessionInputRequest(
-                prompt="control",
-                role="user",
-                semantic_tag="goal-updated",
-            ),
-            SessionInputRequest(prompt="objective", role="user"),
-        ),
-        coalesce_key="goal-lifecycle",
-        **attribution,
+    def enqueue(*items):
+        batch = AttributedSessionInputBatch(inputs=items, coalesce_key="goal-lifecycle")
+        return queue.enqueue_plugin_batch(session, batch)
+
+    _, first = enqueue(
+        attributed_input("control", role="user", semantic_tag="goal-updated"),
+        attributed_input("objective", role="user"),
     )
-    queue.enqueue_batch(
-        snapshot=store.load_session(session.session_id),
-        inputs=(SessionInputRequest(prompt="another owner"),),
-        source="plugin",
-        plugin_id="dev.example.other",
-        contribution_id="goal",
-        generation_id="generation_1",
-        execution_contract_hash="contract_1",
-        coalesce_key="goal-lifecycle",
-    )
-    _, replacement, _, superseded, _ = queue.enqueue_batch(
-        snapshot=store.load_session(session.session_id),
-        inputs=(SessionInputRequest(prompt="final control", role="user"),),
-        coalesce_key="goal-lifecycle",
-        **attribution,
-    )
+    enqueue(attributed_input("another owner", plugin_id="dev.example.other"))
+    committed, replacement = enqueue(attributed_input("final control", role="user"))
 
     units = queue.eligible_units(store.load_session(session.session_id))
-    assert [item.prompt for item in superseded] == ["control", "objective"]
+    assert committed.events[0].payload["superseded_queue_ids"] == [item.queue_id for item in first]
+    assert all(
+        store.load_input_state(session.session_id, item.queue_id).status == "cancelled"
+        for item in first
+    )
     assert len({item.batch_id for item in first}) == 1
     assert [item.batch_index for item in first] == [0, 1]
     assert [[item.prompt for item in unit] for unit in units] == [
@@ -127,7 +107,7 @@ def test_queued_input_query_reports_missing_state_without_repairing(tmp_path) ->
     store.create_session(session)
     queue = QueuedInputQueue(store)
 
-    session, item, _, _ = queue.enqueue(
+    session, item, _ = queue.enqueue(
         session_id=session.session_id,
         item=queued_input(
             store.load_runtime_session(session.session_id).session,
@@ -168,7 +148,7 @@ def test_queued_input_queue_read_does_not_consume(tmp_path) -> None:
     session = SessionRecord(title="Queue")
     store.create_session(session)
     queue = QueuedInputQueue(store)
-    queued_session, _, _, _ = queue.enqueue(
+    queued_session, _, _ = queue.enqueue(
         session_id=session.session_id,
         item=queued_input(
             store.load_session(session.session_id).session,
@@ -198,14 +178,14 @@ def test_queue_cancels_only_the_selected_direct_user_input(tmp_path, backend: st
     session = SessionRecord(title="Cancelable queue")
     store.create_session(session)
     queue = QueuedInputQueue(store)
-    _, user_input, _, _ = queue.enqueue(
+    _, user_input, _ = queue.enqueue(
         session_id=session.session_id,
         item=queued_input(
             store.load_session(session.session_id).session,
             prompt="Return this draft",
         ),
     )
-    _, host_input, _, _ = queue.enqueue(
+    _, host_input, _ = queue.enqueue(
         session_id=session.session_id,
         item=queued_input(
             store.load_session(session.session_id).session,
@@ -255,7 +235,7 @@ def test_queue_persists_argumentless_user_skill_activation(tmp_path, mode) -> No
         instructions="Review carefully.",
     )
 
-    queued_session, queued, _, _ = queue.enqueue(
+    queued_session, queued, _ = queue.enqueue(
         session_id=session.session_id,
         item=queued_input(
             store.load_session(session.session_id).session,
@@ -290,7 +270,7 @@ def test_host_queued_input_requires_and_preserves_source_attribution(tmp_path) -
                 role="system",
             ),
         )
-    _, queued, _, _ = queue.enqueue(
+    _, queued, _ = queue.enqueue(
         session_id=snapshot.session.session_id,
         item=queued_input(
             snapshot.session,
@@ -319,7 +299,7 @@ def test_plugin_queue_preserves_message_role_independently_from_provenance(tmp_p
     queue = QueuedInputQueue(store)
     snapshot = store.load_session(session.session_id)
 
-    queued_session, queued, _, _ = queue.enqueue(
+    queued_session, queued, _ = queue.enqueue(
         session_id=snapshot.session.session_id,
         item=queued_input(
             snapshot.session,
@@ -345,7 +325,7 @@ def test_plugin_queue_preserves_message_role_independently_from_provenance(tmp_p
 
     assert restored.semantic_tag == "plugin-intent"
     assert restored.plugin_id == "dev.example.plugin"
-    _, host_user_message, _, _ = queue.enqueue(
+    _, host_user_message, _ = queue.enqueue(
         session_id=session.session_id,
         item=queued_input(
             store.load_session(session.session_id).session,
@@ -365,7 +345,7 @@ def test_queue_rejects_persisted_items_missing_explicit_message_semantics(tmp_pa
     session = SessionRecord(title="Incomplete plugin queue")
     store.create_session(session)
     queue = QueuedInputQueue(store)
-    _, item, _, _ = queue.enqueue(
+    _, item, _ = queue.enqueue(
         session_id=session.session_id,
         item=queued_input(
             store.load_runtime_session(session.session_id).session,
@@ -409,7 +389,7 @@ def test_delegated_task_input_requires_and_preserves_delegation_identity(tmp_pat
             ),
         )
 
-    queued_session, queued, _, _ = queue.enqueue(
+    queued_session, queued, _ = queue.enqueue(
         session_id=snapshot.session.session_id,
         item=queued_input(
             snapshot.session,
@@ -478,13 +458,14 @@ def test_host_receipt_is_atomic_across_pending_and_consumed_input(tmp_path, back
         semantic_attributes={"status": "completed"},
         host_source_id="test/result",
         queue_id="delivery",
+        driver_id=DEFAULT_DRIVER_ID,
     )
     selecting = Barrier(4)
 
     def select_driver(identity):
-        assert identity is None
+        assert identity == DEFAULT_DRIVER_ID
         selecting.wait(timeout=5)
-        return None
+        return RunDriverBinding()
 
     with ThreadPoolExecutor(max_workers=4) as executor:
         accepted = list(
@@ -495,7 +476,7 @@ def test_host_receipt_is_atomic_across_pending_and_consumed_input(tmp_path, back
                 range(12),
             )
         )
-    assert sum(item is not None for _, item, _, _ in accepted) == 1
+    assert sum(bool(events) for _, events in accepted) == 1
     assert len(queues[0].eligible_session(first.load_session_record(session.session_id))) == 1
     for change in (
         {"prompt": "changed"},
@@ -541,7 +522,7 @@ def test_host_receipt_is_atomic_across_pending_and_consumed_input(tmp_path, back
             )
         )
     assert all(
-        receipt.message_id == message.message_id and item is None for receipt, item, _, _ in retried
+        receipt.message_id == message.message_id and not events for receipt, events in retried
     )
     assert queues[0].eligible_session(first.load_session_record(session.session_id)) == []
     with pytest.raises(ValueError, match="already bound"):

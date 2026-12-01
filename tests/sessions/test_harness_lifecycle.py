@@ -145,10 +145,10 @@ def test_transfer_preserves_undo_anchors_and_withdrawn_input_receipts(
     source = build_store(tmp_path / "source", source_backend)
     session, first, second = history(source)
     request = HostSessionInput(host_source_id="test", queue_id="accepted", prompt="once")
-    _, _, accepted, _ = QueuedInputQueue(source).accept_host(session.session_id, request)
+    QueuedInputQueue(source).accept_host(session.session_id, request)
     source.commit_session(
         SessionCommit(
-            before=accepted,
+            before=source.load_session_record(session.session_id),
             before_message_id=second.message_id,
             input_changes=(InputStateChange(input_id="accepted", status="cancelled"),),
         )

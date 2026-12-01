@@ -7,7 +7,6 @@ from typing import Any
 
 from ouro.application.events import RuntimeEventRecorder
 from ouro.application.harness import capture_harness
-from ouro.application.inputs.queue import consumption_changes
 from ouro.application.inputs.requests import InputSessionSettings
 from ouro.application.models.tool_feedback import commit_unexecuted_model_tools
 from ouro.application.runs.tool_batches import load_tool_batch, prepare_batch_changes
@@ -19,16 +18,11 @@ from ouro.core.callbacks import run_blocking
 from ouro.core.errors import PersistenceError, SessionBusyError
 from ouro.core.events import EventRecord
 from ouro.core.harness_calls import HarnessCallSnapshot, HarnessStateChange, accept_state_changes
-from ouro.core.inputs import InputRecord
-from ouro.core.message_roles import MessageRole
-from ouro.core.message_semantics import SemanticAttributes, SemanticTag
+from ouro.core.inputs import InputRecord, consumption_changes
 from ouro.core.messages import (
-    ContentBlock,
     MessageRecord,
     ModelResponseRecord,
     ProviderContinuationArtifact,
-    SkillActivationContent,
-    TextContent,
     ToolExecutionTiming,
     ToolMessageReference,
     ToolResultReference,
@@ -258,44 +252,6 @@ class RunLifecycle:
                         after=session.model_copy(update={"continuation_request": None}),
                     )
                 )
-
-    def create_input_message(
-        self,
-        *,
-        session: SessionRecord,
-        run: RunRecord,
-        prompt: str,
-        role: MessageRole,
-        skill_activations: tuple[SkillActivationContent, ...] = (),
-        sequence: int,
-        resource_refs: Iterable[str] = (),
-        metadata: dict[str, Any] | None = None,
-        semantic_tag: SemanticTag | None = None,
-        semantic_attributes: SemanticAttributes | None = None,
-    ) -> MessageRecord:
-        """Validate and construct an input without crossing a persistence boundary."""
-
-        unique_resource_refs = list(dict.fromkeys(resource_refs))
-        if unique_resource_refs and self._validate_resource_refs is None:
-            raise ValueError(
-                "input message contains resource_refs but no ResourceService is configured"
-            )
-        if self._validate_resource_refs is not None:
-            self._validate_resource_refs(session.session_id, unique_resource_refs)
-        content: list[ContentBlock] = list(skill_activations)
-        if prompt:
-            content.append(TextContent(text=prompt))
-        return MessageRecord(
-            session_id=session.session_id,
-            run_id=run.run_id,
-            role=role,
-            sequence=sequence,
-            content=content,
-            semantic_tag=semantic_tag,
-            semantic_attributes=semantic_attributes or {},
-            resource_refs=unique_resource_refs,
-            metadata=metadata or {},
-        )
 
     def save_budget(self, run: RunRecord, policy: dict[str, object]) -> None:
         with self.store.session_mutation(run.session_id):

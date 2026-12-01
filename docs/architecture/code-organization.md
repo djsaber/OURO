@@ -56,8 +56,11 @@ TUI 转换表单并呈现结果。离线 CLI 直接使用 ConfigurationFacade �
 
 用户提交由 `UserInputRequest` 表达。`InputAdmissionService` 识别重复提交和目标历史，取得技能、附件与控制器快照，
 在持久受理前执行输入策略。附件与资源引用的文件读取在事件循环之外执行。`SkillActivationService` 拥有技能发现与本次激活材料。策略读取的扩展租约覆盖受理提交。
-`QueuedInputQueue` 持久化输入顺序和替换关系。`InputSessionSettings` 随受理在同一事务生效。
-插件命令的输入和 Harness 变更共用一次会话提交。
+插件命令和运行时通过 `queued_plugin_batch` 将 `AttributedSessionInputBatch` 转为有序输入。
+`QueuedInputQueue` 在会话写锁内替换同一插件贡献中具有相同 `coalesce_key` 的待处理输入，并生成队列事件。命令的替换、入队与 Harness 变更在工作线程中一次提交。
+Host 输入重试按身份取得原回执，需要选择 Driver 时在锁外解析，写入前在锁内复核。`InputSessionSettings` 随用户输入受理在同一事务生效。
+`QueuedInput.to_message` 将已受理的正文、技能和来源绑定到消息。执行和历史回读共用正文构造规则，各自持有独立的技能内容。运行时负责校验资源、展开附件和插入来源历史，
+Run 启动与转向通过同一个领域函数关联输入与消息，并在追加消息时一同提交消费状态。
 
 已有空闲会话通过 `RuntimeService.run` 取得执行权后，可用一次提交受理输入并启动 Run。新会话先原子发布会话与首条输入，持久回执可在 Run 启动前返回。
 Supervisor 使用受理提交返回的回执与会话头调度 Run。重复提交从同一次存储读取取得两者。

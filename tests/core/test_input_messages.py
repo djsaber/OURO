@@ -105,6 +105,9 @@ def test_materialized_message_does_not_mutate_its_input_or_message_fact():
         ),
     )
     original = record.model_dump_json()
+    execution = record.item.to_message(fact.session_id, "run_one", sequence=1, queued=True)
+    execution.skill_activations[0].instructions = "execution edit"
+    assert record.model_dump_json() == original
     message = materialize_message(fact, record)
     message.skill_activations[0].instructions = "local projection"
     message.input_attachments[0].name = "local label"

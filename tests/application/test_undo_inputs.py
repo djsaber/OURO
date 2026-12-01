@@ -15,10 +15,10 @@ from ouro.core.prompt_policies import PromptPolicyDecision, PromptPolicyRegistra
 from ouro.core.provider import ModelMetadata
 from ouro.core.session_commits import SessionCommit, SessionCommitConflict, SessionCommitStep
 from ouro.core.session_controls import (
+    AttributedSessionInputBatch,
     HostSessionInput,
     SessionControlActivation,
     SessionControlState,
-    SessionInputRequest,
 )
 from ouro.core.session_extensions import SessionExtensionStateRecord
 from ouro.core.state import RunRecord, SessionRecord
@@ -27,7 +27,7 @@ from ouro.sessions.backends.files.store import LocalSessionStore
 from ouro.sessions.backends.sqlite.store import SQLiteSessionStore
 from ouro.tools import ToolRegistry
 from tests.harness_state import replace_harness_state
-from tests.input_facts import queued_input
+from tests.input_facts import attributed_input, queued_input
 
 
 @pytest.fixture(params=["files", "sqlite"])
@@ -79,14 +79,11 @@ async def test_undo_restores_owner_state_and_preserves_independent_pending_input
     )
     host = HostSessionInput(prompt="independent host", host_source_id="test.host")
     receipt = await runtime.submit_host_input(host, session_id=session_id)
-    _, automatic, _, _, _ = runtime.queued_inputs.enqueue_batch(
-        snapshot=store.load_runtime_session(session_id),
-        inputs=(SessionInputRequest(prompt="automatic"),),
-        source="plugin",
-        plugin_id="test.owner",
-        contribution_id="command",
-        generation_id="g",
-        execution_contract_hash="contract",
+    _, automatic = runtime.queued_inputs.enqueue_plugin_batch(
+        second.session,
+        AttributedSessionInputBatch(
+            inputs=(attributed_input("automatic", plugin_id="test.owner"),)
+        ),
     )
     result = await runtime.undo(session_id, message_id=target.message_id)
     assert result.input.content == target.content

@@ -1,9 +1,9 @@
 """Synthetic accepted inputs used by persistence and query integration fixtures."""
 
-from ouro.application.inputs.queue import consumption_changes
 from ouro.core.base import new_id, utc_now
-from ouro.core.inputs import InputRecord, InputState, QueuedInput
+from ouro.core.inputs import InputRecord, InputState, QueuedInput, consumption_changes
 from ouro.core.session_commits import SessionCommit, SessionCommitStep
+from ouro.core.session_controls import AttributedSessionInput
 
 
 def input_records(session, messages):
@@ -84,3 +84,14 @@ def queued_input(session, **values):
     )
     fields.update(values)
     return QueuedInput(**fields)
+
+
+def attributed_input(prompt, *, plugin_id="test.plugin", **values):
+    return AttributedSessionInput(
+        prompt=prompt,
+        plugin_id=plugin_id,
+        contribution_id="command",
+        generation_id="generation",
+        execution_contract_hash="contract",
+        **values,
+    )

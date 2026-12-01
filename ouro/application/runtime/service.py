@@ -129,10 +129,7 @@ from ouro.core.interactions import (
     SESSION_INTERACTION_MODES,
     SessionInteractionMode,
 )
-from ouro.core.messages import (
-    InputMessageReference,
-    MessageRecord,
-)
+from ouro.core.messages import MessageRecord, TextContent
 from ouro.core.observers import (
     Observation,
     ObserverRegistry,
@@ -1895,11 +1892,15 @@ class RuntimeService:
         await self._synchronize_extensions()
         snapshot = await run_blocking(self.session_recovery.submission_snapshot, session_id)
         active = maybe_active_run(snapshot.runs, history_epoch=snapshot.session.history_epoch)
-        queued_session, queued = await self._queue_input_batch(
-            snapshot=snapshot,
-            active_run=active,
-            batch=batch,
+        committed, queued = await run_blocking(
+            self.queued_inputs.enqueue_plugin_batch,
+            snapshot.session,
+            batch,
+            driver=self.input_admission.select_driver(batch.inputs[0].driver_id),
+            caused_by_run_id=active.run_id if active is not None else None,
         )
+        await self.event_recorder.publish_committed(committed.events)
+        queued_session = committed.session
         if active is not None:
             await self.advance_session(queued_session.session_id, queued_session.history_epoch)
             return RunResult(session=queued_session, run=active)
@@ -1941,12 +1942,10 @@ class RuntimeService:
         """Durably accept an OURO-owned harness input without awaiting execution."""
 
         await self._synchronize_extensions()
-        session = await run_blocking(self.store.load_session_record, session_id)
-        await self.input_admission.validate_resources(
-            session,
-            session_input.resource_refs,
-        )
-        receipt, _, _, events = await run_blocking(
+        if session_input.resource_refs:
+            session = await run_blocking(self.store.load_session_record, session_id)
+            await self.input_admission.validate_resources(session, session_input.resource_refs)
+        receipt, events = await run_blocking(
             self.queued_inputs.accept_host,
             session_id,
             session_input,
@@ -2011,30 +2010,6 @@ class RuntimeService:
                     return result
             except QueuedInputSelectionChanged:
                 continue
-
-    async def _queue_input_batch(
-        self,
-        *,
-        snapshot: RuntimeSessionSnapshot,
-        active_run: RunRecord | None,
-        batch: AttributedSessionInputBatch,
-    ) -> tuple[SessionRecord, tuple[QueuedInput, ...]]:
-        first = batch.inputs[0]
-        session, queued, _, _, events = await run_blocking(
-            self.queued_inputs.enqueue_batch,
-            snapshot=snapshot,
-            inputs=batch.inputs,
-            source="plugin",
-            plugin_id=first.plugin_id,
-            contribution_id=first.contribution_id,
-            generation_id=first.generation_id,
-            execution_contract_hash=first.execution_contract_hash,
-            driver=self.input_admission.select_driver(first.driver_id),
-            coalesce_key=batch.coalesce_key,
-            caused_by_run_id=active_run.run_id if active_run is not None else None,
-        )
-        await self.event_recorder.publish_committed(events)
-        return session, queued
 
     def bind_session_scheduler(self, schedule: Callable[[str, int], Awaitable[None]]) -> None:
         """Hand execution-boundary wakeups to the Application scheduling owner."""
@@ -2191,13 +2166,11 @@ class RuntimeService:
             }
             for item in evaluation.decisions
         ]
-        message = await run_blocking(
-            self.run_lifecycle.create_input_message,
-            sequence=0,
-            session=session,
-            run=run,
-            prompt=evaluation.feedback,
+        message = MessageRecord(
+            session_id=session.session_id,
+            run_id=run.run_id,
             role="harness",
+            content=[TextContent(text=evaluation.feedback)],
             metadata={
                 "session_input_source": "turn_policy",
                 "turn_id": turn_id,
@@ -2309,59 +2282,14 @@ class RuntimeService:
         is_queued: bool,
     ) -> list[MessageRecord]:
         """Materialize one complete input as an indivisible message unit."""
-        metadata: dict[str, object] = {
-            "session_input_source": item.source,
-            "session_input_mode": item.mode,
-        }
-        if item.driver is not None:
-            metadata["input_driver_id"] = item.driver.driver_id
-        if item.source == "delegation":
-            metadata["delegation_id"] = item.delegation_id
-            if item.caused_by_run_id is not None:
-                metadata["caused_by_run_id"] = item.caused_by_run_id
-        if is_queued:
-            metadata["queued_input_mode"] = item.mode
-        if item.batch_id is not None:
-            metadata.update(
-                {
-                    "session_input_batch_id": item.batch_id,
-                    "session_input_batch_index": item.batch_index,
-                    "session_input_batch_size": item.batch_size,
-                    "session_input_coalesce_key": item.coalesce_key,
-                }
-            )
-        if item.source == "plugin" and item.resource_refs:
-            raise ResourceAttachmentError(
-                "plugin session inputs cannot attach Host resource references"
-            )
-        if item.source == "host":
-            metadata["host_source_id"] = item.host_source_id
-            metadata["caused_by_run_id"] = item.caused_by_run_id
-        elif item.source == "plugin":
-            metadata.update(
-                {
-                    "plugin_id": item.plugin_id,
-                    "contribution_id": item.contribution_id,
-                    "generation_id": item.generation_id,
-                    "execution_contract_hash": item.execution_contract_hash,
-                    "caused_by_run_id": item.caused_by_run_id,
-                    "continuation_decision_id": item.continuation_decision_id,
-                }
-            )
-        message = self.run_lifecycle.create_input_message(
-            session=session,
-            run=run,
-            prompt=item.prompt,
-            role=item.role,
-            skill_activations=item.skill_activations,
-            sequence=sequence,
-            resource_refs=item.resource_refs,
-            metadata=metadata,
-            semantic_tag=item.semantic_tag,
-            semantic_attributes=item.semantic_attributes,
-        )
-        message.input_ref = InputMessageReference(
-            input_id=item.queue_id, attachments_from_input=bool(item.attachments)
+        if item.resource_refs:
+            if self.resources is None:
+                raise ValueError(
+                    "input message contains resource_refs but no ResourceService is configured"
+                )
+            self.resources.validate_references(session.session_id, item.resource_refs)
+        message = item.to_message(
+            session.session_id, run.run_id, sequence=sequence, queued=is_queued
         )
 
         attachments = item.attachments
