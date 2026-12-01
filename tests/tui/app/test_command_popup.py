@@ -48,6 +48,38 @@ async def test_slash_popup_loads_active_runtime_plugin_commands(tmp_path: Path) 
         assert "/goal" in content
 
 
+async def test_builtin_arguments_work_when_plugin_discovery_fails(tmp_path, monkeypatch):
+    app = OuroTuiApp(application=_application(tmp_path))
+
+    def unavailable():
+        raise RuntimeError("plugin catalog unavailable")
+
+    async with run_ready_app(app, notifications=True) as pilot:
+        monkeypatch.setattr(app._controller, "plugin_commands", unavailable)
+        composer = app.query_one(Composer)
+        composer.load_command("/approval a")
+        await pilot.pause()
+        popup = app.query_one(CommandPopup)
+        assert popup.selected_argument.value == "auto"
+        await pilot.press("enter")
+        assert await app._controller.session_approval_preset() == "auto"
+        assert not any(
+            note.title == "Could not load plugin commands" for note in app._notifications
+        )
+
+        await pilot.press("slash")
+        assert "/help" in command_popup_text(popup).plain
+        assert any(
+            note.title == "Could not load plugin commands"
+            and note.message == "plugin catalog unavailable"
+            for note in app._notifications
+        )
+        composer.load_command("/plan status")
+        await pilot.press("enter", "ctrl+g")
+        assert composer.text == "/plan status"
+        assert app._controller.session_id is None
+
+
 @pytest.mark.asyncio
 async def test_slash_prefix_filters_new_command_text_and_restores_existing_draft(
     tmp_path: Path,
@@ -208,10 +240,10 @@ async def test_command_selection_executes_complete_argument(
         )
         monkeypatch.setattr(app._controller, "execute_plugin_command", execute)
 
-        catalog = app._command_catalog()
+        catalog = app._plugin_commands()
         monkeypatch.setattr(
             app,
-            "_command_catalog",
+            "_plugin_commands",
             lambda: tuple(
                 replace(
                     command,
@@ -375,7 +407,7 @@ async def test_deleting_command_argument_updates_suggestion_in_same_edit(
         await pilot.pause()
         monkeypatch.setattr(
             app,
-            "_command_catalog",
+            "_plugin_commands",
             lambda: (
                 TuiCommand(
                     "/goal",

@@ -10,7 +10,13 @@ from ouro.tui.app import OuroTuiApp
 from ouro.tui.composer.attachment_picker import AttachmentEntry, AttachmentPicker
 from ouro.tui.composer.input import Composer
 from ouro.tui.composer.popup import CommandPopup
-from tests.tui.helpers import command_popup_text, resize_terminal, run_ready_app, wait_for_workers
+from tests.tui.helpers import (
+    command_popup_text,
+    resize_terminal,
+    run_ready_app,
+    wait_for_workers,
+    wait_until,
+)
 from tests.tui.test_history_commands import application_at
 
 
@@ -64,13 +70,11 @@ async def test_reference_heading_and_count_stay_visible_while_scrolling_and_filt
         app._active_workspace = str(tmp_path)
         composer = app.query_one(Composer)
         await pilot.press("@", *kind, "enter")
-        await wait_for_workers(
-            app, [worker for worker in app.workers if worker.group == "attachment-directory"]
-        )
-        composer.set_attachment_query("item")
-        await pilot.pause()
         popup = app.query_one(CommandPopup)
         heading = popup.query_one("#command-popup-heading", Static)
+        await wait_until(lambda: heading.display, pilot, description=f"@{kind} menu ready")
+        composer.set_attachment_query("item")
+        await pilot.pause()
         assert heading.display and heading.content.plain.endswith("[0]")
         assert heading.region.y == popup.content_region.y
         initial_y = heading.region.y

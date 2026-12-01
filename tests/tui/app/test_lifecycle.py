@@ -418,11 +418,7 @@ async def test_model_selection_wait_does_not_block_new_input(tmp_path, monkeypat
             release.set()
         await wait_for_workers(
             app,
-            [
-                worker
-                for worker in app.workers
-                if worker.group in {"composer-command", "composer-input"}
-            ],
+            [worker for worker in app.workers if worker.group == "composer-command"],
         )
         if submit:
             await asyncio.wait_for(submitted.wait(), timeout=2)

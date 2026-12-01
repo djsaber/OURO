@@ -92,12 +92,11 @@ class CommandPopup(VerticalScroll):
         return self._arguments[self._selected]
 
     def suggestion_for(self, command_text: str) -> str | None:
-        """Reuse the displayed candidates only while the input still matches them."""
+        """Reuse the last set of candidates while the command and query still match."""
         command = self._argument_command
         name, separator, query = command_text.partition(" ")
         if (
-            not self.display
-            or command is None
+            command is None
             or not separator
             or name.casefold()
             not in (value.casefold() for value in (command.name, *command.aliases))

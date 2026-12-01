@@ -4,7 +4,7 @@ import asyncio
 import json
 import logging
 import sys
-from collections import Counter, OrderedDict
+from collections import OrderedDict
 from collections.abc import Callable, Coroutine, Sequence
 from contextlib import ExitStack, aclosing
 from dataclasses import dataclass, field, replace
@@ -19,6 +19,7 @@ from textual import events, work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Vertical
+from textual.css.query import NoMatches
 from textual.driver import Driver
 from textual.geometry import Size
 from textual.message import Message
@@ -58,7 +59,7 @@ from ouro.core.errors import (
     UnsupportedDataVersionError,
 )
 from ouro.core.events import SESSION_INPUT_MESSAGE_EVENTS, SESSION_MESSAGE_ADDED_EVENTS, EventRecord
-from ouro.core.input_content import InputContent, InputFile, InputSkillReference
+from ouro.core.input_content import InputContent, InputSkillReference
 from ouro.core.interactions import SessionInteractionMode
 from ouro.core.messages import MessageRecord
 from ouro.core.reasoning import REASONING_EFFORTS, ReasoningRequest
@@ -72,8 +73,10 @@ from ouro.tui.commands import (
     TuiCommand,
     TuiCommandArgument,
     argument_suggestion,
+    command_named,
     matching_arguments,
     matching_commands,
+    plugin_command_options,
     resolve_command,
 )
 from ouro.tui.composer.attachment_paths import (
@@ -96,7 +99,7 @@ from ouro.tui.composer.queue import QueuedInputPanel
 from ouro.tui.composer.recovery import recover_input_drafts, release_unused_draft_resources
 from ouro.tui.composer.skill_picker import SkillPicker
 from ouro.tui.composer.surface import WelcomePanel
-from ouro.tui.controller import NoInputModels, TuiController
+from ouro.tui.controller import InputDeliveryUnknown, NoInputModels, TuiController
 from ouro.tui.conversation.history import ConversationHistory
 from ouro.tui.conversation.history_models import ConversationHistoryState, TranscriptEntry
 from ouro.tui.conversation.markdown_stream import AssistantMarkdownStream
@@ -556,6 +559,7 @@ class OuroTuiApp(App[int]):
         self._interaction_refresh_task: asyncio.Task[None] | None = None
         self._models: tuple[AvailableModel, ...] = ()
         self._model_menu_loading = False
+        self._plugin_command_error: str | None = None
         self._composer_submission_lock = asyncio.Lock()
         self._loading_edit_session: str | None = None
         self._sessions: tuple[SessionCatalogEntry, ...] = ()
@@ -777,7 +781,7 @@ class OuroTuiApp(App[int]):
         composer = self.query_one(Composer)
         popup = self.query_one(CommandPopup)
         composer.set_suggestion_resolver(lambda: self._command_suggestion(composer, popup))
-        composer.set_command_matcher(lambda: self._matches_command(composer))
+        composer.command_matches = partial(self._matches_command, composer)
         composer.command_session_id = lambda: self._controller.session_id
         composer.disabled = True
         _worker: Worker[None] = self.run_worker(self._start, name="tui-start", exclusive=True)
@@ -1627,13 +1631,7 @@ class OuroTuiApp(App[int]):
             self.query_one(InteractionBar).focus()
             return
         if interaction is not None and interaction.kind == "question":
-            plan_panel = self.query_one(PlanConfirmationPanel)
-            if plan_panel.display and plan_panel.awaiting_feedback:
-                plan_panel.accept_feedback(message.content.text)
-                return
-            panel = self.query_one(AskUserPanel)
-            if panel.display and panel.awaiting_freeform:
-                panel.accept_freeform(message.content.text)
+            self._answer_question(message.content.text)
             return
         context = message.context_element
         self._submit_run(
@@ -1641,6 +1639,17 @@ class OuroTuiApp(App[int]):
             message.mode,
             context=context if isinstance(context, MessageEditContext) else None,
         )
+
+    def _answer_question(self, text: str) -> bool:
+        plan = self.query_one(PlanConfirmationPanel)
+        if plan.display and plan.awaiting_feedback:
+            plan.accept_feedback(text)
+            return True
+        question = self.query_one(AskUserPanel)
+        if question.display and question.awaiting_freeform:
+            question.accept_freeform(text)
+            return True
+        return False
 
     def on_composer_attachment_requested(self, message: Composer.AttachmentRequested) -> None:
         if self._visible_read_only or self._interaction is not None:
@@ -1957,67 +1966,44 @@ class OuroTuiApp(App[int]):
         if pending.edit is not None:
             self._edit_draft(drafts.content_for(origin))
         self._sync_input_state(self._interaction)
-        self._execute_composer_input(pending, queue_mode, self._controller.selection_revision)
+        self._run_prompt(pending, queue_mode, self._controller.selection_revision)
 
-    @work(group="composer-input")
-    async def _execute_composer_input(
+    @work(group="run")
+    async def _run_prompt(
         self, pending: TuiPendingInput, queue_mode: SessionInputMode, revision: int
     ) -> None:
+        # Commands serialize changes of model or destination. Waiting for the Run must
+        # leave this lock free so the user can queue or steer another input.
         with self.query_one(ActivityIndicator).pending_operation():
             async with self._composer_submission_lock:
                 if not self._input_drafts.has_pending(pending.input_id):
                     return
                 if revision != self._controller.selection_revision or self._visible_read_only:
-                    self._set_input_drafts(self._input_drafts.finish_submission(pending.input_id))
                     self._restore_unsent_input(pending, revision, pending.origin_session_id)
                     self._sync_input_state(self._interaction)
                     self.notify("The conversation changed before sending. Your draft was restored.")
                     return
+                view_revision = self._view_revision
                 welcome_on_failure = self.query_one(ConversationView).showing_welcome
                 self._set_welcome_mode(False)
                 if not self._has_active_run():
                     self.query_one(StatusLine).set_activity("queued")
-                self._run_prompt(
-                    pending,
-                    queue_mode,
-                    revision=revision,
-                    view_revision=self._view_revision,
-                    welcome_on_failure=welcome_on_failure,
-                )
-
-    @work(group="run")
-    async def _run_prompt(
-        self,
-        pending: TuiPendingInput,
-        queue_mode: SessionInputMode,
-        *,
-        revision: int,
-        view_revision: int,
-        welcome_on_failure: bool,
-    ) -> None:
-        origin_session_id = pending.origin_session_id
         accepted = False
 
         def input_accepted() -> None:
             nonlocal accepted
             accepted = True
-            drafts = self._input_drafts.finish_submission(pending.input_id)
-            if origin_session_id is None:
-                drafts = drafts.model_copy(update={"welcome_resource_id": None})
+            following_draft = None
             if (
-                origin_session_id is None
+                pending.origin_session_id is None
                 and revision == self._controller.selection_revision
                 and view_revision == self._view_revision
                 and not self._host_closing
             ):
-                content = self.query_one(Composer).input_content
-                drafts = drafts.remember(None, "").remember(
-                    pending.session_id,
-                    content.text,
-                    attachments=content.attachments,
-                    skills=content.skills,
-                )
-            self._set_input_drafts(drafts)
+                following_draft = self.query_one(Composer).draft_content
+            self._set_input_drafts(
+                self._input_drafts.accept_submission(pending, following_draft=following_draft)
+            )
             self._sync_input_state(self._interaction)
             if revision == self._controller.selection_revision:
                 _worker: Worker[None] = self.run_worker(
@@ -2038,20 +2024,14 @@ class OuroTuiApp(App[int]):
             )
             await self._refresh_welcome_status()
             await self._sync_queued_inputs(result.session.session_id)
+        except InputDeliveryUnknown as exc:
+            self._notify_error("Delivery status unknown", exc)
         except Exception as exc:  # noqa: BLE001 - providers and tools fail across this boundary.
             same_selection = revision == self._controller.selection_revision
             if not accepted:
-                try:
-                    if await self._controller.input_accepted(pending.session_id, pending.input_id):
-                        input_accepted()
-                except OuroError as acceptance_error:
-                    self._notify_error("Delivery status unknown", acceptance_error)
-                    return
-            if not accepted:
                 if not self._input_drafts.has_pending(pending.input_id):
                     return
-                self._set_input_drafts(self._input_drafts.finish_submission(pending.input_id))
-                self._restore_unsent_input(pending, revision, origin_session_id)
+                self._restore_unsent_input(pending, revision, pending.origin_session_id)
                 if welcome_on_failure and same_selection and view_revision == self._view_revision:
                     self._set_welcome_mode(True)
             if same_selection and view_revision == self._view_revision:
@@ -2061,34 +2041,23 @@ class OuroTuiApp(App[int]):
             self._notify_error("Error after sending" if accepted else "Message not sent", exc)
         finally:
             if revision == self._controller.selection_revision:
-                if not self._host_closing and self.query(Composer):
-                    self._sync_input_state(self._interaction)
+                self._sync_input_state(self._interaction)
 
     def _restore_unsent_input(
         self, content: InputContent, revision: int, origin_session_id: str | None
     ) -> bool:
-        """Merge undelivered content into its owning draft, including while viewing a child."""
         same_selection = revision == self._controller.selection_revision
         target_session = self._controller.session_id if same_selection else origin_session_id
         editable = same_selection and not self._visible_read_only
-        if isinstance(content, TuiPendingInput) and content.edit is not None:
-            self._set_input_drafts(
-                self._input_drafts.edit_message(content.session_id, content.edit, content)
-            )
-            if editable:
-                self._edit_draft(content)
-            return False
         current = (
             self.query_one(Composer).draft_content
             if editable
             else self._input_drafts.content_for(target_session)
         )
-        restored = current.followed_by(content)
-        self._remember_input_draft(
-            target_session, restored.text, attachments=restored.attachments, skills=restored.skills
-        )
+        drafts = self._input_drafts.restore_input(target_session, content, current=current)
+        self._set_input_drafts(drafts)
         if editable:
-            self._edit_draft(restored)
+            self._edit_draft(drafts.content_for(target_session))
         return not current.is_empty
 
     def _owns_session_surface(self, session_id: str) -> bool:
@@ -2217,24 +2186,23 @@ class OuroTuiApp(App[int]):
             plan_panel.display and plan_panel.awaiting_feedback
         ):
             popup.hide()
-            self._sync_command_suggestion(composer, popup)
+            composer.suggestion = ""
             return
         if value == self._dismissed_command_text:
             return
         self._dismissed_command_text = None
         if command_context is None:
             popup.hide()
-            self._sync_command_suggestion(composer, popup)
+            composer.suggestion = ""
             return
         command_value, _draft = command_context
-        _command_text, separator, argument = command_value.partition(" ")
+        name, separator, argument = command_value.partition(" ")
         if not separator:
-            command_catalog = self._command_catalog()
-            commands = matching_commands(command_value, command_catalog)
+            commands = matching_commands(name, self._command_catalog())
             popup.show_commands(tuple(sorted(commands, key=lambda item: item.name)))
-            self._sync_command_suggestion(composer, popup, command_catalog=command_catalog)
+            composer.suggestion = ""
             return
-        static_command, _normalized_argument = resolve_command(_command_text, TUI_COMMANDS)
+        static_command = command_named(name)
         if (
             static_command is not None
             and static_command.name == "/model"
@@ -2281,7 +2249,7 @@ class OuroTuiApp(App[int]):
         if error is not None:
             popup = self.query_one(CommandPopup)
             popup.hide()
-            self._sync_command_suggestion(composer, popup)
+            composer.suggestion = ""
             self.notify(f"Could not refresh models: {error}", severity="error", markup=False)
             return
         self._show_command_arguments(command_value)
@@ -2289,52 +2257,47 @@ class OuroTuiApp(App[int]):
     def _show_command_arguments(self, command_value: str) -> None:
         composer = self.query_one(Composer)
         popup = self.query_one(CommandPopup)
-        _name, _separator, argument = command_value.partition(" ")
-        command_catalog = self._command_catalog()
-        command, _normalized_argument = resolve_command(command_value, command_catalog)
+        name, _, argument = command_value.partition(" ")
+        command = self._argument_command(name)
         if command is None or not command.takes_arguments:
             popup.hide()
-            self._sync_command_suggestion(composer, popup, command_catalog=command_catalog)
+            composer.suggestion = ""
             return
         arguments = matching_arguments(command, argument)
         popup.show_arguments(command, arguments, query=argument)
-        self._sync_command_suggestion(composer, popup, command_catalog=command_catalog)
+        composer.update_suggestion()
 
     def on_text_area_selection_changed(self, message: TextArea.SelectionChanged) -> None:
         if not self._surface_available():
             return
         composer = self.query_one(Composer)
         if message.text_area is composer:
-            self._sync_command_suggestion(composer, self.query_one(CommandPopup))
+            composer.update_suggestion()
 
     def _command_suggestion(
         self,
         composer: Composer,
         popup: CommandPopup,
-        *,
-        command_catalog: tuple[TuiCommand, ...] | None = None,
     ) -> str:
-        ask_user = self.query_one(AskUserPanel)
-        plan_panel = self.query_one(PlanConfirmationPanel)
+        command_text = composer.command_at_cursor()
         if (
-            (ask_user.display and ask_user.awaiting_freeform)
-            or (plan_panel.display and plan_panel.awaiting_feedback)
+            command_text is None
             or composer.attachment_menu_open
+            or command_text == self._dismissed_command_text
         ):
             return ""
-        context = composer.command_context()
-        if context is None or not composer.command_cursor_at_end():
-            return ""
-        command_text, _draft = context
-        if command_text == self._dismissed_command_text:
-            return ""
-        _command_name, separator, argument = command_text.partition(" ")
+        name, separator, argument = command_text.partition(" ")
         if not separator:
+            return ""
+        ask_user = self.query_one(AskUserPanel)
+        plan_panel = self.query_one(PlanConfirmationPanel)
+        if (ask_user.display and ask_user.awaiting_freeform) or (
+            plan_panel.display and plan_panel.awaiting_feedback
+        ):
             return ""
         if (suggestion := popup.suggestion_for(command_text)) is not None:
             return suggestion
-        catalog = command_catalog if command_catalog is not None else self._command_catalog()
-        command, _normalized_argument = resolve_command(command_text, catalog)
+        command = self._argument_command(name)
         if command is None or not command.takes_arguments:
             return ""
         arguments = matching_arguments(command, argument)
@@ -2347,54 +2310,38 @@ class OuroTuiApp(App[int]):
         )
         return argument_suggestion(command, argument, selected)
 
-    def _matches_command(self, composer: Composer) -> bool:
-        context = composer.command_context()
-        if context is None:
+    def _matches_command(self, composer: Composer, value: str) -> bool | None:
+        if self._interaction is not None and self._interaction.kind == "question":
             return False
-        value, _draft = context
+        name, separator, argument = value.partition(" ")
         if composer.attachment_menu_open:
-            name, separator, query = value.partition(" ")
             if not separator:
                 return bool(matching_commands(name, REFERENCE_COMMANDS))
             if name == "@skill":
                 return self._skill_picker is not None and bool(
                     self._skill_picker.loading
                     or self._skill_picker.selected
-                    or self._skill_picker.arguments(query, self._tui_theme)
+                    or self._skill_picker.arguments(argument, self._tui_theme)
                 )
             picker = self._attachment_picker
             return name == "@file" and (
                 picker is None
                 or picker.loading
-                or bool(picker.selected or picker.arguments(query, self._tui_theme))
+                or bool(picker.selected or picker.arguments(argument, self._tui_theme))
             )
-        catalog = self._command_catalog()
-        _name, separator, argument = value.partition(" ")
-        if not separator:
-            return bool(matching_commands(value, catalog))
-        command, _argument = resolve_command(value, catalog)
-        if command is None:
-            return False
-        if not argument.strip():
+        if not separator and matching_commands(name):
             return True
-        return command.takes_arguments and (
-            command.freeform_arguments
-            or any(option.is_suggestion for option in command.argument_options)
-            or bool(matching_arguments(command, argument))
-        )
-
-    def _sync_command_suggestion(
-        self,
-        composer: Composer,
-        popup: CommandPopup,
-        *,
-        command_catalog: tuple[TuiCommand, ...] | None = None,
-    ) -> None:
-        composer.suggestion = self._command_suggestion(
-            composer,
-            popup,
-            command_catalog=command_catalog,
-        )
+        builtin = command_named(name)
+        if builtin is None:
+            plugins = self._plugin_commands()
+            if plugins is None:
+                return None
+            if not separator:
+                return bool(matching_commands(name, plugins))
+            command = command_named(name, plugins)
+        else:
+            command = self._with_argument_options(builtin)
+        return command is not None and command.accepts_argument(argument)
 
     def on_composer_command_submitted(self, message: Composer.CommandSubmitted) -> None:
         if self._side_command_interrupted(message.command_text, message.session_id):
@@ -2411,32 +2358,17 @@ class OuroTuiApp(App[int]):
         popup = self.query_one(CommandPopup)
         composer = self.query_one(Composer)
         interaction = self._interaction
-        ask_user = self.query_one(AskUserPanel)
-        plan_panel = self.query_one(PlanConfirmationPanel)
         if (
             interaction is not None
             and interaction.kind == "question"
-            and plan_panel.display
-            and plan_panel.awaiting_feedback
+            and self._answer_question(message.text)
         ):
             composer.clear()
             popup.hide()
             self._dismissed_command_text = None
-            plan_panel.accept_feedback(message.text)
-            return
-        if (
-            interaction is not None
-            and interaction.kind == "question"
-            and ask_user.display
-            and ask_user.awaiting_freeform
-        ):
-            composer.clear()
-            popup.hide()
-            self._dismissed_command_text = None
-            ask_user.accept_freeform(message.text)
             return
         value = message.command_text
-        if self._model_menu_loading and self._active_builtin_argument_command() == "/model":
+        if self._model_arguments_loading(composer):
             return
         selected = popup.selected_command
         if selected is not None and selected.takes_arguments:
@@ -2500,12 +2432,12 @@ class OuroTuiApp(App[int]):
     def on_composer_command_navigated(self, message: Composer.CommandNavigated) -> None:
         if self._attachment_picker is not None and self._attachment_picker.loading:
             return
-        if self._model_menu_loading and self._active_builtin_argument_command() == "/model":
+        composer = self.query_one(Composer)
+        if self._model_arguments_loading(composer):
             return
         popup = self.query_one(CommandPopup)
         popup.navigate(message.offset)
-        composer = self.query_one(Composer)
-        self._sync_command_suggestion(composer, popup)
+        composer.update_suggestion()
 
     def on_composer_command_dismissed(self, _message: Composer.CommandDismissed) -> None:
         composer = self.query_one(Composer)
@@ -2762,9 +2694,8 @@ class OuroTuiApp(App[int]):
         session_id = self._controller.session_id
         editable = not self._visible_read_only and interaction is None
         selecting_edit = session_id is not None and self._loading_edit_session == session_id
-        composer.submission_pending = selecting_edit or any(
-            item.origin_session_id == session_id and (session_id is None or item.edit is not None)
-            for item in self._input_drafts.pending
+        composer.submission_pending = selecting_edit or self._input_drafts.blocks_submission(
+            session_id
         )
         composer.attachments_enabled = editable and not composer.submission_pending
         if not composer.attachments_enabled:
@@ -2824,12 +2755,11 @@ class OuroTuiApp(App[int]):
         composer.load_command(value, draft=draft)
         composer.focus()
 
-    def _edit_draft(self, value: str | InputContent) -> None:
+    def _edit_draft(self, content: InputContent) -> None:
         self._close_attachment_menu()
         composer = self.query_one(Composer)
         composer.load_input(
-            value if isinstance(value, InputContent) else InputContent(text=value),
-            context_element=self._input_drafts.context_for(self._controller.session_id),
+            content, context_element=self._input_drafts.context_for(self._controller.session_id)
         )
         composer.focus()
 
@@ -2845,7 +2775,7 @@ class OuroTuiApp(App[int]):
         )
         if not self._preferences.input_draft_memory_enabled and not retain:
             if session_id is None:
-                self._remember_input_draft(None, "")
+                self._remember_input_draft(None, InputContent())
             else:
                 self._set_input_drafts(
                     self._input_drafts.remember_composer(session_id, InputContent(), None)
@@ -2860,25 +2790,14 @@ class OuroTuiApp(App[int]):
         self, session_id: str | None, content: InputContent, context: ContextElement | None
     ) -> None:
         if session_id is None:
-            self._remember_input_draft(
-                None, content.text, attachments=content.attachments, skills=content.skills
-            )
+            self._remember_input_draft(None, content)
         else:
             self._set_input_drafts(
                 self._input_drafts.remember_composer(session_id, content, context)
             )
 
-    def _remember_input_draft(
-        self,
-        session_id: str | None,
-        text: str,
-        *,
-        attachments: tuple[InputFile, ...] = (),
-        skills: tuple[InputSkillReference, ...] = (),
-    ) -> None:
-        drafts = self._input_drafts.remember(
-            session_id, text, attachments=attachments, skills=skills
-        )
+    def _remember_input_draft(self, session_id: str | None, content: InputContent) -> None:
+        drafts = self._input_drafts.remember(session_id, content)
         if session_id is None and self._controller.session_id is None:
             drafts = drafts.model_copy(
                 update={"welcome_workspace": self._controller.draft_workspace}
@@ -3032,48 +2951,36 @@ class OuroTuiApp(App[int]):
             self.action_help()
 
     def _command_catalog(self) -> tuple[TuiCommand, ...]:
-        catalog = list(TUI_COMMANDS)
-        argument_owner = self._active_builtin_argument_command()
-        for index, command in enumerate(catalog):
-            if command.name == "/workspace" and argument_owner == command.name:
-                catalog[index] = replace(
+        return (*TUI_COMMANDS, *(self._plugin_commands() or ()))
+
+    def _argument_command(self, name: str) -> TuiCommand | None:
+        """Resolve the named command and load only its current choices."""
+        command = command_named(name)
+        if command is None:
+            return command_named(name, self._plugin_commands() or ())
+        return self._with_argument_options(command)
+
+    def _with_argument_options(self, command: TuiCommand) -> TuiCommand:
+        match command.name:
+            case "/workspace":
+                welcome = self._controller.session_id is None
+                return replace(
                     command,
-                    argument_hint=(
-                        command.argument_hint if self._controller.session_id is None else None
-                    ),
+                    argument_hint=command.argument_hint if welcome else None,
                     argument_options=self._workspace_arguments(),
-                    freeform_arguments=self._controller.session_id is None,
+                    freeform_arguments=welcome,
                 )
-            elif command.name == "/navigate" and argument_owner == command.name:
-                catalog[index] = replace(
-                    command,
-                    argument_options=self._navigate_options(),
-                )
-            elif command.name == "/fork" and argument_owner == command.name:
-                catalog[index] = replace(
-                    command,
-                    argument_options=self._fork_arguments(),
-                )
-            elif command.name == "/edit" and argument_owner == command.name:
-                catalog[index] = replace(
-                    command, argument_options=self._user_message_arguments(direct_only=True)
-                )
-            elif (
-                command.name == "/thinking"
-                and argument_owner == command.name
-                and self._reasoning_state is not None
-            ):
+            case "/navigate":
+                options = self._navigate_options()
+            case "/fork":
+                options = self._fork_arguments()
+            case "/edit":
+                options = self._user_message_arguments(direct_only=True)
+            case "/thinking" if self._reasoning_state is not None:
                 options = _reasoning_arguments(self._reasoning_state)
-                catalog[index] = replace(
-                    command,
-                    argument_hint=(
-                        "[" + "|".join(option.value for option in options) + "]"
-                        if options
-                        else None
-                    ),
-                    argument_options=options,
-                )
-            elif command.name == "/model" and argument_owner == command.name:
+                hint = "[" + "|".join(option.value for option in options) + "]" if options else None
+                return replace(command, argument_hint=hint, argument_options=options)
+            case "/model":
                 options = tuple(
                     TuiCommandArgument(
                         value=model.key,
@@ -3082,28 +2989,21 @@ class OuroTuiApp(App[int]):
                     )
                     for model in sorted_models(self._models)
                 )
-                catalog[index] = replace(command, argument_options=options)
-            elif command.name == "/unqueue" and argument_owner == command.name:
-                catalog[index] = replace(
-                    command,
-                    argument_options=self._queued_input_arguments(),
-                )
-        return (*catalog, *self._plugin_commands())
+            case "/unqueue":
+                options = self._queued_input_arguments()
+            case _:
+                return command
+        return replace(command, argument_options=options)
 
-    def _active_builtin_argument_command(self) -> str | None:
-        """Return the builtin whose argument menu is currently being edited."""
-
-        if not self.query(Composer):
-            return None
-        context = self.query_one(Composer).command_context()
+    def _model_arguments_loading(self, composer: Composer) -> bool:
+        if not self._model_menu_loading:
+            return False
+        context = composer.command_context()
         if context is None:
-            return None
-        command_text, _draft = context
-        name, separator, _argument = command_text.partition(" ")
-        if not separator:
-            return None
-        command, _normalized_argument = resolve_command(name, TUI_COMMANDS)
-        return command.name if command is not None else None
+            return False
+        name, separator, _ = context[0].partition(" ")
+        command = command_named(name)
+        return bool(separator) and command is not None and command.name == "/model"
 
     def _workspace_arguments(self) -> tuple[TuiCommandArgument, ...]:
         recent_workspaces = (
@@ -3220,7 +3120,7 @@ class OuroTuiApp(App[int]):
             return ()
         try:
             history = self.query_one(ConversationHistory)
-        except Exception:  # noqa: BLE001 — app may not have mounted the view yet.
+        except NoMatches:
             return ()
         return tuple(
             TuiCommandArgument(f"#{index}", _summarize(entry.text), is_suggestion=direct_only)
@@ -3228,39 +3128,18 @@ class OuroTuiApp(App[int]):
             if not direct_only or entry.direct_user_input
         )
 
-    def _plugin_commands(self) -> tuple[TuiCommand, ...]:
+    def _plugin_commands(self) -> tuple[TuiCommand, ...] | None:
+        if not self._controller.started:
+            return ()
         try:
             commands = self._controller.plugin_commands()
-        except Exception:  # noqa: BLE001 - startup may not have completed yet.
-            return ()
-        name_counts = Counter(item.name for item in commands)
-        matches: list[TuiCommand] = []
-        for item in commands:
-            short_name = f"/{item.name}"
-            name = (
-                short_name
-                if name_counts[item.name] == 1 and resolve_command(short_name)[0] is None
-                else f"/{item.command_id}"
-            )
-            command = TuiCommand(
-                name=name,
-                title=(
-                    item.description
-                    or f"Plugin command{self._tui_theme.inline_separator}{item.plugin_id}"
-                ),
-                description=f"Plugin: {item.plugin_id}",
-                argument_hint=item.usage or None,
-                argument_options=tuple(
-                    TuiCommandArgument(
-                        value=option.value,
-                        description=option.description,
-                        argument_hint=option.usage or None,
-                    )
-                    for option in item.argument_options
-                ),
-            )
-            matches.append(replace(command, freeform_arguments=bool(command.input_hint)))
-        return tuple(matches)
+        except Exception as exc:  # noqa: BLE001 - keep builtin commands available on catalog failure.
+            if str(exc) != self._plugin_command_error:
+                self._plugin_command_error = str(exc)
+                self._notify_error("Could not load plugin commands", exc)
+            return None
+        self._plugin_command_error = None
+        return plugin_command_options(commands, separator=self._tui_theme.inline_separator)
 
     @work(group="plugin-command")
     async def _run_plugin_command(self, value: str) -> None:
@@ -4684,12 +4563,7 @@ class OuroTuiApp(App[int]):
                     raise ValueError("The conversation changed. Select the message again.")
                 result = await self._controller.branch_session(selected_message.message_id)
                 content = await self._message_draft(result.session.session_id, selected_message)
-                self._remember_input_draft(
-                    result.session.session_id,
-                    content.text,
-                    attachments=content.attachments,
-                    skills=content.skills,
-                )
+                self._remember_input_draft(result.session.session_id, content)
             menu = self._active_navigation_menu()
             if menu is not None:
                 menu.dismiss(None)
@@ -5826,10 +5700,7 @@ class OuroTuiApp(App[int]):
         )
         if not self._visible_read_only and self.query(Composer):
             drafts = drafts.remember(
-                self._controller.session_id,
-                self.query_one(Composer).input_content.text,
-                attachments=self.query_one(Composer).input_content.attachments,
-                skills=self.query_one(Composer).input_content.skills,
+                self._controller.session_id, self.query_one(Composer).draft_content
             )
         self._set_input_drafts(drafts, force_persist=True)
         self._remember_draft_configuration()
@@ -5870,7 +5741,7 @@ class OuroTuiApp(App[int]):
         menu: ChoiceScreen | None = None,
         switch: bool = False,
     ) -> None:
-        choices = help_choices(plugin_commands=self._plugin_commands())
+        choices = help_choices(plugin_commands=self._plugin_commands() or ())
         hint = self._tui_theme.inline_separator.join(("↑/↓ move", "←/→ group", "Esc back"))
 
         async def keep_help_open(_selected: str) -> None:

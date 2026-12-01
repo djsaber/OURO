@@ -7,6 +7,7 @@ import pytest
 from textual.content import Content
 
 from ouro.core.errors import PersistenceError
+from ouro.core.input_content import InputContent
 from ouro.core.messages import MessageRecord
 from ouro.tui.app import OuroTuiApp
 from ouro.tui.composer import draft_persistence
@@ -370,11 +371,11 @@ async def test_input_draft_persistence_debounces_to_the_latest_revision(
             with monkeypatch.context() as patch:
                 patch.setattr(draft_persistence, "_INPUT_DRAFT_SAVE_DEBOUNCE_SECONDS", None)
                 patch.setattr(app._draft_persistence._save_requested, "wait", expire_debounce)
-                app._remember_input_draft(None, "a")
+                app._remember_input_draft(None, InputContent(text="a"))
                 for text in ("ab", "abc"):
                     gate = await asyncio.wait_for(cycles.get(), 30)
                     assert saved == []
-                    app._remember_input_draft(None, text)
+                    app._remember_input_draft(None, InputContent(text=text))
                     gate.set()
                 gate = await asyncio.wait_for(cycles.get(), 30)
                 assert saved == []
@@ -402,7 +403,7 @@ async def test_tui_close_waits_for_pending_input_draft_save(
         await pilot.pause()
         await app._draft_persistence.wait()
         monkeypatch.setattr(app._draft_persistence._store, "save", saved.append)
-        app._remember_input_draft(None, "saved while closing")
+        app._remember_input_draft(None, InputContent(text="saved while closing"))
 
     assert len(saved) == 1
     assert saved[0].draft_for(None) == "saved while closing"
@@ -430,7 +431,7 @@ async def test_input_draft_save_failure_allows_a_later_revision_to_retry(
         await app._draft_persistence.wait()
         monkeypatch.setattr(app._draft_persistence._store, "save", save)
 
-        app._remember_input_draft(None, "first revision")
+        app._remember_input_draft(None, InputContent(text="first revision"))
         await _wait_until(
             lambda: app._draft_persistence._task is None,
             pilot,
@@ -438,7 +439,7 @@ async def test_input_draft_save_failure_allows_a_later_revision_to_retry(
         )
         assert app._input_draft_error_notified is True
 
-        app._remember_input_draft(None, "retry revision")
+        app._remember_input_draft(None, InputContent(text="retry revision"))
         await _wait_until(
             lambda: bool(saved),
             pilot,

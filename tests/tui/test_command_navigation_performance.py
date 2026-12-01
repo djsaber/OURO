@@ -26,14 +26,14 @@ async def test_arrow_navigation_reuses_displayed_command_candidates(tmp_path, mo
             description="command candidates loaded",
         )
         calls = 0
-        original = app._command_catalog
+        original = app._argument_command
 
-        def counted_catalog():
+        def counted_command(name):
             nonlocal calls
             calls += 1
-            return original()
+            return original(name)
 
-        monkeypatch.setattr(app, "_command_catalog", counted_catalog)
+        monkeypatch.setattr(app, "_argument_command", counted_command)
         await pilot.press("down", "down", "up", "up")
         assert composer.text == command
         assert calls == 0

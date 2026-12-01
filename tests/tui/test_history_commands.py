@@ -172,9 +172,11 @@ async def test_failed_edit_selection_and_submit_keep_text_and_resources(
     async with run_ready_app(app, size=(100, 32)) as pilot:
         app._remember_input_draft(
             first.session.session_id,
-            "draft",
-            attachments=(
-                InputAttachment(resource_id="res_selected", name="selected.txt", text_offset=5),
+            InputContent(
+                text="draft",
+                attachments=(
+                    InputAttachment(resource_id="res_selected", name="selected.txt", text_offset=5),
+                ),
             ),
         )
         app._edit_draft(app._input_drafts.content_for(first.session.session_id))

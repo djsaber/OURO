@@ -101,7 +101,7 @@ from ouro.core.reasoning import ReasoningRequest, resolve_reasoning
 from ouro.core.results import RunResult
 from ouro.core.session_commits import SessionCommitConflict
 from ouro.core.session_controls import SessionInputMode
-from ouro.core.state import RunRecord, SessionRecord
+from ouro.core.state import RunRecord
 from ouro.core.tasks import TaskConfiguration, TaskCounts, TaskExecution, TaskRecord
 from ouro.core.tools import PermissionMode
 from ouro.core.usage_queries import UsageSummary, UsageTotals
@@ -178,6 +178,10 @@ def publishes_status[**P, R](
 
 class NoInputModels(ConfigError):
     """Sending the draft requires configuring a provider endpoint."""
+
+
+class InputDeliveryUnknown(PersistenceError):
+    """The admission failed and its durable receipt could not be read."""
 
 
 class TuiController:
@@ -532,9 +536,9 @@ class TuiController:
         if is_new_session:
             self._creating_session = True
 
-        def session_created(session: SessionRecord) -> None:
+        def bind_session(session_id: str) -> None:
             if self._started and revision == self._selection_revision:
-                self._session_id = session.session_id
+                self._session_id = session_id
                 self._initial_model = None
                 self._creating_session = False
 
@@ -557,13 +561,32 @@ class TuiController:
                 workspace=self._draft_workspace if is_new_session else None,
             )
 
+            accepted = False
+
             def input_accepted() -> None:
+                nonlocal accepted
+                accepted = True
                 if self._started and on_input_accepted is not None:
                     on_input_accepted()
 
-            submission = await services.supervisor.submit_user_input(
-                request, on_session_created=session_created, on_input_accepted=input_accepted
-            )
+            try:
+                submission = await services.supervisor.submit_user_input(
+                    request,
+                    on_session_created=lambda session: bind_session(session.session_id),
+                    on_input_accepted=input_accepted,
+                )
+            except Exception:
+                destination = request.session_id or request.new_session_id
+                if not accepted and on_input_accepted is not None and destination is not None:
+                    try:
+                        delivered = await self.input_accepted(destination, request.input_id)
+                    except Exception as exc:  # A failed receipt read cannot establish rejection.
+                        raise InputDeliveryUnknown(str(exc)) from exc
+                    if delivered:
+                        if is_new_session:
+                            bind_session(destination)
+                        input_accepted()
+                raise
             result = await submission.wait()
             if (
                 request.source_history is not None

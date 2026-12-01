@@ -608,7 +608,7 @@ async def test_late_submission_failure_does_not_restore_input_into_another_sessi
         raise ValueError("Submission failed")
 
     async with run_ready_app(app, size=(100, 32)) as pilot:
-        app._remember_input_draft(destination, "Destination draft")
+        app._remember_input_draft(destination, InputContent(text="Destination draft"))
         monkeypatch.setattr(app._controller, "submit", fail)
         app._submit_run(InputContent(text="Original prompt"), "follow_up")
         await asyncio.wait_for(entered.wait(), 5)
@@ -658,8 +658,8 @@ async def test_leaving_child_restores_destination_draft_and_editable_surface(tmp
     other = application.runtime.sessions.create(title="Other session").session
     app = OuroTuiApp(application=application)
     async with run_ready_app(app, size=(100, 32)) as pilot:
-        app._remember_input_draft(None, "Welcome draft")
-        app._remember_input_draft(other.session_id, "Other draft")
+        app._remember_input_draft(None, InputContent(text="Welcome draft"))
+        app._remember_input_draft(other.session_id, InputContent(text="Other draft"))
         await app._open_session(root)
         app.query_one(Composer).load_text("Root draft")
         await pilot.pause()

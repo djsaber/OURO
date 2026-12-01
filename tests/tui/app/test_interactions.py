@@ -290,13 +290,14 @@ async def test_builtin_ask_user_renders_form_and_submits_structured_answer(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("answer", ("/tmp", "/help"))
 async def test_ask_user_other_accepts_freeform_even_when_answer_starts_with_slash(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch, answer: str
 ) -> None:
     application = _question_application(tmp_path)
     app = OuroTuiApp(application=application)
 
-    async with run_ready_app(app, size=(100, 38)) as pilot:
+    async with run_ready_app(app, size=(100, 38), notifications=True) as pilot:
         await pilot.pause()
         await pilot.click("#composer")
         await pilot.press("a", "s", "k", "enter")
@@ -312,7 +313,11 @@ async def test_ask_user_other_accepts_freeform_even_when_answer_starts_with_slas
         assert panel.awaiting_freeform is True
         assert app.query_one(Composer).has_focus is True
 
-        await pilot.press("slash", "t", "m", "p", "enter")
+        def unavailable():
+            raise RuntimeError("plugin catalog unavailable")
+
+        monkeypatch.setattr(app._controller, "plugin_commands", unavailable)
+        await pilot.press("slash", *answer[1:], "enter")
         await _wait_until(
             lambda: app._projection is not None and app._projection.pending_interaction is None,
             pilot,
@@ -324,7 +329,10 @@ async def test_ask_user_other_accepts_freeform_even_when_answer_starts_with_slas
         assert app._projection.pending_interaction is None
         events = recorded_events(app._projection.session_id)
         resolved = next(event for event in events if event.event_type == "ask_user_resolved")
-        assert resolved.payload["answer"] == {"answers": {"file": ["/tmp"]}}
+        assert resolved.payload["answer"] == {"answers": {"file": [answer]}}
+        assert not any(
+            note.title == "Could not load plugin commands" for note in app._notifications
+        )
 
 
 @pytest.mark.asyncio

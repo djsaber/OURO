@@ -426,7 +426,7 @@ async def test_action_menu_toggles_input_draft_memory_and_clears_disabled_state(
         assert composer.text == "remember this draft"
         await app._set_approval_mode("afk")
 
-        await pilot.press("ctrl+p")
+        await pilot.press("home", "slash", *"approval", "ctrl+p")
         await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
         menu = app.screen
         assert isinstance(menu, ChoiceScreen)
@@ -448,18 +448,19 @@ async def test_action_menu_toggles_input_draft_memory_and_clears_disabled_state(
         assert app.screen is menu
         assert menu.page_title == "ACTIONS"
         assert preferences.load().input_draft_memory_enabled is False
-        assert composer.text == "remember this draft"
+        assert composer.text == "/approvalremember this draft"
 
         await choose_menu(pilot, "Remember drafts")
         await _wait_until(
             lambda: (
-                drafts.load().draft_for(None) == "remember this draft" and draft_enabled() is True
+                draft_enabled() is True
+                and drafts.load().welcome_configuration == app._controller.draft_configuration
             ),
             pilot,
             description="re-enabled draft memory",
         )
         assert preferences.load().input_draft_memory_enabled is True
-        assert drafts.load().welcome_configuration == app._controller.draft_configuration
+        assert drafts.load().draft_for(None) == "remember this draft"
         assert menu.page_title == "ACTIONS"
 
 

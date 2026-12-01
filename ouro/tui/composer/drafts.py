@@ -13,7 +13,7 @@ from pydantic import Field, ValidationError, field_validator
 from ouro.application.inputs.requests import UserMessageEdit
 from ouro.core.base import VersionedOuroModel, new_id
 from ouro.core.errors import ConfigError
-from ouro.core.input_content import InputContent, InputFile, InputSkillReference
+from ouro.core.input_content import InputContent
 from ouro.local_io import read_text_atomic, write_json_atomic, write_model_atomic
 from ouro.tui.input_presentation import ContextElement
 from ouro.tui.view_models import TuiDraftConfiguration
@@ -155,28 +155,16 @@ class TuiInputDrafts(VersionedOuroModel):
         draft = self._session_draft(session_id)
         return self._save_session(draft.model_copy(update={"edit": None})) if draft else self
 
-    def remember(
-        self,
-        session_id: str | None,
-        text: str,
-        *,
-        attachments: tuple[InputFile, ...] = (),
-        skills: tuple[InputSkillReference, ...] = (),
-    ) -> TuiInputDrafts:
-        """Return state with one draft updated and empty drafts removed."""
-
-        if session_id is None:
-            content = InputContent(text=text, attachments=attachments, skills=skills)
-            if content == self.welcome:
-                return self
-            return self.model_copy(update={"welcome": content})
-
-        draft = self._session_draft(session_id) or TuiSessionDraft(session_id=session_id)
-        current = draft.edit or draft
-        if current.text == text and current.attachments == attachments and current.skills == skills:
+    def remember(self, session_id: str | None, content: InputContent | str) -> TuiInputDrafts:
+        """Store plain text or structured input, keeping any active edit target."""
+        if isinstance(content, str):
+            content = InputContent(text=content)
+        if content == self.content_for(session_id):
             return self
-        content = InputContent(text=text, attachments=attachments, skills=skills)
-        if draft.edit is not None:
+        if session_id is None:
+            return self.model_copy(update={"welcome": content})
+        draft = self._session_draft(session_id)
+        if draft is not None and draft.edit is not None:
             return self._save_session(draft.with_edit(draft.edit.target, content))
         return self.remember_composer(session_id, content, None)
 
@@ -239,10 +227,45 @@ class TuiInputDrafts(VersionedOuroModel):
     def has_pending(self, input_id: str) -> bool:
         return any(item.input_id == input_id for item in self.pending)
 
-    def finish_submission(self, input_id: str) -> TuiInputDrafts:
+    def blocks_submission(self, session_id: str | None) -> bool:
+        """Wait for a first input to bind its session, or an edit to replace its history."""
+        return any(
+            item.origin_session_id == session_id and (session_id is None or item.edit is not None)
+            for item in self.pending
+        )
+
+    def _without_pending(self, input_id: str) -> TuiInputDrafts:
         return self.model_copy(
             update={"pending": tuple(item for item in self.pending if item.input_id != input_id)}
         )
+
+    def accept_submission(
+        self, pending: TuiPendingInput, *, following_draft: InputContent | None = None
+    ) -> TuiInputDrafts:
+        """Release the accepted input and bind subsequent welcome edits to its session."""
+        drafts = self._without_pending(pending.input_id)
+        if pending.origin_session_id is not None or self.welcome_resource_id != pending.session_id:
+            return drafts
+        drafts = drafts.model_copy(update={"welcome_resource_id": None})
+        if following_draft is not None and self._session_draft(pending.session_id) is None:
+            drafts = drafts.remember(None, "").remember(pending.session_id, following_draft)
+        return drafts
+
+    def restore_input(
+        self, session_id: str | None, content: InputContent, *, current: InputContent | None = None
+    ) -> TuiInputDrafts:
+        """Return a rejected submission or withdrawn queue item to its owning draft."""
+        drafts = self
+        if isinstance(content, TuiPendingInput):
+            drafts = drafts._without_pending(content.input_id)
+            if content.edit is not None:
+                return drafts.edit_message(content.session_id, content.edit, content)
+            content = InputContent(
+                text=content.text, attachments=content.attachments, skills=content.skills
+            )
+        if current is None:
+            current = drafts.content_for(session_id)
+        return drafts.remember(session_id, current.followed_by(content))
 
 
 class TuiInputDraftStore:

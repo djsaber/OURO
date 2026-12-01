@@ -1,8 +1,13 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections import Counter
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING
 
 from ouro.tui.menus.labels import APPROVAL_DESCRIPTIONS, MODEL_THINKING_LABEL, TOOL_APPROVAL_LABEL
+
+if TYPE_CHECKING:
+    from ouro.application.contracts.plugins import PluginCommandView
 
 
 @dataclass(frozen=True)
@@ -92,6 +97,15 @@ class TuiCommand:
         needle = query.casefold().strip()
         values = (self.name, *self.aliases)
         return any(value.casefold().startswith(needle) for value in values)
+
+    def accepts_argument(self, argument: str) -> bool:
+        if not argument.strip():
+            return True
+        return self.takes_arguments and (
+            self.freeform_arguments
+            or any(option.is_suggestion for option in self.argument_options)
+            or bool(matching_arguments(self, argument))
+        )
 
 
 TUI_COMMANDS: tuple[TuiCommand, ...] = (
@@ -217,14 +231,42 @@ def resolve_command(
     commands: tuple[TuiCommand, ...] = TUI_COMMANDS,
 ) -> tuple[TuiCommand | None, str]:
     command_text, _, argument = value.strip().partition(" ")
-    normalized = command_text.casefold()
+    return command_named(command_text, commands), argument.strip()
+
+
+def command_named(name: str, commands: tuple[TuiCommand, ...] = TUI_COMMANDS) -> TuiCommand | None:
+    normalized = name.casefold()
     for command in commands:
-        if normalized in {
-            command.name.casefold(),
-            *(alias.casefold() for alias in command.aliases),
-        }:
-            return command, argument.strip()
-    return None, argument.strip()
+        if command.name.casefold() == normalized or any(
+            alias.casefold() == normalized for alias in command.aliases
+        ):
+            return command
+    return None
+
+
+def plugin_command_options(
+    commands: tuple[PluginCommandView, ...], *, separator: str
+) -> tuple[TuiCommand, ...]:
+    counts = Counter(item.name for item in commands)
+    result = []
+    for item in commands:
+        name = f"/{item.name}"
+        if counts[item.name] > 1 or command_named(name) is not None:
+            name = f"/{item.command_id}"
+        command = TuiCommand(
+            name=name,
+            title=item.description or f"Plugin command{separator}{item.plugin_id}",
+            description=f"Plugin: {item.plugin_id}",
+            argument_hint=item.usage or None,
+            argument_options=tuple(
+                TuiCommandArgument(
+                    option.value, option.description, argument_hint=option.usage or None
+                )
+                for option in item.argument_options
+            ),
+        )
+        result.append(replace(command, freeform_arguments=bool(command.input_hint)))
+    return tuple(result)
 
 
 def matching_arguments(

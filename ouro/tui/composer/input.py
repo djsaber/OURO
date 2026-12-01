@@ -129,7 +129,8 @@ class Composer(ElementTextArea):
         self.reference_command = "@"
         self._attachment_selection = self.selection
         self._suggestion_resolver: Callable[[], str] | None = None
-        self._command_matcher: Callable[[], bool] | None = None
+        # None means discovery failed; leave the input available for another attempt.
+        self.command_matches: Callable[[str], bool | None] = lambda _value: True
         self.command_session_id: Callable[[], str | None] = lambda: self._history_session_id
         self._placeholder_parts: tuple[_PlaceholderPart, ...] = ()
         self._placeholder_kind: Literal["active_run", "subagent"] | None = None
@@ -168,14 +169,6 @@ class Composer(ElementTextArea):
 
         self._suggestion_resolver = resolver
         self.update_suggestion()
-
-    def set_command_matcher(self, matcher: Callable[[], bool]) -> None:
-        """Let the host distinguish command candidates from ordinary input."""
-
-        self._command_matcher = matcher
-
-    def _matches_command(self) -> bool:
-        return self._command_matcher is None or self._command_matcher()
 
     def set_plain_placeholder(self, placeholder: str) -> None:
         if not self._placeholder_parts and self.placeholder == placeholder:
@@ -354,7 +347,7 @@ class Composer(ElementTextArea):
         context = self.command_context()
         content = self.input_content
         if context is None or (
-            not context[1] and (not self.element_spans or not self._matches_command())
+            not context[1] and (not self.element_spans or not self.command_matches(context[0]))
         ):
             return content
         prefix = len(context[0])
@@ -370,18 +363,20 @@ class Composer(ElementTextArea):
             ),
         )
 
-    def command_cursor_at_end(self) -> bool:
-        """Return whether a suggestion may be inserted at the command boundary."""
+    def command_at_cursor(self) -> str | None:
+        """Return the command fragment where an inline suggestion can be inserted."""
 
         context = self.command_context()
-        return bool(
+        if (
             context is not None
             and self.selection.is_empty
             and self.cursor_location == (0, len(context[0]))
-        )
+        ):
+            return context[0]
+        return None
 
     def on_text_area_selection_changed(self, message: TextArea.SelectionChanged) -> None:
-        if message.text_area is self and not self.command_cursor_at_end():
+        if message.text_area is self and self.command_at_cursor() is None:
             self.suggestion = ""
 
     def load_input(
@@ -508,7 +503,7 @@ class Composer(ElementTextArea):
             and context is not None
             and " " in context[0]
             and event.character == " "
-            and self._matches_command()
+            and self.command_matches(context[0])
         ):
             event.stop()
             event.prevent_default()
@@ -559,17 +554,25 @@ class Composer(ElementTextArea):
         if content.is_empty or self.import_pending:
             return
         context = self.command_context()
-        if context is not None and self._matches_command():
+        if context is not None:
             command_text, draft = context
-            self.post_message(
-                self.CommandSubmitted(
-                    content.text,
-                    command_text=command_text.strip(),
-                    draft=draft,
-                    session_id=self.command_session_id(),
+            matches = self.command_matches(command_text)
+            if matches is None:
+                self.notify(
+                    "Command list unavailable. Your input is still in the editor.",
+                    severity="warning",
                 )
-            )
-            return
+                return
+            if matches:
+                self.post_message(
+                    self.CommandSubmitted(
+                        content.text,
+                        command_text=command_text.strip(),
+                        draft=draft,
+                        session_id=self.command_session_id(),
+                    )
+                )
+                return
         if self.submission_pending:
             return
         if context is not None and self.attachment_menu_open:
@@ -583,7 +586,7 @@ class Composer(ElementTextArea):
         self.clear()
 
     def action_cursor_right(self, select: bool = False) -> None:
-        if self.suggestion and not self.command_cursor_at_end():
+        if self.suggestion and self.command_at_cursor() is None:
             self.suggestion = ""
         super().action_cursor_right(select)
 

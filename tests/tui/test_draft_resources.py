@@ -6,7 +6,7 @@ import threading
 import pytest
 
 from ouro.core.errors import ConfigError, PersistenceError
-from ouro.core.input_content import InputContent
+from ouro.core.input_content import InputContent, InputSkillReference
 from ouro.tui.app import OuroTuiApp
 from ouro.tui.composer.drafts import TuiInputDrafts, TuiInputDraftStore, TuiPendingInput
 from ouro.tui.composer.input import Composer
@@ -175,24 +175,22 @@ async def test_both_pages_keep_input_when_draft_save_fails(tmp_path, existing, m
     app = OuroTuiApp(application=application, resume_session_id=origin)
     recovery_started = threading.Event()
     release_recovery = threading.Event()
-    recovering = False
-    restore = app._restore_unsent_input
-
-    def restore_input(*args):
-        nonlocal recovering
-        restore(*args)
-        recovering = True
-
-    monkeypatch.setattr(app, "_restore_unsent_input", restore_input)
+    attempted = threading.Event()
     async with run_ready_app(app) as pilot, release_on_exit(release_recovery):
 
-        def fail(_drafts):
-            if recovering:
+        def fail(drafts):
+            if drafts.pending:
+                attempted.set()
+            elif attempted.is_set() and drafts.draft_for(origin) == "keep my input":
                 recovery_started.set()
                 release_recovery.wait()
             raise PersistenceError("draft disk unavailable")
 
+        async def unreadable_receipt(*args):
+            raise PersistenceError("receipt unavailable")
+
         with monkeypatch.context() as patch:
+            patch.setattr(app._controller, "input_accepted", unreadable_receipt)
             patch.setattr(app._draft_persistence._store, "save", fail)
             composer = app.query_one(Composer)
             composer.load_text("keep my input")
@@ -211,6 +209,44 @@ async def test_both_pages_keep_input_when_draft_save_fails(tmp_path, existing, m
                 assert application.runtime.store.load_session(origin).messages == []
         await app._flush_input_drafts()
         assert TuiInputDraftStore(tmp_path).load().content_for(origin).text == "keep my input"
+
+
+@pytest.mark.parametrize("readable", (True, False))
+async def test_first_submission_with_a_lost_receipt_is_not_returned_for_resending(
+    tmp_path, monkeypatch, readable
+):
+    application = application_at(tmp_path)
+    app = OuroTuiApp(application=application)
+    submit = application.supervisor.submit_user_input
+
+    async def lose_receipt(request, **callbacks):
+        await submit(request)
+        raise PersistenceError("receipt lost")
+
+    async def fail_read(*args):
+        raise PersistenceError("receipt unavailable")
+
+    async with run_ready_app(app, notifications=True) as pilot:
+        monkeypatch.setattr(application.supervisor, "submit_user_input", lose_receipt)
+        if not readable:
+            monkeypatch.setattr(app._controller, "input_accepted", fail_read)
+        composer = app.query_one(Composer)
+        composer.load_text("deliver once")
+        await pilot.press("enter")
+        await wait_for_worker_group(app, pilot, group="run")
+        (session,) = application.runtime.store.list_sessions()
+        assert composer.input_content.is_empty
+        if readable:
+            await wait_until(
+                lambda: app._visible_session_id() == session.session_id,
+                pilot,
+                description="observing the session that accepted the input",
+            )
+            assert app._input_drafts.pending == ()
+        else:
+            (pending,) = app._input_drafts.pending
+            assert pending.session_id == session.session_id and composer.submission_pending
+            assert any(note.title == "Delivery status unknown" for note in app._notifications)
 
 
 async def test_navigation_during_submission_save_retains_original_target(tmp_path, monkeypatch):
@@ -341,9 +377,12 @@ async def test_both_pages_recover_pending_submission_after_restart(
         origin_session_id=origin,
         text="restore exactly once",
     )
+    following = InputContent(
+        text="next draft", skills=(InputSkillReference(name="review", text_offset=4),)
+    )
     drafts = TuiInputDrafts(
         welcome_resource_id=identity if origin is None else None, pending=(pending,)
-    )
+    ).remember(origin, following)
     TuiInputDraftStore(root).save(drafts)
     if accepted:
         await runtime.run(
@@ -357,7 +396,7 @@ async def test_both_pages_recover_pending_submission_after_restart(
     app = OuroTuiApp(application=restarted_application, resume_session_id=origin)
     async with run_ready_app(app):
         content = app.query_one(Composer).input_content
-        assert content.text == ("" if accepted else pending.text)
+        assert content == (following if accepted else following.followed_by(pending))
         assert app._input_drafts.pending == ()
         assert app._controller.session_id == (identity if accepted else origin)
         sessions = restarted_application.runtime.store.list_sessions()

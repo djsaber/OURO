@@ -89,20 +89,35 @@ async def test_interrupted_edit_recovers_its_target_until_accepted(tmp_path, acc
     assert recovered.finish_edit(session_id).draft_for(session_id) == "next question"
 
 
+async def test_recovered_receipt_preserves_a_draft_already_saved_in_the_created_session():
+    submitted, pending = TuiInputDrafts().begin_submission(
+        InputContent(text="first prompt"), session_id=None, workspace=None
+    )
+    drafts = submitted.remember(None, "welcome text").remember(pending.session_id, "session text")
+    controller = AsyncMock()
+    controller.input_accepted.return_value = True
+    recovered, resume = await recover_input_drafts(controller, drafts)
+    assert resume == pending.session_id
+    assert recovered.draft_for(resume) == "session text"
+    assert recovered.draft_for(None) == "welcome text"
+    assert recovered.pending == ()
+
+
 def test_editing_and_reloading_a_draft_preserves_its_attachment_selection(tmp_path):
     store = TuiInputDraftStore(tmp_path)
     attachments = (InputAttachment(resource_id="res_1", name="notes.txt"),)
     skills = (InputSkillReference(name="demo"),)
-    draft = TuiInputDrafts().remember("ses_1", "original", attachments=attachments, skills=skills)
-    store.save(draft.remember("ses_1", "edited", attachments=attachments, skills=skills))
+    original = InputContent(text="original", attachments=attachments, skills=skills)
+    draft = TuiInputDrafts().remember("ses_1", original)
+    store.save(draft.remember("ses_1", original.model_copy(update={"text": "edited"})))
     loaded = store.load()
     assert loaded.resources_for("ses_1") == ("res_1",)
     assert loaded.draft_for("ses_1") == "edited"
     assert loaded.content_for("ses_1").skills == skills
     assert loaded.resources_for("ses_2") == ()
-    assert loaded.remember("ses_1", "", attachments=attachments).resources_for("ses_1") == (
-        "res_1",
-    )
+    assert loaded.remember("ses_1", InputContent(attachments=attachments)).resources_for(
+        "ses_1"
+    ) == ("res_1",)
     assert loaded.remember("ses_1", "").resources_for("ses_1") == ()
 
 
@@ -122,7 +137,7 @@ def test_welcome_reference_survives_restart_with_its_workspace_binding(tmp_path)
         path=str(tmp_path / "SECURITY.md"),
         workspace=str(tmp_path),
     )
-    drafts = TuiInputDrafts().remember(None, "", attachments=(reference,))
+    drafts = TuiInputDrafts().remember(None, InputContent(attachments=(reference,)))
     store = TuiInputDraftStore(tmp_path / "home")
     store.save(drafts)
     restored = store.load().content_for(None)

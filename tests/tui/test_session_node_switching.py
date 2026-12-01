@@ -85,7 +85,7 @@ async def test_input_waiting_on_a_command_returns_to_its_full_draft_after_child_
             app.action_session_node_right()
             await wait_for_worker_group(app, pilot, group="navigation")
             assert app._visible_session_id() == child_id
-        await wait_for_worker_group(app, pilot, group="composer-input")
+        await wait_for_worker_group(app, pilot, group="run")
         assert composer.input_content.is_empty
         app.action_session_node_left()
         await wait_for_worker_group(app, pilot, group="navigation")
@@ -208,8 +208,8 @@ async def test_cancelled_child_load_preserves_final_surface_and_draft(
         composer = app.query_one(Composer)
         composer.load_text("Root draft")
         await pilot.pause()
-        app._remember_input_draft(None, "Welcome draft")
-        app._remember_input_draft(other.session_id, "Final draft")
+        app._remember_input_draft(None, InputContent(text="Welcome draft"))
+        app._remember_input_draft(other.session_id, InputContent(text="Final draft"))
         install = app._install_session_surface
 
         async def delayed_install(loaded, **kwargs):
