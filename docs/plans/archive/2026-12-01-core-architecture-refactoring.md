@@ -1,8 +1,8 @@
-# 核心架构重构计划
+# 核心架构重构与验收记录
 
-审查与实施基线为 `dev@99c6c4e2`。工程设计遵循工作区提供的 `AGENTS.md`。公开行为及存储格式以当前领域规格为准。[领域规格索引](../specs/README.md)
+本记录覆盖从 `99c6c4e2` 到 `46919f07` 的实现与验收。公开行为和存储格式见领域规格。[领域规格索引](../../specs/README.md)
 
-**先做一次工具审批。** 用户在 TUI 点击批准，应用接管等待与交权，在原 Run 锁内核对这次审批，再执行或返回原有失败结果。验收时同时观察调用者提交决定所需的步骤、正常执行与恢复共用的状态规则，以及这条路径的持久提交次数和交互延迟。
+**工具审批用例。** 用户在 TUI 点击批准，应用接管等待与交权，在原 Run 锁内核对这次审批，再执行或返回原有失败结果。验收时同时观察调用者提交决定所需的步骤、正常执行与恢复共用的状态规则，以及这条路径的持久提交次数和交互延迟。
 
 ## 任务状态
 
@@ -64,7 +64,7 @@ Windows 两版使用同一解释器、锁定依赖和临时磁盘。基线使用
 | 1 ms ticker 循环延迟 P99，Files / SQLite，毫秒 | 22.47 / 21.57 | 17.46 / 20.82 | 各端三轮 P99 的中位数。候选各轮范围为 16.70–19.48、20.63–21.57 ms。 |
 | 同一 ticker 各轮最大延迟的中位数，Files / SQLite，毫秒 | 158.29 / 137.49 | 119.02 / 139.22 | 双后端两版均有超过 32 ms 的样本。有关指标来自 Textual headless，实际窗口绘制另计。 |
 
-`tool-acceptance.json`、`acceptance-history.jsonl` 和 `acceptance-pipeline.jsonl` 分别记录上表工具、历史与界面数据。工具矩阵有模型和 SDK Driver 两种来源、两后端的 32 组样本。`paired-final.jsonl` 用独立常驻进程交替运行 16 组，各取 9 对，逐对核对提交、点读和并发峰值。对波动较大的 5 组倒转起始顺序，各补 23 对。候选减基线的整批配对差中位数为 Files 模型策略等待 −5.6 ms、SQLite 模型串行 12 项 −1.9 ms、SQLite Driver 问答 +0.5 ms。单项调用为 5 次持久提交。复核可使用[工具批次基准](../../dev/benchmarks/tool_call_pipeline.py)、[历史基准](../../dev/benchmarks/runtime_history.py)和[同一受控流的界面基准](../../dev/benchmarks/session_pipeline.py)。
+`tool-acceptance.json`、`acceptance-history.jsonl` 和 `acceptance-pipeline.jsonl` 分别记录上表工具、历史与界面数据。工具矩阵有模型和 SDK Driver 两种来源、两后端的 32 组样本。`paired-final.jsonl` 用独立常驻进程交替运行 16 组，各取 9 对，逐对核对提交、点读和并发峰值。对波动较大的 5 组倒转起始顺序，各补 23 对。候选减基线的整批配对差中位数为 Files 模型策略等待 −5.6 ms、SQLite 模型串行 12 项 −1.9 ms、SQLite Driver 问答 +0.5 ms。单项调用为 5 次持久提交。复核可使用[工具批次基准](../../../dev/benchmarks/tool_call_pipeline.py)、[历史基准](../../../dev/benchmarks/runtime_history.py)和[同一受控流的界面基准](../../../dev/benchmarks/session_pipeline.py)。
 
 SQLite 冷恢复的三次顺序采样中候选中位数较高。另在 9 对新解释器进程交替运行同一 SQLite 4096 条历史负载，冷恢复中位数为基线 49.40 ms、交付 47.23 ms，后续一轮为 88.55 / 86.04 ms，两项均有 5 对较快、4 对较慢（`history-confirm.jsonl`）。
 
@@ -78,9 +78,9 @@ SQLite 冷恢复的三次顺序采样中候选中位数较高。另在 9 对新�
 | 声明式 | 471.58 / 415.63 | 6.54 / 6.20 | 172.66 / 176.58 | 4.89 / 4.71 |
 | 独立 worker | 14,691.45 / 14,646.95 | 8.42 / 9.25 | 358.28 / 325.76 | 213.75 / 198.13 |
 
-8 对 worker 测量中，4 对列表较快、4 对较慢；关闭有 5 对较快、3 对较慢，基线范围 187.0–240.4 ms，交付范围 189.1–259.3 ms。声明式启停的配对差中位数为 +2.8 ms，两侧范围为 170.4–187.1 和 171.8–190.4 ms，交付在 10 对中有 7 对较慢。这项启停差异纳入下节的合入复核。三种加载方式每次启停的进程读取操作均少 2 次。所有 worker 样本均实际启动 100 个子进程，样本退出时活动目录为空。[规模基准](../../dev/benchmarks/plugin_scale.py) · [重复启停及资源回收](../../dev/benchmarks/plugin_lifecycle.py)
+8 对 worker 测量中，4 对列表较快、4 对较慢；关闭有 5 对较快、3 对较慢，基线范围 187.0–240.4 ms，交付范围 189.1–259.3 ms。声明式启停的配对差中位数为 +2.8 ms，两侧范围为 170.4–187.1 和 171.8–190.4 ms，交付在 10 对中有 7 对较慢。这项启停差异纳入下节的合入复核。三种加载方式每次启停的进程读取操作均少 2 次。所有 worker 样本均实际启动 100 个子进程，样本退出时活动目录为空。[规模基准](../../../dev/benchmarks/plugin_scale.py) · [重复启停及资源回收](../../../dev/benchmarks/plugin_lifecycle.py)
 
-四轮绑定负载使用相同的不可变目录，含 0、10 或 100 条代次诊断。Faux 前三轮各请求一个不可用工具，第四轮返回文本。按 Run 统计租约的 `generation_metadata` 调用次数，读回已完成的 Run 并测量 UTF-8 长度。每端每组预热 1 次、计 3 次。回退演练使用两个独立操作系统进程，第二个进程取得持久 session、run、approval 身份后批准；比较完整消息角色、反馈顺序和记录工具身份的文件。测试装配可见[Run 资源用例](../../tests/application/test_run_resources.py)和[进程中断用例](../../tests/application/test_tool_process_boundaries.py)。
+四轮绑定负载使用相同的不可变目录，含 0、10 或 100 条代次诊断。Faux 前三轮各请求一个不可用工具，第四轮返回文本。按 Run 统计租约的 `generation_metadata` 调用次数，读回已完成的 Run 并测量 UTF-8 长度。每端每组预热 1 次、计 3 次。回退演练使用两个独立操作系统进程，第二个进程取得持久 session、run、approval 身份后批准；比较完整消息角色、反馈顺序和记录工具身份的文件。测试装配可见[Run 资源用例](../../../tests/application/test_run_resources.py)和[进程中断用例](../../../tests/application/test_tool_process_boundaries.py)。
 
 ### 合入 dev 前的同机复测（`46919f07`）
 
@@ -110,23 +110,23 @@ Run 与工具的交替测量固定本轮复核提交 `0c59d97a`，最终矩阵�
 | 静态门禁 | Ruff 检查通过，格式检查 1,166 个文件，win32 mypy 检查 644 个源文件，compileall 通过 | 按仓库约定由 Windows 的静态门禁覆盖 |
 | 终端及服务 | Textual headless 的按键、流式显示与事件循环计时 | 100×32 PTY 双后端真实键入和退出，工具及最终回复的持久顺序一致；使用本地服务夹具 |
 
-全量日志为 `windows-audit-full.log`、`linux-audit-full.log`。工程门禁、最终文档打包与内容核对分别见两端的 `*-audit-gates.tsv`、`*-audit-release-gates.tsv`、`*-audit-distribution.log`。11 份改动文档的 152 个相对链接和锚点均可解析。公开协议为 Plugin API 7.0.0、worker 4.0。Files 与 SQLite 沿用现行盘上格式及离线升级入口，两种存储均实测双向重开。[贡献指南](../../CONTRIBUTING.md)
+全量日志为 `windows-audit-full.log`、`linux-audit-full.log`。工程门禁、最终文档打包与内容核对分别见两端的 `*-audit-gates.tsv`、`*-audit-release-gates.tsv`、`*-audit-distribution.log`。11 份改动文档的 152 个相对链接和锚点均可解析。公开协议为 Plugin API 7.0.0、worker 4.0。Files 与 SQLite 沿用现行盘上格式及离线升级入口，两种存储均实测双向重开。[贡献指南](../../../CONTRIBUTING.md)
 
 ## 改造依据与优先级
 
 | 优先级 | 当前证据 | 本计划要降低的变更成本 |
 |---|---|---|
-| P1 工具交权 | `4553fab3` 调整同批兄弟调用的等待语义，涉及 42 个文件，其中 18 个为 `ouro/` 产品源码。正常执行与冷恢复都要组合 Run 状态、批次阶段及审批身份，TUI 还须等待指定 Run 状态。 | 将“现在能推进哪次调用、何时可以交权”的判断集中到工具批次，将等候和提交归给 Run 用例。[批次规则](../../ouro/core/tool_batch_transitions.py) · [冷恢复](../../ouro/application/sessions/recovery.py) · [TUI 审批](../../ouro/tui/controller.py) |
-| P1 运行时编排 | `RuntimeService` 有 36 个构造参数。它创建受理、恢复和 Driver 协作者，传入自己的回调，组合根随后通过 `bind_extensions` 再修改部分协作者。最近 100 个非合并提交中，其所在文件变更 26 次。 | 让输入受理、Run 推进和能力绑定各自能独立构造。保留前台运行和后台受理各自的提交与返回时机。[运行时服务](../../ouro/application/runtime/service.py) · [本地装配](../../ouro/local_application.py) |
-| P1 插件选版与加载 | `PluginService.select` 对新版本计算受影响闭包并解析依赖，交给生命周期组件时只传根 ID。后者再次计算。异步构建代次还直接调用同步的安装包文件树校验。 | 一次候选选版复用一份依赖计划，把耗时的包读取移到受所有权保护的阻塞调用边界。保留执行前完整性检查及发布时的跨进程冲突判断。[管理用例](../../ouro/application/plugins/service.py) · [代次构建与发布](../../ouro/plugins/lifecycle/runtime.py) |
-| P2 会话端口 | 含继承方法，`SessionRepository` 有 79 个操作，`SessionStore` 有 81 个。读取 Harness 检查点只调用两项存储操作，签名却要求整个仓储。 | 按真实读取任务收窄消费者的契约，同时保留跨记录写入的单个事务。[会话端口](../../ouro/core/session_ports.py) · [检查点读取](../../ouro/application/harness.py) |
-| P2 运行绑定与贡献类型 | 每轮 Agent 决策写入完整代次元数据，恢复代码用 `extension_generations` 键是否存在识别已绑定。宿主已有 16 类贡献的显式清单，各类的准备、发布、传输映射和身份枚举分散维护。 | 分开表达恢复决定和诊断表示，按具体贡献类型归拢变化。分别用插件规模和新贡献的实际修改面判断收益。[Run 记录](../../ouro/core/state.py) · [代次视图](../../ouro/plugins/catalog/snapshot.py) · [贡献清单](../../ouro/plugins/contributions/inventory.py) |
+| P1 工具交权 | `4553fab3` 调整同批兄弟调用的等待语义，涉及 42 个文件，其中 18 个为 `ouro/` 产品源码。正常执行与冷恢复都要组合 Run 状态、批次阶段及审批身份，TUI 还须等待指定 Run 状态。 | 将“现在能推进哪次调用、何时可以交权”的判断集中到工具批次，将等候和提交归给 Run 用例。[批次规则](../../../ouro/core/tool_batch_transitions.py) · [冷恢复](../../../ouro/application/sessions/recovery.py) · [TUI 审批](../../../ouro/tui/controller.py) |
+| P1 运行时编排 | `RuntimeService` 有 36 个构造参数。它创建受理、恢复和 Driver 协作者，传入自己的回调，组合根随后通过 `bind_extensions` 再修改部分协作者。最近 100 个非合并提交中，其所在文件变更 26 次。 | 让输入受理、Run 推进和能力绑定各自能独立构造。保留前台运行和后台受理各自的提交与返回时机。[运行时服务](../../../ouro/application/runtime/service.py) · [本地装配](../../../ouro/local_application.py) |
+| P1 插件选版与加载 | `PluginService.select` 对新版本计算受影响闭包并解析依赖，交给生命周期组件时只传根 ID。后者再次计算。异步构建代次还直接调用同步的安装包文件树校验。 | 一次候选选版复用一份依赖计划，把耗时的包读取移到受所有权保护的阻塞调用边界。保留执行前完整性检查及发布时的跨进程冲突判断。[管理用例](../../../ouro/application/plugins/service.py) · [代次构建与发布](../../../ouro/plugins/lifecycle/runtime.py) |
+| P2 会话端口 | 含继承方法，`SessionRepository` 有 79 个操作，`SessionStore` 有 81 个。读取 Harness 检查点只调用两项存储操作，签名却要求整个仓储。 | 按真实读取任务收窄消费者的契约，同时保留跨记录写入的单个事务。[会话端口](../../../ouro/core/session_ports.py) · [检查点读取](../../../ouro/application/harness.py) |
+| P2 运行绑定与贡献类型 | 每轮 Agent 决策写入完整代次元数据，恢复代码用 `extension_generations` 键是否存在识别已绑定。宿主已有 16 类贡献的显式清单，各类的准备、发布、传输映射和身份枚举分散维护。 | 分开表达恢复决定和诊断表示，按具体贡献类型归拢变化。分别用插件规模和新贡献的实际修改面判断收益。[Run 记录](../../../ouro/core/state.py) · [代次视图](../../../ouro/plugins/catalog/snapshot.py) · [贡献清单](../../../ouro/plugins/contributions/inventory.py) |
 
-已有两条值得沿用的扩展路径。`f303aa31` 通过 7 个示例文件增加搜索工具，宿主源码改动为 0。`b723164c` 修正两种 Provider 的用量处理，4 个产品文件均在相应适配器和编解码器内。Files 的跨文件提交日志、SQLite 事务、执行前权限复核、候选清理和在途代次租约也都有对应的失败语义。按这些边界保留行为，代码行数和分包数量只用于定位热点。[工具结果边界](../architecture/tool-results.md) · [会话持久化](../specs/session-persistence.md) · [插件规格](../specs/plugins.md)
+已有两条值得沿用的扩展路径。`f303aa31` 通过 7 个示例文件增加搜索工具，宿主源码改动为 0。`b723164c` 修正两种 Provider 的用量处理，4 个产品文件均在相应适配器和编解码器内。Files 的跨文件提交日志、SQLite 事务、执行前权限复核、候选清理和在途代次租约也都有对应的失败语义。按这些边界保留行为，代码行数和分包数量只用于定位热点。[工具结果边界](../../architecture/tool-results.md) · [会话持久化](../../specs/session-persistence.md) · [插件规格](../../specs/plugins.md)
 
 ## 目标架构与兼容边界
 
-OURO 继续作为本地模块化单体运行。模块边界取决于状态需要保留到什么时候。**Session、Run 和工具事实**跨重启保存，**能力目录**绑定一次模型决策及其派生调用，**锁、任务和租约**随执行所有者取得与释放。长期等待通过持久身份衔接下一位执行者。[会话连续性与动态环境](../architecture/session-continuity.md)
+OURO 继续作为本地模块化单体运行。模块边界取决于状态需要保留到什么时候。**Session、Run 和工具事实**跨重启保存，**能力目录**绑定一次模型决策及其派生调用，**锁、任务和租约**随执行所有者取得与释放。长期等待通过持久身份衔接下一位执行者。[会话连续性与动态环境](../../architecture/session-continuity.md)
 
 | 所有者 | 核心原语与职责 | 调用者应知道的内容 |
 |---|---|---|
@@ -136,13 +136,13 @@ OURO 继续作为本地模块化单体运行。模块边界取决于状态需要
 | 插件宿主 | 安装记录和启用意图属于本地管理。加载器准备候选，Generation 拥有实例和可关闭资源，Extension Catalog 原子发布一组贡献。内置和用户插件共用执行流程。 | 用户选择哪个版本、是否启用。插件作者使用公开 SDK 或 worker 协议，声明贡献、所需权限和类型化意图。 |
 | Host、装配与外部实现 | CLI/TUI 解释输入并呈现结果，Supervisor 管理队列、许可和关闭。`LocalApplication` 选择存储、Provider、MCP 和插件实现，管理生命周期。 | 前台等待结果或后台取得回执。轻量管理命令按需装配。 |
 
-源码依赖沿 **Host → 应用用例 → 领域规则及消费方契约**。文件与 SQLite 后端、Provider 和插件宿主实现使用方需要的操作，由本地组合根注入。沿用 Driver、Provider 及加载器的可替换策略。固定状态转换采用普通函数，阶段内只有一个调用者的简单协作可以直接传参。[默认 Driver](../../ouro/core/inner_loop.py) · [应用侧扩展契约](../../ouro/application/runtime/extensions.py) · [代码组织](../architecture/code-organization.md)
+源码依赖沿 **Host → 应用用例 → 领域规则及消费方契约**。文件与 SQLite 后端、Provider 和插件宿主实现使用方需要的操作，由本地组合根注入。沿用 Driver、Provider 及加载器的可替换策略。固定状态转换采用普通函数，阶段内只有一个调用者的简单协作可以直接传参。[默认 Driver](../../../ouro/core/inner_loop.py) · [应用侧扩展契约](../../../ouro/application/runtime/extensions.py) · [代码组织](../../architecture/code-organization.md)
 
 ### 调用方和历史数据的兼容要求
 
 - CLI 命令、退出码和 JSON，TUI 的输入受理、审批、当前输出与观察顺序，以及公开的 `RuntimeService.run`、`LocalApplication.build/from_runtime` 等已有入口。
-- `OURO_HOME`、Files 与 SQLite 两种会话后端、历史检查点和已受理输入。两后端继续调用同一提交规则，各自保持事务与恢复方式。当前格式直接重开，受支持的旧格式沿用离线升级流程。[共享提交规则](../../ouro/core/session_commits.py) · [升级规格](../specs/data-upgrade.md)
-- Plugin API `7.0.0`、worker protocol `4.0`，以及声明式、进程内和 worker 三种加载方式。进程内插件以用户信任执行，worker 提供进程隔离，实际文件与网络权限由操作系统控制。新决策使用新目录，待完成调用绑定已确认的身份、权限、执行变体及实现契约。[公开开发契约](../development/plugin-development.md) · [工具与交互](../specs/tools-and-interactions.md)
+- `OURO_HOME`、Files 与 SQLite 两种会话后端、历史检查点和已受理输入。两后端继续调用同一提交规则，各自保持事务与恢复方式。当前格式直接重开，受支持的旧格式沿用离线升级流程。[共享提交规则](../../../ouro/core/session_commits.py) · [升级规格](../../specs/data-upgrade.md)
+- Plugin API `7.0.0`、worker protocol `4.0`，以及声明式、进程内和 worker 三种加载方式。进程内插件以用户信任执行，worker 提供进程隔离，实际文件与网络权限由操作系统控制。新决策使用新目录，待完成调用绑定已确认的身份、权限、执行变体及实现契约。[公开开发契约](../../development/plugin-development.md) · [工具与交互](../../specs/tools-and-interactions.md)
 
 ## 推进顺序
 
@@ -163,7 +163,7 @@ OURO 继续作为本地模块化单体运行。模块边界取决于状态需要
 - [x] **0.2 复现首个交互。** 让同批 A 调用需要审批、B 调用独立运行。在审批首次可见、B 开始、执行者交权和反馈发布处观察既有事件或持久事实。记录批准、拒绝、取消、同名实现被替换以及原进程中断后的结果。先重用现有回归，确认哪一个可观察分支尚缺覆盖。
 - [x] **0.3 建立对应负载。** 先运行工具批次与冷恢复基准。轮到输入、插件或存储切片时再运行各自基准。正式比较前在同一版本上重复测量，取得自然波动区间。审查阶段的 10 项定向检查已通过，候选实现的功能和性能证据在对应阶段取得。
 
-实施者可先从仓库根目录运行以下 PowerShell 命令。第一条通过正常入口验证交互和恢复，第二条同时覆盖 Files/SQLite、模型/Driver 发起的批次。更大负载及样本解释见[本地基准说明](../../dev/benchmarks/README.md)。
+实施者可先从仓库根目录运行以下 PowerShell 命令。第一条通过正常入口验证交互和恢复，第二条同时覆盖 Files/SQLite、模型/Driver 发起的批次。更大负载及样本解释见[本地基准说明](../../../dev/benchmarks/README.md)。
 
 ~~~powershell
 uv run --frozen pytest -q tests/core/test_tool_batch_transitions.py tests/application/test_tool_process_boundaries.py tests/application/test_environment_continuity.py tests/tui/app/test_interactions.py
@@ -174,40 +174,40 @@ uv run --frozen python -m dev.benchmarks.tool_call_pipeline --repeat 9 --sizes 4
 
 ### 阶段 1 让应用接管一次工具审批
 
-现有主链为 `TuiController.resolve_approval → wait_run → RuntimeSupervisor.resolve_tool_approval → RuntimeService.approve_tool → ParkedRunExecution`。CLI 审批直接调用运行时。两个入口的身份来源和等待方式不同，最终批准的是同一项持久调用。[TUI 入口](../../ouro/tui/controller.py) · [CLI 入口](../../ouro/cli/approval_commands.py) · [停驻 Run](../../ouro/application/runs/interactions.py)
+现有主链为 `TuiController.resolve_approval → wait_run → RuntimeSupervisor.resolve_tool_approval → RuntimeService.approve_tool → ParkedRunExecution`。CLI 审批直接调用运行时。两个入口的身份来源和等待方式不同，最终批准的是同一项持久调用。[TUI 入口](../../../ouro/tui/controller.py) · [CLI 入口](../../../ouro/cli/approval_commands.py) · [停驻 Run](../../../ouro/application/runs/interactions.py)
 
 - [x] **1.1 固定用户决定的归属。** 用现有的 session、run、approval 和调用身份驱动一次审批。覆盖用户在等待提示出现时立刻点击、另一宿主应答、目标已撤销或已处理的结果。若现有 TUI 用例只覆盖已经停驻的 Run，补一项由事件门闩驱动的提前审批回归。
-- [x] **1.2 集中状态推导。** 从 `primary_tool_wait`、`tool_batch_suspension` 和既有 Run 转换函数出发，统一决定 Run 状态、运行阶段、批次阶段和主审批身份。正常执行根据就绪及在途调用推导，冷恢复先根据持久 Start、Outcome 和交互回执还原调用事实，再使用共同规则。保留有界点读，恢复等待状态时只读取所需调用状态。[批次转换](../../ouro/core/tool_batch_transitions.py) · [运行提交](../../ouro/application/runs/lifecycle.py) · [冷恢复](../../ouro/application/sessions/recovery.py)
-- [x] **1.3 把交权等待收回应用。** 由现有受监督交互入口处理本地任务的交权，保留跨进程执行锁。拿到执行权后重读目标 Run 与待处理审批，以当前权限、实际参数和已保存的执行绑定决定是否调用。TUI 移除对特定 Run 状态的前置等待，子 Agent 路由继续核对父子关系。CLI 保留原有输出和错误语义。[调度与交权](../../ouro/application/supervisor.py) · [执行所有权](../../ouro/application/runs/ownership.py)
+- [x] **1.2 集中状态推导。** 从 `primary_tool_wait`、`tool_batch_suspension` 和既有 Run 转换函数出发，统一决定 Run 状态、运行阶段、批次阶段和主审批身份。正常执行根据就绪及在途调用推导，冷恢复先根据持久 Start、Outcome 和交互回执还原调用事实，再使用共同规则。保留有界点读，恢复等待状态时只读取所需调用状态。[批次转换](../../../ouro/core/tool_batch_transitions.py) · [运行提交](../../../ouro/application/runs/lifecycle.py) · [冷恢复](../../../ouro/application/sessions/recovery.py)
+- [x] **1.3 把交权等待收回应用。** 由现有受监督交互入口处理本地任务的交权，保留跨进程执行锁。拿到执行权后重读目标 Run 与待处理审批，以当前权限、实际参数和已保存的执行绑定决定是否调用。TUI 移除对特定 Run 状态的前置等待，子 Agent 路由继续核对父子关系。CLI 保留原有输出和错误语义。[调度与交权](../../../ouro/application/supervisor.py) · [执行所有权](../../../ouro/application/runs/ownership.py)
 - [x] **1.4 核对提交与故障。** 保留每项 Start 与 Outcome 的落盘时机，按请求顺序发布完整反馈帧和 Driver 检查点。B 已产生副作用后原进程退出时，有确定结果就复用，结果未知就保留该事实。批准 A 后，B 的自动重放次数应为 0。显式拒绝、授权收紧及同名实现替换都要得到原有业务结果。
 
-**验收与回退。** 同批就绪调用继续推进。重复的外部副作用和已发布反馈各为 0，既有审批的身份、顺序、失败与取消结果一致。TUI 完成一次审批只调用应用的交互入口。两后端各通过工具批次、真实进程退出和 TUI 审批回归，再比较首调、交权及发布延迟。出现差异就回退该次投影或入口改动，保留原持久事实沿旧路径恢复。[批次回归](../../tests/application/test_tool_call_batches.py) · [跨进程回归](../../tests/application/test_tool_process_boundaries.py) · [TUI 交互](../../tests/tui/app/test_interactions.py)
+**验收与回退。** 同批就绪调用继续推进。重复的外部副作用和已发布反馈各为 0，既有审批的身份、顺序、失败与取消结果一致。TUI 完成一次审批只调用应用的交互入口。两后端各通过工具批次、真实进程退出和 TUI 审批回归，再比较首调、交权及发布延迟。出现差异就回退该次投影或入口改动，保留原持久事实沿旧路径恢复。[批次回归](../../../tests/application/test_tool_call_batches.py) · [跨进程回归](../../../tests/application/test_tool_process_boundaries.py) · [TUI 交互](../../../tests/tui/app/test_interactions.py)
 
 ### 阶段 2 收窄运行时编排与装配
 
-- [x] **2.1 分清受理和执行权。** 以 `UserInputRequest` 和 `HostInputReceipt` 作为共同语言。将重复的身份核对、受理查询和会话设置判断归入已有输入用例。空闲会话的前台路径继续按现有边界合并受理与启动。后台路径在持久受理后返回回执，由 Supervisor 分配执行许可。分别核对忙会话排队、steer、重复输入、受理前取消和受理后退出。[输入受理](../../ouro/application/inputs/admission.py) · [按回执重试和取消](../../tests/application/test_user_input_admission.py)
-- [x] **2.2 归并一次 Run 的执行资源。** 在已有 `RunResources` 和 Run 执行用例旁集中取得、替换、交接和释放能力绑定。模型请求与其工具调用共享同一决策视图，下一轮重新取得当前能力。保持执行边界的权限复核、Agent 工具权限上限、等待时释放租约及取消后收尾。Driver、上下文和工具执行者只取得各自用到的操作。[Run 资源](../../ouro/application/runtime/resources.py) · [Driver 执行](../../ouro/application/runs/execution.py) · [资源寿命回归](../../tests/application/test_run_resources.py)
-- [x] **2.3 沿构造链交还所有权。** 将受理、推进和终态收尾所需的服务交给对应的用例。`LocalApplication` 负责本地实现和完整启动顺序。独立构造 Runtime 及随后接入宿主的既有方式均保留。确有双向通知需求时，在装配处绑定窄回调，并在首次执行前完成装配。退出时由持有者关闭资源一次。[本地装配](../../ouro/local_application.py) · [运行时服务](../../ouro/application/runtime/service.py)
+- [x] **2.1 分清受理和执行权。** 以 `UserInputRequest` 和 `HostInputReceipt` 作为共同语言。将重复的身份核对、受理查询和会话设置判断归入已有输入用例。空闲会话的前台路径继续按现有边界合并受理与启动。后台路径在持久受理后返回回执，由 Supervisor 分配执行许可。分别核对忙会话排队、steer、重复输入、受理前取消和受理后退出。[输入受理](../../../ouro/application/inputs/admission.py) · [按回执重试和取消](../../../tests/application/test_user_input_admission.py)
+- [x] **2.2 归并一次 Run 的执行资源。** 在已有 `RunResources` 和 Run 执行用例旁集中取得、替换、交接和释放能力绑定。模型请求与其工具调用共享同一决策视图，下一轮重新取得当前能力。保持执行边界的权限复核、Agent 工具权限上限、等待时释放租约及取消后收尾。Driver、上下文和工具执行者只取得各自用到的操作。[Run 资源](../../../ouro/application/runtime/resources.py) · [Driver 执行](../../../ouro/application/runs/execution.py) · [资源寿命回归](../../../tests/application/test_run_resources.py)
+- [x] **2.3 沿构造链交还所有权。** 将受理、推进和终态收尾所需的服务交给对应的用例。`LocalApplication` 负责本地实现和完整启动顺序。独立构造 Runtime 及随后接入宿主的既有方式均保留。确有双向通知需求时，在装配处绑定窄回调，并在首次执行前完成装配。退出时由持有者关闭资源一次。[本地装配](../../../ouro/local_application.py) · [运行时服务](../../../ouro/application/runtime/service.py)
 - [x] **2.4 通过原入口切换。** 保留 CLI/TUI 和嵌入调用者的签名与结果，旧入口委托给已抽出的用例。走一次普通对话、一次自定义 Driver、一次子 Agent 结果交付和一次自动任务派发。特别核对输入回执归属、终态通知、用量归属及关闭时尚在运行的任务。
 
-**验收与回退。** 前台与后台返回时机符合各自契约，同一输入重试指向同一结果，取消观察者后已受理工作继续按约定推进。内部交权规则调整时，CLI/TUI、Provider、SDK 和两个存储后端的预期产品源码改动为 0。按 2.1–2.3 各自切回原委托，避免同时切换输入与插件实现。对比前台持久提交数、首个可见输出、长历史恢复、后台回执延迟及 Run 结束后的租约数量。[CLI 运行回归](../../tests/cli/test_run_cli.py) · [Supervisor 回归](../../tests/application/test_supervisor.py) · [运行时历史基准](../../dev/benchmarks/runtime_history.py)
+**验收与回退。** 前台与后台返回时机符合各自契约，同一输入重试指向同一结果，取消观察者后已受理工作继续按约定推进。内部交权规则调整时，CLI/TUI、Provider、SDK 和两个存储后端的预期产品源码改动为 0。按 2.1–2.3 各自切回原委托，避免同时切换输入与插件实现。对比前台持久提交数、首个可见输出、长历史恢复、后台回执延迟及 Run 结束后的租约数量。[CLI 运行回归](../../../tests/cli/test_run_cli.py) · [Supervisor 回归](../../../tests/application/test_supervisor.py) · [运行时历史基准](../../../dev/benchmarks/runtime_history.py)
 
 ### 阶段 3 统一插件选版决策与加载职责
 
-- [x] **3.1 先做已启用插件的选版。** 用户提交插件 ID、目标摘要及可选的预期摘要。管理入口解释输入，由一个选版用例检查原选择、配置就绪性与依赖关系，并把受影响集合和解析后的依赖直接交给构建流程。复用已有依赖图。相同候选、相同状态的闭包只计算一次。保留预检拒绝与候选启动失败各自的诊断。[选版入口](../../ouro/application/plugins/service.py) · [依赖解析](../../ouro/plugins/dependencies.py)
-- [x] **3.2 分清准备、发布与回收。** 在候选准备阶段读取包、核验实际字节、构造实例并准备贡献。把包校验等阻塞操作完整交给已有的受控执行边界，取消调用时等其收尾。生命周期入口和存储提交目前各对候选状态做一次完整模型校验。先核实候选在这段时间的可变性，对同一份只读候选复用结构校验结果。在发布边界用文件锁和条件提交核对磁盘上的当前状态，随后切换有效目录并交接旧代次。区分管理操作串行化和目录发布临界区。读包、插件回调、关停和用户等待都在目录切换之外完成。[阻塞操作的执行边界](../../ouro/core/callbacks.py) · [包存储](../../ouro/plugins/installation/store.py) · [代次与发布](../../ouro/plugins/lifecycle/runtime.py)
-- [x] **3.3 按执行方式归拢构造。** 在各自加载边界完成声明式资源准备、进程内 factory/context 构造和 worker 握手与编解码。宿主保留候选校验、发布与资源所有权。worker 退出按当前规则撤销该代次及实际依赖它的调用资格，进程内后台任务和回调由原所有者收尾。[进程内加载](../../ouro/plugins/inprocess/loading.py) · [worker 实例](../../ouro/plugins/worker/instance.py) · [代次所有者](../../ouro/plugins/lifecycle/generation.py)
-- [x] **3.4 接入其余管理动作。** 按需让配置应用、重载、禁用和重启复用各自需要的依赖计算与发布步骤。首次启用可记录用户意图，已启用插件选版失败仍使用旧选择和目录。旧 Driver 恢复时按保存的实现及依赖闭包装载，临时装载不发布全局贡献。禁用后新调用受 gate 约束，在途调用按协议收尾。[配置应用](../../ouro/application/plugins/configuration.py) · [Driver 恢复回归](../../tests/application/test_driver_contract_loading.py)
+- [x] **3.1 先做已启用插件的选版。** 用户提交插件 ID、目标摘要及可选的预期摘要。管理入口解释输入，由一个选版用例检查原选择、配置就绪性与依赖关系，并把受影响集合和解析后的依赖直接交给构建流程。复用已有依赖图。相同候选、相同状态的闭包只计算一次。保留预检拒绝与候选启动失败各自的诊断。[选版入口](../../../ouro/application/plugins/service.py) · [依赖解析](../../../ouro/plugins/dependencies.py)
+- [x] **3.2 分清准备、发布与回收。** 在候选准备阶段读取包、核验实际字节、构造实例并准备贡献。把包校验等阻塞操作完整交给已有的受控执行边界，取消调用时等其收尾。生命周期入口和存储提交目前各对候选状态做一次完整模型校验。先核实候选在这段时间的可变性，对同一份只读候选复用结构校验结果。在发布边界用文件锁和条件提交核对磁盘上的当前状态，随后切换有效目录并交接旧代次。区分管理操作串行化和目录发布临界区。读包、插件回调、关停和用户等待都在目录切换之外完成。[阻塞操作的执行边界](../../../ouro/core/callbacks.py) · [包存储](../../../ouro/plugins/installation/store.py) · [代次与发布](../../../ouro/plugins/lifecycle/runtime.py)
+- [x] **3.3 按执行方式归拢构造。** 在各自加载边界完成声明式资源准备、进程内 factory/context 构造和 worker 握手与编解码。宿主保留候选校验、发布与资源所有权。worker 退出按当前规则撤销该代次及实际依赖它的调用资格，进程内后台任务和回调由原所有者收尾。[进程内加载](../../../ouro/plugins/inprocess/loading.py) · [worker 实例](../../../ouro/plugins/worker/instance.py) · [代次所有者](../../../ouro/plugins/lifecycle/generation.py)
+- [x] **3.4 接入其余管理动作。** 按需让配置应用、重载、禁用和重启复用各自需要的依赖计算与发布步骤。首次启用可记录用户意图，已启用插件选版失败仍使用旧选择和目录。旧 Driver 恢复时按保存的实现及依赖闭包装载，临时装载不发布全局贡献。禁用后新调用受 gate 约束，在途调用按协议收尾。[配置应用](../../../ouro/application/plugins/configuration.py) · [Driver 恢复回归](../../../tests/application/test_driver_contract_loading.py)
 
-**验收与回退。** 用至少一个进程内和一个 worker 插件验证成功选版、候选失败、外部进程抢先修改状态和在途调用。检查旧目录是否仍可用、失败候选资源是否收回、禁用是否撤销正确代次。对比启停耗时、事件循环延迟、关闭后残留 worker 与句柄。实现回退先停止新管理操作，等旧所有者归还资源后恢复上一版宿主。产品的插件 `rollback` 仅用于用户选择插件版本。[同步回归](../../tests/plugins/test_synchronization.py) · [生命周期回归](../../tests/plugins/test_lifecycle.py) · [规模基准](../../dev/benchmarks/plugin_scale.py) · [启停回收基准](../../dev/benchmarks/plugin_lifecycle.py)
+**验收与回退。** 用至少一个进程内和一个 worker 插件验证成功选版、候选失败、外部进程抢先修改状态和在途调用。检查旧目录是否仍可用、失败候选资源是否收回、禁用是否撤销正确代次。对比启停耗时、事件循环延迟、关闭后残留 worker 与句柄。实现回退先停止新管理操作，等旧所有者归还资源后恢复上一版宿主。产品的插件 `rollback` 仅用于用户选择插件版本。[同步回归](../../../tests/plugins/test_synchronization.py) · [生命周期回归](../../../tests/plugins/test_lifecycle.py) · [规模基准](../../../dev/benchmarks/plugin_scale.py) · [启停回收基准](../../../dev/benchmarks/plugin_lifecycle.py)
 
 ### 阶段 4 按实际消费者精简契约
 
 | 子项与进入条件 | 推进动作 | 验收与回退 |
 |---|---|---|
-| **4A 会话读取。** 已取得相应用例的读写基线。 | 首先收窄 `capture_session_harness` 的形参，使调用方只需提供一致读和检查点读取。再沿实际需要处理输入、观察或 Agent 预算查询，复用已有 Reader。Files/SQLite 仍由原对象实现，复合写入仍通过一个 `SessionCommit`。 | 只读替身即可构造首个用例。两后端的检查点、撤销、并发写和恢复结果一致，点读维持原有 I/O 范围。每次只回退一个消费者的接线。[检查点用例](../../ouro/application/harness.py) · [后端契约回归](../../tests/sessions/test_store_contract.py) |
-| **4B Run 绑定。** 阶段 2 已明确谁持有一次决策的绑定。 | 将“尚未绑定”“已绑定空目录”“已绑定实际代次”的解释集中到 Run 的读写边界。先保留原有键、值和诊断输出。核实仓库外读取者之后，再用活跃插件数递增的多轮负载判断是否值得减少完整代次投影。 | 旧 Run、旧排队输入和待审批调用冷重开可用，无关插件变化允许后续新决策取得当前目录。观测每轮序列化次数、Run 字节数和耗时。收益或兼容证据不足时保留本轮的语义封装与原格式。[Run 绑定读取](../../ouro/core/state.py) · [输入事实](../../ouro/core/inputs.py) · [动态环境回归](../../tests/application/test_environment_continuity.py) |
-| **4C 贡献类型。** 下一次需要修改一类原生贡献且确认其规则确实分散。 | 以这一类为试点，将其 Manifest 声明和返回贡献之间的业务校验、准备与目录投影邻近放置。公共 SDK、worker wire 解码及权限执行各守原边界。清单保留显式注册。仅描述生命周期的标签，先追踪其消费者，再用实际启停与回收测试承接必要保证。 | 增加已有类型的插件只改插件包。演进一种贡献时，由该类规则、相关公开契约与适配承担变化，通用生命周期流程可复用。一个类型可独立回切，其他类型继续走原路径。[贡献准备](../../ouro/plugins/contributions/preparation.py) · [目录投影](../../ouro/plugins/contributions/projection.py) · [SDK 示例回归](../../tests/plugins/test_plugin_examples.py) |
+| **4A 会话读取。** 已取得相应用例的读写基线。 | 首先收窄 `capture_session_harness` 的形参，使调用方只需提供一致读和检查点读取。再沿实际需要处理输入、观察或 Agent 预算查询，复用已有 Reader。Files/SQLite 仍由原对象实现，复合写入仍通过一个 `SessionCommit`。 | 只读替身即可构造首个用例。两后端的检查点、撤销、并发写和恢复结果一致，点读维持原有 I/O 范围。每次只回退一个消费者的接线。[检查点用例](../../../ouro/application/harness.py) · [后端契约回归](../../../tests/sessions/test_store_contract.py) |
+| **4B Run 绑定。** 阶段 2 已明确谁持有一次决策的绑定。 | 将“尚未绑定”“已绑定空目录”“已绑定实际代次”的解释集中到 Run 的读写边界。先保留原有键、值和诊断输出。核实仓库外读取者之后，再用活跃插件数递增的多轮负载判断是否值得减少完整代次投影。 | 旧 Run、旧排队输入和待审批调用冷重开可用，无关插件变化允许后续新决策取得当前目录。观测每轮序列化次数、Run 字节数和耗时。收益或兼容证据不足时保留本轮的语义封装与原格式。[Run 绑定读取](../../../ouro/core/state.py) · [输入事实](../../../ouro/core/inputs.py) · [动态环境回归](../../../tests/application/test_environment_continuity.py) |
+| **4C 贡献类型。** 下一次需要修改一类原生贡献且确认其规则确实分散。 | 以这一类为试点，将其 Manifest 声明和返回贡献之间的业务校验、准备与目录投影邻近放置。公共 SDK、worker wire 解码及权限执行各守原边界。清单保留显式注册。仅描述生命周期的标签，先追踪其消费者，再用实际启停与回收测试承接必要保证。 | 增加已有类型的插件只改插件包。演进一种贡献时，由该类规则、相关公开契约与适配承担变化，通用生命周期流程可复用。一个类型可独立回切，其他类型继续走原路径。[贡献准备](../../../ouro/plugins/contributions/preparation.py) · [目录投影](../../../ouro/plugins/contributions/projection.py) · [SDK 示例回归](../../../tests/plugins/test_plugin_examples.py) |
 
 - [x] **4A** 完成首个窄读取用例及双后端回归，再据真实调用决定下一项。
 - [x] **4B** 完成旧记录读写与恢复对照，记录性能优化是否进入本次发布。
@@ -216,23 +216,23 @@ uv run --frozen python -m dev.benchmarks.tool_call_pipeline --repeat 9 --sizes 4
 ### 阶段 5 集成、回退与交付
 
 - [x] **5.1 比较用户可见行为。** 用两份独立 home 重跑 CLI、TUI、原生 Driver 和公开插件入口。比较回执所属输入、消息及反馈顺序、错误码、用量、执行次数和重开后的待办。跨样本生成的时间和 ID 按归属关系比较。流式内容比较拼接结果和首反馈，允许规格范围内的分片合并。
-- [x] **5.2 验证兼容与故障边界。** 当前 Files、SQLite、已有插件包及待审批/待答/待子任务记录均须可读。在受支持的历史数据副本上复用升级回归。候选失败、跨进程竞争、工具已启动但结果未知以及权威提交失败，分别在真实边界验证。临时事件与界面缓存通过已有观察管线补齐。[会话观察](../specs/session-observation.md) · [升级测试](../../tests/upgrade/)
+- [x] **5.2 验证兼容与故障边界。** 当前 Files、SQLite、已有插件包及待审批/待答/待子任务记录均须可读。在受支持的历史数据副本上复用升级回归。候选失败、跨进程竞争、工具已启动但结果未知以及权威提交失败，分别在真实边界验证。临时事件与界面缓存通过已有观察管线补齐。[会话观察](../../specs/session-observation.md) · [升级测试](../../../tests/upgrade/)
 - [x] **5.3 验证运维回退。** 本轮优先保持盘上格式。用临时副本先由候选提交一个新输入并停在等待态，再关闭候选，由上一版重开并完成交互。切回前停写、排空执行者或留下可恢复检查点，同一工具副作用只触发一次。若将来确需改格式，单立格式迁移，演练备份恢复及切换后新增写入的保全，再决定发布方式。
-- [x] **5.4 完成工程交付。** 每个切片运行受影响测试与架构门禁。集成时按贡献指南完成全量回归、静态检查、基础包与主题包构建及安装验证。Windows、Linux、macOS、真实终端和外部服务分别记录已验范围。更新已落地行为对应的架构说明，完成的计划和证据按现有惯例归档。[贡献指南](../../CONTRIBUTING.md) · [测试策略](../development/testing.md) · [归档索引](archive/README.md)
+- [x] **5.4 完成工程交付。** 每个切片运行受影响测试与架构门禁。集成时按贡献指南完成全量回归、静态检查、基础包与主题包构建及安装验证。Windows、Linux、macOS、真实终端和外部服务分别记录已验范围。更新已落地行为对应的架构说明，完成的计划和证据按现有惯例归档。[贡献指南](../../../CONTRIBUTING.md) · [测试策略](../../development/testing.md) · [归档索引](README.md)
 
 ## 性能验收与推广决定
 
-按切片测量下表中受影响的路径。固定 Python、依赖、硬件、电源模式、数据规模、磁盘缓存条件和并发负载。标明冷启或预热，先测基线自身波动，再交替运行基线与候选，保存原始样本。耗时、CPU、内存跟踪分开测量。中位数用于典型路径，尾延迟只在样本量足以解释该分位数时报告。[性能规格](../specs/performance.md) · [基准运行方法](../../dev/benchmarks/README.md)
+按切片测量下表中受影响的路径。固定 Python、依赖、硬件、电源模式、数据规模、磁盘缓存条件和并发负载。标明冷启或预热，先测基线自身波动，再交替运行基线与候选，保存原始样本。耗时、CPU、内存跟踪分开测量。中位数用于典型路径，尾延迟只在样本量足以解释该分位数时报告。[性能规格](../../specs/performance.md) · [基准运行方法](../../../dev/benchmarks/README.md)
 
 | 负载 | 决定是否推广的指标 |
 |---|---|
 | 工具批次与审批 | Files/SQLite 分列，模型/Driver 两种来源覆盖串行、并行、策略等待和人机交互。比较批次接受到首个 handler、最后一项结果到有序反馈发布、整批吞吐、提交和点读次数。 |
-| 会话、上下文与 TUI | 空闲前台提交、后台回执、长历史冷恢复、首个可见输出、会话切换。比较墙钟耗时、CPU、定向读写、P95 按键响应及循环延迟。[运行历史](../../dev/benchmarks/runtime_history.py) · [会话协作](../../dev/benchmarks/session_collaboration.py) |
+| 会话、上下文与 TUI | 空闲前台提交、后台回执、长历史冷恢复、首个可见输出、会话切换。比较墙钟耗时、CPU、定向读写、P95 按键响应及循环延迟。[运行历史](../../../dev/benchmarks/runtime_history.py) · [会话协作](../../../dev/benchmarks/session_collaboration.py) |
 | 插件与资源寿命 | 使用 0、10、100 个插件的现有规模负载测启动、首用、稳态和启停。对绑定优化另用同一多轮 Run 改变活跃插件数，观测 Run 记录大小和序列化开销。重复启停后，所属 worker、代次、租约应完成回收。 |
 
 **推广判据。** 有重复副作用、丢失事实、审批改投或提交顺序漂移时，回到对应切片修正。对相同用户路径，能稳定复现的延迟上升、吞吐下降、额外持久提交或资源残留同样需要处理。结果落在波动区间且样本无法区分时，标记待验证并补测该指标。两后端分别判断。
 
-现行受控终端目标为 1 ms ticker 的循环延迟 P99 ≤ 16 ms、最大值 ≤ 32 ms，按键到 Composer 更新 P95 ≤ 50 ms。2026-11-30 的 Windows 归档样本中，某实现组循环延迟 P99 为 16.59–18.21 ms。发布记录分别说明相对基线变化与绝对规格达成情况，保留原有超标项的测量条件。[既有实测与负载说明](archive/2026-11-30-implementation-simplification.md)
+现行受控终端目标为 1 ms ticker 的循环延迟 P99 ≤ 16 ms、最大值 ≤ 32 ms，按键到 Composer 更新 P95 ≤ 50 ms。2026-11-30 的 Windows 归档样本中，某实现组循环延迟 P99 为 16.59–18.21 ms。发布记录分别说明相对基线变化与绝对规格达成情况，保留原有超标项的测量条件。[既有实测与负载说明](2026-11-30-implementation-simplification.md)
 
 ## 最终验收与待确认项
 

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import builtins
 from base64 import b64encode
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import nullcontext
 from pathlib import Path
 from typing import Literal
@@ -94,7 +94,11 @@ class PluginService:
             builtin_plugins=self.builtin_plugins,
         )
         self.runtime = runtime
-        self._configuration = PluginConfigurationService(store, runtime)
+        self._configuration = PluginConfigurationService(
+            store,
+            self._publish_configuration if runtime is not None else None,
+            self._configuration_status,
+        )
         self.session_store = session_store
         self.usage_service = usage_service
         self.session_controls = (
@@ -281,7 +285,9 @@ class PluginService:
                 for item in manifest.dependencies.plugins
             ],
             active_generations=generations,
-            diagnostics=(self.runtime.diagnostics(plugin_id) if self.runtime is not None else []),
+            diagnostics=(
+                self.runtime.diagnostics(plugin_id, state=state) if self.runtime is not None else []
+            ),
             configuration_supported=configuration_supported,
             configuration_values=(configuration.values_dict() if configuration is not None else {}),
             credential_refs=(
@@ -880,6 +886,30 @@ class PluginService:
             return "disabled"
         package_root = self.store.package_path(record.plugin_id, installed.package_digest)
         return plugin_install_readiness(installed, record.activation, package_root)
+
+    async def _publish_configuration(
+        self,
+        expected: PluginStateDocument,
+        candidate: PluginStateDocument,
+        plugin_id: str,
+        on_published: Callable[[], None],
+    ) -> None:
+        await self._require_runtime().apply_candidate_state(
+            expected=expected,
+            candidate=candidate,
+            roots={plugin_id},
+            reason="configure",
+            on_published=on_published,
+        )
+
+    def _configuration_status(
+        self, plugin_id: str
+    ) -> tuple[PluginStatus, builtins.list[PluginDiagnostic]]:
+        state = self.store.read_state()
+        record = state.plugins.get(plugin_id)
+        status = self._status(record, state=state) if record is not None else "disabled"
+        diagnostics = self.runtime.diagnostics(plugin_id, state=state) if self.runtime else []
+        return status, diagnostics
 
     def _install_readiness(
         self,

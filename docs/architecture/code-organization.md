@@ -6,7 +6,7 @@ OURO 的主包与升级包位于仓库根目录下的 `ouro/` 与 `ouro_upgrade/
 `packages/tui-themes/` 发行边界。主包按领域分层，各领域内部按实际能力和状态所有权组织。
 目录不规定统一的服务模板，也不承担运行时注册或自动发现职责。
 
-`SessionCommit.context_source_ids` 根据刚读到的 Session 和拟提交的上下文选择，给出本次需要核实的压缩与消息身份。Files 与 SQLite 在各自的事务中读取相应事实，再由同一会话提交规则裁决。
+`SessionCommit.context_source_ids` 指定需要核实的压缩与消息身份。`current_request_source` 确定提交需要按 ID 读取请求头、读取最近普通请求头，或跳过读取。Files 与 SQLite 在原生事务内取数，Files 的历史裁剪还使用请求头恢复流日志。
 
 ## 应用用例与运行所有权
 
@@ -61,12 +61,12 @@ TUI 转换表单并呈现结果。离线 CLI 直接使用 ConfigurationFacade �
 
 已有空闲会话通过 `RuntimeService.run` 取得执行权后，可用一次提交受理输入并启动 Run。新会话先原子发布会话与首条输入，持久回执可在 Run 启动前返回。
 Supervisor 使用受理提交返回的回执与会话头调度 Run。重复提交从同一次存储读取取得两者。
-`run_pending_inputs` 消费已受理输入，`run_prepared` 执行预留 Run。
+`RunStartExecution.consume_pending` 按历史代次和队列顺序选择可一次消费的输入。裸 Runtime 与 Supervisor 使用同一用例。`SessionService.input_result` 在一次一致读内将已消费的回执定位到原 Run。`run_prepared` 执行预留 Run。
 用户入口准备直接输入，队列入口选择一个可消费单元，预留入口核对 Run 和锁。`RunStartExecution` 取得会话执行权，在锁内重读、恢复并绑定模型，调用该入口的启动提交，再交给 `RunDriverExecution`。执行结束后释放锁并调度后续工作。
 `application/runs/interactions.py` 负责审批、回答和子任务交付。每个入口核对自己的交互身份，
 共用锁内读与裁决、原子提交、通知和释放后调度的顺序。
 
-工具协调通过 `AgentControlExecutor` 发起控制操作或等待子任务。LocalApplication 在启动前绑定目录和 Agent 服务，并通过 Runtime 的装配入口把共享预算查询绑定到模型请求端口。Driver 在每次执行时复用这些端口。
+`ToolCallCoordinator` 在每个调用内依次执行权限复核、开始提交、工具调用、问答解析和结果提交。`schedule_tool_calls` 负责顺序或限并发调度，批次由 `RunLifecycle` 按源顺序发布。工具协调通过 `AgentControlExecutor` 发起控制操作或等待子任务。LocalApplication 在启动前绑定目录和 Agent 服务，并通过 Runtime 的装配入口把共享预算查询绑定到模型请求端口。Driver 在每次执行时复用这些端口。
 Run 恢复与终态结算由对应流程在持久边界调用 Agent 服务。
 
 `sessions/snapshots.py` 在内存中准备会话头、消息顺序、Harness 检查点以及输入与工具事实。
@@ -160,7 +160,9 @@ SDK 与内置插件具有独立边界；装配和加载边界提供插件发布�
 Catalog 将续接策略的发布记录投影为领域控制器引用，Session controller registry 判断当前激活契约是否可用；
 Runtime 消费这些结果并拥有检查点更新及租约寿命。
 通用工具执行器只比较这些身份与契约，不解释插件包、供应类别或发布流程。插件状态在提交入口验证，
-底层写入负责原子发布。进程内上下文装配先将私有模块和数据句柄交给 Generation，再调用 SDK 工厂。工厂失败时由该 Generation 收尾。worker 实例负责握手与消息传输。
+底层写入负责原子发布。进程内适配器将私有模块、数据句柄和工厂返回的实例交给所属代次，校验并转换 SDK `ContributionSet`。worker 实例负责握手、编解码和贡献转换。两条路径向生命周期组件提供同一种宿主贡献记录，准备失败时由代次收尾。
+命令的说明、用法、参数选项和会话要求由准备规则读取 Manifest。SDK 与 worker 提供处理函数和超时。两种加载方式都将服务与工具组随贡献交给所属代次。
+插件配置用例通过 `ConfigurationStore` 读取目标并条件保存。未启用目标的写入和审计由一次后台操作完成。活动目标由生命周期组件持有发布任务，工作线程执行条件提交，事件循环切换目录、开关 gate 并交接服务。
 禁用插件时，生命周期组件先在存储锁内核对并提交激活状态，再撤销相关代次的调用资格、切换有效目录。旧代次按其在途任务与租约收尾。
 
 ## 协议与基础设施

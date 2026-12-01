@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Self
+from typing import Literal, Self
 
 from pydantic import Field, model_validator
 
@@ -90,6 +90,19 @@ class SessionCommit(OuroModel):
                 SessionCommitStep(harness=state.model_copy(update={"controls": updated.controls})),
             )
         return cls(before=current, after=updated, steps=steps)
+
+    def current_request_source(self) -> ModelRequestHeader | Literal["latest"] | None:
+        """Select the stored header needed to validate or close the request."""
+        if self.request_header is not None:
+            if self.request_manifest is not None or self.request_header.purpose == "compaction":
+                return self.request_header
+            return "latest"
+        if any(run.status not in ACTIVE_RUN_STATUSES for run in self.runs) or any(
+            step.message is not None and step.message.run_message_kind == "assistant_response"
+            for step in self.steps
+        ):
+            return "latest"
+        return None
 
     def context_source_ids(self, current: SessionRecord) -> tuple[str | None, str | None]:
         """Existing compaction and message facts needed to validate a changed selection."""

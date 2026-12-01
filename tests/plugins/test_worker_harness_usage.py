@@ -5,11 +5,10 @@ from pathlib import Path
 
 from ouro.core.harness import HarnessState
 from ouro.core.harness_calls import HarnessCallSnapshot
+from ouro.core.session_controller_registry import SessionControllerCall
 from ouro.core.session_controls import RunControlBinding
-from ouro.plugins.harness_calls import PluginStateView
 from ouro.plugins.manifest import PluginManifest
 from ouro.plugins.worker.instance import WorkerPluginInstance
-from ouro.sdk.plugins import v7 as sdk
 
 
 async def test_worker_receives_native_usage_and_returns_a_controller_scope(tmp_path):
@@ -55,34 +54,30 @@ for line in sys.stdin:
         diagnostic=lambda *_args: None,
     )
     owner = manifest["plugin_id"]
-    view = PluginStateView(
-        HarnessCallSnapshot(
-            session_id="session",
-            harness_version="harness",
-            history_epoch=0,
-            state=HarnessState(),
-            run_controls=(
-                RunControlBinding(
-                    controller_id=f"{owner}/session_controllers/mode",
-                    activation_id="old",
-                    usage_scope="goal",
-                ),
+    harness = HarnessCallSnapshot(
+        session_id="session",
+        harness_version="harness",
+        history_epoch=0,
+        state=HarnessState(),
+        run_controls=(
+            RunControlBinding(
+                controller_id=f"{owner}/session_controllers/mode",
+                activation_id="old",
+                usage_scope="goal",
             ),
-            usage_tokens={owner: {"goal": 23}, "another-owner": {"secret": 99}},
         ),
-        owner,
-        writable=True,
+        usage_tokens={owner: {"goal": 23}, "another-owner": {"secret": 99}},
     )
     try:
-        prepared = await worker.prepare()
-        output = await prepared.session_controllers[0].activate(
-            sdk.SessionControllerCall(
+        controller = (await worker.prepare()).session_controllers[0]
+        output = await controller.activate_handler(
+            SessionControllerCall(
                 session_id="session",
                 session_kind="primary",
                 activation_id="new",
                 controller_id="mode",
                 action="activate",
-                session_state=view,
+                harness=harness,
             )
         )
         assert output.usage_scope == "next-goal"
@@ -92,19 +87,18 @@ for line in sys.stdin:
         ]
         assert output.data["controls"] == []
         assert output.data["replacement"] is None
-        deactivated = await prepared.session_controllers[0].deactivate(
-            sdk.SessionControllerCall(
+        deactivated = await controller.deactivate_handler(
+            SessionControllerCall(
                 session_id="session",
                 session_kind="primary",
                 activation_id="old",
                 controller_id="mode",
                 action="deactivate",
-                session_state=view,
+                harness=harness,
                 replacement_controller_id=f"{owner}/session_controllers/mode",
             )
         )
         assert deactivated.data["replacement"] == f"{owner}/session_controllers/mode"
-        assert view.finish() is None
+        assert output.harness_change is None and deactivated.harness_change is None
     finally:
-        view.close()
         await worker.stop("shutdown", 0)

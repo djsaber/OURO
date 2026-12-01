@@ -6,6 +6,7 @@
 
 | 规划 | 范围与进入条件 |
 |---|---|
+| [TUI 响应性验收](roadmap.md#tui-产品化增强) | Windows headless 的循环 P99 与最大延迟仍有未达标样本 |
 | [桌面 Host](desktop-host.md) | 复用 Application / Supervisor 的本地桌面产品面 |
 | [高级智能体能力](advanced-agents.md) | 长期记忆与通用 Workflow；需独立业务需求和持久化边界 |
 
@@ -17,4 +18,4 @@
 
 ## 完成记录
 
-[核心架构重构与验收记录](core-architecture-refactoring.md)涵盖 Run 交权、输入受理、插件加载、双向回退和性能对照。其余已完成计划见[归档索引](archive/README.md)。
+两次核心架构重构的基线、分阶段实测和验收范围见[归档索引](archive/README.md)。

@@ -55,27 +55,41 @@ class ToolBatchExecutor:
                 await on_outcome(outcome)
             return outcome
 
-        if mode == "sequential":
-            outcomes: list[ToolExecutionOutcome] = []
-            for invocation in invocations:
-                if signal is not None and signal.is_aborted():
-                    break
-                outcomes.append(await execute_one(invocation))
-            return outcomes
-
-        semaphore = asyncio.Semaphore(max_concurrency)
-
-        async def run(invocation: ToolInvocation) -> ToolExecutionOutcome | None:
-            async with semaphore:
-                if signal is not None and signal.is_aborted():
-                    return None
-                return await execute_one(invocation)
-
-        completed = await asyncio.gather(
-            *(run(invocation) for invocation in invocations),
-            return_exceptions=True,
+        return await schedule_tool_calls(
+            invocations, execute_one, mode=mode, max_concurrency=max_concurrency, signal=signal
         )
-        errors = [result for result in completed if isinstance(result, BaseException)]
-        if errors:
-            raise errors[0]
-        return [result for result in completed if isinstance(result, ToolExecutionOutcome)]
+
+
+async def schedule_tool_calls(
+    invocations: list[ToolInvocation],
+    execute_one: Callable[[ToolInvocation], Awaitable[ToolExecutionOutcome]],
+    *,
+    mode: ToolExecutionMode,
+    max_concurrency: int,
+    signal: AbortSignal | None,
+) -> list[ToolExecutionOutcome]:
+    """Run ready calls in source order or with bounded parallelism, settling every sibling."""
+    if mode == "sequential":
+        outcomes: list[ToolExecutionOutcome] = []
+        for invocation in invocations:
+            if signal is not None and signal.is_aborted():
+                break
+            outcomes.append(await execute_one(invocation))
+        return outcomes
+
+    semaphore = asyncio.Semaphore(max_concurrency)
+
+    async def run(invocation: ToolInvocation) -> ToolExecutionOutcome | None:
+        async with semaphore:
+            if signal is not None and signal.is_aborted():
+                return None
+            return await execute_one(invocation)
+
+    completed = await asyncio.gather(
+        *(run(invocation) for invocation in invocations),
+        return_exceptions=True,
+    )
+    errors = [result for result in completed if isinstance(result, BaseException)]
+    if errors:
+        raise errors[0]
+    return [result for result in completed if isinstance(result, ToolExecutionOutcome)]

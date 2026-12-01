@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from threading import Event, get_ident
+from types import SimpleNamespace
 
 import pytest
 
@@ -171,7 +172,14 @@ async def test_run_execution_ownership_tracks_lock_and_signal_lifecycle(tmp_path
     run = RunRecord(run_id="run_owner", session_id=session.session_id, status="running")
     store.create_session(session)
     store.save_run(run)
-    ownership = RunExecutionOwnership(store)
+    port = SimpleNamespace(
+        acquire_session_lock=store.acquire_session_lock,
+        is_session_locked=store.is_session_locked,
+        load_session_record=store.load_session_record,
+        load_run=store.load_run,
+        load_run_abort=store.load_run_abort,
+    )
+    ownership = RunExecutionOwnership(port)
 
     lock = await ownership.acquire(session.session_id, run.run_id)
     signal = await ownership.activate_signal(session.session_id, run.run_id)
@@ -183,7 +191,7 @@ async def test_run_execution_ownership_tracks_lock_and_signal_lifecycle(tmp_path
 
     store.save_run(run.model_copy(update={"abort_requested": True}))
     settlement = asyncio.create_task(
-        RunExecutionOwnership(store).wait_for_abort_settlement(
+        RunExecutionOwnership(port).wait_for_abort_settlement(
             session.session_id,
             run.run_id,
             poll_interval=0.001,

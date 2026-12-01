@@ -8,6 +8,7 @@ from time import monotonic
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from ouro.application.contracts.base import Diagnostic
+from ouro.application.contracts.execution import HostInputReceipt
 from ouro.application.contracts.sessions import (
     SessionBranchResult,
     SessionCatalogEntry,
@@ -258,6 +259,20 @@ class SessionService:
         except FileNotFoundError:
             return False
         return self._store.load_input_state(session_id, input_id) is not None
+
+    def input_result(
+        self, receipt: HostInputReceipt, *, check_withdrawal: bool = False
+    ) -> RunResult | None:
+        """Resolve a consumed input and its Run at one history revision."""
+        with self._store.session_read(receipt.session_id):
+            if check_withdrawal:
+                state = self._store.load_input_state(receipt.session_id, receipt.queue_id)
+                if state is not None and state.status in {"cancelled", "withdrawn"}:
+                    raise asyncio.CancelledError("Accepted input was cancelled before execution")
+            message = self._store.find_queued_input_message(receipt.session_id, receipt.queue_id)
+            if message is None or message.run_id is None:
+                return None
+            return self.run_result(receipt.session_id, message.run_id)
 
     def run_result(self, session_id: str, run_id: str) -> RunResult:
         """Read one durable Run without exposing SessionStore to Hosts."""

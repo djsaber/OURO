@@ -68,10 +68,9 @@ from ouro.plugins.execution_contracts import (
     build_execution_contract_hash,
 )
 from ouro.plugins.implementation_contracts import plugin_implementation
-from ouro.plugins.inprocess.context import BoundCredentialResolver, load_inprocess_instance
-from ouro.plugins.inprocess.contributions import adapt_sdk_contributions
+from ouro.plugins.inprocess.context import BoundCredentialResolver, prepare_inprocess_instance
 from ouro.plugins.installation.package import validate_manifest_compatibility
-from ouro.plugins.installation.store import PluginPackageStore, PluginStateConflictError
+from ouro.plugins.installation.store import PluginPackageStore
 from ouro.plugins.instructions import AgentInstructionLoader
 from ouro.plugins.lifecycle.candidates import PluginRuntimeCandidate
 from ouro.plugins.lifecycle.generation import PluginGeneration, revoke_dependent_generations
@@ -85,6 +84,7 @@ from ouro.plugins.models import (
     PluginDiagnostic,
     PluginGenerationRecord,
     PluginRecord,
+    PluginStateConflictError,
     PluginStateDocument,
     PluginStatus,
 )
@@ -97,9 +97,8 @@ from ouro.plugins.run_drivers import run_driver_invocation
 from ouro.plugins.scheduling import NativePluginScheduler
 from ouro.plugins.services import ServiceEndpoint
 from ouro.plugins.tasks import PluginTaskBinding, bind_plugin_task
-from ouro.plugins.tool_groups import PluginToolGroups, ToolGroupPublication, ToolGroupVersion
+from ouro.plugins.tool_groups import PluginToolGroups, ToolGroupVersion
 from ouro.plugins.worker.instance import WorkerPluginInstance
-from ouro.sdk.plugins import v7 as sdk
 from ouro.sdk.plugins.v7 import StopReason
 from ouro.skills import SkillMetadata
 from ouro.tools.registry import ToolRegistry
@@ -500,7 +499,7 @@ class PluginRuntimeResource:
                 return "failed"
         generations = [
             generation
-            for generation in self._retired.values()
+            for generation in tuple(self._retired.values())
             if generation.candidate.plugin_id == plugin_id
         ]
         if any(generation.cleanup_error is not None for generation in generations):
@@ -581,6 +580,7 @@ class PluginRuntimeResource:
         cascade_dependants: bool = True,
         remove_ids: set[str] | None = None,
         close_gate_ids: set[str] | None = None,
+        on_published: Callable[[], None] | None = None,
     ) -> None:
         """Build and publish a state-changing activation candidate transactionally."""
 
@@ -612,6 +612,7 @@ class PluginRuntimeResource:
                     remove_ids=remove_ids or set(),
                     close_gate_ids=close_gate_ids or set(),
                     reason=reason,
+                    on_published=on_published,
                 )
             except Exception as exc:
                 failure_id = exc.plugin_id if isinstance(exc, PluginCandidateBuildError) else None
@@ -883,7 +884,9 @@ class PluginRuntimeResource:
             for generation in generations
         )
 
-    def diagnostics(self, plugin_id: str | None = None) -> list[PluginDiagnostic]:
+    def diagnostics(
+        self, plugin_id: str | None = None, *, state: PluginStateDocument | None = None
+    ) -> list[PluginDiagnostic]:
         values = [
             *self._diagnostics,
             *(
@@ -892,7 +895,8 @@ class PluginRuntimeResource:
                 for diagnostic in generation.diagnostics
             ),
         ]
-        state = self.store.read_state()
+        if state is None:
+            state = self.store.read_state()
         observed_ids = (
             [plugin_id]
             if plugin_id is not None
@@ -987,6 +991,7 @@ class PluginRuntimeResource:
         startup: bool = False,
         disable_request: tuple[PluginRuntimeCandidate, ReleasePluginControls | None] | None = None,
         reason: str,
+        on_published: Callable[[], None] | None = None,
     ) -> None:
         """Prepare a complete candidate before committing state and catalog together."""
 
@@ -996,16 +1001,7 @@ class PluginRuntimeResource:
         publishes_state = candidate_state is not expected
         if rebuild_ids or graph is not None:
             # Check the source before running plugin code. Pure catalog edits reach the same CAS.
-            current = self.store.read_state()
-            if current != expected:
-                raise PluginStateConflictError(
-                    "plugin state changed before the activation candidate could build"
-                )
-            candidate_state = (
-                PluginStateDocument.model_validate(candidate_state.model_dump(mode="python"))
-                if publishes_state
-                else current
-            )
+            candidate_state = await run_blocking(self._checked_candidate, expected, candidate_state)
         requested_rebuilds = set(rebuild_ids or ())
         requested_removals = set(remove_ids or ())
         gated_removals = set(close_gate_ids or ())
@@ -1096,52 +1092,63 @@ class PluginRuntimeResource:
                     await self._discard_candidates(discarded)
             if self._closed:
                 raise RuntimeError("plugin runtime closed during candidate preparation")
-            self.store.commit_candidate_state(
-                expected, candidate_state if publishes_state else expected
-            )
 
-            previous = {
-                plugin_id: generation
-                for plugin_id, generation in self._active.items()
-                if plugin_id in requested_removals or plugin_id in build_ids
-            }
-            owned = (*self._active.values(), *self._retired.values())
-            revoke_dependent_generations(
-                owned,
-                {
-                    item.record.generation_id
-                    for item in owned
-                    if item.record.plugin_id in gated_removals
-                },
-            )
-            for generation in candidates.values():
-                if generation.data_store is not None:
-                    generation.data_store.activate()
-                generation.tasks.activate()
-                generation.gate.open()
-            self._active = next_generations
-            for plugin_id in candidates.keys() | requested_removals:
-                self._failed.pop(plugin_id, None)
-            self._publish_catalog(catalog)
-            published = True
-            for generation in previous.values():
-                generation.retiring = True
-                self._retired[generation.record.generation_id] = generation
+            async def publish() -> None:
+                nonlocal published
+                await asyncio.to_thread(
+                    self.store.commit_candidate_state,
+                    expected,
+                    candidate_state if publishes_state else expected,
+                )
 
-            if disable_request is not None:
-                target, release = disable_request
-                self._schedule_control_release(target.plugin_id, target.package_digest, release)
-                for generation in self._retired.values():
-                    if (
-                        generation.record.plugin_id == target.plugin_id
-                        and generation.cleanup is not None
-                        and generation.cleanup.done()
-                    ):
-                        generation.cleanup_error = None
-                        self._schedule_retirement(generation, reason="disable")
+                previous = {
+                    plugin_id: generation
+                    for plugin_id, generation in self._active.items()
+                    if plugin_id in requested_removals or plugin_id in build_ids
+                }
+                owned = (*self._active.values(), *self._retired.values())
+                revoke_dependent_generations(
+                    owned,
+                    {
+                        item.record.generation_id
+                        for item in owned
+                        if item.record.plugin_id in gated_removals
+                    },
+                )
+                for generation in candidates.values():
+                    if generation.data_store is not None:
+                        generation.data_store.activate()
+                    generation.tasks.activate()
+                    generation.gate.open()
+                self._active = next_generations
+                for plugin_id in candidates.keys() | requested_removals:
+                    self._failed.pop(plugin_id, None)
+                for generation in next_generations.values():
+                    if _worker_unavailable(generation):
+                        self._revoke_failed_worker(generation)
+                self._publish_catalog(catalog)
+                published = True
+                if on_published is not None:
+                    on_published()
+                for generation in previous.values():
+                    generation.retiring = True
+                    self._retired[generation.record.generation_id] = generation
+
+                if disable_request is not None:
+                    target, release = disable_request
+                    self._schedule_control_release(target.plugin_id, target.package_digest, release)
+                    for generation in self._retired.values():
+                        if (
+                            generation.record.plugin_id == target.plugin_id
+                            and generation.cleanup is not None
+                            and generation.cleanup.done()
+                        ):
+                            generation.cleanup_error = None
+                            self._schedule_retirement(generation, reason="disable")
+                await self._finish_publication(previous, candidates, graph=graph, reason=reason)
 
             handover = asyncio.create_task(
-                self._finish_publication(previous, candidates, graph=graph, reason=reason),
+                publish(),
                 name="ouro-plugin-publication",
             )
             try:
@@ -1154,6 +1161,18 @@ class PluginRuntimeResource:
             if not published:
                 await self._discard_candidates(tuple(reversed(tuple(candidates.values()))))
             raise
+
+    def _checked_candidate(
+        self, expected: PluginStateDocument, candidate: PluginStateDocument
+    ) -> PluginStateDocument:
+        current = self.store.read_state()
+        if current != expected:
+            raise PluginStateConflictError(
+                "plugin state changed before the activation candidate could build"
+            )
+        if candidate is expected:
+            return current
+        return PluginStateDocument.model_validate(candidate.model_dump(mode="python"))
 
     async def _prepare_generation(
         self,
@@ -1482,13 +1501,16 @@ class PluginRuntimeResource:
             )
         )
         if code == "worker_exit":
-            active.revoke(cancel=True)
-            revoke_dependent_generations(
-                (*self._active.values(), *self._retired.values()),
-                {active.record.generation_id},
-            )
-            if self._active.get(candidate.plugin_id) is active:
-                self._schedule_generation_failure(active)
+            self._revoke_failed_worker(active)
+
+    def _revoke_failed_worker(self, generation: PluginGeneration) -> None:
+        generation.revoke(cancel=True)
+        revoke_dependent_generations(
+            (*self._active.values(), *self._retired.values()),
+            {generation.record.generation_id},
+        )
+        if self._active.get(generation.record.plugin_id) is generation:
+            self._schedule_generation_failure(generation)
 
     def _schedule_generation_failure(self, generation: PluginGeneration) -> None:
         if self._closed or generation.retiring:
@@ -1622,7 +1644,7 @@ class PluginRuntimeResource:
         )
         for plugin_id in activation_order:
             generation = candidates.get(plugin_id)
-            if generation is not None:
+            if generation is not None and generation.gate.is_open:
                 await self._start_generation_services(generation)
 
     async def _start_generation_services(
@@ -1800,7 +1822,7 @@ class PluginRuntimeResource:
                     if declaration.required:
                         resolved_credentials[slot] = credential_slots.resolve(slot)
             if candidate.manifest.runtime.kind == "python-inprocess":
-                active.instance = await load_inprocess_instance(
+                contributions = await prepare_inprocess_instance(
                     active,
                     package_root,
                     data_root=self.store.data_root,
@@ -1834,22 +1856,10 @@ class PluginRuntimeResource:
                     tool_groups=active.tool_groups,
                     scheduler=scheduler,
                 )
-            _validate_instance(active.instance)
-            contributions = await active.instance.prepare()
-            initial_tool_groups: list[ToolGroupPublication] = []
-            if isinstance(contributions, sdk.ContributionSet):
-                initial_tool_groups = [
-                    ToolGroupPublication(group) for group in contributions.tool_groups
-                ]
-                if isinstance(active.instance, WorkerPluginInstance):
-                    initial_tool_groups.extend(active.instance.initial_tool_groups)
-                    active.instance.initial_tool_groups.clear()
-                active.services.prepare(candidate.manifest.exports, contributions.services)
-                contributions = adapt_sdk_contributions(contributions, owner_id=candidate.plugin_id)
+                contributions = await active.instance.prepare()
             else:
-                active.services.prepare(candidate.manifest.exports, ())
-            if not isinstance(contributions, PluginContributions):
-                raise TypeError("plugin prepare() must return SDK ContributionSet")
+                contributions = PluginContributions()
+            active.services.prepare(candidate.manifest.exports, contributions.services)
             contributions.providers = [
                 replace(item, redactor=redactor) for item in contributions.providers
             ]
@@ -1894,8 +1904,8 @@ class PluginRuntimeResource:
             )
             active.contributions = prepared
             if active.tool_groups is not None:
-                active.tool_groups.prepare(initial_tool_groups)
-            elif initial_tool_groups:
+                active.tool_groups.prepare(contributions.tool_groups)
+            elif contributions.tool_groups:
                 raise ValueError("plugin returned undeclared tool groups")
             await active.instance.start()
             if _worker_unavailable(active):
@@ -2111,9 +2121,6 @@ class PluginRuntimeResource:
 
 
 class _DeclarativePluginInstance:
-    async def prepare(self) -> PluginContributions:
-        return PluginContributions()
-
     async def start(self) -> None:
         return None
 
@@ -2124,12 +2131,6 @@ class _DeclarativePluginInstance:
 def _worker_unavailable(generation: PluginGeneration) -> bool:
     instance = generation.instance
     return isinstance(instance, WorkerPluginInstance) and not instance.is_healthy
-
-
-def _validate_instance(instance: object) -> None:
-    for method in ("prepare", "start", "stop"):
-        if not callable(getattr(instance, method, None)):
-            raise TypeError(f"plugin instance does not implement {method}()")
 
 
 def _state_plugin_record(state: PluginStateDocument, plugin_id: str) -> PluginRecord:

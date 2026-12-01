@@ -37,6 +37,7 @@ from ouro.core.session_controls import (
     SessionInputRequest,
 )
 from ouro.core.system_prompts import SystemPromptFragment, SystemPromptRegistration
+from ouro.plugins.contributions.models import CommandBinding
 from ouro.plugins.harness_calls import bind_context_callback, invoke_plugin_callback
 from ouro.plugins.inprocess.policies import (
     _adapt_continuation_policy,
@@ -158,7 +159,9 @@ def _sdk_observation(observation: Observation) -> sdk.Observation:
     raise TypeError(f"unsupported observation: {type(observation).__name__}")
 
 
-def _adapt_command(contribution: sdk.CommandContribution, *, owner_id: str) -> PluginCommand:
+def _adapt_command(
+    contribution: sdk.CommandContribution | CommandBinding, *, owner_id: str
+) -> PluginCommand:
     async def handler(request: PluginCommandRequest) -> PluginCommandResult:
         raw, change = await invoke_plugin_callback(
             contribution.handler,
@@ -210,8 +213,6 @@ def _adapt_command(contribution: sdk.CommandContribution, *, owner_id: str) -> P
 
     return PluginCommand(
         name=contribution.id,
-        description=contribution.description,
-        usage=contribution.usage,
         handler=handler,
         timeout_seconds=contribution.timeout_seconds,
     )

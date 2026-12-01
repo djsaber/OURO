@@ -2,13 +2,16 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Awaitable, Callable, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import replace
 
-from ouro.core.base import new_id
 from ouro.plugins.catalog.bindings import gate_tool
 from ouro.plugins.catalog.gates import GenerationGate
 from ouro.plugins.contributions.binding import bind_execution_contract
-from ouro.plugins.contributions.models import ContributionOwner, PreparedContributionSet
+from ouro.plugins.contributions.models import (
+    ContributionOwner,
+    PreparedContributionSet,
+    ToolGroupPublication,
+)
 from ouro.plugins.contributions.preparation_rules import prepare_tools
 from ouro.plugins.inprocess.contributions import adapt_sdk_contributions
 from ouro.plugins.invocation import current_invocation
@@ -16,13 +19,6 @@ from ouro.plugins.manifest import PluginManifest, ToolContributionSpec
 from ouro.plugins.models import PluginGenerationRecord
 from ouro.sdk.plugins import v7 as sdk
 from ouro.tools.base import Tool
-
-
-@dataclass(frozen=True)
-class ToolGroupPublication:
-    contribution: sdk.ToolGroupContribution
-    registration_id: str = field(default_factory=lambda: new_id("tgp"))
-    on_release: Callable[[], None] | None = None
 
 
 class ToolGroupVersion:

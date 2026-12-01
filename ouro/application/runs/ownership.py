@@ -4,18 +4,27 @@ import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from typing import Protocol
 
 from ouro.core.callbacks import run_blocking
 from ouro.core.cancellation import AbortSignal, settle_owned_tasks
 from ouro.core.errors import SessionBusyError
 from ouro.core.results import RunResult
-from ouro.core.session_ports import SessionLock, SessionStore
+from ouro.core.session_ports import SessionLock
 from ouro.core.state import (
     ACTIVE_RUN_STATUSES,
     RunRecord,
     RunStatus,
     SessionRecord,
 )
+
+
+class RunOwnershipStore(Protocol):
+    def acquire_session_lock(self, session_id: str, run_id: str) -> SessionLock | None: ...
+    def is_session_locked(self, session_id: str) -> bool: ...
+    def load_session_record(self, session_id: str) -> SessionRecord: ...
+    def load_run(self, session_id: str, run_id: str) -> RunRecord: ...
+    def load_run_abort(self, session_id: str, run_id: str) -> RunRecord | None: ...
 
 
 @dataclass
@@ -48,8 +57,8 @@ class RunReservation:
 class RunExecutionOwnership:
     """Own process-local locks and cancellation signals for durable Runs."""
 
-    def __init__(self, store: SessionStore) -> None:
-        self.store = store
+    def __init__(self, store: RunOwnershipStore) -> None:
+        self._store = store
         self._abort_signals: dict[str, AbortSignal] = {}
         self._abort_states: dict[str, tuple[SessionRecord, RunRecord]] = {}
         self._abort_pollers: dict[str, asyncio.Task[None]] = {}
@@ -68,7 +77,7 @@ class RunExecutionOwnership:
         if reservation is not None:
             return reservation.take(session_id, run_id)
         task = asyncio.create_task(
-            asyncio.to_thread(self.store.acquire_session_lock, session_id, run_id)
+            asyncio.to_thread(self._store.acquire_session_lock, session_id, run_id)
         )
         try:
             lock = await asyncio.shield(task)
@@ -110,7 +119,7 @@ class RunExecutionOwnership:
             lock = await self.acquire(session_id, run_id)
             if lock is not None:
                 return lock
-            run = await run_blocking(self.store.load_run, session_id, source_run_id or run_id)
+            run = await run_blocking(self._store.load_run, session_id, source_run_id or run_id)
             if batch_id is not None:
                 if (
                     run.abort_requested
@@ -159,13 +168,13 @@ class RunExecutionOwnership:
         """Wait while cancellation is pending and an execution owner is still present."""
 
         while await run_blocking(self.is_locked, session_id):
-            run = await run_blocking(self.store.load_run, session_id, run_id)
+            run = await run_blocking(self._store.load_run, session_id, run_id)
             if run.status not in ACTIVE_RUN_STATUSES or not run.abort_requested:
                 return
             await asyncio.sleep(poll_interval)
 
     def is_locked(self, session_id: str) -> bool:
-        return self.store.is_session_locked(session_id)
+        return self._store.is_session_locked(session_id)
 
     async def wait_for_run_start(self, session_id: str) -> None:
         """Wait for a competing execution claim to publish its Run or release its lock.
@@ -175,7 +184,7 @@ class RunExecutionOwnership:
         boundary as abort and parked-Run settlement.
         """
         while await run_blocking(self.is_locked, session_id):
-            session = await run_blocking(self.store.load_session_record, session_id)
+            session = await run_blocking(self._store.load_session_record, session_id)
             if session.active_run_id is not None:
                 return
             await asyncio.sleep(0.05)
@@ -235,13 +244,13 @@ class RunExecutionOwnership:
         run_id: str,
     ) -> tuple[SessionRecord, RunRecord] | None:
         try:
-            run = self.store.load_run_abort(session_id, run_id)
+            run = self._store.load_run_abort(session_id, run_id)
         except Exception:  # noqa: BLE001 - abort polling must not break active runs.
             return None
         if run is None:
             return None
         try:
-            return self.store.load_session_record(session_id), run
+            return self._store.load_session_record(session_id), run
         except Exception:  # noqa: BLE001 - abort polling must not break active runs.
             return None
 

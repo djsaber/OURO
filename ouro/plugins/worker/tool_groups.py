@@ -8,8 +8,9 @@ from typing import Any, Protocol
 from pydantic import Field
 
 from ouro.core.base import OuroModel
+from ouro.plugins.contributions.models import ToolGroupPublication
 from ouro.plugins.manifest import ToolContributionSpec
-from ouro.plugins.tool_groups import PluginToolGroups, ToolGroupPublication
+from ouro.plugins.tool_groups import PluginToolGroups
 from ouro.plugins.worker.services import WorkerRequests
 from ouro.sdk.plugins import v7 as sdk
 

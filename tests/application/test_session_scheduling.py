@@ -92,7 +92,7 @@ async def test_session_dispatch_survives_changes_to_the_latest_receipt(
     app = streaming_application(tmp_path, FauxProvider(), backend=backend)
     runtime, supervisor = app.runtime, app.supervisor
     finished, release = asyncio.Event(), asyncio.Event()
-    run = runtime.run_pending_inputs
+    run = runtime.run_start.consume_pending
 
     async def held_run(*args, **kwargs):
         result = await run(*args, **kwargs)
@@ -101,7 +101,7 @@ async def test_session_dispatch_survives_changes_to_the_latest_receipt(
             await release.wait()
         return result
 
-    monkeypatch.setattr(runtime, "run_pending_inputs", held_run)
+    monkeypatch.setattr(runtime.run_start, "consume_pending", held_run)
     try:
         initial = UserInputRequest(prompt="initial")
         first = await supervisor.submit_user_input(initial)
@@ -219,17 +219,17 @@ async def test_follow_up_reenters_shared_execution_capacity(tmp_path):
 
 async def test_continue_consumes_accepted_input_after_preparation_failure(tmp_path, monkeypatch):
     app = streaming_application(tmp_path, FauxProvider())
-    consume = app.runtime.run_pending_inputs
+    consume = app.runtime.run_start.consume_pending
 
     async def fail(*args, **kwargs):
         raise OSError("preparation unavailable")
 
-    monkeypatch.setattr(app.runtime, "run_pending_inputs", fail)
+    monkeypatch.setattr(app.runtime.run_start, "consume_pending", fail)
     try:
         submission = await app.supervisor.submit_user_input(UserInputRequest(prompt="retained"))
         with pytest.raises(OSError, match="preparation unavailable"):
             await submission.wait()
-        monkeypatch.setattr(app.runtime, "run_pending_inputs", consume)
+        monkeypatch.setattr(app.runtime.run_start, "consume_pending", consume)
         handle = await app.supervisor.continue_run(session_id=submission.receipt.session_id)
         result = await app.supervisor.wait(handle)
         assert result.status == "completed"
@@ -315,7 +315,7 @@ async def test_one_by_one_selection_and_commit_read_only_the_selected_input(tmp_
 
         monkeypatch.setattr(app.runtime.store, "load_input", read)
         snapshot = app.runtime.store.load_runtime_session(first.session_id)
-        selected = await app.runtime._pending_queued_inputs(snapshot)
+        selected = await app.runtime.run_start.next_inputs(snapshot.session)
         with app.runtime.store.session_mutation(first.session_id):
             assert app.runtime.queued_inputs.matches_pending(snapshot.session, selected)
         assert reads == [first.queue_id, first.queue_id]

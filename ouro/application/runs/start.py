@@ -13,8 +13,9 @@ from ouro.application.runs.recovery import RunRecoveryService
 from ouro.core.callbacks import run_blocking
 from ouro.core.cancellation import AbortSignal
 from ouro.core.errors import SessionBusyError
+from ouro.core.inputs import QueuedInput
 from ouro.core.results import RunResult
-from ouro.core.session_ports import RuntimeSessionSnapshot
+from ouro.core.session_ports import RuntimeSessionSnapshot, SessionRepository
 from ouro.core.state import RunRecord, SessionRecord
 
 if TYPE_CHECKING:
@@ -33,15 +34,69 @@ class RunStartExecution:
         models: SessionModels,
         driver: RunDriverExecution,
         *,
+        store: SessionRepository,
+        load_units: Callable[[SessionRecord], Awaitable[list[tuple[QueuedInput, ...]]]],
+        start_queued: Callable[
+            [str, list[QueuedInput], Callable[[], None] | None], Awaitable[RunResult]
+        ],
         release_resources: Callable[[str], None],
         finalize: Callable[[RunResult], Awaitable[RunResult]],
     ) -> None:
+        self.store = store
+        self.load_units = load_units
+        self.start_queued = start_queued
         self.ownership = ownership
         self.recovery = recovery
         self.models = models
         self.driver = driver
         self.release_resources = release_resources
         self.finalize = finalize
+
+    async def next_inputs(self, session: SessionRecord) -> list[QueuedInput]:
+        pending_units = await self.load_units(session)
+        if not pending_units:
+            return []
+        if len(pending_units) == 1:
+            return list(pending_units[0])
+        first = pending_units[0][0]
+        compatible_units: list[tuple[QueuedInput, ...]] = []
+        for unit in pending_units:
+            if any(
+                member.driver != first.driver
+                or member.prompt_policy_checked != first.prompt_policy_checked
+                for member in unit
+            ):
+                break
+            compatible_units.append(unit)
+        return [item for unit in compatible_units for item in unit]
+
+    async def consume_pending(
+        self,
+        session_id: str,
+        *,
+        history_epoch: int,
+        on_provider_stream_start: Callable[[], None] | None = None,
+    ) -> RunResult | None:
+        """Execute one current input unit, preserving the native consumption boundary."""
+        while True:
+            snapshot = await run_blocking(self.store.load_runtime_session, session_id)
+            if snapshot.session.history_epoch != history_epoch:
+                return None
+            if maybe_active_run(snapshot.runs, history_epoch=history_epoch) is not None:
+                return None
+            if snapshot.pending_continuation is not None:
+                return None
+            pending = await self.next_inputs(snapshot.session)
+            if not pending:
+                return None
+            try:
+                return await self.start_queued(
+                    session_id,
+                    pending,
+                    on_provider_stream_start,
+                )
+            except QueuedInputSelectionChanged:
+                continue
 
     async def execute(
         self,
@@ -57,7 +112,7 @@ class RunStartExecution:
         continuation_request: SessionContinuationRequest | None = None,
         on_provider_stream_start: Callable[[], None] | None = None,
     ) -> RunResult:
-        store = self.ownership.store
+        store = self.store
         session_id = snapshot.session.session_id
 
         def competing(current: RuntimeSessionSnapshot) -> RunRecord | None:

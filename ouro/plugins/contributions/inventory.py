@@ -58,21 +58,21 @@ from ouro.plugins.lifecycle.generation_resources import (
 )
 from ouro.plugins.manifest import PluginCapability
 from ouro.plugins.worker.adapters import (
-    BACKGROUND_SERVICE_WORKER_ADAPTER,
-    COMMAND_WORKER_ADAPTER,
-    COMPACTION_WORKER_ADAPTER,
-    CONTEXT_WORKER_ADAPTER,
-    CONTINUATION_WORKER_ADAPTER,
-    OBSERVER_WORKER_ADAPTER,
-    PROMPT_POLICY_WORKER_ADAPTER,
-    PROVIDER_WORKER_ADAPTER,
-    RUN_DRIVER_WORKER_ADAPTER,
-    SESSION_CONTROLLER_WORKER_ADAPTER,
-    SYSTEM_PROMPT_WORKER_ADAPTER,
-    TOOL_POLICY_WORKER_ADAPTER,
-    TOOL_WORKER_ADAPTER,
-    TURN_POLICY_WORKER_ADAPTER,
-    WorkerContributionAdapter,
+    WorkerContributionBuilder,
+    worker_background_services,
+    worker_commands,
+    worker_compaction_strategies,
+    worker_context_providers,
+    worker_continuation_policies,
+    worker_observers,
+    worker_prompt_policies,
+    worker_providers,
+    worker_run_drivers,
+    worker_session_controllers,
+    worker_system_prompts,
+    worker_tool_policies,
+    worker_tools,
+    worker_turn_policies,
 )
 
 
@@ -84,7 +84,7 @@ class ContributionTypeAdapter:
     preparation: ContributionPreparationAdapter | None = None
     projection: ContributionProjectionAdapter | None = None
     sdk: SDKContributionAdapter | None = None
-    worker: WorkerContributionAdapter | None = None
+    worker: WorkerContributionBuilder | None = None
     resource: GenerationResourceAdapter | None = None
 
 
@@ -94,56 +94,56 @@ _CONTRIBUTION_TYPE_ADAPTERS: tuple[ContributionTypeAdapter, ...] = (
         PROVIDER_PREPARATION_ADAPTER,
         PROVIDER_PROJECTION_ADAPTER,
         sdk=PROVIDER_SDK_ADAPTER,
-        worker=PROVIDER_WORKER_ADAPTER,
+        worker=worker_providers,
     ),
     ContributionTypeAdapter(
         "run_drivers",
         RUN_DRIVER_PREPARATION_ADAPTER,
         RUN_DRIVER_PROJECTION_ADAPTER,
         sdk=RUN_DRIVER_SDK_ADAPTER,
-        worker=RUN_DRIVER_WORKER_ADAPTER,
+        worker=worker_run_drivers,
     ),
     ContributionTypeAdapter(
         "tools",
         TOOL_PREPARATION_ADAPTER,
         TOOL_PROJECTION_ADAPTER,
         sdk=TOOL_SDK_ADAPTER,
-        worker=TOOL_WORKER_ADAPTER,
+        worker=worker_tools,
     ),
     ContributionTypeAdapter(
         "observers",
         OBSERVER_PREPARATION_ADAPTER,
         OBSERVER_PROJECTION_ADAPTER,
         sdk=OBSERVER_SDK_ADAPTER,
-        worker=OBSERVER_WORKER_ADAPTER,
+        worker=worker_observers,
     ),
     ContributionTypeAdapter(
         "commands",
         COMMAND_PREPARATION_ADAPTER,
         COMMAND_PROJECTION_ADAPTER,
         sdk=COMMAND_SDK_ADAPTER,
-        worker=COMMAND_WORKER_ADAPTER,
+        worker=worker_commands,
     ),
     ContributionTypeAdapter(
         "context_providers",
         CONTEXT_PROVIDERS,
         CONTEXT_PROVIDERS,
         sdk=CONTEXT_SDK_ADAPTER,
-        worker=CONTEXT_WORKER_ADAPTER,
+        worker=worker_context_providers,
     ),
     ContributionTypeAdapter(
         "system_prompt_providers",
         SYSTEM_PROMPT_PROVIDERS,
         SYSTEM_PROMPT_PROVIDERS,
         sdk=SYSTEM_PROMPT_SDK_ADAPTER,
-        worker=SYSTEM_PROMPT_WORKER_ADAPTER,
+        worker=worker_system_prompts,
     ),
     ContributionTypeAdapter(
         "compaction_strategies",
         COMPACTION_PREPARATION_ADAPTER,
         COMPACTION_PROJECTION_ADAPTER,
         sdk=COMPACTION_SDK_ADAPTER,
-        worker=COMPACTION_WORKER_ADAPTER,
+        worker=worker_compaction_strategies,
     ),
     ContributionTypeAdapter(
         "skills",
@@ -159,42 +159,42 @@ _CONTRIBUTION_TYPE_ADAPTERS: tuple[ContributionTypeAdapter, ...] = (
         "background_services",
         BACKGROUND_SERVICE_PREPARATION_ADAPTER,
         sdk=BACKGROUND_SERVICE_SDK_ADAPTER,
-        worker=BACKGROUND_SERVICE_WORKER_ADAPTER,
+        worker=worker_background_services,
     ),
     ContributionTypeAdapter(
         "continuation_policies",
         CONTINUATION_PREPARATION_ADAPTER,
         CONTINUATION_PROJECTION_ADAPTER,
         sdk=CONTINUATION_SDK_ADAPTER,
-        worker=CONTINUATION_WORKER_ADAPTER,
+        worker=worker_continuation_policies,
     ),
     ContributionTypeAdapter(
         "prompt_policies",
         PROMPT_POLICY_PREPARATION_ADAPTER,
         PROMPT_POLICY_PROJECTION_ADAPTER,
         sdk=PROMPT_POLICY_SDK_ADAPTER,
-        worker=PROMPT_POLICY_WORKER_ADAPTER,
+        worker=worker_prompt_policies,
     ),
     ContributionTypeAdapter(
         "turn_policies",
         TURN_POLICY_PREPARATION_ADAPTER,
         TURN_POLICY_PROJECTION_ADAPTER,
         sdk=TURN_POLICY_SDK_ADAPTER,
-        worker=TURN_POLICY_WORKER_ADAPTER,
+        worker=worker_turn_policies,
     ),
     ContributionTypeAdapter(
         "tool_policies",
         TOOL_POLICY_PREPARATION_ADAPTER,
         TOOL_POLICY_PROJECTION_ADAPTER,
         sdk=TOOL_POLICY_SDK_ADAPTER,
-        worker=TOOL_POLICY_WORKER_ADAPTER,
+        worker=worker_tool_policies,
     ),
     ContributionTypeAdapter(
         "session_controllers",
         SESSION_CONTROLLER_PREPARATION_ADAPTER,
         SESSION_CONTROLLER_PROJECTION_ADAPTER,
         sdk=SESSION_CONTROLLER_SDK_ADAPTER,
-        worker=SESSION_CONTROLLER_WORKER_ADAPTER,
+        worker=worker_session_controllers,
     ),
 )
 

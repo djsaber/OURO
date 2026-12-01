@@ -283,6 +283,9 @@ class RuntimeSupervisor:
             raise ValueError("max_concurrency must be positive")
         self.runtime = runtime
         self.store = runtime.store
+        self.inputs = runtime.input_admission
+        self.sessions = runtime.sessions
+        self.run_start = runtime.run_start
         self.max_concurrency = max_concurrency
         self._managed_resources = tuple(managed_resources)
         self._started_resources: list[RuntimeManagedResource] = []
@@ -375,7 +378,7 @@ class RuntimeSupervisor:
         on_session_created: Callable[[SessionRecord], None] | None,
         on_input_accepted: Callable[[], None] | None,
     ) -> UserInputSubmission:
-        receipt, session = await self.runtime.input_admission.accept(request)
+        receipt, session = await self.inputs.accept(request)
         history_epoch = session.history_epoch
         result_run_id = receipt.run_id or (session.active_run_id if request.session_id else None)
         try:
@@ -395,7 +398,7 @@ class RuntimeSupervisor:
         async def result() -> RunResult:
             if result_run_id is not None:
                 return await run_blocking(
-                    self.runtime.sessions.run_result, receipt.session_id, result_run_id
+                    self.sessions.run_result, receipt.session_id, result_run_id
                 )
             current = job
             while current is not None:
@@ -416,19 +419,14 @@ class RuntimeSupervisor:
                 current = await self._dispatch_session(receipt.session_id)
                 if current is None:
                     current = self._jobs_by_session.get(receipt.session_id)
-            return await run_blocking(self._accepted_input_result, receipt)
+            consumed = await run_blocking(
+                self.sessions.input_result, receipt, check_withdrawal=True
+            )
+            if consumed is None:
+                raise PersistenceError("Accepted input has no execution result")
+            return consumed
 
         return UserInputSubmission(receipt=receipt, _result=result)
-
-    def _accepted_input_result(self, receipt: HostInputReceipt) -> RunResult:
-        with self.store.session_read(receipt.session_id):
-            state = self.store.load_input_state(receipt.session_id, receipt.queue_id)
-            if state is not None and state.status in {"cancelled", "withdrawn"}:
-                raise asyncio.CancelledError("Accepted input was cancelled before execution")
-            message = self.store.find_queued_input_message(receipt.session_id, receipt.queue_id)
-            if message is None or message.run_id is None:
-                raise PersistenceError("Accepted input has no execution result")
-            return self.runtime.sessions.run_result(receipt.session_id, message.run_id)
 
     async def submit(
         self,
@@ -442,7 +440,7 @@ class RuntimeSupervisor:
             raise ValueError("run prompt cannot be empty")
         if session_id is None:
             created = await run_blocking(
-                lambda: self.runtime.sessions.create(
+                lambda: self.sessions.create(
                     title=title,
                     current_model=self.runtime.current_model().key,
                 )
@@ -818,7 +816,7 @@ class RuntimeSupervisor:
             return SessionObservation(
                 snapshot,
                 source,
-                sessions=self.runtime.sessions,
+                sessions=self.sessions,
                 read_snapshot=read_snapshot,
                 page_size=page_size,
                 history_anchor=history_anchor,
@@ -884,7 +882,7 @@ class RuntimeSupervisor:
             self._activities[session_id] = initial
         if session_id not in self._event_streams and position is not None:
             stream = SessionEventStream(
-                self.runtime.sessions,
+                self.sessions,
                 session_id,
                 position=position,
                 history_epoch=epoch,
@@ -1312,7 +1310,7 @@ class RuntimeSupervisor:
                     reservation=job.reservation,
                 )
             case _ConsumeInputs(history_epoch):
-                return await self.runtime.run_pending_inputs(
+                return await self.run_start.consume_pending(
                     session_id,
                     history_epoch=history_epoch,
                     on_provider_stream_start=job.provider_stream_started.set,
@@ -1531,7 +1529,7 @@ class RuntimeSupervisor:
         run = self.store.load_run(session_id, selected_run_id) if selected_run_id else None
         batch = load_tool_batch(self.store, run) if run is not None else None
         context = self.store.load_latest_context_header(session_id)
-        context_status = self.runtime.sessions.project_context_status(context) if context else None
+        context_status = self.sessions.project_context_status(context) if context else None
         metrics = context.metrics if context else None
         active_id = session.context_selection.compaction_id
         active = self.store.load_compaction(session_id, active_id) if active_id else None

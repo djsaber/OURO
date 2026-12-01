@@ -420,6 +420,9 @@ class RuntimeService:
             self.run_recovery,
             self.session_models,
             self.driver_execution,
+            store=store,
+            load_units=self._queued_input_units,
+            start_queued=self._run_queued_inputs,
             release_resources=self._release_run_resources,
             finalize=self.run_completion.finish,
         )
@@ -1468,7 +1471,7 @@ class RuntimeService:
                 return RunResult(session=snapshot.session, run=active)
             await self.settle_run_abort(session_id=session_id, run_id=active.run_id)
             snapshot = await run_blocking(self.store.load_runtime_session, session_id)
-        pending = await self._pending_queued_inputs(snapshot)
+        pending = await self.run_start.next_inputs(snapshot.session)
         try:
             if pending:
                 return await self.consume_host_input(
@@ -1916,7 +1919,7 @@ class RuntimeService:
                 raise SessionCommitConflict(
                     "Plugin input batch belongs to withdrawn Session history"
                 )
-            pending = await self._pending_queued_inputs(snapshot)
+            pending = await self.run_start.next_inputs(snapshot.session)
             if not pending:
                 break
             try:
@@ -1971,7 +1974,13 @@ class RuntimeService:
         )
         if result is not None:
             return result
-        return await run_blocking(self._consumed_host_input_result, receipt)
+        result = await run_blocking(self.sessions.input_result, receipt)
+        if result is None:
+            raise PersistenceError(
+                "accepted Host input is missing from queue and canonical history: "
+                f"{receipt.queue_id}"
+            )
+        return result
 
     async def _consume_pending_input(
         self,
@@ -1993,7 +2002,7 @@ class RuntimeService:
                 await self.advance_session(session_id, snapshot.session.history_epoch)
                 return RunResult(session=snapshot.session, run=active)
             try:
-                pending = await self._pending_queued_inputs(snapshot)
+                pending = await self.run_start.next_inputs(snapshot.session)
                 if not pending:
                     return None
                 selected = any(member.queue_id == queue_id for member in pending)
@@ -2008,15 +2017,6 @@ class RuntimeService:
                     return result
             except QueuedInputSelectionChanged:
                 continue
-
-    def _consumed_host_input_result(self, receipt: HostInputReceipt) -> RunResult:
-        with self.store.session_read(receipt.session_id):
-            message = self.store.find_queued_input_message(receipt.session_id, receipt.queue_id)
-            if message is not None and message.run_id is not None:
-                return self.sessions.run_result(receipt.session_id, message.run_id)
-        raise PersistenceError(
-            f"accepted Host input is missing from queue and canonical history: {receipt.queue_id}"
-        )
 
     async def _queue_input_batch(
         self,
@@ -2082,35 +2082,20 @@ class RuntimeService:
         history_epoch: int,
         on_provider_stream_start: Callable[[], None] | None = None,
     ) -> RunResult | None:
-        """Execute one current input unit, preserving the native consumption boundary."""
-        while True:
-            snapshot = await run_blocking(self.store.load_runtime_session, session_id)
-            if snapshot.session.history_epoch != history_epoch:
-                return None
-            if maybe_active_run(snapshot.runs, history_epoch=history_epoch) is not None:
-                return None
-            if snapshot.pending_continuation is not None:
-                return None
-            pending = await self._pending_queued_inputs(snapshot)
-            if not pending:
-                return None
-            try:
-                return await self._run_queued_inputs(
-                    session_id,
-                    pending,
-                    on_provider_stream_start=on_provider_stream_start,
-                )
-            except QueuedInputSelectionChanged:
-                continue
+        return await self.run_start.consume_pending(
+            session_id,
+            history_epoch=history_epoch,
+            on_provider_stream_start=on_provider_stream_start,
+        )
 
     async def _run_queued_inputs(
         self,
         session_id: str,
         inputs: list[QueuedInput],
+        on_provider_stream_start: Callable[[], None] | None = None,
         *,
         direct_first: bool = False,
         continuation_request: SessionContinuationRequest | None = None,
-        on_provider_stream_start: Callable[[], None] | None = None,
     ) -> RunResult:
         if any(item.resource_refs or item.attachments for item in inputs):
             await self.refresh_configuration()
@@ -2138,24 +2123,6 @@ class RuntimeService:
             mode=mode,
             limit=1 if self.queued_input_config.consumption_mode == "one_by_one" else None,
         )
-
-    async def _pending_queued_inputs(self, snapshot: RuntimeSessionSnapshot) -> list[QueuedInput]:
-        pending_units = await self._queued_input_units(snapshot.session)
-        if not pending_units:
-            return []
-        if len(pending_units) == 1:
-            return list(pending_units[0])
-        first = pending_units[0][0]
-        compatible_units: list[tuple[QueuedInput, ...]] = []
-        for unit in pending_units:
-            if any(
-                member.driver != first.driver
-                or member.prompt_policy_checked != first.prompt_policy_checked
-                for member in unit
-            ):
-                break
-            compatible_units.append(unit)
-        return [item for unit in compatible_units for item in unit]
 
     async def _consume_driver_inputs(self, run: RunRecord, turn_id: str) -> list[MessageRecord]:
         session = await run_blocking(self.store.load_session_record, run.session_id)

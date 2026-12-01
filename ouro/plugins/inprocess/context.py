@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 from ouro.core.redaction import SensitiveValueRedactor
 from ouro.plugins.configuration.values import freeze_configuration
 from ouro.plugins.credentials import PluginCredentialBinding, resolve_credential_binding
+from ouro.plugins.inprocess.contributions import adapt_sdk_contributions
 from ouro.plugins.inprocess.loading import load_plugin_factory
 from ouro.plugins.lifecycle.candidates import PluginRuntimeCandidate
 from ouro.plugins.manifest import plugin_module_namespace
@@ -19,6 +20,7 @@ from ouro.plugins.resources import ScopedPluginDataStore
 from ouro.sdk.plugins import v7 as sdk
 
 if TYPE_CHECKING:
+    from ouro.plugins.contributions.models import PluginContributions
     from ouro.plugins.lifecycle.generation import PluginGeneration
     from ouro.plugins.native_ports import PluginNativePorts
 
@@ -111,7 +113,7 @@ class PluginDiagnosticEmitter:
         )
 
 
-async def load_inprocess_instance(
+async def prepare_inprocess_instance(
     active: PluginGeneration,
     package_root: Path,
     *,
@@ -123,8 +125,8 @@ async def load_inprocess_instance(
     processes: sdk.PluginProcesses,
     native: PluginNativePorts,
     scheduler: sdk.PluginScheduler | None,
-) -> object:
-    """Load the factory in its private namespace and bind the generation's SDK context."""
+) -> PluginContributions:
+    """Bind the SDK context and prepare the generation's contributions."""
     candidate = active.candidate
     generation = active.record
     factory = candidate.factory
@@ -171,4 +173,11 @@ async def load_inprocess_instance(
         scheduler=scheduler,
     )
     instance = factory(context)
-    return await instance if inspect.isawaitable(instance) else instance
+    active.instance = await instance if inspect.isawaitable(instance) else instance
+    for method in ("prepare", "start", "stop"):
+        if not callable(getattr(active.instance, method, None)):
+            raise TypeError(f"plugin instance does not implement {method}()")
+    declared = await active.instance.prepare()
+    if not isinstance(declared, sdk.ContributionSet):
+        raise TypeError("plugin prepare() must return SDK ContributionSet")
+    return adapt_sdk_contributions(declared, owner_id=candidate.plugin_id)

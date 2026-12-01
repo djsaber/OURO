@@ -4,7 +4,7 @@
 
 ### TUI 产品化增强
 
-TUI 的待办集中在真实终端验收、持续负载下的响应性和发布级交互体验。响应门槛见[性能规格](../specs/performance.md#io-所有权与响应性验证)。
+TUI 的待办集中在真实终端验收、持续负载下的响应性和发布级交互体验。Windows headless 下仍需验收 SQLite 的循环延迟 P99（≤ 16 ms）和 Files、SQLite 的最大循环延迟（≤ 32 ms）。[性能规格](../specs/performance.md#io-所有权与响应性验证) · [配对实测](archive/2026-12-01-core-boundaries.md#sqlite-交互尾延迟)
 
 范围：
 

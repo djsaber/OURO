@@ -3756,6 +3756,28 @@ async def test_builtin_contract_participates_in_dependency_lock(tmp_path) -> Non
 
 
 @pytest.mark.asyncio
+async def test_inprocess_prepare_requires_sdk_contributions_and_stops_rejected_instance(tmp_path):
+    stopped = []
+
+    class Plugin(_EmptyBuiltinPlugin):
+        async def prepare(self):
+            return PluginContributions()
+
+        async def stop(self, reason, deadline):
+            stopped.append(reason)
+
+    definition = _builtin_plugin(tmp_path / "builtin", plugin_id="dev.ouro.builtin")
+    plugins = BuiltinPluginRegistry((replace(definition, factory=lambda _context: Plugin()),))
+    runtime, *_ = _runtime(tmp_path / "home", builtin_plugins=plugins)
+    try:
+        assert await runtime.enable(definition.plugin_id) == "failed"
+        assert any("SDK ContributionSet" in item.message for item in runtime.diagnostics())
+        assert not runtime.catalog().generations
+        assert stopped == ["startup_failed"]
+    finally:
+        await runtime.close()
+
+
 async def test_builtin_plugin_uses_generation_lifecycle_and_persisted_override(tmp_path) -> None:
     home = tmp_path / "home"
     definition = _builtin_plugin(

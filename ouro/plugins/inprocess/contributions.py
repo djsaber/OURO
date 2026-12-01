@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from ouro.plugins.contributions.models import PluginContributions
+from ouro.plugins.contributions.models import PluginContributions, ToolGroupPublication
 from ouro.sdk.plugins import v7 as sdk
 
 
@@ -11,7 +11,10 @@ def adapt_sdk_contributions(
 ) -> PluginContributions:
     from ouro.plugins.contributions.inventory import contribution_type_adapters
 
-    adapted = PluginContributions()
+    adapted = PluginContributions(
+        services=contributions.services,
+        tool_groups=[ToolGroupPublication(group) for group in contributions.tool_groups],
+    )
     for contribution_type in contribution_type_adapters():
         adapter = contribution_type.sdk
         if adapter is None:

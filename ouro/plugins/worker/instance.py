@@ -11,8 +11,9 @@ from typing import Any
 from pydantic_core import to_jsonable_python
 
 from ouro.core.callbacks import CallbackCancelled
+from ouro.plugins.contributions.models import PluginContributions
 from ouro.plugins.manifest import PLUGIN_API_VERSION, PluginManifest
-from ouro.plugins.tool_groups import PluginToolGroups, ToolGroupPublication
+from ouro.plugins.tool_groups import PluginToolGroups
 from ouro.plugins.worker.client import JsonRpcWorkerClient
 from ouro.plugins.worker.codec import (
     WorkerProtocolError,
@@ -102,7 +103,6 @@ class WorkerPluginInstance:
             if tool_groups is not None
             else None
         )
-        self.initial_tool_groups: list[ToolGroupPublication] = []
         self.scheduler_bridge = WorkerSchedulerBridge(scheduler) if scheduler is not None else None
         self.client.request_handler = self._host_request
         self._initialized = False
@@ -137,7 +137,7 @@ class WorkerPluginInstance:
     def is_healthy(self) -> bool:
         return self._initialized and self.client.is_healthy
 
-    async def prepare(self) -> sdk.ContributionSet:
+    async def prepare(self) -> PluginContributions:
         from ouro.plugins.contributions.inventory import contribution_type_adapters
 
         contribution_types = contribution_type_adapters()
@@ -190,20 +190,22 @@ class WorkerPluginInstance:
         raw = self._result(raw, "contributions.prepare", _decode_worker_contributions)
         available = _worker_contribution_ids(raw)
         _validate_worker_declarations(self.manifest, available)
-        contributions = sdk.ContributionSet()
+        contributions = PluginContributions()
         if self.tool_group_bridge is not None:
-            self.initial_tool_groups = self.tool_group_bridge.prepare(raw.get("tool_groups", {}))
+            contributions.tool_groups = self.tool_group_bridge.prepare(raw.get("tool_groups", {}))
         if self.service_bridge is not None:
             contributions.services = self.service_bridge.contributions(self.manifest.exports)
         for contribution_type in contribution_types:
-            adapter = contribution_type.worker
-            if adapter is None:
+            build = contribution_type.worker
+            if build is None:
                 continue
-            setattr(
-                contributions,
-                adapter.attribute,
-                adapter.prepare(self, raw, available),
-            )
+            adapter = contribution_type.sdk
+            assert adapter is not None
+            values = [
+                adapter.adapt(item, owner_id=self.manifest.plugin_id)
+                for item in build(self, raw, available)
+            ]
+            setattr(contributions, adapter.attribute, values)
         return contributions
 
     async def start(self) -> None:

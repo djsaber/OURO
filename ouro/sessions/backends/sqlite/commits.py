@@ -16,7 +16,7 @@ from ouro.core.session_commits import (
     SessionCommitResult,
     prepare_session_commit,
 )
-from ouro.core.state import ACTIVE_RUN_STATUSES, SessionRecord
+from ouro.core.state import SessionRecord
 from ouro.core.tool_facts import ToolCallFacts, ToolOutcomeRecord
 from ouro.sessions.backends.sqlite.messages import truncate_messages, write_messages
 from ouro.sessions.sqlite_compactions import (
@@ -184,21 +184,12 @@ class SQLiteSessionCommits:
                 )
         input_states = read_commit_input_states(connection, request, current, withdrawn_inputs)
         current_request = None
-        if (
-            request.request_header is not None
-            or any(run.status not in ACTIVE_RUN_STATUSES for run in request.runs)
-            or any(
-                step.message is not None and step.message.run_message_kind == "assistant_response"
-                for step in request.steps
-            )
-        ):
-            if request.request_header is not None and (
-                request.request_manifest is not None
-                or request.request_header.purpose == "compaction"
-            ):
+        source = request.current_request_source()
+        if source is not None:
+            if isinstance(source, ModelRequestHeader):
                 row = connection.execute(
                     "SELECT payload FROM request_headers WHERE session_id = ? AND context_id = ?",
-                    (session_id, request.request_header.context_id),
+                    (session_id, source.context_id),
                 ).fetchone()
             else:
                 row = connection.execute(

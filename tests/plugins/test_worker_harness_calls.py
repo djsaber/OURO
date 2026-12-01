@@ -65,8 +65,8 @@ for line in sys.stdin:
         diagnostic=lambda *_args: None,
     )
     try:
-        contributions = await instance.prepare()
-        yield instance, contributions.tools[0].handler, manifest.plugin_id
+        await instance.prepare()
+        yield instance, instance._tool_handler("echo"), manifest.plugin_id
     finally:
         await instance.stop("shutdown", 0)
 

@@ -70,7 +70,7 @@ async def state_tool(tmp_path, request):
     )
     try:
         contributions = await worker.prepare()
-        tool = adapt_sdk_contributions(contributions, owner_id=manifest.plugin_id).tools[0]
+        tool = contributions.tools[0]
         yield tool, manifest.plugin_id, {"value": "verify"}, {"calls": 1, "last_value": "verify"}
     finally:
         await worker.stop("shutdown", 0)

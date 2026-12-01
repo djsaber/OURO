@@ -14,6 +14,7 @@ from pydantic import Field
 from ouro.core.agents import DelegationRecord
 from ouro.core.base import OuroModel
 from ouro.core.compaction import CompactionRecord, plan_compaction_withdrawal
+from ouro.core.context_snapshots import ModelRequestHeader
 from ouro.core.errors import PersistenceError
 from ouro.core.harness import HarnessVersion
 from ouro.core.message_frames import MessageTruncation
@@ -29,7 +30,7 @@ from ouro.core.session_commits import (
     SessionCommitResult,
     prepare_session_commit,
 )
-from ouro.core.state import ACTIVE_RUN_STATUSES, RunRecord, SessionRecord
+from ouro.core.state import RunRecord, SessionRecord
 from ouro.core.tool_facts import ToolCallFacts, ToolOutcomeRecord
 from ouro.local_io import read_text_atomic, write_model_atomic
 from ouro.sessions.backends.files.compactions import (
@@ -249,23 +250,13 @@ class FileSessionCommits:
             if request.request_manifest is not None
             else None
         )
-        current_request = (
-            read_request_header(connection, session_id, request.request_header.context_id)
-            if request.request_header is not None
-            and (
-                request.request_manifest is not None
-                or request.request_header.purpose == "compaction"
-            )
-            else read_latest_header(connection, session_id)
-            if request.request_header is not None
-            or truncation is not None
-            or any(run.status not in ACTIVE_RUN_STATUSES for run in request.runs)
-            or any(
-                step.message is not None and step.message.run_message_kind == "assistant_response"
-                for step in request.steps
-            )
-            else None
-        )
+        source = request.current_request_source()
+        if isinstance(source, ModelRequestHeader):
+            current_request = read_request_header(connection, session_id, source.context_id)
+        elif source == "latest" or truncation is not None:
+            current_request = read_latest_header(connection, session_id)
+        else:
+            current_request = None
         tool_facts, message_resources = prepare_commit_facts(connection, request, current)
         pending_runs = (
             tuple(read_pending_runs(connection, session_id, current.history_epoch))

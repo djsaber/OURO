@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
-from typing import Literal, Protocol
+from typing import TYPE_CHECKING, Literal, Protocol
 
+from ouro.core.base import new_id
 from ouro.core.compaction import CompactionStrategy
 from ouro.core.context_providers import ContextProviderRegistration
 from ouro.core.continuations import ContinuationPolicyRegistration
@@ -21,6 +22,23 @@ from ouro.plugins.providers import ProviderRegistration
 from ouro.plugins.registry import PluginCommand
 from ouro.skills import SkillMetadata
 from ouro.tools import Tool
+
+if TYPE_CHECKING:
+    from ouro.sdk.plugins import v7 as sdk
+
+
+@dataclass(frozen=True)
+class CommandBinding:
+    id: str
+    handler: sdk.CommandHandler
+    timeout_seconds: float = 5.0
+
+
+@dataclass(frozen=True)
+class ToolGroupPublication:
+    contribution: sdk.ToolGroupContribution
+    registration_id: str = field(default_factory=lambda: new_id("tgp"))
+    on_release: Callable[[], None] | None = None
 
 
 class BackgroundService(Protocol):
@@ -55,6 +73,8 @@ class PluginContributions:
     tools: list[Tool] = field(default_factory=list)
     observers: list[ObserverRegistration] = field(default_factory=list)
     commands: list[PluginCommand] = field(default_factory=list)
+    services: list[sdk.ServiceContribution] = field(default_factory=list)
+    tool_groups: list[ToolGroupPublication] = field(default_factory=list)
     context_providers: list[ContextProviderRegistration] = field(default_factory=list)
     system_prompt_providers: list[SystemPromptRegistration] = field(default_factory=list)
     compaction_strategies: list[CompactionStrategy] = field(default_factory=list)

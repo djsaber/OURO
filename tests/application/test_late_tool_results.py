@@ -246,7 +246,7 @@ async def test_worker_late_result_survives_revocation_without_reverse_call_autho
     app = execution = None
     try:
         contributions = await worker.prepare()
-        tool = adapt_sdk_contributions(contributions, owner_id=manifest.plugin_id).tools[0]
+        tool = contributions.tools[0]
         effect_file = tmp_path / "worker-effect.txt"
         app = runtime(store, tool, {"effect_file": str(effect_file), "asynchronous": asynchronous})
         session = SessionRecord()

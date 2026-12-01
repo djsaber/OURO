@@ -11,6 +11,7 @@ from pydantic import ConfigDict, Field, field_serializer, field_validator, model
 
 from ouro import __version__
 from ouro.core.base import Metadata, MetadataField, OuroModel, utc_now
+from ouro.core.errors import PersistenceError
 from ouro.core.plugin_contracts import PluginClass as PluginClass
 from ouro.plugins.configuration.values import (
     configuration_dict,
@@ -26,6 +27,14 @@ from ouro.plugins.manifest import PluginManifest, PluginRuntimeKind, PluginStatu
 
 PluginSourceKind = Literal["local", "git", "archive"]
 DiagnosticSeverity = Literal["info", "warning", "error"]
+
+
+class PluginStoreError(PersistenceError):
+    pass
+
+
+class PluginStateConflictError(PluginStoreError):
+    pass
 
 
 class PluginProvenance(OuroModel):

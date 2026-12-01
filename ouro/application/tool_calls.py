@@ -66,8 +66,9 @@ from ouro.core.tools import (
     ToolResultFeedback,
     ToolResultValue,
 )
-from ouro.tools import ToolBatchExecutor, ToolExecutionContext, ToolExecutor, ToolRegistry
+from ouro.tools import ToolExecutionContext, ToolExecutor, ToolRegistry
 from ouro.tools.base import ToolExecutionAborted, ToolExecutionInterrupted
+from ouro.tools.batch_executor import schedule_tool_calls
 
 _JSON_VALUE_ADAPTER: TypeAdapter[JsonValue] = TypeAdapter(JsonValue)
 _AFK_RESOLVER_ID = "ouro.afk"
@@ -121,7 +122,6 @@ class ToolCallCoordinator:
         refresh_controls: Callable[[SessionControlState], str | None] | None = None,
     ) -> None:
         self.executor = executor
-        self.batch_executor = ToolBatchExecutor(executor)
         self.registry = registry
         self.events = events
         self.runs = runs
@@ -333,7 +333,6 @@ class ToolCallCoordinator:
         positions = {call.request.id: index for index, call in enumerate(batch.calls)}
         checkpoint_lock = asyncio.Lock()
         aborted_events: list[EventRecord] = []
-        resumed_harness: dict[str, HarnessCallSnapshot] = {}
         execution_started_at: dict[str, tuple[datetime, float]] = {}
 
         def current_call(tool_call_id: str) -> ToolBatchCall:
@@ -343,29 +342,6 @@ class ToolCallCoordinator:
             calls = checkpoint_batch.calls.copy()
             calls[positions[call.request.id]] = call
             return checkpoint_batch.model_copy(update={"calls": calls, "updated_at": utc_now()})
-
-        async def recheck_before_execute(
-            invocation: ToolInvocation,
-        ) -> ToolExecutionOutcome:
-            call = current_call(invocation.tool_call_id)
-            current, prepared = await self._prepare_call(
-                session=session,
-                run=run,
-                invocation=invocation,
-                phase="execution_boundary",
-                approved=call.approved,
-            )
-            if prepared.status == "approval_required" and current.interaction_mode == "unattended":
-                return _interaction_error_outcome(
-                    prepared.invocation,
-                    error_type="ApprovalUnavailable",
-                    error_message=(
-                        "tool permission tightened before execution while the Session "
-                        "was unattended"
-                    ),
-                    structured={"policy_reason": prepared.invocation.tool_policy_reason},
-                )
-            return prepared
 
         async def checkpoint_started(invocation: ToolInvocation) -> None:
             nonlocal checkpoint_batch
@@ -399,117 +375,10 @@ class ToolCallCoordinator:
                 ),
             )
 
-        def outcome_events(
-            completed_call: ToolBatchCall, outcome: ToolExecutionOutcome
-        ) -> tuple[EventRecord, ...]:
-            pending_events: list[EventRecord] = []
-            resolution = completed_call.input_resolution
-            if isinstance(resolution, UnattendedResolution):
-                pending_events.append(
-                    EventRecord(
-                        session_id=session.session_id,
-                        run_id=run.run_id,
-                        event_type="ask_user_resolved",
-                        payload={
-                            "batch_id": batch.batch_id,
-                            "turn_id": batch.turn_id,
-                            "tool_call_id": completed_call.request.id,
-                            "tool_call_status": completed_call.status,
-                            "resolution": resolution.model_dump(mode="json"),
-                            "resolved_by": resolution.resolved_by,
-                            "resolver_id": resolution.resolver_id,
-                        },
-                    )
-                )
-            if outcome.status == "approval_required":
-                assert completed_call.approval is not None
-                pending_events.append(
-                    EventRecord(
-                        session_id=session.session_id,
-                        run_id=run.run_id,
-                        event_type="approval_requested",
-                        payload={
-                            "batch_id": batch.batch_id,
-                            "turn_id": batch.turn_id,
-                            "approval_id": completed_call.approval.approval_id,
-                            "tool_call_id": completed_call.request.id,
-                            "tool_name": completed_call.request.name,
-                        },
-                    )
-                )
-            elif outcome.status == "waiting_user":
-                assert completed_call.input_request is not None
-                pending_events.append(
-                    EventRecord(
-                        session_id=session.session_id,
-                        run_id=run.run_id,
-                        event_type="ask_user_requested",
-                        payload={
-                            "batch_id": batch.batch_id,
-                            "turn_id": batch.turn_id,
-                            "tool_call_id": completed_call.request.id,
-                            "tool_name": completed_call.request.name,
-                            "input_revision": completed_call.input_revision,
-                            "request": completed_call.input_request.data,
-                            "source_index": completed_call.request.source_index,
-                            **_interaction_tool_identity(completed_call.invocation),
-                        },
-                    )
-                )
-            elif outcome.status == "waiting_child":
-                assert completed_call.agent_wait is not None
-                pending_events.append(
-                    EventRecord(
-                        session_id=session.session_id,
-                        run_id=run.run_id,
-                        event_type="agent_wait_requested",
-                        payload={
-                            "batch_id": batch.batch_id,
-                            "turn_id": batch.turn_id,
-                            "tool_call_id": completed_call.request.id,
-                            "wait_id": completed_call.agent_wait.wait_id,
-                            "delegation_id": completed_call.agent_wait.delegation_id,
-                        },
-                    )
-                )
-            elif completed_call.result is not None:
-                result = completed_call.result
-                pending_events.append(
-                    EventRecord(
-                        session_id=session.session_id,
-                        run_id=run.run_id,
-                        event_type="tool_call_completed",
-                        payload={
-                            "batch_id": batch.batch_id,
-                            "turn_id": batch.turn_id,
-                            "tool_call_id": result.tool_call_id,
-                            "tool_name": result.tool_name,
-                            "status": completed_call.status,
-                            "is_error": result.is_error,
-                            "started_at": result.started_at.isoformat()
-                            if result.started_at is not None
-                            else None,
-                            "ended_at": result.ended_at.isoformat()
-                            if result.ended_at is not None
-                            else None,
-                            "result_data": result.structured,
-                            "source_index": completed_call.request.source_index,
-                            "outcome_attempt": None
-                            if completed_call.status == "unknown_outcome"
-                            else completed_call.attempt,
-                            "feedback": completed_call.feedback.model_dump(mode="json")
-                            if completed_call.feedback
-                            else None,
-                        },
-                    )
-                )
-            return tuple(pending_events)
-
-        async def checkpoint_outcome(outcome: ToolExecutionOutcome) -> None:
+        async def checkpoint_outcome(
+            outcome: ToolExecutionOutcome, call_harness: HarnessCallSnapshot | None
+        ) -> None:
             nonlocal checkpoint_batch
-            call_harness = resumed_harness.pop(
-                outcome.invocation.tool_call_id, execution_context.harness
-            )
             outcome = await self._apply_agent_control(
                 outcome,
                 identity=head.identity(run.run_id, outcome.invocation.tool_call_id),
@@ -543,7 +412,9 @@ class ToolCallCoordinator:
                     attempt=observed_call.attempt,
                     invocation=outcome.invocation,
                     result=outcome.result,
-                    events=outcome_events(settled, outcome) if settled is not None else (),
+                    events=_outcome_events(run, batch, settled, outcome)
+                    if settled is not None
+                    else (),
                 )
                 if observation_events is None:
                     raise SessionBusyError("tool result belongs to an inactive execution")
@@ -559,7 +430,7 @@ class ToolCallCoordinator:
                 item = current_call(outcome.invocation.tool_call_id)
                 completed_call = item.with_outcome(outcome)
                 checkpoint_batch = replace_call(completed_call)
-                pending_events = outcome_events(completed_call, outcome)
+                pending_events = _outcome_events(run, batch, completed_call, outcome)
                 try:
                     _, _, checkpoint_batch, committed_events = await run_blocking(
                         self.runs.save_batch_state,
@@ -582,13 +453,13 @@ class ToolCallCoordinator:
                         if event.event_type == "tool_call_completed"
                     )
 
-        async def resolve_outcome(outcome: ToolExecutionOutcome) -> ToolExecutionOutcome:
+        async def resolve_question(
+            outcome: ToolExecutionOutcome,
+        ) -> tuple[ToolExecutionOutcome, HarnessCallSnapshot | None]:
             nonlocal checkpoint_batch
-            if outcome.status != "waiting_user":
-                return outcome
             current = await run_blocking(self.runs.store.load_session_record, session.session_id)
             if current.interaction_mode != "unattended":
-                return outcome
+                return outcome, execution_context.harness
             request = outcome.input_request
             if request is None:
                 raise ValueError("waiting tool outcome has no input request")
@@ -644,8 +515,7 @@ class ToolCallCoordinator:
                     run=run,
                     usage_service=self.runs.usage_service,
                 )
-                resumed_harness[outcome.invocation.tool_call_id] = resume_harness
-            return await self._resume_input(
+            resumed = await self._resume_input(
                 resolving_call,
                 resolution=resolution,
                 session=current,
@@ -653,6 +523,41 @@ class ToolCallCoordinator:
                 on_start=checkpoint_started,
                 context=replace(execution_context, harness=resume_harness),
             )
+
+            return resumed, resume_harness
+
+        async def execute_one(
+            invocation: ToolInvocation,
+        ) -> ToolExecutionOutcome:
+            call = current_call(invocation.tool_call_id)
+            current, outcome = await self._prepare_call(
+                session=session,
+                run=run,
+                invocation=invocation,
+                phase="execution_boundary",
+                approved=call.approved,
+            )
+            if outcome.status == "approval_required" and current.interaction_mode == "unattended":
+                outcome = _interaction_error_outcome(
+                    outcome.invocation,
+                    error_type="ApprovalUnavailable",
+                    error_message=(
+                        "tool permission tightened before execution while the Session "
+                        "was unattended"
+                    ),
+                    structured={"policy_reason": outcome.invocation.tool_policy_reason},
+                )
+            elif outcome.status == "ready":
+                if not abort_signal.is_aborted():
+                    await checkpoint_started(outcome.invocation)
+                outcome = await self.executor.execute_prepared(
+                    outcome.invocation, signal=abort_signal, context=execution_context
+                )
+            harness = execution_context.harness
+            if outcome.status == "waiting_user":
+                outcome, harness = await resolve_question(outcome)
+            await checkpoint_outcome(outcome, harness)
+            return outcome
 
         if ready_invocations:
             execution_context = ToolExecutionContext(
@@ -668,16 +573,12 @@ class ToolCallCoordinator:
                 workspace=session.workspace or self.default_workspace,
                 max_output_chars=self.execution_config.max_output_chars,
             )
-            await self.batch_executor.execute(
+            await schedule_tool_calls(
                 ready_invocations,
+                execute_one,
                 mode=batch.execution_mode,
                 max_concurrency=batch.max_concurrency,
                 signal=abort_signal,
-                context=execution_context,
-                pre_execute=recheck_before_execute,
-                resolve_outcome=resolve_outcome,
-                on_start=checkpoint_started,
-                on_outcome=checkpoint_outcome,
             )
         if abort_signal.is_aborted():
             aborted_batch = checkpoint_batch.model_copy(
@@ -1382,6 +1283,74 @@ class ToolCallCoordinator:
             if definition.batch_behavior == "exclusive":
                 exclusive.append(call.name)
         return list(dict.fromkeys(exclusive))
+
+
+def _outcome_events(
+    run: RunRecord, batch: ToolCallBatchRecord, call: ToolBatchCall, outcome: ToolExecutionOutcome
+) -> tuple[EventRecord, ...]:
+    events: list[EventRecord] = []
+
+    def emit(event_type: str, **payload: object) -> None:
+        events.append(
+            EventRecord(
+                session_id=run.session_id,
+                run_id=run.run_id,
+                event_type=event_type,
+                payload={
+                    "batch_id": batch.batch_id,
+                    "turn_id": batch.turn_id,
+                    "tool_call_id": call.request.id,
+                    **payload,
+                },
+            )
+        )
+
+    resolution = call.input_resolution
+    if isinstance(resolution, UnattendedResolution):
+        emit(
+            "ask_user_resolved",
+            tool_call_status=call.status,
+            resolution=resolution.model_dump(mode="json"),
+            resolved_by=resolution.resolved_by,
+            resolver_id=resolution.resolver_id,
+        )
+    if outcome.status == "approval_required":
+        assert call.approval is not None
+        emit(
+            "approval_requested", approval_id=call.approval.approval_id, tool_name=call.request.name
+        )
+    elif outcome.status == "waiting_user":
+        assert call.input_request is not None
+        emit(
+            "ask_user_requested",
+            tool_name=call.request.name,
+            input_revision=call.input_revision,
+            request=call.input_request.data,
+            source_index=call.request.source_index,
+            **_interaction_tool_identity(call.invocation),
+        )
+    elif outcome.status == "waiting_child":
+        assert call.agent_wait is not None
+        emit(
+            "agent_wait_requested",
+            wait_id=call.agent_wait.wait_id,
+            delegation_id=call.agent_wait.delegation_id,
+        )
+    elif (result := call.result) is not None:
+        emit(
+            "tool_call_completed",
+            tool_call_id=result.tool_call_id,
+            tool_name=result.tool_name,
+            status=call.status,
+            is_error=result.is_error,
+            started_at=result.started_at.isoformat() if result.started_at else None,
+            ended_at=result.ended_at.isoformat() if result.ended_at else None,
+            result_data=result.structured,
+            source_index=call.request.source_index,
+            outcome_attempt=None if call.status == "unknown_outcome" else call.attempt,
+            feedback=call.feedback.model_dump(mode="json") if call.feedback else None,
+        )
+    return tuple(events)
 
 
 def _tool_input_result_content(answer: object) -> str:

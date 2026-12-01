@@ -10,25 +10,24 @@ from tempfile import NamedTemporaryFile
 from uuid import uuid4
 
 from ouro.core.base import utc_now
-from ouro.core.errors import PersistenceError
 from ouro.local_locks import FileAccessLock, FileMutationLock
 from ouro.local_permissions import restrict_to_user
+from ouro.plugins.configuration.schema import ConfigurationSchema
 from ouro.plugins.installation.package import (
     PackageLimits,
     ValidatedPluginPackage,
+    load_configuration_schema,
     validate_package_tree,
 )
 from ouro.plugins.installation.paths import ignore_plugin_caches
 from ouro.plugins.manifest import validate_plugin_id
-from ouro.plugins.models import PluginAuditEvent, PluginStateDocument
-
-
-class PluginStoreError(PersistenceError):
-    pass
-
-
-class PluginStateConflictError(PluginStoreError):
-    pass
+from ouro.plugins.models import (
+    InstalledPlugin,
+    PluginAuditEvent,
+    PluginStateConflictError,
+    PluginStateDocument,
+    PluginStoreError,
+)
 
 
 class PluginStateFormatError(PluginStoreError):
@@ -72,6 +71,11 @@ class PluginPackageStore:
 
     def package_path(self, plugin_id: str, package_digest: str) -> Path:
         return self.store_root / plugin_id / package_digest
+
+    def configuration_schema(self, installed: InstalledPlugin) -> ConfigurationSchema | None:
+        return load_configuration_schema(
+            self.package_path(installed.plugin_id, installed.package_digest), installed.manifest
+        )
 
     def verify_package(self, plugin_id: str, package_digest: str) -> Path:
         """Verify immutable package bytes immediately before they are trusted."""
@@ -205,7 +209,6 @@ class PluginPackageStore:
             return committed
 
     def append_audit(self, event: PluginAuditEvent) -> None:
-        self.initialize()
         try:
             with FileMutationLock(self.lock_root / "audit-mutations.lock"):
                 with self.audit_path.open("a", encoding="utf-8") as stream:

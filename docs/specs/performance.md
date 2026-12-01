@@ -124,6 +124,7 @@ Files 使用对应 Session 锁维护读取寿命，避免同时删除资源留�
   的 durable mutation 不得在事件循环线程执行；
 - 不使用全局单线程 executor。不同 Session 可以由默认 worker pool 并行，顺序与排他性仍由 Session/SQLite 的既有锁
   和事务定义；“同一 worker”只约束一次完整操作；
+- 插件配置保存的状态与 schema 读取、条件写入、文件锁等待和审计在工作线程执行。活动代次由宿主事件循环发布，其他会话的输入和取消可在锁等待期间继续处理。
 - caller cancellation 不能遗弃仍持锁或正在修改 durable state 的线程。worker 必须先 settle，随后再向 caller 传播
   cancellation；
 - 在线通知在事实提交成功后由事件循环按序发布，不永久保存。

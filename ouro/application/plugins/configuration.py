@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Literal, cast
+from typing import Literal, Protocol, cast
 
 from pydantic import JsonValue
 
@@ -12,22 +13,34 @@ from ouro.application.contracts.plugin_configuration import (
     PluginConfigurationView,
     PluginCredentialSlotView,
 )
+from ouro.core.callbacks import run_blocking
 from ouro.plugins.configuration.schema import ConfigurationIssue, ConfigurationSchema
 from ouro.plugins.configuration.service import credential_binding_issues, declared_credential_slots
 from ouro.plugins.credentials import PluginCredentialBinding
-from ouro.plugins.installation.package import load_configuration_schema
 from ouro.plugins.installation.paths import PluginPackageError
-from ouro.plugins.installation.store import PluginPackageStore, PluginStateConflictError
-from ouro.plugins.lifecycle.readiness import plugin_install_readiness
-from ouro.plugins.lifecycle.runtime import PluginRuntimeResource
+from ouro.plugins.manifest import PluginStatus
 from ouro.plugins.models import (
     InstalledPlugin,
     PluginAuditEvent,
     PluginConfigurationRevision,
+    PluginDiagnostic,
     PluginRecord,
+    PluginStateConflictError,
     PluginStateDocument,
     create_configuration_revision,
 )
+
+
+class ConfigurationStore(Protocol):
+    def read_state(self) -> PluginStateDocument: ...
+
+    def configuration_schema(self, installed: InstalledPlugin) -> ConfigurationSchema | None: ...
+
+    def commit_candidate_state(
+        self, expected: PluginStateDocument, candidate: PluginStateDocument
+    ) -> PluginStateDocument: ...
+
+    def append_audit(self, event: PluginAuditEvent) -> None: ...
 
 
 class PluginConfigurationValidationError(PluginPackageError):
@@ -59,8 +72,10 @@ class _ConfigurationTarget:
         return self.record.activation.selected_digest == self.installed.package_digest
 
     @property
-    def requires_runtime(self) -> bool:
-        return self.selected and self.record.activation.desired_enabled
+    def change_scope(self) -> Literal["current_host", "stored"]:
+        return (
+            "current_host" if self.selected and self.record.activation.desired_enabled else "stored"
+        )
 
     @property
     def version(self) -> int | None:
@@ -84,13 +99,34 @@ class _ConfigurationTarget:
             )
         return issues
 
+    def prepare_revision(
+        self, draft: PluginConfigurationCandidate
+    ) -> tuple[PluginConfigurationRevision, tuple[ConfigurationIssue, ...]]:
+        if self.schema is not None:
+            draft.values = cast(dict[str, JsonValue], self.schema.normalize(draft.values))
+        values = cast(dict[str, object], draft.values)
+        issues = self.issues(values, draft.credential_refs)
+        revision = create_configuration_revision(
+            values=values, credential_refs=draft.credential_refs, schema_version=self.version
+        )
+        return revision, issues
+
 
 class PluginConfigurationService:
     """Accept full, version-bound drafts through the existing activation transaction."""
 
-    def __init__(self, store: PluginPackageStore, runtime: PluginRuntimeResource | None) -> None:
+    def __init__(
+        self,
+        store: ConfigurationStore,
+        publish: Callable[
+            [PluginStateDocument, PluginStateDocument, str, Callable[[], None]], Awaitable[None]
+        ]
+        | None,
+        describe: Callable[[str], tuple[PluginStatus, list[PluginDiagnostic]]],
+    ) -> None:
         self.store = store
-        self.runtime = runtime
+        self.publish = publish
+        self.describe = describe
 
     def view(self, plugin_id: str, package_digest: str | None = None) -> PluginConfigurationView:
         target = self._target(self.store.read_state(), plugin_id, package_digest)
@@ -149,10 +185,10 @@ class PluginConfigurationService:
         )
         expected = self.store.read_state()
         target = self._target(expected, candidate.plugin_id, candidate.package_digest)
-        result, _ = self._preview(target, candidate)
+        revision, issues = target.prepare_revision(candidate)
         if target.revision.revision_id != candidate.expected_configuration_revision_id:
-            result.issues = (
-                *result.issues,
+            issues = (
+                *issues,
                 ConfigurationIssue(
                     path="/expected_configuration_revision_id",
                     code="configuration_conflict",
@@ -161,8 +197,14 @@ class PluginConfigurationService:
                     ),
                 ),
             )
-            result.valid = False
-        return result
+        changed = revision.revision_id != target.revision.revision_id
+        return PluginConfigurationPreview(
+            candidate=candidate,
+            valid=not issues,
+            issues=issues,
+            changed=changed,
+            scope=target.change_scope if changed else "none",
+        )
 
     async def apply(
         self, candidate: PluginConfigurationCandidate, *, request_id: str | None = None
@@ -170,45 +212,69 @@ class PluginConfigurationService:
         candidate = PluginConfigurationCandidate.model_validate(
             candidate.model_dump(warnings=False)
         )
+        target, revision, expected = await run_blocking(self._prepare_change, candidate)
+        outcome: Literal["unchanged", "saved", "published"] = "unchanged"
+        changed = revision.revision_id != target.revision.revision_id
+        if changed:
+            activation = target.record.activation.model_copy(deep=True)
+            activation.set_configuration(candidate.package_digest, revision)
+            record = target.record.model_copy(update={"activation": activation})
+            state = expected.model_copy(
+                update={"plugins": {**expected.plugins, record.plugin_id: record}}
+            )
+            audit = PluginAuditEvent(
+                action="configure",
+                plugin_id=record.plugin_id,
+                package_digest=candidate.package_digest,
+                request_id=request_id,
+            )
+            if target.change_scope == "current_host":
+                if self.publish is None:
+                    raise RuntimeError(
+                        "Cannot apply configuration to an enabled selected plugin "
+                        "without its runtime."
+                    )
+
+                def mark_published() -> None:
+                    nonlocal outcome
+                    outcome = "published"
+
+                try:
+                    await self.publish(expected, state, record.plugin_id, mark_published)
+                finally:
+                    if outcome == "published":
+                        await run_blocking(self.store.append_audit, audit)
+            else:
+
+                def save() -> None:
+                    self.store.commit_candidate_state(expected, state)
+                    self.store.append_audit(audit)
+
+                await run_blocking(save)
+                outcome = "saved"
+        status, diagnostics = await run_blocking(self.describe, candidate.plugin_id)
+        return PluginConfigurationResult(
+            plugin_id=candidate.plugin_id,
+            package_digest=candidate.package_digest,
+            configuration_revision_id=revision.revision_id,
+            outcome=outcome,
+            scope=target.change_scope if changed else "none",
+            changed=changed,
+            status=status,
+            diagnostics=diagnostics,
+        )
+
+    def _prepare_change(
+        self, candidate: PluginConfigurationCandidate
+    ) -> tuple[_ConfigurationTarget, PluginConfigurationRevision, PluginStateDocument]:
         expected = self.store.read_state()
         target = self._target(expected, candidate.plugin_id, candidate.package_digest)
         if target.revision.revision_id != candidate.expected_configuration_revision_id:
             raise PluginConfigurationConflictError(candidate, target.revision.revision_id)
-        preview, revision = self._preview(target, candidate)
-        if not preview.valid:
-            raise PluginConfigurationValidationError(preview.issues)
-        if not preview.changed:
-            return self._result(target, target.revision, "unchanged", expected)
-        if target.requires_runtime and self.runtime is None:
-            raise RuntimeError(
-                "Cannot apply configuration to an enabled selected plugin without its runtime."
-            )
-        updated = expected.model_copy(deep=True)
-        updated.plugins[candidate.plugin_id].activation.set_configuration(
-            candidate.package_digest, revision
-        )
-        outcome: Literal["saved", "published"]
-        if target.requires_runtime:
-            assert self.runtime is not None
-            await self.runtime.apply_candidate_state(
-                expected=expected,
-                candidate=updated,
-                roots={candidate.plugin_id},
-                reason="configure",
-            )
-            outcome = "published"
-        else:
-            self.store.commit_candidate_state(expected, updated)
-            outcome = "saved"
-        self.store.append_audit(
-            PluginAuditEvent(
-                action="configure",
-                plugin_id=candidate.plugin_id,
-                package_digest=candidate.package_digest,
-                request_id=request_id,
-            )
-        )
-        return self._result(target, revision, outcome, updated)
+        revision, issues = target.prepare_revision(candidate)
+        if issues:
+            raise PluginConfigurationValidationError(issues)
+        return target, revision, expected
 
     def _target(
         self, state: PluginStateDocument, plugin_id: str, digest: str | None
@@ -223,68 +289,5 @@ class PluginConfigurationService:
         revision = record.activation.configuration_for(installed.package_digest)
         if revision is None:
             raise ValueError("Plugin configuration target has no revision.")
-        schema = load_configuration_schema(
-            self.store.package_path(plugin_id, installed.package_digest), installed.manifest
-        )
+        schema = self.store.configuration_schema(installed)
         return _ConfigurationTarget(record, installed, revision, schema)
-
-    def _preview(
-        self, target: _ConfigurationTarget, candidate: PluginConfigurationCandidate
-    ) -> tuple[PluginConfigurationPreview, PluginConfigurationRevision]:
-        if target.schema is not None:
-            candidate.values = cast(dict[str, JsonValue], target.schema.normalize(candidate.values))
-        issues = target.issues(cast(dict[str, object], candidate.values), candidate.credential_refs)
-        revision = create_configuration_revision(
-            values=cast(dict[str, object], candidate.values),
-            credential_refs=candidate.credential_refs,
-            schema_version=target.version,
-        )
-        changed = revision.revision_id != target.revision.revision_id
-        return PluginConfigurationPreview(
-            candidate=candidate,
-            valid=not issues,
-            issues=issues,
-            changed=changed,
-            scope="none"
-            if not changed
-            else "current_host"
-            if target.requires_runtime
-            else "stored",
-        ), revision
-
-    def _result(
-        self,
-        target: _ConfigurationTarget,
-        revision: PluginConfigurationRevision,
-        outcome: Literal["unchanged", "saved", "published"],
-        state: PluginStateDocument,
-    ) -> PluginConfigurationResult:
-        record = state.plugins[target.record.plugin_id]
-        if self.runtime is not None:
-            status = self.runtime.status(record.plugin_id, state=state)
-        elif not record.activation.desired_enabled:
-            status = "disabled"
-        else:
-            selected = record.selected()
-            assert selected is not None
-            status = plugin_install_readiness(
-                selected,
-                record.activation,
-                self.store.package_path(record.plugin_id, selected.package_digest),
-            )
-        return PluginConfigurationResult(
-            plugin_id=record.plugin_id,
-            package_digest=target.installed.package_digest,
-            configuration_revision_id=revision.revision_id,
-            outcome=outcome,
-            scope="none"
-            if outcome == "unchanged"
-            else "stored"
-            if outcome == "saved"
-            else "current_host",
-            changed=outcome != "unchanged",
-            status=status,
-            diagnostics=self.runtime.diagnostics(record.plugin_id)
-            if self.runtime is not None
-            else [],
-        )

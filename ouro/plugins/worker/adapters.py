@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from ouro.plugins.contributions.models import CommandBinding
 from ouro.plugins.worker.codec import _worker_schema
 from ouro.sdk.plugins import v7 as sdk
 
@@ -19,22 +19,7 @@ WorkerContributionBuilder = Callable[
 ]
 
 
-@dataclass(frozen=True)
-class WorkerContributionAdapter:
-    kind: str
-    attribute: str
-    build: WorkerContributionBuilder
-
-    def prepare(
-        self,
-        instance: WorkerPluginInstance,
-        raw: object,
-        available: dict[str, set[str]],
-    ) -> list[Any]:
-        return self.build(instance, raw, available)
-
-
-def _worker_tools(
+def worker_tools(
     instance: WorkerPluginInstance,
     raw: object,
     available: dict[str, set[str]],
@@ -61,7 +46,7 @@ def _worker_tools(
     ]
 
 
-def _worker_observers(
+def worker_observers(
     instance: WorkerPluginInstance,
     raw: object,
     available: dict[str, set[str]],
@@ -82,24 +67,20 @@ def _worker_observers(
     ]
 
 
-def _worker_commands(
+def worker_commands(
     instance: WorkerPluginInstance,
     raw: object,
     available: dict[str, set[str]],
 ) -> list[Any]:
     del raw
     return [
-        sdk.CommandContribution(
-            id=item.id,
-            description=item.description,
-            handler=instance._command_handler(item.id),
-        )
+        CommandBinding(id=item.id, handler=instance._command_handler(item.id))
         for item in instance.manifest.contributes.commands
         if item.id in available.get("commands", set())
     ]
 
 
-def _worker_session_controllers(
+def worker_session_controllers(
     instance: WorkerPluginInstance,
     raw: object,
     available: dict[str, set[str]],
@@ -122,7 +103,7 @@ def _worker_session_controllers(
     ]
 
 
-def _worker_context_providers(
+def worker_context_providers(
     instance: WorkerPluginInstance,
     raw: object,
     available: dict[str, set[str]],
@@ -142,7 +123,7 @@ def _worker_context_providers(
     ]
 
 
-def _worker_system_prompts(
+def worker_system_prompts(
     instance: WorkerPluginInstance, raw: object, available: dict[str, set[str]]
 ) -> list[sdk.SystemPromptContribution]:
     del raw
@@ -160,7 +141,7 @@ def _worker_system_prompts(
     ]
 
 
-def _worker_compaction_strategies(
+def worker_compaction_strategies(
     instance: WorkerPluginInstance,
     raw: object,
     available: dict[str, set[str]],
@@ -177,7 +158,7 @@ def _worker_compaction_strategies(
     ]
 
 
-def _worker_background_services(
+def worker_background_services(
     instance: WorkerPluginInstance,
     raw: object,
     available: dict[str, set[str]],
@@ -194,7 +175,7 @@ def _worker_background_services(
     ]
 
 
-def _worker_continuation_policies(
+def worker_continuation_policies(
     instance: WorkerPluginInstance,
     raw: object,
     available: dict[str, set[str]],
@@ -213,7 +194,7 @@ def _worker_continuation_policies(
     ]
 
 
-def _worker_tool_policies(
+def worker_tool_policies(
     instance: WorkerPluginInstance,
     raw: object,
     available: dict[str, set[str]],
@@ -232,7 +213,7 @@ def _worker_tool_policies(
     ]
 
 
-def _worker_prompt_policies(
+def worker_prompt_policies(
     instance: WorkerPluginInstance,
     raw: object,
     available: dict[str, set[str]],
@@ -251,7 +232,7 @@ def _worker_prompt_policies(
     ]
 
 
-def _worker_turn_policies(
+def worker_turn_policies(
     instance: WorkerPluginInstance,
     raw: object,
     available: dict[str, set[str]],
@@ -270,49 +251,7 @@ def _worker_turn_policies(
     ]
 
 
-TOOL_WORKER_ADAPTER = WorkerContributionAdapter("tools", "tools", _worker_tools)
-
-
-OBSERVER_WORKER_ADAPTER = WorkerContributionAdapter(
-    "observers",
-    "observers",
-    _worker_observers,
-)
-
-
-COMMAND_WORKER_ADAPTER = WorkerContributionAdapter(
-    "commands",
-    "commands",
-    _worker_commands,
-)
-
-
-CONTEXT_WORKER_ADAPTER = WorkerContributionAdapter(
-    "context_providers",
-    "context_providers",
-    _worker_context_providers,
-)
-
-
-COMPACTION_WORKER_ADAPTER = WorkerContributionAdapter(
-    "compaction_strategies",
-    "compaction_strategies",
-    _worker_compaction_strategies,
-)
-
-SYSTEM_PROMPT_WORKER_ADAPTER = WorkerContributionAdapter(
-    "system_prompt_providers", "system_prompt_providers", _worker_system_prompts
-)
-
-
-BACKGROUND_SERVICE_WORKER_ADAPTER = WorkerContributionAdapter(
-    "background_services",
-    "background_services",
-    _worker_background_services,
-)
-
-
-def _worker_run_drivers(
+def worker_run_drivers(
     instance: WorkerPluginInstance, raw: object, available: dict[str, set[str]]
 ) -> list[Any]:
     return [
@@ -322,7 +261,7 @@ def _worker_run_drivers(
     ]
 
 
-def _worker_providers(
+def worker_providers(
     instance: WorkerPluginInstance, raw: object, available: dict[str, set[str]]
 ) -> list[Any]:
     return [
@@ -330,46 +269,3 @@ def _worker_providers(
         for item in instance.manifest.contributes.providers
         if item.id in available.get("providers", set())
     ]
-
-
-PROVIDER_WORKER_ADAPTER = WorkerContributionAdapter("providers", "providers", _worker_providers)
-
-
-RUN_DRIVER_WORKER_ADAPTER = WorkerContributionAdapter(
-    "run_drivers", "run_drivers", _worker_run_drivers
-)
-
-
-CONTINUATION_WORKER_ADAPTER = WorkerContributionAdapter(
-    "continuation_policies",
-    "continuation_policies",
-    _worker_continuation_policies,
-)
-
-
-PROMPT_POLICY_WORKER_ADAPTER = WorkerContributionAdapter(
-    "prompt_policies",
-    "prompt_policies",
-    _worker_prompt_policies,
-)
-
-
-TOOL_POLICY_WORKER_ADAPTER = WorkerContributionAdapter(
-    "tool_policies",
-    "tool_policies",
-    _worker_tool_policies,
-)
-
-
-TURN_POLICY_WORKER_ADAPTER = WorkerContributionAdapter(
-    "turn_policies",
-    "turn_policies",
-    _worker_turn_policies,
-)
-
-
-SESSION_CONTROLLER_WORKER_ADAPTER = WorkerContributionAdapter(
-    "session_controllers",
-    "session_controllers",
-    _worker_session_controllers,
-)

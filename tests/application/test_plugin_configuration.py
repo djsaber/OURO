@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 
 import pytest
 from pydantic import SecretStr
@@ -341,7 +342,92 @@ async def test_cancelled_configuration_cleans_candidate_and_keeps_published_revi
             await task
         assert stopped.is_set()
         assert service.store.read_state() == before
+        assert all(event.action != "configure" for event in service.store.audit_events())
         assert runtime.catalog().generations[0].generation_id == generation
         assert service.configuration("dev.ouro.echo").values["count"] == 2
     finally:
+        await runtime.close()
+
+
+async def test_active_configuration_audit_allows_other_lifecycle_operations(tmp_path, monkeypatch):
+    _package(tmp_path / "package", runtime=True)
+    runtime, *_ = _runtime(tmp_path / "home")
+    service = PluginService(runtime.store, runtime=runtime)
+    service.install(tmp_path / "package")
+    plugin_id = "dev.ouro.echo"
+    entered, release = asyncio.Event(), threading.Event()
+    loop = asyncio.get_running_loop()
+    append = runtime.store.append_audit
+
+    def held_audit(event):
+        if event.action == "configure":
+            loop.call_soon_threadsafe(entered.set)
+            assert release.wait(10)
+        append(event)
+
+    try:
+        await service.enable(plugin_id)
+        monkeypatch.setattr(runtime.store, "append_audit", held_audit)
+        draft = service.configuration(plugin_id).candidate(values={"count": 19})
+        applying = asyncio.create_task(service.configure(draft))
+        try:
+            await asyncio.wait_for(entered.wait(), 5)
+            assert (await asyncio.wait_for(service.disable(plugin_id), 5)).status == "disabled"
+        finally:
+            release.set()
+            result = await applying
+        assert result.outcome == "published" and result.status == "disabled"
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+async def test_cancel_during_configuration_commit_finishes_publication(
+    tmp_path, monkeypatch, enabled
+):
+    _package(tmp_path / "package", runtime=True)
+    runtime, *_ = _runtime(tmp_path / "home")
+    service = PluginService(runtime.store, runtime=runtime)
+    service.install(tmp_path / "package")
+    plugin_id = "dev.ouro.echo"
+    entered = asyncio.Event()
+    release = threading.Event()
+    loop = asyncio.get_running_loop()
+    commit = runtime.store.commit_candidate_state
+
+    def held_commit(expected, candidate):
+        loop.call_soon_threadsafe(entered.set)
+        assert release.wait(5), "configuration commit blocked the event loop"
+        return commit(expected, candidate)
+
+    try:
+        if enabled:
+            await service.enable(plugin_id)
+        view = service.configuration(plugin_id)
+        monkeypatch.setattr(runtime.store, "commit_candidate_state", held_commit)
+        applying = asyncio.create_task(
+            service.configure(view.candidate(values={"count": 71}), request_id="held-save")
+        )
+        try:
+            await asyncio.wait_for(entered.wait(), 5)
+            applying.cancel()
+        finally:
+            release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await applying
+        saved = service.configuration(plugin_id)
+        assert saved.values["count"] == 71
+        audit = [event for event in runtime.store.audit_events() if event.request_id == "held-save"]
+        assert [(event.action, event.plugin_id, event.package_digest) for event in audit] == [
+            ("configure", plugin_id, view.package_digest)
+        ]
+        if enabled:
+            assert (
+                runtime.catalog().generations[0].configuration_revision_id
+                == saved.configuration_revision_id
+            )
+        else:
+            assert not runtime.catalog().generations
+    finally:
+        release.set()
         await runtime.close()
