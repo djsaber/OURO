@@ -218,6 +218,56 @@ async def test_restart_loads_original_driver_configuration_and_dependency_withou
         await plugins.close()
 
 
+@pytest.mark.parametrize("other_change", ["install_unrelated", "disable_dependency"])
+async def test_driver_resume_checks_only_its_original_available_closure(
+    tmp_path, monkeypatch, other_change
+):
+    store = SQLiteSessionStore(tmp_path / "sessions.sqlite3")
+    store.initialize()
+    calls = []
+    runtime, plugins, service = host(tmp_path, store, calls)
+    other_runtime, other_plugins, other = host(tmp_path, store, [])
+    try:
+        packages = configured_packages(tmp_path)
+        await install_original(service, packages)
+        pending = await runtime.run("deploy", driver_id=DRIVER)
+        await upgrade(service, packages)
+        await other_plugins.start()
+        preparing = asyncio.Event()
+        changed = asyncio.Event()
+        prepare = plugins._prepare_generation
+
+        async def prepare_while_registry_changes(*args, **kwargs):
+            generation = await prepare(*args, **kwargs)
+            preparing.set()
+            await changed.wait()
+            return generation
+
+        monkeypatch.setattr(plugins, "_prepare_generation", prepare_while_registry_changes)
+        async with asyncio.TaskGroup() as tasks:
+            resumed = tasks.create_task(approve(runtime, pending))
+            await asyncio.wait_for(preparing.wait(), timeout=10)
+            if other_change == "install_unrelated":
+                other.install(Path(__file__).parents[2] / "examples/plugins/declarative-skill")
+            else:
+                await other.disable(DEPENDENCY)
+            changed.set()
+        result = resumed.result()
+        if other_change == "install_unrelated":
+            assert result.final_text == "old driver/original:old dependency"
+            assert result.run.status == "completed"
+        else:
+            assert result.run.status == "failed"
+            assert DEPENDENCY in result.run.error
+            assert result.run.driver_checkpoint.state == "ready"
+        assert len(calls) == 1
+    finally:
+        await other_runtime.close()
+        await other_plugins.close()
+        await runtime.close()
+        await plugins.close()
+
+
 async def test_same_package_configuration_change_preserves_the_waiting_driver_configuration(
     tmp_path,
 ):

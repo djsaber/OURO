@@ -326,13 +326,13 @@ async def test_exhausted_budget_does_not_bind_capabilities(tmp_path, monkeypatch
 
     runtime, _, _ = loop_runtime(tmp_path, read, rounds=1)
     bindings = []
-    original = runtime._capture_run_capabilities
+    original = runtime.driver_execution._capture_decision
 
     def bind(**kwargs):
         bindings.append(kwargs["model_round"])
         return original(**kwargs)
 
-    monkeypatch.setattr(runtime, "_capture_run_capabilities", bind)
+    monkeypatch.setattr(runtime.driver_execution, "_capture_decision", bind)
     async with runtime:
         result = await runtime.run("Read once")
         assert result.run.status == "paused"
@@ -348,8 +348,8 @@ async def test_configuration_publication_preserves_other_runs_coordinators(tmp_p
         second = runtime._tool_calls_for_run("second")
         PermissionConfigManager(tmp_path).set_tool_mode("ReadChunk", "deny")
         await runtime.refresh_configuration()
-        assert runtime._run_resources["first"].tool_calls is first
-        assert runtime._run_resources["second"].tool_calls is second
+        assert runtime.driver_execution.resources["first"].tool_calls is first
+        assert runtime.driver_execution.resources["second"].tool_calls is second
         updated = runtime._tool_calls_for_run("first")
         assert updated.executor.permission_overrides["ReadChunk"] == "deny"
         assert "ReadChunk" not in second.executor.permission_overrides

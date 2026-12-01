@@ -4,7 +4,7 @@
 
 ### TUI 产品化增强
 
-TUI 的待办集中在真实终端验收、持续负载下的响应性和发布级交互体验。Windows headless 下仍需验收 SQLite 的循环延迟 P99（≤ 16 ms）和 Files、SQLite 的最大循环延迟（≤ 32 ms）。[性能规格](../specs/performance.md#io-所有权与响应性验证) · [配对实测](archive/2026-12-01-core-boundaries.md#sqlite-交互尾延迟)
+TUI 的放行条件包括真实终端交互、持续流式负载下的按键响应、动画间隔和事件循环尾延迟。Windows headless 的 Files 与 SQLite 最大循环延迟仍超过 32 ms，SQLite 的 P99 也出现过超过 16 ms 的样本。各目标平台分别采样，完整 GC 和布局切换纳入尾延迟定位。[性能规格](../specs/performance.md#io-所有权与响应性验证) · [性能验收记录](core-architecture-evolution.md#任务状态)
 
 范围：
 

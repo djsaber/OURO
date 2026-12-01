@@ -44,7 +44,7 @@ from ouro.application.runs.lifecycle import maybe_active_run
 from ouro.application.runs.ownership import RunReservation
 from ouro.application.runs.tool_batches import load_tool_batch
 from ouro.application.runtime.service import RuntimeService
-from ouro.application.sessions.editing import continuable_run
+from ouro.application.sessions.editing import ConsumePendingInputs, ContinueRun
 from ouro.core.agents import AgentWaitResolution
 from ouro.core.base import utc_now
 from ouro.core.callbacks import run_blocking
@@ -82,20 +82,9 @@ class _RunInput:
 
 
 @dataclass(frozen=True)
-class _ContinueRun:
-    run_id: str
-    history_epoch: int
-
-
-@dataclass(frozen=True)
 class _PreparedRun:
     run: RunRecord
     session_input: HostSessionInput | DelegatedTaskInput
-
-
-@dataclass(frozen=True)
-class _ConsumeInputs:
-    history_epoch: int
 
 
 @dataclass(frozen=True)
@@ -121,9 +110,9 @@ class _ResumeAgentWait:
 
 type _RunOperation = (
     _RunInput
-    | _ContinueRun
+    | ContinueRun
     | _PreparedRun
-    | _ConsumeInputs
+    | ConsumePendingInputs
     | _ResolveApproval
     | _AnswerUser
     | _ResumeAgentWait
@@ -480,29 +469,11 @@ class RuntimeSupervisor:
                 raise SessionBusyError(f"session already has a supervised run: {session_id}")
             # A durable interruption can precede slot release. Resume after the prior owner exits.
             await previous_job.done.wait()
-        snapshot = await run_blocking(self.runtime.session_recovery.recover_runtime, session_id)
-        try:
-            run = await run_blocking(continuable_run, self.store, snapshot)
-        except ValueError:
-            if run_id is not None or not snapshot.session.pending_input_ids:
-                raise
-            handle = RunHandle(session_id=session_id)
-            await self._enqueue_job(
-                _RunJob(
-                    handle=handle,
-                    operation=_ConsumeInputs(snapshot.session.history_epoch),
-                )
-            )
-            return handle
-        if run_id is not None and run.run_id != run_id:
-            raise SessionBusyError("The requested continuation is no longer the latest run")
+        target = await run_blocking(self.sessions.continuation_target, session_id, run_id)
         handle = RunHandle(session_id=session_id)
         await self._enqueue_job(
-            _RunJob(
-                handle=handle,
-                operation=_ContinueRun(run.run_id, snapshot.session.history_epoch),
-            ),
-            run_id=run.run_id,
+            _RunJob(handle=handle, operation=target),
+            run_id=target.run_id if isinstance(target, ContinueRun) else None,
         )
         return handle
 
@@ -634,7 +605,7 @@ class RuntimeSupervisor:
                 return None
             job = _RunJob(
                 handle=RunHandle(session_id=session_id),
-                operation=_ConsumeInputs(epoch),
+                operation=ConsumePendingInputs(epoch),
                 detached=True,
             )
             try:
@@ -768,7 +739,7 @@ class RuntimeSupervisor:
             raise
         job.history_epoch = (
             job.operation.history_epoch
-            if isinstance(job.operation, (_ContinueRun, _ConsumeInputs))
+            if isinstance(job.operation, (ContinueRun, ConsumePendingInputs))
             else session.history_epoch
         )
         if not job.background:
@@ -1036,7 +1007,7 @@ class RuntimeSupervisor:
         job = self._jobs_by_session.get(session_id)
         if (
             job is not None
-            and isinstance(job.operation, _ContinueRun)
+            and isinstance(job.operation, ContinueRun)
             and self._snapshots[job.handle.handle_id].run_id == run_id
         ):
             await job.execution_started.wait()
@@ -1142,7 +1113,7 @@ class RuntimeSupervisor:
         snapshot = self._snapshots[job.handle.handle_id]
         if snapshot.status == "queued":
             job.cancelled = True
-            if isinstance(job.operation, _ConsumeInputs) and snapshot.run_id is None:
+            if isinstance(job.operation, ConsumePendingInputs) and snapshot.run_id is None:
                 for item in await run_blocking(
                     self.runtime.pending_user_inputs, job.handle.session_id
                 ):
@@ -1287,7 +1258,7 @@ class RuntimeSupervisor:
     async def _execute_job(self, job: _RunJob) -> RunResult | None:
         operation = job.operation
         session_id = job.handle.session_id
-        if not isinstance(operation, (_RunInput, _ConsumeInputs)):
+        if not isinstance(operation, (_RunInput, ConsumePendingInputs)):
             job.provider_stream_started.set()
         match operation:
             case _RunInput(prompt, title):
@@ -1297,7 +1268,7 @@ class RuntimeSupervisor:
                     title=title,
                     on_provider_stream_start=job.provider_stream_started.set,
                 )
-            case _ContinueRun(run_id, history_epoch):
+            case ContinueRun(run_id, history_epoch):
                 return await self.runtime.continue_run(
                     session_id=session_id,
                     run_id=run_id,
@@ -1309,7 +1280,7 @@ class RuntimeSupervisor:
                     session_input,
                     reservation=job.reservation,
                 )
-            case _ConsumeInputs(history_epoch):
+            case ConsumePendingInputs(history_epoch):
                 return await self.run_start.consume_pending(
                     session_id,
                     history_epoch=history_epoch,

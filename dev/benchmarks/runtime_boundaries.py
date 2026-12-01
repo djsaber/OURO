@@ -121,7 +121,9 @@ async def main() -> None:
                 await runtime._ensure_extension_snapshot(run)
 
                 def tool_view(runtime=runtime, run=run):
-                    assert len(runtime._tools_for_run(run.run_id).definitions()) >= 3
+                    assert (
+                        len(runtime.driver_execution.tools_for_run(run.run_id).definitions()) >= 3
+                    )
 
                 tool_view()
                 print(

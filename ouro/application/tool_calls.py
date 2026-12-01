@@ -5,6 +5,7 @@ import json
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import replace
 from datetime import datetime, timedelta
+from functools import partial
 from time import monotonic
 from typing import Protocol, cast
 
@@ -51,6 +52,7 @@ from ouro.core.tool_batch_transitions import tool_batch_suspension
 from ouro.core.tool_batches import (
     ToolBatchCall,
     ToolBatchOutcomeStatus,
+    ToolBatchPhase,
     ToolCallBatchRecord,
 )
 from ouro.core.tool_facts import ToolCallIdentity
@@ -100,6 +102,112 @@ class AgentControlExecutor(Protocol):
 
 def _optional_text(value: object) -> str | None:
     return value if isinstance(value, str) and value else None
+
+
+class _ToolAttempts:
+    """Own the committed attempts, timestamps and checkpoint order of one batch."""
+
+    def __init__(
+        self,
+        runs: RunLifecycle,
+        events: RuntimeEventRecorder,
+        session: SessionRecord,
+        run: RunRecord,
+        batch: ToolCallBatchRecord,
+    ) -> None:
+        self.runs = runs
+        self.events = events
+        self.session = session
+        self.run = run
+        self.batch = batch
+        self.head = batch.head()
+        self.positions = {call.request.id: index for index, call in enumerate(batch.calls)}
+        self.lock = asyncio.Lock()
+        self.started_at: dict[str, tuple[datetime, float]] = {}
+
+    def call(self, call_id: str) -> ToolBatchCall:
+        return self.batch.calls[self.positions[call_id]]
+
+    def with_call(
+        self, call: ToolBatchCall, *, phase: ToolBatchPhase | None = None
+    ) -> ToolCallBatchRecord:
+        calls = self.batch.calls.copy()
+        calls[self.positions[call.request.id]] = call
+        return self.batch.model_copy(
+            update={"calls": calls, "phase": phase or self.batch.phase, "updated_at": utc_now()}
+        )
+
+    async def start(
+        self, invocation: ToolInvocation, *, resolution: ToolInputResolution | None = None
+    ) -> None:
+        call_id = invocation.tool_call_id
+        async with self.lock:
+            call = self.call(call_id)
+            started = call.model_copy(
+                update={
+                    "status": "running",
+                    "invocation": invocation,
+                    "input_resolution": resolution
+                    if resolution is not None
+                    else call.input_resolution,
+                }
+            )
+            changed = frozenset({call_id})
+            _, _, self.batch, events = await run_blocking(
+                self.runs.save_batch_state,
+                session=self.session,
+                run=self.run,
+                batch=self.with_call(
+                    started, phase="executing" if resolution is not None else None
+                ),
+                status="running",
+                phase="tool_execution",
+                changed_call_ids=changed,
+                started_call_ids=changed,
+            )
+            await self.events.publish_committed(events)
+            self.started_at[call_id] = (utc_now(), monotonic())
+
+    def timed(self, outcome: ToolExecutionOutcome) -> ToolExecutionOutcome:
+        if outcome.result is None:
+            return outcome
+        return outcome.model_copy(
+            update={
+                "result": _complete_tool_result_timing(
+                    outcome.result, started=self.started_at.get(outcome.invocation.tool_call_id)
+                )
+            }
+        )
+
+    async def save_result(
+        self,
+        invocation: ToolInvocation,
+        result: ToolResult,
+        *,
+        events: tuple[EventRecord, ...] = (),
+    ) -> tuple[EventRecord, ...]:
+        call_id = invocation.tool_call_id
+        accepted = await run_blocking(
+            self.runs.save_tool_result,
+            identity=self.head.identity(self.run.run_id, call_id),
+            attempt=self.call(call_id).attempt,
+            invocation=invocation,
+            result=result,
+            events=events,
+        )
+        if accepted is None:
+            raise SessionBusyError("tool result belongs to an inactive execution")
+        return accepted
+
+    async def late_result(self, invocation: ToolInvocation, value: ToolResultValue) -> None:
+        call_id = invocation.tool_call_id
+        await run_blocking(
+            self.runs.save_late_tool_result,
+            identity=self.head.identity(self.run.run_id, call_id),
+            attempt=self.call(call_id).attempt,
+            invocation=invocation,
+            result=_complete_tool_result_timing(value, started=self.started_at.get(call_id)),
+        )
 
 
 class ToolCallCoordinator:
@@ -328,115 +436,54 @@ class ToolCallCoordinator:
             for call in batch.calls
             if call.status == "ready" and call.invocation is not None
         ]
-        checkpoint_batch = batch
-        head = batch.head()
-        positions = {call.request.id: index for index, call in enumerate(batch.calls)}
-        checkpoint_lock = asyncio.Lock()
+        attempts = _ToolAttempts(self.runs, self.events, session, run, batch)
         aborted_events: list[EventRecord] = []
-        execution_started_at: dict[str, tuple[datetime, float]] = {}
-
-        def current_call(tool_call_id: str) -> ToolBatchCall:
-            return checkpoint_batch.calls[positions[tool_call_id]]
-
-        def replace_call(call: ToolBatchCall) -> ToolCallBatchRecord:
-            calls = checkpoint_batch.calls.copy()
-            calls[positions[call.request.id]] = call
-            return checkpoint_batch.model_copy(update={"calls": calls, "updated_at": utc_now()})
-
-        async def checkpoint_started(invocation: ToolInvocation) -> None:
-            nonlocal checkpoint_batch
-            async with checkpoint_lock:
-                call = current_call(invocation.tool_call_id)
-                checkpoint_batch = replace_call(
-                    call.model_copy(update={"status": "running", "invocation": invocation})
-                )
-                _, _, checkpoint_batch, committed_events = await run_blocking(
-                    self.runs.save_batch_state,
-                    session=session,
-                    run=run,
-                    batch=checkpoint_batch,
-                    status="running",
-                    phase="tool_execution",
-                    changed_call_ids=frozenset({invocation.tool_call_id}),
-                    started_call_ids=frozenset({invocation.tool_call_id}),
-                )
-                await self.events.publish_committed(committed_events)
-                execution_started_at[invocation.tool_call_id] = (utc_now(), monotonic())
-
-        async def preserve_late_result(invocation: ToolInvocation, value: ToolResultValue) -> None:
-            call = current_call(invocation.tool_call_id)
-            await run_blocking(
-                self.runs.save_late_tool_result,
-                identity=head.identity(run.run_id, invocation.tool_call_id),
-                attempt=call.attempt,
-                invocation=invocation,
-                result=_complete_tool_result_timing(
-                    value, started=execution_started_at.get(invocation.tool_call_id)
-                ),
-            )
 
         async def checkpoint_outcome(
             outcome: ToolExecutionOutcome, call_harness: HarnessCallSnapshot | None
         ) -> None:
-            nonlocal checkpoint_batch
             outcome = await self._apply_agent_control(
                 outcome,
-                identity=head.identity(run.run_id, outcome.invocation.tool_call_id),
+                identity=attempts.head.identity(run.run_id, outcome.invocation.tool_call_id),
                 session=session,
                 run=run,
                 context=execution_context,
             )
-            if outcome.result is not None:
-                outcome = outcome.model_copy(
-                    update={
-                        "result": _complete_tool_result_timing(
-                            outcome.result,
-                            started=execution_started_at.pop(
-                                outcome.invocation.tool_call_id,
-                                None,
-                            ),
-                        )
-                    }
-                )
+            outcome = attempts.timed(outcome)
             if outcome.result is not None and outcome.status == "completed":
-                observed_call = current_call(outcome.invocation.tool_call_id)
+                observed_call = attempts.call(outcome.invocation.tool_call_id)
                 settled = (
                     observed_call.with_outcome(outcome)
                     if observed_call.status == "running"
                     and not outcome.result.session_control_transitions
                     else None
                 )
-                observation_events = await run_blocking(
-                    self.runs.save_tool_result,
-                    identity=head.identity(run.run_id, outcome.invocation.tool_call_id),
-                    attempt=observed_call.attempt,
-                    invocation=outcome.invocation,
-                    result=outcome.result,
+                observation_events = await attempts.save_result(
+                    outcome.invocation,
+                    outcome.result,
                     events=_outcome_events(run, batch, settled, outcome)
                     if settled is not None
                     else (),
                 )
-                if observation_events is None:
-                    raise SessionBusyError("tool result belongs to an inactive execution")
                 if settled is not None:
-                    async with checkpoint_lock:
-                        checkpoint_batch = replace_call(settled)
+                    async with attempts.lock:
+                        attempts.batch = attempts.with_call(settled)
                     await self.events.publish_committed(observation_events)
                     return
             outcome = await self._stage_control_transitions(
                 outcome, session=session, harness=call_harness
             )
-            async with checkpoint_lock:
-                item = current_call(outcome.invocation.tool_call_id)
+            async with attempts.lock:
+                item = attempts.call(outcome.invocation.tool_call_id)
                 completed_call = item.with_outcome(outcome)
-                checkpoint_batch = replace_call(completed_call)
+                attempts.batch = attempts.with_call(completed_call)
                 pending_events = _outcome_events(run, batch, completed_call, outcome)
                 try:
-                    _, _, checkpoint_batch, committed_events = await run_blocking(
+                    _, _, attempts.batch, committed_events = await run_blocking(
                         self.runs.save_batch_state,
                         session=session,
                         run=run,
-                        batch=checkpoint_batch,
+                        batch=attempts.batch,
                         harness=call_harness if outcome.status == "waiting_user" else None,
                         status="running",
                         phase="tool_execution",
@@ -456,7 +503,6 @@ class ToolCallCoordinator:
         async def resolve_question(
             outcome: ToolExecutionOutcome,
         ) -> tuple[ToolExecutionOutcome, HarnessCallSnapshot | None]:
-            nonlocal checkpoint_batch
             current = await run_blocking(self.runs.store.load_session_record, session.session_id)
             if current.interaction_mode != "unattended":
                 return outcome, execution_context.harness
@@ -467,8 +513,8 @@ class ToolCallCoordinator:
                 resolver_id=_AFK_RESOLVER_ID,
                 reason=_AFK_UNATTENDED_REASON,
             )
-            async with checkpoint_lock:
-                call = current_call(outcome.invocation.tool_call_id)
+            async with attempts.lock:
+                call = attempts.call(outcome.invocation.tool_call_id)
                 resolving_call = call.model_copy(
                     update={
                         "status": "resolving_input",
@@ -478,7 +524,7 @@ class ToolCallCoordinator:
                         "input_revision": call.input_revision + 1,
                     }
                 )
-                checkpoint_batch = replace_call(resolving_call)
+                attempts.batch = attempts.with_call(resolving_call)
                 requested = EventRecord(
                     session_id=session.session_id,
                     run_id=run.run_id,
@@ -496,11 +542,11 @@ class ToolCallCoordinator:
                         **_interaction_tool_identity(resolving_call.invocation),
                     },
                 )
-                _, _, checkpoint_batch, committed_events = await run_blocking(
+                _, _, attempts.batch, committed_events = await run_blocking(
                     self.runs.save_batch_state,
                     session=session,
                     run=run,
-                    batch=checkpoint_batch,
+                    batch=attempts.batch,
                     status="running",
                     phase="human_interaction",
                     harness=execution_context.harness,
@@ -520,7 +566,7 @@ class ToolCallCoordinator:
                 resolution=resolution,
                 session=current,
                 run=run,
-                on_start=checkpoint_started,
+                on_start=attempts.start,
                 context=replace(execution_context, harness=resume_harness),
             )
 
@@ -529,7 +575,7 @@ class ToolCallCoordinator:
         async def execute_one(
             invocation: ToolInvocation,
         ) -> ToolExecutionOutcome:
-            call = current_call(invocation.tool_call_id)
+            call = attempts.call(invocation.tool_call_id)
             current, outcome = await self._prepare_call(
                 session=session,
                 run=run,
@@ -549,7 +595,7 @@ class ToolCallCoordinator:
                 )
             elif outcome.status == "ready":
                 if not abort_signal.is_aborted():
-                    await checkpoint_started(outcome.invocation)
+                    await attempts.start(outcome.invocation)
                 outcome = await self.executor.execute_prepared(
                     outcome.invocation, signal=abort_signal, context=execution_context
                 )
@@ -569,7 +615,7 @@ class ToolCallCoordinator:
                     usage_service=self.runs.usage_service,
                 ),
                 signal=abort_signal,
-                on_late_result=preserve_late_result,
+                on_late_result=attempts.late_result,
                 workspace=session.workspace or self.default_workspace,
                 max_output_chars=self.execution_config.max_output_chars,
             )
@@ -581,7 +627,7 @@ class ToolCallCoordinator:
                 signal=abort_signal,
             )
         if abort_signal.is_aborted():
-            aborted_batch = checkpoint_batch.model_copy(
+            aborted_batch = attempts.batch.model_copy(
                 update={"phase": "aborted", "updated_at": utc_now()}
             )
             run, committed_events = await run_blocking(
@@ -597,13 +643,13 @@ class ToolCallCoordinator:
                 run=run,
                 status="completed",
             )
-        suspension = tool_batch_suspension(checkpoint_batch)
+        suspension = tool_batch_suspension(attempts.batch)
         if suspension is not None:
             session, run, batch = await self.runs.checkpoint_tool_dispatch(
-                session, run, checkpoint_batch, suspension, changed_call_ids=frozenset()
+                session, run, attempts.batch, suspension, changed_call_ids=frozenset()
             )
             return await self._handoff(session, run, batch, suspension.status)
-        batch = checkpoint_batch
+        batch = attempts.batch
         await self.events.emit(
             run,
             event_type="tool_batch_results_committing",
@@ -797,105 +843,38 @@ class ToolCallCoordinator:
             raise ValueError(f"unknown tool call: {tool_call_id}")
         if call.status != "waiting_user" or call.invocation is None:
             raise ValueError(f"tool call is not waiting for user input: {tool_call_id}")
-        identity = batch.head().identity(run.run_id, tool_call_id)
-        attempt: int | None = None
-        resume_started: tuple[datetime, float] | None = None
-
-        async def start_resume(invocation: ToolInvocation) -> None:
-            nonlocal attempt, resume_started
-            started = call.model_copy(
-                update={
-                    "status": "running",
-                    "invocation": invocation,
-                    "input_resolution": resolution,
-                }
-            )
-            _, _, started_batch, committed_events = await run_blocking(
-                self.runs.save_batch_state,
-                session=session,
-                run=run,
-                batch=batch.model_copy(
-                    update={
-                        "phase": "executing",
-                        "calls": [
-                            started if item.request.id == tool_call_id else item
-                            for item in batch.calls
-                        ],
-                    }
-                ),
-                status="running",
-                phase="tool_execution",
-                changed_call_ids=frozenset({tool_call_id}),
-                started_call_ids=frozenset({tool_call_id}),
-            )
-            await self.events.publish_committed(committed_events)
-            attempt = next(
-                item.attempt for item in started_batch.calls if item.request.id == tool_call_id
-            )
-
-            resume_started = (utc_now(), monotonic())
-
-        async def preserve_resume_result(
-            invocation: ToolInvocation, value: ToolResultValue
-        ) -> None:
-            assert attempt is not None
-            await run_blocking(
-                self.runs.save_late_tool_result,
-                identity=identity,
-                attempt=attempt,
-                invocation=invocation,
-                result=_complete_tool_result_timing(value, started=resume_started),
-            )
-
+        attempts = _ToolAttempts(self.runs, self.events, session, run, batch)
         context = ToolExecutionContext(
             signal=signal,
             harness=harness,
             workspace=workspace or self.default_workspace,
             max_output_chars=self.execution_config.max_output_chars,
-            on_late_result=preserve_resume_result,
+            on_late_result=attempts.late_result,
         )
         outcome = await self._resume_input(
             call,
             resolution=resolution,
             session=session,
             run=run,
-            on_start=start_resume,
+            on_start=partial(attempts.start, resolution=resolution),
             context=context,
         )
-        if attempt is not None:
+        if tool_call_id in attempts.started_at:
             outcome = await self._apply_agent_control(
                 outcome,
-                identity=identity,
+                identity=attempts.head.identity(run.run_id, tool_call_id),
                 session=session,
                 run=run,
                 context=context,
             )
-            if outcome.result is not None:
-                outcome = outcome.model_copy(
-                    update={
-                        "result": _complete_tool_result_timing(
-                            outcome.result, started=resume_started
-                        )
-                    }
-                )
+            outcome = attempts.timed(outcome)
             if outcome.status == "completed" and outcome.result is not None:
-                accepted = await run_blocking(
-                    self.runs.save_tool_result,
-                    identity=identity,
-                    attempt=attempt,
-                    invocation=outcome.invocation,
-                    result=outcome.result,
-                )
-                if accepted is None:
-                    raise SessionBusyError("tool result belongs to an inactive execution")
+                await attempts.save_result(outcome.invocation, outcome.result)
             outcome = await self._stage_control_transitions(
                 outcome, session=session, harness=harness
             )
-        resolved = call.with_outcome(outcome, resolution=resolution)
-        resolved_calls = [
-            resolved if item.request.id == tool_call_id else item for item in batch.calls
-        ]
-        return batch.model_copy(update={"calls": resolved_calls, "updated_at": utc_now()})
+        resolved = attempts.call(tool_call_id).with_outcome(outcome, resolution=resolution)
+        return attempts.with_call(resolved, phase=batch.phase)
 
     async def _resume_input(
         self,

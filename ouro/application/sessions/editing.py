@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
+from dataclasses import dataclass
 
 from ouro.application.contracts.sessions import SessionUndoResult
 from ouro.application.inputs.queue import PendingInputs, QueuedInputQueue, queued_input_event
@@ -32,8 +33,23 @@ from ouro.core.session_ports import (
 from ouro.core.state import ACTIVE_RUN_STATUSES, RESUMABLE_RUN_STATUSES, RunRecord, SessionRecord
 
 
+@dataclass(frozen=True)
+class ContinueRun:
+    run_id: str
+    history_epoch: int
+
+
+@dataclass(frozen=True)
+class ConsumePendingInputs:
+    history_epoch: int
+
+
 def continuable_run(
-    store: SessionStore, snapshot: RuntimeSessionSnapshot, *, allow_completed: bool = False
+    store: SessionStore,
+    snapshot: RuntimeSessionSnapshot,
+    *,
+    allow_completed: bool = False,
+    expected_run_id: str | None = None,
 ) -> RunRecord:
     """Select the latest dialogue execution, independently of maintenance Runs."""
 
@@ -76,6 +92,8 @@ def continuable_run(
             )
         if not store.has_input_messages(snapshot.session.session_id):
             raise ValueError("The run has no retained input to continue")
+        if expected_run_id is not None and run.run_id != expected_run_id:
+            raise SessionBusyError("The requested continuation is no longer the latest run")
         return run
 
 

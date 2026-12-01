@@ -468,44 +468,47 @@ class PluginService:
         expected_digest: str | None = None,
     ) -> PluginActionResult:
         self._require_user_operation(plugin_id, "select a release for")
-        expected = self.store.read_state()
+        expected = await run_blocking(self.store.read_state)
         record = _state_plugin_record(expected, plugin_id)
         installed = _select_install(record, package_digest)
         previous_digest = record.activation.selected_digest
-        changed = record.activation.selected_digest != package_digest
+        changed = previous_digest != package_digest
         if record.activation.desired_enabled and self.runtime is None:
             raise RuntimeError(
                 "cannot change the selected digest of an enabled plugin without its runtime"
             )
         if record.activation.desired_enabled and changed:
             package_root = self.store.package_path(plugin_id, installed.package_digest)
-            if configuration_errors(installed, record.activation, package_root):
+            if await run_blocking(configuration_errors, installed, record.activation, package_root):
                 raise PluginPackageError("selected plugin digest needs configuration")
 
-        selected_expected = expected_digest if expected_digest is not None else previous_digest
-        if previous_digest != selected_expected:
+        if expected_digest is not None and previous_digest != expected_digest:
             raise ValueError(
-                f"plugin selection conflict: expected {selected_expected}, found {previous_digest}"
+                f"plugin selection conflict: expected {expected_digest}, found {previous_digest}"
             )
-        if not changed:
-            return self._action("select", plugin_id, installed.package_digest)
-        candidate = expected.model_copy(deep=True)
-        activation = candidate.plugins[plugin_id].activation
-        activation.selected_digest = package_digest
-        configuration = activation.configuration_for(package_digest)
-        if configuration is None:
-            raise ValueError("selected plugin digest has no configuration revision")
-        if activation.desired_enabled:
-            assert self.runtime is not None
-            await self.runtime.apply_candidate_state(
-                expected=expected,
-                candidate=candidate,
-                roots={plugin_id},
-                reason="select",
+        state = expected
+        if changed:
+            activation = record.activation.model_copy(update={"selected_digest": package_digest})
+            if activation.configuration_for(package_digest) is None:
+                raise ValueError("selected plugin digest has no configuration revision")
+            selected = record.model_copy(update={"activation": activation})
+            candidate = expected.model_copy(
+                update={"plugins": {**expected.plugins, plugin_id: selected}}
             )
-        else:
-            self.store.commit_candidate_state(expected, candidate)
-        return self._action("select", plugin_id, installed.package_digest)
+            if activation.desired_enabled:
+                assert self.runtime is not None
+                await self.runtime.apply_candidate_state(
+                    expected=expected, candidate=candidate, roots={plugin_id}, reason="select"
+                )
+                state = candidate
+            else:
+                state = await run_blocking(self.store.commit_candidate_state, expected, candidate)
+        return PluginActionResult(
+            action="select",
+            plugin_id=plugin_id,
+            package_digest=installed.package_digest,
+            status=self._status(state.plugins[plugin_id], state=state),
+        )
 
     async def enable(self, plugin_id: str) -> PluginActionResult:
         runtime = self._require_runtime()
@@ -543,18 +546,20 @@ class PluginService:
         request_id: str | None = None,
     ) -> PluginActionResult:
         self._require_user_operation(plugin_id, "update")
-        _require_selected(self._record(plugin_id))
-        result = self.installer.install(
+        _require_selected(await run_blocking(self._record, plugin_id))
+        result = await run_blocking(
+            self.installer.install,
             source,
             ref=ref,
             subdirectory=subdirectory,
             request_id=request_id,
             expected_plugin_id=plugin_id,
         )
+        state = await run_blocking(self.store.read_state)
         return PluginActionResult(
             action="update",
             plugin_id=plugin_id,
-            status=self._status(self._record(plugin_id)),
+            status=self._status(_state_plugin_record(state, plugin_id), state=state),
             package_digest=result.installed.package_digest,
             diagnostics=list(result.diagnostics),
         )
@@ -571,10 +576,11 @@ class PluginService:
         """Install local development bytes and atomically select them when ready."""
 
         self._require_user_operation(plugin_id, "reload")
-        before = self._record(plugin_id)
+        before = await run_blocking(self._record, plugin_id)
         previous_digest = before.activation.selected_digest
         desired_enabled = before.activation.desired_enabled
-        installed_result = self.installer.install(
+        installed_result = await run_blocking(
+            self.installer.install,
             source,
             ref=ref,
             subdirectory=subdirectory,
@@ -582,8 +588,8 @@ class PluginService:
             expected_plugin_id=plugin_id,
         )
         installed = installed_result.installed
-        record = self._record(plugin_id)
-        candidate_status = self._install_readiness(record, installed)
+        record = await run_blocking(self._record, plugin_id)
+        candidate_status = await run_blocking(self._install_readiness, record, installed)
         if desired_enabled and candidate_status != "ready":
             return PluginActionResult(
                 action="reload",
@@ -640,7 +646,7 @@ class PluginService:
         request_id: str | None = None,
     ) -> PluginActionResult:
         self._require_user_operation(plugin_id, "remove")
-        record = self._record(plugin_id)
+        record = await run_blocking(self._record, plugin_id)
         target_digest = package_digest or record.activation.selected_digest
         if target_digest is None:
             raise ValueError(f"plugin has no selected install: {plugin_id}")
@@ -648,7 +654,7 @@ class PluginService:
         target_digest = target.package_digest
         if purge_data:
             record.require_final_install(target_digest)
-        references = self._durable_references(plugin_id, target_digest)
+        references = await run_blocking(self._durable_references, plugin_id, target_digest)
         if purge_data and references:
             raise ValueError(
                 "plugin digest is retained by active durable runs: " + ", ".join(references)
@@ -665,20 +671,25 @@ class PluginService:
             plugin_id, package_digest=target_digest
         ):
             raise ValueError(f"plugin resources must stop before removal: {plugin_id}")
-        with self.store.data_lock(plugin_id, exclusive=True) if purge_data else nullcontext():
-            if purge_data:
-                self._require_inactive_data(plugin_id)
-            self.installer.remove_install(
-                plugin_id,
-                package_digest=target_digest,
-                purge_data=purge_data,
-                request_id=request_id,
-            )
-        remaining = self.store.read_state().plugins.get(plugin_id)
+
+        def remove_install() -> None:
+            with self.store.data_lock(plugin_id, exclusive=True) if purge_data else nullcontext():
+                if purge_data:
+                    self._require_inactive_data(plugin_id)
+                self.installer.remove_install(
+                    plugin_id,
+                    package_digest=target_digest,
+                    purge_data=purge_data,
+                    request_id=request_id,
+                )
+
+        await run_blocking(remove_install)
+        state = await run_blocking(self.store.read_state)
+        remaining = state.plugins.get(plugin_id)
         return PluginActionResult(
             action="remove",
             plugin_id=plugin_id,
-            status=self._status(remaining) if remaining is not None else "disabled",
+            status=self._status(remaining, state=state) if remaining is not None else "disabled",
             package_digest=target_digest,
             retained_by=references,
         )
@@ -959,14 +970,6 @@ class PluginService:
             ),
         )
 
-    def _action(self, action: str, plugin_id: str, package_digest: str) -> PluginActionResult:
-        return PluginActionResult(
-            action=action,
-            plugin_id=plugin_id,
-            status=self._status(self._record(plugin_id)),
-            package_digest=package_digest,
-        )
-
     def _require_runtime(self) -> PluginRuntimeResource:
         if self.runtime is None:
             raise RuntimeError("plugin runtime lifecycle is unavailable")
@@ -1018,7 +1021,7 @@ def _state_plugin_record(state: PluginStateDocument, plugin_id: str) -> PluginRe
 def _select_install(record: PluginRecord, digest: str | None) -> InstalledPlugin:
     if digest is None:
         return _require_selected(record)
-    try:
-        return next(item for item in record.installs if item.package_digest == digest)
-    except StopIteration as exc:
-        raise ValueError(f"plugin digest is not installed: {record.plugin_id}@{digest}") from exc
+    installed = record.install_for(digest)
+    if installed is None:
+        raise ValueError(f"plugin digest is not installed: {record.plugin_id}@{digest}")
+    return installed

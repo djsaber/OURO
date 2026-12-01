@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Protocol
 
 from ouro.application.models.catalog import SessionModels
 from ouro.application.runs.execution import RunDriverExecution
@@ -15,7 +15,7 @@ from ouro.core.cancellation import AbortSignal
 from ouro.core.errors import SessionBusyError
 from ouro.core.inputs import QueuedInput
 from ouro.core.results import RunResult
-from ouro.core.session_ports import RuntimeSessionSnapshot, SessionRepository
+from ouro.core.session_ports import RuntimeSessionSnapshot
 from ouro.core.state import RunRecord, SessionRecord
 
 if TYPE_CHECKING:
@@ -26,6 +26,12 @@ class QueuedInputSelectionChanged(RuntimeError):
     """Another owner changed which accepted input can start."""
 
 
+class RunStartReader(Protocol):
+    def load_runtime_session(self, session_id: str) -> RuntimeSessionSnapshot: ...
+
+    def load_session_record(self, session_id: str) -> SessionRecord: ...
+
+
 class RunStartExecution:
     def __init__(
         self,
@@ -34,12 +40,11 @@ class RunStartExecution:
         models: SessionModels,
         driver: RunDriverExecution,
         *,
-        store: SessionRepository,
+        store: RunStartReader,
         load_units: Callable[[SessionRecord], Awaitable[list[tuple[QueuedInput, ...]]]],
         start_queued: Callable[
             [str, list[QueuedInput], Callable[[], None] | None], Awaitable[RunResult]
         ],
-        release_resources: Callable[[str], None],
         finalize: Callable[[RunResult], Awaitable[RunResult]],
     ) -> None:
         self.store = store
@@ -49,7 +54,6 @@ class RunStartExecution:
         self.recovery = recovery
         self.models = models
         self.driver = driver
-        self.release_resources = release_resources
         self.finalize = finalize
 
     async def next_inputs(self, session: SessionRecord) -> list[QueuedInput]:
@@ -172,7 +176,7 @@ class RunStartExecution:
             finally:
                 try:
                     if result is None:
-                        self.release_resources(run.run_id)
+                        self.driver.release_resources(run.run_id)
                 finally:
                     await self.ownership.release(run.run_id, lock)
         return await self.finalize(result)

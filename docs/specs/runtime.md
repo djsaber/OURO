@@ -227,9 +227,12 @@ Run 的启动、恢复、完成、失败、暂停、取消意图及终态由 Run
 
 ## Run 进程内资源
 
-`RunResources` 按 run_id 保存一次执行所需的环境租约、控制视图、委派上限、Agent 目录和工具协调器。
-持久事实归属 Session、Run、ToolCall 与 Delegation；执行锁和取消信号归属 `RunExecutionOwnership`。
-Runtime 按 Run 登记执行资源。RunResources 接收或交接目录租约，在绑定变更时释放前一份。RunCompletion 在等待及终态释放资源，用量账本读取失败时也归还租约并传递原错误。执行阶段失败时由取得资源的用例收尾。CLI、TUI 和 Supervisor 复用同一执行边界。
+`RunDriverExecution` 按 run_id 登记 `RunResources`，绑定决策，并按控制器和委派范围选择工具。
+`RunResources` 持有该 Run 的目录租约、控制视图、委派上限、Agent 目录和工具协调器，替换绑定时释放前一份租约。
+持久事实归属 Session、Run、ToolCall 与 Delegation。执行锁和取消信号归属 `RunExecutionOwnership`。
+
+模型请求在预算判断后取得本次绑定。Driver 直接请求工具时以当前模型轮次绑定一次，模型计量只记录实际请求。
+`RunCompletion` 在等待及终态释放资源，用量账本读取失败时也归还租约并传递原错误。执行阶段失败时由取得资源的用例收尾。CLI、TUI 和 Supervisor 复用同一执行边界。
 
 - 每轮模型决策取得当前不可变 Catalog。工具描述、上下文提供方、技能、派遣目录及该响应产生的工具调用共享
   这个绑定；下一轮重新取得当前能力。模型请求已经发出后，不把调用转交同名新实现。未装配插件的 Runtime
@@ -256,8 +259,8 @@ Session 继续的整体前提。持久 ToolInvocation、控制 activation 和 De
 - `DefaultRunTurns` 提供插入输入消费与完成策略；`NativeRunTurns` 将其连接到原生会话状态。
 - `DriverFinished` 表达完成意图，`NativeRunDriverContext` 统一管理完成、失败、暂停、取消和 checkpoint 消费。
 
-`RunModelRequests` 属于 Application，负责能力绑定、路由解析、上下文准备、本 Run 与共享预算检查、请求计数、
-用量入账和事件发布。它执行一次请求，不执行工具或决定 Run 终态。用量以原请求身份写入原生账本，
+`RunModelRequests` 属于 Application，先检查本 Run 与共享预算，再向 Run 执行器取得本次决策的能力。
+它负责路由解析、上下文准备、请求计数、用量入账和事件发布。用量以原请求身份写入原生账本，
 即使响应不可用或记账期间收到取消，已报告的用量仍属于该 Run。
 
 `execute_model_request` 属于 Core，负责响应流的所有权、增量聚合、完成原因判断、工具参数解析及响应时间记录。
@@ -268,6 +271,8 @@ Session 继续的整体前提。持久 ToolInvocation、控制 activation 和 De
 阶段时间只在首次从思考转入正文或工具调用、以及请求结束时采样；收到 `done`/`error` 时记录请求结束，
 未收到终止事件的异常中断、流耗尽与 AbortSignal 在关闭流后计时。未出现正文或工具调用的思考以请求结束为结束点。
 `ModelResponseRecord` 保持开始、思考结束、请求结束的顺序校验；单调时钟读数不进入持久化格式。
+
+普通执行和回答恢复共用同一个尝试检查点。Start 提交后取得 attempt 和开始时间，确定结果和取消后的迟到结果按同一调用身份与 attempt 保存。批次串行提交兄弟检查点，发布完整工具帧时保持原请求顺序。
 
 工具等待由 `ToolCallCoordinator` 通过 `RunLifecycle.save_batch_state` 原子提交。返回值使用提交后的记录，
 包含已消费的 harness change 和绑定的交互身份；Driver 上下文直接消费已提交的等待结果。

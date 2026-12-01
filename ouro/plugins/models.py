@@ -144,8 +144,9 @@ class PluginRecord(OuroModel):
 
     def selected(self) -> InstalledPlugin | None:
         digest = self.activation.selected_digest
-        if digest is None:
-            return None
+        return self.install_for(digest) if digest is not None else None
+
+    def install_for(self, digest: str) -> InstalledPlugin | None:
         return next((item for item in self.installs if item.package_digest == digest), None)
 
     def require_final_install(self, digest: str) -> None:

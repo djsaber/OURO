@@ -812,6 +812,7 @@ tool list 和执行 registry 中按轮次隐藏。插件回调可以读取业务
 - User plugin 安装仅保存经校验的不可变 bytes，不 import entrypoint、不启动 worker/MCP、不发布 contribution；
 - 初次 `enable` 显式接受并运行当前 selected digest；
 - `update` 只并排安装候选，不自动选版；`select`、`reload` 和 `rollback` 显式接受并切换目标 digest；
+- 启用意图、未启用安装的选版和候选发布均在工作线程内完成注册表加锁、条件提交和解锁。管理请求在提交期间取消时等待该次提交结算。已持久化的启用意图由宿主同步或启动时应用，目录切换与代次退役由宿主事件循环负责。
 - 激活前核对配置、依赖、Manifest 与运行契约。宿主在受控工作线程读取并校验用户包的实际字节，取消操作等待这次读取结束。已启用插件的选版在管理锁内解析受影响的依赖图，候选按图准备；存储在发布时持锁核对原选择。
 - `python-inprocess` 是 full-trust，worker 不是 OS sandbox；Host 必须诚实展示 runtime 类型，不能把 permission
   声明描述成系统调用级隔离。
@@ -882,6 +883,7 @@ OURO_HOME/artifacts/
   Session 后端的一部分；Host 的路径策略只开放这一根目录，不开放整个 `OURO_HOME`；
 - `state.json` 不存在时，宿主使用空注册表。已有文件必须显式声明 schema 4。宿主从 UTF-8 JSON 直接验证安装记录。版本缺失、版本不受支持、编码非法或内容损坏时，
   启动流程隔离并保留原文件，以空注册表启动，记录 diagnostic 与 audit。读取、权限或锁故障通过独立的 I/O 错误报告。
+- 同一宿主的并发启动调用等待同一次插件恢复与目录发布，返回后即可读取启动目录及诊断。
 - `LocalApplication` 将插件与 MCP 启动降级投影为 Host-neutral `ApplicationStartupReport`；普通 run、
   JSON 和未来 Host 必须显式呈现或编码该结果，不得静默运行于缺失的系统扩展之上；mutation 路径仍严格拒绝
   非当前状态，并通过类型化 persistence error 返回，不得在无法解析的注册表上增量写入；
@@ -1043,7 +1045,7 @@ Host shutdown 按已发布 Catalog 的依赖顺序关闭资源，不依赖持久
 Continuation 按策略 ID 和插件执行契约恢复；发布来源字段用于记录归属，不作为独立的恢复条件。
 `generation_id` 是进程实例和审计身份，不是跨重启等价性的判据。当前同一契约的新实例可承接；
 执行契约不匹配时，调用产生明确错误，不转调同名新实现。工具说明、显示名称与审计 metadata 不参与工具执行契约。
-框架不重建历史 Catalog，也不为继续 Session 要求无关插件的旧代码或配置。
+恢复旧 Driver 时，Host 在准备前和交付调用租约前核对原实现及依赖的启用资格、保留的包与配置修订。临时绑定只使用这些实现的 Manifest 和执行契约，无关插件的安装、配置或选版可以同时完成。代次实例退出或 gate 撤销时，该实例无法接纳调用。临时绑定期间保留当前发布目录。
 
 Prompt Policy 在接受直接用户输入前执行；排队输入在消费前按当前策略再检查。已接受的输入保留原文、技能正文、
 来源及接受凭据，旧策略允许不覆盖未来执行。Observer 观察结果不成为 Session 恢复前提。

@@ -77,12 +77,6 @@ class UsageRecorder(Protocol):
     ) -> str | None: ...
 
 
-class ModelRoundStarter(Protocol):
-    async def __call__(
-        self, *, session: SessionRecord, run: RunRecord, model_round: int
-    ) -> RunRecord: ...
-
-
 class ModelRoundCommitter(Protocol):
     def __call__(
         self, *, session: SessionRecord, run: RunRecord, context_id: str, event: EventRecord
@@ -99,7 +93,6 @@ class ModelRequestPorts:
     append_draft: Callable[[str, str, ResponseDraftChunk], int]
     record_retry: Callable[[str, str, ProviderRetryNotice], None]
     resolve_adapter: Callable[[str], tuple[SessionRecord, RuntimeAdapter]] | None = None
-    begin_model_round: ModelRoundStarter | None = None
     prepare_configuration: Callable[[RunRecord], Awaitable[RunBudgetPolicy]] | None = None
     shared_budget_reason: Callable[[RunRecord, int], RunPauseReason | None] | None = None
     run_usage: Callable[[str, str], RunUsageTotals | None] | None = None
@@ -119,12 +112,14 @@ class RunModelRequests:
         tool_definitions: Callable[[], list[ToolDefinition]],
         ports: ModelRequestPorts,
         run_budget: RunBudgetPolicy | None = None,
+        bind_decision: Callable[[RunRecord, int], Awaitable[RunRecord]] | None = None,
         on_stream_start: Callable[[], None] | None = None,
     ) -> None:
         self.on_stream_start = on_stream_start
         self.adapter = adapter
         self.tool_definitions = tool_definitions
         self.ports = ports
+        self.bind_decision = bind_decision
         self.run_budget = run_budget or RunBudgetPolicy()
         if (
             self.run_budget.max_input_tokens is not None
@@ -141,10 +136,8 @@ class RunModelRequests:
                 self.run_budget = await self.ports.prepare_configuration(run)
             if reason := await self._budget_reason(run, model_round):
                 return RunModelResult(session, run, ModelRequestBlocked(reason))
-            if self.ports.begin_model_round is not None:
-                run = await self.ports.begin_model_round(
-                    session=session, run=run, model_round=model_round
-                )
+            if self.bind_decision is not None:
+                run = await self.bind_decision(run, model_round)
             if self.ports.resolve_adapter is not None:
                 session, adapter = await run_blocking(
                     self.ports.resolve_adapter, session.session_id

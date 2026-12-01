@@ -2654,19 +2654,14 @@ async def test_shared_root_budget_pauses_queued_child_and_aggregates_each_run_on
     before_request = asyncio.Event()
     start_request = asyncio.Event()
     execution = supervisor.runtime.driver_execution
-    bind = execution.model_ports.begin_model_round
-    assert bind is not None
+    bind = execution.bind_decision
 
-    async def bind_after_admission(**kwargs):
+    async def bind_after_admission(*args):
         before_request.set()
         await start_request.wait()
-        return await bind(**kwargs)
+        return await bind(*args)
 
-    monkeypatch.setattr(
-        execution,
-        "model_ports",
-        replace(execution.model_ports, begin_model_round=bind_after_admission),
-    )
+    monkeypatch.setattr(execution, "bind_decision", bind_after_admission)
     parent = parent.model_copy(
         update={
             "metadata": {

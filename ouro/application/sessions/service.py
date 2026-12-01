@@ -41,7 +41,12 @@ from ouro.application.observations.drafts import read_draft_events
 from ouro.application.observations.facts import read_observation_page
 from ouro.application.runs.lifecycle import abort_run_state
 from ouro.application.runs.tool_batches import load_tool_batch
-from ouro.application.sessions.editing import undo_user_input
+from ouro.application.sessions.editing import (
+    ConsumePendingInputs,
+    ContinueRun,
+    continuable_run,
+    undo_user_input,
+)
 from ouro.application.sessions.history import (
     apply_extension_branch_policies,
     branch_input_boundary,
@@ -173,6 +178,19 @@ class SessionService:
         self._resources = resources
         self._usage = usage_service
         self._recovery = SessionRecoveryService(store, usage_service=usage_service)
+
+    def continuation_target(
+        self, session_id: str, run_id: str | None = None
+    ) -> ContinueRun | ConsumePendingInputs:
+        snapshot = self._recovery.recover_runtime(session_id)
+        epoch = snapshot.session.history_epoch
+        try:
+            run = continuable_run(self._store, snapshot, expected_run_id=run_id)
+        except ValueError:
+            if run_id is not None or not snapshot.session.pending_input_ids:
+                raise
+            return ConsumePendingInputs(epoch)
+        return ContinueRun(run.run_id, epoch)
 
     def create(
         self,

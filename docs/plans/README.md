@@ -6,7 +6,8 @@
 
 | 规划 | 范围与进入条件 |
 |---|---|
-| [TUI 响应性验收](roadmap.md#tui-产品化增强) | Windows headless 的循环 P99 与最大延迟仍有未达标样本 |
+| [核心架构审查与演进方案](core-architecture-evolution.md) | 旧 Driver 恢复、插件管理 I/O、Run 决策和工具尝试已按切片验收，集成放行与性能实测见任务状态 |
+| [TUI 响应性验收](roadmap.md#tui-产品化增强) | Windows headless 的最大循环延迟仍超过 32 ms，跟踪持续负载下的 P99、最大值与实际终端表现 |
 | [桌面 Host](desktop-host.md) | 复用 Application / Supervisor 的本地桌面产品面 |
 | [高级智能体能力](advanced-agents.md) | 长期记忆与通用 Workflow；需独立业务需求和持久化边界 |
 

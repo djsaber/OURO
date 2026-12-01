@@ -124,8 +124,7 @@ class WelcomeHost(Widget):
 
     def set_welcome_mode(self, enabled: bool) -> None:
         self.welcome_active = enabled
-        self.set_class(enabled, "welcome-page")
-        self.set_class(enabled, f"welcome-style-{self.welcome_style.style_id}")
+        self.set_class(enabled, "welcome-page", f"welcome-style-{self.welcome_style.style_id}")
         self.page.display = enabled
         self._sync_active()
         self.refresh(layout=True)

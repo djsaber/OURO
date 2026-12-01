@@ -33,7 +33,7 @@ OURO 的主包与升级包位于仓库根目录下的 `ouro/` 与 `ouro_upgrade/
 RunLifecycle 拥有持久转换，Supervisor 拥有会话调度、执行队列和执行许可，Runtime 拥有单次运行协作。
 Supervisor 的每个任务持有一种类型明确的执行操作；输入、继续、预留 Run、审批、回答和子任务恢复各自携带
 所需参数，任务对象只维护共有的调度、完成与取消状态。Core 的运行转换函数拥有续接时的状态准备规则。
-RunLifecycle 提交模型请求与 Run 预算，结算已请求的中止并发布对应事件。RunDriverExecution 调用默认或绑定的 Driver，复用进程级模型端口，按所属 Run 选择工具和预算。RunCompletion 在执行边界读取用量，结算终态 Agent 与续接决定，发布完成观察，释放 Run 租约，再推进会话队列。
+RunLifecycle 提交模型请求与 Run 预算，结算已请求的中止并发布对应事件。RunDriverExecution 调用默认或绑定的 Driver，拥有每次决策的能力绑定和租约。在预算允许发出模型请求时绑定一次，响应产生的工具沿用该绑定。程序化工具在当前模型轮次取得独立决策绑定。RunCompletion 在执行边界读取用量，结算终态 Agent 与续接决定，发布完成观察，释放 Run 租约，再推进会话队列。
 Runtime 通过装配的窄回调报告会话推进机会，不引用具体调度器或 Host。调度按当前队列事实安排执行，
 TUI、AgentService 和任务协调器保留自己的业务身份、授权与结算。
 `agents/budgets.py` 从 SessionStore 与用量账本读取共享预算事实；AgentService 拥有派遣、等待与结果交付的事务状态。
@@ -61,7 +61,9 @@ TUI 转换表单并呈现结果。离线 CLI 直接使用 ConfigurationFacade �
 
 已有空闲会话通过 `RuntimeService.run` 取得执行权后，可用一次提交受理输入并启动 Run。新会话先原子发布会话与首条输入，持久回执可在 Run 启动前返回。
 Supervisor 使用受理提交返回的回执与会话头调度 Run。重复提交从同一次存储读取取得两者。
-`RunStartExecution.consume_pending` 按历史代次和队列顺序选择可一次消费的输入。裸 Runtime 与 Supervisor 使用同一用例。`SessionService.input_result` 在一次一致读内将已消费的回执定位到原 Run。`run_prepared` 执行预留 Run。
+SessionService 从当前历史代次选择可继续的 Run 或待消费输入。Supervisor 用返回目标分配执行槽，Run 取得会话执行权后再确认身份与历史代次。
+
+`RunStartExecution.consume_pending` 按历史代次和队列顺序选择可一次消费的输入。启动用例通过 RunStartReader 读取运行快照和会话头，两种存储直接提供这两项读取。裸 Runtime 与 Supervisor 使用同一用例。`SessionService.input_result` 在一次一致读内将已消费的回执定位到原 Run。`run_prepared` 执行预留 Run。
 用户入口准备直接输入，队列入口选择一个可消费单元，预留入口核对 Run 和锁。`RunStartExecution` 取得会话执行权，在锁内重读、恢复并绑定模型，调用该入口的启动提交，再交给 `RunDriverExecution`。执行结束后释放锁并调度后续工作。
 `application/runs/interactions.py` 负责审批、回答和子任务交付。每个入口核对自己的交互身份，
 共用锁内读与裁决、原子提交、通知和释放后调度的顺序。

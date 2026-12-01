@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import threading
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -66,6 +68,29 @@ def open_input_runtime(tmp_path, request):
         )
 
     return open_runtime
+
+
+async def test_pending_run_starts_with_two_session_reads(open_input_runtime):
+    async with open_input_runtime(FauxProvider()) as runtime:
+        session = runtime.create_session()
+        receipt = await runtime.accept_user_input(
+            UserInputRequest(session_id=session.session_id, prompt="Read the session head")
+        )
+        reader = SimpleNamespace(
+            load_runtime_session=Mock(wraps=runtime.store.load_runtime_session),
+            load_session_record=Mock(wraps=runtime.store.load_session_record),
+        )
+        runtime.run_start.store = reader
+        result = await runtime.run_start.consume_pending(
+            session.session_id, history_epoch=session.history_epoch
+        )
+        assert result is not None and result.run.status == "completed"
+        assert (
+            runtime.store.load_input_state(session.session_id, receipt.queue_id).status
+            == "consumed"
+        )
+        reader.load_runtime_session.assert_called_with(session.session_id)
+        reader.load_session_record.assert_called_with(session.session_id)
 
 
 async def test_reopened_first_input_rechecks_current_policy(open_input_runtime):
@@ -279,16 +304,16 @@ async def test_direct_first_input_retry_shares_the_running_owner(tmp_path, backe
         task = asyncio.create_task(runtime.run(request.prompt, **ids))
         try:
             assert await asyncio.wait_for(provider.started.get(), 5) == request.prompt
-            owners = set(runtime._run_resources)
+            owners = set(runtime.driver_execution.resources)
             retry = await runtime.run(request.prompt, **ids)
             assert retry.run.status == "running"
-            assert set(runtime._run_resources) == owners == {retry.run.run_id}
+            assert set(runtime.driver_execution.resources) == owners == {retry.run.run_id}
             assert provider.active == provider.maximum == 1
         finally:
             provider.release.set()
             completed = await task
         assert completed.run.run_id == retry.run.run_id
-        assert not runtime._run_resources
+        assert not runtime.driver_execution.resources
 
 
 @pytest.mark.parametrize("backend", ["files", "sqlite"])

@@ -64,13 +64,13 @@ def make_runtime(root, backend="files"):
     return app, catalog
 
 
-def make_run(session_id="synthetic"):
+def make_run(session_id="synthetic", *, status="waiting_approval"):
     from ouro.core.agents import AgentCatalogSnapshot
     from ouro.core.state import RunRecord
 
     return RunRecord(
         session_id=session_id,
-        status="waiting_approval",
+        status=status,
         agent_catalog=AgentCatalogSnapshot(),
         metadata={"extension_generations": []},
     )
@@ -78,7 +78,8 @@ def make_run(session_id="synthetic"):
 
 async def resource_probe(root, count, scenario, *, memory):
     app, catalog = make_runtime(root)
-    runs = [make_run() for _ in range(count)]
+    status = "completed" if scenario == "terminal" else "waiting_approval"
+    runs = [make_run(status=status) for _ in range(count)]
     references = []
     lease_peak = 0
     if memory:
@@ -91,17 +92,13 @@ async def resource_probe(root, count, scenario, *, memory):
             coordinator = app._tool_calls_for_run(run.run_id)
             references.append(weakref.ref(coordinator))
             if scenario == "wait_resume":
-                app._release_run_resources(run.run_id)
+                app.run_completion.release(run)
                 await app._ensure_extension_snapshot(run)
                 assert app._tool_calls_for_run(run.run_id) is not coordinator
             del coordinator
             lease_peak = max(lease_peak, catalog.lease_count)
-            if scenario == "lease_transfer":
-                lease = app._detach_extension_snapshot(run.run_id)
-                lease.close()
-                del lease
-            elif scenario != "close_waiting":
-                app._release_run_resources(run.run_id)
+            if scenario != "close_waiting":
+                app.run_completion.release(run)
         before_close = catalog.lease_count
         await app.close()
         elapsed = (perf_counter() - started) * 1000
@@ -136,7 +133,7 @@ async def prepared_probe(root, backend):
         samples = []
         for index in range(11):
             session = app.create_session(title="prepared timing")
-            run = make_run(session.session_id).model_copy(update={"status": "queued"})
+            run = make_run(session.session_id, status="queued")
             reserve_run(app.store, run)
             started = perf_counter()
             result = await app.run_prepared(
@@ -175,7 +172,7 @@ async def measure(args):
         root = Path(directory)
         for repeat in range(args.repeat):
             for count in args.counts:
-                for scenario in ("terminal", "wait_resume", "lease_transfer", "close_waiting"):
+                for scenario in ("terminal", "wait_resume", "close_waiting"):
                     for memory in (False, True):
                         report = await resource_probe(
                             root / f"{repeat}-{count}-{scenario}-{memory}",

@@ -4,7 +4,10 @@ import asyncio
 import json
 import sys
 import textwrap
+import threading
 from unittest.mock import patch
+
+import pytest
 
 from ouro.application.plugins.service import PluginService
 from tests.plugins.test_lifecycle import PLUGIN_ID, LifecyclePlugin, create_runtime
@@ -34,6 +37,89 @@ async def test_plugin_status_projection_uses_one_state_snapshot(tmp_path):
             read.reset_mock()
             assert runtime.status("dev.ouro.probe0") == "ready"
             assert read.call_count == 1
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.parametrize("action", ["enable", "select"])
+async def test_cancel_during_management_commit_preserves_disk_intent(tmp_path, monkeypatch, action):
+    runtime = create_runtime(tmp_path, LifecyclePlugin)
+    service = PluginService(runtime.store, runtime=runtime, builtin_plugins=runtime.builtin_plugins)
+    plugin_id = "dev.ouro.probe"
+    for version in ("1.0.0", "2.0.0"):
+        source = tmp_path / version
+        _write_native_plugin(source, plugin_id=plugin_id, version=version)
+        installed = service.install(source)
+    await runtime.start()
+    loop = asyncio.get_running_loop()
+    loop_thread = threading.get_ident()
+    entered = asyncio.Event()
+    finish = threading.Event()
+    commit = runtime.store.commit_candidate_state
+
+    def held_commit(*args):
+        assert threading.get_ident() != loop_thread
+        loop.call_soon_threadsafe(entered.set)
+        assert finish.wait(5)
+        return commit(*args)
+
+    monkeypatch.setattr(runtime.store, "commit_candidate_state", held_commit)
+    task = asyncio.create_task(
+        service.enable(plugin_id)
+        if action == "enable"
+        else service.select(plugin_id, installed.package_digest)
+    )
+    try:
+        await asyncio.wait_for(entered.wait(), 5)
+        task.cancel()
+        await asyncio.sleep(0)
+        assert not task.done()
+        finish.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        saved = runtime.store.read_state().plugins[plugin_id].activation
+        if action == "enable":
+            assert saved.desired_enabled
+            await runtime.synchronize()
+            assert runtime.status(plugin_id) == "active"
+        else:
+            assert saved.selected_digest == installed.package_digest
+            assert not saved.desired_enabled
+    finally:
+        finish.set()
+        await runtime.close()
+
+
+async def test_concurrent_start_waits_for_desired_plugins_to_be_published(tmp_path):
+    owner = create_runtime(tmp_path, LifecyclePlugin)
+    try:
+        assert await owner.enable(PLUGIN_ID) == "active"
+    finally:
+        await owner.close()
+
+    preparing, publish, other_started = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    class WaitingPlugin(LifecyclePlugin):
+        async def prepare(self):
+            preparing.set()
+            await publish.wait()
+            return await super().prepare()
+
+    runtime = create_runtime(tmp_path, WaitingPlugin)
+
+    async def start_and_read():
+        other_started.set()
+        await runtime.start()
+        return tuple(item.plugin_id for item in runtime.catalog().generations)
+
+    try:
+        async with asyncio.TaskGroup() as tasks:
+            tasks.create_task(runtime.start())
+            await asyncio.wait_for(preparing.wait(), 5)
+            second = tasks.create_task(start_and_read())
+            await other_started.wait()
+            publish.set()
+        assert second.result() == (PLUGIN_ID,)
     finally:
         await runtime.close()
 

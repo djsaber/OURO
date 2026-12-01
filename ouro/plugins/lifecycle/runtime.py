@@ -62,7 +62,7 @@ from ouro.plugins.dependencies import (
     require_no_active_dependents,
     resolve_plugin_dependencies,
 )
-from ouro.plugins.driver_contracts import resolve_driver_contract
+from ouro.plugins.driver_contracts import available_driver_packages, resolve_driver_contract
 from ouro.plugins.environment import PluginEnvironmentService
 from ouro.plugins.execution_contracts import (
     build_execution_contract_hash,
@@ -213,39 +213,41 @@ class PluginRuntimeResource:
         return self.catalog().bind_provider(protocol)
 
     async def start(self) -> None:
-        if self._closed:
-            raise RuntimeError("plugin runtime is closed")
-        if self._started:
-            return
-        self._ensure_catalog()
-        state_stamp = self.store.state_stamp()
-        recovery = self.store.recover_state()
-        self._started = True
-        if recovery.quarantine_path is not None:
-            self._diagnostics.append(
-                PluginDiagnostic(
-                    code="plugin_state_reset",
-                    phase="startup",
-                    message=(
-                        "plugin state was unreadable and has been quarantined: "
-                        f"{redact_text(recovery.error or 'unknown error')}"
-                    ),
-                    suggested_action=(
-                        f"Inspect {recovery.quarantine_path} and reinstall any plugin "
-                        "that should be active."
-                    ),
-                )
-            )
-            self.store.append_audit(
-                PluginAuditEvent(
-                    action="state_reset",
-                    detail=(
-                        f"unreadable plugin state quarantined to {recovery.quarantine_path.name}"
-                    ),
-                )
-            )
-        state = recovery.state
         async with self._mutation_lock:
+            if self._closed:
+                raise RuntimeError("plugin runtime is closed")
+            if self._started:
+                return
+            self._ensure_catalog()
+            state_stamp = self.store.state_stamp()
+            recovery = await run_blocking(self.store.recover_state)
+            self._started = True
+            if recovery.quarantine_path is not None:
+                self._diagnostics.append(
+                    PluginDiagnostic(
+                        code="plugin_state_reset",
+                        phase="startup",
+                        message=(
+                            "plugin state was unreadable and has been quarantined: "
+                            f"{redact_text(recovery.error or 'unknown error')}"
+                        ),
+                        suggested_action=(
+                            f"Inspect {recovery.quarantine_path} and reinstall any plugin "
+                            "that should be active."
+                        ),
+                    )
+                )
+                await run_blocking(
+                    self.store.append_audit,
+                    PluginAuditEvent(
+                        action="state_reset",
+                        detail=(
+                            "unreadable plugin state quarantined to "
+                            f"{recovery.quarantine_path.name}"
+                        ),
+                    ),
+                )
+            state = recovery.state
             plan = plan_desired_plugin_activation(state, builtin_contracts=self.builtin_contracts)
             eligible: set[str] = set()
             for node in plan.graph.nodes:
@@ -277,7 +279,7 @@ class PluginRuntimeResource:
                     )
                 )
 
-        self._observed_state_stamp = state_stamp
+            self._observed_state_stamp = state_stamp
 
     async def start_home_services(self) -> None:
         """Start home-scoped work only while the caller holds the scheduler lock."""
@@ -378,7 +380,7 @@ class PluginRuntimeResource:
                         reason="restart",
                     )
                 except PluginCandidateBuildError as exc:
-                    self._record_failure(
+                    await self._record_failure(
                         self._runtime_candidate(state, exc.plugin_id), "synchronize", exc.cause
                     )
                     rebuild -= desired_dependant_closure(
@@ -394,7 +396,7 @@ class PluginRuntimeResource:
     async def activate(self, plugin_id: str) -> PluginStatus:
         async with self._mutation_lock:
             self._ensure_catalog()
-            expected = self.store.read_state()
+            expected = await run_blocking(self.store.read_state)
             candidate = self._runtime_candidate(expected, plugin_id)
             if self._cleanup_status(plugin_id) == "failed":
                 return "failed"
@@ -427,12 +429,12 @@ class PluginRuntimeResource:
                 )
             except PluginCandidateBuildError as exc:
                 failed = self._runtime_candidate(expected, exc.plugin_id)
-                self._record_failure(failed, "activation", exc.cause)
-                return self.status(plugin_id)
+                await self._record_failure(failed, "activation", exc.cause)
+                return await self._current_status(plugin_id)
             except Exception as exc:
-                self._record_failure(candidate, "activation", exc)
+                await self._record_failure(candidate, "activation", exc)
                 return "failed"
-            return self.status(plugin_id)
+            return self.status(plugin_id, state=expected)
 
     async def disable(
         self,
@@ -443,7 +445,7 @@ class PluginRuntimeResource:
         selected_digest: str | None = None,
     ) -> PluginStatus:
         async with self._mutation_lock:
-            expected = self.store.read_state()
+            expected = await run_blocking(self.store.read_state)
             candidate_definition = self._runtime_candidate(expected, plugin_id)
             if (
                 selected_digest is not None
@@ -464,7 +466,8 @@ class PluginRuntimeResource:
                 disable_request=(candidate_definition, release_controls),
                 reason="disable",
             )
-            self.store.append_audit(
+            await run_blocking(
+                self.store.append_audit,
                 PluginAuditEvent(
                     action="disable",
                     plugin_id=plugin_id,
@@ -473,9 +476,11 @@ class PluginRuntimeResource:
                         "plugin_class": candidate_definition.plugin_class,
                         "release_id": candidate_definition.release_id,
                     },
-                )
+                ),
             )
-        return await self.wait_stopped(plugin_id) if wait else self.status(plugin_id)
+        return (
+            await self.wait_stopped(plugin_id) if wait else self.status(plugin_id, state=candidate)
+        )
 
     async def wait_stopped(self, plugin_id: str) -> PluginStatus:
         """Wait within the local shutdown budget without abandoning cleanup."""
@@ -489,7 +494,7 @@ class PluginRuntimeResource:
             tasks.append(release.task)
         if tasks:
             await asyncio.wait(tasks, timeout=self.stop_timeout_seconds)
-        return self.status(plugin_id)
+        return await self._current_status(plugin_id)
 
     def _cleanup_status(self, plugin_id: str) -> PluginStatus | None:
         if release := self._control_releases.get(plugin_id):
@@ -515,7 +520,7 @@ class PluginRuntimeResource:
             cleanup_status = self._cleanup_status(plugin_id)
             if cleanup_status is not None:
                 return cleanup_status
-            expected = self.store.read_state()
+            expected = await run_blocking(self.store.read_state)
             root_candidate = self._runtime_candidate(expected, plugin_id)
             affected = desired_dependant_closure(
                 expected,
@@ -530,11 +535,15 @@ class PluginRuntimeResource:
                 graph = self._resolve_dependencies(expected, roots=affected)
             except PluginDependencyError:
                 candidate = self._with_desired_enabled(expected, (plugin_id,), True)
-                committed = self.store.commit_candidate_state(expected, candidate)
+                committed = await run_blocking(
+                    self.store.commit_candidate_state, expected, candidate
+                )
                 return self.status(plugin_id, state=committed)
             candidate = self._with_desired_enabled(expected, graph.activation_order, True)
             try:
-                committed = self.store.commit_candidate_state(expected, candidate)
+                committed = await run_blocking(
+                    self.store.commit_candidate_state, expected, candidate
+                )
                 readiness = {
                     node.plugin_id: self._candidate_readiness(committed, node.plugin_id)
                     for node in graph.nodes
@@ -556,15 +565,15 @@ class PluginRuntimeResource:
                 )
             except PluginCandidateBuildError as exc:
                 failed = self._runtime_candidate(committed, exc.plugin_id)
-                self._record_failure(failed, "activation", exc.cause)
-                return self.status(plugin_id)
+                await self._record_failure(failed, "activation", exc.cause)
             except Exception as exc:
-                self._record_failure(root_candidate, "activation", exc)
-                return self.status(plugin_id)
-            return self.status(plugin_id)
+                await self._record_failure(root_candidate, "activation", exc)
+            else:
+                return self.status(plugin_id, state=committed)
+            return await self._current_status(plugin_id)
 
     async def restart(self, plugin_id: str) -> PluginStatus:
-        state = self.store.read_state()
+        state = await run_blocking(self.store.read_state)
         self._runtime_candidate(state, plugin_id)
         if not self._desired_enabled(state, plugin_id):
             return "disabled"
@@ -619,7 +628,7 @@ class PluginRuntimeResource:
                 root = failure_id or next(iter(sorted(roots)))
                 failed = self._runtime_candidate(candidate, root)
                 cause = exc.cause if isinstance(exc, PluginCandidateBuildError) else exc
-                self._record_failure(failed, reason, cause)
+                await self._record_failure(failed, reason, cause)
                 raise
 
     def bind_task_service(self, service: TaskServicePort) -> None:
@@ -725,7 +734,7 @@ class PluginRuntimeResource:
     async def _load_driver_contract(
         self, expected: RunDriverBinding
     ) -> tuple[ContributionBinding[RunDriverRegistration], tuple[PluginGeneration, ...]]:
-        current = self.store.read_state()
+        current = await run_blocking(self.store.read_state)
         state, graph = resolve_driver_contract(expected, current, self.builtin_contracts)
         graph_nodes = {node.plugin_id: node for node in graph.nodes}
         implementations = {item.plugin_id: item for item in expected.implementations}
@@ -794,7 +803,15 @@ class PluginRuntimeResource:
                 implementation=expected.implementation,
                 dependencies=expected.dependencies,
             )
-            if self._closed or self.store.read_state() != current:
+            latest = await run_blocking(self.store.read_state)
+            try:
+                packages = available_driver_packages(expected, latest, self.builtin_contracts)
+            except ValueError as exc:
+                raise PluginStateConflictError(str(exc)) from exc
+            if self._closed or any(
+                package.manifest != state.plugins[plugin_id].installs[0].manifest
+                for plugin_id, package in packages.items()
+            ):
                 raise PluginStateConflictError("plugin state changed while loading a Run driver")
             created_ids = {item.record.generation_id for item in created}
             if any(
@@ -838,6 +855,10 @@ class PluginRuntimeResource:
                 catalog_base=catalog_base,
                 base_skills=candidate_skills,
             )
+
+    async def _current_status(self, plugin_id: str) -> PluginStatus:
+        state = await run_blocking(self.store.read_state)
+        return self.status(plugin_id, state=state)
 
     def status(self, plugin_id: str, *, state: PluginStateDocument | None = None) -> PluginStatus:
         if state is None:
@@ -1046,7 +1067,7 @@ class PluginRuntimeResource:
                     except Exception as exc:
                         if not startup:
                             raise PluginCandidateBuildError(node.plugin_id, exc) from exc
-                        self._record_failure(
+                        await self._record_failure(
                             self._runtime_candidate(candidate_state, node.plugin_id),
                             "startup",
                             exc,
@@ -1077,7 +1098,7 @@ class PluginRuntimeResource:
                 except (CatalogContributionError, PluginCandidateBuildError) as exc:
                     if not startup or graph is None or exc.plugin_id not in candidates:
                         raise
-                    self._record_failure(candidates[exc.plugin_id].candidate, "startup", exc)
+                    await self._record_failure(candidates[exc.plugin_id].candidate, "startup", exc)
                     rejected = {exc.plugin_id}
                     for node in graph.nodes:
                         if rejected.intersection(node.dependencies):
@@ -1533,7 +1554,7 @@ class PluginRuntimeResource:
             current = self._active.get(generation.candidate.plugin_id)
             if current is not generation:
                 return
-            expected = self.store.read_state()
+            expected = await run_blocking(self.store.read_state)
             affected = desired_dependant_closure(
                 expected,
                 {generation.candidate.plugin_id},
@@ -1565,7 +1586,8 @@ class PluginRuntimeResource:
                 )
                 return
             self._failed[generation.candidate.plugin_id] = generation.candidate.release_id
-            self.store.append_audit(
+            await run_blocking(
+                self.store.append_audit,
                 PluginAuditEvent(
                     action="failure",
                     plugin_id=generation.candidate.plugin_id,
@@ -1576,7 +1598,7 @@ class PluginRuntimeResource:
                     },
                     result="failed",
                     detail="worker generation exited unexpectedly",
-                )
+                ),
             )
 
     async def _retire_generation(
@@ -2085,7 +2107,7 @@ class PluginRuntimeResource:
             package_digest=installed.package_digest,
         )
 
-    def _record_failure(
+    async def _record_failure(
         self,
         candidate: PluginRuntimeCandidate,
         phase: str,
@@ -2105,7 +2127,8 @@ class PluginRuntimeResource:
         )
         self._diagnostics.append(diagnostic)
         self._failed[candidate.plugin_id] = candidate.release_id
-        self.store.append_audit(
+        await run_blocking(
+            self.store.append_audit,
             PluginAuditEvent(
                 action="activation",
                 plugin_id=candidate.plugin_id,
@@ -2116,7 +2139,7 @@ class PluginRuntimeResource:
                     "plugin_class": candidate.plugin_class,
                     "release_id": candidate.release_id,
                 },
-            )
+            ),
         )
 
 

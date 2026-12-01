@@ -1190,7 +1190,7 @@ async def test_resumable_tool_can_request_multiple_inputs_and_owns_final_result(
             await runtime.answer_user(
                 session_id=first.session.session_id, run_id=first.run.run_id, answer="retry"
             )
-    assert first.run.run_id not in runtime._run_resources
+    assert first.run.run_id not in runtime.driver_execution.resources
     assert not runtime.store.is_session_locked(first.session.session_id)
     assert not resume_calls
     batch_reads = []

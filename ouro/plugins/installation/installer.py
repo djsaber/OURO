@@ -170,15 +170,7 @@ class PluginInstaller:
                     activation=activation,
                 )
                 state.plugins[installed.plugin_id] = record
-            existing = next(
-                (
-                    item
-                    for item in record.installs
-                    if item.package_digest == installed.package_digest
-                ),
-                None,
-            )
-            if existing is not None:
+            if record.install_for(installed.package_digest) is not None:
                 already_installed = True
                 return state
             conflicting = next(

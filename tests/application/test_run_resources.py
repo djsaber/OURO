@@ -65,25 +65,26 @@ async def test_decision_tools_are_reused_and_rebound_with_their_catalog(
         run = RunRecord(
             session_id="session", status="waiting_approval", agent_catalog=catalog("first")
         )
+        tools_for_run = app.driver_execution.tools_for_run
         await app._ensure_extension_snapshot(run)
-        first = app._tools_for_run(run.run_id).get("SpawnAgent").definition
+        first = tools_for_run(run.run_id).get("SpawnAgent").definition
         for _ in range(5):
             reloaded = RunRecord.model_validate_json(run.model_dump_json())
             await app._ensure_extension_snapshot(reloaded)
-            assert app._tools_for_run(run.run_id).get("SpawnAgent").definition is first
+            assert tools_for_run(run.run_id).get("SpawnAgent").definition is first
         assert checked.count("SpawnAgent") == 1
         assert checked.count("SendAgentMessage") == 1
         assert checked.count("InterruptAgent") == 1
         changed = run.model_copy(update={"agent_catalog": catalog("second")})
         await app._ensure_extension_snapshot(changed)
-        second = app._tools_for_run(run.run_id).get("SpawnAgent").definition
+        second = tools_for_run(run.run_id).get("SpawnAgent").definition
         assert second is not first
         assert first.parameters_schema["properties"]["agent_id"]["oneOf"][0]["const"] == "first"
         assert second.parameters_schema["properties"]["agent_id"]["oneOf"][0]["const"] == "second"
         app.run_completion.release(changed)
-        assert run.run_id not in app._run_resources
+        assert run.run_id not in app.driver_execution.resources
         await app._ensure_extension_snapshot(changed)
-        assert app._tools_for_run(run.run_id).get("SpawnAgent").definition is not second
+        assert tools_for_run(run.run_id).get("SpawnAgent").definition is not second
 
 
 def test_headless_runtime_completes_and_closes_with_tui_imports_blocked():
@@ -298,7 +299,7 @@ async def test_recovery_does_not_interpret_historical_control_metadata(runtime):
     run = delegated_run(app)
     run.metadata["session_control_snapshot"] = {"activations": [{"controller_id": "obsolete"}]}
     await app._ensure_extension_snapshot(run)
-    assert app._active_controller_ids_for_run(run.run_id) == set()
+    assert app.driver_execution.active_controllers(run.run_id) == set()
     assert catalog.lease_count == 1
 
 
@@ -309,7 +310,7 @@ async def test_invalid_delegated_binding_does_not_publish_partial_tool_cap(runti
     run.metadata["agent_id"] = "different-agent"
     with pytest.raises(PersistenceError, match="child_delegation_mismatch"):
         await app._ensure_extension_snapshot(run)
-    assert app._tools_for_run(run.run_id).definitions() == []
+    assert app.driver_execution.tools_for_run(run.run_id).definitions() == []
 
 
 async def test_cancelled_binding_releases_owned_lease(runtime, monkeypatch):
@@ -330,22 +331,6 @@ async def test_cancelled_binding_releases_owned_lease(runtime, monkeypatch):
     pending.cancel()
     with pytest.raises(asyncio.CancelledError):
         await pending
-    assert catalog.lease_count == 0
-
-
-async def test_detaching_run_transfers_only_catalog_ownership(runtime):
-    app, catalog, source = runtime
-    app.bind_extensions(catalog=source)
-    run = delegated_run(app)
-    await app._ensure_extension_snapshot(run)
-    reference = weakref.ref(app._tool_calls_for_run(run.run_id))
-    snapshot = app._detach_extension_snapshot(run.run_id)
-    gc.collect()
-    assert reference() is None
-    assert catalog.lease_count == 1
-    await app.close()
-    assert catalog.lease_count == 1
-    snapshot.close()
     assert catalog.lease_count == 0
 
 
@@ -438,7 +423,7 @@ async def test_queued_admission_retains_catalog_through_commit(runtime, monkeypa
         assert receipt.queue_id == request.input_id
     assert accepted == [request.input_id]
     assert catalog.lease_count == 0
-    assert not app._run_resources
+    assert not app.driver_execution.resources
     assert app.store.load_session_record("session").pending_input_ids == (
         () if commit_fails else (request.input_id,)
     )

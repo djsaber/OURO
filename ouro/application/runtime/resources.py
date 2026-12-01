@@ -19,6 +19,7 @@ from ouro.core.observers import ObserverRegistry
 from ouro.core.prompt_policies import PromptPolicyRegistry
 from ouro.core.run_budget import RunBudgetPolicy
 from ouro.core.session_controls import SessionControlState
+from ouro.core.state import RunContinuationCheckpoint, RunRecord
 from ouro.core.system_prompts import SystemPromptRegistry
 from ouro.core.tool_policies import ToolPolicyRegistry
 from ouro.core.turn_policies import TurnPolicyRegistry
@@ -151,7 +152,16 @@ class RunResources:
         self.agent_prompt = relation.definition.system_prompt if relation is not None else ""
         self.budget = relation.budget if relation is not None else None
 
-    def take_snapshot(self) -> RuntimeCapabilities | None:
-        """Transfer the lease without closing it; all other state stays Run-owned."""
-        snapshot, self.snapshot = self.snapshot, None
-        return snapshot
+
+def continuation_checkpoint(
+    run: RunRecord,
+    snapshot: RuntimeCapabilities,
+    controls: SessionControlState,
+) -> RunContinuationCheckpoint | None:
+    controllers = snapshot.continuation_controllers(controls)
+    previous = run.continuation
+    if previous is None or previous.state == "resolved":
+        if not controllers:
+            return None
+        return RunContinuationCheckpoint(controllers=controllers)
+    return previous.model_copy(update={"controllers": controllers})
