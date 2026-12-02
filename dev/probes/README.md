@@ -68,7 +68,7 @@ uv run --frozen python -m dev.probes.openai_codex --live --method browser --mode
 ```
 
 `--adapter` 仍是内存实验，不注册产品、不读取或保存凭据文件。认证头由正式 OpenAI driver 编码；
-探针通过通用 RequestAuthenticator 注入快照，最终目标固定为订阅 Responses 地址，不增加任何生产品牌分支。
+探针通过通用 RequestAuthenticator 注入快照，向订阅 Responses 地址发送请求，四次调用复用同一会话 ID。
 此模式先用登录材料取得文本及响应包含的原生续接附件，再显式刷新一次，随后通过同一个 adapter 续接首轮会话，
 执行两轮固定 echo 工具及最终文本确认。文本、可读思考和工具调用由运行时的规范事件组装逻辑提供。
 有原生续接附件时，适配器按兼容性规则回传。四个请求均使用正式 codec、SSE 解码、scope 检查与关闭路径。

@@ -15,7 +15,9 @@ from dev.probes.codex_responses import RESPONSES_URL
 from ouro.auth.contracts import AuthError, CredentialGrant, CredentialRecord
 from ouro.auth.drivers.openai_codex import OpenAICodexDriver
 from ouro.auth.request_auth import RequestAuthSnapshot
+from ouro.config.provider_templates import get_provider_template
 from ouro.core.adapter import RuntimeAdapter
+from ouro.core.base import new_id
 from ouro.core.cancellation import AbortSignal
 from ouro.core.context import ContextView, ProviderContext
 from ouro.core.messages import ModelMessage, ToolResultReference
@@ -178,6 +180,7 @@ async def _request(
     history: list[ModelMessage],
     *,
     scenario: str,
+    request_context: ProviderRequestContext,
     observations: list[dict[str, Any]],
     tool_round: int | None = None,
 ) -> ModelMessage:
@@ -221,7 +224,7 @@ async def _request(
                 tools=tools,
             )
         ),
-        request_context=ProviderRequestContext(),
+        request_context=request_context,
         signal=AbortSignal(),
         on_event=observe,
     )
@@ -279,6 +282,7 @@ async def verify_adapter(
         base_url=RESPONSES_URL.removesuffix("/responses"),
         authenticator=auth,
         request_policy=CODEX_REQUEST_POLICY,
+        headers=get_provider_template("openai-codex").headers,
         transport=transport,
         default_headers={"originator": "ouro-auth-probe"},
         retry_policy=ProviderRetryPolicy(max_attempts=1),
@@ -291,6 +295,7 @@ async def verify_adapter(
         supports_streaming=True,
     )
     history = [ModelMessage.text(role="user", text="Reply with exactly OURO_OK.")]
+    context = ProviderRequestContext({"session.id": new_id("ses")})
     try:
         first = await _request(
             provider,
@@ -298,6 +303,7 @@ async def verify_adapter(
             metadata,
             history,
             scenario="adapter_text",
+            request_context=context,
             observations=observations,
         )
         history.append(first)
@@ -318,6 +324,7 @@ async def verify_adapter(
                 metadata,
                 history,
                 scenario=f"adapter_tool_{number}",
+                request_context=context,
                 observations=observations,
                 tool_round=number,
             )
@@ -350,6 +357,7 @@ async def verify_adapter(
             metadata,
             history,
             scenario="adapter_continuation",
+            request_context=context,
             observations=observations,
         )
         observations[-1]["scope_stable_after_refresh"] = True

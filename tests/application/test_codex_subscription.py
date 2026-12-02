@@ -177,6 +177,7 @@ async def test_builtin_subscription_login_persist_restart_refresh_tools_and_logo
             assert recovered.run.run_id == run_id
             assert recovered.final_text == "recovered"
             assert recovered.session.interaction_mode == "unattended"
+            assert model_requests[-1][1]["session-id"] == session_id
         app.runtime.tools.register(
             Tool(
                 definition=ToolDefinition(
@@ -199,6 +200,7 @@ async def test_builtin_subscription_login_persist_restart_refresh_tools_and_logo
                 terminal([message("finished")]),
             ]
         )
+        tool_session_start = len(model_requests)
         first = await app.runtime.run("Use echo twice.")
         assert first.run.status == "completed", first.run.error
         assert executions == [1, 2]
@@ -238,6 +240,9 @@ async def test_builtin_subscription_login_persist_restart_refresh_tools_and_logo
             secret not in public for secret in ("access-secret", "refresh-secret", "rotated-secret")
         )
 
+    assert {headers["session-id"] for _, headers in model_requests[tool_session_start:]} == {
+        session_id
+    }
     for payload, _headers in model_requests:
         assert payload["model"] == endpoint.model_id
         assert "max_output_tokens" not in payload and "truncation" not in payload

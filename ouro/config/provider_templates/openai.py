@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from ouro.config.endpoints import ProviderEndpointConfig, endpoint_config_from_mapping
+from ouro.config.provider_headers import ContextHeaderValue
 from ouro.config.provider_templates.schema import ProviderTemplate
 from ouro.config.reasoning import openai_responses_effort_reasoning
 from ouro.core.reasoning import ReasoningRequest
@@ -78,13 +79,14 @@ TEMPLATES: tuple[ProviderTemplate, ...] = (
         provider_type="openai-codex",
         protocol="openai-responses",
         auth_driver="openai-codex",
+        headers={"session-id": ContextHeaderValue(key="session.id")},
         base_url="https://chatgpt.com/backend-api/codex",
         api_path="/responses",
         default_endpoint=_DEFAULT_MODEL,
         endpoints=_endpoints(codex=True),
         documentation_url="https://learn.chatgpt.com/docs/models",
         verified_on=_VERIFIED_ON,
-        revision=15,
+        revision=16,
     ),
     ProviderTemplate(
         template_id="openai",

@@ -123,6 +123,8 @@ transport 保留内部 HTTP status、Retry-After 和所需错误 code；provider
 
 请求内容、流投影、严格 envelope/scope、adapter/协议注册及通用认证重试见[Responses 编解码规格](responses-codec.md)。工具、恢复、分支和压缩使用通用 Runtime；模型参数及服务能力的验证范围见使用指南。
 
+Codex 预置模板通过 `headers` 将 `session.id` 映射为 `session-id`。同一会话的工具续接、重试及恢复使用同一请求头值。
+
 Responses codec 映射 system prompt → instructions、消息 → input、tool call/result → function_call/function_call_output，保持 call_id 与 item id 的区别；reasoning intent 通过已校验 profile 映射。不得用 Codex 的 Agent 提示词或内置工具替换 OURO 的提示词与工具契约。
 
 Codex 服务策略采用 SSE、store=false、完整本地上下文，不依赖 previous_response_id。max_output_tokens 为可空正整数，
