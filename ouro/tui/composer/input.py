@@ -261,7 +261,7 @@ class Composer(ElementTextArea):
                     content.cell_length,
                 )
             if self.has_class("read-only-session"):
-                return Strip.blank(self.content_size.width, self.visual_style)
+                return Strip.blank(self.content_size.width, self.rich_style)
         return super().render_line(y)
 
     def update_suggestion(self) -> None:

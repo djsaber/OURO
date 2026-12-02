@@ -82,9 +82,12 @@ async def test_input_waiting_on_a_command_returns_to_its_full_draft_after_child_
             composer.load_input(pending)
             await pilot.press("enter")
             composer.load_input(draft)
+            # Keep a second row visible when the child replaces the draft with its placeholder.
+            composer.styles.min_height = 5
             app.action_session_node_right()
             await wait_for_worker_group(app, pilot, group="navigation")
             assert app._visible_session_id() == child_id
+            await pilot.pause()
         await wait_for_worker_group(app, pilot, group="run")
         assert composer.input_content.is_empty
         app.action_session_node_left()
