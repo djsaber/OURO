@@ -489,16 +489,15 @@ def test_question_form_hosts_only_depend_on_the_wire_contract() -> None:
 
 
 def test_contribution_rules_do_not_depend_on_host_composition() -> None:
-    contributions = PROJECT_ROOT / "ouro" / "plugins" / "contributions"
-    for name in ("preparation_rules.py", "preparation_adapters.py"):
-        imports = _imported_modules(ast.parse((contributions / name).read_text(encoding="utf-8")))
-        assert not {
-            "ouro.plugins.contributions.preparation",
-            "ouro.plugins.contributions.inventory",
-            "ouro.plugins.worker.instance",
-            "ouro.plugins.lifecycle.runtime",
-        }.intersection(imports), name
-        assert not any(module.startswith("ouro.plugins.lifecycle") for module in imports), name
+    path = PROJECT_ROOT / "ouro" / "plugins" / "contributions" / "preparation_rules.py"
+    imports = _imported_modules(ast.parse(path.read_text(encoding="utf-8")))
+    assert not {
+        "ouro.plugins.contributions.preparation",
+        "ouro.plugins.contributions.inventory",
+        "ouro.plugins.worker.instance",
+        "ouro.plugins.lifecycle.runtime",
+    }.intersection(imports)
+    assert not any(module.startswith("ouro.plugins.lifecycle") for module in imports)
 
 
 def test_plugin_loading_and_wire_codecs_do_not_depend_on_host_composition() -> None:

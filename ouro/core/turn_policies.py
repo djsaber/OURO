@@ -10,7 +10,6 @@ from ouro.core.base import OuroModel
 from ouro.core.callbacks import invoke_bounded_callback
 from ouro.core.harness_calls import HarnessCallSnapshot
 from ouro.core.policy_registry import PolicyRegistry
-from ouro.core.redaction import redact_text
 
 TurnPolicyAction = Literal["allow", "continue"]
 
@@ -123,31 +122,13 @@ class TurnPolicyRegistry(PolicyRegistry[TurnPolicyRegistration]):
                             decision=result,
                         )
                     )
-            except TimeoutError:
-                evaluation.failures.append(
-                    TurnPolicyFailure(
-                        plugin_id=registration.plugin_id,
-                        policy_id=registration.policy_id,
-                        session_id=candidate.session_id,
-                        run_id=candidate.run_id,
-                        turn_id=candidate.turn_id,
-                        error_type="TimeoutError",
-                        message=(
-                            f"turn policy timed out after {registration.timeout_seconds:g} seconds"
-                        ),
-                    )
-                )
-                return evaluation
             except Exception as exc:  # noqa: BLE001 - extension isolation boundary.
                 evaluation.failures.append(
                     TurnPolicyFailure(
-                        plugin_id=registration.plugin_id,
-                        policy_id=registration.policy_id,
                         session_id=candidate.session_id,
                         run_id=candidate.run_id,
                         turn_id=candidate.turn_id,
-                        error_type=type(exc).__name__,
-                        message=redact_text(str(exc)),
+                        **self._failure_details(registration, exc),
                     )
                 )
                 return evaluation

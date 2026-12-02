@@ -10,7 +10,6 @@ from ouro.core.base import OuroModel
 from ouro.core.callbacks import invoke_bounded_callback
 from ouro.core.harness_calls import HarnessCallSnapshot
 from ouro.core.policy_registry import PolicyRegistry
-from ouro.core.redaction import redact_text
 
 PromptInputSource = Literal["user", "host", "plugin", "delegation"]
 PromptPolicyAction = Literal["allow", "deny"]
@@ -153,34 +152,14 @@ class PromptPolicyRegistry(PolicyRegistry[PromptPolicyRegistration]):
                     evaluation.reason = raw.reason
                     evaluation.rejected_by = attributed
                     return evaluation
-            except TimeoutError:
-                evaluation.allowed = False
-                evaluation.reason = "prompt policy evaluation failed"
-                evaluation.failures.append(
-                    PromptPolicyFailure(
-                        plugin_id=registration.plugin_id,
-                        policy_id=registration.policy_id,
-                        session_id=call.session_id,
-                        prospective_run_id=call.prospective_run_id,
-                        error_type="TimeoutError",
-                        message=(
-                            "prompt policy timed out after "
-                            f"{registration.timeout_seconds:g} seconds"
-                        ),
-                    )
-                )
-                return evaluation
             except Exception as exc:  # noqa: BLE001 - extension isolation boundary.
                 evaluation.allowed = False
                 evaluation.reason = "prompt policy evaluation failed"
                 evaluation.failures.append(
                     PromptPolicyFailure(
-                        plugin_id=registration.plugin_id,
-                        policy_id=registration.policy_id,
                         session_id=call.session_id,
                         prospective_run_id=call.prospective_run_id,
-                        error_type=type(exc).__name__,
-                        message=redact_text(str(exc)),
+                        **self._failure_details(registration, exc),
                     )
                 )
                 return evaluation

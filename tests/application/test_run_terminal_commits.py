@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -66,10 +67,10 @@ def finish(store, session, run, operation, *, committed=False):
             turn_id="turn_finish",
         )
         if operation == "complete":
-            return runs._complete(**common, assistant_already_committed=committed)
-        return runs._fail(**common, error="provider interrupted")
+            return asyncio.run(runs.complete(**common, assistant_already_committed=committed))
+        return asyncio.run(runs.fail(**common, error="provider interrupted"))
     if operation == "pause":
-        return runs._pause(**common, reason="context_blocked", next_model_round=2)
+        return asyncio.run(runs.pause(**common, reason="context_blocked", next_model_round=2))
     if operation == "abort":
         return abort_run_state(
             store, session_id=session.session_id, run_id=run.run_id, reason="cancelled"
@@ -102,7 +103,7 @@ def test_transition_uses_current_head_without_reading_history(store, monkeypatch
             patch.setattr(store, name, forbid_history)
         result = finish(store, session, run, operation)
     saved = store.load_session_record(session.session_id)
-    assert result[0] == saved
+    assert (result.session if isinstance(result, RunResult) else result[0]) == saved
     adds_message = operation in {"complete", "fail"}
     assert saved.message_count == current.message_count + adds_message
     if adds_message:

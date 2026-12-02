@@ -1,40 +1,13 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from typing import Any, Protocol
 
-from ouro.plugins.contributions.preparation_adapters import (
-    BACKGROUND_SERVICE_PREPARATION_ADAPTER,
-    COMMAND_PREPARATION_ADAPTER,
-    COMPACTION_PREPARATION_ADAPTER,
-    CONTEXT_PROVIDERS,
-    CONTINUATION_PREPARATION_ADAPTER,
-    OBSERVER_PREPARATION_ADAPTER,
-    PROMPT_POLICY_PREPARATION_ADAPTER,
-    PROVIDER_PREPARATION_ADAPTER,
-    RUN_DRIVER_PREPARATION_ADAPTER,
-    SESSION_CONTROLLER_PREPARATION_ADAPTER,
-    SKILLS,
-    SYSTEM_PROMPT_PROVIDERS,
-    TOOL_POLICY_PREPARATION_ADAPTER,
-    TOOL_PREPARATION_ADAPTER,
-    TURN_POLICY_PREPARATION_ADAPTER,
-    ContributionPreparationAdapter,
-)
-from ouro.plugins.contributions.projection_adapters import (
-    COMMAND_PROJECTION_ADAPTER,
-    COMPACTION_PROJECTION_ADAPTER,
-    CONTINUATION_PROJECTION_ADAPTER,
-    OBSERVER_PROJECTION_ADAPTER,
-    PROMPT_POLICY_PROJECTION_ADAPTER,
-    PROVIDER_PROJECTION_ADAPTER,
-    RUN_DRIVER_PROJECTION_ADAPTER,
-    SESSION_CONTROLLER_PROJECTION_ADAPTER,
-    TOOL_POLICY_PROJECTION_ADAPTER,
-    TOOL_PROJECTION_ADAPTER,
-    TURN_POLICY_PROJECTION_ADAPTER,
-    ContributionProjectionAdapter,
-)
+from ouro.plugins.catalog import bindings
+from ouro.plugins.catalog.gates import GenerationGate
+from ouro.plugins.contributions import preparation_rules as prepare
 from ouro.plugins.inprocess.adapters import (
     SDKBackgroundService,
     SDKCompactionStrategy,
@@ -59,23 +32,38 @@ from ouro.plugins.lifecycle.generation_resources import (
 from ouro.plugins.manifest import PluginCapability
 from ouro.plugins.providers import adapt_provider
 from ouro.plugins.run_drivers import adapt_run_driver
-from ouro.plugins.worker.adapters import (
-    WorkerContributionBuilder,
-    worker_background_services,
-    worker_commands,
-    worker_compaction_strategies,
-    worker_context_providers,
-    worker_continuation_policies,
-    worker_observers,
-    worker_prompt_policies,
-    worker_providers,
-    worker_run_drivers,
-    worker_session_controllers,
-    worker_system_prompts,
-    worker_tool_policies,
-    worker_tools,
-    worker_turn_policies,
-)
+from ouro.plugins.worker import adapters as worker_adapters
+from ouro.skills.models import SkillMetadata
+
+
+class _Registry[T](Protocol):
+    def replace_owner(self, owner: str, registrations: tuple[T, ...], /) -> None: ...
+
+
+type Projection[Target, T] = Callable[[Target, str, tuple[T, ...], GenerationGate], None]
+
+
+def register[T](bind: Callable[[T, GenerationGate], T]) -> Projection[_Registry[T], T]:
+    """Publish a registry family with its generation gate."""
+
+    def project(
+        target: _Registry[T], owner: str, items: tuple[T, ...], gate: GenerationGate
+    ) -> None:
+        target.replace_owner(owner, tuple(bind(item, gate) for item in items))
+
+    return project
+
+
+def publish_skills(
+    target: dict[str, SkillMetadata],
+    owner: str,
+    items: tuple[SkillMetadata, ...],
+    gate: GenerationGate,
+) -> None:
+    for skill in items:
+        if skill.name in target:
+            raise ValueError(f"catalog skill name conflict: {skill.name} ({owner})")
+        target[skill.name] = skill
 
 
 class SDKContributionAdapter(Protocol):
@@ -87,74 +75,74 @@ class ContributionTypeAdapter:
     """Closed Host composition record for one stable contribution type."""
 
     kind: PluginCapability
-    preparation: ContributionPreparationAdapter | None = None
-    projection: ContributionProjectionAdapter | None = None
+    preparation: Callable[[prepare.PreparationContext], tuple[object, ...]] | None = None
+    projection: Projection[Any, Any] | None = None
     sdk: SDKContributionAdapter | None = None
-    worker: WorkerContributionBuilder | None = None
+    worker: worker_adapters.WorkerContributionBuilder | None = None
     resource: GenerationResourceAdapter | None = None
 
 
 _CONTRIBUTION_TYPE_ADAPTERS: tuple[ContributionTypeAdapter, ...] = (
     ContributionTypeAdapter(
         "providers",
-        PROVIDER_PREPARATION_ADAPTER,
-        PROVIDER_PROJECTION_ADAPTER,
+        prepare.providers,
+        register(bindings.gate_provider),
         sdk=adapt_provider,
-        worker=worker_providers,
+        worker=worker_adapters.provider,
     ),
     ContributionTypeAdapter(
         "run_drivers",
-        RUN_DRIVER_PREPARATION_ADAPTER,
-        RUN_DRIVER_PROJECTION_ADAPTER,
+        prepare.run_drivers,
+        register(bindings.gate_driver),
         sdk=adapt_run_driver,
-        worker=worker_run_drivers,
+        worker=worker_adapters.run_driver,
     ),
     ContributionTypeAdapter(
         "tools",
-        TOOL_PREPARATION_ADAPTER,
-        TOOL_PROJECTION_ADAPTER,
+        prepare.tools,
+        register(bindings.gate_tool),
         sdk=adapt_tool,
-        worker=worker_tools,
+        worker=worker_adapters.tool,
     ),
     ContributionTypeAdapter(
         "observers",
-        OBSERVER_PREPARATION_ADAPTER,
-        OBSERVER_PROJECTION_ADAPTER,
+        prepare.observers,
+        register(bindings.gate_observer),
         sdk=adapt_observer,
-        worker=worker_observers,
+        worker=worker_adapters.observer,
     ),
     ContributionTypeAdapter(
         "commands",
-        COMMAND_PREPARATION_ADAPTER,
-        COMMAND_PROJECTION_ADAPTER,
+        prepare.commands,
+        register(bindings.gate_handler),
         sdk=adapt_command,
-        worker=worker_commands,
+        worker=worker_adapters.command,
     ),
     ContributionTypeAdapter(
         "context_providers",
-        CONTEXT_PROVIDERS,
-        CONTEXT_PROVIDERS,
+        partial(prepare.request_providers, "context_providers"),
+        register(bindings.gate_handler),
         sdk=adapt_context,
-        worker=worker_context_providers,
+        worker=worker_adapters.context_provider,
     ),
     ContributionTypeAdapter(
         "system_prompt_providers",
-        SYSTEM_PROMPT_PROVIDERS,
-        SYSTEM_PROMPT_PROVIDERS,
+        partial(prepare.request_providers, "system_prompt_providers"),
+        register(bindings.gate_handler),
         sdk=adapt_system_prompt,
-        worker=worker_system_prompts,
+        worker=worker_adapters.system_prompt,
     ),
     ContributionTypeAdapter(
         "compaction_strategies",
-        COMPACTION_PREPARATION_ADAPTER,
-        COMPACTION_PROJECTION_ADAPTER,
+        prepare.compaction,
+        register(bindings.GatedCompactionStrategy),
         sdk=SDKCompactionStrategy,
-        worker=worker_compaction_strategies,
+        worker=worker_adapters.compaction_strategy,
     ),
     ContributionTypeAdapter(
         "skills",
-        SKILLS,
-        SKILLS,
+        lambda context: context.resource_skills,
+        publish_skills,
         resource=SKILL_RESOURCE_ADAPTER,
     ),
     ContributionTypeAdapter(
@@ -163,44 +151,44 @@ _CONTRIBUTION_TYPE_ADAPTERS: tuple[ContributionTypeAdapter, ...] = (
     ),
     ContributionTypeAdapter(
         "background_services",
-        BACKGROUND_SERVICE_PREPARATION_ADAPTER,
+        prepare.background_services,
         sdk=SDKBackgroundService,
-        worker=worker_background_services,
+        worker=worker_adapters.background_service,
     ),
     ContributionTypeAdapter(
         "continuation_policies",
-        CONTINUATION_PREPARATION_ADAPTER,
-        CONTINUATION_PROJECTION_ADAPTER,
+        partial(prepare.policies, "continuation"),
+        register(bindings.gate_handler),
         sdk=adapt_continuation_policy,
-        worker=worker_continuation_policies,
+        worker=worker_adapters.continuation_policy,
     ),
     ContributionTypeAdapter(
         "prompt_policies",
-        PROMPT_POLICY_PREPARATION_ADAPTER,
-        PROMPT_POLICY_PROJECTION_ADAPTER,
+        partial(prepare.policies, "prompt"),
+        register(bindings.gate_handler),
         sdk=adapt_prompt_policy,
-        worker=worker_prompt_policies,
+        worker=worker_adapters.prompt_policy,
     ),
     ContributionTypeAdapter(
         "turn_policies",
-        TURN_POLICY_PREPARATION_ADAPTER,
-        TURN_POLICY_PROJECTION_ADAPTER,
+        partial(prepare.policies, "turn"),
+        register(bindings.gate_handler),
         sdk=adapt_turn_policy,
-        worker=worker_turn_policies,
+        worker=worker_adapters.turn_policy,
     ),
     ContributionTypeAdapter(
         "tool_policies",
-        TOOL_POLICY_PREPARATION_ADAPTER,
-        TOOL_POLICY_PROJECTION_ADAPTER,
+        partial(prepare.policies, "tool"),
+        register(bindings.gate_handler),
         sdk=adapt_tool_policy,
-        worker=worker_tool_policies,
+        worker=worker_adapters.tool_policy,
     ),
     ContributionTypeAdapter(
         "session_controllers",
-        SESSION_CONTROLLER_PREPARATION_ADAPTER,
-        SESSION_CONTROLLER_PROJECTION_ADAPTER,
+        prepare.session_controllers,
+        register(bindings.gate_session_controller),
         sdk=adapt_session_controller,
-        worker=worker_session_controllers,
+        worker=worker_adapters.session_controller,
     ),
 )
 

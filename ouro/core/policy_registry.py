@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Protocol, Self
+from typing import Protocol, Self, TypedDict
+
+from ouro.core.redaction import redact_text
 
 
 class _PolicyRegistration(Protocol):
@@ -20,6 +22,13 @@ class _PolicyRegistration(Protocol):
     @property
     def active_when_controller_id(self) -> str | None: ...
     def __replace__(self, *, owner: str) -> Self: ...
+
+
+class _FailureDetails(TypedDict):
+    plugin_id: str
+    policy_id: str
+    error_type: str
+    message: str
 
 
 class PolicyRegistry[Registration: _PolicyRegistration]:
@@ -79,6 +88,22 @@ class PolicyRegistry[Registration: _PolicyRegistration]:
                 or item.active_when_controller_id in active
             ),
             key=lambda item: (item.priority, item.plugin_id, item.policy_id, item.owner or ""),
+        )
+
+    def _failure_details(self, registration: Registration, exc: Exception) -> _FailureDetails:
+        if isinstance(exc, TimeoutError):
+            error_type = "TimeoutError"
+            message = (
+                f"{self._policy_name} timed out after {registration.timeout_seconds:g} seconds"
+            )
+        else:
+            error_type = type(exc).__name__
+            message = redact_text(str(exc))
+        return _FailureDetails(
+            plugin_id=registration.plugin_id,
+            policy_id=registration.policy_id,
+            error_type=error_type,
+            message=message,
         )
 
     def scoped(

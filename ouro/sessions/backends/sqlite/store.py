@@ -5,7 +5,6 @@ import sqlite3
 import threading
 from collections.abc import Callable, Generator, Iterable, Mapping
 from contextlib import AbstractContextManager, ExitStack, closing, contextmanager, nullcontext
-from datetime import datetime
 from functools import partial
 from pathlib import Path
 from types import TracebackType
@@ -36,7 +35,6 @@ from ouro.core.message_content import (
 from ouro.core.message_statistics import RunMessageCounts, RunResultReferences
 from ouro.core.messages import MessageFact, MessageRecord
 from ouro.core.persistence import decode_versioned_record_json
-from ouro.core.provider import ProviderRetryNotice
 from ouro.core.resources import ResourceRecord, SessionResourceReference
 from ouro.core.response_drafts import ResponseDraftChunk, ResponseDraftHead, ResponseDraftPage
 from ouro.core.session_commits import (
@@ -127,12 +125,12 @@ from ouro.sessions.sqlite_observation import (
     read_changes,
     read_revision,
 )
-from ouro.sessions.sqlite_requests import write_header
 from ouro.sessions.sqlite_runs import (
     RUN_SCHEMA,
     read_pending_runs,
     read_run,
     read_run_abort,
+    read_runtime_session,
     write_run,
 )
 from ouro.sessions.sqlite_sessions import (
@@ -861,41 +859,6 @@ class SQLiteSessionStore(NativeSessionRecords):
                 return None
             return ResponseDraftPage(context_id=context_id, cursor=after_cursor)
 
-    def record_request_retry(
-        self, session_id: str, context_id: str, retry: ProviderRetryNotice
-    ) -> None:
-        with self.session_mutation(session_id):
-            header = self.load_request_header(session_id, context_id)
-            if header is None:
-                raise PersistenceError(f"request not found: {context_id}")
-            connection = self._transaction_connection()
-            write_header(connection, header.model_copy(update={"retry": retry}))
-            advance_revision(connection, session_id)
-
-    def settle_request_header(
-        self,
-        session_id: str,
-        context_id: str,
-        *,
-        settled_at: datetime,
-        provider_done: bool,
-        usage_entry_id: str | None,
-    ) -> ModelRequestHeader:
-        with self.session_mutation(session_id):
-            header = self.load_request_header(session_id, context_id)
-            if header is None:
-                raise PersistenceError(f"latest context does not match {context_id}")
-            completed = header.settled(
-                context_id=context_id,
-                settled_at=settled_at,
-                provider_done=provider_done,
-                usage_entry_id=usage_entry_id,
-            )
-            if completed != header:
-                write_header(self._transaction_connection(), completed)
-                advance_revision(self._transaction_connection(), session_id)
-            return completed
-
     def load_latest_context(self, session_id: str) -> ContextSnapshotRecord | None:
         with self.session_read(session_id):
             request = self.load_latest_request(session_id)
@@ -994,21 +957,7 @@ class SQLiteSessionStore(NativeSessionRecords):
 
     def load_runtime_session(self, session_id: str) -> RuntimeSessionSnapshot:
         with self._read_connection() as connection:
-            session = read_session(connection, session_id)
-            selected = {
-                run.run_id: run
-                for run in read_pending_runs(connection, session_id, session.history_epoch)
-            }
-            for identity in (session.active_run_id, session.last_run_id):
-                if identity is not None and identity not in selected:
-                    try:
-                        selected[identity] = read_run(connection, session_id, identity)
-                    except FileNotFoundError:
-                        pass
-            return RuntimeSessionSnapshot.model_construct(
-                session=session,
-                runs=sorted(selected.values(), key=lambda run: (str(run.started_at), run.run_id)),
-            )
+            return read_runtime_session(connection, session_id)
 
     def load_pending_runs(self, session_id: str) -> list[RunRecord]:
         with self._read_connection() as connection:
@@ -1458,6 +1407,13 @@ class SQLiteSessionStore(NativeSessionRecords):
             raise PersistenceError(
                 f"could not acquire SQLite session lock for {session_id}: {exc}"
             ) from exc
+
+    @contextmanager
+    def _record_mutation(self, session_id: str) -> Generator[sqlite3.Connection]:
+        with self.session_mutation(session_id):
+            connection = self._transaction_connection()
+            require_session(connection, session_id)
+            yield connection
 
     @contextmanager
     def _record_connection(self, session_id: str) -> Generator[sqlite3.Connection]:

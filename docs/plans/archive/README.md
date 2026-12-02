@@ -2,6 +2,8 @@
 
 | 归档日期 | 记录 |
 |---|---|
+| 2026-12-02 | [插件发布、Run 结算与宿主配置](2026-12-02-runtime-and-host-simplification.md) |
+| 2026-12-02 | [核心架构审查与演进方案](2026-12-02-core-architecture-evolution.md) |
 | 2026-12-01 | [核心架构边界与验收记录](2026-12-01-core-boundaries.md) |
 | 2026-12-01 | [核心架构重构与验收记录](2026-12-01-core-architecture-refactoring.md) |
 | 2026-11-30 | [配置、会话目录与宿主边界](2026-11-30-implementation-simplification.md) |

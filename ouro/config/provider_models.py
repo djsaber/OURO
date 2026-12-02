@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, Required, TypedDict
 
 from pydantic import AfterValidator, ConfigDict, Field, field_validator, model_validator
 
@@ -91,6 +92,36 @@ BUILTIN_PROVIDER_PROTOCOLS: tuple[ProviderProtocol, ...] = (
     "anthropic-messages",
 )
 BUILTIN_FAUX_PROVIDER_ID = "faux"
+
+
+class ProviderConnectionOptions(TypedDict, total=False):
+    base_url: str | None
+    api_path: str | None
+    api_key: str | None
+    api_key_env: str | None
+    headers: Mapping[str, Any] | None
+    provider_options: Mapping[str, Any] | None
+
+
+class ProviderWriteOptions(ProviderConnectionOptions, total=False):
+    timeout_seconds: float | None
+    retry_policy: ProviderRetryPolicy | None
+
+
+class ProviderCreationOptions(ProviderWriteOptions, total=False):
+    display_name: Required[str]
+    provider_type: Required[ProviderType]
+    protocol: ProviderProtocol | None
+    auth_driver: str | None
+    enabled: bool
+
+
+class ProviderTemplateOptions(ProviderWriteOptions, total=False):
+    template_origin: ProviderTemplateOrigin
+    auth_driver: str | None
+    model_id: str | None
+    enabled: bool
+    make_default: bool
 
 
 @dataclass(frozen=True)

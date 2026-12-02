@@ -4,37 +4,36 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
-from typing import Any
+from typing import Literal
 
 from ouro.core.cancellation import AbortSignal
 from ouro.core.compaction import CompactionArtifact, CompactionRequest, CompactionStrategy
 from ouro.core.continuations import ContinuationPolicyRegistration
 from ouro.core.observers import ObserverRegistration
 from ouro.core.prompt_policies import PromptPolicyRegistration
+from ouro.core.request_providers import RequestProviderRegistration
+from ouro.core.run_drivers import RunDriverRegistration
 from ouro.core.session_controller_registry import SessionController
 from ouro.core.tool_policies import ToolPolicyRegistration
 from ouro.core.turn_policies import TurnPolicyRegistration
 from ouro.plugins.contributions.models import (
-    BackgroundService,
     ContributionOwner,
     ContributionValidationError,
     PluginContributions,
+    PreparedBackgroundService,
 )
 from ouro.plugins.manifest import (
-    ContinuationPolicyContributionSpec,
     PluginManifest,
-    PromptPolicyContributionSpec,
     ToolContributionSpec,
-    ToolPolicyContributionSpec,
-    TurnPolicyContributionSpec,
 )
+from ouro.plugins.providers import ProviderRegistration
 from ouro.plugins.registry import PluginCommand, PluginCommandArgument
 from ouro.skills.models import SkillMetadata
 from ouro.tools.base import Tool
 
 
 @dataclass(frozen=True)
-class _PreparationContext:
+class PreparationContext:
     manifest: PluginManifest
     contributions: PluginContributions
     owner: ContributionOwner
@@ -93,27 +92,6 @@ def _validate_declared_set(
         raise ContributionValidationError(
             f"required {kind} contributions are missing: {', '.join(missing)}"
         )
-
-
-def _missing_optional(
-    kind: str,
-    declarations: Iterable[Any],
-    actual: set[str],
-    *,
-    exposed_name: bool = False,
-) -> tuple[str, ...]:
-    return tuple(
-        f"{kind}/{declaration.id}"
-        for declaration in declarations
-        if declaration.optional
-        and str(
-            getattr(
-                declaration,
-                "exposed_name" if exposed_name else "id",
-            )
-        )
-        not in actual
-    )
 
 
 def _canonical_controller_id(plugin_id: str, controller_id: str | None) -> str | None:
@@ -202,7 +180,7 @@ def prepare_tools(
     return tuple(prepared)
 
 
-def _prepare_commands(context: _PreparationContext) -> tuple[PluginCommand, ...]:
+def commands(context: PreparationContext) -> tuple[PluginCommand, ...]:
     manifest = context.manifest
     declarations = {item.id: item for item in manifest.contributes.commands}
     actual = _unique_contribution_map(
@@ -233,7 +211,7 @@ def _prepare_commands(context: _PreparationContext) -> tuple[PluginCommand, ...]
     )
 
 
-def _prepare_session_controllers(context: _PreparationContext) -> tuple[SessionController, ...]:
+def session_controllers(context: PreparationContext) -> tuple[SessionController, ...]:
     manifest = context.manifest
     declarations = {item.id: item for item in manifest.contributes.session_controllers}
     actual = _unique_contribution_map(
@@ -308,7 +286,7 @@ def _prepare_discovered_tools(
     return tuple(prepared)
 
 
-def _prepare_observers(context: _PreparationContext) -> tuple[ObserverRegistration, ...]:
+def observers(context: PreparationContext) -> tuple[ObserverRegistration, ...]:
     manifest = context.manifest
     declarations = {item.id: item for item in manifest.contributes.observers}
     actual = _unique_contribution_map(
@@ -345,13 +323,11 @@ def _prepare_observers(context: _PreparationContext) -> tuple[ObserverRegistrati
     return tuple(prepared)
 
 
-def _prepare_compaction(
-    manifest: PluginManifest,
-    strategies: list[CompactionStrategy],
-) -> tuple[CompactionStrategy, ...]:
+def compaction(context: PreparationContext) -> tuple[CompactionStrategy, ...]:
+    manifest = context.manifest
     declarations = {item.id: item for item in manifest.contributes.compaction_strategies}
     actual: dict[str, CompactionStrategy] = {}
-    for strategy in strategies:
+    for strategy in context.contributions.compaction_strategies:
         if strategy.strategy_id.startswith("builtin."):
             raise ContributionValidationError(
                 f"plugin compaction strategy cannot use reserved id: {strategy.strategy_id}"
@@ -376,103 +352,134 @@ def _prepare_compaction(
     )
 
 
-def _validate_background_services(
-    manifest: PluginManifest,
-    services: list[BackgroundService],
-) -> None:
-    declarations = {item.id: item for item in manifest.contributes.background_services}
-    actual = _unique_contribution_map(
-        "background service",
-        ((service.service_id, service) for service in services),
-    )
-    _validate_declared_set("background service", declarations, actual)
+type PolicyRegistration = (
+    ContinuationPolicyRegistration
+    | PromptPolicyRegistration
+    | ToolPolicyRegistration
+    | TurnPolicyRegistration
+)
 
 
-def _bind_policy[
-    P: (
-        ContinuationPolicyRegistration,
-        ToolPolicyRegistration,
-        PromptPolicyRegistration,
-        TurnPolicyRegistration,
-    )
-](
-    context: _PreparationContext,
-    policy: P,
-    declaration: ContinuationPolicyContributionSpec
-    | ToolPolicyContributionSpec
-    | PromptPolicyContributionSpec
-    | TurnPolicyContributionSpec,
-) -> P:
-    plugin_id = context.manifest.plugin_id
-    return replace(
-        policy,
-        plugin_id=plugin_id,
-        priority=declaration.priority,
-        timeout_seconds=declaration.timeout_seconds,
-        owner=context.owner.key,
-        generation_id=context.owner.generation_id,
-        active_when_controller_id=_canonical_controller_id(plugin_id, declaration.active_when),
-    )
-
-
-def _prepare_continuation_policies(
-    context: _PreparationContext,
-) -> tuple[ContinuationPolicyRegistration, ...]:
+def policies(
+    family: Literal["continuation", "prompt", "tool", "turn"], context: PreparationContext
+) -> tuple[PolicyRegistration, ...]:
     manifest = context.manifest
-    declarations = {item.id: item for item in manifest.contributes.continuation_policies}
-    actual = _unique_contribution_map(
-        "continuation policy",
-        ((policy.policy_id, policy) for policy in context.contributions.continuation_policies),
+    kind = f"{family}_policies"
+    label = f"{family} policy"
+    declarations = {item.id: item for item in getattr(manifest.contributes, kind)}
+    actual: dict[str, PolicyRegistration] = _unique_contribution_map(
+        label, ((item.policy_id, item) for item in getattr(context.contributions, kind))
     )
-    _validate_declared_set("continuation policy", declarations, actual)
-    if actual and not _allows_session_inputs(manifest):
+    _validate_declared_set(label, declarations, actual)
+    if actual and family == "continuation" and not _allows_session_inputs(manifest):
         raise ContributionValidationError(
             "continuation policies require sessions.write and background.run permissions"
         )
-    return tuple(
-        _bind_policy(context, policy, declarations[policy.policy_id]) for policy in actual.values()
-    )
-
-
-def _prepare_tool_policies(context: _PreparationContext) -> tuple[ToolPolicyRegistration, ...]:
-    manifest = context.manifest
-    declarations = {item.id: item for item in manifest.contributes.tool_policies}
-    actual = _unique_contribution_map(
-        "tool policy",
-        ((policy.policy_id, policy) for policy in context.contributions.tool_policies),
-    )
-    _validate_declared_set("tool policy", declarations, actual)
-    return tuple(
-        _bind_policy(context, policy, declarations[policy.policy_id]) for policy in actual.values()
-    )
-
-
-def _prepare_prompt_policies(context: _PreparationContext) -> tuple[PromptPolicyRegistration, ...]:
-    manifest = context.manifest
-    declarations = {item.id: item for item in manifest.contributes.prompt_policies}
-    actual = _unique_contribution_map(
-        "prompt policy",
-        ((policy.policy_id, policy) for policy in context.contributions.prompt_policies),
-    )
-    _validate_declared_set("prompt policy", declarations, actual)
-    permissions = {request.id for request in manifest.permissions}
-    if actual and "sessions.prompt.inspect" not in permissions:
+    if (
+        actual
+        and family == "prompt"
+        and not any(request.id == "sessions.prompt.inspect" for request in manifest.permissions)
+    ):
         raise ContributionValidationError(
             "prompt policies require sessions.prompt.inspect permission"
         )
-    return tuple(
-        _bind_policy(context, policy, declarations[policy.policy_id]) for policy in actual.values()
-    )
+    registrations = []
+    for identity, policy in actual.items():
+        declaration = declarations[identity]
+        registrations.append(
+            replace(
+                policy,
+                plugin_id=manifest.plugin_id,
+                priority=declaration.priority,
+                timeout_seconds=declaration.timeout_seconds,
+                owner=context.owner.key,
+                generation_id=context.owner.generation_id,
+                active_when_controller_id=_canonical_controller_id(
+                    manifest.plugin_id, declaration.active_when
+                ),
+            )
+        )
+    return tuple(registrations)
 
 
-def _prepare_turn_policies(context: _PreparationContext) -> tuple[TurnPolicyRegistration, ...]:
+def request_providers(
+    kind: Literal["system_prompt_providers", "context_providers"], context: PreparationContext
+) -> tuple[RequestProviderRegistration, ...]:
     manifest = context.manifest
-    declarations = {item.id: item for item in manifest.contributes.turn_policies}
+    declarations = {item.id: item for item in getattr(manifest.contributes, kind)}
     actual = _unique_contribution_map(
-        "turn policy",
-        ((policy.policy_id, policy) for policy in context.contributions.turn_policies),
+        kind, ((item.provider_id, item) for item in getattr(context.contributions, kind))
     )
-    _validate_declared_set("turn policy", declarations, actual)
+    _validate_declared_set(kind, declarations, actual)
+    registrations = []
+    for identity, provider in actual.items():
+        declaration = declarations[identity]
+        registrations.append(
+            replace(
+                provider,
+                plugin_id=manifest.plugin_id,
+                priority=declaration.priority,
+                timeout_seconds=declaration.timeout_seconds,
+                failure_mode=declaration.failure_mode,
+                owner=context.owner.key,
+                generation_id=context.owner.generation_id,
+                active_when_controller_id=_canonical_controller_id(
+                    manifest.plugin_id, declaration.active_when
+                ),
+            )
+        )
+    return tuple(registrations)
+
+
+def tools(context: PreparationContext) -> tuple[Tool, ...]:
+    registered = prepare_tools(context.manifest, context.owner, context.contributions.tools)
+    discovered = _prepare_discovered_tools(
+        context.manifest, context.owner, context.discovered_tools
+    )
+    return (*registered, *discovered)
+
+
+def background_services(context: PreparationContext) -> tuple[PreparedBackgroundService, ...]:
+    declarations = {item.id: item for item in context.manifest.contributes.background_services}
+    actual = _unique_contribution_map(
+        "background service",
+        ((item.service_id, item) for item in context.contributions.background_services),
+    )
+    _validate_declared_set("background service", declarations, actual)
     return tuple(
-        _bind_policy(context, policy, declarations[policy.policy_id]) for policy in actual.values()
+        PreparedBackgroundService(service, declarations[identity].scope)
+        for identity, service in actual.items()
+    )
+
+
+def run_drivers(context: PreparationContext) -> tuple[RunDriverRegistration, ...]:
+    manifest = context.manifest
+    declarations = {item.id: item for item in manifest.contributes.run_drivers}
+    actual = _unique_contribution_map(
+        "Run driver", ((item.driver_id, item) for item in context.contributions.run_drivers)
+    )
+    _validate_declared_set("Run driver", declarations, actual)
+    if actual and "sessions.write" not in {item.id for item in manifest.permissions}:
+        raise ContributionValidationError("Run drivers require sessions.write permission")
+    return tuple(
+        replace(
+            item,
+            plugin_id=manifest.plugin_id,
+            release_id=context.owner.release_id,
+            owner=context.owner.key,
+        )
+        for item in actual.values()
+    )
+
+
+def providers(context: PreparationContext) -> tuple[ProviderRegistration, ...]:
+    manifest = context.manifest
+    declarations = {item.id: item for item in manifest.contributes.providers}
+    actual = _unique_contribution_map(
+        "Provider", ((item.provider_id, item) for item in context.contributions.providers)
+    )
+    _validate_declared_set("Provider", declarations, actual)
+    return tuple(
+        replace(item, plugin_id=manifest.plugin_id, owner=context.owner.key)
+        for item in actual.values()
     )

@@ -11,7 +11,6 @@ from ouro.core.base import OuroModel
 from ouro.core.callbacks import invoke_bounded_callback
 from ouro.core.harness_calls import HarnessCallSnapshot
 from ouro.core.policy_registry import PolicyRegistry
-from ouro.core.redaction import redact_text
 from ouro.core.tools import ToolBatchBehavior, ToolEffect, ToolPermissionControl, ToolSource
 
 ToolPolicyAction = Literal["ignore", "require_approval", "deny"]
@@ -139,31 +138,12 @@ class ToolPolicyRegistry(PolicyRegistry[ToolPolicyRegistration]):
                 if evaluation.mode is None:
                     evaluation.mode = "approval"
                     evaluation.reason = raw.reason
-            except TimeoutError:
-                failure = ToolPolicyFailure(
-                    plugin_id=registration.plugin_id,
-                    policy_id=registration.policy_id,
-                    session_id=call.session_id,
-                    run_id=call.run_id,
-                    tool_call_id=call.tool_call_id,
-                    error_type="TimeoutError",
-                    message=(
-                        f"tool policy timed out after {registration.timeout_seconds:g} seconds"
-                    ),
-                )
-                evaluation.failures.append(failure)
-                evaluation.mode = "deny"
-                evaluation.reason = "tool policy evaluation failed"
-                return evaluation
             except Exception as exc:  # noqa: BLE001 - extension isolation boundary
                 failure = ToolPolicyFailure(
-                    plugin_id=registration.plugin_id,
-                    policy_id=registration.policy_id,
                     session_id=call.session_id,
                     run_id=call.run_id,
                     tool_call_id=call.tool_call_id,
-                    error_type=type(exc).__name__,
-                    message=redact_text(str(exc)),
+                    **self._failure_details(registration, exc),
                 )
                 evaluation.failures.append(failure)
                 evaluation.mode = "deny"

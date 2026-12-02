@@ -188,7 +188,7 @@ class WorkerPluginInstance:
         self._initialized = True
         raw = await self.client.request("contributions.prepare")
         raw = self._result(raw, "contributions.prepare", _decode_worker_contributions)
-        available = _worker_contribution_ids(raw)
+        available = {kind: set(values) for kind, values in raw.items()}
         _validate_worker_declarations(self.manifest, available)
         contributions = PluginContributions()
         if self.tool_group_bridge is not None:
@@ -201,11 +201,19 @@ class WorkerPluginInstance:
                 continue
             adapter = contribution_type.sdk
             assert adapter is not None
+            kind = contribution_type.kind
+            advertised = available.get(kind, set())
+            wire_values = raw.get(kind)
+            descriptors = wire_values if isinstance(wire_values, dict) else {}
             values = [
-                adapter(item, owner_id=self.manifest.plugin_id)
-                for item in build(self, raw, available)
+                adapter(
+                    build(self, declaration, descriptors.get(declaration.id, {})),
+                    owner_id=self.manifest.plugin_id,
+                )
+                for declaration in getattr(self.manifest.contributes, kind)
+                if declaration.id in advertised
             ]
-            setattr(contributions, contribution_type.kind, values)
+            setattr(contributions, kind, values)
         return contributions
 
     async def start(self) -> None:
@@ -592,19 +600,6 @@ class WorkerPluginInstance:
             )
 
         return handler
-
-
-def _worker_contribution_ids(raw: object) -> dict[str, set[str]]:
-    root = _object_result(raw, "contributions.prepare")
-    result: dict[str, set[str]] = {}
-    for kind, values in root.items():
-        identities: set[str] = set()
-        if isinstance(values, list):
-            identities = {str(item) for item in values}
-        elif isinstance(values, dict):
-            identities = {str(item) for item in values}
-        result[str(kind)] = identities
-    return result
 
 
 def _validate_worker_declarations(

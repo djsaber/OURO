@@ -2,19 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
-from typing import Any
+from typing import Any, Protocol, Self
 
 from ouro.core.callbacks import invoke_owned_callback
 from ouro.core.compaction import CompactionArtifact, CompactionRequest, CompactionStrategy
-from ouro.core.continuations import ContinuationDecision, ContinuationPolicyRegistration
 from ouro.core.observers import Observation, ObserverRegistration
-from ouro.core.prompt_policies import (
-    PromptPolicyCall,
-    PromptPolicyDecision,
-    PromptPolicyRegistration,
-)
 from ouro.core.run_drivers import (
     DriverFinished,
     DriverResume,
@@ -23,16 +17,8 @@ from ouro.core.run_drivers import (
     RunDriverRegistration,
 )
 from ouro.core.session_controller_registry import SessionController
-from ouro.core.state import RunOutcome
-from ouro.core.tool_policies import ToolPolicyCall, ToolPolicyDecision, ToolPolicyRegistration
-from ouro.core.turn_policies import (
-    TurnCompletionCandidate,
-    TurnPolicyDecision,
-    TurnPolicyRegistration,
-)
 from ouro.plugins.catalog.gates import GenerationGate
 from ouro.plugins.providers import ProviderRegistration
-from ouro.plugins.registry import PluginCommand, PluginCommandRequest, PluginCommandResult
 from ouro.sdk.plugins import providers as provider_sdk
 from ouro.tools import Tool, ToolExecutionContext
 from ouro.tools.base import ToolExecutionResult
@@ -52,22 +38,23 @@ def gate_provider(registration: ProviderRegistration, gate: GenerationGate) -> P
     return replace(registration, stream=stream, check=check)
 
 
+def _gated_callback[Call, Result](
+    handler: Callable[[Call], Result | Awaitable[Result]], gate: GenerationGate
+) -> Callable[[Call], Awaitable[Result]]:
+    async def invoke(call: Call) -> Result:
+        async with gate.invocation():
+            return await invoke_owned_callback(handler, call)
+
+    return invoke
+
+
 def gate_session_controller(
-    controller: SessionController,
-    gate: GenerationGate,
+    controller: SessionController, gate: GenerationGate
 ) -> SessionController:
-    async def activate(call):
-        async with gate.invocation():
-            return await _invoke_callback(controller.activate_handler, call)
-
-    async def deactivate(call):
-        async with gate.invocation():
-            return await _invoke_callback(controller.deactivate_handler, call)
-
     return replace(
         controller,
-        activate_handler=activate,
-        deactivate_handler=deactivate,
+        activate_handler=_gated_callback(controller.activate_handler, gate),
+        deactivate_handler=_gated_callback(controller.deactivate_handler, gate),
     )
 
 
@@ -106,24 +93,22 @@ def gate_observer(
 ) -> ObserverRegistration:
     async def invoke(observation: Observation) -> None:
         async with gate.invocation():
-            result = await _invoke_callback(registration.handler, observation)
+            result = await invoke_owned_callback(registration.handler, observation)
             if result is not None:
                 raise TypeError("observer handler must return None")
 
     return replace(registration, handler=invoke)
 
 
-def gate_command(
-    command: PluginCommand,
-    gate: GenerationGate,
-) -> PluginCommand:
-    async def invoke(
-        request: PluginCommandRequest,
-    ) -> PluginCommandResult | str | Mapping[str, Any]:
-        async with gate.invocation():
-            return await _invoke_callback(command.handler, request)
+class _HandlerRegistration[Call, Result](Protocol):
+    @property
+    def handler(self) -> Callable[[Call], Result | Awaitable[Result]]: ...
 
-    return replace(command, handler=invoke)
+    def __replace__(self, *, handler: Callable[[Call], Awaitable[Result]]) -> Self: ...
+
+
+def gate_handler[R: _HandlerRegistration[Any, Any]](registration: R, gate: GenerationGate) -> R:
+    return registration.__replace__(handler=_gated_callback(registration.handler, gate))
 
 
 @dataclass
@@ -155,51 +140,3 @@ def gate_driver(registration: RunDriverRegistration, gate: GenerationGate) -> Ru
             return await registration.handler(context, resume)
 
     return replace(registration, handler=invoke)
-
-
-def gate_continuation(
-    registration: ContinuationPolicyRegistration,
-    gate: GenerationGate,
-) -> ContinuationPolicyRegistration:
-    async def invoke(outcome: RunOutcome) -> ContinuationDecision:
-        async with gate.invocation():
-            return await _invoke_callback(registration.handler, outcome)
-
-    return replace(registration, handler=invoke)
-
-
-def gate_tool_policy(
-    registration: ToolPolicyRegistration,
-    gate: GenerationGate,
-) -> ToolPolicyRegistration:
-    async def invoke(call: ToolPolicyCall) -> ToolPolicyDecision:
-        async with gate.invocation():
-            return await _invoke_callback(registration.handler, call)
-
-    return replace(registration, handler=invoke)
-
-
-def gate_prompt_policy(
-    registration: PromptPolicyRegistration,
-    gate: GenerationGate,
-) -> PromptPolicyRegistration:
-    async def invoke(call: PromptPolicyCall) -> PromptPolicyDecision:
-        async with gate.invocation():
-            return await _invoke_callback(registration.handler, call)
-
-    return replace(registration, handler=invoke)
-
-
-def gate_turn_policy(
-    registration: TurnPolicyRegistration,
-    gate: GenerationGate,
-) -> TurnPolicyRegistration:
-    async def invoke(candidate: TurnCompletionCandidate) -> TurnPolicyDecision:
-        async with gate.invocation():
-            return await _invoke_callback(registration.handler, candidate)
-
-    return replace(registration, handler=invoke)
-
-
-async def _invoke_callback(handler: Callable[[Any], Any], argument: Any) -> Any:
-    return await invoke_owned_callback(handler, argument)

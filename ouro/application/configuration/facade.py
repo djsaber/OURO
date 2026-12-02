@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, Unpack
+from typing import Unpack
 
 from ouro.application.configuration.views import (
     compaction_view,
@@ -37,6 +37,8 @@ from ouro.application.contracts.configuration import (
     MCPServerConfigView,
     PermissionConfigView,
     ProviderCatalogView,
+    ProviderDefinitionOptions,
+    ProviderEditOptions,
     ProviderEndpointCatalogView,
     ProviderEndpointView,
     ProviderTemplateCatalogView,
@@ -78,6 +80,12 @@ from ouro.config import (
 from ouro.config.compaction import CompactionRequestChanges
 from ouro.config.endpoints import EndpointChanges, EndpointOptions
 from ouro.config.prompts import PromptConfigSnapshot, PromptDraft, PromptKind
+from ouro.config.provider_models import (
+    ProviderConnectionOptions,
+    ProviderCreationOptions,
+    ProviderTemplateOptions,
+    ProviderWriteOptions,
+)
 from ouro.config.skills import SkillInstallScope
 from ouro.core.agents import ExecutionMode
 from ouro.core.compaction import CompactionPolicy
@@ -297,82 +305,72 @@ class ConfigurationFacade:
     def restore_provider_template(self, template_id: str) -> ProviderTemplateView:
         return provider_template_view(self.provider_templates.restore(template_id))
 
-    def add_provider(
+    def add_provider(self, **options: Unpack[ProviderDefinitionOptions]) -> ProviderCatalogView:
+        return self._install_provider(None, **options)
+
+    def replace_provider(
+        self, provider_id: str, **options: Unpack[ProviderDefinitionOptions]
+    ) -> ProviderCatalogView:
+        if provider_id is None:
+            raise ConfigError("provider id is required")
+        return self._install_provider(provider_id, **options)
+
+    def _install_provider(
         self,
+        provider_id: str | None,
+        /,
         *,
         display_name: str,
         provider_type: ProviderType,
         protocol: ProviderProtocol | None = None,
         auth_driver: str | None = None,
         model: str | None = None,
-        base_url: str | None = None,
-        api_path: str | None = None,
-        api_key: str | None = None,
-        api_key_env: str | None = None,
-        timeout: float | None = None,
-        retry_policy: ProviderRetryPolicy | None = None,
-        headers: Mapping[str, Any] | None = None,
-        provider_options: Mapping[str, Any] | None = None,
-        retry_max_attempts: int | None = None,
-        retry_initial_backoff_seconds: float | None = None,
-        retry_max_backoff_seconds: float | None = None,
-        retry_backoff_multiplier: float | None = None,
         enabled: bool = True,
         make_default: bool = False,
+        **options: Unpack[ProviderEditOptions],
     ) -> ProviderCatalogView:
-        retry_policy = self._resolve_provider_retry_policy(
-            None,
-            preserve_current=False,
-            retry_policy=retry_policy,
-            max_attempts=retry_max_attempts,
-            initial_backoff_seconds=retry_initial_backoff_seconds,
-            max_backoff_seconds=retry_max_backoff_seconds,
-            backoff_multiplier=retry_backoff_multiplier,
-        )
+        settings = _provider_write_options(None, **options)
         if provider_type in INTEGRATED_PROVIDER_TYPES:
             entry = self.provider_templates.get_entry(provider_type)
             self._validate_template_protocol(entry, protocol)
-            created = self.providers.create_from_template(
-                entry.template,
-                auth_driver=auth_driver,
+            template_options = ProviderTemplateOptions(
                 template_origin=entry.origin,
-                display_name=display_name,
+                auth_driver=auth_driver,
                 model_id=model,
-                base_url=base_url,
-                api_path=api_path,
-                api_key=api_key,
-                api_key_env=api_key_env,
-                timeout_seconds=timeout,
-                retry_policy=retry_policy,
-                headers=headers,
-                provider_options=provider_options,
                 enabled=enabled,
                 make_default=make_default,
+                **settings,
             )
+            if provider_id is None:
+                saved = self.providers.create_from_template(
+                    entry.template, display_name=display_name, **template_options
+                )
+            else:
+                saved = self.providers.replace_from_template(
+                    entry.template,
+                    provider_id=provider_id,
+                    display_name=display_name,
+                    **template_options,
+                )
         else:
-            self._reject_template_options(
-                provider_type,
-                model=model,
-                make_default=make_default,
-            )
-            created = self.providers.create_provider(
+            self._reject_template_options(provider_type, model=model, make_default=make_default)
+            creation = ProviderCreationOptions(
                 display_name=display_name,
+                provider_type=provider_type,
                 protocol=protocol,
                 auth_driver=auth_driver,
-                provider_type=provider_type,
-                base_url=base_url,
-                api_path=api_path,
-                api_key=api_key,
-                api_key_env=api_key_env,
-                timeout_seconds=timeout,
-                retry_policy=retry_policy,
-                headers=headers,
-                provider_options=provider_options,
                 enabled=enabled,
+                **settings,
             )
+            if provider_id is None:
+                saved = self.providers.create_provider(**creation)
+            else:
+                saved = self.providers.replace_provider(provider_id, **creation)
         return self.provider_catalog(
-            change=configuration_change("providers", "created", "next_request"),
-            changed_provider_id=created.provider_id,
+            change=configuration_change(
+                "providers", "created" if provider_id is None else "replaced", "next_request"
+            ),
+            changed_provider_id=saved.provider_id,
         )
 
     def update_provider(
@@ -381,72 +379,38 @@ class ConfigurationFacade:
         *,
         display_name: str | None = None,
         model: str | None = None,
-        base_url: str | None = None,
-        api_path: str | None = None,
-        api_key: str | None = None,
-        api_key_env: str | None = None,
-        timeout: float | None = None,
-        retry_policy: ProviderRetryPolicy | None = None,
-        headers: Mapping[str, Any] | None = None,
-        provider_options: Mapping[str, Any] | None = None,
-        retry_max_attempts: int | None = None,
-        retry_initial_backoff_seconds: float | None = None,
-        retry_max_backoff_seconds: float | None = None,
-        retry_backoff_multiplier: float | None = None,
         enabled: bool | None = None,
         make_default: bool = False,
+        **options: Unpack[ProviderEditOptions],
     ) -> ProviderCatalogView:
-        retry_policy = self._resolve_provider_retry_policy(
-            provider_id,
-            preserve_current=True,
-            retry_policy=retry_policy,
-            max_attempts=retry_max_attempts,
-            initial_backoff_seconds=retry_initial_backoff_seconds,
-            max_backoff_seconds=retry_max_backoff_seconds,
-            backoff_multiplier=retry_backoff_multiplier,
-        )
-        current = self._require_provider(provider_id)
-        if current.provider_type in INTEGRATED_PROVIDER_TYPES:
-            entry = self._provider_template_for_update(current)
-            result = self.providers.update_from_template(
-                entry.template,
-                template_origin=entry.origin,
-                provider_id=provider_id,
-                display_name=display_name,
-                model_id=model,
-                base_url=base_url,
-                api_path=api_path,
-                api_key=api_key,
-                api_key_env=api_key_env,
-                timeout_seconds=timeout,
-                retry_policy=retry_policy,
-                headers=headers,
-                provider_options=provider_options,
-                enabled=enabled,
-                make_default=make_default,
-            )
-            template_update = provider_template_update_view(result)
-        else:
-            self._reject_template_options(
-                current.provider_type,
-                model=model,
-                make_default=False,
-            )
-            self.providers.update_provider(
-                provider_id,
-                display_name=display_name,
-                base_url=base_url,
-                api_path=api_path,
-                api_key=api_key,
-                api_key_env=api_key_env,
-                timeout_seconds=timeout,
-                retry_policy=retry_policy,
-                headers=headers,
-                provider_options=provider_options,
-                enabled=enabled,
-                make_default=make_default,
-            )
-            template_update = None
+        with self.providers.mutation():
+            current = self._require_provider(provider_id)
+            settings = _provider_write_options(current.retry_policy, **options)
+            if current.provider_type in INTEGRATED_PROVIDER_TYPES:
+                entry = self._provider_template_for_update(current)
+                result = self.providers.update_from_template(
+                    entry.template,
+                    template_origin=entry.origin,
+                    provider_id=provider_id,
+                    display_name=display_name,
+                    model_id=model,
+                    enabled=enabled,
+                    make_default=make_default,
+                    **settings,
+                )
+                template_update = provider_template_update_view(result)
+            else:
+                self._reject_template_options(
+                    current.provider_type, model=model, make_default=False
+                )
+                self.providers.update_provider(
+                    provider_id,
+                    display_name=display_name,
+                    enabled=enabled,
+                    make_default=make_default,
+                    **settings,
+                )
+                template_update = None
         return self.provider_catalog(
             change=configuration_change("providers", "updated", "next_request"),
             changed_provider_id=provider_id,
@@ -458,121 +422,24 @@ class ConfigurationFacade:
         provider_id: str,
         *,
         display_name: str | None = None,
-        base_url: str | None = None,
-        api_path: str | None = None,
-        api_key: str | None = None,
-        api_key_env: str | None = None,
         timeout: float | None = None,
         retry_policy: ProviderRetryPolicy | None = None,
-        headers: Mapping[str, Any] | None = None,
-        provider_options: Mapping[str, Any] | None = None,
         enabled: bool | None = None,
         make_default: bool = False,
+        **connection: Unpack[ProviderConnectionOptions],
     ) -> ProviderCatalogView:
-        """Update supplier-level settings without reapplying endpoint templates.
-
-        Template synchronization intentionally refreshes integrated endpoints.
-        Hosts editing connection details need a narrower contract so credentials,
-        routing, and availability cannot silently rewrite model endpoints.
-        """
-
+        """Edit supplier settings independently of template synchronization."""
         self.providers.update_provider(
             provider_id,
             display_name=display_name,
-            base_url=base_url,
-            api_path=api_path,
-            api_key=api_key,
-            api_key_env=api_key_env,
             timeout_seconds=timeout,
             retry_policy=retry_policy,
-            headers=headers,
-            provider_options=provider_options,
             enabled=enabled,
             make_default=make_default,
+            **connection,
         )
         return self.provider_catalog(
             change=configuration_change("providers", "settings_updated", "next_request"),
-            changed_provider_id=provider_id,
-        )
-
-    def replace_provider(
-        self,
-        provider_id: str,
-        *,
-        display_name: str,
-        provider_type: ProviderType,
-        protocol: ProviderProtocol | None = None,
-        auth_driver: str | None = None,
-        model: str | None = None,
-        base_url: str | None = None,
-        api_path: str | None = None,
-        api_key: str | None = None,
-        api_key_env: str | None = None,
-        timeout: float | None = None,
-        retry_policy: ProviderRetryPolicy | None = None,
-        headers: Mapping[str, Any] | None = None,
-        provider_options: Mapping[str, Any] | None = None,
-        retry_max_attempts: int | None = None,
-        retry_initial_backoff_seconds: float | None = None,
-        retry_max_backoff_seconds: float | None = None,
-        retry_backoff_multiplier: float | None = None,
-        enabled: bool = True,
-        make_default: bool = False,
-    ) -> ProviderCatalogView:
-        retry_policy = self._resolve_provider_retry_policy(
-            provider_id,
-            preserve_current=False,
-            retry_policy=retry_policy,
-            max_attempts=retry_max_attempts,
-            initial_backoff_seconds=retry_initial_backoff_seconds,
-            max_backoff_seconds=retry_max_backoff_seconds,
-            backoff_multiplier=retry_backoff_multiplier,
-        )
-        if provider_type in INTEGRATED_PROVIDER_TYPES:
-            entry = self.provider_templates.get_entry(provider_type)
-            self._validate_template_protocol(entry, protocol)
-            self.providers.replace_from_template(
-                entry.template,
-                auth_driver=auth_driver,
-                template_origin=entry.origin,
-                provider_id=provider_id,
-                display_name=display_name,
-                model_id=model,
-                base_url=base_url,
-                api_path=api_path,
-                api_key=api_key,
-                api_key_env=api_key_env,
-                timeout_seconds=timeout,
-                retry_policy=retry_policy,
-                headers=headers,
-                provider_options=provider_options,
-                enabled=enabled,
-                make_default=make_default,
-            )
-        else:
-            self._reject_template_options(
-                provider_type,
-                model=model,
-                make_default=make_default,
-            )
-            self.providers.replace_provider(
-                provider_id,
-                display_name=display_name,
-                protocol=protocol,
-                auth_driver=auth_driver,
-                provider_type=provider_type,
-                base_url=base_url,
-                api_path=api_path,
-                api_key=api_key,
-                api_key_env=api_key_env,
-                timeout_seconds=timeout,
-                retry_policy=retry_policy,
-                headers=headers,
-                provider_options=provider_options,
-                enabled=enabled,
-            )
-        return self.provider_catalog(
-            change=configuration_change("providers", "replaced", "next_request"),
             changed_provider_id=provider_id,
         )
 
@@ -587,46 +454,6 @@ class ConfigurationFacade:
                 f"{protocol} != {entry.template.protocol}; "
                 "use provider type custom with an explicit protocol"
             )
-
-    def _resolve_provider_retry_policy(
-        self,
-        provider_id: str | None,
-        *,
-        preserve_current: bool,
-        retry_policy: ProviderRetryPolicy | None,
-        max_attempts: int | None,
-        initial_backoff_seconds: float | None,
-        max_backoff_seconds: float | None,
-        backoff_multiplier: float | None,
-    ) -> ProviderRetryPolicy | None:
-        updates = {
-            key: value
-            for key, value in {
-                "max_attempts": max_attempts,
-                "initial_backoff_seconds": initial_backoff_seconds,
-                "max_backoff_seconds": max_backoff_seconds,
-                "backoff_multiplier": backoff_multiplier,
-            }.items()
-            if value is not None
-        }
-        if retry_policy is not None and updates:
-            raise ConfigError("retry_policy cannot be combined with individual retry options")
-        if not updates:
-            return retry_policy
-        current = (
-            self.providers.get_provider(provider_id)
-            if preserve_current and provider_id is not None
-            else None
-        )
-        if preserve_current and current is None:
-            raise ConfigError(f"provider not found: {provider_id}")
-        base_retry = current.retry_policy if current is not None else ProviderRetryPolicy()
-        try:
-            return ProviderRetryPolicy.model_validate(
-                base_retry.model_copy(update=updates).model_dump()
-            )
-        except ValueError as exc:
-            raise ConfigError(f"invalid provider retry policy: {exc}") from exc
 
     @staticmethod
     def _reject_template_options(
@@ -1180,3 +1007,36 @@ class ConfigurationFacade:
                 "enable it before updating the provider"
             )
         return entry
+
+
+def _provider_write_options(
+    current_retry: ProviderRetryPolicy | None,
+    /,
+    *,
+    timeout: float | None = None,
+    retry_policy: ProviderRetryPolicy | None = None,
+    retry_max_attempts: int | None = None,
+    retry_initial_backoff_seconds: float | None = None,
+    retry_max_backoff_seconds: float | None = None,
+    retry_backoff_multiplier: float | None = None,
+    **connection: Unpack[ProviderConnectionOptions],
+) -> ProviderWriteOptions:
+    overrides = {
+        key: value
+        for key, value in {
+            "max_attempts": retry_max_attempts,
+            "initial_backoff_seconds": retry_initial_backoff_seconds,
+            "max_backoff_seconds": retry_max_backoff_seconds,
+            "backoff_multiplier": retry_backoff_multiplier,
+        }.items()
+        if value is not None
+    }
+    if overrides:
+        if retry_policy is not None:
+            raise ConfigError("retry_policy cannot be combined with individual retry options")
+        try:
+            base = current_retry or ProviderRetryPolicy()
+            retry_policy = ProviderRetryPolicy.model_validate({**base.model_dump(), **overrides})
+        except ValueError as exc:
+            raise ConfigError(f"invalid provider retry policy: {exc}") from exc
+    return ProviderWriteOptions(timeout_seconds=timeout, retry_policy=retry_policy, **connection)

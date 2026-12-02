@@ -4,7 +4,9 @@ import sqlite3
 
 from ouro.core.errors import PersistenceError
 from ouro.core.persistence import decode_versioned_record_json
+from ouro.core.session_ports import RuntimeSessionSnapshot
 from ouro.core.state import RunRecord, RunRequestCounts
+from ouro.sessions.sqlite_sessions import read_session
 
 RUN_SCHEMA = """CREATE TABLE IF NOT EXISTS runs (
     session_id TEXT NOT NULL,
@@ -46,6 +48,23 @@ def read_pending_runs(
     if any(run.history_epoch != history_epoch or not run.needs_recovery for run in runs):
         raise PersistenceError("pending Run index disagrees with its Run")
     return runs
+
+
+def read_runtime_session(connection: sqlite3.Connection, session_id: str) -> RuntimeSessionSnapshot:
+    session = read_session(connection, session_id)
+    selected = {
+        run.run_id: run for run in read_pending_runs(connection, session_id, session.history_epoch)
+    }
+    for identity in (session.active_run_id, session.last_run_id):
+        if identity is not None and identity not in selected:
+            try:
+                selected[identity] = read_run(connection, session_id, identity)
+            except FileNotFoundError:
+                pass
+    return RuntimeSessionSnapshot.model_construct(
+        session=session,
+        runs=sorted(selected.values(), key=lambda run: (str(run.started_at), run.run_id)),
+    )
 
 
 def read_run_abort(

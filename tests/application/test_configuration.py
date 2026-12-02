@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 
 import pytest
 
@@ -11,6 +13,7 @@ from ouro.core.errors import ConfigError
 from ouro.core.reasoning import ReasoningRequest
 from ouro.local_application import LocalApplication
 from ouro.local_configuration import build_local_configuration
+from ouro.local_locks import FileMutationLock
 from ouro.mcp import MCPServerConfigUpdate
 
 
@@ -120,6 +123,35 @@ def test_provider_commands_return_safe_views_and_explicit_effect_scope(
     assert provider.credential.reference == "env:GLM_API_KEY"
     assert provider.credential.state == "configured"
     assert "top-secret" not in provider.model_dump_json()
+
+
+def test_concurrent_partial_provider_retry_edits_preserve_both_changes(tmp_path, monkeypatch):
+    facade = build_local_configuration(tmp_path)
+    provider_id = facade.add_provider(
+        display_name="Gateway",
+        provider_type="custom",
+        protocol="openai-chat-completions",
+        base_url="https://example.test/v1",
+    ).changed_provider_id
+    assert provider_id is not None
+    waiting = Event()
+    acquire = FileMutationLock.acquire
+
+    def observed_acquire(lock, **kwargs):
+        waiting.set()
+        return acquire(lock, **kwargs)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with facade.providers.mutation():
+            monkeypatch.setattr(FileMutationLock, "acquire", observed_acquire)
+            queued = pool.submit(facade.update_provider, provider_id, retry_max_attempts=4)
+            assert waiting.wait(5)
+            facade.update_provider(provider_id, retry_backoff_multiplier=3)
+        queued.result(timeout=10)
+
+    retry = build_local_configuration(tmp_path).provider(provider_id).retry_policy
+    assert retry.max_attempts == 4
+    assert retry.backoff_multiplier == 3
 
 
 def test_provider_detail_uses_one_snapshot_per_request(tmp_path, monkeypatch):

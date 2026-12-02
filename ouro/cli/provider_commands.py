@@ -2,11 +2,11 @@ from __future__ import annotations
 
 import json
 import sys
-from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Literal, Unpack
 
 from ouro.application.contracts.configuration import (
+    ProviderEditOptions,
     ProviderEndpointView,
     ProviderTemplateUpdateView,
     ProviderTemplateView,
@@ -228,20 +228,10 @@ def mutate_provider_config(
     provider_type: ProviderType | None = None,
     protocol: ProviderProtocol | None = None,
     model: str | None = None,
-    base_url: str | None = None,
-    api_path: str | None = None,
-    api_key: str | None = None,
-    api_key_env: str | None = None,
-    timeout: float | None = None,
-    headers: Mapping[str, Any] | None = None,
-    provider_options: Mapping[str, Any] | None = None,
-    retry_max_attempts: int | None = None,
-    retry_initial_backoff_seconds: float | None = None,
-    retry_max_backoff_seconds: float | None = None,
-    retry_backoff_multiplier: float | None = None,
     enabled: bool | None = None,
     make_default: bool = False,
     json_mode: bool = False,
+    **options: Unpack[ProviderEditOptions],
 ) -> int:
     try:
         facade = build_local_configuration(home)
@@ -252,19 +242,9 @@ def mutate_provider_config(
                 provider_id,
                 display_name=display_name,
                 model=model,
-                base_url=base_url,
-                api_path=api_path,
-                api_key=api_key,
-                api_key_env=api_key_env,
-                timeout=timeout,
-                headers=headers,
-                provider_options=provider_options,
-                retry_max_attempts=retry_max_attempts,
-                retry_initial_backoff_seconds=retry_initial_backoff_seconds,
-                retry_max_backoff_seconds=retry_max_backoff_seconds,
-                retry_backoff_multiplier=retry_backoff_multiplier,
                 enabled=enabled,
                 make_default=make_default,
+                **options,
             )
         else:
             if provider_type is None:
@@ -278,19 +258,9 @@ def mutate_provider_config(
                     provider_type=provider_type,
                     protocol=protocol,
                     model=model,
-                    base_url=base_url,
-                    api_path=api_path,
-                    api_key=api_key,
-                    api_key_env=api_key_env,
-                    timeout=timeout,
-                    headers=headers,
-                    provider_options=provider_options,
-                    retry_max_attempts=retry_max_attempts,
-                    retry_initial_backoff_seconds=retry_initial_backoff_seconds,
-                    retry_max_backoff_seconds=retry_max_backoff_seconds,
-                    retry_backoff_multiplier=retry_backoff_multiplier,
                     enabled=configured_enabled,
                     make_default=make_default,
+                    **options,
                 )
             else:
                 if provider_id is None:
@@ -302,19 +272,9 @@ def mutate_provider_config(
                     provider_type=provider_type,
                     protocol=protocol,
                     model=model,
-                    base_url=base_url,
-                    api_path=api_path,
-                    api_key=api_key,
-                    api_key_env=api_key_env,
-                    timeout=timeout,
-                    headers=headers,
-                    provider_options=provider_options,
-                    retry_max_attempts=retry_max_attempts,
-                    retry_initial_backoff_seconds=retry_initial_backoff_seconds,
-                    retry_max_backoff_seconds=retry_max_backoff_seconds,
-                    retry_backoff_multiplier=retry_backoff_multiplier,
                     enabled=configured_enabled,
                     make_default=make_default,
+                    **options,
                 )
         changed_provider_id = catalog.changed_provider_id
         assert changed_provider_id is not None

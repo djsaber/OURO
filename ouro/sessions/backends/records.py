@@ -6,12 +6,15 @@ import re
 import sqlite3
 from abc import abstractmethod
 from contextlib import AbstractContextManager
+from datetime import datetime
 
 from ouro.core.compaction import CompactionRecord
 from ouro.core.context_snapshots import ModelRequestHeader
+from ouro.core.errors import PersistenceError
 from ouro.core.inputs import InputRecord, InputState
 from ouro.core.message_frames import MessageTruncation
 from ouro.core.messages import MessageRecord
+from ouro.core.provider import ProviderRetryNotice
 from ouro.core.resources import SessionResourceReference
 from ouro.core.session_commits import SessionCommit, SessionCommitConflict, SessionCommitStep
 from ouro.core.session_extensions import SessionExtensionStateRecord
@@ -21,7 +24,8 @@ from ouro.core.tool_batches import ToolCallState
 from ouro.core.tool_facts import ToolCallIdentity, ToolCallRecord, ToolCallStart
 from ouro.sessions import sqlite_facts, sqlite_resources
 from ouro.sessions.sqlite_inputs import read_input, read_state
-from ouro.sessions.sqlite_requests import read_latest_header, read_request_header
+from ouro.sessions.sqlite_observation import advance_revision
+from ouro.sessions.sqlite_requests import read_latest_header, read_request_header, write_header
 from ouro.sessions.sqlite_runs import read_request_counts
 
 RECORD_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}\Z")
@@ -33,6 +37,11 @@ class NativeSessionRecords(SessionRepository):
     @abstractmethod
     def _record_connection(self, session_id: str) -> AbstractContextManager[sqlite3.Connection]:
         """Open a consistent fact reader and require the Session to exist."""
+        ...
+
+    @abstractmethod
+    def _record_mutation(self, session_id: str) -> AbstractContextManager[sqlite3.Connection]:
+        """Open a native writer under the existing Session's mutation lock."""
         ...
 
     def create_session(self, session: SessionRecord) -> None:
@@ -132,6 +141,40 @@ class NativeSessionRecords(SessionRepository):
     def load_request_header(self, session_id: str, context_id: str) -> ModelRequestHeader | None:
         with self._record_connection(session_id) as connection:
             return read_request_header(connection, session_id, context_id)
+
+    def record_request_retry(
+        self, session_id: str, context_id: str, retry: ProviderRetryNotice
+    ) -> None:
+        with self._record_mutation(session_id) as connection:
+            header = read_request_header(connection, session_id, context_id)
+            if header is None:
+                raise PersistenceError(f"request not found: {context_id}")
+            write_header(connection, header.model_copy(update={"retry": retry}))
+            advance_revision(connection, session_id)
+
+    def settle_request_header(
+        self,
+        session_id: str,
+        context_id: str,
+        *,
+        settled_at: datetime,
+        provider_done: bool,
+        usage_entry_id: str | None,
+    ) -> ModelRequestHeader:
+        with self._record_mutation(session_id) as connection:
+            header = read_request_header(connection, session_id, context_id)
+            if header is None:
+                raise PersistenceError(f"latest context does not match {context_id}")
+            completed = header.settled(
+                context_id=context_id,
+                settled_at=settled_at,
+                provider_done=provider_done,
+                usage_entry_id=usage_entry_id,
+            )
+            if completed != header:
+                write_header(connection, completed)
+                advance_revision(connection, session_id)
+            return completed
 
     def load_latest_context_header(self, session_id: str) -> ModelRequestHeader | None:
         with self._record_connection(session_id) as connection:

@@ -30,8 +30,10 @@ from ouro.plugins.catalog.gates import (
     GenerationLease,
     acquire_generations,
 )
-from ouro.plugins.contributions.projection import project_prepared_contributions
-from ouro.plugins.contributions.projection_adapters import CatalogProjectionTargets
+from ouro.plugins.contributions.projection import (
+    CatalogProjectionTargets,
+    project_prepared_contributions,
+)
 from ouro.plugins.implementation_contracts import plugin_implementation
 from ouro.plugins.models import PluginClass, PluginGenerationRecord
 from ouro.plugins.providers import ProviderRegistration, ProviderRegistry
@@ -510,10 +512,10 @@ def build_extension_catalog(
         context_providers=context_providers,
         system_prompt_providers=system_prompt_providers,
         commands=commands,
-        compaction=compaction,
+        compaction_strategies=compaction,
         providers=providers,
         run_drivers=run_drivers,
-        continuations=continuations,
+        continuation_policies=continuations,
         prompt_policies=prompt_policies,
         turn_policies=turn_policies,
         tool_policies=tool_policies,

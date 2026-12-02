@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import platform
 import sqlite3
@@ -51,7 +52,7 @@ def experiment(root, backend, history_size, old_runs, repeat):
     )
     observer = closing(sqlite3.connect(database)) if backend == "sqlite" else nullcontext(None)
     samples = []
-    with observer as connection:
+    with observer as connection, asyncio.Runner() as runner:
         if connection is not None:
             connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
         for index in range(repeat):
@@ -70,22 +71,20 @@ def experiment(root, backend, history_size, old_runs, repeat):
                 tracemalloc.start()
                 started = time.perf_counter()
                 try:
-                    completed, _, _ = runs._complete(
-                        session=session,
-                        run=run,
-                        final_text="answer",
-                        reasoning_content="",
-                        model_response=None,
-                        provider_continuation=None,
-                        turn_id=f"turn_{index}",
-                        had_tool_error=False,
-                        assistant_already_committed=False,
+                    result = runner.run(
+                        runs.complete(
+                            session=session,
+                            run=run,
+                            final_text="answer",
+                            turn_id=f"turn_{index}",
+                            had_tool_error=False,
+                        )
                     )
                     duration = time.perf_counter() - started
                     _, peak = tracemalloc.get_traced_memory()
                 finally:
                     tracemalloc.stop()
-            assert completed.message_count == history_size + index + 1
+            assert result.session.message_count == history_size + index + 1
             samples.append({"seconds": duration, "python_peak_bytes": peak, **reads})
         files = [path for path in root.rglob("*") if path.is_file()]
         wal = database.with_name(database.name + "-wal")
@@ -117,7 +116,7 @@ def main():
                 "python": platform.python_version(),
                 "platform": platform.platform(),
                 "repeat": args.repeat,
-                "scope": "Run completion commit with one response and catalog refresh",
+                "scope": "Commit one response, refresh the catalog and publish its event",
                 "cache": "initialized adapters; OS cache uncontrolled; setup excluded",
                 "io": "Path.open counts include writes; read bytes exclude SQLite engine IO",
                 "memory": "tracemalloc allocations inside completion only; not process RSS",

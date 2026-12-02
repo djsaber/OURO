@@ -18,9 +18,8 @@ from ouro.core.agents import AgentDefinitionContent, ExecutionMode, ToolSelectio
 from ouro.core.model_selection import DEFAULT_MODEL
 from ouro.tui.features.configuration.values import _RUNTIME_MODEL, _toggle_member
 from ouro.tui.features.providers.model_menus import (
-    UNAVAILABLE_MODEL_LABEL,
+    ModelSourceMenu,
     model_choices,
-    model_selection_label,
 )
 from ouro.tui.menus.choice import ChoiceScreen
 from ouro.tui.menus.editable import EditableChoiceScreen
@@ -219,22 +218,17 @@ class AgentDefinitionConfigurationScreen(EditableChoiceScreen):
     ) -> None:
         self._initial_tui_theme = theme
         self._tools = {tool.name: tool for tool in tools}
-        self._models = models
         self._system_default_model = system_default_model
         configured_model = (
             existing.model
             if existing is not None and existing.model is not None
             else _RUNTIME_MODEL
         )
-        self._model_labels = {
-            _RUNTIME_MODEL: "Use conversation model",
-            DEFAULT_MODEL: "Default model",
-            **{
-                model.key: model_selection_label(model.key, models, theme=theme) for model in models
-            },
-        }
-        if configured_model not in self._model_labels:
-            self._model_labels[configured_model] = UNAVAILABLE_MODEL_LABEL
+        self._model_menu = ModelSourceMenu(
+            models,
+            conversation=Choice(_RUNTIME_MODEL, "Use conversation model", group="SESSION"),
+            theme=theme,
+        )
         self._values = {
             "agent-definition-name": existing.name if existing is not None else "",
             "agent-definition-description": (existing.description if existing is not None else ""),
@@ -365,7 +359,7 @@ class AgentDefinitionConfigurationScreen(EditableChoiceScreen):
             Choice(
                 "agent-definition-model",
                 "Model",
-                trailing=self._model_labels[self._values["agent-definition-model"]],
+                trailing=self._model_menu.label(self._values["agent-definition-model"]),
                 group="MODEL",
             ),
             Choice(
@@ -401,34 +395,8 @@ class AgentDefinitionConfigurationScreen(EditableChoiceScreen):
         return tuple(choices)
 
     def _model_choices(self) -> tuple[Choice, ...]:
-        theme = theme_for(self)
-        selected = self._values["agent-definition-model"]
-        choices = [
-            Choice(
-                _RUNTIME_MODEL,
-                "Use conversation model",
-                marker=(theme.selected_choice_marker if selected == _RUNTIME_MODEL else ""),
-                group="SESSION",
-            ),
-            Choice(
-                DEFAULT_MODEL,
-                "Default model",
-                marker=theme.selected_choice_marker if selected == DEFAULT_MODEL else "",
-                group="MODEL SOURCE",
-                disabled=self._system_default_model is None,
-            ),
-        ]
-        choices.extend(model_choices(self._models, selected=selected, theme=theme))
-        if selected not in {_RUNTIME_MODEL, DEFAULT_MODEL} and not any(
-            model.key == selected for model in self._models
-        ):
-            choices.append(
-                Choice(
-                    selected,
-                    self._model_labels[selected],
-                    marker=theme.selected_choice_marker,
-                    group="UNAVAILABLE",
-                    disabled=True,
-                )
-            )
-        return tuple(choices)
+        return self._model_menu.choices(
+            self._values["agent-definition-model"],
+            has_default=self._system_default_model is not None,
+            theme=theme_for(self),
+        )

@@ -16,9 +16,7 @@ from ouro.tui.features.configuration.values import (
     _ratio,
 )
 from ouro.tui.features.providers.model_menus import (
-    UNAVAILABLE_MODEL_LABEL,
-    model_choices,
-    model_selection_label,
+    ModelSourceMenu,
 )
 from ouro.tui.menus.choice import ChoiceScreen
 from ouro.tui.menus.editable import EditableChoiceScreen
@@ -41,7 +39,6 @@ class CompactionConfigurationScreen(EditableChoiceScreen):
         system_default_model: AvailableModel | None = None,
     ) -> None:
         self._initial_tui_theme = theme
-        self._models = models
         self._system_default_model = system_default_model
         self._strategy_ids = tuple(
             dict.fromkeys(
@@ -60,15 +57,11 @@ class CompactionConfigurationScreen(EditableChoiceScreen):
             if config.model.has_dedicated_endpoint
             else _RUNTIME_MODEL
         )
-        self._model_labels = {
-            _RUNTIME_MODEL: "Conversation model",
-            DEFAULT_MODEL: "Default model",
-            **{
-                model.key: model_selection_label(model.key, models, theme=theme) for model in models
-            },
-        }
-        if configured_model not in self._model_labels:
-            self._model_labels[configured_model] = UNAVAILABLE_MODEL_LABEL
+        self._model_menu = ModelSourceMenu(
+            models,
+            conversation=Choice(_RUNTIME_MODEL, "Conversation model", group="MODEL SOURCE"),
+            theme=theme,
+        )
         reasoning = _reasoning_value(config.model.reasoning)
         configured_capability = self._model(configured_model)
         reasoning_options = _compaction_reasoning_options(configured_capability)
@@ -150,35 +143,11 @@ class CompactionConfigurationScreen(EditableChoiceScreen):
         self._refresh("compaction-model")
 
     def _model_choices(self) -> tuple[Choice, ...]:
-        theme = theme_for(self)
-        selected = self._values["compaction-model"]
-        choices = [
-            Choice(
-                _RUNTIME_MODEL,
-                "Conversation model",
-                marker=(theme.selected_choice_marker if selected == _RUNTIME_MODEL else ""),
-                group="MODEL SOURCE",
-            ),
-            Choice(
-                DEFAULT_MODEL,
-                "Default model",
-                marker=theme.selected_choice_marker if selected == DEFAULT_MODEL else "",
-                group="MODEL SOURCE",
-                disabled=self._system_default_model is None,
-            ),
-        ]
-        choices.extend(model_choices(self._models, selected=selected, theme=theme))
-        if selected not in {_RUNTIME_MODEL, DEFAULT_MODEL} and self._model(selected) is None:
-            choices.append(
-                Choice(
-                    selected,
-                    self._model_labels[selected],
-                    marker=theme.selected_choice_marker,
-                    group="UNAVAILABLE",
-                    disabled=True,
-                )
-            )
-        return tuple(choices)
+        return self._model_menu.choices(
+            self._values["compaction-model"],
+            has_default=self._system_default_model is not None,
+            theme=theme_for(self),
+        )
 
     def _draft(self) -> TuiCompactionConfiguration:
         strategy = self._values["compaction-strategy"]
@@ -272,7 +241,7 @@ class CompactionConfigurationScreen(EditableChoiceScreen):
             Choice(
                 "compaction-model",
                 "Compaction model",
-                trailing=self._model_labels[model_key],
+                trailing=self._model_menu.label(model_key),
                 group="MODEL",
             ),
             Choice(
@@ -316,7 +285,7 @@ class CompactionConfigurationScreen(EditableChoiceScreen):
     def _model(self, key: str) -> AvailableModel | None:
         if key == DEFAULT_MODEL:
             return self._system_default_model
-        return next((model for model in self._models if model.key == key), None)
+        return self._model_menu.model(key)
 
 
 def _reasoning_value(request: ReasoningRequest | None) -> str:

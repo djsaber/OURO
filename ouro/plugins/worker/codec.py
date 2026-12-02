@@ -32,17 +32,6 @@ class WorkerProtocolError(RuntimeError):
     pass
 
 
-def _worker_schema(raw: object, kind: str, identity: str, field: str) -> dict[str, object]:
-    root = _object_result(raw, "contributions.prepare")
-    values = root.get(kind, {})
-    if not isinstance(values, dict):
-        return {}
-    descriptor = values.get(identity, {})
-    if not isinstance(descriptor, dict):
-        return {}
-    return _object_value(descriptor.get(field, {}))
-
-
 def _object_result(raw: object, method: str) -> dict[str, Any]:
     if not isinstance(raw, dict):
         raise WorkerProtocolError(f"worker {method} result must be an object")
@@ -294,12 +283,6 @@ def _decode[T](
             for error in exc.errors(include_input=False, include_url=False)
         )
         raise WorkerProtocolError(f"worker {method}: {details}") from None
-
-
-def _object_value(raw: object) -> dict[str, object]:
-    if not isinstance(raw, dict):
-        return {}
-    return {str(key): value for key, value in raw.items()}
 
 
 def _worker_control_transitions(result: dict[str, Any]) -> tuple[sdk.SessionControlTransition, ...]:

@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
 from ouro.application.contracts.models import AvailableModel
+from ouro.core.model_selection import DEFAULT_MODEL
 from ouro.core.reasoning import (
     REASONING_EFFORTS,
     ReasoningCapability,
@@ -35,7 +38,10 @@ def model_display_label(model: AvailableModel) -> str:
 def model_selection_label(
     route: str, models: tuple[AvailableModel, ...], *, theme: TuiTheme = DEFAULT_TUI_THEME
 ) -> str:
-    model = next((candidate for candidate in models if candidate.key == route), None)
+    return _selection_label(next((model for model in models if model.key == route), None), theme)
+
+
+def _selection_label(model: AvailableModel | None, theme: TuiTheme) -> str:
     if model is None:
         return UNAVAILABLE_MODEL_LABEL
     name = model_display_label(model)
@@ -136,3 +142,57 @@ def model_choices(
         )
         for model in sorted_models(models)
     )
+
+
+class ModelSourceMenu:
+    """Present conversation, system default and explicit routes in a configuration screen."""
+
+    def __init__(
+        self, models: tuple[AvailableModel, ...], *, conversation: Choice, theme: TuiTheme
+    ) -> None:
+        self._models = models
+        self._conversation = conversation
+        self._theme = theme
+        self._routes: dict[str, AvailableModel] = {}
+        for model in models:
+            self._routes.setdefault(model.key, model)
+
+    def model(self, key: str) -> AvailableModel | None:
+        return self._routes.get(key)
+
+    def label(self, key: str) -> str:
+        if key == self._conversation.value:
+            return self._conversation.label
+        if key == DEFAULT_MODEL:
+            return "Default model"
+        return _selection_label(self.model(key), self._theme)
+
+    def choices(self, selected: str, *, has_default: bool, theme: TuiTheme) -> tuple[Choice, ...]:
+        marker = theme.selected_choice_marker
+        choices = [
+            replace(
+                self._conversation, marker=marker if selected == self._conversation.value else ""
+            ),
+            Choice(
+                DEFAULT_MODEL,
+                self.label(DEFAULT_MODEL),
+                marker=marker if selected == DEFAULT_MODEL else "",
+                group="MODEL SOURCE",
+                disabled=not has_default,
+            ),
+            *model_choices(self._models, selected=selected, theme=theme),
+        ]
+        if (
+            selected not in {self._conversation.value, DEFAULT_MODEL}
+            and selected not in self._routes
+        ):
+            choices.append(
+                Choice(
+                    selected,
+                    UNAVAILABLE_MODEL_LABEL,
+                    marker=marker,
+                    group="UNAVAILABLE",
+                    disabled=True,
+                )
+            )
+        return tuple(choices)

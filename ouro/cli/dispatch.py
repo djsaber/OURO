@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypedDict
 
+from ouro.cli.parsers.providers import ENDPOINT_CAPABILITY_FLAGS
 from ouro.core.errors import ConfigError
 from ouro.core.reasoning import ReasoningRequest
 from ouro.deployment import SessionBackend
@@ -12,6 +13,23 @@ from ouro.mcp import MCPServerConfigUpdate
 if TYPE_CHECKING:
     from ouro.cli.usage_commands import UsageFilterArgs
     from ouro.config.provider_models import ProviderRuntimeOptions
+
+
+class _OutputOptions(TypedDict):
+    home: str | None
+    json_mode: bool
+
+
+class _SessionOptions(_OutputOptions):
+    session_backend: SessionBackend | None
+
+
+def _output_options(args: argparse.Namespace) -> _OutputOptions:
+    return {"home": args.home, "json_mode": args.json}
+
+
+def _session_options(args: argparse.Namespace) -> _SessionOptions:
+    return {**_output_options(args), "session_backend": _selected_session_backend(args)}
 
 
 def dispatch(args: argparse.Namespace) -> int:
@@ -79,13 +97,11 @@ def _run_command(args: argparse.Namespace) -> int:
 def _session_command(args: argparse.Namespace) -> int:
     from ouro.cli import session_commands as commands
 
-    home = args.home
     command = args.session_command
-    session_backend = _selected_session_backend(args)
+    common = _session_options(args)
     if command == "list":
         return commands.list_sessions(
-            home=home,
-            json_mode=args.json,
+            **common,
             search=args.search,
             statuses=args.statuses,
             archived=args.archived,
@@ -94,153 +110,60 @@ def _session_command(args: argparse.Namespace) -> int:
             model=args.model,
             tags=args.tags,
             sort=args.sort,
-            session_backend=session_backend,
         )
     if command == "show":
-        return commands.show_session(
-            args.session_id,
-            home=home,
-            json_mode=args.json,
-            session_backend=session_backend,
-        )
+        return commands.show_session(args.session_id, **common)
     if command == "summary":
-        return commands.show_session_summaries(
-            args.session_id,
-            home=home,
-            json_mode=args.json,
-            session_backend=session_backend,
-        )
+        return commands.show_session_summaries(args.session_id, **common)
     if command == "context":
         return asyncio.run(
-            commands.show_session_context(
-                args.session_id,
-                include_content=args.content,
-                home=home,
-                json_mode=args.json,
-                session_backend=session_backend,
-            )
+            commands.show_session_context(args.session_id, include_content=args.content, **common)
         )
     if command == "rename":
-        return commands.rename_session(
-            args.session_id,
-            args.title,
-            home=home,
-            json_mode=args.json,
-            session_backend=session_backend,
-        )
+        return commands.rename_session(args.session_id, args.title, **common)
     if command == "tags":
-        return commands.set_session_tags(
-            args.session_id,
-            args.tags,
-            home=home,
-            json_mode=args.json,
-            session_backend=session_backend,
-        )
+        return commands.set_session_tags(args.session_id, args.tags, **common)
     if command == "approval-mode":
-        return commands.set_session_approval_mode(
-            args.session_id,
-            args.mode,
-            home=home,
-            json_mode=args.json,
-            session_backend=session_backend,
-        )
+        return commands.set_session_approval_mode(args.session_id, args.mode, **common)
     if command == "afk":
-        return commands.set_session_afk_mode(
-            args.session_id,
-            enabled=args.state == "on",
-            home=home,
-            json_mode=args.json,
-            session_backend=session_backend,
-        )
+        return commands.set_session_afk_mode(args.session_id, enabled=args.state == "on", **common)
     if command in {"archive", "unarchive"}:
-        return commands.archive_session(
-            args.session_id,
-            archived=command == "archive",
-            home=home,
-            json_mode=args.json,
-            session_backend=session_backend,
-        )
+        return commands.archive_session(args.session_id, archived=command == "archive", **common)
     if command in {"pin", "unpin"}:
-        return commands.pin_session(
-            args.session_id,
-            pinned=command == "pin",
-            home=home,
-            json_mode=args.json,
-            session_backend=session_backend,
-        )
+        return commands.pin_session(args.session_id, pinned=command == "pin", **common)
     if command == "branch":
-        return commands.branch_session(
-            args.session_id,
-            args.message_id,
-            home=home,
-            json_mode=args.json,
-            session_backend=session_backend,
-        )
+        return commands.branch_session(args.session_id, args.message_id, **common)
     if command == "remove":
-        return commands.remove_session(
-            args.session_id,
-            home=home,
-            force=args.force,
-            json_mode=args.json,
-            session_backend=session_backend,
-        )
+        return commands.remove_session(args.session_id, force=args.force, **common)
     if command == "messages":
         return commands.list_session_messages(
-            args.session_id,
-            home=home,
-            cursor=args.cursor,
-            limit=args.limit,
-            json_mode=args.json,
-            session_backend=session_backend,
+            args.session_id, cursor=args.cursor, limit=args.limit, **common
         )
     if command == "compact":
-        return asyncio.run(
-            commands.compact_session(
-                args.session_id,
-                home=home,
-                json_mode=args.json,
-                session_backend=session_backend,
-            )
-        )
+        return asyncio.run(commands.compact_session(args.session_id, **common))
     raise AssertionError(f"unknown session command: {command}")
 
 
 def _approval_command(args: argparse.Namespace) -> int:
     from ouro.cli import approval_commands as commands
 
-    home = args.home
-    session_backend = _selected_session_backend(args)
+    common = _session_options(args)
     if args.command == "approve":
         return asyncio.run(
             commands.approve_tool_command(
-                args.session_id,
-                home=home,
-                run_id=args.run_id,
-                arguments_override=args.modify,
-                json_mode=args.json,
-                session_backend=session_backend,
+                args.session_id, run_id=args.run_id, arguments_override=args.modify, **common
             )
         )
     if args.command == "reject":
         return asyncio.run(
             commands.reject_tool_command(
-                args.session_id,
-                home=home,
-                run_id=args.run_id,
-                reason=args.reason,
-                json_mode=args.json,
-                session_backend=session_backend,
+                args.session_id, run_id=args.run_id, reason=args.reason, **common
             )
         )
     if args.command == "abort":
         return asyncio.run(
             commands.abort_run_command(
-                args.session_id,
-                home=home,
-                run_id=args.run_id,
-                reason=args.reason,
-                json_mode=args.json,
-                session_backend=session_backend,
+                args.session_id, run_id=args.run_id, reason=args.reason, **common
             )
         )
     raise AssertionError(f"unknown approval command: {args.command}")
@@ -249,49 +172,22 @@ def _approval_command(args: argparse.Namespace) -> int:
 def _resource_command(args: argparse.Namespace) -> int:
     from ouro.cli import resource_commands as commands
 
-    session_backend = _selected_session_backend(args)
+    common = _session_options(args)
     if args.resource_command == "import":
         return commands.import_resource(
-            args.session_id,
-            args.path,
-            home=args.home,
-            media_type=args.media_type,
-            json_mode=args.json,
-            session_backend=session_backend,
+            args.session_id, args.path, media_type=args.media_type, **common
         )
     if args.resource_command == "list":
-        return commands.list_resources(
-            args.session_id,
-            home=args.home,
-            json_mode=args.json,
-            session_backend=session_backend,
-        )
+        return commands.list_resources(args.session_id, **common)
     if args.resource_command == "show":
-        return commands.show_resource(
-            args.session_id,
-            args.resource_id,
-            home=args.home,
-            json_mode=args.json,
-            session_backend=session_backend,
-        )
+        return commands.show_resource(args.session_id, args.resource_id, **common)
     if args.resource_command == "export":
         return commands.export_resource(
-            args.session_id,
-            args.resource_id,
-            args.output,
-            home=args.home,
-            force=args.force,
-            json_mode=args.json,
-            session_backend=session_backend,
+            args.session_id, args.resource_id, args.output, force=args.force, **common
         )
     if args.resource_command == "remove":
         return commands.remove_resource(
-            args.session_id,
-            args.resource_id,
-            home=args.home,
-            force=args.force,
-            json_mode=args.json,
-            session_backend=session_backend,
+            args.session_id, args.resource_id, force=args.force, **common
         )
     raise AssertionError(f"unknown resource command: {args.resource_command}")
 
@@ -312,23 +208,18 @@ def _config_command(args: argparse.Namespace) -> int:
 
     from ouro.cli import config_commands as commands
 
-    home = args.home
+    common = _output_options(args)
     if args.config_command == "permissions":
         return commands.show_permissions_config(
-            home=home,
-            tool_name=args.tool,
-            plugin_id=args.plugin,
-            mode=args.mode,
-            json_mode=args.json,
+            tool_name=args.tool, plugin_id=args.plugin, mode=args.mode, **common
         )
 
     if args.config_command == "skills":
         return commands.show_skill_discovery_config(
-            home=home,
             enabled=args.discovery_enabled,
             enable_sources=args.enable_source,
             disable_sources=args.disable_source,
-            json_mode=args.json,
+            **common,
         )
 
     if args.config_command == "compaction":
@@ -341,53 +232,45 @@ def _config_command(args: argparse.Namespace) -> int:
         if hasattr(args, "max_output_tokens"):
             request["max_output_tokens"] = args.max_output_tokens
         return commands.show_compaction_config(
-            home=home,
             provider_id=args.provider_id,
             endpoint_id=args.endpoint_id,
             runtime_endpoint=args.runtime_endpoint,
             default_model=args.default_model,
             clear=args.clear,
-            json_mode=args.json,
+            **common,
             **request,
         )
 
     if args.config_command == "tool-execution":
         return commands.show_tool_execution_config(
-            home=home,
             mode=args.mode,
             max_concurrency=args.max_concurrency,
             max_output_chars=args.max_output_chars,
-            json_mode=args.json,
+            **common,
         )
 
     if args.config_command == "queued-inputs":
-        return commands.show_queued_input_config(
-            home=home,
-            consumption_mode=args.consumption_mode,
-            json_mode=args.json,
-        )
+        return commands.show_queued_input_config(consumption_mode=args.consumption_mode, **common)
 
     if args.config_command == "run-budget":
         return commands.show_run_budget_config(
-            home=home,
             max_model_rounds=args.max_model_rounds,
             max_input_tokens=args.max_input_tokens,
             max_output_tokens=args.max_output_tokens,
             max_elapsed_seconds=args.max_elapsed_seconds,
             clear=args.clear,
-            json_mode=args.json,
+            **common,
         )
 
     if args.config_command == "agents":
         return commands.show_agent_runtime_config(
-            home=home,
             expected_revision=args.expected_revision,
             allowed_agent_id_patterns=args.allowed_agent_id_patterns,
             allowed_model_patterns=args.allowed_model_patterns,
             allowed_execution_modes=args.allowed_execution_modes,
             allow_write=args.allow_write,
             allow_mcp=args.allow_mcp,
-            json_mode=args.json,
+            **common,
         )
 
     raise AssertionError(f"unknown config command: {args.config_command}")
@@ -399,24 +282,23 @@ def _provider_command(args: argparse.Namespace) -> int:
 
         return asyncio.run(run_provider_auth_command(args))
     if args.provider_command == "endpoint":
-        return _provider_endpoint_command(args, home=args.home)
+        return _provider_endpoint_command(args)
 
     from ouro.cli import provider_commands as commands
 
-    home = args.home
+    common = _output_options(args)
     if args.provider_command == "list":
-        return commands.list_provider_configs(home=home, json_mode=args.json)
+        return commands.list_provider_configs(**common)
     if args.provider_command == "show":
-        return commands.show_provider_config(args.provider_id, home=home, json_mode=args.json)
+        return commands.show_provider_config(args.provider_id, **common)
     if args.provider_command == "templates":
-        return commands.list_provider_templates(args.template_id, home=home, json_mode=args.json)
+        return commands.list_provider_templates(args.template_id, **common)
     if args.provider_command == "restore-template":
-        return commands.restore_provider_template(args.template_id, home=home, json_mode=args.json)
+        return commands.restore_provider_template(args.template_id, **common)
     if args.provider_command in {"add", "update", "replace"}:
         return commands.mutate_provider_config(
             args.provider_command,
             getattr(args, "provider_id", None),
-            home=home,
             display_name=getattr(args, "display_name", None),
             provider_type=getattr(args, "provider_type", None),
             protocol=getattr(args, "protocol", None),
@@ -434,18 +316,16 @@ def _provider_command(args: argparse.Namespace) -> int:
             retry_backoff_multiplier=args.retry_backoff_multiplier,
             enabled=args.enabled,
             make_default=args.default,
-            json_mode=args.json,
+            **common,
         )
     if args.provider_command == "use":
-        return commands.use_provider_config(args.provider_id, home=home, json_mode=args.json)
+        return commands.use_provider_config(args.provider_id, **common)
     if args.provider_command == "remove":
-        return commands.remove_provider_config(args.provider_id, home=home, json_mode=args.json)
+        return commands.remove_provider_config(args.provider_id, **common)
     if args.provider_command == "check":
         return asyncio.run(
             commands.check_provider_connection(
-                home=home,
-                provider_options=_provider_options(args, prefix="provider_check_"),
-                json_mode=args.json,
+                provider_options=_provider_options(args, prefix="provider_check_"), **common
             )
         )
     raise AssertionError(f"unknown provider command: {args.provider_command}")
@@ -454,24 +334,17 @@ def _provider_command(args: argparse.Namespace) -> int:
 def _mcp_command(args: argparse.Namespace) -> int:
     from ouro.cli import mcp_commands as commands
 
-    home = args.home
+    common = _output_options(args)
     if args.mcp_command == "list":
-        return commands.list_mcp_configs(home=home, json_mode=args.json)
+        return commands.list_mcp_configs(**common)
     if args.mcp_command == "show":
-        return commands.show_mcp_config(args.server_name, home=home, json_mode=args.json)
+        return commands.show_mcp_config(args.server_name, **common)
     if args.mcp_command == "set":
-        return commands.set_mcp_config(
-            args.server_name,
-            _mcp_config_update(args),
-            home=home,
-            json_mode=args.json,
-        )
+        return commands.set_mcp_config(args.server_name, _mcp_config_update(args), **common)
     if args.mcp_command == "remove":
-        return commands.remove_mcp_config(args.server_name, home=home, json_mode=args.json)
+        return commands.remove_mcp_config(args.server_name, **common)
     if args.mcp_command == "check":
-        return asyncio.run(
-            commands.check_mcp_connection(args.server_name, home=home, json_mode=args.json)
-        )
+        return asyncio.run(commands.check_mcp_connection(args.server_name, **common))
     raise AssertionError(f"unknown MCP command: {args.mcp_command}")
 
 
@@ -516,22 +389,14 @@ def _mcp_config_update(args: argparse.Namespace) -> MCPServerConfigUpdate:
     return MCPServerConfigUpdate.model_validate(values)
 
 
-def _provider_endpoint_command(
-    args: argparse.Namespace,
-    *,
-    home: str | None,
-) -> int:
+def _provider_endpoint_command(args: argparse.Namespace) -> int:
     from ouro.cli import provider_commands as commands
 
+    common = _output_options(args)
     if args.endpoint_command == "list":
-        return commands.list_provider_endpoints(args.provider_id, home=home, json_mode=args.json)
+        return commands.list_provider_endpoints(args.provider_id, **common)
     if args.endpoint_command == "show":
-        return commands.show_provider_endpoint(
-            args.provider_id,
-            args.endpoint_id,
-            home=home,
-            json_mode=args.json,
-        )
+        return commands.show_provider_endpoint(args.provider_id, args.endpoint_id, **common)
     if args.endpoint_command in {"add", "update"}:
         fields = (
             "display_name",
@@ -539,13 +404,7 @@ def _provider_endpoint_command(
             "api_path",
             "temperature",
             "context_window",
-            "supports_tools",
-            "supports_image_input",
-            "supports_audio_input",
-            "supports_video_input",
-            "supports_inline_system_messages",
-            "supports_streaming",
-            "supports_structured_output",
+            *ENDPOINT_CAPABILITY_FLAGS,
             "request_options",
         )
         changes = {name: getattr(args, name) for name in fields if getattr(args, name) is not None}
@@ -561,10 +420,9 @@ def _provider_endpoint_command(
         if args.endpoint_command == "add":
             return commands.create_provider_endpoint(
                 args.provider_id,
-                home=home,
                 model=args.model,
                 make_default=args.default,
-                json_mode=args.json,
+                **common,
                 **changes,
             )
         if args.model is not None:
@@ -572,72 +430,51 @@ def _provider_endpoint_command(
         return commands.update_provider_endpoint(
             args.provider_id,
             args.endpoint_id,
-            home=home,
             make_default=args.default,
-            json_mode=args.json,
+            **common,
             **changes,
         )
     if args.endpoint_command == "use":
-        return commands.use_provider_endpoint(
-            args.provider_id,
-            args.endpoint_id,
-            home=home,
-            json_mode=args.json,
-        )
+        return commands.use_provider_endpoint(args.provider_id, args.endpoint_id, **common)
     if args.endpoint_command == "remove":
-        return commands.remove_provider_endpoint(
-            args.provider_id,
-            args.endpoint_id,
-            home=home,
-            json_mode=args.json,
-        )
+        return commands.remove_provider_endpoint(args.provider_id, args.endpoint_id, **common)
     raise AssertionError(f"unknown provider endpoint command: {args.endpoint_command}")
 
 
 def _skills_command(args: argparse.Namespace) -> int:
     from ouro.cli import skills as commands
 
-    home = args.home
+    common = _output_options(args)
     if args.skills_command == "list":
         return commands.list_skills(
-            home=home,
-            json_mode=args.json,
+            **common,
             include_disabled=args.skills_all,
         )
     if args.skills_command == "show":
-        return commands.show_skill(args.skill_name, home=home, json_mode=args.json)
+        return commands.show_skill(args.skill_name, **common)
     if args.skills_command == "roots":
-        return commands.show_skill_roots(home=home, json_mode=args.json)
+        return commands.show_skill_roots(**common)
     if args.skills_command == "prompt":
-        return commands.show_skills_prompt(home=home, json_mode=args.json)
+        return commands.show_skills_prompt(**common)
     if args.skills_command == "validate":
-        return commands.validate_skills(args.path, home=home, json_mode=args.json)
+        return commands.validate_skills(args.path, **common)
     if args.skills_command == "install":
         return commands.install_skills(
             args.source,
-            home=home,
             scope=args.scope,
             selector=args.skill_selector,
             install_all=args.install_all,
             force=args.force,
             ref=args.ref,
-            json_mode=args.json,
+            **common,
         )
     if args.skills_command == "update":
-        return commands.update_skill(args.skill_name, home=home, json_mode=args.json)
+        return commands.update_skill(args.skill_name, **common)
     if args.skills_command == "remove":
-        return commands.remove_skill(
-            args.skill_name,
-            home=home,
-            force=args.force,
-            json_mode=args.json,
-        )
+        return commands.remove_skill(args.skill_name, force=args.force, **common)
     if args.skills_command in {"enable", "disable"}:
         return commands.set_skill_enabled(
-            args.skill_name,
-            enabled=args.skills_command == "enable",
-            home=home,
-            json_mode=args.json,
+            args.skill_name, enabled=args.skills_command == "enable", **common
         )
     raise AssertionError(f"unknown skills command: {args.skills_command}")
 
@@ -646,18 +483,16 @@ def _usage_command(args: argparse.Namespace) -> int:
     from ouro.cli import usage_commands as commands
 
     command = args.usage_command
-    common = {"home": args.home, "json_mode": args.json}
+    common = _output_options(args)
     if command == "summary":
         return commands.summarize_usage(
-            home=args.home,
-            json_mode=args.json,
+            **common,
             **_usage_filters(args),
             group_by=tuple(args.group_by or ()),
         )
     if command == "list":
         return commands.list_usage(
-            home=args.home,
-            json_mode=args.json,
+            **common,
             **_usage_filters(args),
             limit=args.limit,
             before=args.before,
@@ -678,8 +513,7 @@ def _usage_command(args: argparse.Namespace) -> int:
         )
     if command == "reset":
         return commands.reset_usage(
-            home=args.home,
-            json_mode=args.json,
+            **common,
             **_usage_filters(args),
             force=args.force,
             note=args.note,
@@ -718,13 +552,7 @@ def _provider_options(args: argparse.Namespace, *, prefix: str = "") -> Provider
         "timeout",
         "temperature",
         "context_window",
-        "supports_tools",
-        "supports_image_input",
-        "supports_audio_input",
-        "supports_video_input",
-        "supports_inline_system_messages",
-        "supports_streaming",
-        "supports_structured_output",
+        *ENDPOINT_CAPABILITY_FLAGS,
     )
     values = {
         name: value for name in fields if (value := _argument_value(args, prefix, name)) is not None

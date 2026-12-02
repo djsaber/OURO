@@ -561,22 +561,25 @@ def add_provider_args(
 _THINKING_EFFORTS = ("minimal", "low", "medium", "high", "xhigh", "max")
 
 
+ENDPOINT_CAPABILITY_FLAGS = {
+    "supports_tools": ("--tools", "tool calling"),
+    "supports_image_input": ("--image-input", "image input"),
+    "supports_audio_input": ("--audio-input", "audio input"),
+    "supports_video_input": ("--video-input", "video input"),
+    "supports_streaming": ("--streaming", "streaming output"),
+    "supports_inline_system_messages": ("--inline-system-messages", "inline system messages"),
+    "supports_structured_output": ("--structured-output", "structured output"),
+}
+
+
 def _add_endpoint_capability_args(
     parser: argparse._ActionsContainer,
     *,
     prefix: str = "",
 ) -> None:
-    for options, dest, help_text in (
-        (("tools",), "supports_tools", "tool calling"),
-        (("image-input",), "supports_image_input", "image input"),
-        (("audio-input",), "supports_audio_input", "audio input"),
-        (("video-input",), "supports_video_input", "video input"),
-        (("streaming",), "supports_streaming", "streaming output"),
-        (("inline-system-messages",), "supports_inline_system_messages", "inline system messages"),
-        (("structured-output",), "supports_structured_output", "structured output"),
-    ):
+    for dest, (flag, help_text) in ENDPOINT_CAPABILITY_FLAGS.items():
         parser.add_argument(
-            *(f"--{option}" for option in options),
+            flag,
             dest=f"{prefix}{dest}",
             action=argparse.BooleanOptionalAction,
             default=None,

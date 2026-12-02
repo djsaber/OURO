@@ -1,12 +1,13 @@
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Any, Literal, Required
 
 from pydantic import ConfigDict, Field, computed_field
 
 from ouro.application.contracts.base import ApplicationDTO, Diagnostic
 from ouro.config.prompts import PromptConfig
 from ouro.config.provider_models import (
+    ProviderConnectionOptions,
     ProviderProtocol,
     ProviderTemplateOrigin,
     ProviderType,
@@ -44,6 +45,25 @@ MCPConnectionStatus = Literal[
 ]
 MCPTransportInput = Literal["stdio", "http", "sse"]
 SkillInstallScopeInput = Literal["user", "workspace"]
+
+
+class ProviderEditOptions(ProviderConnectionOptions, total=False):
+    timeout: float | None
+    retry_policy: ProviderRetryPolicy | None
+    retry_max_attempts: int | None
+    retry_initial_backoff_seconds: float | None
+    retry_max_backoff_seconds: float | None
+    retry_backoff_multiplier: float | None
+
+
+class ProviderDefinitionOptions(ProviderEditOptions, total=False):
+    display_name: Required[str]
+    provider_type: Required[ProviderType]
+    protocol: ProviderProtocol | None
+    auth_driver: str | None
+    model: str | None
+    enabled: bool
+    make_default: bool
 
 
 class ConfigurationChange(ApplicationDTO):

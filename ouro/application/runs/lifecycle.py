@@ -2,8 +2,9 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable
 from contextlib import ExitStack
+from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from ouro.application.events import RuntimeEventRecorder
 from ouro.application.harness import capture_harness
@@ -113,6 +114,56 @@ def require_current_continuation(
 ) -> None:
     if request is not None and not request.is_current(session):
         raise SessionContinuationSuperseded("Session continuation was consumed or superseded")
+
+
+@dataclass(frozen=True)
+class _AssistantOutput:
+    text: str
+    reasoning: str = ""
+    response: ModelResponseRecord | None = None
+    continuation: ProviderContinuationArtifact | None = None
+    turn_id: str | None = None
+    already_committed: bool = False
+
+    def message(self, session_id: str, run_id: str) -> MessageRecord:
+        return MessageRecord.text(
+            session_id=session_id,
+            run_id=run_id,
+            role="assistant",
+            text=self.text,
+            turn_id=self.turn_id,
+        ).model_copy(
+            update={
+                "reasoning_content": self.reasoning,
+                "model_response": self.response,
+                "provider_continuation": self.continuation,
+            }
+        )
+
+    def message_steps(self, run: RunRecord, ending: _RunEnding) -> tuple[SessionCommitStep, ...]:
+        if isinstance(ending, _RunPause) or self.already_committed:
+            return ()
+        if not (self.text or self.reasoning or self.continuation is not None):
+            return ()
+        message = self.message(run.session_id, run.run_id)
+        if isinstance(ending, _RunFailure):
+            message.metadata = {"incomplete": True, "failure_reason": ending.error}
+        return (SessionCommitStep(message=message),)
+
+
+@dataclass(frozen=True)
+class _RunFailure:
+    error: str
+    error_code: str | None
+
+
+@dataclass(frozen=True)
+class _RunPause:
+    reason: RunPauseReason
+    next_model_round: int
+
+
+type _RunEnding = Literal["completed"] | _RunFailure | _RunPause
 
 
 def _result_metadata(
@@ -342,20 +393,15 @@ class RunLifecycle:
             existing = self.store.find_assistant_message(session.session_id, run.run_id, turn_id)
             if existing is not None:
                 return existing
-            message = MessageRecord.text(
-                session_id=session.session_id,
-                run_id=run.run_id,
-                role="assistant",
+            output = _AssistantOutput(
                 text=text,
+                reasoning=reasoning_content,
+                response=model_response,
+                continuation=provider_continuation,
                 turn_id=turn_id,
-            ).model_copy(
-                update={
-                    "reasoning_content": reasoning_content,
-                    "model_response": model_response,
-                    "provider_continuation": provider_continuation,
-                }
             )
-            self._append_message(session=session, run=run, message=message)
+            message = output.message(session.session_id, run.run_id)
+            self.append_messages(session=session, run=run, messages=[message])
             return message
 
     def save_late_tool_result(
@@ -1108,109 +1154,15 @@ class RunLifecycle:
         had_tool_error: bool,
         assistant_already_committed: bool = False,
     ) -> RunResult:
-        persisted = await run_blocking(
-            self._complete,
-            session=session,
-            run=run,
-            final_text=final_text,
-            reasoning_content=reasoning_content,
-            model_response=model_response,
-            provider_continuation=provider_continuation,
+        output = _AssistantOutput(
+            text=final_text,
+            reasoning=reasoning_content,
+            response=model_response,
+            continuation=provider_continuation,
             turn_id=turn_id,
-            had_tool_error=had_tool_error,
-            assistant_already_committed=assistant_already_committed,
+            already_committed=assistant_already_committed,
         )
-        if isinstance(persisted, RunResult):
-            return persisted
-        completed_session, completed_run, events = persisted
-        await self.events.publish_committed(events)
-        return RunResult(
-            session=completed_session,
-            run=completed_run,
-            final_text=final_text,
-            had_tool_error=had_tool_error,
-        )
-
-    def _complete(
-        self,
-        *,
-        session: SessionRecord,
-        run: RunRecord,
-        final_text: str,
-        reasoning_content: str,
-        model_response: ModelResponseRecord | None,
-        provider_continuation: ProviderContinuationArtifact | None,
-        turn_id: str | None,
-        had_tool_error: bool,
-        assistant_already_committed: bool,
-    ) -> tuple[SessionRecord, RunRecord, tuple[EventRecord, ...]] | RunResult:
-        """Persist the complete transition as one blocking operation."""
-
-        with self.store.session_mutation(session.session_id):
-            latest_session = self.store.load_session_record(session.session_id)
-            latest_run = self.store.load_run(session.session_id, run.run_id)
-            if latest_run.status not in ACTIVE_RUN_STATUSES or latest_run.abort_requested:
-                return RunResult(
-                    session=latest_session,
-                    run=latest_run,
-                    final_text=final_text,
-                    had_tool_error=had_tool_error,
-                )
-            steps: tuple[SessionCommitStep, ...] = ()
-            if not assistant_already_committed and (
-                final_text or reasoning_content or provider_continuation is not None
-            ):
-                assistant_message = MessageRecord.text(
-                    session_id=session.session_id,
-                    run_id=run.run_id,
-                    role="assistant",
-                    text=final_text,
-                    turn_id=turn_id,
-                )
-                assistant_message = assistant_message.model_copy(
-                    update={
-                        "reasoning_content": reasoning_content,
-                        "model_response": model_response,
-                        "provider_continuation": provider_continuation,
-                    }
-                )
-                steps = (SessionCommitStep(message=assistant_message),)
-            now = utc_now()
-            completed_run = latest_run.model_copy(
-                update={
-                    "status": "completed",
-                    "ended_at": now,
-                    "pending_approval_id": None,
-                    "active_tool_batch": None,
-                    "metadata": _result_metadata(latest_run, final_text, had_tool_error, now),
-                }
-            )
-            transition = plan_run_transition(
-                latest_session,
-                current_run=latest_run,
-                next_run=completed_run,
-                now=now,
-            )
-            committed = self.store.commit_session(
-                SessionCommit(
-                    before=latest_session,
-                    after=transition.session,
-                    runs=(transition.run,),
-                    steps=steps,
-                    events=(
-                        EventRecord(
-                            session_id=session.session_id,
-                            run_id=run.run_id,
-                            event_type="run_completed",
-                            payload={"final_text_length": len(final_text)},
-                        ),
-                    ),
-                )
-            )
-            completed_run = transition.run
-            completed_session = committed.session
-        self.store.refresh_catalog(completed_session.session_id)
-        return completed_session, completed_run, committed.events
+        return await self._finish(session, run, output, had_tool_error, "completed")
 
     async def fail(
         self,
@@ -1226,125 +1178,16 @@ class RunLifecycle:
         turn_id: str | None = None,
         had_tool_error: bool,
     ) -> RunResult:
-        persisted = await run_blocking(
-            self._fail,
-            session=session,
-            run=run,
-            error=error,
-            error_code=error_code,
-            final_text=final_text,
-            reasoning_content=reasoning_content,
-            model_response=model_response,
-            provider_continuation=provider_continuation,
+        output = _AssistantOutput(
+            text=final_text,
+            reasoning=reasoning_content,
+            response=model_response,
+            continuation=provider_continuation,
             turn_id=turn_id,
-            had_tool_error=had_tool_error,
         )
-        if isinstance(persisted, RunResult):
-            return persisted
-        failed_session, failed_run, events = persisted
-        await self.events.publish_committed(events)
-        return RunResult(
-            session=failed_session,
-            run=failed_run,
-            final_text=final_text,
-            had_tool_error=had_tool_error,
-            error_code=error_code,
+        return await self._finish(
+            session, run, output, had_tool_error, _RunFailure(error, error_code)
         )
-
-    def _fail(
-        self,
-        *,
-        session: SessionRecord,
-        run: RunRecord,
-        error: str,
-        final_text: str,
-        reasoning_content: str,
-        model_response: ModelResponseRecord | None,
-        provider_continuation: ProviderContinuationArtifact | None,
-        turn_id: str | None,
-        had_tool_error: bool,
-        error_code: str | None = None,
-    ) -> tuple[SessionRecord, RunRecord, tuple[EventRecord, ...]] | RunResult:
-        """Persist the failed transition as one blocking operation."""
-
-        with self.store.session_mutation(session.session_id):
-            latest_session = self.store.load_session_record(session.session_id)
-            latest_run = self.store.load_run(session.session_id, run.run_id)
-            if latest_run.status not in ACTIVE_RUN_STATUSES or latest_run.abort_requested:
-                return RunResult(
-                    session=latest_session,
-                    run=latest_run,
-                    final_text=final_text,
-                    had_tool_error=had_tool_error,
-                )
-            steps: tuple[SessionCommitStep, ...] = ()
-            if final_text or reasoning_content or provider_continuation is not None:
-                metadata: dict[str, Any] = {
-                    "incomplete": True,
-                    "failure_reason": error,
-                }
-                assistant_message = MessageRecord.text(
-                    session_id=session.session_id,
-                    run_id=run.run_id,
-                    role="assistant",
-                    text=final_text,
-                    turn_id=turn_id,
-                ).model_copy(
-                    update={
-                        "metadata": metadata,
-                        "reasoning_content": reasoning_content,
-                        "model_response": model_response,
-                        "provider_continuation": provider_continuation,
-                    }
-                )
-                steps = (SessionCommitStep(message=assistant_message),)
-            now = utc_now()
-            failed_run = latest_run.model_copy(
-                update={
-                    "status": "failed",
-                    "ended_at": now,
-                    "error": error,
-                    "error_code": error_code,
-                    "pending_approval_id": None,
-                    "active_tool_batch": latest_run.active_tool_batch,
-                    "metadata": _result_metadata(
-                        latest_run,
-                        final_text,
-                        had_tool_error,
-                        now,
-                        through_revision=self.store.observation_revision(session.session_id),
-                    ),
-                }
-            )
-            transition = plan_run_transition(
-                latest_session,
-                current_run=latest_run,
-                next_run=failed_run,
-                now=now,
-            )
-            committed = self.store.commit_session(
-                SessionCommit(
-                    before=latest_session,
-                    after=transition.session,
-                    runs=(transition.run,),
-                    steps=steps,
-                    events=(
-                        EventRecord(
-                            session_id=session.session_id,
-                            run_id=run.run_id,
-                            event_type="run_failed",
-                            payload={
-                                "error": error,
-                                **({"error_code": error_code} if error_code else {}),
-                            },
-                        ),
-                    ),
-                )
-            )
-            failed_run = transition.run
-            failed_session = committed.session
-        self.store.refresh_catalog(failed_session.session_id)
-        return failed_session, failed_run, committed.events
 
     async def pause(
         self,
@@ -1356,116 +1199,112 @@ class RunLifecycle:
         final_text: str,
         had_tool_error: bool,
     ) -> RunResult:
-        persisted = await run_blocking(
-            self._pause,
-            session=session,
-            run=run,
-            reason=reason,
-            next_model_round=next_model_round,
-            final_text=final_text,
-            had_tool_error=had_tool_error,
-        )
-        if isinstance(persisted, RunResult):
-            return persisted
-        paused_session, paused_run, events = persisted
-        await self.events.publish_committed(events)
-        return RunResult(
-            session=paused_session,
-            run=paused_run,
-            final_text=final_text,
-            had_tool_error=had_tool_error,
+        output = _AssistantOutput(final_text)
+        return await self._finish(
+            session, run, output, had_tool_error, _RunPause(reason, next_model_round)
         )
 
-    def _pause(
+    async def _finish(
         self,
-        *,
         session: SessionRecord,
         run: RunRecord,
-        reason: RunPauseReason,
-        next_model_round: int,
-        final_text: str,
+        output: _AssistantOutput,
         had_tool_error: bool,
-    ) -> tuple[SessionRecord, RunRecord, tuple[EventRecord, ...]] | RunResult:
-        """Persist the paused transition as one blocking operation."""
+        ending: _RunEnding,
+    ) -> RunResult:
+        result, events = await run_blocking(
+            self._commit_ending, session.session_id, run.run_id, output, had_tool_error, ending
+        )
+        if events:
+            await self.events.publish_committed(events)
+        return result
 
-        with self.store.session_mutation(session.session_id):
-            latest_session = self.store.load_session_record(session.session_id)
-            latest_run = self.store.load_run(session.session_id, run.run_id)
-            if latest_run.status not in ACTIVE_RUN_STATUSES or latest_run.abort_requested:
+    def _commit_ending(
+        self,
+        session_id: str,
+        run_id: str,
+        output: _AssistantOutput,
+        had_tool_error: bool,
+        ending: _RunEnding,
+    ) -> tuple[RunResult, tuple[EventRecord, ...]]:
+        with self.store.session_mutation(session_id):
+            session = self.store.load_session_record(session_id)
+            current = self.store.load_run(session_id, run_id)
+            if current.status not in ACTIVE_RUN_STATUSES or current.abort_requested:
                 return RunResult(
-                    session=latest_session,
-                    run=latest_run,
-                    final_text=final_text,
+                    session=session,
+                    run=current,
+                    final_text=output.text,
                     had_tool_error=had_tool_error,
-                )
+                ), ()
+
+            steps = output.message_steps(current, ending)
             now = utc_now()
             metadata = _result_metadata(
-                latest_run,
-                final_text,
+                current,
+                output.text,
                 had_tool_error,
                 now,
-                through_revision=self.store.observation_revision(session.session_id),
-            )
-            metadata["pause"] = {
-                "kind": (
-                    "context_maintenance"
-                    if reason == "context_blocked"
-                    else "turn_policy"
-                    if reason == "turn_policy_blocked"
-                    else "soft_budget"
+                through_revision=(
+                    None if ending == "completed" else self.store.observation_revision(session_id)
                 ),
-                "reason": reason,
-                "next_model_round": next_model_round,
-            }
-            paused_run = latest_run.model_copy(
-                update={
-                    "status": "paused",
-                    "ended_at": now,
-                    "pending_approval_id": None,
-                    "active_tool_batch": None,
-                    "metadata": metadata,
-                }
             )
+            updates: dict[str, Any] = {
+                "ended_at": now,
+                "pending_approval_id": None,
+                "metadata": metadata,
+            }
+            payload: dict[str, Any]
+            if isinstance(ending, _RunFailure):
+                updates.update(status="failed", error=ending.error, error_code=ending.error_code)
+                event_type = "run_failed"
+                payload = {"error": ending.error}
+                if ending.error_code:
+                    payload["error_code"] = ending.error_code
+            elif isinstance(ending, _RunPause):
+                updates.update(status="paused", active_tool_batch=None)
+                event_type = "run_paused"
+                payload = {"reason": ending.reason, "next_model_round": ending.next_model_round}
+                metadata["pause"] = {
+                    "kind": {
+                        "context_blocked": "context_maintenance",
+                        "turn_policy_blocked": "turn_policy",
+                    }.get(ending.reason, "soft_budget"),
+                    **payload,
+                }
+            else:
+                updates.update(status="completed", active_tool_batch=None)
+                event_type = "run_completed"
+                payload = {"final_text_length": len(output.text)}
             transition = plan_run_transition(
-                latest_session,
-                current_run=latest_run,
-                next_run=paused_run,
-                now=now,
+                session, current_run=current, next_run=current.model_copy(update=updates), now=now
             )
             committed = self.store.commit_session(
                 SessionCommit(
-                    before=latest_session,
+                    before=session,
                     after=transition.session,
                     runs=(transition.run,),
+                    steps=steps,
                     events=(
                         EventRecord(
-                            session_id=session.session_id,
-                            run_id=run.run_id,
-                            event_type="run_paused",
-                            payload={"reason": reason, "next_model_round": next_model_round},
+                            session_id=session_id,
+                            run_id=run_id,
+                            event_type=event_type,
+                            payload=payload,
                         ),
                     ),
                 )
             )
-            paused_run = transition.run
-            paused_session = committed.session
-        self.store.refresh_catalog(paused_session.session_id)
-        return paused_session, paused_run, committed.events
-
-    def _append_message(
-        self,
-        *,
-        session: SessionRecord,
-        run: RunRecord,
-        message: MessageRecord,
-        allow_interrupted: bool = False,
-    ) -> None:
-        self.append_messages(
-            session=session,
-            run=run,
-            messages=[message],
-            allow_interrupted=allow_interrupted,
+        self.store.refresh_catalog(session_id)
+        result = RunResult(
+            session=committed.session,
+            run=transition.run,
+            final_text=output.text,
+            had_tool_error=had_tool_error,
         )
+        if isinstance(ending, _RunFailure):
+            result.error_code = ending.error_code
+        return result, committed.events
 
     def append_messages(
         self,

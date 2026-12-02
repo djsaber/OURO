@@ -11,7 +11,6 @@ from ouro.core.callbacks import invoke_bounded_callback
 from ouro.core.harness_calls import HarnessStateChange
 from ouro.core.message_semantics import SemanticTag
 from ouro.core.policy_registry import PolicyRegistry
-from ouro.core.redaction import redact_text
 from ouro.core.session_controls import (
     SessionControlTransitionRequest,
     SessionInputMode,
@@ -153,29 +152,12 @@ class RunContinuationRegistry(PolicyRegistry[ContinuationPolicyRegistration]):
                             decision=raw,
                         )
                     )
-            except TimeoutError:
-                evaluation.failures.append(
-                    ContinuationFailure(
-                        plugin_id=registration.plugin_id,
-                        policy_id=registration.policy_id,
-                        session_id=outcome.session_id,
-                        run_id=outcome.run_id,
-                        error_type="TimeoutError",
-                        message=(
-                            "continuation policy timed out after "
-                            f"{registration.timeout_seconds:g} seconds"
-                        ),
-                    )
-                )
             except Exception as exc:  # noqa: BLE001 - extension isolation boundary
                 evaluation.failures.append(
                     ContinuationFailure(
-                        plugin_id=registration.plugin_id,
-                        policy_id=registration.policy_id,
                         session_id=outcome.session_id,
                         run_id=outcome.run_id,
-                        error_type=type(exc).__name__,
-                        message=redact_text(str(exc)),
+                        **self._failure_details(registration, exc),
                     )
                 )
         return evaluation

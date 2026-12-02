@@ -5,7 +5,7 @@ from contextlib import AbstractContextManager
 from copy import deepcopy
 from pathlib import Path
 from threading import Event
-from typing import Any, Literal, Unpack
+from typing import Any, Unpack
 
 from pydantic import ValidationError
 
@@ -17,10 +17,12 @@ from ouro.config.provider_models import (
     BUILTIN_FAUX_PROVIDER_ID,
     ProviderConfig,
     ProviderConfigSnapshot,
+    ProviderCreationOptions,
     ProviderProtocol,
     ProviderRuntimeOptions,
     ProviderTemplateBinding,
     ProviderTemplateEndpointBinding,
+    ProviderTemplateOptions,
     ProviderTemplateOrigin,
     ProviderTemplateUpdateResult,
     ProviderType,
@@ -161,8 +163,21 @@ class ProviderConfigManager:
         return merge_runtime_options(base_options, runtime_options)
 
     @atomic_config_update
-    def create_provider(
+    def create_provider(self, **options: Unpack[ProviderCreationOptions]) -> ProviderConfig:
+        """Create a provider with an identity owned by OURO."""
+        return self._write_new_provider(None, **options)
+
+    @atomic_config_update
+    def replace_provider(
+        self, provider_id: str, **options: Unpack[ProviderCreationOptions]
+    ) -> ProviderConfig:
+        """Replace an existing provider and discard its endpoint registry."""
+        return self._write_new_provider(self._validate_mutable_provider_id(provider_id), **options)
+
+    def _write_new_provider(
         self,
+        provider_id: str | None,
+        /,
         *,
         display_name: str,
         provider_type: ProviderType,
@@ -178,14 +193,15 @@ class ProviderConfigManager:
         provider_options: Mapping[str, Any] | None = None,
         enabled: bool = True,
     ) -> ProviderConfig:
-        """Create a provider with an identity owned by OURO."""
-
         self._reject_faux_type(provider_type)
         raw = self.load_raw()
         configured = self._configured_providers(raw)
+        if provider_id is not None and provider_id not in configured:
+            raise ConfigError(f"provider not found: {provider_id}")
         try:
             connection = resolve_provider_connection(provider_type, protocol, auth_driver)
             provider = ProviderConfig(
+                provider_id=provider_id if provider_id is not None else new_id("provider"),
                 display_name=display_name,
                 provider_type=provider_type,
                 protocol=connection.protocol,
@@ -275,96 +291,26 @@ class ProviderConfigManager:
         return provider
 
     @atomic_config_update
-    def replace_provider(
-        self,
-        provider_id: str,
-        *,
-        display_name: str,
-        provider_type: ProviderType,
-        protocol: ProviderProtocol | None = None,
-        auth_driver: str | None = None,
-        base_url: str | None = None,
-        api_path: str | None = None,
-        api_key: str | None = None,
-        api_key_env: str | None = None,
-        timeout_seconds: float | None = None,
-        retry_policy: ProviderRetryPolicy | None = None,
-        headers: Mapping[str, Any] | None = None,
-        provider_options: Mapping[str, Any] | None = None,
-        enabled: bool = True,
-    ) -> ProviderConfig:
-        """Replace an existing provider and discard its endpoint registry."""
-
-        provider_id = self._validate_mutable_provider_id(provider_id)
-        self._reject_faux_type(provider_type)
-        raw = self.load_raw()
-        configured = self._configured_providers(raw)
-        if provider_id not in configured:
-            raise ConfigError(f"provider not found: {provider_id}")
-        try:
-            connection = resolve_provider_connection(provider_type, protocol, auth_driver)
-            provider = ProviderConfig(
-                provider_id=provider_id,
-                display_name=display_name,
-                provider_type=provider_type,
-                protocol=connection.protocol,
-                auth_driver=connection.auth_driver,
-                credential_ref=self._updated_credential(
-                    self._initial_credential(connection.auth_driver),
-                    api_key=api_key,
-                    api_key_env=api_key_env,
-                ),
-                base_url=base_url,
-                api_path=api_path,
-                timeout_seconds=timeout_seconds if timeout_seconds is not None else 60.0,
-                retry_policy=retry_policy or ProviderRetryPolicy(),
-                headers=dict(headers or {}),
-                extra=dict(provider_options or {}),
-                enabled=enabled,
-            )
-        except (ValueError, ValidationError) as exc:
-            raise ConfigError(f"invalid provider config: {exc}") from exc
-        self._store_provider(raw, configured=configured, provider=provider, make_default=False)
-        return provider
-
-    @atomic_config_update
     def create_from_template(
         self,
         template: ProviderTemplate,
         *,
-        template_origin: ProviderTemplateOrigin = "inline",
-        auth_driver: str | None = None,
         display_name: str | None = None,
-        model_id: str | None = None,
-        base_url: str | None = None,
-        api_path: str | None = None,
-        api_key: str | None = None,
-        api_key_env: str | None = None,
-        timeout_seconds: float | None = None,
-        retry_policy: ProviderRetryPolicy | None = None,
-        headers: Mapping[str, Any] | None = None,
-        provider_options: Mapping[str, Any] | None = None,
-        enabled: bool = True,
-        make_default: bool = False,
+        **options: Unpack[ProviderTemplateOptions],
     ) -> ProviderConfig:
-        return self._configure_template(
-            template,
-            template_origin=template_origin,
-            operation="create",
-            auth_driver=auth_driver,
-            display_name=display_name,
-            model_id=model_id,
-            base_url=base_url,
-            api_path=api_path,
-            api_key=api_key,
-            api_key_env=api_key_env,
-            timeout_seconds=timeout_seconds,
-            retry_policy=retry_policy,
-            headers=headers,
-            provider_options=provider_options,
-            enabled=enabled,
-            make_default=make_default,
-        )
+        return self._configure_template(template, None, display_name=display_name, **options)
+
+    @atomic_config_update
+    def replace_from_template(
+        self,
+        template: ProviderTemplate,
+        *,
+        provider_id: str,
+        display_name: str,
+        **options: Unpack[ProviderTemplateOptions],
+    ) -> ProviderConfig:
+        target = self._validate_mutable_provider_id(provider_id or "")
+        return self._configure_template(template, target, display_name=display_name, **options)
 
     @atomic_config_update
     def update_from_template(
@@ -385,84 +331,6 @@ class ProviderConfigManager:
         provider_options: Mapping[str, Any] | None = None,
         enabled: bool | None = None,
         make_default: bool = False,
-    ) -> ProviderTemplateUpdateResult:
-        return self._update_template_provider(
-            template,
-            template_origin=template_origin,
-            provider_id=provider_id,
-            display_name=display_name,
-            model_id=model_id,
-            base_url=base_url,
-            api_path=api_path,
-            api_key=api_key,
-            api_key_env=api_key_env,
-            timeout_seconds=timeout_seconds,
-            retry_policy=retry_policy,
-            headers=headers,
-            provider_options=provider_options,
-            enabled=enabled,
-            make_default=make_default,
-        )
-
-    @atomic_config_update
-    def replace_from_template(
-        self,
-        template: ProviderTemplate,
-        *,
-        template_origin: ProviderTemplateOrigin = "inline",
-        auth_driver: str | None = None,
-        provider_id: str,
-        display_name: str,
-        model_id: str | None = None,
-        base_url: str | None = None,
-        api_path: str | None = None,
-        api_key: str | None = None,
-        api_key_env: str | None = None,
-        timeout_seconds: float | None = None,
-        retry_policy: ProviderRetryPolicy | None = None,
-        headers: Mapping[str, Any] | None = None,
-        provider_options: Mapping[str, Any] | None = None,
-        enabled: bool = True,
-        make_default: bool = False,
-    ) -> ProviderConfig:
-        return self._configure_template(
-            template,
-            template_origin=template_origin,
-            operation="replace",
-            auth_driver=auth_driver,
-            provider_id=provider_id,
-            display_name=display_name,
-            model_id=model_id,
-            base_url=base_url,
-            api_path=api_path,
-            api_key=api_key,
-            api_key_env=api_key_env,
-            timeout_seconds=timeout_seconds,
-            retry_policy=retry_policy,
-            headers=headers,
-            provider_options=provider_options,
-            enabled=enabled,
-            make_default=make_default,
-        )
-
-    def _update_template_provider(
-        self,
-        template: ProviderTemplate,
-        *,
-        template_origin: ProviderTemplateOrigin,
-        provider_id: str,
-        display_name: str | None,
-        model_id: str | None,
-        base_url: str | None,
-        api_path: str | None,
-        api_key: str | None,
-        api_key_env: str | None,
-        timeout_seconds: float | None,
-        retry_policy: ProviderRetryPolicy | None,
-        headers: Mapping[str, Any] | None,
-        provider_options: Mapping[str, Any] | None,
-        enabled: bool | None,
-        make_default: bool,
     ) -> ProviderTemplateUpdateResult:
         """Three-way merge one configured provider against its latest template."""
 
@@ -708,11 +576,11 @@ class ProviderConfigManager:
     def _configure_template(
         self,
         template: ProviderTemplate,
+        provider_id: str | None,
+        /,
         *,
-        template_origin: ProviderTemplateOrigin,
-        operation: Literal["create", "replace"],
+        template_origin: ProviderTemplateOrigin = "inline",
         auth_driver: str | None = None,
-        provider_id: str | None = None,
         display_name: str | None = None,
         model_id: str | None = None,
         base_url: str | None = None,
@@ -728,21 +596,17 @@ class ProviderConfigManager:
     ) -> ProviderConfig:
         """Apply all template endpoints in one validated config transaction."""
 
-        target_provider_id = (
-            new_id("provider")
-            if operation == "create"
-            else self._validate_mutable_provider_id(provider_id or "")
-        )
+        target_provider_id = new_id("provider") if provider_id is None else provider_id
 
         raw = self.load_raw()
         configured = self._configured_providers(raw)
         current = configured.get(target_provider_id)
-        if operation == "create" and current is not None:
+        if provider_id is None and current is not None:
             raise ConfigError(
                 f"provider already exists: {target_provider_id}; "
                 "use provider update or provider replace"
             )
-        if operation == "replace" and current is None:
+        if provider_id is not None and current is None:
             raise ConfigError(f"provider not found: {target_provider_id}")
 
         selected_driver = auth_driver if auth_driver is not None else template.auth_driver
