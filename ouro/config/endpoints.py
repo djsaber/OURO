@@ -9,6 +9,8 @@ from ouro.config.reasoning import EndpointReasoningConfig
 from ouro.core.base import Metadata, MetadataField, OuroModel, new_id
 from ouro.core.context_budget import ContextBudget
 
+SystemPromptMessageRole = Literal["developer"]
+
 _SENSITIVE_PUBLIC_KEYS = frozenset(
     {
         "api_key",
@@ -36,6 +38,7 @@ class EndpointOptions(TypedDict, total=False):
     supports_audio_input: bool | None
     supports_video_input: bool | None
     supports_inline_system_messages: bool | None
+    system_prompt_message_role: SystemPromptMessageRole | None
     supports_streaming: bool | None
     supports_structured_output: bool | None
     reasoning: EndpointReasoningConfig | None
@@ -65,6 +68,9 @@ class ProviderEndpointConfig(OuroModel):
     supports_audio_input: bool = False
     supports_video_input: bool = False
     supports_inline_system_messages: bool = False
+    system_prompt_message_role: SystemPromptMessageRole | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     supports_streaming: bool = True
     supports_structured_output: bool = True
     reasoning: EndpointReasoningConfig = Field(default_factory=EndpointReasoningConfig)

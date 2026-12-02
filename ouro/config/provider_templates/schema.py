@@ -12,6 +12,7 @@ from ouro.config.provider_models import (
     resolve_provider_connection,
     validate_media_protocol_compatibility,
     validate_reasoning_protocol_compatibility,
+    validate_system_prompt_message_role,
 )
 from ouro.core.base import OuroModel
 from ouro.core.errors import ConfigError
@@ -70,6 +71,7 @@ class ProviderTemplate(OuroModel):
         if self.default_endpoint not in endpoint_ids:
             raise ValueError(f"default endpoint not found: {self.default_endpoint}")
         for endpoint in self.endpoints:
+            validate_system_prompt_message_role(self.protocol, endpoint.system_prompt_message_role)
             validate_reasoning_protocol_compatibility(
                 self.protocol, endpoint.reasoning, endpoint.reasoning_text_field
             )

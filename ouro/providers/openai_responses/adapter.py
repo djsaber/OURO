@@ -8,6 +8,7 @@ from copy import deepcopy
 from typing import Any
 
 from ouro.auth.request_auth import RequestAuthenticator, StaticRequestAuthenticator
+from ouro.config.endpoints import SystemPromptMessageRole
 from ouro.config.provider_headers import ProviderHeaderValue
 from ouro.config.provider_models import (
     validate_request_options,
@@ -53,6 +54,7 @@ class OpenAIResponsesProvider:
         default_headers: Mapping[str, str] | None = None,
         headers: Mapping[str, ProviderHeaderValue] | None = None,
         request_options: Mapping[str, Any] | None = None,
+        system_prompt_message_role: SystemPromptMessageRole | None = None,
         reasoning_encoder: ReasoningPayloadEncoder | None = None,
         retry_policy: ProviderRetryPolicy | None = None,
     ) -> None:
@@ -71,6 +73,7 @@ class OpenAIResponsesProvider:
         self.header_resolver = ProviderHeaderResolver(headers)
         self.redact_errors = bool(headers)
         self.request_options = deepcopy(dict(request_options or {}))
+        self.system_prompt_message_role = system_prompt_message_role
         self.reasoning_encoder = reasoning_encoder or ReasoningPayloadEncoder(None)
         self.retry_policy = retry_policy or ProviderRetryPolicy()
 
@@ -132,6 +135,7 @@ class OpenAIResponsesProvider:
                         scope=snapshot.scope,
                         supports_inline_system_messages=model.supports_inline_system_messages,
                         supports_image_input=model.supports_image_input,
+                        system_prompt_message_role=self.system_prompt_message_role,
                     )
                 )
                 chunks = self._chunks(url, snapshot.headers, payload, model.supports_streaming)

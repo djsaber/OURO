@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from copy import deepcopy
-from typing import Any
+from typing import Any, Literal
 
 from ouro.core.messages import (
     ImageContent,
@@ -129,6 +129,7 @@ def responses_input(
     messages: list[ModelMessage],
     *,
     system_prompt: str,
+    system_prompt_message_role: Literal["developer"] | None = None,
     supports_inline_system_messages: bool = False,
     provider_id: str,
     model_id: str,
@@ -149,6 +150,13 @@ def responses_input(
         )
     except ValueError:
         raise OpenAIResponsesError("unsupported_input") from None
+    fields: dict[str, Any] = {}
+    if system_prompt_message_role is None:
+        fields["instructions"] = instructions
+    elif instructions:
+        items.append(
+            {"type": "message", "role": system_prompt_message_role, "content": instructions}
+        )
     for message in projected:
         has_image = any(isinstance(part, ImageContent) for part in message.content)
         if any(not isinstance(part, TextContent | ImageContent) for part in message.content):
@@ -204,7 +212,8 @@ def responses_input(
                         ),
                     }
                 )
-    return {"instructions": instructions, "input": items}
+    fields["input"] = items
+    return fields
 
 
 def _input_content(message: ModelMessage) -> list[dict[str, Any]]:

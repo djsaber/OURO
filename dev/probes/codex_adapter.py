@@ -278,11 +278,17 @@ async def verify_adapter(
 ) -> None:
     auth = ProbeAuthentication(client, grant)
     transport = ProbeTransport(client)
+    template = get_provider_template("openai-codex")
+    prompt_role = next(
+        (item.system_prompt_message_role for item in template.endpoints if item.model_id == model),
+        None,
+    )
     provider = OpenAIResponsesProvider(
         base_url=RESPONSES_URL.removesuffix("/responses"),
         authenticator=auth,
         request_policy=CODEX_REQUEST_POLICY,
-        headers=get_provider_template("openai-codex").headers,
+        headers=template.headers,
+        system_prompt_message_role=prompt_role,
         transport=transport,
         default_headers={"originator": "ouro-auth-probe"},
         retry_policy=ProviderRetryPolicy(max_attempts=1),

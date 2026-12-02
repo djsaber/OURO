@@ -5,6 +5,7 @@ from typing import Any, Literal, Required
 from pydantic import ConfigDict, Field, computed_field
 
 from ouro.application.contracts.base import ApplicationDTO, Diagnostic
+from ouro.config.endpoints import SystemPromptMessageRole
 from ouro.config.prompts import PromptConfig
 from ouro.config.provider_models import (
     ProviderConnectionOptions,
@@ -100,6 +101,7 @@ class ProviderEndpointView(ApplicationDTO):
     supports_audio_input: bool
     supports_video_input: bool
     supports_inline_system_messages: bool
+    system_prompt_message_role: SystemPromptMessageRole | None = None
     supports_streaming: bool
     supports_structured_output: bool
     reasoning_text_field: Literal["reasoning_content", "reasoning"] | None = None

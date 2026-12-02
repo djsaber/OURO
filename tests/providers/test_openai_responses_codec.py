@@ -253,15 +253,34 @@ def test_replay_must_agree_with_canonical_tool_frame(calls):
     assert failure.value.code == "continuation_tool_mismatch"
 
 
-def test_text_only_messages_do_not_require_an_account_binding():
+@pytest.mark.parametrize(("role", "fields"), [(None, {"instructions": ""}), ("developer", {})])
+def test_empty_instructions_preserve_text_only_input_without_an_account_binding(role, fields):
     result = responses_input(
         [ModelMessage.text(role="user", text="hi")],
         system_prompt="",
+        system_prompt_message_role=role,
         provider_id="other",
         model_id="other",
         scope=(),
     )
-    assert result == {"instructions": "", "input": [{"role": "user", "content": "hi"}]}
+    assert result == {**fields, "input": [{"role": "user", "content": "hi"}]}
+
+
+@pytest.mark.parametrize("inline", [False, True])
+def test_developer_prefix_uses_projected_instructions_and_preserves_dialogue(inline):
+    messages = [
+        ModelMessage.text(role="system", text="extra"),
+        ModelMessage.text(role="user", text="question"),
+    ]
+    result = encode(
+        messages, system_prompt_message_role="developer", supports_inline_system_messages=inline
+    )
+    instructions = "system" if inline else "system\n\nextra"
+    expected = [{"type": "message", "role": "developer", "content": instructions}]
+    if inline:
+        expected.append({"role": "system", "content": "extra"})
+    expected.append({"role": "user", "content": "question"})
+    assert result == {"input": expected}
 
 
 def test_unsupported_images_and_missing_tool_reference_fail_instead_of_disappearing():

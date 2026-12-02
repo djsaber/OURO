@@ -34,8 +34,16 @@ _OPENAI_ALWAYS_ON_REASONING = openai_responses_effort_reasoning(
 _MODEL_DEFAULTS = {"context_window": 1_050_000, "supports_image_input": True}
 
 _MODELS: dict[str, dict[str, object]] = {
-    "gpt-6.2-astra": {"display_name": "GPT-6.2 Astra", "reasoning": _OPENAI_ALWAYS_ON_REASONING},
-    _DEFAULT_MODEL: {"display_name": "GPT-6.2 Sol", "reasoning": _OPENAI_ALWAYS_ON_REASONING},
+    "gpt-6.2-astra": {
+        "display_name": "GPT-6.2 Astra",
+        "reasoning": _OPENAI_ALWAYS_ON_REASONING,
+        "system_prompt_message_role": "developer",
+    },
+    _DEFAULT_MODEL: {
+        "display_name": "GPT-6.2 Sol",
+        "reasoning": _OPENAI_ALWAYS_ON_REASONING,
+        "system_prompt_message_role": "developer",
+    },
     "gpt-6-astra": {"display_name": "GPT-6 Astra", "reasoning": _OPENAI_ALWAYS_ON_REASONING},
     "gpt-6.1-sol": {"display_name": "GPT-6.1 Sol", "reasoning": _OPENAI_ALWAYS_ON_REASONING},
     "gpt-6-sol": {"display_name": "GPT-6 Sol", "reasoning": _OPENAI_56_REASONING},
@@ -86,7 +94,7 @@ TEMPLATES: tuple[ProviderTemplate, ...] = (
         endpoints=_endpoints(codex=True),
         documentation_url="https://learn.chatgpt.com/docs/models",
         verified_on=_VERIFIED_ON,
-        revision=16,
+        revision=17,
     ),
     ProviderTemplate(
         template_id="openai",
@@ -106,6 +114,6 @@ TEMPLATES: tuple[ProviderTemplate, ...] = (
         endpoints=_endpoints(codex=False),
         documentation_url="https://developers.openai.com/api/docs/models",
         verified_on=_VERIFIED_ON,
-        revision=14,
+        revision=15,
     ),
 )

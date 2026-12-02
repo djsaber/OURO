@@ -34,6 +34,10 @@ Endpoint 表示一个具体可调用模型：
 - 类型化 reasoning capability 与声明式原生参数 profile；
 - request options 与展示 metadata。
 
+Endpoint 的 `supports_inline_system_messages` 声明对话内系统消息能力。Endpoint 编辑器和 CLI 的 `--inline-system-messages` 开关配置该字段。未声明能力的端点使用有序 user 消息承载框架通知。
+
+`system_prompt_message_role` 指定固定系统指令的消息角色。默认值 `null` 使用协议原生形式，Responses 端点可设为 `"developer"`。[Responses 请求内容](responses-codec.md#请求内容)
+
 `max_output_tokens` 为可空正整数，默认 `None`。完整配置中省略字段与显式 `null` 同义，表示 OURO 不配置输出上限；正整数表示本次请求的有限上限，必须小于 `context_window`，为输入留下空间。它不是服务端能力声明，OURO 不发现或推算服务端输出限制。
 
 本地 `ContextBudget` 从最终请求参数计算：空上限预留 0，有限上限等额预留，输入预算为上下文窗口减预留。Chat Completions 和 Responses 在空值时省略相应参数，不发送 JSON `null`；Messages 协议要求显式有限值，空值在编码边界报错。受信 `ProviderRequestPolicy.supports_output_limit=false` 时可省略上限的协议不发送该参数，有限配置仍用于本地预留；使用入口披露这一约束，不通过本地截流模拟请求硬上限。
@@ -63,8 +67,6 @@ Endpoint 表示一个具体可调用模型：
 流式输出逐项等待接收，Host 缓冲有界。原生与自定义 Driver、独立生成和连接检查使用相同协议边界。
 框架拥有完成事件校验、取消、用量归属及账本；插件报告实际响应事实，不能另行提交框架用量。
 请求异常和插件诊断使用本代次的凭证脱敏器。只有实际请求绑定的插件会收到该连接的 API key 和已解析 header。
-
-Endpoint 的 `supports_inline_system_messages` 声明对话内系统消息能力。Endpoint 编辑器和 CLI 的 `--inline-system-messages` 开关配置该字段。未声明能力的端点使用有序 user 消息承载框架通知。
 
 ## 输入模态契约
 

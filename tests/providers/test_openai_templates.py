@@ -60,6 +60,7 @@ async def test_openai_preset_sends_native_responses_tools_and_reasoning(
                 event
                 async for event in adapter.stream(
                     ContextBuilder().build(
+                        system_prompt="Answer briefly.",
                         messages=[ModelMessage.text(role="user", text="Reply OK.")],
                         tools=[
                             ToolDefinition(
@@ -78,6 +79,15 @@ async def test_openai_preset_sends_native_responses_tools_and_reasoning(
     assert len(requests) == 1
     payload = requests[0]
     assert payload["model"] == model_id
+    if model_id in {"gpt-6.2-astra", "gpt-6.2-sol"}:
+        assert "instructions" not in payload
+        assert payload["input"][0] == {
+            "type": "message",
+            "role": "developer",
+            "content": "Answer briefly.",
+        }
+    else:
+        assert payload["instructions"] == "Answer briefly."
     assert payload["reasoning"] == {"effort": "high", "summary": "auto"}
     assert payload["tools"][0]["name"] == "echo"
     assert "max_output_tokens" not in payload
@@ -115,6 +125,7 @@ def test_gpt_62_templates_use_native_context_and_provider_capabilities(
     template_id, model_id, structured_output
 ):
     endpoint = get_provider_template(template_id).endpoint(model_id)
+    assert endpoint.system_prompt_message_role == "developer"
     assert endpoint.context_window == 1_050_000
     assert endpoint.max_output_tokens is None
     assert endpoint.supports_tools

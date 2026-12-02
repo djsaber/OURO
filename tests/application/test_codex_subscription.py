@@ -244,6 +244,9 @@ async def test_builtin_subscription_login_persist_restart_refresh_tools_and_logo
         session_id
     }
     for payload, _headers in model_requests:
+        assert "instructions" not in payload
+        instructions = payload["input"][0]
+        assert instructions["role"] == "developer" and instructions["content"]
         assert payload["model"] == endpoint.model_id
         assert "max_output_tokens" not in payload and "truncation" not in payload
         assert payload["reasoning"] == {"effort": "medium", "summary": "auto"}

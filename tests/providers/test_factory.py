@@ -32,6 +32,22 @@ def test_factory_rejects_unknown_protocol_before_looking_up_media_encodings():
         build_runtime_adapter(ProviderRuntimeOptions(protocol="unknown"))
 
 
+@pytest.mark.parametrize("protocol", ["openai-chat-completions", "anthropic-messages"])
+def test_non_responses_protocols_reject_a_developer_prompt_role(protocol):
+    with pytest.raises(
+        ConfigError, match="system_prompt_message_role requires the Responses protocol"
+    ):
+        build_runtime_adapter(
+            ProviderRuntimeOptions(
+                protocol=protocol,
+                model="fixture",
+                base_url="https://fixture.invalid",
+                max_output_tokens=1024,
+                system_prompt_message_role="developer",
+            )
+        )
+
+
 @pytest.mark.parametrize(
     "protocol", ["openai-responses", "openai-chat-completions", "anthropic-messages"]
 )

@@ -16,6 +16,7 @@ from ouro.config.provider_models import (
     validate_provider_protocol,
     validate_reasoning_protocol_compatibility,
     validate_request_options,
+    validate_system_prompt_message_role,
 )
 from ouro.config.providers.runtime import validate_runtime_auth
 from ouro.config.reasoning import EndpointReasoningConfig
@@ -66,6 +67,7 @@ def build_runtime_adapter(
     if is_plugin_protocol(protocol) and (authenticator is not None or request_policy is not None):
         raise ConfigError("plugin providers require static authentication")
     try:
+        validate_system_prompt_message_role(protocol, options.system_prompt_message_role)
         validate_media_protocol_compatibility(
             protocol,
             supports_image_input=bool(options.supports_image_input),
@@ -188,6 +190,7 @@ def _build_openai_responses(context: ProviderBuildContext) -> RuntimeAdapter:
     api_path = context.options.api_path or default_api_path("openai-responses")
     assert api_path is not None
     provider = OpenAIResponsesProvider(
+        system_prompt_message_role=context.options.system_prompt_message_role,
         base_url=context.base_url,
         api_key=context.api_key,
         authenticator=context.authenticator,

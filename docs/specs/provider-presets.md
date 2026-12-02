@@ -69,6 +69,7 @@ API Key 必须与模板所选平台、区域匹配。MiniMax 使用中国站，�
 ## OpenAI API 与订阅
 
 `openai`（API Key）提供十个模型，`openai-codex`（浏览器订阅）提供九个。两个模板默认使用 `gpt-6.2-sol`。
+GPT-6.2 Astra 和 Sol 端点均配置 `system_prompt_message_role="developer"`，让固定系统指令参与输入前缀缓存。[OpenAI 提示缓存文档](https://developers.openai.com/api/docs/guides/prompt-caching)
 
 表中的模型 ID 与实例 Endpoint ID 不同：创建实例时 OURO 生成 `provider_...` 和 `endpoint_...`，模板模型 ID 作为 `model_id` 保存，不能直接拼成实例路由。
 

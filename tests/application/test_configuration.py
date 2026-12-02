@@ -644,6 +644,24 @@ def test_provider_settings_reject_disabling_the_default_provider(tmp_path) -> No
     assert facade.provider(provider_id).enabled is True
 
 
+def test_custom_responses_endpoint_preserves_and_clears_prompt_role(tmp_path) -> None:
+    facade = build_local_configuration(tmp_path)
+    provider_id = facade.add_provider(
+        display_name="Gateway",
+        provider_type="custom",
+        protocol="openai-responses",
+        base_url="https://gateway.example.invalid",
+    ).changed_provider_id
+    assert provider_id is not None
+    endpoint_id = facade.create_endpoint(
+        provider_id, model="alias", system_prompt_message_role="developer"
+    ).endpoint_id
+    facade.update_endpoint(provider_id, endpoint_id, display_name="Renamed")
+    assert facade.endpoint(provider_id, endpoint_id).system_prompt_message_role == "developer"
+    facade.update_endpoint(provider_id, endpoint_id, system_prompt_message_role=None)
+    assert facade.endpoint(provider_id, endpoint_id).system_prompt_message_role is None
+
+
 def test_using_endpoint_atomically_updates_the_default_provider_route(tmp_path) -> None:
     facade = build_local_configuration(tmp_path)
     provider_ids: dict[str, str] = {}

@@ -9,7 +9,7 @@ from typing import Annotated, Any, Literal, Required, TypedDict
 from pydantic import AfterValidator, ConfigDict, Field, field_validator, model_validator
 
 from ouro.config.credentials import CredentialRef
-from ouro.config.endpoints import ProviderEndpointConfig
+from ouro.config.endpoints import ProviderEndpointConfig, SystemPromptMessageRole
 from ouro.config.provider_headers import ProviderHeaderValue, parse_provider_headers
 from ouro.config.reasoning import EndpointReasoningConfig, ReasoningProfileConfig
 from ouro.core.base import Metadata, MetadataField, OuroModel, new_id
@@ -400,6 +400,13 @@ def validate_request_options(
             raise ValueError("text.format requires an endpoint with structured output support")
 
 
+def validate_system_prompt_message_role(
+    protocol: ProviderProtocol, role: SystemPromptMessageRole | None
+) -> None:
+    if role is not None and protocol != "openai-responses":
+        raise ValueError("system_prompt_message_role requires the Responses protocol")
+
+
 def validate_reasoning_protocol_compatibility(
     protocol: ProviderProtocol,
     reasoning: EndpointReasoningConfig,
@@ -584,6 +591,7 @@ class ProviderConfig(OuroModel):
         validate_credential_binding(self.auth_driver, self.credential_ref)
         validate_request_options(self.protocol, self.extra)
         for endpoint in self.endpoints:
+            validate_system_prompt_message_role(self.protocol, endpoint.system_prompt_message_role)
             validate_media_protocol_compatibility(
                 self.protocol,
                 supports_image_input=endpoint.supports_image_input,
@@ -675,6 +683,7 @@ class ProviderRuntimeOptions(OuroModel):
     supports_audio_input: bool | None = None
     supports_video_input: bool | None = None
     supports_inline_system_messages: bool | None = None
+    system_prompt_message_role: SystemPromptMessageRole | None = None
     supports_streaming: bool | None = None
     supports_structured_output: bool | None = None
     reasoning: EndpointReasoningConfig | None = None

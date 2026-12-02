@@ -95,7 +95,7 @@ Endpoint 通过三个 `supports_<modality>_input` 字段独立声明具体服务
 插件协议的输入编码由其公开贡献契约负责，不套用内置协议的编码集合。
 格式、角色、配置入口和降级规则见[输入模态契约](provider-configuration.md#输入模态契约)。
 
-三个协议共用会话角色投影。端点声明 `supports_inline_system_messages=true` 时，框架通知在原位置呈现为 `system`，随通知交付的媒体使用相邻的 `user` 内容块。默认值 `false` 将整条通知呈现为 `user`。基础系统指令使用各协议的原生入口。Anthropic Messages 将同批原生工具结果编码在一个用户回合中。
+三个协议共用会话角色投影。端点声明 `supports_inline_system_messages=true` 时，框架通知在原位置呈现为 `system`，随通知交付的媒体使用相邻的 `user` 内容块。默认值 `false` 将整条通知呈现为 `user`。基础系统指令默认使用各协议的原生入口。Anthropic Messages 将同批原生工具结果编码在一个用户回合中。
 
 显式原生 `system` 消息保留指令角色。仅支持前置指令的端点把开头的系统消息计入指令区，在对话开始后收到显式系统消息会报告协议不匹配。
 

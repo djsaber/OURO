@@ -125,7 +125,7 @@ transport 保留内部 HTTP status、Retry-After 和所需错误 code；provider
 
 Codex 预置模板通过 `headers` 将 `session.id` 映射为 `session-id`。同一会话的工具续接、重试及恢复使用同一请求头值。
 
-Responses codec 映射 system prompt → instructions、消息 → input、tool call/result → function_call/function_call_output，保持 call_id 与 item id 的区别；reasoning intent 通过已校验 profile 映射。不得用 Codex 的 Agent 提示词或内置工具替换 OURO 的提示词与工具契约。
+订阅请求使用 OURO 的提示词和工具定义，推理参数由端点的 reasoning profile 映射。
 
 Codex 服务策略采用 SSE、store=false、完整本地上下文，不依赖 previous_response_id。max_output_tokens 为可空正整数，
 缺失和 null 均不设置输出上限、不预留输出空间。Codex 策略声明 supports_output_limit=false，adapter 不发送输出上限，

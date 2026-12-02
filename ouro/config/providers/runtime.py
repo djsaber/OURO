@@ -45,6 +45,7 @@ def runtime_options_from_config(
         supports_audio_input=endpoint.supports_audio_input,
         supports_video_input=endpoint.supports_video_input,
         supports_inline_system_messages=endpoint.supports_inline_system_messages,
+        system_prompt_message_role=endpoint.system_prompt_message_role,
         supports_streaming=endpoint.supports_streaming,
         supports_structured_output=endpoint.supports_structured_output,
         reasoning=endpoint.reasoning,
@@ -121,6 +122,11 @@ def merge_runtime_options(
             override.supports_inline_system_messages
             if override.supports_inline_system_messages is not None
             else base.supports_inline_system_messages
+        ),
+        system_prompt_message_role=(
+            override.system_prompt_message_role
+            if "system_prompt_message_role" in override.model_fields_set
+            else base.system_prompt_message_role
         ),
         supports_streaming=(
             override.supports_streaming
