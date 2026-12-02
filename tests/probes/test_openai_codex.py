@@ -240,21 +240,27 @@ def test_probe_cannot_read_production_configuration_sessions_or_credential_cache
     root = Path(__file__).resolve().parents[2]
     for path in (root / "dev/probes").glob("*.py"):
         tree = ast.parse(path.read_text(encoding="utf-8"))
-        imports = [node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)]
-        assert not any(
-            module
-            and module.startswith(
-                (
-                    "ouro.config",
-                    "ouro.sessions",
-                    "ouro.application",
-                    "ouro.local_application",
-                    "ouro.auth.store",
-                    "ouro.auth.credentials",
-                )
-            )
-            for module in imports
-        )
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom):
+                imports = [f"{node.module}.{alias.name}" for alias in node.names]
+            elif isinstance(node, ast.Import):
+                imports = [alias.name for alias in node.names]
+            else:
+                continue
+            for name in imports:
+                # This lookup reads only the built-in, in-memory provider presets.
+                if name == "ouro.config.provider_templates.get_provider_template":
+                    continue
+                assert not name.startswith(
+                    (
+                        "ouro.config",
+                        "ouro.sessions",
+                        "ouro.application",
+                        "ouro.local_application",
+                        "ouro.auth.store",
+                        "ouro.auth.credentials",
+                    )
+                ), f"{path.name}:{node.lineno} imports {name}"
     for path in (root / "ouro").rglob("*.py"):
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
