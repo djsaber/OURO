@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 
-from ouro.cli.parsers.arguments import _add_command_options, _json_object, _output_limit
+from ouro.cli.parsers.arguments import add_command_options, parse_json_object, parse_output_limit
 from ouro.config.provider_models import CONFIGURABLE_PROVIDER_TYPES
 from ouro.config.reasoning import (
     REASONING_EFFORT_PRESETS,
@@ -13,7 +13,7 @@ from ouro.config.reasoning import (
 )
 
 
-def _add_provider_parser(subparsers: argparse._SubParsersAction) -> None:
+def add_provider_parser(subparsers: argparse._SubParsersAction) -> None:
     provider_parser = subparsers.add_parser(
         "provider",
         help="Manage providers and model endpoints",
@@ -38,11 +38,11 @@ then create its model route with 'ouro provider endpoint add'.""",
     _add_provider_auth_parser(provider_subparsers)
 
     provider_list_parser = provider_subparsers.add_parser("list", help="List providers")
-    _add_command_options(provider_list_parser)
+    add_command_options(provider_list_parser)
 
     provider_show_parser = provider_subparsers.add_parser("show", help="Show a provider")
     provider_show_parser.add_argument("provider_id", nargs="?", help="Provider/supplier id")
-    _add_command_options(provider_show_parser)
+    add_command_options(provider_show_parser)
 
     provider_templates_parser = provider_subparsers.add_parser(
         "templates",
@@ -53,7 +53,7 @@ then create its model route with 'ouro provider endpoint add'.""",
         ),
     )
     provider_templates_parser.add_argument("template_id", nargs="?", help="Template id")
-    _add_command_options(provider_templates_parser)
+    add_command_options(provider_templates_parser)
 
     provider_restore_template_parser = provider_subparsers.add_parser(
         "restore-template",
@@ -129,11 +129,11 @@ OURO generates the Provider id. Use 'provider update' for an existing Provider o
 
     provider_use_parser = provider_subparsers.add_parser("use", help="Set default provider")
     provider_use_parser.add_argument("provider_id", help="Provider/supplier id")
-    _add_command_options(provider_use_parser)
+    add_command_options(provider_use_parser)
 
     provider_remove_parser = provider_subparsers.add_parser("remove", help="Remove a provider")
     provider_remove_parser.add_argument("provider_id", help="Provider/supplier id")
-    _add_command_options(provider_remove_parser)
+    add_command_options(provider_remove_parser)
 
     provider_check_parser = provider_subparsers.add_parser(
         "check",
@@ -144,8 +144,8 @@ OURO generates the Provider id. Use 'provider update' for an existing Provider o
         ),
     )
     provider_check_parser.add_argument("provider_id", nargs="?", help="Provider/supplier id")
-    _add_command_options(provider_check_parser)
-    _add_provider_args(
+    add_command_options(provider_check_parser)
+    add_provider_args(
         provider_check_parser,
         prefix="provider_check_",
         include_provider=False,
@@ -172,12 +172,12 @@ Use 'ouro provider endpoint add --help' for custom capability and reasoning cont
 
     endpoint_list_parser = endpoint_subparsers.add_parser("list", help="List endpoints")
     endpoint_list_parser.add_argument("provider_id", help="Provider/supplier id")
-    _add_command_options(endpoint_list_parser)
+    add_command_options(endpoint_list_parser)
 
     endpoint_show_parser = endpoint_subparsers.add_parser("show", help="Show an endpoint")
     endpoint_show_parser.add_argument("provider_id", help="Provider/supplier id")
     endpoint_show_parser.add_argument("endpoint_id", nargs="?", help="Endpoint id")
-    _add_command_options(endpoint_show_parser)
+    add_command_options(endpoint_show_parser)
 
     endpoint_add_parser = endpoint_subparsers.add_parser(
         "add",
@@ -231,12 +231,12 @@ contracts are rejected before configuration is written.""",
     endpoint_use_parser = endpoint_subparsers.add_parser("use", help="Set default endpoint")
     endpoint_use_parser.add_argument("provider_id", help="Provider/supplier id")
     endpoint_use_parser.add_argument("endpoint_id", help="Endpoint id")
-    _add_command_options(endpoint_use_parser)
+    add_command_options(endpoint_use_parser)
 
     endpoint_remove_parser = endpoint_subparsers.add_parser("remove", help="Remove an endpoint")
     endpoint_remove_parser.add_argument("provider_id", help="Provider/supplier id")
     endpoint_remove_parser.add_argument("endpoint_id", help="Endpoint id")
-    _add_command_options(endpoint_remove_parser)
+    add_command_options(endpoint_remove_parser)
 
 
 def _add_endpoint_mutation_args(
@@ -279,7 +279,7 @@ def _add_endpoint_mutation_args(
     )
     route_group.add_argument(
         "--max-output-tokens",
-        type=_output_limit,
+        type=parse_output_limit,
         default=argparse.SUPPRESS,
         metavar="TOKENS|none",
         help="Request output limit; none means no configured limit",
@@ -309,7 +309,7 @@ def _add_endpoint_mutation_args(
     )
     reasoning_group.add_argument(
         "--request-options",
-        type=_json_object,
+        type=parse_json_object,
         metavar="JSON",
         help="Additional provider request fields not owned by the reasoning profile",
     )
@@ -400,13 +400,13 @@ def _add_provider_mutation_args(
     )
     parser.add_argument(
         "--provider-options",
-        type=_json_object,
+        type=parse_json_object,
         metavar="JSON",
         help="Additional request body defaults inherited by provider endpoints",
     )
     parser.add_argument(
         "--headers",
-        type=_json_object,
+        type=parse_json_object,
         metavar="JSON",
         help="Replace provider header declarations (literal/env/context); {} clears all headers",
     )
@@ -461,7 +461,7 @@ def _add_provider_mutation_args(
     parser.add_argument("--json", action="store_true", help="Print JSON")
 
 
-def _add_provider_args(
+def add_provider_args(
     parser: argparse.ArgumentParser,
     *,
     prefix: str = "",
@@ -533,7 +533,7 @@ def _add_provider_args(
     route_group.add_argument(
         "--max-output-tokens",
         dest=f"{prefix}max_output_tokens",
-        type=_output_limit,
+        type=parse_output_limit,
         default=argparse.SUPPRESS,
         metavar="TOKENS|none",
         help="Request output limit; none clears the endpoint limit",
@@ -586,7 +586,7 @@ def _add_endpoint_capability_args(
 
 def _endpoint_reasoning_config(value: str) -> EndpointReasoningConfig:
     try:
-        return EndpointReasoningConfig.model_validate(_json_object(value))
+        return EndpointReasoningConfig.model_validate(parse_json_object(value))
     except ValueError as exc:
         raise argparse.ArgumentTypeError(f"invalid reasoning config: {exc}") from exc
 

@@ -16,7 +16,7 @@ class PromptWorkflows:
     def __init__(self, navigation: WorkflowNavigation) -> None:
         self._ui = navigation
 
-    async def _configure_prompts(self, *, menu: ChoiceScreen) -> None:
+    async def configure_prompts(self, *, menu: ChoiceScreen) -> None:
         try:
             current = await self._ui.controller().prompt_configuration()
         except Exception as exc:  # noqa: BLE001 - report configuration errors at the UI boundary.

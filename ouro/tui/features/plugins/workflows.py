@@ -41,7 +41,7 @@ class PluginManagementWorkflows:
     def __init__(self, navigation: WorkflowNavigation) -> None:
         self._ui = navigation
 
-    async def _choose_plugins(
+    async def choose_plugins(
         self,
         *,
         menu: ChoiceScreen | None = None,
@@ -59,7 +59,7 @@ class PluginManagementWorkflows:
             return _plugin_choices(plugins)
 
         async def select_plugin(plugin_id: str) -> None:
-            await self._manage_plugin(plugin_id, menu=plugin_menu)
+            await self.manage_plugin(plugin_id, menu=plugin_menu)
 
         choices = await refresh_plugins()
         if not choices:
@@ -79,10 +79,9 @@ class PluginManagementWorkflows:
             on_refresh=refresh_plugins,
         )
 
-    async def _manage_plugin(
+    async def manage_plugin(
         self,
         plugin_id: str,
-        *,
         menu: ChoiceScreen,
     ) -> None:
         try:
@@ -130,7 +129,7 @@ class PluginManagementWorkflows:
             on_refresh=refresh_plugin_actions,
         )
 
-    async def _install_plugin(self, *, menu: ChoiceScreen) -> None:
+    async def install_plugin(self, *, menu: ChoiceScreen) -> None:
         draft = await menu.open_child(PluginInstallScreen())
         if draft is None:
             return

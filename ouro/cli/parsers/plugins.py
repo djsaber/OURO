@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 
 
-def _add_plugin_parser(subparsers: argparse._SubParsersAction) -> None:
+def add_plugin_parser(subparsers: argparse._SubParsersAction) -> None:
     plugin = subparsers.add_parser("plugin", help="Manage OURO plugins")
     commands = plugin.add_subparsers(dest="plugin_command", required=True)
 

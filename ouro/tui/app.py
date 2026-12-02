@@ -517,7 +517,7 @@ class OuroTuiApp(App[int]):
         self._configuration = ConfigurationWorkflows(
             navigation,
             sync_mcp_status=self._sync_mcp_status,
-            manage_plugin=self._plugins._manage_plugin,
+            manage_plugin=self._plugins.manage_plugin,
         )
         self._session_backend = session_backend
         self._task_backend = task_backend
@@ -609,9 +609,9 @@ class OuroTuiApp(App[int]):
         menu: ChoiceScreen,
     ) -> None:
         if action_id == "tasks.list":
-            await self._tasks._choose_tasks(menu=menu)
+            await self._tasks.choose_tasks(menu=menu)
         elif action_id == "tasks.create":
-            await self._tasks._edit_task(None, menu=menu)
+            await self._tasks.configure_task(menu=menu)
         elif action_id == "tasks.refresh":
             await self._sync_task_status()
             self.notify(
@@ -622,42 +622,42 @@ class OuroTuiApp(App[int]):
         elif action_id == "data.transfer":
             self._data_transfer.choose(menu=menu)
         elif action_id == "prompts.manage":
-            await self._prompts._configure_prompts(menu=menu)
+            await self._prompts.configure_prompts(menu=menu)
         elif action_id == "tools.configure":
-            await self._configuration._configure_tools(menu=menu)
+            await self._configuration.configure_tools(menu=menu)
         elif action_id == "agents.list":
-            await self._configuration._choose_agent_definitions(menu=menu)
+            await self._configuration.choose_agent_definitions(menu=menu)
         elif action_id == "agents.policy":
-            await self._configuration._configure_agent_policy(menu=menu)
+            await self._configuration.configure_agent_policy(menu=menu)
         elif action_id == "agents.create":
-            await self._configuration._create_agent_definition(menu=menu)
+            await self._configuration.create_agent_definition(menu=menu)
         elif action_id == "providers.list":
-            await self._providers._choose_providers(menu=menu)
+            await self._providers.choose_providers(menu=menu)
         elif action_id == "providers.add":
-            await self._providers._add_provider(menu=menu)
+            await self._providers.add_provider(menu=menu)
         elif action_id.startswith("providers.endpoints."):
-            await self._providers._choose_endpoint_action(
+            await self._providers.choose_endpoint_action(
                 action_id.removeprefix("providers.endpoints."),
                 menu=menu,
             )
         elif action_id == "plugins.list":
-            await self._plugins._choose_plugins(menu=menu)
+            await self._plugins.choose_plugins(menu=menu)
         elif action_id == "plugins.install":
-            await self._plugins._install_plugin(menu=menu)
+            await self._plugins.install_plugin(menu=menu)
         elif action_id == "mcp.list":
-            await self._configuration._choose_mcp(menu=menu)
+            await self._configuration.choose_mcp(menu=menu)
         elif action_id == "mcp.add":
-            await self._configuration._edit_mcp(None, menu=menu)
+            await self._configuration.configure_mcp(menu=menu)
         elif action_id == "skills.list":
-            await self._configuration._choose_skills(menu=menu)
+            await self._configuration.choose_skills(menu=menu)
         elif action_id == "skills.install":
-            await self._configuration._install_skill(menu=menu)
+            await self._configuration.install_skill(menu=menu)
         elif action_id == "skills.sources":
-            await self._configuration._configure_skill_sources(menu=menu)
+            await self._configuration.configure_skill_sources(menu=menu)
         elif action_id == "queued_inputs.delivery":
-            await self._configuration._configure_queued_inputs(menu=menu)
+            await self._configuration.configure_queued_inputs(menu=menu)
         elif action_id == "compaction.policy":
-            await self._configuration._configure_compaction(menu=menu)
+            await self._configuration.configure_compaction(menu=menu)
         else:
             self.notify(
                 "This settings action is unavailable. Choose an action from the menu.",
@@ -1935,7 +1935,7 @@ class OuroTuiApp(App[int]):
 
     @work(exclusive=True, group="provider-onboarding")
     async def _prompt_provider_setup(self) -> None:
-        await self._providers._add_provider()
+        await self._providers.add_provider()
         models = await self._refresh_models()
         if models and not self._active_model:
             self.notify("Select a model with /model before sending your draft")
@@ -4853,7 +4853,7 @@ class OuroTuiApp(App[int]):
                     switch=active_menu is not None,
                 )
             elif destination == _MENU_PLUGINS:
-                await self._plugins._choose_plugins(
+                await self._plugins.choose_plugins(
                     menu=active_menu,
                     switch=active_menu is not None,
                 )
@@ -4863,9 +4863,9 @@ class OuroTuiApp(App[int]):
                     switch=active_menu is not None,
                 )
             elif destination == _MENU_TASKS:
-                await self._tasks._choose_tasks(menu=active_menu, switch=active_menu is not None)
+                await self._tasks.choose_tasks(menu=active_menu, switch=active_menu is not None)
             elif destination == _MENU_SKILLS:
-                await self._configuration._choose_skills(
+                await self._configuration.choose_skills(
                     menu=active_menu, switch=active_menu is not None
                 )
             elif destination == _MENU_HELP:

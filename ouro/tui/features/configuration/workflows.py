@@ -85,13 +85,13 @@ class ConfigurationWorkflows:
         navigation: WorkflowNavigation,
         *,
         sync_mcp_status: Callable[[], None],
-        manage_plugin: Callable[..., Awaitable[None]],
+        manage_plugin: Callable[[str, ChoiceScreen], Awaitable[None]],
     ) -> None:
         self._ui = navigation
         self._sync_mcp_status = sync_mcp_status
         self._manage_plugin = manage_plugin
 
-    async def _configure_queued_inputs(self, *, menu: ChoiceScreen) -> None:
+    async def configure_queued_inputs(self, *, menu: ChoiceScreen) -> None:
         try:
             config = await self._ui.controller().queued_input_configuration()
         except Exception as exc:  # noqa: BLE001 - configuration errors are user-visible.
@@ -131,7 +131,7 @@ class ConfigurationWorkflows:
             on_select=select_mode,
         )
 
-    async def _configure_compaction(self, *, menu: ChoiceScreen) -> None:
+    async def configure_compaction(self, *, menu: ChoiceScreen) -> None:
         from ouro.tui.features.configuration.compaction import CompactionConfigurationScreen
 
         try:
@@ -173,7 +173,7 @@ class ConfigurationWorkflows:
             f"Compaction settings saved for the next request. Model: {label}.", markup=False
         )
 
-    async def _configure_tools(self, *, menu: ChoiceScreen) -> None:
+    async def configure_tools(self, *, menu: ChoiceScreen) -> None:
         from ouro.tui.features.configuration.tools import ToolConfigurationScreen
 
         try:
@@ -210,7 +210,7 @@ class ConfigurationWorkflows:
             markup=False,
         )
 
-    async def _configure_agent_policy(self, *, menu: ChoiceScreen) -> None:
+    async def configure_agent_policy(self, *, menu: ChoiceScreen) -> None:
         from ouro.tui.features.configuration.agents import AgentDispatchPolicyScreen
 
         try:
@@ -235,7 +235,7 @@ class ConfigurationWorkflows:
             self._ui.notify_error(exc, title="Subagent settings")
             return
 
-    async def _choose_agent_definitions(
+    async def choose_agent_definitions(
         self,
         *,
         menu: ChoiceScreen,
@@ -344,7 +344,7 @@ class ConfigurationWorkflows:
             on_select=select_action,
         )
 
-    async def _create_agent_definition(self, *, menu: ChoiceScreen) -> None:
+    async def create_agent_definition(self, *, menu: ChoiceScreen) -> None:
         from ouro.tui.features.configuration.agents import AgentDefinitionConfigurationScreen
 
         try:
@@ -438,7 +438,7 @@ class ConfigurationWorkflows:
             return None
         return saved
 
-    async def _choose_mcp(self, *, menu: ChoiceScreen) -> None:
+    async def choose_mcp(self, *, menu: ChoiceScreen) -> None:
         async def refresh_servers() -> tuple[Choice, ...] | None:
             try:
                 configs = await self._ui.controller().mcp_configurations()
@@ -455,7 +455,7 @@ class ConfigurationWorkflows:
 
         async def select_server(server_id: str) -> tuple[Choice, ...] | None:
             if server_id == "+":
-                await self._edit_mcp(None, menu=menu)
+                await self.configure_mcp(menu=menu)
             else:
                 await self._manage_mcp(server_id, menu=menu)
             return None
@@ -530,7 +530,7 @@ class ConfigurationWorkflows:
         async def select_action(selected: str) -> tuple[Choice, ...] | None:
             nonlocal config, status, loading_action
             if selected == "edit":
-                saved = await self._edit_mcp(config, menu=menu)
+                saved = await self.configure_mcp(config, menu=menu)
                 if saved is not None:
                     config = saved
                     menu.update_choices(
@@ -589,9 +589,9 @@ class ConfigurationWorkflows:
             on_refresh=refresh_mcp_actions,
         )
 
-    async def _edit_mcp(
+    async def configure_mcp(
         self,
-        existing: MCPServerConfigView | None,
+        existing: MCPServerConfigView | None = None,
         *,
         menu: ChoiceScreen,
     ) -> MCPServerConfigView | None:
@@ -688,7 +688,7 @@ class ConfigurationWorkflows:
         self._sync_mcp_status()
         return True
 
-    async def _configure_skill_sources(
+    async def configure_skill_sources(
         self,
         *,
         menu: ChoiceScreen,
@@ -748,7 +748,7 @@ class ConfigurationWorkflows:
             interaction_hint=hint,
         )
 
-    async def _choose_skills(
+    async def choose_skills(
         self,
         *,
         menu: ChoiceScreen | None = None,
@@ -806,7 +806,7 @@ class ConfigurationWorkflows:
             return
         plugin_id = _plugin_skill_owner(skill)
         if plugin_id is not None:
-            await self._manage_plugin(plugin_id, menu=menu)
+            await self._manage_plugin(plugin_id, menu)
             return
 
         actions = _skill_management_choices(skill)
@@ -866,7 +866,7 @@ class ConfigurationWorkflows:
             on_refresh=refresh_skill_actions,
         )
 
-    async def _install_skill(self, *, menu: ChoiceScreen) -> None:
+    async def install_skill(self, *, menu: ChoiceScreen) -> None:
         from ouro.tui.features.configuration.skills import SkillInstallScreen
 
         screen = SkillInstallScreen()

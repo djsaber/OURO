@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import argparse
 
-from ouro.cli.parsers.arguments import _add_command_options
+from ouro.cli.parsers.arguments import add_command_options
 
 
-def _add_usage_parser(subparsers: argparse._SubParsersAction) -> None:
+def add_usage_parser(subparsers: argparse._SubParsersAction) -> None:
     usage_parser = subparsers.add_parser(
         "usage",
         help="Inspect and manage global provider-reported token usage",
@@ -37,17 +37,17 @@ def _add_usage_parser(subparsers: argparse._SubParsersAction) -> None:
         action="append",
         help="Repeat to group by several dimensions",
     )
-    _add_command_options(summary)
+    add_command_options(summary)
 
     list_parser = commands.add_parser("list", help="List provider request usage entries")
     _add_usage_filter_args(list_parser)
     list_parser.add_argument("--limit", type=int, default=100)
     list_parser.add_argument("--before", help="JSON next_cursor returned by usage list")
-    _add_command_options(list_parser)
+    add_command_options(list_parser)
 
     show = commands.add_parser("show", help="Show one usage entry")
     show.add_argument("entry_id")
-    _add_command_options(show)
+    add_command_options(show)
 
     modify = commands.add_parser("modify", help="Append an audited correction to one entry")
     modify.add_argument("entry_id")
@@ -59,7 +59,7 @@ def _add_usage_parser(subparsers: argparse._SubParsersAction) -> None:
     cost.add_argument("--estimated-cost", type=float)
     cost.add_argument("--clear-estimated-cost", action="store_true")
     modify.add_argument("--note", required=True, help="Reason retained in the audit log")
-    _add_command_options(modify)
+    add_command_options(modify)
 
     reset = commands.add_parser(
         "reset",
@@ -68,12 +68,12 @@ def _add_usage_parser(subparsers: argparse._SubParsersAction) -> None:
     _add_usage_filter_args(reset)
     reset.add_argument("--force", action="store_true", help="Skip confirmation")
     reset.add_argument("--note", required=True, help="Reason retained in the audit log")
-    _add_command_options(reset)
+    add_command_options(reset)
 
     audit = commands.add_parser("audit", help="Show recent ledger mutations")
     audit.add_argument("--limit", type=int, default=100)
     audit.add_argument("--before", type=int, help="next_cursor returned by usage audit")
-    _add_command_options(audit)
+    add_command_options(audit)
 
 
 def _add_usage_filter_args(parser: argparse.ArgumentParser) -> None:

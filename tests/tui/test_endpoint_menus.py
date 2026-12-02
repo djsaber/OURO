@@ -4,7 +4,7 @@ from ouro.core.errors import ConfigError
 from ouro.local_configuration import build_local_configuration
 from ouro.tui.app import OuroTuiApp
 from ouro.tui.menus.choice import ChoiceScreen
-from tests.tui.helpers import run_ready_app, two_route_application
+from tests.tui.helpers import choose_menu, run_ready_app, two_route_application, wait_for_screen
 
 
 @pytest.mark.parametrize("scope", ["all", "provider", "default"])
@@ -56,16 +56,17 @@ async def test_endpoint_menus_project_global_default_independently_of_session_se
     async with run_ready_app(app) as pilot:
         if selection == "draft":
             await app._select_model(recent_key)
-        menu = ChoiceScreen(title="ACTIONS", placeholder="Choose an action…", choices=())
-        app.push_screen(menu)
-        await pilot.pause()
+        await pilot.press("ctrl+p")
+        await wait_for_screen(app, ChoiceScreen, title="ACTIONS")
         if scope == "provider":
-            await app._providers._choose_endpoints(configuration.provider(gateway_id), menu=menu)
+            await choose_menu(pilot, "Manage providers", title="PROVIDERS")
+            await choose_menu(pilot, "Gateway", title="PROVIDER • Gateway")
+            await choose_menu(pilot, "Endpoints", title="ENDPOINTS • Gateway")
+        elif scope == "default":
+            await choose_menu(pilot, "Set default endpoint", title="SET DEFAULT ENDPOINT")
         else:
-            await app._providers._choose_endpoint_action(
-                "use" if scope == "default" else "list", menu=menu
-            )
-        await pilot.pause()
+            await choose_menu(pilot, "Manage endpoints", title="ENDPOINTS")
+        menu = app.screen
         choices = {choice.value: choice for choice in menu._choices}
         recent_choice = recent_id if scope == "provider" else recent_key
         default_choice = default_id if scope == "provider" else default_key
@@ -155,10 +156,10 @@ async def test_endpoint_menu_remains_available_without_a_resolvable_selection(
             raise ConfigError("default model is unavailable")
 
         monkeypatch.setattr(application.models, "current_model", unavailable)
-        menu = ChoiceScreen(title="ACTIONS", placeholder="Choose an action…", choices=())
-        app.push_screen(menu)
-        await pilot.pause()
-        await app._providers._choose_endpoint_action("list", menu=menu)
+        await pilot.press("ctrl+p")
+        await wait_for_screen(app, ChoiceScreen, title="ACTIONS")
+        await choose_menu(pilot, "Manage endpoints", title="ENDPOINTS")
+        menu = app.screen
         assert len(menu._choices) == 1
         assert menu._choices[0].value == f"{provider_id}/{endpoint_id}"
         assert menu._choices[0].marker == ""

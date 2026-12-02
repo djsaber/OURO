@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import argparse
 
-from ouro.cli.parsers.arguments import _add_command_options, _json_object
+from ouro.cli.parsers.arguments import add_command_options, parse_json_object
 
 
-def _add_approval_parsers(subparsers: argparse._SubParsersAction) -> None:
+def add_approval_parsers(subparsers: argparse._SubParsersAction) -> None:
     approve_parser = subparsers.add_parser(
         "approve",
         help="Approve a pending tool call for a session",
@@ -16,10 +16,10 @@ def _add_approval_parsers(subparsers: argparse._SubParsersAction) -> None:
     approve_parser.add_argument("--run", dest="run_id", help="Run id (default: active run)")
     approve_parser.add_argument(
         "--modify",
-        type=_json_object,
+        type=parse_json_object,
         help="Modified tool arguments as a JSON object",
     )
-    _add_command_options(approve_parser, session_backend=True)
+    add_command_options(approve_parser, session_backend=True)
 
     reject_parser = subparsers.add_parser(
         "reject",
@@ -28,7 +28,7 @@ def _add_approval_parsers(subparsers: argparse._SubParsersAction) -> None:
     reject_parser.add_argument("session_id", help="Session id")
     reject_parser.add_argument("--run", dest="run_id", help="Run id (default: active run)")
     reject_parser.add_argument("--reason", default="User rejected", help="Rejection reason")
-    _add_command_options(reject_parser, session_backend=True)
+    add_command_options(reject_parser, session_backend=True)
 
     abort_parser = subparsers.add_parser(
         "abort",
@@ -37,4 +37,4 @@ def _add_approval_parsers(subparsers: argparse._SubParsersAction) -> None:
     abort_parser.add_argument("session_id", help="Session id")
     abort_parser.add_argument("--run", dest="run_id", help="Run id (default: active run)")
     abort_parser.add_argument("--reason", default="User aborted", help="Abort reason")
-    _add_command_options(abort_parser, session_backend=True)
+    add_command_options(abort_parser, session_backend=True)

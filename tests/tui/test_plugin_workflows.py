@@ -22,7 +22,7 @@ from ouro.tui.menus.choice import ChoiceScreen
 from ouro.tui.menus.confirmation import ConfirmationScreen
 from ouro.tui.menus.models import Choice
 from tests.tui.app.support import _application
-from tests.tui.helpers import run_ready_app, wait_for_workers
+from tests.tui.helpers import choose_menu, run_ready_app, wait_for_workers
 from tests.tui.helpers import wait_for_screen as _wait_for_screen
 
 
@@ -90,7 +90,7 @@ async def test_plugin_delete_animates_and_does_not_navigate_after_leaving(
         menu.push_page(
             title="PLUGINS", placeholder="Filter…", choices=(Choice("plugin", "Example"),)
         )
-        await app._plugins._manage_plugin(_detail().plugin_id, menu=menu)
+        await app._plugins.manage_plugin(_detail().plugin_id, menu=menu)
         options = menu.query_one(OptionList)
         options.highlighted = options.get_option_index("remove")
         await pilot.press("enter")
@@ -165,8 +165,8 @@ async def test_plugin_version_selection_reports_its_result_in_the_menu(
         monkeypatch.setattr(app._controller, "select_plugin_install", select_install)
         menu = ChoiceScreen(title="PLUGINS", placeholder="Filter…", choices=())
         await app.push_screen(menu)
-        await app._plugins._manage_plugin(detail.plugin_id, menu=menu)
-        await app._plugins._choose_plugin_install(detail.plugin_id, menu=menu)
+        await app._plugins.manage_plugin(detail.plugin_id, menu=menu)
+        await choose_menu(pilot, "Switch version", title="PLUGIN VERSIONS • Example")
         options = menu.query_one(OptionList)
         options.highlighted = options.get_option_index("b" * 64)
         options.focus()

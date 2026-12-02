@@ -6,19 +6,19 @@ import argparse
 from collections.abc import Callable
 from typing import Any
 
-from ouro.cli.parsers.arguments import _add_command_options
+from ouro.cli.parsers.arguments import add_command_options
 
 
-def _add_mcp_parser(subparsers: argparse._SubParsersAction) -> None:
+def add_mcp_parser(subparsers: argparse._SubParsersAction) -> None:
     mcp_parser = subparsers.add_parser("mcp", help="Manage MCP servers")
     mcp_subparsers = mcp_parser.add_subparsers(dest="mcp_command", required=True)
 
     list_parser = mcp_subparsers.add_parser("list", help="List MCP servers")
-    _add_command_options(list_parser)
+    add_command_options(list_parser)
 
     show_parser = mcp_subparsers.add_parser("show", help="Show an MCP server")
     show_parser.add_argument("server_name", help="MCP display name (exact match)")
-    _add_command_options(show_parser)
+    add_command_options(show_parser)
 
     set_parser = mcp_subparsers.add_parser("set", help="Create or update an MCP server")
     set_parser.add_argument("server_name", help="MCP display name (exact match)")
@@ -112,11 +112,11 @@ def _add_mcp_parser(subparsers: argparse._SubParsersAction) -> None:
 
     remove_parser = mcp_subparsers.add_parser("remove", help="Remove an MCP server")
     remove_parser.add_argument("server_name", help="MCP display name (exact match)")
-    _add_command_options(remove_parser)
+    add_command_options(remove_parser)
 
     check_parser = mcp_subparsers.add_parser("check", help="Check an MCP server connection")
     check_parser.add_argument("server_name", help="MCP display name (exact match)")
-    _add_command_options(check_parser)
+    add_command_options(check_parser)
 
 
 def _add_replaceable_option(

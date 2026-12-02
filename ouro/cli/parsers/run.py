@@ -5,15 +5,15 @@ from __future__ import annotations
 import argparse
 
 from ouro.cli.parsers.arguments import (
-    _add_session_backend_arg,
-    _add_task_backend_arg,
-    _canonical_choice,
+    add_session_backend_arg,
+    add_task_backend_arg,
+    canonical_choice,
 )
-from ouro.cli.parsers.providers import _add_provider_args
+from ouro.cli.parsers.providers import add_provider_args
 from ouro.core.approvals import SESSION_APPROVAL_MODES
 
 
-def _add_run_parser(subparsers: argparse._SubParsersAction) -> None:
+def add_run_parser(subparsers: argparse._SubParsersAction) -> None:
     run_parser = subparsers.add_parser(
         "run",
         help="Run a single prompt",
@@ -35,8 +35,8 @@ them exactly; unsupported requests fail before an HTTP request is sent.""",
     mode.add_argument("--print", dest="print_mode", action="store_true", help="Print final text")
     mode.add_argument("--json", dest="json_mode", action="store_true", help="Print JSON result")
     run_parser.add_argument("--home", dest="run_home", metavar="HOME", help="Override OURO_HOME")
-    _add_session_backend_arg(run_parser, dest="run_session_backend")
-    _add_task_backend_arg(run_parser, dest="run_task_backend")
+    add_session_backend_arg(run_parser, dest="run_session_backend")
+    add_task_backend_arg(run_parser, dest="run_task_backend")
     run_parser.add_argument("--session", dest="session_id", help="Continue an existing session")
     run_parser.add_argument(
         "--resource",
@@ -60,7 +60,7 @@ them exactly; unsupported requests fail before an HTTP request is sent.""",
     )
     run_parser.add_argument(
         "--queue-mode",
-        type=_canonical_choice({"follow-up": "follow_up", "steer": "steer"}),
+        type=canonical_choice({"follow-up": "follow_up", "steer": "steer"}),
         choices=("follow_up", "steer"),
         default="follow-up",
         metavar="{follow-up,steer}",
@@ -71,7 +71,7 @@ them exactly; unsupported requests fail before an HTTP request is sent.""",
         dest="run_system_prompt",
         help="Override the default system prompt",
     )
-    _add_provider_args(run_parser, prefix="run_")
+    add_provider_args(run_parser, prefix="run_")
     run_parser.add_argument(
         "prompt",
         nargs="+",

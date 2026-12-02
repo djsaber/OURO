@@ -9,7 +9,7 @@ from collections.abc import Callable
 from ouro.deployment import SESSION_BACKENDS, TASK_BACKENDS
 
 
-def _add_session_backend_arg(
+def add_session_backend_arg(
     parser: argparse.ArgumentParser,
     *,
     dest: str = "command_session_backend",
@@ -23,15 +23,15 @@ def _add_session_backend_arg(
     )
 
 
-def _add_command_options(parser: argparse.ArgumentParser, *, session_backend: bool = False) -> None:
+def add_command_options(parser: argparse.ArgumentParser, *, session_backend: bool = False) -> None:
     """Register the common home and JSON options in their CLI help order."""
     parser.add_argument("--home", metavar="HOME", help="Override OURO_HOME")
     if session_backend:
-        _add_session_backend_arg(parser)
+        add_session_backend_arg(parser)
     parser.add_argument("--json", action="store_true", help="Print JSON")
 
 
-def _add_task_backend_arg(parser: argparse.ArgumentParser, *, dest: str) -> None:
+def add_task_backend_arg(parser: argparse.ArgumentParser, *, dest: str) -> None:
     parser.add_argument(
         "--task-backend",
         choices=TASK_BACKENDS,
@@ -41,7 +41,7 @@ def _add_task_backend_arg(parser: argparse.ArgumentParser, *, dest: str) -> None
     )
 
 
-def _canonical_choice(values: dict[str, str]) -> Callable[[str], str]:
+def canonical_choice(values: dict[str, str]) -> Callable[[str], str]:
     def parse(value: str) -> str:
         try:
             return values[value]
@@ -52,7 +52,7 @@ def _canonical_choice(values: dict[str, str]) -> Callable[[str], str]:
     return parse
 
 
-def _json_object(value: str) -> dict[str, object]:
+def parse_json_object(value: str) -> dict[str, object]:
     try:
         parsed = json.loads(value)
     except json.JSONDecodeError as exc:
@@ -62,7 +62,7 @@ def _json_object(value: str) -> dict[str, object]:
     return parsed
 
 
-def _output_limit(value: str) -> int | None:
+def parse_output_limit(value: str) -> int | None:
     if value.casefold() == "none":
         return None
     try:

@@ -102,6 +102,29 @@ async def test_status_line_default_reflects_endpoint_default(tmp_path: Path) -> 
         assert indicator._reasoning is None
 
 
+async def test_provider_removed_while_menu_is_open_refreshes_the_list(tmp_path: Path) -> None:
+    configuration = build_local_configuration(tmp_path)
+    provider_id = configuration.add_provider(
+        display_name="Secondary",
+        provider_type="custom",
+        protocol="openai-chat-completions",
+        base_url="https://secondary.example.invalid/v1",
+    ).changed_provider_id
+    assert provider_id is not None
+    app = OuroTuiApp(application=_application(tmp_path))
+
+    async with run_ready_app(app) as pilot:
+        await pilot.press("ctrl+p")
+        await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
+        await choose_menu(pilot, "Manage providers", title="PROVIDERS")
+        menu = app.screen
+        configuration.remove_provider(provider_id)
+        await choose_menu(pilot, "Secondary", identity=provider_id)
+        await wait_for_menu_action(pilot, menu)
+        assert menu.page_title == "PROVIDERS"
+        assert menu.query_one(OptionList).option_count == 0
+
+
 @pytest.mark.asyncio
 async def test_provider_enable_action_is_owned_by_provider_submenu(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

@@ -33,9 +33,7 @@ class TaskManagementWorkflows:
         self._open_session = open_session
         self._sync_task_status = sync_status
 
-    async def _choose_tasks(
-        self, *, menu: ChoiceScreen | None = None, switch: bool = False
-    ) -> None:
+    async def choose_tasks(self, *, menu: ChoiceScreen | None = None, switch: bool = False) -> None:
         revision = menu.page_revision if menu is not None else None
         offset = 0
 
@@ -94,7 +92,7 @@ class TaskManagementWorkflows:
             on_refresh=choices,
         )
 
-    async def _edit_task(self, task: TaskRecord | None, *, menu: ChoiceScreen) -> None:
+    async def configure_task(self, task: TaskRecord | None = None, *, menu: ChoiceScreen) -> None:
         try:
             plugin_task = task is not None and isinstance(
                 task.configuration.target, PluginTaskTarget
@@ -181,7 +179,7 @@ class TaskManagementWorkflows:
         async def select(value: str) -> tuple[Choice, ...] | None:
             try:
                 if value == "edit":
-                    await self._edit_task(task, menu=menu)
+                    await self.configure_task(task, menu=menu)
                 elif value == "toggle":
                     await self._ui.controller().set_task_enabled(task, not task.enabled)
                 elif value == "interrupt":

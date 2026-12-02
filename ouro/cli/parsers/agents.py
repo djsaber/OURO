@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import argparse
 
-from ouro.cli.parsers.arguments import _add_session_backend_arg, _canonical_choice
+from ouro.cli.parsers.arguments import add_session_backend_arg, canonical_choice
 
 
-def _add_agent_parser(subparsers: argparse._SubParsersAction) -> None:
+def add_agent_parser(subparsers: argparse._SubParsersAction) -> None:
     agent = subparsers.add_parser(
         "agent",
         help="Manage Agent definitions and durable subagents",
@@ -93,7 +93,7 @@ def _add_agent_parser(subparsers: argparse._SubParsersAction) -> None:
     send.add_argument("--request-id", required=True)
     send.add_argument(
         "--mode",
-        type=_canonical_choice({"steer": "steer", "follow-up": "follow_up"}),
+        type=canonical_choice({"steer": "steer", "follow-up": "follow_up"}),
         choices=("steer", "follow_up"),
         default="steer",
         metavar="{steer,follow-up}",
@@ -123,5 +123,5 @@ def _add_agent_parser(subparsers: argparse._SubParsersAction) -> None:
 
 def _add_agent_output_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--home")
-    _add_session_backend_arg(parser)
+    add_session_backend_arg(parser)
     parser.add_argument("--json", action="store_true")

@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import argparse
 
-from ouro.cli.parsers.arguments import _canonical_choice, _output_limit
+from ouro.cli.parsers.arguments import canonical_choice, parse_output_limit
 from ouro.config.skills import SKILL_DISCOVERY_SOURCE_IDS
 
 
-def _add_config_parser(subparsers: argparse._SubParsersAction) -> None:
+def add_config_parser(subparsers: argparse._SubParsersAction) -> None:
     config_parser = subparsers.add_parser("config", help="Inspect or update configuration")
     config_subparsers = config_parser.add_subparsers(dest="config_command", required=True)
 
@@ -114,7 +114,7 @@ def _add_config_parser(subparsers: argparse._SubParsersAction) -> None:
     queued_inputs_parser.add_argument("--home", metavar="HOME", help="Override OURO_HOME")
     queued_inputs_parser.add_argument(
         "--consumption-mode",
-        type=_canonical_choice({"one-by-one": "one_by_one", "all-at-once": "all_at_once"}),
+        type=canonical_choice({"one-by-one": "one_by_one", "all-at-once": "all_at_once"}),
         choices=("one_by_one", "all_at_once"),
         metavar="{one-by-one,all-at-once}",
         help="Send one eligible input per model request or all eligible inputs together",
@@ -215,7 +215,7 @@ The output limit defaults to none and does not inherit the endpoint limit.
     )
     compaction_parser.add_argument(
         "--max-output-tokens",
-        type=_output_limit,
+        type=parse_output_limit,
         default=argparse.SUPPRESS,
         metavar="TOKENS|none",
         help="Summary output limit; none means no configured limit",

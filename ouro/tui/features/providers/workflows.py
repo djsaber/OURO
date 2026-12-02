@@ -31,7 +31,7 @@ class ProviderConfigurationWorkflows:
     def __init__(self, navigation: WorkflowNavigation) -> None:
         self._ui = navigation
 
-    async def _choose_providers(self, *, menu: ChoiceScreen) -> None:
+    async def choose_providers(self, *, menu: ChoiceScreen) -> None:
         async def refresh_providers() -> tuple[Choice, ...] | None:
             try:
                 refreshed = await self._ui.controller().provider_catalog()
@@ -45,10 +45,18 @@ class ProviderConfigurationWorkflows:
 
         async def select_provider(provider_id: str) -> tuple[Choice, ...] | None:
             if provider_id == "add-provider":
-                await self._add_provider(menu=menu)
+                await self.add_provider(menu=menu)
                 return None
-            refreshed = await self._ui.controller().provider_catalog()
-            provider = next(item for item in refreshed.providers if item.provider_id == provider_id)
+            try:
+                refreshed = await self._ui.controller().provider_catalog()
+            except Exception as exc:  # noqa: BLE001
+                self._ui.notify_error(exc, title="Could not load providers")
+                return None
+            provider = next(
+                (item for item in refreshed.providers if item.provider_id == provider_id), None
+            )
+            if provider is None:
+                return _provider_catalog_choices(refreshed.providers, theme=self._ui.theme())
             await self._manage_provider(provider, menu=menu)
             return None
 
@@ -63,7 +71,7 @@ class ProviderConfigurationWorkflows:
             on_refresh=refresh_providers,
         )
 
-    async def _add_provider(self, *, menu: ChoiceScreen | None = None) -> None:
+    async def add_provider(self, *, menu: ChoiceScreen | None = None) -> None:
         try:
             templates = await self._ui.controller().provider_templates()
         except Exception as exc:  # noqa: BLE001
@@ -348,7 +356,7 @@ class ProviderConfigurationWorkflows:
         )
         return True
 
-    async def _choose_endpoint_action(
+    async def choose_endpoint_action(
         self,
         action: str,
         *,
