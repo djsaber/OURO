@@ -3372,11 +3372,13 @@ async def test_sync_delivery_commits_while_parent_model_is_still_running(
                 )
         if attempt_failure:
             assert released == [failed_handle]
+        # Subscribe while the continuation is still held, before its receipt
+        # can finish and schedule the owner's cleanup callback.
+        receipts = asyncio.gather(*service._execution._receipts)
         release.set()
         assert (await supervisor.wait_run(handle.session_id, parked.run_id)).status == "completed"
-        receipts = tuple(service._execution._receipts)
         async with asyncio.timeout(30):
-            await asyncio.gather(*receipts)
+            await receipts
         assert not service._execution._receipts
     finally:
         emit_tokens.set()

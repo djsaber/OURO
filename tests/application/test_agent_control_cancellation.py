@@ -90,7 +90,10 @@ async def test_spawn_control_owns_cancellation_and_retains_actual_observations(
             assert not execution.done()
             assert store.load_tool_outcome(session_id, identity, 1) is None
             release.set()
-            provider.release[0].set()
+            # An async child's delivery can start recovery and publish interruption
+            # feedback. Hold it until we have checked the cancelled call itself.
+            if execution_mode == "sync":
+                provider.release[0].set()
             if cancellation == "task":
                 with pytest.raises(asyncio.CancelledError):
                     await asyncio.wait_for(execution, 60)

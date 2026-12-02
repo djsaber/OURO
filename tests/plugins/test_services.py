@@ -11,7 +11,7 @@ from ouro.core.observers import ObserverRegistry
 from ouro.plugins.builtin import BuiltinPluginDefinition, BuiltinPluginRegistry
 from ouro.plugins.catalog.gates import PluginGenerationUnavailableError
 from ouro.plugins.installation.store import PluginPackageStore
-from ouro.plugins.invocation import plugin_invocation
+from ouro.plugins.invocation import PluginInvocation, plugin_invocation
 from ouro.plugins.lifecycle.runtime import PluginRuntimeResource
 from ouro.plugins.manifest import PluginManifest
 from ouro.sdk.plugins import v7 as sdk
@@ -231,28 +231,42 @@ async def test_service_dependency_stays_bound_to_its_generation_during_upgrade(s
         lease.close()
 
 
-async def test_cancelled_sync_service_callback_cannot_start_late_sdk_operations(service_runtime):
+async def test_cancelled_sync_service_callback_cannot_start_late_sdk_operations(
+    service_runtime, monkeypatch
+):
     _, memories, consumers, _ = service_runtime
     services = consumers[-1].context.services
-    started, release = threading.Event(), threading.Event()
+    started, release, finished = threading.Event(), threading.Event(), threading.Event()
     failures = []
 
     def slow_handler(value):
+        if value.endswith(":late"):
+            return value
         started.set()
         release.wait()
         try:
             asyncio.run(services.call(MEMORY, "memory", "search", "late"))
         except RuntimeError as exc:
             failures.append(str(exc))
+        finally:
+            finished.set()
         return value
 
     registration = await services.register(MEMORY, "memory", "filter", slow_handler)
+    close = PluginInvocation.close
+
+    def close_before_cancelling_handler(invocation):
+        close(invocation)
+        if invocation.owner_id == MEMORY and not release.is_set():
+            # The service scope has closed, but its callback thread still runs.
+            release.set()
+            assert finished.wait(5)
+
+    monkeypatch.setattr(PluginInvocation, "close", close_before_cancelling_handler)
     pending = asyncio.create_task(services.call(MEMORY, "memory", "search", "start"))
     try:
         assert await asyncio.to_thread(started.wait, 5)
         pending.cancel()
-        await asyncio.sleep(0)
-        release.set()
         with pytest.raises(CallbackCancelled):
             await pending
         assert failures == ["plugin invocation has finished"]

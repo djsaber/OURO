@@ -21,7 +21,6 @@ from ouro.tui.conversation.turn import AssistantTurn
 from ouro.tui.conversation.view import ConversationView
 from ouro.tui.menus.choice import ChoiceScreen
 from ouro.tui.theme import theme_for
-from tests.application.helpers import wait_for_session_state
 from tests.application.test_agent_multi_host import application, interaction
 from tests.tui.helpers import release_on_exit, run_ready_app, wait_until
 from tests.tui.helpers import wait_for_screen as _wait_for_screen
@@ -293,16 +292,21 @@ async def test_task_owned_by_another_runtime_streams_through_tools_and_session_s
             previous = app._observation_subscription
             await app._open_session(other.session_id)
             assert previous.closed
-            provider.text("While away. ")
-            await wait_for_session_state(
-                owner.supervisor,
-                task.session_id,
-                lambda: any(
-                    event.payload.get("text") == "While away. "
-                    for event in owner.runtime.sessions.observation_snapshot(task.session_id).events
-                ),
-                event_types=frozenset({"model_text_delta"}),
-            )
+            published = asyncio.Event()
+
+            async def observe_delta(event):
+                if (
+                    event.session_id == task.session_id
+                    and event.payload.get("text") == "While away. "
+                ):
+                    published.set()
+
+            sink = owner.runtime.add_event_sink(observe_delta)
+            try:
+                provider.text("While away. ")
+                await asyncio.wait_for(published.wait(), 60)
+            finally:
+                await sink.close()
             assert "While" not in visible_text(app)
             await app._open_session(task.session_id)
             await visible(pilot, app, "While")

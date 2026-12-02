@@ -17,10 +17,13 @@ class PluginInvocation:
     workspace: str | None = None
     active: bool = True
     native_run: RunDriverContext | None = None
+    parent: PluginInvocation | None = None
 
     def require_active(self) -> None:
         if not self.active:
             raise RuntimeError("plugin invocation has finished")
+        if self.parent is not None:
+            self.parent.require_active()
 
     def close(self) -> None:
         self.active = False
@@ -42,8 +45,8 @@ def plugin_invocation(
     native_run: RunDriverContext | None = None,
     inherit_run_ports: bool = True,
 ) -> Generator[PluginInvocation]:
-    parent = current_invocation.get()
-    if parent is not None and native_run is None:
+    parent = current_invocation.get() if native_run is None else None
+    if parent is not None:
         parent.require_active()
         writable = writable and parent.writable
         session_id = parent.session_id
@@ -51,7 +54,7 @@ def plugin_invocation(
         workspace = parent.workspace
         native_run = parent.native_run if inherit_run_ports else None
     invocation = PluginInvocation(
-        owner_id, writable, session_id, run_id, workspace, native_run=native_run
+        owner_id, writable, session_id, run_id, workspace, native_run=native_run, parent=parent
     )
     token = current_invocation.set(invocation)
     try:

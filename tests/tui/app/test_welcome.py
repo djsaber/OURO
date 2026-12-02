@@ -16,7 +16,7 @@ from ouro.tui.view_models import TuiBootstrap, TuiDailyUsage, TuiSystemStatus
 from ouro.tui.widgets.brand import BrandHeader
 from tests.tui.app.providers import BlockingStreamProvider
 from tests.tui.app.support import _application, _blocking_application, _wait_for_welcome_render
-from tests.tui.helpers import run_ready_app
+from tests.tui.helpers import run_ready_app, wait_for_observed_status
 from tests.tui.helpers import wait_for_worker_group as _wait_for_worker_group
 from tests.tui.helpers import wait_until as _wait_until
 
@@ -168,6 +168,4 @@ async def test_first_user_message_renders_when_leaving_welcome_page(tmp_path: Pa
         finally:
             provider.release.set()
         await _wait_for_worker_group(app, pilot, group="run")
-
-        assert app._projection is not None
-        assert app._projection.activity.status == "completed"
+        await wait_for_observed_status(pilot, status="completed")
