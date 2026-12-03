@@ -12,7 +12,7 @@ from ouro.plugins.contributions.models import ToolGroupPublication
 from ouro.plugins.manifest import ToolContributionSpec
 from ouro.plugins.tool_groups import PluginToolGroups
 from ouro.plugins.worker.services import WorkerRequests
-from ouro.sdk.plugins import v7 as sdk
+from ouro.sdk.plugins import v8 as sdk
 
 
 class ToolGroupWorker(WorkerRequests, Protocol):

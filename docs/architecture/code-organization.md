@@ -68,12 +68,12 @@ Run 启动与转向通过同一个领域函数关联输入与消息，并在追�
 Supervisor 使用受理提交返回的回执与会话头调度 Run。重复提交从同一次存储读取取得两者。
 SessionService 从当前历史代次选择可继续的 Run 或待消费输入。Supervisor 用返回目标分配执行槽，Run 取得会话执行权后再确认身份与历史代次。
 
-`RunStartExecution.consume_pending` 按历史代次和队列顺序选择可一次消费的输入。启动用例通过 RunStartReader 读取运行快照和会话头，两种存储直接提供这两项读取。裸 Runtime 与 Supervisor 使用同一用例。`SessionService.input_result` 在一次一致读内将已消费的回执定位到原 Run。`run_prepared` 执行预留 Run。
-用户入口准备直接输入，队列入口选择一个可消费单元，预留入口核对 Run 和锁。`RunStartExecution` 取得会话执行权，在锁内重读、恢复并绑定模型，调用该入口的启动提交，再交给 `RunDriverExecution`。执行结束后释放锁并调度后续工作。
+`RuntimeService.run_pending_inputs` 按历史代次读取待处理工作，使用 `RunStartExecution.next_inputs` 选出本次可一并消费的输入，直接进入启动用例。启动用例通过 RunStartReader 读取运行快照和会话头，两种存储直接提供这两项读取。裸 Runtime 与 Supervisor 使用同一用例。`SessionService.input_result` 在一次一致读内将已消费的回执定位到原 Run。`run_prepared` 执行预留 Run。
+用户入口准备直接输入，队列入口选择一个可消费单元，预留入口核对 Run 和锁。`RunStartExecution` 取得会话执行权，在锁内重读、恢复并绑定模型，调用该入口的启动提交，再交给 `RunDriverExecution`。启动事务提交后，执行入口将确切的 Run 和历史代次交给本地工作。执行结束后释放锁并调度后续工作。
 `application/runs/interactions.py` 负责审批、回答和子任务交付。每个入口核对自己的交互身份，
 共用锁内读与裁决、原子提交、通知和释放后调度的顺序。
 
-`ToolCallCoordinator` 在每个调用内依次执行权限复核、开始提交、工具调用、问答解析和结果提交。`schedule_tool_calls` 负责顺序或限并发调度，批次由 `RunLifecycle` 按源顺序发布。工具协调通过 `AgentControlExecutor` 发起控制操作或等待子任务。LocalApplication 在启动前绑定目录和 Agent 服务，并通过 Runtime 的装配入口把共享预算查询绑定到模型请求端口。Driver 在每次执行时复用这些端口。
+`ToolCallCoordinator` 从同一个模型请求结果构造助手消息和批次，保留推理、Provider continuation 及按源顺序绑定的调用身份。程序化 Driver 批次使用自己的检查点和生产者身份。协调器在每个调用内依次执行权限复核、开始提交、工具调用、问答解析和结果提交。`schedule_tool_calls` 负责顺序或限并发调度，批次由 `RunLifecycle` 按源顺序发布。工具协调通过 `AgentControlExecutor` 发起控制操作或等待子任务。LocalApplication 在启动前绑定目录和 Agent 服务，并通过 Runtime 的装配入口把共享预算查询绑定到模型请求端口。Driver 在每次执行时复用这些端口。
 Run 恢复与终态结算由对应流程在持久边界调用 Agent 服务。
 
 `sessions/snapshots.py` 在内存中准备会话头、消息顺序、Harness 检查点以及输入与工具事实。

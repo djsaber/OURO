@@ -21,7 +21,7 @@ from ouro.plugins.models import PluginDiagnostic, PluginGenerationRecord
 from ouro.plugins.resources import OwnedTaskGroup, ScopedPluginDataStore
 from ouro.plugins.services import ServiceEndpoint
 from ouro.plugins.tool_groups import PluginToolGroups
-from ouro.sdk.plugins.v7 import StopReason
+from ouro.sdk.plugins.v8 import StopReason
 
 
 @dataclass

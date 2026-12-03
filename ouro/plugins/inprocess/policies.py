@@ -19,7 +19,7 @@ from ouro.core.turn_policies import (
 )
 from ouro.plugins.harness_calls import invoke_plugin_callback
 from ouro.plugins.inprocess.session_controls import from_sdk_control_transitions
-from ouro.sdk.plugins import v7 as sdk
+from ouro.sdk.plugins import v8 as sdk
 
 
 def adapt_continuation_policy(

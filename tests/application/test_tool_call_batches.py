@@ -20,7 +20,7 @@ from ouro.core.tool_policies import ToolPolicyDecision, ToolPolicyRegistration
 from ouro.core.tools import ToolCallRequest, ToolInvocation
 from ouro.plugins.inprocess.contributions import adapt_sdk_contributions
 from ouro.providers import FauxProvider
-from ouro.sdk.plugins import v7 as sdk
+from ouro.sdk.plugins import v8 as sdk
 from ouro.sessions.backends.files.store import LocalSessionStore
 from ouro.sessions.backends.sqlite.store import SQLiteSessionStore
 from ouro.tools import Tool, ToolDefinition, ToolInputRequest, ToolRegistry, ToolResult
@@ -474,7 +474,7 @@ async def test_empty_policy_registry_preserves_control_refresh_failures(tmp_path
     session = SessionRecord()
     runtime.store.create_session(session)
     run = RunRecord(session_id=session.session_id, status="running")
-    coordinator = runtime._tool_calls_for_run(run.run_id)
+    coordinator = runtime.driver_execution.tool_calls_for_run(run.run_id)
     refreshed = []
 
     def refresh(controls):
@@ -510,7 +510,7 @@ def test_runtime_publishes_permission_updates_to_existing_and_future_coordinator
         )
     )
     runtime = batch_runtime(tmp_path, registry=registry, first_calls=[])
-    existing = runtime._tool_calls_for_run("existing").executor
+    existing = runtime.driver_execution.tool_calls_for_run("existing").executor
     invocation = ToolInvocation(
         session_id="session",
         run_id="existing",
@@ -523,7 +523,7 @@ def test_runtime_publishes_permission_updates_to_existing_and_future_coordinator
     )
 
     assert existing.preflight(invocation).invocation.permission_mode == "deny"
-    future = runtime._tool_calls_for_run("future").executor
+    future = runtime.driver_execution.tool_calls_for_run("future").executor
     assert future.preflight(invocation).invocation.permission_mode == "deny"
     assert runtime.tool_permission_overrides() == {"Deploy": "deny"}
     assert runtime.plugin_permission_overrides() == {"dev.ouro.deploy": "approval"}
@@ -1190,7 +1190,7 @@ async def test_resumable_tool_can_request_multiple_inputs_and_owns_final_result(
             await runtime.answer_user(
                 session_id=first.session.session_id, run_id=first.run.run_id, answer="retry"
             )
-    assert first.run.run_id not in runtime.driver_execution.resources
+    assert first.run.run_id not in runtime.driver_execution.bound_run_ids()
     assert not runtime.store.is_session_locked(first.session.session_id)
     assert not resume_calls
     batch_reads = []

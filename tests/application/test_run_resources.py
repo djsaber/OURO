@@ -66,24 +66,24 @@ async def test_decision_tools_are_reused_and_rebound_with_their_catalog(
             session_id="session", status="waiting_approval", agent_catalog=catalog("first")
         )
         tools_for_run = app.driver_execution.tools_for_run
-        await app._ensure_extension_snapshot(run)
+        await app.driver_execution.bind_recovery(run)
         first = tools_for_run(run.run_id).get("SpawnAgent").definition
         for _ in range(5):
             reloaded = RunRecord.model_validate_json(run.model_dump_json())
-            await app._ensure_extension_snapshot(reloaded)
+            await app.driver_execution.bind_recovery(reloaded)
             assert tools_for_run(run.run_id).get("SpawnAgent").definition is first
         assert checked.count("SpawnAgent") == 1
         assert checked.count("SendAgentMessage") == 1
         assert checked.count("InterruptAgent") == 1
         changed = run.model_copy(update={"agent_catalog": catalog("second")})
-        await app._ensure_extension_snapshot(changed)
+        await app.driver_execution.bind_recovery(changed)
         second = tools_for_run(run.run_id).get("SpawnAgent").definition
         assert second is not first
         assert first.parameters_schema["properties"]["agent_id"]["oneOf"][0]["const"] == "first"
         assert second.parameters_schema["properties"]["agent_id"]["oneOf"][0]["const"] == "second"
         app.run_completion.release(changed)
-        assert run.run_id not in app.driver_execution.resources
-        await app._ensure_extension_snapshot(changed)
+        assert run.run_id not in app.driver_execution.bound_run_ids()
+        await app.driver_execution.bind_recovery(changed)
         assert tools_for_run(run.run_id).get("SpawnAgent").definition is not second
 
 
@@ -242,8 +242,8 @@ async def test_close_releases_all_run_references_with_or_without_catalog(runtime
         app.bind_extensions(catalog=source)
     run = delegated_run(app)
     catalog_reference = weakref.ref(run.agent_catalog)
-    await app._ensure_extension_snapshot(run)
-    coordinator_reference = weakref.ref(app._tool_calls_for_run(run.run_id))
+    await app.driver_execution.bind_recovery(run)
+    coordinator_reference = weakref.ref(app.driver_execution.tool_calls_for_run(run.run_id))
     del run
 
     await app.close()
@@ -259,15 +259,18 @@ async def test_wait_releases_resources_and_resume_acquires_current_binding(runti
     app, catalog, source = runtime
     app.bind_extensions(catalog=source)
     run = delegated_run(app).model_copy(update={"status": status})
-    await app._ensure_extension_snapshot(run)
-    reference = weakref.ref(app._tool_calls_for_run(run.run_id))
+    await app.driver_execution.bind_recovery(run)
+    reference = weakref.ref(app.driver_execution.tool_calls_for_run(run.run_id))
     app.run_completion.release(run)
     gc.collect()
     assert catalog.lease_count == 0
     assert reference() is None
     app.replace_tool_permission_overrides({"example": "deny"})
-    await app._ensure_extension_snapshot(run)
-    assert app._tool_calls_for_run(run.run_id).executor.permission_overrides["example"] == "deny"
+    await app.driver_execution.bind_recovery(run)
+    assert (
+        app.driver_execution.tool_calls_for_run(run.run_id).executor.permission_overrides["example"]
+        == "deny"
+    )
     app.run_completion.release(run.model_copy(update={"status": "completed"}))
     assert catalog.lease_count == 0
 
@@ -276,7 +279,7 @@ async def test_unmatched_observation_does_not_retain_the_run_catalog(runtime):
     app, catalog, source = runtime
     app.bind_extensions(catalog=source)
     run = delegated_run(app)
-    await app._ensure_extension_snapshot(run)
+    await app.driver_execution.bind_recovery(run)
     _, close_observer = app._observers_for_observation(
         ContextPreparedObservation(
             session_id=run.session_id,
@@ -298,7 +301,7 @@ async def test_recovery_does_not_interpret_historical_control_metadata(runtime):
     app.bind_extensions(catalog=source)
     run = delegated_run(app)
     run.metadata["session_control_snapshot"] = {"activations": [{"controller_id": "obsolete"}]}
-    await app._ensure_extension_snapshot(run)
+    await app.driver_execution.bind_recovery(run)
     assert app.driver_execution.active_controllers(run.run_id) == set()
     assert catalog.lease_count == 1
 
@@ -306,10 +309,10 @@ async def test_recovery_does_not_interpret_historical_control_metadata(runtime):
 async def test_invalid_delegated_binding_does_not_publish_partial_tool_cap(runtime):
     app, _, _ = runtime
     run = delegated_run(app)
-    await app._ensure_extension_snapshot(run)
+    await app.driver_execution.bind_recovery(run)
     run.metadata["agent_id"] = "different-agent"
     with pytest.raises(PersistenceError, match="child_delegation_mismatch"):
-        await app._ensure_extension_snapshot(run)
+        await app.driver_execution.bind_recovery(run)
     assert app.driver_execution.tools_for_run(run.run_id).definitions() == []
 
 
@@ -324,7 +327,7 @@ async def test_cancelled_binding_releases_owned_lease(runtime, monkeypatch):
         entered.set()
         await asyncio.Future()
 
-    monkeypatch.setattr("ouro.application.runtime.service.run_blocking", hold)
+    monkeypatch.setattr("ouro.application.runs.execution.run_blocking", hold)
     pending = asyncio.create_task(app._attach_extension_snapshot(run))
     await asyncio.wait_for(entered.wait(), 2)
     assert catalog.lease_count == 1
@@ -361,7 +364,7 @@ async def test_failed_recovery_does_not_retain_the_runs_agent_catalog(runtime):
     run = delegated_run(app)
     reference = weakref.ref(run.agent_catalog)
     with pytest.raises(RuntimeError, match="catalog unavailable"):
-        await app._ensure_extension_snapshot(run)
+        await app.driver_execution.bind_recovery(run)
     del run
     gc.collect()
     assert reference() is None
@@ -377,10 +380,10 @@ async def test_close_finishes_other_resources_when_a_lease_callback_fails(runtim
 
     source.snapshot = lambda: catalog.acquire(on_close=fail)
     run = delegated_run(app)
-    await app._ensure_extension_snapshot(run)
-    reference = weakref.ref(app._tool_calls_for_run(run.run_id))
+    await app.driver_execution.bind_recovery(run)
+    reference = weakref.ref(app.driver_execution.tool_calls_for_run(run.run_id))
     source.snapshot = catalog.acquire
-    await app._ensure_extension_snapshot(delegated_run(app))
+    await app.driver_execution.bind_recovery(delegated_run(app))
     with patch.object(app.models, "close", wraps=app.models.close) as close_models:
         with pytest.raises(ExceptionGroup, match="runtime shutdown failed") as failure:
             await app.close()
@@ -423,7 +426,7 @@ async def test_queued_admission_retains_catalog_through_commit(runtime, monkeypa
         assert receipt.queue_id == request.input_id
     assert accepted == [request.input_id]
     assert catalog.lease_count == 0
-    assert not app.driver_execution.resources
+    assert not app.driver_execution.bound_run_ids()
     assert app.store.load_session_record("session").pending_input_ids == (
         () if commit_fails else (request.input_id,)
     )

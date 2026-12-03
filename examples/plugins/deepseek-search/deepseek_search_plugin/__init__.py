@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from ouro.sdk.plugins.v7 import PluginContext
+from ouro.sdk.plugins.v8 import PluginContext
 
 from .plugin import DeepSeekSearchPlugin
 

@@ -17,7 +17,7 @@ from ouro.plugins.lifecycle.candidates import PluginRuntimeCandidate
 from ouro.plugins.manifest import plugin_module_namespace
 from ouro.plugins.models import PluginDiagnostic, PluginGenerationRecord
 from ouro.plugins.resources import ScopedPluginDataStore
-from ouro.sdk.plugins import v7 as sdk
+from ouro.sdk.plugins import v8 as sdk
 
 if TYPE_CHECKING:
     from ouro.plugins.contributions.models import PluginContributions

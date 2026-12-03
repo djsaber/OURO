@@ -206,7 +206,7 @@ calendar-plugin/
   "namespace": "calendar",
   "engines": {
     "ouro": ">=0.4.0",
-    "plugin_api": "^7.0.0"
+    "plugin_api": "^8.0.0"
   },
   "runtime": {
     "kind": "python-inprocess",
@@ -349,7 +349,7 @@ Provider 输出从 SDK 事件属性直接验证为核心事件；不透明 conti
 
 ## 8. Plugin API
 
-插件只依赖 `ouro.sdk.plugins.v7`，不依赖 `ouro.core.*`、`ouro.application.*`、具体 registry
+插件只依赖 `ouro.sdk.plugins.v8`，不依赖 `ouro.core.*`、`ouro.application.*`、具体 registry
 或 Host 类型。
 
 ```python
@@ -561,7 +561,7 @@ Context Provider 的消息片段以会话、提供方和片段位置标识。可
 每种 capability 由 Manifest 声明，具有宿主接入路径和真实消费者。Skills 和 MCP 使用包资源，代码注册的贡献通过 SDK 或 worker 接入。新增类型应由可运行的内置或用户插件验证。类型退役时一并移除对应声明、适配器、协议入口和文档。
 
 观察型扩展只公开 `observers`；`prompt_policies` 是独立语义边界。Manifest schema 3 不接受 `hooks` 字段；
-Plugin API 使用 7.0.0，worker protocol 使用 4.0；Python SDK 入口为 `ouro.sdk.plugins.v7`。
+Plugin API 使用 8.0.0，worker protocol 使用 5.0；Python SDK 入口为 `ouro.sdk.plugins.v8`。
 
 公开交互 DTO 位于 `ouro.sdk.plugins.interactions`。计划确认请求包含预览文本、计划引用、可选方案和明确的动作，
 答案包含动作及用户选择或反馈。Host 按 DTO 类型呈现，不以 builtin 身份或工具显示名赋予特殊界面；请求来源仍
@@ -1189,7 +1189,7 @@ correlation id，并经过敏感值脱敏。每个 generation 的 diagnostic 必
 | `ouro/plugins/catalog/` | 不可变目录、贡献绑定与调用门控 |
 | `ouro/plugins/lifecycle/` | 候选构建、激活、资源交接、退役及关闭 |
 | `ouro/plugins/inprocess/`、`ouro/plugins/worker/` | 同一公开契约的进程内适配与 worker 协议实现 |
-| `ouro/sdk/plugins/v7.py` | 面向插件作者的公开接口 |
+| `ouro/sdk/plugins/v8.py` | 面向插件作者的公开接口 |
 | `ouro/application/plugins/` | Host 中立的管理、命令和配置用例 |
 | `ouro/builtin_plugins/` | 产品自带的插件实现，由应用组合根装配 |
 

@@ -5,7 +5,7 @@ from dataclasses import replace
 from typing import cast
 from uuid import uuid4
 
-from ouro.sdk.plugins.v7 import (
+from ouro.sdk.plugins.v8 import (
     CommandContribution,
     CommandOutput,
     ContextCall,

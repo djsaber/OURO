@@ -88,13 +88,13 @@ async def resource_probe(root, count, scenario, *, memory):
     started = perf_counter()
     try:
         for run in runs:
-            await app._ensure_extension_snapshot(run)
-            coordinator = app._tool_calls_for_run(run.run_id)
+            await app.driver_execution.bind_recovery(run)
+            coordinator = app.driver_execution.tool_calls_for_run(run.run_id)
             references.append(weakref.ref(coordinator))
             if scenario == "wait_resume":
                 app.run_completion.release(run)
-                await app._ensure_extension_snapshot(run)
-                assert app._tool_calls_for_run(run.run_id) is not coordinator
+                await app.driver_execution.bind_recovery(run)
+                assert app.driver_execution.tool_calls_for_run(run.run_id) is not coordinator
             del coordinator
             lease_peak = max(lease_peak, catalog.lease_count)
             if scenario != "close_waiting":

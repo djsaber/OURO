@@ -163,8 +163,8 @@ async def test_invalid_delegation_fails_closed_before_exposing_host_tools(store,
         adapter=RuntimeAdapter(FauxProvider(), ModelMetadata(model_id="faux", provider_id="faux")),
     ) as runtime:
         with pytest.raises(PersistenceError, match="frozen Delegation"):
-            await runtime._ensure_extension_snapshot(run)
-        assert run.run_id not in runtime.driver_execution.resources
+            await runtime.driver_execution.bind_recovery(run)
+        assert run.run_id not in runtime.driver_execution.bound_run_ids()
 
 
 async def test_child_manual_compaction_reads_frozen_instructions_from_delegation(store):

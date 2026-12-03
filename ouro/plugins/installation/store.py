@@ -24,6 +24,7 @@ from ouro.plugins.manifest import validate_plugin_id
 from ouro.plugins.models import (
     InstalledPlugin,
     PluginAuditEvent,
+    PluginConfigurationRevision,
     PluginStateConflictError,
     PluginStateDocument,
     PluginStoreError,
@@ -186,6 +187,29 @@ class PluginPackageStore:
             if updated != current:
                 self._commit_state_unlocked(current, updated)
             return updated
+
+    def save_stored_configuration(
+        self,
+        plugin_id: str,
+        package_digest: str,
+        expected_revision_id: str,
+        revision: PluginConfigurationRevision,
+    ) -> None:
+        """Merge one inactive package revision into the latest registry under its write lock."""
+        self.initialize()
+        with FileMutationLock(self.lock_root / "state-mutations.lock"):
+            state = self.read_state()
+            record = state.plugins.get(plugin_id)
+            if record is None or record.install_for(package_digest) is None:
+                raise PluginStateConflictError("plugin configuration target is no longer installed")
+            activation = record.activation
+            current = activation.configuration_for(package_digest)
+            if current is None or current.revision_id != expected_revision_id:
+                raise PluginStateConflictError("plugin configuration revision changed during save")
+            if activation.is_enabled_for(package_digest):
+                raise PluginStateConflictError("selected plugin configuration requires publication")
+            activation.set_configuration(package_digest, revision)
+            self._write_state_unlocked(state)
 
     def commit_candidate_state(
         self,

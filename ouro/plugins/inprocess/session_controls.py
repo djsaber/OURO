@@ -9,7 +9,7 @@ from ouro.core.session_controller_registry import (
 )
 from ouro.core.session_controls import SessionControlClaim, SessionControlTransitionRequest
 from ouro.plugins.harness_calls import invoke_plugin_callback
-from ouro.sdk.plugins import v7 as sdk
+from ouro.sdk.plugins import v8 as sdk
 
 
 def from_sdk_control_transitions(

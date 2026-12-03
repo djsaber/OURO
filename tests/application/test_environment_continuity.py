@@ -561,8 +561,8 @@ async def test_newly_active_tool_policy_receives_current_harness_at_preflight(st
     run = RunRecord(session_id=session.session_id)
     store.save_run(run)
     async with runtime:
-        await runtime._ensure_extension_snapshot(run)
-        coordinator = runtime._tool_calls_for_run(run.run_id)
+        await runtime.driver_execution.bind_recovery(run)
+        coordinator = runtime.driver_execution.tool_calls_for_run(run.run_id)
         await SessionControlCoordinator(store).apply(
             AttributedSessionControlTransition(
                 action="acquire",

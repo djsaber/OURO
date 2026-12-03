@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 from ouro.plugins.contributions.models import CommandBinding
 from ouro.plugins.worker import codec
-from ouro.sdk.plugins import v7 as sdk
+from ouro.sdk.plugins import v8 as sdk
 
 if TYPE_CHECKING:
     from ouro.plugins import manifest

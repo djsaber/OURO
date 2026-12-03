@@ -2,7 +2,7 @@
 
 内置插件（`builtin`）随 OURO 预装并受信任。通过 `ouro plugin enable <id>` 或 `ouro plugin disable <id>` 即可启用或关闭。
 
-用户插件（`user`）通过 `.ouro-plugin/plugin.json` 声明。安装时，OURO 校验插件包并将其保存到当前 `OURO_HOME`。启用插件即接受并运行所选包的内容。
+用户插件（`user`）通过 `.ouro-plugin/plugin.json` 声明。安装时，OURO 校验插件包并将其保存到当前 `OURO_HOME`。启用插件即接受并运行所选包的内容。包需声明与宿主兼容的 `engines.plugin_api`，worker 还须匹配协议版本。升级宿主前，在原环境完成或显式中止依赖特定插件的等待任务，保留包含会话、原包、配置及依赖的完整备份。
 
 ```bash
 uv run --frozen ouro plugin scaffold ./my-plugin --plugin-id dev.example.plugin --name "Example plugin"
@@ -105,7 +105,8 @@ uv run ouro plugin configure dev.ouro.configuration_playground --home ./.ouro-de
 
 `python-inprocess` 执行与 OURO 同进程的受信代码；worker 提供进程和协议隔离，但不是 OS 沙箱。启用、选择、重载或回滚精确的包 digest 才执行相应代码；`update` 只安装候选版本，不自动切换。
 
-候选准备失败时保留旧目录；已发出的模型请求及其调用保持原绑定，后续决策采用当前插件能力。插件凭据只接受已声明槽位的环境变量引用。社区包先用 `plugin import-report` 查看逐项兼容报告，导入不会执行未知 Hook 或安装脚本。
+保存未启用或未选中版本的配置时，可以同时安装其他插件。若所编辑的包被移除、修订发生变化或变为需要在线发布，请重新打开目标后提交。
+候选准备失败时保留旧目录；已发出的模型请求及其调用保持原绑定，后续决策采用当前插件能力。社区包先用 `plugin import-report` 查看逐项兼容报告，导入不会执行未知 Hook 或安装脚本。
 
 完整权限、Catalog、取消和跨进程恢复规则见[插件规格](../specs/plugins.md)；开发新插件见[开发指南](../development/plugin-development.md)。
 

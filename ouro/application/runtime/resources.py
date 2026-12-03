@@ -40,6 +40,10 @@ class RuntimeHostBindings:
     agent_definitions: AgentDefinitionService | None = None
     agents: AgentService | None = None
 
+    async def synchronize(self) -> None:
+        if self.catalog is not None:
+            await self.catalog.synchronize()
+
 
 @dataclass(frozen=True)
 class RuntimeRegistries:

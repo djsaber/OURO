@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable, Container, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -10,7 +10,6 @@ from typing import TYPE_CHECKING
 from pydantic import JsonValue
 
 from ouro.application.agents.definitions import AgentDefinitionService
-from ouro.application.agents.recovery import AgentRecoveryService
 from ouro.application.context.compaction import ContextCompactionService
 from ouro.application.context.preparation import ContextPreparationService
 from ouro.application.context.prompts import PromptContextResolver
@@ -77,19 +76,12 @@ from ouro.application.runs.recovery import RunRecoveryService
 from ouro.application.runs.start import QueuedInputSelectionChanged, RunStartExecution
 from ouro.application.runtime.environment import RuntimeEnvironment
 from ouro.application.runtime.resources import (
-    RunResources,
     RuntimeHostBindings,
     RuntimeRegistries,
-    continuation_checkpoint,
-)
-from ouro.application.session_controls import (
-    SessionControlCoordinator,
-    require_available_controls,
 )
 from ouro.application.sessions.editing import continuable_run
 from ouro.application.sessions.recovery import SessionRecoveryService
 from ouro.application.sessions.service import SessionService
-from ouro.application.tool_calls import ToolCallCoordinator
 from ouro.application.usage import UsageService
 from ouro.auth.credentials import CredentialService
 from ouro.config.compaction import CompactionConfig, CompactionModelConfig
@@ -172,7 +164,7 @@ from ouro.core.turn_policies import (
 )
 from ouro.prompts import DEFAULT_SYSTEM_PROMPT, render_agent_skills_prompt
 from ouro.skills import SkillMetadata
-from ouro.tools import ToolExecutor, ToolRegistry
+from ouro.tools import ToolRegistry
 
 if TYPE_CHECKING:
     from ouro.application.agents.service import AgentService
@@ -243,7 +235,6 @@ class RuntimeService:
         self.usage = usage_service
         self.sessions = SessionService(store, resources=resources, usage_service=usage_service)
         self.session_recovery = SessionRecoveryService(store, usage_service=usage_service)
-        self.session_controls = SessionControlCoordinator(store, usage_service=usage_service)
         self.queued_inputs = QueuedInputQueue(store)
         self.settings_resolver = settings_resolver
         self._applied_settings: RuntimeSettings | None = None
@@ -265,7 +256,6 @@ class RuntimeService:
         )
         self._permission_overrides = dict(permission_overrides or {})
         self._plugin_permission_overrides = dict(plugin_permission_overrides or {})
-        self._tool_execution_config = tool_execution_config or ToolExecutionConfig()
         self.registries = RuntimeRegistries(
             tools=tools,
             observers=observers or ObserverRegistry(),
@@ -293,6 +283,7 @@ class RuntimeService:
                 resources.validate_references if resources is not None else None
             ),
         )
+        self.session_controls = self.run_lifecycle.session_controls
         self.run_recovery = RunRecoveryService(
             store=store,
             runs=self.run_lifecycle,
@@ -329,7 +320,9 @@ class RuntimeService:
         self.context_preparation = ContextPreparationService(
             store=store,
             adapter=adapter,
-            providers_for_run=self._request_providers_for_run,
+            providers_for_run=lambda run_id: self.driver_execution.request_providers_for_run(
+                run_id
+            ),
             events=self.event_recorder,
             context_builder=self.context_builder,
             system_prompt=compose_system_prompt(
@@ -351,11 +344,12 @@ class RuntimeService:
             config=self.compaction_config,
             usage_service=usage_service,
         )
+        self.run_ownership = RunExecutionOwnership(store)
         self._host = RuntimeHostBindings()
         self.driver_execution = RunDriverExecution(
             host=self._host,
             runs=self.run_lifecycle,
-            host_tools=self.tools,
+            registries=self.registries,
             refresh_skills=self.refresh_skills,
             permissions=lambda: (self._permission_overrides, self._plugin_permission_overrides),
             model_ports=ModelRequestPorts(
@@ -370,8 +364,9 @@ class RuntimeService:
                 commit_model_request=self.run_lifecycle.commit_model_request,
                 events=self.event_recorder,
             ),
-            budget_for_run=self._run_budget_for_run,
-            tool_calls_for_run=self._tool_calls_for_run,
+            root_budget_for_run=self._root_budget_for_run,
+            tool_execution_config=tool_execution_config or ToolExecutionConfig(),
+            is_aborted=self.run_ownership.is_aborted,
             refresh_configuration=self.refresh_configuration,
             has_pending_steering=self.queued_inputs.has_pending_steering,
             evaluate_completion=self._evaluate_turn_completion,
@@ -385,7 +380,6 @@ class RuntimeService:
             advance_session=self.advance_session,
             release_resources=self.driver_execution.release_resources,
         )
-        self.run_ownership = RunExecutionOwnership(store)
         self.parked_runs = ParkedRunExecution(
             ownership=self.run_ownership,
             runs=self.run_lifecycle,
@@ -393,8 +387,8 @@ class RuntimeService:
             continue_batch=self._continue_resolved_batch,
             finish=self.run_completion.finish,
             release_resources=self.driver_execution.release_resources,
-            bind_run=self._ensure_extension_snapshot,
-            tool_calls_for_run=self._tool_calls_for_run,
+            bind_run=self.driver_execution.bind_recovery,
+            tool_calls_for_run=self.driver_execution.tool_calls_for_run,
         )
         self.input_admission = InputAdmissionService(
             store,
@@ -417,7 +411,6 @@ class RuntimeService:
             self.driver_execution,
             store=store,
             load_units=self._queued_run_units,
-            start_queued=self._run_queued_inputs,
             finalize=self.run_completion.finish,
         )
 
@@ -462,7 +455,7 @@ class RuntimeService:
             return
         self._permission_overrides = dict(settings.permissions.tools)
         self._plugin_permission_overrides = dict(settings.permissions.plugins)
-        self._tool_execution_config = settings.tool_execution
+        self.driver_execution.tool_execution_config = settings.tool_execution
         self.run_budget = settings.run_budget
         self.queued_input_config = settings.queued_inputs
         self.compaction_config = settings.compaction
@@ -497,13 +490,7 @@ class RuntimeService:
         )
         self._permission_overrides = published_tools
         self._plugin_permission_overrides = published_plugins
-        for resources in self.driver_execution.resources.values():
-            if resources.tool_calls is None:
-                continue
-            resources.tool_calls.executor.replace_permission_overrides(
-                published_tools,
-                published_plugins,
-            )
+        self.driver_execution.update_active_permissions()
 
     @staticmethod
     def _validate_permission_overrides(
@@ -589,18 +576,6 @@ class RuntimeService:
         )
         return retained.value, retained.close
 
-    def _request_providers_for_run(self, run_id: str) -> tuple[RequestProviders, Container[str]]:
-        resources = self.driver_execution.resources.get(run_id)
-        if resources is None:
-            return self.registries.request_providers, ()
-        snapshot = resources.snapshot
-        providers = (
-            snapshot.request_providers
-            if snapshot is not None
-            else self.registries.request_providers
-        )
-        return providers, resources.controller_ids
-
     def _skills_for_run(self, run_id: str) -> tuple[SkillMetadata, ...]:
         snapshot = self.driver_execution.snapshot_for_run(run_id)
         return snapshot.skills if snapshot is not None else self.skill_activations.base_skills
@@ -624,61 +599,10 @@ class RuntimeService:
             return registry
         return registry.scoped(lambda: self.driver_execution.active_controllers(run_id))
 
-    def _tool_policies_for_run(self, run_id: str) -> ToolPolicyRegistry:
-        snapshot = self.driver_execution.snapshot_for_run(run_id)
-        registry = snapshot.tool_policies if snapshot is not None else self.registries.tool_policies
-        return registry.scoped(lambda: self.driver_execution.active_controllers(run_id))
-
     def _turn_policies_for_run(self, run_id: str) -> TurnPolicyRegistry:
         snapshot = self.driver_execution.snapshot_for_run(run_id)
         registry = snapshot.turn_policies if snapshot is not None else self.registries.turn_policies
         return registry.scoped(lambda: self.driver_execution.active_controllers(run_id))
-
-    def _session_controllers_for_run(self, run_id: str):
-        from ouro.core.session_controller_registry import SessionControllerRegistry
-
-        snapshot = self.driver_execution.snapshot_for_run(run_id)
-        return snapshot.session_controllers if snapshot is not None else SessionControllerRegistry()
-
-    def _tool_calls_for_run(self, run_id: str) -> ToolCallCoordinator:
-        resources = self.driver_execution.resources.get(run_id)
-        if resources is None:
-            resources = RunResources()
-            self.driver_execution.resources[run_id] = resources
-        execution_config = self._tool_execution_config
-        current = resources.tool_calls
-        if (
-            current is not None
-            and current.execution_config == execution_config
-            and current.executor.permission_overrides == self._permission_overrides
-            and current.executor.plugin_permission_overrides == self._plugin_permission_overrides
-        ):
-            return current
-        tools = self.driver_execution.tools_for_run(run_id)
-        coordinator = ToolCallCoordinator(
-            executor=ToolExecutor(
-                tools,
-                permission_overrides=self._permission_overrides,
-                plugin_permission_overrides=self._plugin_permission_overrides,
-                permission_floors={
-                    reference.public_name: reference.minimum_permission_mode
-                    for reference in resources.tool_refs
-                },
-            ),
-            registry=tools,
-            events=self.event_recorder,
-            runs=self.run_lifecycle,
-            execution_config=execution_config,
-            default_workspace=self.default_workspace,
-            is_aborted=self.run_ownership.is_aborted,
-            tool_policies=self._tool_policies_for_run(run_id),
-            session_controls=self.session_controls,
-            session_controllers=self._session_controllers_for_run(run_id),
-            agent_controls=self._host.agents,
-            refresh_controls=resources.bind_controls,
-        )
-        resources.tool_calls = coordinator
-        return coordinator
 
     def add_event_sink(
         self,
@@ -855,7 +779,7 @@ class RuntimeService:
                 await self.provider_auth.close()
             except Exception as exc:
                 errors.append(exc)
-        for run_id in tuple(self.driver_execution.resources):
+        for run_id in self.driver_execution.bound_run_ids():
             try:
                 self.driver_execution.release_resources(run_id)
             except Exception as exc:  # noqa: BLE001 - close every owned resource.
@@ -903,7 +827,7 @@ class RuntimeService:
         """Return current directory and active plugin skills for one Host query."""
 
         await self.refresh_skills()
-        await self._synchronize_extensions()
+        await self._host.synchronize()
         if self._host.catalog is None:
             return self.skill_activations.list_for_host(self.skill_activations.base_skills)
         lease = self._host.catalog.snapshot()
@@ -1174,6 +1098,7 @@ class RuntimeService:
         resource_refs: list[str] | tuple[str, ...] | None = None,
         attachments: tuple[InputFile, ...] = (),
         driver_id: str | None = None,
+        on_run_started: Callable[[RunRecord], None] | None = None,
         on_provider_stream_start: Callable[[], None] | None = None,
         on_session_created: Callable[[SessionRecord], None] | None = None,
         on_input_accepted: Callable[[], None] | None = None,
@@ -1229,6 +1154,7 @@ class RuntimeService:
                     incoming.new_run(snapshot.session),
                     incoming,
                     on_input_accepted=on_input_accepted,
+                    on_run_started=on_run_started,
                     on_provider_stream_start=on_provider_stream_start,
                 )
             except InputAlreadyAccepted as conflict:
@@ -1267,6 +1193,7 @@ class RuntimeService:
                         admitted.run,
                         (admitted.item,),
                         initial=admitted,
+                        on_run_started=on_run_started,
                         on_provider_stream_start=on_provider_stream_start,
                     )
                 except QueuedInputSelectionChanged:
@@ -1280,6 +1207,7 @@ class RuntimeService:
             destination,
             request.input_id,
             direct_first=session_id is None,
+            on_run_started=on_run_started,
             on_provider_stream_start=on_provider_stream_start,
         )
         if result is not None:
@@ -1308,6 +1236,7 @@ class RuntimeService:
         initial: PreparedUserInput | None = None,
         reservation: RunReservation | None = None,
         continuation_request: SessionContinuationRequest | None = None,
+        on_run_started: Callable[[RunRecord], None] | None = None,
         on_provider_stream_start: Callable[[], None] | None = None,
         on_input_accepted: Callable[[], None] | None = None,
     ) -> RunResult:
@@ -1337,9 +1266,11 @@ class RuntimeService:
         ) -> tuple[SessionRecord, RunRecord]:
             session = settings.apply(session)
             if initial is not None:
-                run = await self._bind_extension_snapshot(run, initial.take_snapshot())
+                run = await self.driver_execution.bind_start(
+                    run, initial.take_snapshot(), self.run_budget
+                )
             elif run.status == "queued" and run.has_recorded_extension_binding:
-                await self._ensure_extension_snapshot(run)
+                await self.driver_execution.bind_recovery(run)
             else:
                 run = await self._attach_extension_snapshot(run)
             catalog = self.driver_execution.snapshot_for_run(run.run_id)
@@ -1394,6 +1325,8 @@ class RuntimeService:
                     events=input_events,
                 )
 
+            if on_run_started is not None:
+                on_run_started(run)
             await self.event_recorder.publish_committed(committed_events)
             for _ in pending_inputs:
                 if on_input_accepted is not None:
@@ -1480,6 +1413,7 @@ class RuntimeService:
         run_id: str | None = None,
         history_epoch: int | None = None,
         allow_completed: bool = False,
+        on_run_started: Callable[[RunRecord], None] | None = None,
         _continuation_request: SessionContinuationRequest | None = None,
     ) -> RunResult:
         """Resume retained work without adding input or binding a provider route.
@@ -1559,7 +1493,7 @@ class RuntimeService:
                 run = await self._attach_extension_snapshot(run)
             else:
                 run = latest_run
-                await self._ensure_extension_snapshot(run)
+                await self.driver_execution.bind_recovery(run)
                 snapshot = await self.run_recovery.reconcile(
                     snapshot, run_ids=frozenset({run.run_id})
                 )
@@ -1574,6 +1508,8 @@ class RuntimeService:
                 continuation_request=_continuation_request,
             )
             started = True
+            if on_run_started is not None:
+                on_run_started(run)
             await self.event_recorder.publish_committed(committed_events)
             if not fresh and self._host.agents is not None:
                 await self._host.agents.continue_children(run)
@@ -1611,6 +1547,7 @@ class RuntimeService:
         session_input: HostSessionInput | DelegatedTaskInput,
         *,
         reservation: RunReservation | None = None,
+        on_run_started: Callable[[RunRecord], None] | None = None,
     ) -> RunResult:
         """Execute an already durable queued Run with typed input attribution."""
 
@@ -1636,7 +1573,7 @@ class RuntimeService:
                 isinstance(inputs, tuple) and any(item.attachments for item in inputs)
             ):
                 await self.refresh_configuration()
-            await self._synchronize_extensions()
+            await self._host.synchronize()
             snapshot = await run_blocking(self.store.load_runtime_session, run.session_id)
             if (
                 isinstance(session_input, HostSessionInput)
@@ -1651,7 +1588,9 @@ class RuntimeService:
                 raise ValueError("delegated task input must target its child Session")
             if isinstance(inputs, tuple) and inputs[0].driver is not None:
                 run = run.model_copy(update={"driver": inputs[0].driver})
-            return await self._start_inputs(snapshot, run, inputs, reservation=reservation)
+            return await self._start_inputs(
+                snapshot, run, inputs, reservation=reservation, on_run_started=on_run_started
+            )
         except DelegationStartRevoked as exc:
             return await self.abort_run(
                 session_id=run.session_id, run_id=run.run_id, reason=str(exc)
@@ -1660,20 +1599,17 @@ class RuntimeService:
     async def _prepare_request_configuration(self, run: RunRecord) -> RunBudgetPolicy:
         """Publish request settings and persist a changed root budget before preflight."""
         await self.refresh_configuration()
-        policy = self._run_budget_for_run(run)
-        if (
-            self.settings_resolver is not None
-            and self.driver_execution.resources[run.run_id].budget is None
-        ):
+        delegated = self.driver_execution.delegation_budget(run.run_id)
+        if delegated is not None:
+            return delegated
+        policy = self._root_budget_for_run(run)
+        if self.settings_resolver is not None:
             serialized = policy.model_dump(mode="json")
             if run.metadata.get("run_budget") != serialized:
                 await run_blocking(self.run_lifecycle.save_budget, run, serialized)
         return policy
 
-    def _run_budget_for_run(self, run: RunRecord) -> RunBudgetPolicy:
-        resources = self.driver_execution.resources[run.run_id]
-        if resources.budget is not None:
-            return resources.budget
+    def _root_budget_for_run(self, run: RunRecord) -> RunBudgetPolicy:
         if self.settings_resolver is not None:
             return self.run_budget
         return run.budget_policy or self.run_budget
@@ -1863,7 +1799,7 @@ class RuntimeService:
     ) -> RunResult:
         """Submit an attributed extension input through the canonical Run boundary."""
 
-        await self._synchronize_extensions()
+        await self._host.synchronize()
         incoming = IncomingRunInput(
             session_input, self.input_admission.select_driver(session_input.driver_id)
         )
@@ -1884,7 +1820,7 @@ class RuntimeService:
     ) -> RunResult:
         """Durably accept and consume one attributed atomic input unit."""
 
-        await self._synchronize_extensions()
+        await self._host.synchronize()
         snapshot = await run_blocking(self.session_recovery.submission_snapshot, session_id)
         active = maybe_active_run(snapshot.runs, history_epoch=snapshot.session.history_epoch)
         committed, queued = await run_blocking(
@@ -1936,7 +1872,7 @@ class RuntimeService:
     ) -> HostInputReceipt:
         """Durably accept an OURO-owned harness input without awaiting execution."""
 
-        await self._synchronize_extensions()
+        await self._host.synchronize()
         if session_input.resource_refs:
             session = await run_blocking(self.store.load_session_record, session_id)
             await self.input_admission.validate_resources(session, session_input.resource_refs)
@@ -1977,6 +1913,7 @@ class RuntimeService:
         *,
         direct_first: bool = False,
         continuation_request: SessionContinuationRequest | None = None,
+        on_run_started: Callable[[RunRecord], None] | None = None,
         on_provider_stream_start: Callable[[], None] | None = None,
     ) -> RunResult | None:
         while True:
@@ -1999,6 +1936,7 @@ class RuntimeService:
                     pending,
                     direct_first=direct_first and selected,
                     continuation_request=continuation_request,
+                    on_run_started=on_run_started,
                     on_provider_stream_start=on_provider_stream_start if selected else None,
                 )
                 if selected or result.run.status in ACTIVE_RUN_STATUSES:
@@ -2044,32 +1982,44 @@ class RuntimeService:
         session_id: str,
         *,
         history_epoch: int,
+        on_run_started: Callable[[RunRecord], None] | None = None,
         on_provider_stream_start: Callable[[], None] | None = None,
     ) -> RunResult | None:
-        return await self.run_start.consume_pending(
-            session_id,
-            history_epoch=history_epoch,
-            on_provider_stream_start=on_provider_stream_start,
-        )
+        """Execute one current input unit, preserving the native consumption boundary."""
+        while True:
+            pending = await self.run_start.pending_for_start(session_id, history_epoch)
+            if not pending:
+                return None
+            try:
+                return await self._run_queued_inputs(
+                    session_id,
+                    pending,
+                    on_provider_stream_start=on_provider_stream_start,
+                    on_run_started=on_run_started,
+                )
+            except QueuedInputSelectionChanged:
+                continue
 
     async def _run_queued_inputs(
         self,
         session_id: str,
         inputs: list[QueuedInput],
-        on_provider_stream_start: Callable[[], None] | None = None,
         *,
+        on_provider_stream_start: Callable[[], None] | None = None,
+        on_run_started: Callable[[RunRecord], None] | None = None,
         direct_first: bool = False,
         continuation_request: SessionContinuationRequest | None = None,
     ) -> RunResult:
         if any(item.resource_refs or item.attachments for item in inputs):
             await self.refresh_configuration()
-        await self._synchronize_extensions()
+        await self._host.synchronize()
         snapshot = await self._input_target(session_id)
         accepted = tuple(inputs)
         return await self._start_inputs(
             snapshot,
             queued_run(snapshot.session, accepted, direct_first=direct_first),
             accepted,
+            on_run_started=on_run_started,
             continuation_request=continuation_request,
             on_provider_stream_start=on_provider_stream_start,
         )
@@ -2422,8 +2372,8 @@ class RuntimeService:
     ) -> RunResult:
         try:
             if run.status not in TOOL_WAIT_RUN_STATUSES:
-                await self._ensure_extension_snapshot(run)
-            handling = await self._tool_calls_for_run(run.run_id).execute_batch(
+                await self.driver_execution.bind_recovery(run)
+            handling = await self.driver_execution.tool_calls_for_run(run.run_id).execute_batch(
                 session=session,
                 run=run,
                 batch=batch,
@@ -2493,7 +2443,7 @@ class RuntimeService:
         assert checkpoint is not None
         if checkpoint.settlement_plan is None:
             try:
-                await self._ensure_extension_snapshot(run)
+                await self.driver_execution.bind_recovery(run)
             except Exception as exc:  # noqa: BLE001 - keep an unaccepted decision retryable.
                 diagnostic = (
                     f"current environment binding failed for Run {run.run_id}: "
@@ -2507,7 +2457,7 @@ class RuntimeService:
             registry=self._continuations_for_run(run.run_id, active_only=False),
             queue=self.queued_inputs,
             session_controls=self.session_controls,
-            session_controllers=self._session_controllers_for_run(run.run_id),
+            session_controllers=self.driver_execution.session_controllers_for_run(run.run_id),
             usage_service=self.usage,
         ).settle(
             session_id=run.session_id,
@@ -2517,84 +2467,13 @@ class RuntimeService:
 
     def _instructions_for_run(self, run: RunRecord) -> str:
         instructions = [self._skill_instructions_for_run(run.run_id)]
-        agent_prompt = self.driver_execution.resources[run.run_id].agent_prompt
+        agent_prompt = self.driver_execution.agent_prompt(run.run_id)
         if agent_prompt:
             instructions.append(agent_prompt)
         return "\n\n".join(item.strip() for item in instructions if item.strip())
 
-    async def _synchronize_extensions(self) -> None:
-        if self._host.catalog is not None:
-            await self._host.catalog.synchronize()
-
     async def _attach_extension_snapshot(self, run: RunRecord) -> RunRecord:
         await self.refresh_configuration()
-        await self._synchronize_extensions()
+        await self._host.synchronize()
         snapshot = self._host.catalog.snapshot() if self._host.catalog is not None else None
-        return await self._bind_extension_snapshot(run, snapshot)
-
-    async def _bind_extension_snapshot(
-        self,
-        run: RunRecord,
-        snapshot: RuntimeCapabilities | None,
-    ) -> RunRecord:
-        resources = self.driver_execution.resources.get(run.run_id)
-        if resources is None:
-            resources = RunResources()
-            self.driver_execution.resources[run.run_id] = resources
-        resources.bind_snapshot(
-            snapshot, self.tools, lambda: self.driver_execution.active_controllers(run.run_id)
-        )
-        try:
-            session = await run_blocking(self.store.load_session_record, run.session_id)
-            relation = await run_blocking(
-                AgentRecoveryService(self.store).load_run_delegation, session, run
-            )
-            resources.bind_delegation(relation)
-            if snapshot is None:
-                metadata = dict(run.metadata)
-            else:
-                require_available_controls(session.controls, snapshot.session_controllers)
-                metadata = run.metadata_with_extension_binding(
-                    snapshot.catalog_id, snapshot.generation_metadata
-                )
-            if relation is None:
-                metadata.setdefault("run_budget", self.run_budget.model_dump(mode="json"))
-            update: dict[str, object] = {"metadata": metadata}
-            if snapshot is not None:
-                metadata["session_control_snapshot"] = session.controls.run_snapshot(0)
-                resources.controller_ids = frozenset(
-                    activation.controller_id for activation in session.controls.activations
-                )
-                if run.kind == "agent":
-                    update["continuation"] = continuation_checkpoint(
-                        run, snapshot, session.controls
-                    )
-            return run.model_copy(update=update)
-        except BaseException:
-            self.driver_execution.release_resources(run.run_id)
-            raise
-
-    async def _ensure_extension_snapshot(self, run: RunRecord) -> None:
-        resources = self.driver_execution.resources.get(run.run_id)
-        if resources is None:
-            resources = RunResources()
-        session = await run_blocking(self.store.load_session_record, run.session_id)
-        relation = await run_blocking(
-            AgentRecoveryService(self.store).load_run_delegation, session, run
-        )
-        resources.bind_delegation(relation)
-        if run.agent_catalog is not None and self._host.agents is not None:
-            resources.bind_agent_catalog(run.agent_catalog)
-        if resources.snapshot is not None or resources.host_tools is not None:
-            return
-        await self._synchronize_extensions()
-        snapshot = self._host.catalog.snapshot() if self._host.catalog else None
-        resources.bind_snapshot(
-            snapshot, self.tools, lambda: self.driver_execution.active_controllers(run.run_id)
-        )
-        self.driver_execution.resources[run.run_id] = resources
-        try:
-            resources.bind_controls(session.controls)
-        except BaseException:
-            self.driver_execution.release_resources(run.run_id)
-            raise
+        return await self.driver_execution.bind_start(run, snapshot, self.run_budget)

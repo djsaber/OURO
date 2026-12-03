@@ -118,7 +118,7 @@ async def main() -> None:
                     finally:
                         await runtime.run_ownership.release(run.run_id, lock)
                 run = RunRecord(session_id="synthetic", agent_catalog=catalog(1, 20))
-                await runtime._ensure_extension_snapshot(run)
+                await runtime.driver_execution.bind_recovery(run)
 
                 def tool_view(runtime=runtime, run=run):
                     assert (

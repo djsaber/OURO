@@ -9,7 +9,7 @@ from copy import deepcopy
 from dataclasses import asdict
 from typing import Any, Literal
 
-from . import v7 as sdk
+from . import v8 as sdk
 
 
 class WorkerSessionState:

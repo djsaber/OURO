@@ -10,7 +10,7 @@ from ouro.core.interactions import AnswerResolution, ToolInputResolution, Unatte
 from ouro.plugins.harness_calls import bind_context_callback, invoke_plugin_callback
 from ouro.plugins.inprocess.session_controls import from_sdk_control_transitions
 from ouro.plugins.tool_content import from_sdk_content
-from ouro.sdk.plugins import v7 as sdk
+from ouro.sdk.plugins import v8 as sdk
 from ouro.tools import (
     Tool,
     ToolDefinition,

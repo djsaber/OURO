@@ -32,7 +32,7 @@ from ouro.plugins.harness_calls import bind_context_callback, invoke_plugin_call
 from ouro.plugins.inprocess.session_controls import from_sdk_control_transitions
 from ouro.plugins.invocation import plugin_invocation
 from ouro.plugins.registry import PluginCommand, PluginCommandRequest, PluginCommandResult
-from ouro.sdk.plugins import v7 as sdk
+from ouro.sdk.plugins import v8 as sdk
 
 
 def adapt_observer(

@@ -202,7 +202,7 @@ flowchart LR
 | 为当前决策取能力 | 使用当前 Catalog。声明式插件提供资源，进程内 Python 插件在受信的宿主进程运行，worker 通过 stdio JSON-RPC 提供进程故障隔离。宿主权限控制 SDK 服务调用，系统资源权限由操作系统决定。同一响应及其工具使用相应绑定，下一决策可看见新目录。进程间变更按现有同步边界生效。[插件开发约定](../../development/plugin-development.md) · [执行端口](../../../ouro/application/runtime/extensions.py) |
 | 为旧工作取原实现 | 从保存的 `RunDriverBinding` 解析 owner 和依赖，按其精确 release、配置修订和执行契约取得原实现。只要发现相关禁用、原包或修订缺失、闭包变化、gate 撤销、worker 失效或宿主关闭，就按已有错误与清理契约收尾。临时加载不发布全局目录。对照旧 Checkpoint 和已完成工具结果恢复，租约在操作结束时释放。[持久 Driver 身份](../../../ouro/core/run_drivers.py) · [旧 Driver 恢复回归](../../../tests/application/test_driver_contract_loading.py) |
 
-作者使用已有贡献类型时，变更留在插件包。新增框架级贡献时，显式登记其 Manifest、SDK、所支持运行形态的翻译和真正需要它的消费者。保持当前 Plugin API `7.0.0`、worker 协议 `4.0`、Manifest schema `3` 和注册表 schema `4` 所代表的兼容承诺。新实现能用既有注册表和类型化回调表达时，沿用这些机制。[Manifest 与版本](../../../ouro/plugins/manifest.py) · [公开 SDK](../../../ouro/sdk/plugins/v7.py) · [注册表模型](../../../ouro/plugins/models.py)
+作者使用已有贡献类型时，变更留在插件包。新增框架级贡献时，显式登记其 Manifest、SDK、所支持运行形态的翻译和真正需要它的消费者。保持当前 Plugin API `7.0.0`、worker 协议 `4.0`、Manifest schema `3` 和注册表 schema `4` 所代表的兼容承诺。新实现能用既有注册表和类型化回调表达时，沿用这些机制。[Manifest 与版本](https://github.com/djsaber/OURO/blob/771aba9c294e576415e81edecc5eee2275c23e24/ouro/plugins/manifest.py) · [公开 SDK](https://github.com/djsaber/OURO/blob/771aba9c294e576415e81edecc5eee2275c23e24/ouro/sdk/plugins/v7.py) · [注册表模型](https://github.com/djsaber/OURO/blob/771aba9c294e576415e81edecc5eee2275c23e24/ouro/plugins/models.py)
 
 ## 5. 迁移与回退
 

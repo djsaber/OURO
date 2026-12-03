@@ -6,6 +6,7 @@ import json
 import pytest
 
 from ouro.application.contracts.execution import ShutdownPolicy
+from ouro.application.inputs.requests import UserInputRequest
 from ouro.application.runtime.service import RuntimeService
 from ouro.application.sessions.editing import ConsumePendingInputs
 from ouro.application.supervisor import RuntimeSupervisor
@@ -626,6 +627,43 @@ async def test_host_detach_does_not_abort_but_explicit_abort_does(tmp_path) -> N
     assert terminal.status == "aborted"
     assert provider.closed is True
     await supervisor.shutdown()
+
+
+async def test_aborting_accepted_input_survives_another_sessions_projection_failure(
+    tmp_path, monkeypatch
+) -> None:
+    provider = ConcurrencyProvider()
+    runtime = _runtime(tmp_path, provider)
+    supervisor = RuntimeSupervisor(runtime)
+    other = runtime.create_session()
+    failed = []
+
+    def fail_projection(session_id):
+        failed.append(session_id)
+        raise OSError("unavailable activity projection")
+
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(supervisor, "_load_activity", fail_projection)
+            await runtime.event_recorder.publish(
+                session_id=other.session_id,
+                run_id=None,
+                event_type="diagnostic",
+                payload={"code": "test", "severity": "info", "component": "test"},
+            )
+            await runtime.drain_events()
+        assert failed == [other.session_id]
+        accepted = await supervisor.submit_user_input(UserInputRequest(prompt="wait"))
+        assert await asyncio.wait_for(provider.starts.get(), timeout=10) == "wait"
+        session_id = accepted.receipt.session_id
+        target = runtime.store.load_session_record(session_id).active_run_id
+        assert target and supervisor.status(session_id).run_id == target
+        aborted = await asyncio.wait_for(supervisor.abort(session_id), timeout=10)
+        assert aborted.run_id == target and aborted.status == "aborted"
+        assert runtime.store.load_run(session_id, target).status == "aborted"
+    finally:
+        provider.release.set()
+        await supervisor.shutdown()
 
 
 @pytest.mark.asyncio

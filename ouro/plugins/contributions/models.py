@@ -24,7 +24,7 @@ from ouro.skills import SkillMetadata
 from ouro.tools import Tool
 
 if TYPE_CHECKING:
-    from ouro.sdk.plugins import v7 as sdk
+    from ouro.sdk.plugins import v8 as sdk
 
 
 @dataclass(frozen=True)

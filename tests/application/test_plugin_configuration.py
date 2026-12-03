@@ -54,7 +54,7 @@ def _package(root, *, runtime=False, fail_default=False):
     if runtime:
         (root / "echo_plugin.py").write_text(
             """
-from ouro.sdk.plugins.v7 import ContributionSet
+from ouro.sdk.plugins.v8 import ContributionSet
 class Plugin:
     def __init__(self, context): self.context = context
     async def prepare(self):
@@ -199,6 +199,63 @@ async def test_invalid_saved_state_errors_do_not_include_inline_keys(tmp_path):
     with pytest.raises(PluginStateFormatError) as error:
         service.store.read_state()
     assert secret not in str(error.value)
+
+
+@pytest.mark.parametrize("concurrent", ["install", "edit", "enable", "remove"])
+async def test_stored_configuration_competes_only_with_its_target(
+    tmp_path, monkeypatch, concurrent
+):
+    home = tmp_path / "home"
+    _package(tmp_path / "package", runtime=True)
+    editor = PluginService(PluginPackageStore(home))
+    editor.install(tmp_path / "package")
+    view = editor.configuration("dev.ouro.echo")
+    runtime, *_ = _runtime(home)
+    other = PluginService(runtime.store, runtime=runtime)
+    entered, release = asyncio.Event(), threading.Event()
+    loop = asyncio.get_running_loop()
+    save = editor.store.save_stored_configuration
+
+    def during_save(*args):
+        loop.call_soon_threadsafe(entered.set)
+        assert release.wait(30)
+        save(*args)
+
+    monkeypatch.setattr(editor.store, "save_stored_configuration", during_save)
+    pending = asyncio.create_task(
+        editor.configure(view.candidate(values={"count": 4}), request_id="edit")
+    )
+    try:
+        await asyncio.wait_for(entered.wait(), 10)
+        if concurrent == "install":
+            source = tmp_path / "other"
+            source.mkdir()
+            _write_native_plugin(source, plugin_id="dev.ouro.other")
+            other.install(source)
+        elif concurrent == "edit":
+            await other.configure(view.candidate(values={"count": 9}))
+        elif concurrent == "enable":
+            assert (await other.enable(view.plugin_id)).status == "active"
+        else:
+            await other.remove(view.plugin_id)
+        release.set()
+        if concurrent == "install":
+            assert (await pending).outcome == "saved"
+            assert other.configuration(view.plugin_id).values["count"] == 4
+            assert other.show("dev.ouro.other").plugin_id == "dev.ouro.other"
+        else:
+            with pytest.raises(PluginStateConflictError):
+                await pending
+            if concurrent != "remove":
+                assert other.configuration(view.plugin_id).values["count"] == (
+                    9 if concurrent == "edit" else 2
+                )
+        audits = [e for e in editor.store.audit_events() if e.request_id == "edit"]
+        assert len(audits) == int(concurrent == "install")
+    finally:
+        release.set()
+        await asyncio.gather(pending, return_exceptions=True)
+        await runtime.close()
 
 
 async def test_stale_offline_draft_conflicts_even_when_its_values_match_latest(tmp_path):
@@ -393,18 +450,18 @@ async def test_cancel_during_configuration_commit_finishes_publication(
     entered = asyncio.Event()
     release = threading.Event()
     loop = asyncio.get_running_loop()
-    commit = runtime.store.commit_candidate_state
+    write = runtime.store._write_state_unlocked
 
-    def held_commit(expected, candidate):
+    def held_write(state):
         loop.call_soon_threadsafe(entered.set)
         assert release.wait(5), "configuration commit blocked the event loop"
-        return commit(expected, candidate)
+        return write(state)
 
     try:
         if enabled:
             await service.enable(plugin_id)
         view = service.configuration(plugin_id)
-        monkeypatch.setattr(runtime.store, "commit_candidate_state", held_commit)
+        monkeypatch.setattr(runtime.store, "_write_state_unlocked", held_write)
         applying = asyncio.create_task(
             service.configure(view.candidate(values={"count": 71}), request_id="held-save")
         )

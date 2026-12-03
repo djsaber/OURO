@@ -17,7 +17,7 @@ from ouro.plugins.manifest import PLUGIN_API_VERSION, PluginManifest
 from ouro.plugins.models import PluginConfigurationRevision
 
 if TYPE_CHECKING:
-    from ouro.sdk.plugins.v7 import PluginContext
+    from ouro.sdk.plugins.v8 import PluginContext
 
 
 BuiltinPluginFactory = Callable[["PluginContext"], object]

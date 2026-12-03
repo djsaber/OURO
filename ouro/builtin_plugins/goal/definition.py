@@ -23,7 +23,7 @@ GOAL_PLUGIN = BuiltinPluginDefinition(
             "version": "2.2.0",
             "description": "Maintains and advances the latest user-owned Goal.",
             "namespace": "goal",
-            "engines": {"ouro": ">=0.4.0", "plugin_api": "^7.0.0"},
+            "engines": {"ouro": ">=0.4.0", "plugin_api": "^8.0.0"},
             "runtime": {
                 "kind": "python-inprocess",
                 "entrypoint": "goal_plugin:create_plugin",

@@ -119,6 +119,9 @@ class PluginActivationState(OuroModel):
     configuration_revisions: dict[str, PluginConfigurationRevision] = Field(default_factory=dict)
     configuration_revision_by_digest: dict[str, str] = Field(default_factory=dict)
 
+    def is_enabled_for(self, package_digest: str) -> bool:
+        return self.desired_enabled and self.selected_digest == package_digest
+
     def configuration_for(self, package_digest: str) -> PluginConfigurationRevision | None:
         revision_id = self.configuration_revision_by_digest.get(package_digest)
         if revision_id is None:

@@ -16,7 +16,7 @@ for line in sys.stdin:
     method = request.get("method")
     result: dict[str, object] = {}
     if method == "initialize":
-        result = {"protocol_version": "4.0"}
+        result = {"protocol_version": "5.0"}
     elif method == "contributions.prepare":
         result = {
             "tools": {

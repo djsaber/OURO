@@ -42,14 +42,10 @@ class RunStartExecution:
         *,
         store: RunStartReader,
         load_units: Callable[[SessionRecord], Awaitable[list[tuple[QueuedInput, ...]]]],
-        start_queued: Callable[
-            [str, list[QueuedInput], Callable[[], None] | None], Awaitable[RunResult]
-        ],
         finalize: Callable[[RunResult], Awaitable[RunResult]],
     ) -> None:
         self.store = store
         self.load_units = load_units
-        self.start_queued = start_queued
         self.ownership = ownership
         self.recovery = recovery
         self.models = models
@@ -74,33 +70,15 @@ class RunStartExecution:
             compatible_units.append(unit)
         return [item for unit in compatible_units for item in unit]
 
-    async def consume_pending(
-        self,
-        session_id: str,
-        *,
-        history_epoch: int,
-        on_provider_stream_start: Callable[[], None] | None = None,
-    ) -> RunResult | None:
-        """Execute one current input unit, preserving the native consumption boundary."""
-        while True:
-            snapshot = await run_blocking(self.store.load_runtime_session, session_id)
-            if snapshot.session.history_epoch != history_epoch:
-                return None
-            if maybe_active_run(snapshot.runs, history_epoch=history_epoch) is not None:
-                return None
-            if snapshot.pending_continuation is not None:
-                return None
-            pending = await self.next_inputs(snapshot.session)
-            if not pending:
-                return None
-            try:
-                return await self.start_queued(
-                    session_id,
-                    pending,
-                    on_provider_stream_start,
-                )
-            except QueuedInputSelectionChanged:
-                continue
+    async def pending_for_start(self, session_id: str, history_epoch: int) -> list[QueuedInput]:
+        snapshot = await run_blocking(self.store.load_runtime_session, session_id)
+        if (
+            snapshot.session.history_epoch != history_epoch
+            or snapshot.pending_continuation is not None
+            or maybe_active_run(snapshot.runs, history_epoch=history_epoch) is not None
+        ):
+            return []
+        return await self.next_inputs(snapshot.session)
 
     async def execute(
         self,

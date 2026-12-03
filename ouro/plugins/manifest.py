@@ -18,8 +18,8 @@ from ouro.core.tools import (
 )
 from ouro.plugins.semver import SemVer, validate_version_range
 
-PLUGIN_API_VERSION = "7.0.0"
-WORKER_PROTOCOL_VERSION = "4.0"
+PLUGIN_API_VERSION = "8.0.0"
+WORKER_PROTOCOL_VERSION = "5.0"
 
 PluginCapability = Literal[
     "tools",

@@ -456,7 +456,7 @@ async def test_child_outcome_precedes_parent_callback_and_survives_interruption(
                 batch_id=relation.parent_batch_id,
                 tool_call_id=relation.parent_tool_call_id,
             )
-            ensure = app.runtime._ensure_extension_snapshot
+            ensure = app.runtime.driver_execution.bind_recovery
 
             def read_observation():
                 with store.session_mutation(parent.session_id):
@@ -480,14 +480,16 @@ async def test_child_outcome_precedes_parent_callback_and_survives_interruption(
                     await asyncio.Event().wait()
                 raise RuntimeError("parent extension failed after observing child")
 
-            monkeypatch.setattr(app.runtime, "_ensure_extension_snapshot", failing_parent_extension)
+            monkeypatch.setattr(
+                app.runtime.driver_execution, "bind_recovery", failing_parent_extension
+            )
             provider.release[0].set()
             await asyncio.wait_for(scheduled.wait(), 60)
             finished = await asyncio.wait_for(asyncio.shield(receipts[0]), 60)
             assert finished.status == ("failed" if interruption == "error" else "recoverable")
             assert len(observed) == 1
             assert store.load_tool_outcome(parent.session_id, identity, 1) == observed[0]
-            monkeypatch.setattr(app.runtime, "_ensure_extension_snapshot", ensure)
+            monkeypatch.setattr(app.runtime.driver_execution, "bind_recovery", ensure)
             snapshot = await app.runtime.reconcile_execution_session(parent.session_id)
             await app.runtime.run_recovery.reconcile(snapshot)
             state = store.load_tool_call_state(parent.session_id, identity)
@@ -546,7 +548,7 @@ async def test_child_observation_survives_abort_between_resume_read_and_commit(
                 tool_call_id=relation.parent_tool_call_id,
             )
             save = app.runtime.run_lifecycle.save_batch_state
-            ensure = app.runtime._ensure_extension_snapshot
+            ensure = app.runtime.driver_execution.bind_recovery
 
             def held_commit(**kwargs):
                 if kwargs["run"].run_id == identity.run_id and any(
@@ -563,7 +565,7 @@ async def test_child_observation_survives_abort_between_resume_read_and_commit(
                 return await ensure(run)
 
             monkeypatch.setattr(app.runtime.run_lifecycle, "save_batch_state", held_commit)
-            monkeypatch.setattr(app.runtime, "_ensure_extension_snapshot", counted_extension)
+            monkeypatch.setattr(app.runtime.driver_execution, "bind_recovery", counted_extension)
             provider.release[0].set()
             await asyncio.wait_for(entered.wait(), 60)
             await asyncio.wait_for(scheduled.wait(), 60)
@@ -623,7 +625,7 @@ async def test_child_result_is_retained_after_parent_history_is_closed(
                 tool_call_id=relation.parent_tool_call_id,
             )
             record = app.agents._record_wait_result
-            ensure = app.runtime._ensure_extension_snapshot
+            ensure = app.runtime.driver_execution.bind_recovery
 
             def held_record(observed):
                 if observed.delegation_id == relation.delegation_id and observed.result is not None:
@@ -639,7 +641,7 @@ async def test_child_result_is_retained_after_parent_history_is_closed(
                 return await ensure(run)
 
             monkeypatch.setattr(app.agents, "_record_wait_result", held_record)
-            monkeypatch.setattr(app.runtime, "_ensure_extension_snapshot", counted_extension)
+            monkeypatch.setattr(app.runtime.driver_execution, "bind_recovery", counted_extension)
             provider.release[0].set()
             await asyncio.wait_for(entered.wait(), 60)
             assert store.load_tool_outcome(parent.session_id, identity, 1) is None

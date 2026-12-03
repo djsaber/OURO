@@ -81,6 +81,7 @@ from ouro.plugins.manifest import PLUGIN_API_VERSION
 from ouro.plugins.models import (
     BuiltinPluginActivationOverride,
     PluginAuditEvent,
+    PluginConfigurationRevision,
     PluginDiagnostic,
     PluginGenerationRecord,
     PluginStateConflictError,
@@ -98,7 +99,7 @@ from ouro.plugins.services import ServiceEndpoint
 from ouro.plugins.tasks import PluginTaskBinding, bind_plugin_task
 from ouro.plugins.tool_groups import PluginToolGroups, ToolGroupVersion
 from ouro.plugins.worker.instance import WorkerPluginInstance
-from ouro.sdk.plugins.v7 import StopReason
+from ouro.sdk.plugins.v8 import StopReason
 from ouro.skills import SkillMetadata
 from ouro.tools.registry import ToolRegistry
 
@@ -577,6 +578,33 @@ class PluginRuntimeResource:
         if not self._desired_enabled(state, plugin_id):
             return "disabled"
         return await self.activate(plugin_id)
+
+    async def publish_configuration(
+        self,
+        expected: PluginStateDocument,
+        plugin_id: str,
+        digest: str,
+        revision: PluginConfigurationRevision,
+        on_published: Callable[[], None],
+    ) -> None:
+        record = expected.require_plugin(plugin_id)
+        activation = record.activation.model_copy(deep=True)
+        activation.set_configuration(digest, revision)
+        candidate = expected.model_copy(
+            update={
+                "plugins": {
+                    **expected.plugins,
+                    plugin_id: record.model_copy(update={"activation": activation}),
+                }
+            }
+        )
+        await self.apply_candidate_state(
+            expected=expected,
+            candidate=candidate,
+            roots={plugin_id},
+            reason="configure",
+            on_published=on_published,
+        )
 
     async def apply_candidate_state(
         self,

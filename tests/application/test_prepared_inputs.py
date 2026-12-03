@@ -251,5 +251,5 @@ async def test_first_input_acceptance_survives_execution_setup_failure(
     assert resumed.run.origin == "user"
     assert resumed.final_text == repeated.final_text
     assert len(runtime.store.load_runs(identity)) == 1
-    assert not runtime.driver_execution.resources
+    assert not runtime.driver_execution.bound_run_ids()
     await application.close()

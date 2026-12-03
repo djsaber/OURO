@@ -904,7 +904,7 @@ async def test_controller_manages_tool_permissions_and_execution_limits_via_faca
         tools = {item.name: item for item in await controller.tool_configurations()}
         assert tools["Read"].effect == "read_only"
         assert tools["Write"].effect == "state_changing"
-        active_executor = application.runtime._tool_calls_for_run("active").executor
+        active_executor = application.runtime.driver_execution.tool_calls_for_run("active").executor
 
         updated = await controller.set_tool_permission("Write", "deny")
         assert updated is not None and updated.permission_override == "deny"
@@ -1190,7 +1190,7 @@ async def test_controller_installs_and_configures_user_plugin(tmp_path: Path) ->
                 "name": "TUI configuration",
                 "version": "1.0.0",
                 "namespace": "tui_config",
-                "engines": {"ouro": ">=0.4.0", "plugin_api": "^7.0.0"},
+                "engines": {"ouro": ">=0.4.0", "plugin_api": "^8.0.0"},
                 "runtime": {"kind": "declarative"},
                 "contributes": {},
                 "permissions": [],
@@ -1553,7 +1553,7 @@ async def test_controller_skill_catalog_tracks_live_plugin_skills(tmp_path: Path
                 "name": "TUI Skill",
                 "version": "1.0.0",
                 "namespace": "tui_skill",
-                "engines": {"ouro": ">=0.4.0", "plugin_api": "^7.0.0"},
+                "engines": {"ouro": ">=0.4.0", "plugin_api": "^8.0.0"},
                 "runtime": {"kind": "declarative"},
                 "contributes": {"skills": [{"id": "calendar", "path": "./skills/calendar"}]},
                 "permissions": [],

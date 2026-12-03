@@ -133,7 +133,6 @@ class _RunJob:
     cancelled: bool = False
     start_after: asyncio.Event | None = None
     provider_stream_started: asyncio.Event = field(default_factory=asyncio.Event)
-    run_identified: asyncio.Event = field(default_factory=asyncio.Event)
     execution_started: asyncio.Event = field(default_factory=asyncio.Event)
 
 
@@ -274,7 +273,6 @@ class RuntimeSupervisor:
         self.store = runtime.store
         self.inputs = runtime.input_admission
         self.sessions = runtime.sessions
-        self.run_start = runtime.run_start
         self.max_concurrency = max_concurrency
         self._managed_resources = tuple(managed_resources)
         self._started_resources: list[RuntimeManagedResource] = []
@@ -1153,7 +1151,7 @@ class RuntimeSupervisor:
             "waiting_child",
         }:
             if snapshot.run_id is None:
-                await job.run_identified.wait()
+                await job.execution_started.wait()
                 identified = self._snapshots.get(job.handle.handle_id)
                 if identified is None:
                     return await run_blocking(self.status, job.handle.session_id)
@@ -1256,6 +1254,14 @@ class RuntimeSupervisor:
             raise ExceptionGroup("runtime managed resource shutdown failed", close_errors)
 
     async def _execute_job(self, job: _RunJob) -> RunResult | None:
+        def started(run: RunRecord) -> None:
+            current = self._snapshots[job.handle.handle_id]
+            self._snapshots[job.handle.handle_id] = current.model_copy(
+                update={"run_id": run.run_id, "status": "running", "updated_at": utc_now()}
+            )
+            job.history_epoch = run.history_epoch
+            job.execution_started.set()
+
         operation = job.operation
         session_id = job.handle.session_id
         if not isinstance(operation, (_RunInput, ConsumePendingInputs)):
@@ -1266,6 +1272,7 @@ class RuntimeSupervisor:
                     prompt,
                     session_id=session_id,
                     title=title,
+                    on_run_started=started,
                     on_provider_stream_start=job.provider_stream_started.set,
                 )
             case ContinueRun(run_id, history_epoch):
@@ -1273,17 +1280,20 @@ class RuntimeSupervisor:
                     session_id=session_id,
                     run_id=run_id,
                     history_epoch=history_epoch,
+                    on_run_started=started,
                 )
             case _PreparedRun(run, session_input):
                 return await self.runtime.run_prepared(
                     run,
                     session_input,
                     reservation=job.reservation,
+                    on_run_started=started,
                 )
             case ConsumePendingInputs(history_epoch):
-                return await self.run_start.consume_pending(
+                return await self.runtime.run_pending_inputs(
                     session_id,
                     history_epoch=history_epoch,
+                    on_run_started=started,
                     on_provider_stream_start=job.provider_stream_started.set,
                 )
             case _ResolveApproval(run_id, approval_id, approved, reason, arguments_override):
@@ -1391,22 +1401,18 @@ class RuntimeSupervisor:
         if (
             job is not None
             and not job.done.is_set()
-            and (job.history_epoch is None or event.history_epoch >= job.history_epoch)
+            and event.run_id is not None
+            and event.run_id == self._snapshots[job.handle.handle_id].run_id
+            and event.history_epoch == job.history_epoch
         ):
             current = self._snapshots[job.handle.handle_id]
             status = _status_from_event(event, current.status)
             self._snapshots[job.handle.handle_id] = current.model_copy(
                 update={
-                    "run_id": event.run_id,
                     "status": status,
                     "updated_at": utc_now(),
                 }
             )
-            job.run_identified.set()
-            if event.event_type == "run_started" or (
-                event.event_type == "run_status_changed" and event.payload.get("resumed") is True
-            ):
-                job.execution_started.set()
         subscriptions = tuple(self._subscriptions.get(event.session_id, ()))
         stream = self._event_streams.get(event.session_id)
         if stream is not None:
@@ -1546,7 +1552,6 @@ class RuntimeSupervisor:
         if job.reservation is not None:
             await run_blocking(job.reservation.release)
         job.provider_stream_started.set()
-        job.run_identified.set()
         job.execution_started.set()
         self._snapshots[job.handle.handle_id] = snapshot
         current_activity = self._activities.get(job.handle.session_id)

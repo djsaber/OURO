@@ -210,12 +210,11 @@ class NativeRunDriverContext:
             assert self.turn_id is not None
             result = await self._request_tools(
                 ModelToolBatchRequest(
-                    session=self.session,
                     run=self.run,
                     response=response,
                     turn_id=self.turn_id,
                     abort_signal=self.signal,
-                    driver_checkpoint=durable,
+                    checkpoint=durable,
                 )
             )
             return await self._accept_tool_result(result)
@@ -227,7 +226,6 @@ class NativeRunDriverContext:
             await self._release_response()
             result = await self._request_driver_tools(
                 DriverToolBatchRequest(
-                    session=self.session,
                     run=self.run,
                     calls=calls,
                     turn_id=new_id("turn"),

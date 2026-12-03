@@ -24,14 +24,14 @@ from ouro.core.agents import (
     AgentControlResult,
     AgentWaitRequest,
 )
-from ouro.core.base import new_id, utc_now
+from ouro.core.base import utc_now
 from ouro.core.callbacks import CallbackCancelled, run_blocking
 from ouro.core.cancellation import AbortSignal
 from ouro.core.errors import SessionBusyError
 from ouro.core.events import EventRecord
 from ouro.core.harness_calls import HarnessCallSnapshot, HarnessStateChange, accept_state_changes
 from ouro.core.interactions import AnswerResolution, ToolInputResolution, UnattendedResolution
-from ouro.core.messages import MessageRecord, ModelResponseRecord, ProviderContinuationArtifact
+from ouro.core.messages import MessageRecord
 from ouro.core.observers import (
     FrozenJson,
     ToolCallFinishedObservation,
@@ -57,7 +57,7 @@ from ouro.core.tool_batches import (
 )
 from ouro.core.tool_facts import ToolCallIdentity
 from ouro.core.tool_policies import ToolPolicyCall, ToolPolicyMode, ToolPolicyRegistry
-from ouro.core.tool_requests import ToolBatchHandlingResult
+from ouro.core.tool_requests import ModelToolBatchRequest, ToolBatchHandlingResult
 from ouro.core.tools import (
     ToolCallProducer,
     ToolCallRequest,
@@ -244,56 +244,44 @@ class ToolCallCoordinator:
         self.agent_controls = agent_controls
         self.refresh_controls = refresh_controls
 
-    async def handle_batch(
-        self,
-        session: SessionRecord,
-        run: RunRecord,
-        tool_calls: list[ToolCallRequest],
-        *,
-        turn_id: str,
-        assistant_text: str,
-        assistant_reasoning: str,
-        assistant_model_response: ModelResponseRecord | None,
-        assistant_continuation: ProviderContinuationArtifact | None,
-        abort_signal: AbortSignal,
-        driver_checkpoint: DriverCheckpoint | None = None,
+    async def handle_model_batch(
+        self, request: ModelToolBatchRequest, session: SessionRecord
     ) -> ToolBatchHandlingResult:
+        response = request.response
         assistant_message = MessageRecord.text(
             session_id=session.session_id,
-            run_id=run.run_id,
+            run_id=request.run.run_id,
             role="assistant",
-            text=assistant_text,
-            turn_id=turn_id,
+            text=response.text,
+            turn_id=request.turn_id,
         ).model_copy(
             update={
-                "tool_calls": list(tool_calls),
-                "reasoning_content": assistant_reasoning,
-                "model_response": assistant_model_response,
-                "provider_continuation": assistant_continuation,
+                "tool_calls": list(response.tool_calls),
+                "reasoning_content": response.reasoning,
+                "model_response": response.model_response,
+                "provider_continuation": response.continuation,
             }
         )
         batch = ToolCallBatchRecord(
-            batch_id=driver_checkpoint.batch_id
-            if driver_checkpoint is not None
-            else new_id("batch"),
-            turn_id=turn_id,
+            batch_id=request.checkpoint.batch_id,
+            turn_id=request.turn_id,
             assistant_message_id=assistant_message.message_id,
             execution_mode=self.execution_config.mode,
             max_concurrency=self.execution_config.max_concurrency,
-            calls=[ToolBatchCall(request=request) for request in tool_calls],
+            calls=[ToolBatchCall(request=call) for call in response.tool_calls],
         )
         head = batch.head()
         assistant_message.call_refs = tuple(
-            head.identity(run.run_id, request.id)
-            for request in sorted(tool_calls, key=lambda request: request.source_index)
+            head.identity(request.run.run_id, call.id)
+            for call in sorted(response.tool_calls, key=lambda call: call.source_index)
         )
         return await self._handle_batch(
             session=session,
-            run=run,
+            run=request.run,
             batch=batch,
             assistant_message=assistant_message,
-            abort_signal=abort_signal,
-            driver_checkpoint=driver_checkpoint,
+            abort_signal=request.abort_signal,
+            driver_checkpoint=request.checkpoint,
         )
 
     async def handle_driver_batch(
@@ -335,7 +323,7 @@ class ToolCallCoordinator:
         batch: ToolCallBatchRecord,
         assistant_message: MessageRecord | None,
         abort_signal: AbortSignal,
-        driver_checkpoint: DriverCheckpoint | None,
+        driver_checkpoint: DriverCheckpoint,
     ) -> ToolBatchHandlingResult:
         tool_calls = [call.request for call in batch.calls]
         turn_id = batch.turn_id

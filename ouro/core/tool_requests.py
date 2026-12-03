@@ -13,12 +13,11 @@ from ouro.core.tools import ToolCallRequest
 
 @dataclass(frozen=True)
 class ModelToolBatchRequest:
-    session: SessionRecord
     run: RunRecord
     response: ModelExecutionResult
     turn_id: str
     abort_signal: AbortSignal
-    driver_checkpoint: DriverCheckpoint | None = None
+    checkpoint: DriverCheckpoint
 
 
 @dataclass(frozen=True)
@@ -36,7 +35,6 @@ ModelToolBatchRequester = Callable[[ModelToolBatchRequest], Awaitable[ToolBatchH
 
 @dataclass(frozen=True)
 class DriverToolBatchRequest:
-    session: SessionRecord
     run: RunRecord
     calls: tuple[ToolCallRequest, ...]
     turn_id: str

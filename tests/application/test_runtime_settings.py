@@ -345,16 +345,15 @@ async def test_configuration_publication_preserves_other_runs_coordinators(tmp_p
     runtime, _, _ = loop_runtime(tmp_path, lambda *_: None)
     async with runtime:
         await runtime.refresh_configuration()
-        first = runtime._tool_calls_for_run("first")
-        second = runtime._tool_calls_for_run("second")
+        first = runtime.driver_execution.tool_calls_for_run("first")
+        second = runtime.driver_execution.tool_calls_for_run("second")
         PermissionConfigManager(tmp_path).set_tool_mode("ReadChunk", "deny")
         await runtime.refresh_configuration()
-        assert runtime.driver_execution.resources["first"].tool_calls is first
-        assert runtime.driver_execution.resources["second"].tool_calls is second
-        updated = runtime._tool_calls_for_run("first")
+        updated = runtime.driver_execution.tool_calls_for_run("first")
+        assert updated is not first
         assert updated.executor.permission_overrides["ReadChunk"] == "deny"
         assert "ReadChunk" not in second.executor.permission_overrides
-        assert runtime._tool_calls_for_run("first") is updated
+        assert runtime.driver_execution.tool_calls_for_run("first") is updated
 
 
 async def test_unchanged_budget_does_not_write_policy_again(tmp_path, monkeypatch):

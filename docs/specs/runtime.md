@@ -218,7 +218,7 @@ Run 的启动、恢复、完成、失败、暂停、取消意图及终态由 Run
 
 ## Run 进程内资源
 
-`RunDriverExecution` 按 run_id 登记 `RunResources`，绑定决策，并按控制器和委派范围选择工具。
+`RunDriverExecution` 按 run_id 创建、替换和释放 `RunResources`。启动时登记已受理的能力快照，恢复时按原派遣身份加载权限与预算，每次决策按控制器和委派范围选择工具。工具协调器随所属 Run 的能力绑定与配置复用。
 `RunResources` 持有该 Run 的目录租约、控制视图、委派上限、Agent 目录和工具协调器，替换绑定时释放前一份租约。
 持久事实归属 Session、Run、ToolCall 与 Delegation。执行锁和取消信号归属 `RunExecutionOwnership`。
 
@@ -407,6 +407,7 @@ application 的 durable Delegation 编排，core 不递归调用 RuntimeService�
 ## 进程内监督
 
 `RuntimeSupervisor` 在 RuntimeService 外管理跨 Session FIFO 队列、全局并发上限、状态快照和 Host 订阅。
+启动或继续 Run 的事务提交后，执行入口直接把 Run ID 和历史代次交给对应的本地工作。启动提交失败则由工作的终态唤醒等待者。取消直接定位持久 Run，活动投影和订阅可以独立中断与恢复。
 并发上限只约束该 Supervisor 的执行工作，不是跨进程全局配额。
 它不复制本节的 durable Run 状态机。Host detach 只关闭订阅；explicit abort 通过 RuntimeService 提交取消意图并结算；
 shutdown 在有限时间内 wait 或显式 abort。未在超时内完成的 Run 在下次运行或提交所属 Session 时由

@@ -115,7 +115,7 @@ Host 的插件列表、详情和安装版本条目直接返回可选 `icon`：�
 
 ## 4. SDK contribution
 
-in-process 插件只从 `ouro.sdk.plugins.v7` 使用公开类型。factory 接收 `PluginContext` 并返回实现以下生命周期的对象：
+in-process 插件只从 `ouro.sdk.plugins.v8` 使用公开类型。factory 接收 `PluginContext` 并返回实现以下生命周期的对象：
 
 ```python
 class Plugin:
@@ -170,7 +170,7 @@ Host 将新的问题放入 `UserInputUnavailable` 工具结果。缺少无人值
 
 ```python
 from ouro.sdk.plugins.interactions import PlanConfirmationRequest
-from ouro.sdk.plugins.v7 import ToolInputRequest
+from ouro.sdk.plugins.v8 import ToolInputRequest
 
 async def confirm_plan(call):
     return ToolInputRequest(
@@ -192,7 +192,7 @@ TUI 按 `plan_confirmation` 的公开结构提供计划预览与选择，不要�
 在 manifest 的 `contributes.system_prompt_providers` 声明提示词提供方，在 `ContributionSet.system_prompt_providers` 返回同 ID 的 `SystemPromptContribution`。回调接收 Session workspace，返回一份带可选标签的原始正文。
 
 ```python
-from ouro.sdk.plugins.v7 import SystemPromptCall, SystemPromptContribution, SystemPromptFragment
+from ouro.sdk.plugins.v8 import SystemPromptCall, SystemPromptContribution, SystemPromptFragment
 
 def workspace_rules(call: SystemPromptCall) -> SystemPromptFragment:
     return SystemPromptFragment(text="Use project-relative paths.", semantic_tag="workspace-rules")
@@ -205,7 +205,7 @@ rules = SystemPromptContribution(id="workspace-rules", handler=workspace_rules)
 在 `contributes.context_providers` 声明会话观察提供方，用 `ContextContribution` 注册回调。回调可读取 `ContextCall` 的轮次和会话状态。返回单条文本可直接使用字符串，多条观察放入 `ContextOutput.fragments`。片段支持字符串和 `ContextFragment`，默认角色为 `harness`。
 
 ```python
-from ouro.sdk.plugins.v7 import ContextFragment, ContextOutput
+from ouro.sdk.plugins.v8 import ContextFragment, ContextOutput
 
 def plan_context(call):
     return ContextOutput(fragments=(
@@ -306,8 +306,8 @@ Harness 版本、history_epoch 和消息头前置条件处理。
 
 ### 调用内会话状态
 
-Python SDK 入口为 `ouro.sdk.plugins.v7`，当前 Host 的 Plugin API 为 `7.0.0`，worker 使用 protocol `4.0`。
-依赖通用配置契约的插件在 `engines.plugin_api` 声明 `>=7.0.0,<8.0.0`。
+Python SDK 入口为 `ouro.sdk.plugins.v8`，当前 Host 的 Plugin API 为 `8.0.0`，worker 使用 protocol `5.0`。
+依赖通用配置契约的插件在 `engines.plugin_api` 声明 `>=8.0.0,<9.0.0`。
 PluginContext 不提供会话状态写入器。可修改状态的回调使用本次调用的 owner 视图：
 
 ```python
@@ -399,7 +399,7 @@ Builtin definition 以 `contract_version` 声明持久执行兼容性，`release
 ```
 
 ```python
-from ouro.sdk.plugins.v7 import ToolContribution, ToolGroupContribution
+from ouro.sdk.plugins.v8 import ToolContribution, ToolGroupContribution
 
 group = ToolGroupContribution(
     id="sources",
@@ -628,6 +628,8 @@ worker 创建 `models = WorkerModels(peer)`，并把 `"models.output"` 路由注
 Host 校验真实响应句柄与文本，沿用已提交的 assistant 消息和模型元数据；省略句柄会保存 Driver 自己的最终输出。
 句柄不能用于改写模型输出，不能跨调用恢复，也不能在后续模型请求或程序化工具调用后复用。
 
+纯代码 Driver 需要特定用户输入时，可调用提供 `ToolInputRequest` 的工具，按原工具调用身份恢复。独立的用户操作可注册为插件命令。
+
 `context.models.request(prompt=..., tools=...)` 执行一次原生模型请求，Host 在准备上下文时提交待交付的 `steer`。prompt 是本次上下文的临时 Driver 指令，
 `tools=None` 使用当前可用工具，空 tuple 禁用工具，指定名字只选取当前目录的子集。上下文保存、预算、模型路由、
 计数、事件和用量仍由 Host 处理；已完成的无工具模型响应进入 canonical history。
@@ -689,10 +691,10 @@ stdout 污染、未知消息、过大响应、声明不一致和错误 result sh
 worker tool 以 `{"input_request": <任意 JSON 值>}` 返回同一种挂起请求；该字段不能与 `content`、
 `structured`、`resource_refs` 或 `is_error` 同时出现。
 声明 `resumable=true` 的 worker tool 通过 `tool.resume` 接收原请求和 `resolution`；如需在 AFK 下自定义业务迁移，
-还必须在 manifest 中声明 `supports_unattended=true`。Worker protocol `4.0` 只接受 `resolution` 判别联合；出现
+还必须在 manifest 中声明 `supports_unattended=true`。Worker protocol `5.0` 只接受 `resolution` 判别联合；出现
 `answer` 字段时协议校验失败。
-协议 `4.0` 在 `session_controller.call` 输入中提供 `session_kind`，允许 `continuation.call` 输出
-`session_control_transitions`，与 in-process Plugin API `7.0.0` 使用相同状态及结算语义。
+协议 `5.0` 在 `session_controller.call` 输入中提供 `session_kind`，允许 `continuation.call` 输出
+`session_control_transitions`，与 in-process Plugin API `8.0.0` 使用相同状态及结算语义。
 `system_prompt.call` 接收 `call.workspace`，返回含 `text` 和可选 `semantic_tag` 的对象。`context.call` 接收轮次、workspace 和会话状态视图，返回 `fragments`。其中每项可以是字符串，也可以是含 `text`、可选 `role`、`semantic_tag` 和 `revision` 的消息对象。
 
 ## 8. 社区资源导入前审查

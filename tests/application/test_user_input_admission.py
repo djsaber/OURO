@@ -81,7 +81,7 @@ async def test_pending_run_starts_with_two_session_reads(open_input_runtime):
             load_session_record=Mock(wraps=runtime.store.load_session_record),
         )
         runtime.run_start.store = reader
-        result = await runtime.run_start.consume_pending(
+        result = await runtime.run_pending_inputs(
             session.session_id, history_epoch=session.history_epoch
         )
         assert result is not None and result.run.status == "completed"
@@ -304,16 +304,16 @@ async def test_direct_first_input_retry_shares_the_running_owner(tmp_path, backe
         task = asyncio.create_task(runtime.run(request.prompt, **ids))
         try:
             assert await asyncio.wait_for(provider.started.get(), 5) == request.prompt
-            owners = set(runtime.driver_execution.resources)
+            owners = set(runtime.driver_execution.bound_run_ids())
             retry = await runtime.run(request.prompt, **ids)
             assert retry.run.status == "running"
-            assert set(runtime.driver_execution.resources) == owners == {retry.run.run_id}
+            assert set(runtime.driver_execution.bound_run_ids()) == owners == {retry.run.run_id}
             assert provider.active == provider.maximum == 1
         finally:
             provider.release.set()
             completed = await task
         assert completed.run.run_id == retry.run.run_id
-        assert not runtime.driver_execution.resources
+        assert not runtime.driver_execution.bound_run_ids()
 
 
 @pytest.mark.parametrize("backend", ["files", "sqlite"])
@@ -517,7 +517,7 @@ async def test_execution_failure_releases_private_job_and_reports_original_error
     async def fail(*args, **kwargs):
         raise OSError("execution preparation failed")
 
-    monkeypatch.setattr(app.runtime.run_start, "consume_pending", fail)
+    monkeypatch.setattr(app.runtime, "run_pending_inputs", fail)
     try:
         submission = await app.supervisor.submit_user_input(UserInputRequest(prompt="failed job"))
         with pytest.raises(OSError, match="execution preparation failed"):

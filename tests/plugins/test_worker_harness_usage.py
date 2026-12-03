@@ -29,7 +29,7 @@ for line in sys.stdin:
     method = request['method']
     result = {}
     if method == 'initialize':
-        result = {'protocol_version': '4.0'}
+        result = {'protocol_version': '5.0'}
     elif method == 'contributions.prepare':
         result = {'tools': {'echo': {}}, 'session_controllers': ['mode']}
     elif method == 'session_controller.call':

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal, Protocol, cast
 
@@ -36,11 +36,26 @@ class ConfigurationStore(Protocol):
 
     def configuration_schema(self, installed: InstalledPlugin) -> ConfigurationSchema | None: ...
 
-    def commit_candidate_state(
-        self, expected: PluginStateDocument, candidate: PluginStateDocument
-    ) -> PluginStateDocument: ...
+    def save_stored_configuration(
+        self,
+        plugin_id: str,
+        package_digest: str,
+        expected_revision_id: str,
+        revision: PluginConfigurationRevision,
+    ) -> None: ...
 
     def append_audit(self, event: PluginAuditEvent) -> None: ...
+
+
+class ConfigurationPublisher(Protocol):
+    async def publish_configuration(
+        self,
+        expected: PluginStateDocument,
+        plugin_id: str,
+        digest: str,
+        revision: PluginConfigurationRevision,
+        on_published: Callable[[], None],
+    ) -> None: ...
 
 
 class PluginConfigurationValidationError(PluginPackageError):
@@ -74,7 +89,9 @@ class _ConfigurationTarget:
     @property
     def change_scope(self) -> Literal["current_host", "stored"]:
         return (
-            "current_host" if self.selected and self.record.activation.desired_enabled else "stored"
+            "current_host"
+            if self.record.activation.is_enabled_for(self.installed.package_digest)
+            else "stored"
         )
 
     @property
@@ -113,19 +130,16 @@ class _ConfigurationTarget:
 
 
 class PluginConfigurationService:
-    """Accept full, version-bound drafts through the existing activation transaction."""
+    """Save a package-bound draft or publish it to the active host."""
 
     def __init__(
         self,
         store: ConfigurationStore,
-        publish: Callable[
-            [PluginStateDocument, PluginStateDocument, str, Callable[[], None]], Awaitable[None]
-        ]
-        | None,
+        publisher: ConfigurationPublisher | None,
         describe: Callable[[str], tuple[PluginStatus, list[PluginDiagnostic]]],
     ) -> None:
         self.store = store
-        self.publish = publish
+        self.publisher = publisher
         self.describe = describe
 
     def view(self, plugin_id: str, package_digest: str | None = None) -> PluginConfigurationView:
@@ -216,20 +230,14 @@ class PluginConfigurationService:
         outcome: Literal["unchanged", "saved", "published"] = "unchanged"
         changed = revision.revision_id != target.revision.revision_id
         if changed:
-            activation = target.record.activation.model_copy(deep=True)
-            activation.set_configuration(candidate.package_digest, revision)
-            record = target.record.model_copy(update={"activation": activation})
-            state = expected.model_copy(
-                update={"plugins": {**expected.plugins, record.plugin_id: record}}
-            )
             audit = PluginAuditEvent(
                 action="configure",
-                plugin_id=record.plugin_id,
+                plugin_id=candidate.plugin_id,
                 package_digest=candidate.package_digest,
                 request_id=request_id,
             )
             if target.change_scope == "current_host":
-                if self.publish is None:
+                if self.publisher is None:
                     raise RuntimeError(
                         "Cannot apply configuration to an enabled selected plugin "
                         "without its runtime."
@@ -240,14 +248,25 @@ class PluginConfigurationService:
                     outcome = "published"
 
                 try:
-                    await self.publish(expected, state, record.plugin_id, mark_published)
+                    await self.publisher.publish_configuration(
+                        expected,
+                        candidate.plugin_id,
+                        candidate.package_digest,
+                        revision,
+                        mark_published,
+                    )
                 finally:
                     if outcome == "published":
                         await run_blocking(self.store.append_audit, audit)
             else:
 
                 def save() -> None:
-                    self.store.commit_candidate_state(expected, state)
+                    self.store.save_stored_configuration(
+                        candidate.plugin_id,
+                        candidate.package_digest,
+                        candidate.expected_configuration_revision_id,
+                        revision,
+                    )
                     self.store.append_audit(audit)
 
                 await run_blocking(save)

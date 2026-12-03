@@ -98,7 +98,7 @@ async def test_rich_results_survive_execution_storage_replay_and_route_projectio
     reopened = application_at(tmp_path, replay_provider, backend=backend)
     try:
         reopened.runtime.adapter.model.supports_image_input = True
-        lifecycle = reopened.runtime._tool_calls_for_run(result.run.run_id).runs
+        lifecycle = reopened.runtime.driver_execution.tool_calls_for_run(result.run.run_id).runs
         _, _, _, replay, _ = lifecycle.publish_tool_batch(
             session=result.session,
             run=result.run,
