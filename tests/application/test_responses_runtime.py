@@ -140,7 +140,7 @@ async def responses_runtime(tmp_path, monkeypatch, request):
                         effect="read_only",
                         parameters_schema={
                             "type": "object",
-                            "properties": {"round": {"type": "integer"}},
+                            "properties": {"round": {"type": "integer", "minimum": 0}},
                             "required": ["round"],
                         },
                     ),
@@ -351,7 +351,6 @@ async def test_completed_responses_return_bad_tool_frames_to_the_same_run(respon
     build, replies, requests, executions = responses_runtime
     invalid = [
         call(arguments="{"),
-        call(arguments="[]"),
         call(arguments=""),
         call(arguments='{"round": NaN}'),
         call(arguments='{"round": 1e999}'),
@@ -375,10 +374,49 @@ async def test_completed_responses_return_bad_tool_frames_to_the_same_run(respon
         for (previous, _), (current, _) in zip(requests, requests[1:], strict=False):
             assert current["input"][: len(previous["input"])] == previous["input"]
         history = app.runtime.store.load_session(result.session.session_id)
-        assert sum(m.semantic_tag == "model-output-correction" for m in history.messages) == len(
+        assert sum(m.semantic_tag == "tool-calls-rejected" for m in history.messages) == len(
             invalid
         )
         assert [c.id for m in history.messages for c in m.tool_calls] == ["call-3"]
+
+
+async def test_schema_errors_return_individual_results_alongside_a_success(responses_runtime):
+    build, replies, requests, executions = responses_runtime
+    arguments = [[], None, {}, {"round": "3"}, {"round": -1}, {"round": 7}]
+    replies.extend(
+        [
+            terminal([call(i, arguments=json.dumps(args)) for i, args in enumerate(arguments)]),
+            terminal([message("done")]),
+        ]
+    )
+    async with build() as app:
+        await login(app.provider_auth)
+        result = await app.runtime.run("Use the tool.")
+        assert result.run.status == "completed", result.run.error
+        assert executions == [7]
+        history = app.runtime.store.load_session(result.session.session_id)
+        assert [c.arguments for m in history.messages for c in m.tool_calls] == arguments
+        assert all(m.semantic_tag != "tool-calls-rejected" for m in history.messages)
+        results = [m.tool_result for m in history.messages if m.tool_result]
+        assert [(r.tool_call_id, r.is_error) for r in results] == [
+            (f"call-{i}", i < 5) for i in range(6)
+        ]
+        outputs = [i for i in requests[1][0]["input"] if i.get("type") == "function_call_output"]
+        assert [o["call_id"] for o in outputs] == [r.tool_call_id for r in results]
+        assert all("ToolArgumentValidationError" not in o["output"] for o in outputs)
+        for output, expected in zip(
+            outputs,
+            [
+                "expected a JSON object, received an array",
+                "expected a JSON object, received null",
+                "required",
+                "integer",
+                "minimum",
+                "result-7",
+            ],
+            strict=True,
+        ):
+            assert expected in output["output"]
 
 
 async def test_incomplete_tool_response_cannot_execute_and_recovery_uses_completed_history(

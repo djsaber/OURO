@@ -856,7 +856,7 @@ def _overlay_tool_calls(
                 tool_name=call.request.name,
                 status=call.status,
                 source_index=call.request.source_index,
-                arguments=cast("dict[str, JsonValue]", dict(call.request.arguments)),
+                arguments=call.request.named_arguments,
                 result_data=(
                     cast("dict[str, JsonValue]", dict(result.structured))
                     if result is not None

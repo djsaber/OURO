@@ -205,7 +205,7 @@ def _message_to_anthropic(
                         block = {**block, "input": {}}
                     calls.append((call_id, name, block["input"]))
                 content.append(block)
-            if calls != [(call.id, call.name, call.arguments) for call in message.tool_calls]:
+            if calls != [(call.id, call.name, call.named_arguments) for call in message.tool_calls]:
                 raise ValueError("Anthropic continuation does not match tool calls")
             return {"role": role, "content": deepcopy(content)}
     content = _message_content(message, supports_image_input=supports_image_input)
@@ -215,7 +215,7 @@ def _message_to_anthropic(
                 "type": "tool_use",
                 "id": tool_call.id,
                 "name": tool_call.name,
-                "input": tool_call.arguments,
+                "input": tool_call.named_arguments,
             }
             for tool_call in message.tool_calls
         )

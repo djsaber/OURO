@@ -8,7 +8,6 @@ from typing import Literal, Protocol, Self
 from pydantic import ConfigDict, Field, JsonValue, model_validator
 
 from ouro.core.base import OuroModel
-from ouro.core.messages import MessageRecord
 from ouro.core.plugin_contracts import PluginImplementation
 from ouro.core.tools import ToolCallRequest, ToolResult
 
@@ -109,8 +108,6 @@ class RunDriverContext(Protocol):
 
     @property
     def is_aborted(self) -> bool: ...
-
-    async def consume_inputs(self) -> tuple[MessageRecord, ...]: ...
 
     async def request_model(
         self, *, prompt: str = "", tools: tuple[str, ...] | None = None

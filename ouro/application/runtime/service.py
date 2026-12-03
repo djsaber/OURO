@@ -108,7 +108,7 @@ from ouro.core.compaction import (
     CompactionCommandResult,
     CompactionStrategyRegistry,
 )
-from ouro.core.context import ContextBuilder, ContextMetrics, compose_system_prompt
+from ouro.core.context import ContextBuilder, ContextMetrics, ContextView, compose_system_prompt
 from ouro.core.context_providers import ContextProviderRegistry, RequestProviders
 from ouro.core.continuations import RunContinuationRegistry
 from ouro.core.errors import (
@@ -359,12 +359,7 @@ class RuntimeService:
             refresh_skills=self.refresh_skills,
             permissions=lambda: (self._permission_overrides, self._plugin_permission_overrides),
             model_ports=ModelRequestPorts(
-                prepare_context=lambda *, run, **kwargs: self.context_compaction.prepare(
-                    run=run,
-                    strategies=self._compaction_for_run(run.run_id),
-                    skill_instructions=self._instructions_for_run(run),
-                    **kwargs,
-                ),
+                prepare_context=self._prepare_model_context,
                 record_settlement=self.context_preparation.record_request_settlement,
                 append_draft=store.append_response_draft,
                 record_retry=store.record_request_retry,
@@ -378,7 +373,7 @@ class RuntimeService:
             budget_for_run=self._run_budget_for_run,
             tool_calls_for_run=self._tool_calls_for_run,
             refresh_configuration=self.refresh_configuration,
-            consume_inputs=self._consume_driver_inputs,
+            has_pending_steering=self.queued_inputs.has_pending_steering,
             evaluate_completion=self._evaluate_turn_completion,
             default_workspace=self.default_workspace,
         )
@@ -421,7 +416,7 @@ class RuntimeService:
             self.session_models,
             self.driver_execution,
             store=store,
-            load_units=self._queued_input_units,
+            load_units=self._queued_run_units,
             start_queued=self._run_queued_inputs,
             finalize=self.run_completion.finish,
         )
@@ -918,7 +913,7 @@ class RuntimeService:
             lease.close()
 
     def pending_user_inputs(self, session_id: str) -> tuple[QueuedUserInputView, ...]:
-        """Return direct user inputs still waiting at a Run or model-turn boundary."""
+        """Return direct user inputs queued for this Session."""
 
         with self.store.session_read(session_id):
             session = self.store.load_session_record(session_id)
@@ -2079,13 +2074,16 @@ class RuntimeService:
             on_provider_stream_start=on_provider_stream_start,
         )
 
+    async def _queued_run_units(self, session: SessionRecord) -> list[tuple[QueuedInput, ...]]:
+        if session.pending_input_ids:
+            await self.refresh_configuration()
+        return await self._queued_input_units(session)
+
     async def _queued_input_units(
         self, session: SessionRecord, *, mode: QueuedInputMode | None = None
     ) -> list[tuple[QueuedInput, ...]]:
-        """Bind the consumption policy once for a nonempty queue selection."""
         if not session.pending_input_ids:
             return []
-        await self.refresh_configuration()
         return await run_blocking(
             self.queued_inputs.eligible_units_session,
             session,
@@ -2093,38 +2091,43 @@ class RuntimeService:
             limit=1 if self.queued_input_config.consumption_mode == "one_by_one" else None,
         )
 
-    async def _consume_driver_inputs(self, run: RunRecord, turn_id: str) -> list[MessageRecord]:
-        session = await run_blocking(self.store.load_session_record, run.session_id)
+    async def _prepare_model_context(
+        self,
+        *,
+        session: SessionRecord,
+        run: RunRecord,
+        tools: list[ToolDefinition],
+        model_round: int,
+        turn_id: str,
+        abort_signal: AbortSignal,
+        adapter: RuntimeAdapter,
+        prompt: str = "",
+    ) -> ContextView:
         units = await self._queued_input_units(session, mode="steer")
-        eligible = [item for unit in units for item in unit]
-        if not eligible:
-            return []
-
-        current = self._host.catalog.snapshot() if self._host.catalog else None
-        try:
+        if units:
             await self.input_admission.evaluate_policies(
                 session=session,
                 run=run,
-                inputs=eligible,
-                catalog=current or self.driver_execution.snapshot_for_run(run.run_id),
+                inputs=[item for unit in units for item in unit],
+                catalog=self.driver_execution.snapshot_for_run(run.run_id),
             )
-        finally:
-            if current is not None:
-                current.close()
-
-        appended: list[MessageRecord] = []
-        for unit in units:
-            consumed, events = await run_blocking(
-                self._consume_queued_turn_inputs,
-                run=run,
-                inputs=unit,
-                turn_id=turn_id,
-            )
-            if not consumed:
-                continue
-            appended.extend(consumed)
-            await self.event_recorder.publish_committed(events)
-        return appended
+            for unit in units:
+                events = await run_blocking(
+                    self._consume_queued_turn_inputs, run=run, inputs=unit, turn_id=turn_id
+                )
+                await self.event_recorder.publish_committed(events)
+        return await self.context_compaction.prepare(
+            session=session,
+            run=run,
+            tools=tools,
+            model_round=model_round,
+            turn_id=turn_id,
+            abort_signal=abort_signal,
+            adapter=adapter,
+            strategies=self._compaction_for_run(run.run_id),
+            skill_instructions=self._instructions_for_run(run),
+            prompt=prompt,
+        )
 
     async def _evaluate_turn_completion(
         self,
@@ -2352,24 +2355,23 @@ class RuntimeService:
         run: RunRecord,
         inputs: tuple[QueuedInput, ...],
         turn_id: str,
-    ) -> tuple[list[MessageRecord], tuple[EventRecord, ...]]:
+    ) -> tuple[EventRecord, ...]:
         """Consume one complete unit and its queue identities in one durable decision."""
 
         with self.store.session_mutation(run.session_id):
             latest = self.store.load_session_record(run.session_id)
             if not self.queued_inputs.matches_pending(latest, inputs):
-                return [], ()
+                return ()
             messages, input_events = self._prepare_input_messages(
                 session=latest, run=run, inputs=inputs, is_queued=True, turn_id=turn_id
             )
-            events = self.run_lifecycle.append_messages(
+            return self.run_lifecycle.append_messages(
                 session=latest,
                 run=run,
                 messages=messages,
                 consumed_inputs=tuple(item.queue_id for item in inputs),
                 events=input_events,
             )
-            return messages, events
 
     async def approve_tool(
         self,
@@ -2467,7 +2469,6 @@ class RuntimeService:
             abort_signal=signal,
             adapter=active_adapter,
             resuming_driver=True,
-            resume_turn_id=batch.turn_id,
         )
 
     async def _settle_run_continuation(

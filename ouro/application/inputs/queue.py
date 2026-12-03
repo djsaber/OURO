@@ -118,6 +118,17 @@ class PendingInputs:
             session = self.store.load_session_record(session.session_id)
             return list(islice(self._eligible_items(session, mode=mode), limit))
 
+    def has_pending_steering(self, session_id: str) -> bool:
+        with self.store.session_read(session_id):
+            session = self.store.load_session_record(session_id)
+            states = (
+                self._pending_state(session, input_id) for input_id in session.pending_input_ids
+            )
+            return any(
+                state.mode == "steer" and state.valid_in_history(session.history_epoch)
+                for state in states
+            )
+
     def bound_drivers(self, session: SessionRecord) -> tuple[RunDriverBinding, ...]:
         return tuple(
             item.driver for item in self.eligible_session(session) if item.driver is not None

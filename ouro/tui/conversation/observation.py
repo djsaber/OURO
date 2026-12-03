@@ -119,7 +119,7 @@ async def present_committed_messages(
                             tool_name=call.name,
                             status="planned",
                             source_index=call.source_index,
-                            arguments=call.arguments,
+                            arguments=call.named_arguments,
                             requested_at=message.created_at,
                         )
                         for call in message.tool_calls

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import sys
 from collections.abc import AsyncIterator, Mapping
 from typing import Any
 
@@ -151,9 +150,8 @@ async def test_messages_requires_output_limit_before_transport() -> None:
     [
         "",
         '{"text":"line\nbreak"}',
-        "[" * sys.getrecursionlimit() + "0" + "]" * sys.getrecursionlimit(),
     ],
-    ids=["empty", "invalid-json", "unrepresentable-nesting"],
+    ids=["empty", "invalid-json"],
 )
 async def test_invalid_tool_json_reaches_core_with_completion_and_usage(arguments: str) -> None:
     transport = FakeStreamingTransport(

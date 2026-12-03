@@ -14,7 +14,6 @@ from ouro.core.adapter import RuntimeAdapter
 from ouro.core.callbacks import run_blocking
 from ouro.core.cancellation import AbortSignal
 from ouro.core.inner_loop import InnerAgentLoop
-from ouro.core.messages import MessageRecord
 from ouro.core.redaction import redact_text
 from ouro.core.results import RunResult
 from ouro.core.run_budget import RunBudgetPolicy
@@ -48,7 +47,7 @@ class RunDriverExecution:
     budget_for_run: Callable[[RunRecord], RunBudgetPolicy]
     tool_calls_for_run: Callable[[str], ToolCallCoordinator]
     refresh_configuration: Callable[[], Awaitable[None]]
-    consume_inputs: Callable[[RunRecord, str], Awaitable[list[MessageRecord]]]
+    has_pending_steering: Callable[[str], bool]
     evaluate_completion: Callable[..., Awaitable[TurnPolicyEvaluation]]
     default_workspace: str | None
     resources: dict[str, RunResources] = field(default_factory=dict, init=False)
@@ -150,7 +149,6 @@ class RunDriverExecution:
         abort_signal: AbortSignal,
         on_provider_stream_start: Callable[[], None] | None = None,
         resuming_driver: bool = False,
-        resume_turn_id: str | None = None,
     ) -> RunResult:
         extensions = self.host.catalog
         try:
@@ -169,13 +167,11 @@ class RunDriverExecution:
                 request_model=model_requests.execute,
                 request_tools=self.request_model_tools,
                 request_driver_tools=self.request_driver_tools,
-                consume_inputs=self.consume_inputs,
                 runs=self.runs,
                 workspace=session.workspace or self.default_workspace,
-                resume_turn_id=resume_turn_id,
             )
             if run.driver.is_default:
-                driver = InnerAgentLoop(turns=NativeRunTurns(context, self.evaluate_completion))
+                driver = InnerAgentLoop(lambda response_id: self.may_finish(context, response_id))
                 scope = (
                     extensions.driver_scope(context) if extensions is not None else nullcontext()
                 )
@@ -233,23 +229,7 @@ class RunDriverExecution:
             driver_checkpoint=request.driver_checkpoint,
         )
 
-
-class NativeRunTurns:
-    """Default-loop turn semantics over the same native Driver execution state."""
-
-    def __init__(
-        self,
-        context: NativeRunDriverContext,
-        evaluate_completion: Callable[..., Awaitable[TurnPolicyEvaluation]],
-    ) -> None:
-        self.context = context
-        self.evaluate_completion = evaluate_completion
-
-    async def consume_inputs(self) -> bool:
-        return bool(await self.context.consume_inputs())
-
-    async def may_finish(self, response_id: str) -> bool:
-        context = self.context
+    async def may_finish(self, context: NativeRunDriverContext, response_id: str) -> bool:
         response = context.model_response(response_id)
         try:
             completion = await self.evaluate_completion(
@@ -266,4 +246,4 @@ class NativeRunTurns:
         if completion.should_continue:
             context.final_text = ""
             return False
-        return True
+        return not await run_blocking(self.has_pending_steering, context.session_id)

@@ -80,7 +80,7 @@ Builtin 必须匹配当前应用提供的发布契约。装载使用当前插件
 选择算法，完整实现契约随排队输入保存；消费时据此创建 Run。升级不改变已接受输入的 Driver 或依赖，排队引用也
 参与包保留检查。`steer` 不能选择 Driver。原子输入 batch 必须选择同一 Driver，`all_at_once` 不合并不同契约。
 Host 输入的相同 queue ID 重试复用已接受回执，不重新选版；已有 Run 的 Driver 不能由后续输入改变。
-自定义 Driver 使用原生模型请求、工具批次、输入交付和 Agent 控制端口，计数、用量、上下文、工具权限和审批由 Host 执行。
+自定义 Driver 使用原生模型请求、工具批次和 Agent 控制端口，计数、用量、上下文、工具权限和审批由 Host 执行。
 模型请求执行原生模型预算；Agent 控制保留共享预算与 Delegation 约束。
 Driver 的完成意图由 Host 写入终态；默认算法的 turn policy 不自动作用于自定义算法。
 
@@ -92,20 +92,11 @@ assistant 重试按 Run/turn 点查已提交回包。Runtime 执行快照只含 
 显式对话续跑候选通过执行头和待处理 Run 查询定位；Agent 预算读取原始账本汇总和窄 Run 计数，
 不扫描历史 Run 正文。当前 Run 的观察快照由 Call、Draft 和请求头构造，具体契约见
 [会话观察](session-observation.md)和[用量与计费](usage-and-billing.md)。
-默认算法和插件算法均以 `RunDriverHandler` 调用同一 `NativeRunDriverContext`。默认算法在模型轮次和工具批次
-后检查插入输入，并在无工具响应后评估 turn policy；完成策略由 `NativeRunTurns` 接入。
+默认 Driver 和插件 Driver 通过同一套原生端口请求模型和执行工具。Host 在模型请求通过预算检查后，
+按队列配置选取待交付的 `steer`，校验输入策略并提交消息，再构建该次请求的上下文。工具执行、审批和恢复期间到达的输入保留在队列中。
 
-`steer` 由 Host 的原生输入边界交付给当前 Run。每次模型决策前，Host 消费待交付输入并将消息纳入该次上下文。
-SDK `context.inputs.consume()` 允许算法显式声明一个安全决策边界，返回已提交的 `RunInput` 视图；
-算法可以在模型、工具或普通插件服务之间读取输入，不要求实现默认循环。显式消费后紧接的模型请求不再消费额外单元；
-后续模型或工具操作结算后重新开放隐式边界。再次显式调用表示算法主动开始另一个决策边界。
-交付遵循 `one_by_one`／`all_at_once` 和原子 batch 的队列规则，保留 Prompt Policy、来源、媒体及资源引用，
-不消费 `follow_up`。返回视图与 Host 记录分离，修改视图不改写历史。输入读取只加载 Session 队列元数据，不重复读取完整历史。
-
-模型提出工具后，Driver 可以先读取 steering，再决定是否执行提议。转向新的模型请求、程序化工具调用或自己的最终答复时，
-Host 关闭原请求，在历史中用 `model-tools-skipped` 标明哪些工具未执行。原句柄随之失效。
-原生工具已开始执行或正在等待审批时，steering 保留在持久队列，待结果提交后交付给同一 Run。取消或策略拒绝不提前移除未交付输入。
-自定义算法负责决定何时完成；没有进一步安全决策边界的剩余输入依照排队输入终结规则处理，Host 不擅自重跑算法。
+默认 Driver 执行模型提出的工具批次。收到无工具响应时，它评估 turn policy；若策略允许完成且仍有待交付的 `steer`，
+则在同一 Run 发起下一次模型请求。插件 Driver 自行决定何时请求模型和结束 Run。
 
 `DriverFinished(text, response_id=...)` 可以选定当前已保存的无工具模型响应作为最终答复。Host 校验句柄和文本，
 保留原消息的推理、路由、时间和 Provider continuation，不重复写入 assistant 消息。省略句柄时，文本作为 Driver
@@ -197,7 +188,7 @@ application 用例负责取得 mutation lock 并准备业务字段。预留与�
 - `turn_id` 只能出现在拥有 `run_id` 的消息上。
 - 工具身份与思考续接状态不得写入 `metadata`。
 - durable input queue 把单条输入或非空有序 `SessionInputBatch` 视为消费单位；逐条消费配置不能拆分 batch，组内
-  canonical messages 必须属于同一 Run 或同一安全 turn 边界。
+  canonical messages 在同一次 Run 启动或模型请求准备时提交。
 
 ## 运行流程
 
@@ -213,7 +204,7 @@ application 用例负责取得 mutation lock 并准备业务字段。预留与�
    `done` 后完整工具调用交给 `ToolCallCoordinator`，正式消息与请求响应关闭和 Draft 清理同提交。
 8. waiting 状态通过 approve/reject/AskUser 或 child 结果恢复同一 Run。省略审批 ID 时，命令选定收到时的待审批项。等待执行锁期间，该项已裁决或提问批次已更新时，迟到的决定失败，当前等待保留。
 9. Run 退出执行时释放执行许可和环境绑定；终态清理 Observer 隔离状态，已投递的观察任务独立完成收尾。
-10. 在 model turn 边界消费 steer 输入；Run 结清并释放 session run lock 后通知会话调度，后续输入按当前队列事实取得执行机会。
+10. Run 结清并释放 session run lock 后通知会话调度，后续输入按当前队列事实取得执行机会。
 
 `RunResult` 仅包含 Session/Run、最终文本、原始用量摘要、错误码与 `had_tool_error`。它描述本次调用，
 不持有整 Run 的 events、tool_results 或 usage IDs，也没有隐式加载这些历史的属性。
@@ -256,7 +247,7 @@ Session 继续的整体前提。持久 ToolInvocation、控制 activation 和 De
 
 - `RunDriverContext.request_model` 返回本次真实模型响应及句柄。
 - `RunDriverContext.execute_model_tools` 使用句柄执行原生批次；进入等待时算法返回 `DriverSuspended`。
-- `DefaultRunTurns` 提供插入输入消费与完成策略；`NativeRunTurns` 将其连接到原生会话状态。
+- 应用层判断无工具响应能否结束 Run。
 - `DriverFinished` 表达完成意图，`NativeRunDriverContext` 统一管理完成、失败、暂停、取消和 checkpoint 消费。
 
 `RunModelRequests` 属于 Application，先检查本 Run 与共享预算，再向 Run 执行器取得本次决策的能力。
@@ -283,8 +274,8 @@ Session 继续的整体前提。持久 ToolInvocation、控制 activation 和 De
 `RuntimeSettingsResolver` 负责本地运行设置的读取、校验和文件标识缓存，消费方不访问配置文件。
 `RuntimeService.refresh_configuration` 发布完整的有效设置；模型请求通过 `ModelRequestPorts.prepare_configuration`
 在预算检查前准备配置，返回本次有效 Run 预算。预算拒绝的请求不绑定能力、不构建上下文。
-工具批次、非空队列消费和首次运行绑定各自在自己的消费边界获取设置，复用同一读取与发布机制；
-不同操作的生命周期不合并。进行中的压缩保留独立快照，工具执行器在后续使用时按需更新。
+模型请求准备上下文时，按已发布的队列配置选择 `steer`。从非空队列启动 Run、执行工具批次和首次绑定 Run 都在各自的入口刷新配置。
+进行中的压缩保留独立快照，工具执行器在后续使用时按需更新。
 刷新机制不主动执行请求、不遍历活动 Run，也不接管插件或连接生命周期。各配置的生效时机见[配置指南](../guides/configuration.md#配置生效边界)。
 
 ## Provider 流契约
@@ -310,15 +301,18 @@ Session 继续的整体前提。持久 ToolInvocation、控制 activation 和 De
   字符串按原样追加，可与身份同片到达。完成时若从未收到参数文本，沿用空对象 `{}`；若收到过文本，则解析拼接结果，
   包括显式空串。空串后续补齐为合法 JSON 对象时，调用有效。
 - `RunModelRequests` 按到达顺序发布 `model_tool_call_delta`。Core 执行器按工具 index 追加分片，
-  完成时一次拼接参数并校验调用身份。参数 JSON 必须是键唯一、数值有限的对象，同批调用标识必须唯一。
+  完成时一次拼接并解析参数 JSON。对象的键必须唯一，数值必须有限，同批调用标识必须唯一。
 - 完成事件的用量记录先于输出可用性判断。输出长度受限、过滤或不完整时，不执行工具片段，不保留可重放 continuation。
 - 正常结束的模型响应可能包含非法参数 JSON、缺失或重复的调用标识、缺失的工具名，或缺少结束原因所声明的调用。
   这些问题产生 `ModelOutputRejected`，携带本次原因和错误码，整批工具均未执行。
-  Driver 显式指定本次请求的工具集合时，集合外的提议也按整批拒绝。使用默认目录时，查无此工具或实际参数不符合 schema 均按调用返回工具错误。
+  Driver 显式指定本次请求的工具集合时，集合外的提议也按整批拒绝。
+- 对已解析的调用，工具执行入口逐个校验。参数顶层必须是对象，字段和取值须符合工具 schema。
+  参数错误或查无工具时，仅对应的调用返回错误 `tool_result`，同批其他调用继续执行。
 - 每次原生模型请求只生成一次。默认 Driver 将拒绝事实交给下一轮模型决策。插件 Driver 可捕获 SDK 同名异常，自行选择下一步。
   新请求遵循同一套用户预算、计费和取消规则，拥有独立的 turn 和 request 身份。
 - Host 在一次 SessionCommit 中关闭失败请求、清理 Draft 并追加 `role=harness`、
-  `semantic_tag=model-output-correction` 的消息。正文说明整批未执行、具体错误，以及参数解析失败时最多 1024 字符的诊断片段。
+  `semantic_tag=tool-calls-rejected` 的消息。正文说明上一条回复中的工具均未执行及拒绝原因。调用格式错误按回复中的调用顺序定位；
+  JSON 语法错误标明行、列，并附最多 1024 字符的参数片段。工具选择错误列出不可用和可用的工具名。
 - 纠错消息持久保留，成功后不删除；既有历史消息不修改。失败正文、推理和首个非法调用的诊断保存在该消息 metadata，
   不参与 Provider 投影。请求消息前缀在上下文配置稳定且未触发正常压缩时保持一致；纠错不引入专用历史重写。
 - Provider 可在普通回答或工具调用响应中产生一个 `continuation` 事件；执行器只接受一个类型化 artifact，
@@ -345,7 +339,7 @@ Session 继续的整体前提。持久 ToolInvocation、控制 activation 和 De
 输入提供方分别声明这些字段。队列按交付模式消费输入。
 
 - `follow_up`：当前 Run 完整结束后交付，每次消费创建一个后续 Run；
-- `steer`：当前 model turn 完整结束后交付，作为同一 Run 下一轮模型请求的新 canonical 消息。
+- `steer`：当前 Run 准备下一次模型请求时交付。
 
 交付模式只决定消费位置，不决定内容类型。用户消息可组合正文、技能引用、上传附件与原文件引用，也可仅包含引用或附件。
 空闲会话在 Run 边界消费待处理输入，包括尚未交付的 steer。用户输入通过同一接受入口固定技能指令和文件身份；
@@ -369,11 +363,9 @@ role 不改变 producer provenance，也不授予直接用户权限。Host 和�
 插件来源缺少完整执行归属、delegation 来源缺少 relation identity，或缺少消息三维契约字段的持久化项均明确报错，
 不在查询中移除、不按来源或历史默认值补全。
 
-默认 Driver 在接受模型工具提议前读取 steer。有新指示时，下一轮模型同时看到这条指示和原提议未执行的事实。
-已接受的工具请求及其结果构成完整帧，此后到达的 steer 在结果提交后交付。`queued_inputs.consumption_mode` 决定每个
-消费边界只取一条（`one_by_one`）或取出当时全部符合交付时机的消息（`all_at_once`）。过滤不同交付模式时，
-符合条件的消息保持原始入队顺序；较早的 follow-up 不阻塞较晚 steer 在 turn 边界生效。逐条选择只读取首个完整消费单位，
-提交时只复核本次选中的输入身份与状态，不重复加载队列中其他输入正文。
+`queued_inputs.consumption_mode` 决定每次读取首个符合条件的完整输入单位（`one_by_one`）或全部符合条件的单位（`all_at_once`）。
+符合条件的消息保持入队顺序，较早的 follow-up 不阻塞较晚的 steer 进入当前 Run 的下一次模型请求。
+提交时只复核选中的输入身份与状态。
 Run 边界的合批要求 Driver 绑定与输入策略检查状态一致，不按技能、文件或正文区分。
 每份输入保留自己的身份和消息关系；合批不拼接用户正文，也不拆分一份输入中的引用或附件。
 

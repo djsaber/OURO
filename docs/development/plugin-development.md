@@ -623,18 +623,12 @@ worker 创建 `models = WorkerModels(peer)`，并把 `"models.output"` 路由注
 `contributes.run_drivers` 声明 Driver id，并申请 `sessions.write` 权限。插件通过
 `RunDriverContribution(id, handler)` 注册普通 async 函数，参数为 `RunDriverContext` 和可选 `DriverResume`。
 
-算法可以 `await context.inputs.consume()` 在安全决策边界接收 steering。返回 `RunInput` 包含 `message_id`、
-`role`、JSON 内容块 `content`、`semantic_tag`、来源 `metadata` 和 `resource_refs`；`text` 提取其中的文本块。
-这些是已经提交的消息副本，修改它们不会改变 Host 历史。模型请求前会自动交付待处理 steering；若算法刚显式读取过，
-紧接的模型请求使用该次输入集合。纯代码／服务算法可再次显式读取以开始下一次决策，不依赖固定模型循环。
-存在未处理的模型工具响应时须先执行并结算该批次；不能把输入插入工具请求与结果之间。
-队列、策略和恢复语义以[运行时规格](../specs/runtime.md#run-driver-与原生端口)为准。
 函数返回 `DriverFinished(text)` 或 `DriverSuspended()`，不直接修改 Run、Store 或执行所有权。
 直接采用当前模型响应作为最终答复时，返回 `DriverFinished(response.text, response_id=response.response_id)`。
 Host 校验真实响应句柄与文本，沿用已提交的 assistant 消息和模型元数据；省略句柄会保存 Driver 自己的最终输出。
 句柄不能用于改写模型输出，不能跨调用恢复，也不能在后续模型请求或程序化工具调用后复用。
 
-`context.models.request(prompt=..., tools=...)` 执行一次原生模型请求。prompt 是本次上下文的临时 Driver 指令，
+`context.models.request(prompt=..., tools=...)` 执行一次原生模型请求，Host 在准备上下文时提交待交付的 `steer`。prompt 是本次上下文的临时 Driver 指令，
 `tools=None` 使用当前可用工具，空 tuple 禁用工具，指定名字只选取当前目录的子集。上下文保存、预算、模型路由、
 计数、事件和用量仍由 Host 处理；已完成的无工具模型响应进入 canonical history。
 
@@ -644,8 +638,7 @@ Host 校验真实响应句柄与文本，沿用已提交的 assistant 消息和�
 
 `context.tools.execute((RunToolCall(name, arguments), ...), checkpoint=...)` 发起程序化工具批次。
 Host 分配调用 ID、按当前决策目录绑定执行契约，并记录 Driver 来源。调用不会伪造模型工具请求或增加模型计数；
-结果由 Provider 按来源投影并应用媒体支持策略。Driver 可以先读取 steering，再选择执行模型提议、调用其他工具、
-发起新模型请求或直接给出答复。改用其他行动时，Host 记录原提议未执行并关闭其句柄。
+结果由 Provider 按来源投影并应用媒体支持策略。
 
 `context.agents.spawn((AgentTask(agent_id, task, description), ...), checkpoint=...)` 使用原生 Agent
 目录、权限与共享预算。`AgentTask` 支持 `nickname`、`execution_mode`（默认 `sync`）和 `resource_refs`。

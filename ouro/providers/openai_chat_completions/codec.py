@@ -178,7 +178,7 @@ def _tool_call_message_to_chat_completions(tool_call: object) -> dict[str, Any]:
             "type": "function",
             "function": {"name": "", "arguments": "{}"},
         }
-    arguments = tool_call.get("arguments") or {}
+    arguments = tool_call.get("arguments", {})
     return {
         "id": str(tool_call.get("id") or ""),
         "type": "function",

@@ -37,7 +37,7 @@ def model_completion_failure(
         )
     if completion.finish_reason == "tool_call" and not has_tool_calls:
         return ModelCompletionFailure(
-            "model_missing_tool_call", "provider indicated a tool call but returned no tool call"
+            "model_missing_tool_call", "The reply indicated a tool call but included none."
         )
     if has_text or has_tool_calls:
         return None

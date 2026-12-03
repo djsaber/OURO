@@ -48,9 +48,8 @@ class SteeringProvider:
 
 @pytest.mark.parametrize("kind", ["python-inprocess", "worker"])
 @pytest.mark.parametrize("store_type", [LocalSessionStore, SQLiteSessionStore])
-@pytest.mark.parametrize("explicit", [False, True])
-async def test_custom_driver_delivers_steering_at_the_next_decision_in_the_same_run(
-    tmp_path, kind, store_type, explicit
+async def test_custom_driver_delivers_steering_at_the_next_request_in_the_same_run(
+    tmp_path, kind, store_type
 ):
     store = store_type(tmp_path / "sessions")
     store.initialize()
@@ -58,22 +57,6 @@ async def test_custom_driver_delivers_steering_at_the_next_decision_in_the_same_
     provider = SteeringProvider()
     runtime.adapter.provider = provider
     package = plugin_source(tmp_path, kind)
-    if explicit:
-        set_driver_body(
-            package,
-            """async def review(context, resume):
-    await context.models.request(tools=())
-    inputs = await context.inputs.consume()
-    assert await context.inputs.consume() == ()
-    assert inputs[0].role == "user"
-    assert inputs[0].metadata["session_input_source"] == "user"
-    text = "|".join(item.text for item in inputs)
-    inputs[0].content[0]["text"] = "must not mutate native history"
-    inputs[0].metadata.clear()
-    await context.models.request(tools=())
-    return sdk.DriverFinished(text)
-""",
-        )
     service.install(package)
     running = None
     try:
@@ -95,8 +78,6 @@ async def test_custom_driver_delivers_steering_at_the_next_decision_in_the_same_
             False,
             True,
         ]
-        if explicit:
-            assert result.final_text == "steering-marker"
         history = store.load_session(session.session_id)
         delivered = [
             message
@@ -115,10 +96,7 @@ async def test_custom_driver_delivers_steering_at_the_next_decision_in_the_same_
 
 @pytest.mark.parametrize("kind", ["python-inprocess", "worker"])
 @pytest.mark.parametrize("mode", ["one_by_one", "all_at_once"])
-@pytest.mark.parametrize("repeat", [False, True])
-async def test_explicit_input_boundary_preserves_queue_units_and_follow_up(
-    tmp_path, kind, mode, repeat
-):
+async def test_model_requests_preserve_queue_units_and_follow_up(tmp_path, kind, mode):
     store = LocalSessionStore(tmp_path / "sessions")
     store.initialize()
     runtime, plugins, service = host(tmp_path, store, [])
@@ -130,13 +108,10 @@ async def test_explicit_input_boundary_preserves_queue_units_and_follow_up(
         package,
         """async def review(context, resume):
     await context.models.request(tools=())
-    first = await context.inputs.consume()
-    if REPEAT:
-        first += await context.inputs.consume()
     await context.models.request(tools=())
-    await context.models.request(tools=())
-    return sdk.DriverFinished("|".join(item.text for item in first))
-""".replace("REPEAT", repr(repeat)),
+    answer = await context.models.request(tools=())
+    return sdk.DriverFinished(answer.text, response_id=answer.response_id)
+""",
     )
     service.install(package)
     running = None
@@ -158,7 +133,7 @@ async def test_explicit_input_boundary_preserves_queue_units_and_follow_up(
         requests = provider.requests
         assert len(requests) == 4
         assert "steer-one" in requests[1]
-        assert ("steer-two" in requests[1]) == (repeat or mode == "all_at_once")
+        assert ("steer-two" in requests[1]) == (mode == "all_at_once")
         assert "steer-two" in requests[2]
         assert all("later" not in row for row in requests[:3])
         assert "later" in requests[3]
@@ -258,8 +233,8 @@ async def test_steering_waits_for_model_tool_results_and_survives_driver_restart
         )
         if result.suspended:
             return sdk.DriverSuspended()
-    inputs = await context.inputs.consume()
-    return sdk.DriverFinished("|".join(item.text for item in inputs))
+    answer = await context.models.request(tools=())
+    return sdk.DriverFinished(answer.text, response_id=answer.response_id)
 """,
     )
     service.install(package)
@@ -283,6 +258,7 @@ async def test_steering_waits_for_model_tool_results_and_survives_driver_restart
         await runtime.close()
         await plugins.close()
         runtime, plugins, service = host(tmp_path, store, calls)
+        runtime.adapter.provider = provider
         await plugins.start()
         result = await runtime.approve_tool(
             session_id=session.session_id,
@@ -291,7 +267,7 @@ async def test_steering_waits_for_model_tool_results_and_survives_driver_restart
             approved=True,
         )
         assert result.run.status == "completed", result.run.error
-        assert result.final_text == "steering-marker"
+        assert provider.requests[-1][-1] == "steering-marker"
         history = store.load_session(session.session_id)
         assert len(history.runs) == 1 and calls == ["deploy"]
         roles = [message.role for message in history.messages]
@@ -307,7 +283,7 @@ async def test_steering_waits_for_model_tool_results_and_survives_driver_restart
 
 @pytest.mark.parametrize("kind", ["python-inprocess", "worker"])
 @pytest.mark.parametrize("decision", ["finish", "ask again", "use another tool"])
-async def test_driver_can_read_steering_and_drop_an_unexecuted_proposal(tmp_path, kind, decision):
+async def test_driver_closes_an_unused_proposal_without_adding_a_message(tmp_path, kind, decision):
     store = LocalSessionStore(tmp_path / "sessions")
     store.initialize()
     calls = []
@@ -320,10 +296,9 @@ async def test_driver_can_read_steering_and_drop_an_unexecuted_proposal(tmp_path
         """async def review(context, resume):
     proposal = await context.models.request()
     assert proposal.tool_calls[0].name == "Deploy"
-    steering, = await context.inputs.consume()
-    if steering.text == "finish":
+    if DECISION == "finish":
         return sdk.DriverFinished("No deployment needed.")
-    if steering.text == "ask again":
+    if DECISION == "ask again":
         answer = await context.models.request(tools=())
         outcome = sdk.DriverFinished(answer.text, response_id=answer.response_id)
     else:
@@ -336,20 +311,16 @@ async def test_driver_can_read_steering_and_drop_an_unexecuted_proposal(tmp_path
     else:
         raise AssertionError("a superseded proposal could still execute")
     return outcome
-""",
+""".replace("DECISION", repr(decision)),
     )
     service.install(package)
-    running = None
     try:
         assert (await service.enable(PLUGIN)).status == "active"
         session = runtime.create_session()
-        running = asyncio.create_task(
-            runtime.run("Review the deployment", session_id=session.session_id, driver_id=DRIVER)
-        )
-        await wait_for_runtime_event(provider.started, running, description="Driver proposal")
-        await runtime.run(decision, session_id=session.session_id, queue_mode="steer")
         provider.release.set()
-        result = await running
+        result = await runtime.run(
+            "Review the deployment", session_id=session.session_id, driver_id=DRIVER
+        )
         assert result.run.status == "completed", result.run.error
         assert (
             result.final_text
@@ -361,19 +332,14 @@ async def test_driver_can_read_steering_and_drop_an_unexecuted_proposal(tmp_path
         )
         assert calls == []
         history = store.load_session(session.session_id)
-        skipped = [m for m in history.messages if m.semantic_tag == "model-tools-skipped"]
-        assert len(skipped) == 1 and "Deploy" in skipped[0].text_content
+        proposal = next(header for header in history.request_headers if header.model_round == 1)
+        assert all(m.turn_id != proposal.turn_id for m in history.messages if m.role == "harness")
         assert all(header.response_closed_at for header in history.request_headers)
         assert all(
             not m.tool_calls and (m.tool_result is None or m.tool_result.tool_name != "Deploy")
             for m in history.messages
         )
-        if decision == "ask again":
-            assert any(skipped[0].text_content in message for message in provider.requests[1])
     finally:
-        provider.release.set()
-        if running is not None:
-            await asyncio.gather(running, return_exceptions=True)
         await runtime.close()
         await plugins.close()
 

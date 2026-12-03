@@ -1873,7 +1873,6 @@ class PluginRuntimeResource:
                     services=active.services,
                     processes=processes,
                     models=native_run_ports,
-                    inputs=native_run_ports,
                     tools=native_run_ports,
                     tool_groups=active.tool_groups,
                     scheduler=scheduler,

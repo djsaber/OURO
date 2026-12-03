@@ -282,7 +282,7 @@ class AgentTreeProjector:
         return None
 
 
-def _arguments_preview(arguments: dict[str, object]) -> str:
+def _arguments_preview(arguments: object) -> str:
     preview = json.dumps(arguments, ensure_ascii=False)
     if len(preview) > _MAX_INTERACTION_ARGUMENT_PREVIEW:
         return preview[: _MAX_INTERACTION_ARGUMENT_PREVIEW - 1] + "…"

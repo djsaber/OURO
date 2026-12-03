@@ -31,6 +31,7 @@ def seed_spawn_request(store: SessionRepository, request: SpawnAgentRequest) -> 
                     id=request.parent_tool_call_id,
                     name="SpawnAgent",
                     arguments=request.model_dump(
+                        mode="json",
                         include={
                             "agent_id",
                             "task",
@@ -38,7 +39,7 @@ def seed_spawn_request(store: SessionRepository, request: SpawnAgentRequest) -> 
                             "nickname",
                             "execution_mode",
                             "resource_refs",
-                        }
+                        },
                     ),
                 ),
                 status="running",

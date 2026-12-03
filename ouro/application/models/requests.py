@@ -291,10 +291,12 @@ class RunModelRequests:
         if request.tools is not None:
             excluded = [call.name for call in output.tool_calls if call.name not in selected]
             if excluded:
+                unavailable = ", ".join(dict.fromkeys(excluded))
+                available = ", ".join(item.name for item in definitions) or "none"
                 failure = ToolCallFailure(
                     "model_tool_not_selected",
-                    "model requested a tool outside this request's selected tools: "
-                    + ", ".join(excluded),
+                    f"Unavailable tools in your reply: {unavailable}. "
+                    f"Available tools: {available}.",
                 )
                 output = replace(
                     output,

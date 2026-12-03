@@ -308,7 +308,10 @@ def validate_call_states(
             or state.prepared_binding.producer != call.producer
         ):
             raise ToolFactConflict("prepared binding does not belong to the accepted Call")
-        if state.arguments_override == call.request.arguments:
+        if (
+            state.arguments_override is not None
+            and state.arguments_override == call.request.arguments
+        ):
             raise ToolFactConflict("unchanged prepared arguments must reference the Call")
         if (
             active_runs is not None

@@ -6,6 +6,7 @@ from typing import Any
 from jsonschema import ValidationError  # type: ignore[import-untyped]
 from jsonschema.exceptions import SchemaError  # type: ignore[import-untyped]
 from jsonschema.validators import validator_for  # type: ignore[import-untyped]
+from pydantic import JsonValue
 
 from ouro.core.tools import ToolDefinition
 
@@ -23,6 +24,20 @@ def validate_tool_definition(definition: ToolDefinition) -> None:
         tool_name=definition.name,
         schema_name="result_schema",
     )
+
+
+def argument_object_error(arguments: JsonValue) -> str | None:
+    if isinstance(arguments, dict):
+        return None
+    kind = {
+        list: "an array",
+        str: "a string",
+        type(None): "null",
+        bool: "a boolean",
+        int: "a number",
+        float: "a number",
+    }[type(arguments)]
+    return f"expected a JSON object, received {kind}."
 
 
 def tool_argument_error(

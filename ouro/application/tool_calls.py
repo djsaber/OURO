@@ -71,6 +71,8 @@ from ouro.core.tools import (
 from ouro.tools import ToolExecutionContext, ToolExecutor, ToolRegistry
 from ouro.tools.base import ToolExecutionAborted, ToolExecutionInterrupted
 from ouro.tools.batch_executor import schedule_tool_calls
+from ouro.tools.executor import invalid_argument_result
+from ouro.tools.schema import argument_object_error
 
 _JSON_VALUE_ADAPTER: TypeAdapter[JsonValue] = TypeAdapter(JsonValue)
 _AFK_RESOLVER_ID = "ouro.afk"
@@ -1019,7 +1021,7 @@ class ToolCallCoordinator:
             permission_control=(
                 definition.permission_control if definition is not None else "host"
             ),
-            arguments=request.arguments,
+            arguments=request.named_arguments,
             resumable=definition.resumable if definition is not None else None,
             execution_variant=definition.execution_variant if definition is not None else None,
             plugin_id=_optional_text(metadata.get("plugin_id")),
@@ -1036,10 +1038,6 @@ class ToolCallCoordinator:
                 definition.interaction_controller_id if definition is not None else None
             ),
         )
-        arguments = cast(
-            "Mapping[str, FrozenJson]",
-            freeze_json(request.arguments),
-        )
         await self.events.observe(
             ToolCallRequestedObservation(
                 session_id=session.session_id,
@@ -1050,7 +1048,7 @@ class ToolCallCoordinator:
                 owner_id=invocation.owner_id or "ouro.host",
                 effect=invocation.effect,
                 batch_behavior=invocation.batch_behavior,
-                arguments=arguments,
+                arguments=cast("Mapping[str, FrozenJson]", freeze_json(invocation.arguments)),
             )
         )
         if abort_signal.is_aborted() or self.is_aborted(session.session_id, run.run_id):
@@ -1069,6 +1067,11 @@ class ToolCallCoordinator:
                 tuple(pending_events),
             )
 
+        if reason := argument_object_error(request.arguments):
+            result = invalid_argument_result(invocation, reason)
+            return ToolBatchCall(
+                request=request, status="failed", invocation=invocation, result=result
+            ), ()
         session, outcome = await self._prepare_call(
             session=session,
             run=run,

@@ -283,7 +283,7 @@ Agent handle、tree node 和 agent_spawned 事件提供父批次身份；导航�
 execution_mode：
 
 - sync：原 SpawnAgent ToolCall 建立 durable wait，child terminal 后恢复父 Run；
-- async：SpawnAgent 立即返回 handle，父 Run 可继续，child 结果自动在安全边界交付。
+- async：SpawnAgent 立即返回 handle，父 Run 可继续，child 结果按 next_boundary 策略交付。
 
 父 Run aborted/failed 或 root 生命周期关闭时按规则级联 child；父正常完成后 async child 可继续。
 Agent identity 来自冻结的 `definition.agent_id`。初始交付策略由父工具调用身份与执行模式确定：
@@ -489,7 +489,7 @@ SpawnAgent 不接受 system_prompt、tool_selection、model/workspace capability
 收窄字段。
 
 list_agents、read_agent 和 close_agent 保留为 AgentService/Host API，供 Host/UI 读取子智能体状态与有界结果；
-模型不持有状态查询工具，async 结果由框架在安全边界主动交付。只有出现独立模型用例后才增加新的模型工具。
+模型不持有状态查询工具，async 结果由框架投递给父会话。只有出现独立模型用例后才增加新的模型工具。
 
 这些工具继续经过普通 ToolExecutor：
 
@@ -576,7 +576,7 @@ child terminal 时：
 DeliveryPolicy 是 application 内部持久化事实，不是模型参数：
 
 - notify_only：Host 直接派遣使用，只更新 Host 投影；
-- next_boundary：async 使用；父 Run active 时以 Host steer 在安全 turn 边界交付，父已 idle 时创建 Host-origin Run；
+- next_boundary：async 使用；父 Run active 时以 Host steer 在准备下一次模型请求时交付，父已 idle 时创建 Host-origin Run；
 - resume_waiter：只用于 sync 原 ToolCall 恢复；每个结果的策略在结果固化时按当时状态确定：首个结果沿用派遣时
   冻结的策略，sync 派遣后续 follow_up Run 的结果在父 Run 未 aborted/failed 时按 next_boundary 交付。
 

@@ -6,6 +6,8 @@ import json
 from copy import deepcopy
 from typing import Any, Literal
 
+from pydantic import JsonValue
+
 from ouro.core.messages import (
     ImageContent,
     ModelMessage,
@@ -22,7 +24,7 @@ from ouro.providers.tool_content import ToolContentPolicy
 PROTOCOL = "openai-responses"
 
 
-def tool_arguments(value: object) -> dict[str, Any]:
+def tool_arguments(value: object) -> JsonValue:
     if not isinstance(value, str):
         raise OpenAIResponsesError("invalid_tool_arguments")
     try:

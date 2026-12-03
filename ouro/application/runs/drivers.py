@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncGenerator, Awaitable, Callable
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from dataclasses import asdict
 from typing import Never
 
 from pydantic import JsonValue
@@ -11,8 +12,9 @@ from ouro.application.runs.lifecycle import RunLifecycle
 from ouro.core.base import new_id
 from ouro.core.callbacks import run_blocking
 from ouro.core.cancellation import AbortSignal
+from ouro.core.content import TextContent
 from ouro.core.messages import MessageRecord
-from ouro.core.model_execution import ModelExecutionResult
+from ouro.core.model_execution import ModelExecutionResult, ToolCallFailure
 from ouro.core.model_requests import (
     ModelRequestBlocked,
     ModelRequestFailed,
@@ -59,27 +61,21 @@ class NativeRunDriverContext:
         request_model: RunModelRequester,
         request_tools: ModelToolBatchRequester,
         request_driver_tools: DriverToolBatchRequester,
-        consume_inputs: Callable[[RunRecord, str], Awaitable[list[MessageRecord]]],
         runs: RunLifecycle,
         workspace: str | None = None,
-        resume_turn_id: str | None = None,
     ) -> None:
         self.session, self.run = session, run
         self.signal = abort_signal
         self.workspace = workspace or session.workspace
         self._request_model, self._request_tools, self._runs = request_model, request_tools, runs
         self._request_driver_tools = request_driver_tools
-        self._consume_inputs = consume_inputs
-        self._inputs_checked = False
         self._active = True
         self._busy = False
         self._operation_idle = asyncio.Event()
         self._operation_idle.set()
         self._operation_task: asyncio.Task[object] | None = None
         self._response: tuple[str, ModelExecutionResult] | None = None
-        self.turn_id = (
-            run.active_tool_batch.turn_id if run.active_tool_batch is not None else resume_turn_id
-        )
+        self.turn_id: str | None = None
         self.final_text = ""
         self.suspended = False
         self.stopped: RunResult | None = None
@@ -123,7 +119,7 @@ class NativeRunDriverContext:
         self, *, prompt: str = "", tools: tuple[str, ...] | None = None
     ) -> DriverModelResponse:
         async with self._operation():
-            await self._skip_pending_tools()
+            await self._release_response()
             response = await self._generate_response(prompt=prompt, tools=tools)
             turn_id = self.turn_id
             assert turn_id is not None
@@ -152,10 +148,8 @@ class NativeRunDriverContext:
     ) -> ModelExecutionResult:
         if self.is_aborted:
             raise asyncio.CancelledError
-        await self._deliver_inputs()
         turn_id = new_id("turn")
         self.turn_id = turn_id
-        self._response = None
         self.final_text = ""
         result = await self._request_model(
             RunModelRequest(
@@ -169,7 +163,6 @@ class NativeRunDriverContext:
             )
         )
         self.session, self.run = result.session, result.run
-        self._inputs_checked = False
         response = result.outcome
         if isinstance(response, ModelRequestBlocked):
             await self.pause(response.reason)
@@ -180,8 +173,9 @@ class NativeRunDriverContext:
         if response.aborted or self.is_aborted:
             raise asyncio.CancelledError
         if failure := response.tool_call_failure:
-            self.session, self.run = await self._runs.record_unexecuted_model_tools(
-                self.run, turn_id, response
+            correction = _tool_call_rejection_message(self.run, turn_id, response, failure)
+            self.session, self.run = await run_blocking(
+                self._runs.close_model_response, self.run, turn_id, correction
             )
             self.final_text = ""
 
@@ -192,32 +186,13 @@ class NativeRunDriverContext:
             await self.fail(response.error, response=response)
         return response
 
-    async def consume_inputs(self) -> tuple[MessageRecord, ...]:
-        async with self._operation():
-            self._inputs_checked = False
-            return tuple(message.model_copy(deep=True) for message in await self._deliver_inputs())
-
-    async def _deliver_inputs(self) -> list[MessageRecord]:
-        # A decision can explicitly read its inputs before requesting a model.
-        # The implicit model boundary must not consume a second queue unit.
-        if self._inputs_checked:
-            return []
-        if self.turn_id is None:
-            self.turn_id = new_id("turn")
-        delivered = await self._consume_inputs(self.run, self.turn_id)
-        self._inputs_checked = True
-        if delivered:
-            self.final_text = ""
-        return delivered
-
-    async def _skip_pending_tools(self) -> None:
+    async def _release_response(self) -> None:
         if self._response is not None and self._response[1].tool_calls:
-            _, response = self._response
             assert self.turn_id is not None
-            self.session, self.run = await self._runs.record_unexecuted_model_tools(
-                self.run, self.turn_id, response
+            self.session, self.run = await run_blocking(
+                self._runs.close_model_response, self.run, self.turn_id
             )
-            self._response = None
+        self._response = None
 
     async def execute_model_tools(
         self, response_id: str, *, checkpoint: JsonValue
@@ -249,8 +224,7 @@ class NativeRunDriverContext:
         self, calls: tuple[ToolCallRequest, ...], *, checkpoint: JsonValue
     ) -> DriverToolResult:
         async with self._operation():
-            await self._skip_pending_tools()
-            self._response = None
+            await self._release_response()
             result = await self._request_driver_tools(
                 DriverToolBatchRequest(
                     session=self.session,
@@ -266,7 +240,6 @@ class NativeRunDriverContext:
     async def _accept_tool_result(self, result: ToolBatchHandlingResult) -> DriverToolResult:
         self.session, self.run = result.session, result.run
         self.had_tool_error |= result.had_tool_error
-        self._inputs_checked = False
         self.final_text = ""
         self.suspended = result.status != "completed"
         if self.suspended:
@@ -324,8 +297,6 @@ class NativeRunDriverContext:
                     )
                     self.had_tool_error |= any(item.is_error for item in checkpoint_resume.results)
                     resume = checkpoint_resume
-                elif self.turn_id is not None:
-                    resume = DriverResume("turn", ())
             task = asyncio.ensure_future(handler(self, resume))
             cancellation = asyncio.create_task(self.signal.wait())
             try:
@@ -368,8 +339,6 @@ class NativeRunDriverContext:
                 response = self.model_response(outcome.response_id)
                 if response.tool_calls or outcome.text != response.text:
                     raise ValueError("final response must match the committed model output")
-            else:
-                await self._skip_pending_tools()
             return await self._runs.complete(
                 session=self.session,
                 run=self.run,
@@ -401,3 +370,30 @@ class NativeRunDriverContext:
             )
         finally:
             self.close()
+
+
+def _tool_call_rejection_message(
+    run: RunRecord, turn_id: str, response: ModelExecutionResult, failure: ToolCallFailure
+) -> MessageRecord:
+    text = f"No tools ran from your last reply.\n{failure.error}"
+    if failure.arguments:
+        start = max(0, failure.position - 256)
+        excerpt = failure.arguments[start : failure.position + 768]
+        text += f"\nArgument excerpt:\n{excerpt}"
+    return MessageRecord(
+        session_id=run.session_id,
+        run_id=run.run_id,
+        turn_id=turn_id,
+        role="harness",
+        semantic_tag="tool-calls-rejected",
+        content=[TextContent(text=text)],
+        metadata={
+            "rejected_response": {
+                "error_code": failure.code,
+                "tool_call_failure": asdict(failure),
+                "text": response.text,
+                "reasoning": response.reasoning,
+                "model_response": response.model_response.model_dump(mode="json"),
+            }
+        },
+    )

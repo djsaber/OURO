@@ -77,37 +77,44 @@ class ToolDefinition(OuroModel):
         return self
 
 
-def parse_tool_arguments(raw: str) -> dict[str, Any]:
-    """Read one argument object without dropping duplicate keys or changing numeric values."""
+class ToolArgumentValueError(ValueError):
+    """A JSON value the tool argument format cannot represent."""
+
+
+def parse_tool_arguments(raw: str) -> JsonValue:
+    """Decode argument JSON without dropping duplicate keys or changing numeric values."""
 
     def unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-        result = dict(pairs)
-        if len(result) != len(pairs):
-            raise ValueError("duplicate object key")
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ToolArgumentValueError(f"JSON field {key!r} occurs more than once.")
+            result[key] = value
         return result
 
     def finite_number(text: str) -> float:
         value = float(text)
         if not isfinite(value):
-            raise ValueError("non-finite number")
+            raise ToolArgumentValueError("JSON numbers must be finite and within range.")
         return value
 
-    value = json.loads(
+    return json.loads(
         raw,
         object_pairs_hook=unique_object,
         parse_float=finite_number,
         parse_constant=finite_number,
     )
-    if not isinstance(value, dict):
-        raise ValueError("arguments must be a JSON object")
-    return value
 
 
 class ToolCallRequest(OuroModel):
     id: str = Field(default_factory=lambda: new_id("tool"))
     name: str
-    arguments: dict[str, Any] = Field(default_factory=dict)
+    arguments: JsonValue = Field(default_factory=dict)
     source_index: int = Field(default=0, ge=0)
+
+    @property
+    def named_arguments(self) -> dict[str, JsonValue]:
+        return self.arguments if isinstance(self.arguments, dict) else {}
 
     @property
     def tool_call_id(self) -> str:

@@ -77,26 +77,6 @@ class SDKRunDriverContext:
     def agents(self) -> sdk.RunAgents:
         return sdk.RunAgents(self)
 
-    @property
-    def inputs(self) -> sdk.RunInputs:
-        return self
-
-    async def consume(self) -> tuple[sdk.RunInput, ...]:
-        self._require_invocation()
-        messages = await self._context.consume_inputs()
-        return tuple(
-            sdk.RunInput(
-                message.message_id,
-                message.role,
-                tuple(block.model_dump(mode="json") for block in message.content),
-                message.semantic_tag,
-                message.model_dump(mode="json", include={"metadata"})["metadata"],
-                tuple(message.resource_refs),
-                message.semantic_attributes.copy(),
-            )
-            for message in messages
-        )
-
     def _require_invocation(self) -> None:
         invocation = current_invocation.get()
         if invocation is None:

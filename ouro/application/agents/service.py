@@ -1862,8 +1862,8 @@ class AgentService:
 
         The first result keeps the spawn-time contract: a synchronous SpawnAgent
         resolves its parked ToolCall. Results from later follow-up Runs have no
-        waiter, so they push to the parent at the next safe boundary unless the
-        parent Run is already aborted/failed.
+        waiter. Queue them for the parent session unless its Run has failed or
+        been aborted.
         """
 
         if relation.delivery_policy != "resume_waiter" or is_first_result:

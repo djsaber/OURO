@@ -149,21 +149,22 @@ async def test_tool_batches_pick_up_execution_settings_and_permissions(tmp_path)
         assert results[-1].is_error
 
 
-async def test_queue_mode_changes_while_model_is_running(tmp_path):
+@pytest.mark.parametrize("mode", ["steer", "follow_up"])
+async def test_queue_mode_changes_while_model_is_running(tmp_path, mode):
     store, provider, runtime = queue_runtime(tmp_path, consumption_mode="one_by_one")
     runtime.settings_resolver = RuntimeSettingsResolver(tmp_path).snapshot
     async with running_runtime_task(runtime, runtime.run("initial")) as task:
         await provider.first_started.wait()
         session = store.list_sessions()[0]
-        await runtime.run("steer-1", session_id=session.session_id, queue_mode="steer")
-        await runtime.run("steer-2", session_id=session.session_id, queue_mode="steer")
+        await runtime.run("first", session_id=session.session_id, queue_mode=mode)
+        await runtime.run("second", session_id=session.session_id, queue_mode=mode)
         QueuedInputConfigManager(tmp_path).update(consumption_mode="all_at_once")
         provider.release_first.set()
         result = await task
         assert result.run.status == "completed"
         assert [_user_texts(messages) for messages in provider.contexts] == [
             ["initial"],
-            ["initial", "steer-1", "steer-2"],
+            ["initial", "first", "second"],
         ]
 
 

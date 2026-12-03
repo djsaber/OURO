@@ -1,5 +1,6 @@
 import asyncio
 import json
+from threading import Event
 
 import httpx
 import pytest
@@ -21,7 +22,6 @@ from ouro.providers.http_transport import HttpxProviderHTTPTransport
 from ouro.sessions.backends.files.store import LocalSessionStore
 from ouro.sessions.backends.sqlite.store import SQLiteSessionStore
 from ouro.tools import Tool, ToolDefinition, ToolRegistry, ToolResult
-from tests.event_capture import recorded_events
 
 
 class CorrectingProvider(FauxProvider):
@@ -111,9 +111,14 @@ async def test_agent_can_correct_its_call_after_repeated_rejections(store, tmp_p
         for before, after in zip(provider.requests, provider.requests[1:], strict=False):
             assert after[: len(before)] == before
         snapshot = store.load_session(result.session.session_id)
-        corrections = [m for m in snapshot.messages if m.semantic_tag == "model-output-correction"]
+        corrections = [m for m in snapshot.messages if m.semantic_tag == "tool-calls-rejected"]
         assert len(corrections) == failures
         assert all(m.role == "harness" for m in corrections)
+        assert any(
+            corrections[0].text_content in block.get("text", "")
+            for message in provider.requests[1]
+            for block in message["content"]
+        )
         assert (
             corrections[0].metadata["rejected_response"]["tool_call_failure"]["arguments"]
             == '{"value":"line\nbreak"}'
@@ -163,22 +168,22 @@ async def test_unaddressable_tool_frames_return_facts_and_the_agent_can_finish(s
         corrections = [
             m
             for m in store.load_session(result.session.session_id).messages
-            if m.semantic_tag == "model-output-correction"
+            if m.semantic_tag == "tool-calls-rejected"
         ]
         assert len(corrections) == 5
         for correction, reason in zip(
             corrections,
             [
-                "id must not be empty",
-                "id must not be empty",
-                "name must not be empty",
-                "duplicate",
-                "returned no tool call",
+                "Tool call 1 (Act) is missing its call ID",
+                "missing both the tool name and the call ID",
+                "(ID 'a') is missing its tool name",
+                "Tool call 2 (Act) repeats call ID 'a'",
+                "indicated a tool call but included none",
             ],
             strict=True,
         ):
             assert reason in correction.text_content
-            assert "No tool calls from that response were executed." in correction.text_content
+            assert "No tools ran" in correction.text_content
 
 
 async def test_correction_survives_budget_pause_and_continue(store, tmp_path):
@@ -211,7 +216,7 @@ async def test_correction_survives_budget_pause_and_continue(store, tmp_path):
         corrections = [
             m
             for m in store.load_session(result.session.session_id).messages
-            if m.semantic_tag == "model-output-correction"
+            if m.semantic_tag == "tool-calls-rejected"
         ]
         assert len(corrections) == 2
 
@@ -219,32 +224,32 @@ async def test_correction_survives_budget_pause_and_continue(store, tmp_path):
 async def test_cancel_after_correction_does_not_dispatch_retry(store, tmp_path, monkeypatch):
     provider = CorrectingProvider(1)
     calls = []
-    committed = asyncio.Event()
-    release = asyncio.Event()
+    committed, release = Event(), Event()
     async with runtime_for(store, provider, calls, tmp_path) as runtime:
-        original = runtime.run_lifecycle.record_unexecuted_model_tools
+        original = runtime.run_lifecycle.close_model_response
 
-        async def correct(*args):
-            session, run = await original(*args)
-            events = recorded_events(session.session_id)
-            repeated = await original(*args)
-            assert repeated == (session, run)
-            assert recorded_events(session.session_id) == events
+        def correct(*args):
+            session, run = original(*args)
+            original(*args)
             committed.set()
-            await release.wait()
+            assert release.wait(10)
             return session, run
 
-        monkeypatch.setattr(runtime.run_lifecycle, "record_unexecuted_model_tools", correct)
+        monkeypatch.setattr(runtime.run_lifecycle, "close_model_response", correct)
         task = asyncio.create_task(runtime.run("act"))
-        await asyncio.wait_for(committed.wait(), timeout=10)
-        session = store.list_sessions()[0]
-        signal = runtime.run_ownership.signal_for(session.active_run_id)
-        abort = asyncio.create_task(runtime.abort_run(session_id=session.session_id))
-        await asyncio.wait_for(signal.wait(), timeout=10)
-        release.set()
+        try:
+            assert await asyncio.to_thread(committed.wait, 10)
+            session = store.list_sessions()[0]
+            signal = runtime.run_ownership.signal_for(session.active_run_id)
+            abort = asyncio.create_task(runtime.abort_run(session_id=session.session_id))
+            await asyncio.wait_for(signal.wait(), timeout=10)
+        finally:
+            release.set()
         result = await asyncio.wait_for(task, timeout=10)
         await abort
         assert result.run.status == "aborted"
+        messages = store.load_session(session.session_id).messages
+        assert sum(m.semantic_tag == "tool-calls-rejected" for m in messages) == 1
         assert len(provider.requests) == 1
         assert calls == []
 
@@ -304,7 +309,14 @@ async def test_wire_retry_sends_invalid_arguments_only_as_user_text(tmp_path, st
     before, after = requests[0]["messages"], requests[1]["messages"]
     assert after[: len(before)] == before
     assert after[-1]["role"] == "user"
-    assert "line\nbreak" in str(after[-1]["content"])
+    feedback = after[-1]["content"]
+    assert feedback.startswith("<tool-calls-rejected>") and feedback.endswith(
+        "</tool-calls-rejected>"
+    )
+    assert "No tools ran" in feedback and "Tool call 1 (Act)" in feedback
+    assert "Invalid JSON at line 1, column 15" in feedback
+    assert "line\nbreak" in feedback
+    assert "stream index" not in feedback and "provider" not in feedback
     assert not any(message.get("tool_calls") for message in after)
 
 
@@ -312,7 +324,7 @@ async def test_wire_retry_sends_invalid_arguments_only_as_user_text(tmp_path, st
     "provider_type", [OpenAIChatCompletionsProvider, AnthropicMessagesProvider]
 )
 @pytest.mark.parametrize("streaming", [True, False])
-async def test_wire_adapters_preserve_malformed_calls_alongside_valid_siblings(
+async def test_wire_adapters_return_argument_errors_per_call_and_reject_missing_identity(
     tmp_path, provider_type, streaming
 ):
     requests = []
@@ -390,16 +402,14 @@ async def test_wire_adapters_preserve_malformed_calls_alongside_valid_siblings(
         async with runtime_for(store, provider, calls, tmp_path, streaming=streaming) as runtime:
             result = await runtime.run("act")
     assert result.run.status == "completed", result.run.error
-    assert calls == []
+    assert calls == ["sibling"]
     assert result.run.model_round_count == len(requests) == 3
     for before, after in zip(requests, requests[1:], strict=False):
         assert after[: len(before)] == before
-    feedback = [
-        m
-        for m in store.load_session(result.session.session_id).messages
-        if m.semantic_tag == "model-output-correction"
-    ]
+    history = store.load_session(result.session.session_id)
+    results = [m.tool_result for m in history.messages if m.tool_result]
+    assert [(r.tool_call_id, r.is_error) for r in results] == [("bad", True), ("sibling", False)]
+    feedback = [m for m in history.messages if m.semantic_tag == "tool-calls-rejected"]
     assert [m.metadata["rejected_response"]["error_code"] for m in feedback] == [
-        "model_tool_arguments_invalid",
         "model_tool_identity_invalid",
     ]

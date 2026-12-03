@@ -9,7 +9,6 @@ from typing import Any, Literal
 from ouro.application.events import RuntimeEventRecorder
 from ouro.application.harness import capture_harness
 from ouro.application.inputs.requests import InputSessionSettings
-from ouro.application.models.tool_feedback import commit_unexecuted_model_tools
 from ouro.application.runs.tool_batches import load_tool_batch, prepare_batch_changes
 from ouro.application.session_controls import SessionControlCoordinator
 from ouro.application.usage import SummaryRequestRecorder, UsageService
@@ -28,7 +27,6 @@ from ouro.core.messages import (
     ToolMessageReference,
     ToolResultReference,
 )
-from ouro.core.model_execution import ModelExecutionResult
 from ouro.core.provider import ModelMetadata, Usage
 from ouro.core.results import RunResult
 from ouro.core.run_budget import RunPauseReason
@@ -364,14 +362,32 @@ class RunLifecycle:
             )
             return updated, committed.events
 
-    async def record_unexecuted_model_tools(
-        self, run: RunRecord, turn_id: str, response: ModelExecutionResult
+    def close_model_response(
+        self, run: RunRecord, turn_id: str, correction: MessageRecord | None = None
     ) -> tuple[SessionRecord, RunRecord]:
-        session, latest, events = await run_blocking(
-            commit_unexecuted_model_tools, self.store, run, turn_id, response
-        )
-        await self.events.publish_committed(events)
-        return session, latest
+        """Close the request and commit any model-output correction in the same decision."""
+        with self.store.session_mutation(run.session_id):
+            session = self.store.load_session_record(run.session_id)
+            latest = self.store.load_run(run.session_id, run.run_id)
+            if latest.history_epoch != session.history_epoch:
+                raise SessionCommitConflict("Run belongs to withdrawn Session history")
+            if latest.abort_requested or latest.status not in ACTIVE_RUN_STATUSES:
+                return session, latest
+            header = self.store.load_latest_context_header(run.session_id)
+            if header is None or header.run_id != run.run_id or header.turn_id != turn_id:
+                raise SessionCommitConflict("model response is no longer current")
+            if header.response_closed_at is not None:
+                return session, latest
+            committed = self.store.commit_session(
+                SessionCommit(
+                    before=session,
+                    steps=(SessionCommitStep(message=correction),)
+                    if correction is not None
+                    else (),
+                    request_header=header.model_copy(update={"response_closed_at": utc_now()}),
+                )
+            )
+            return committed.session, latest
 
     def append_assistant_message(
         self,

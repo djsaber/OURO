@@ -8,6 +8,7 @@ from ouro.config.queued_inputs import QueuedInputConfig
 from ouro.core.adapter import RuntimeAdapter
 from ouro.core.messages import MessageRecord, ModelMessage
 from ouro.core.provider import ModelMetadata, ProviderCheckResult, ProviderStreamEvent
+from ouro.core.run_budget import RunBudgetPolicy
 from ouro.core.session_commits import SessionCommit
 from ouro.core.session_controls import (
     AttributedSessionInput,
@@ -172,7 +173,7 @@ async def test_one_by_one_consumption_persists_an_attributed_input_batch_togethe
         ),
     ],
 )
-async def test_steering_inputs_are_consumed_at_turn_boundaries_in_fifo_order(
+async def test_each_model_request_consumes_steering_in_fifo_order(
     tmp_path,
     consumption_mode,
     expected_calls,
@@ -282,7 +283,9 @@ async def test_host_follow_up_preserves_message_role_and_attribution(tmp_path, r
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("started", [False, True])
-async def test_default_driver_handles_steering_at_the_tool_boundary(tmp_path, started) -> None:
+async def test_steering_during_model_or_tool_execution_follows_the_tool_result(
+    tmp_path, started
+) -> None:
     store = LocalSessionStore(tmp_path)
     store.initialize()
     provider = ToolTurnGateProvider()
@@ -324,28 +327,51 @@ async def test_default_driver_handles_steering_at_the_tool_boundary(tmp_path, st
         if started:
             provider.release_first.set()
             await entered.wait()
-        await runtime.run("Skip the echo", session_id=session.session_id, queue_mode="steer")
+        await runtime.run("Use the echo result", session_id=session.session_id, queue_mode="steer")
         provider.release_first.set()
         finish.set()
         await first_task
 
         before, after = provider.contexts
         assert after[: len(before)] == before
-        assert entered.is_set() == started
         history = store.load_session(session.session_id)
         assert len(history.runs) == 1 and history.runs[0].status == "completed"
-        if started:
-            assert [message.role for message in after[len(before) :]] == [
-                "assistant",
-                "tool_result",
-                "user",
-            ]
-            assert after[-1].text_content == "Skip the echo"
-        else:
-            assert after[len(before)].text_content == "Skip the echo"
-            assert "Echo" in after[-1].text_content
-            assert history.messages[-2].semantic_tag == "model-tools-skipped"
-            assert all(not m.tool_calls and m.tool_result is None for m in history.messages)
+        assert [message.role for message in after[len(before) :]] == [
+            "assistant",
+            "tool_result",
+            "user",
+        ]
+        assert after[-2].text_content == "echo-result"
+        assert after[-1].text_content == "Use the echo result"
+        events = recorded_events(session.session_id)
+        (delivered,) = [event for event in events if event.event_type == "queued_input_consumed"]
+        assert delivered.turn_id == history.messages[-1].turn_id
+
+
+@pytest.mark.asyncio
+async def test_steering_is_delivered_to_the_request_that_can_run_after_a_budget_pause(tmp_path):
+    store, provider, runtime = _runtime(tmp_path, consumption_mode="one_by_one")
+    runtime.run_budget = RunBudgetPolicy(max_model_rounds=1)
+
+    async with running_runtime_task(runtime, runtime.run("initial")) as running:
+        await provider.first_started.wait()
+        session = store.list_sessions()[0]
+        await runtime.run("guidance", session_id=session.session_id, queue_mode="steer")
+        provider.release_first.set()
+        result = await running
+
+        assert result.run.status == "paused"
+        history = store.load_session(session.session_id)
+        paused, successor = history.runs
+        assert paused.run_id == result.run.run_id and successor.status == "completed"
+        assert [(m.text_content, m.run_id) for m in history.messages if m.role == "user"] == [
+            ("initial", paused.run_id),
+            ("guidance", successor.run_id),
+        ]
+        assert [_user_texts(messages) for messages in provider.contexts] == [
+            ["initial"],
+            ["initial", "guidance"],
+        ]
 
 
 @pytest.mark.asyncio

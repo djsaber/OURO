@@ -7,14 +7,12 @@ from typing import Literal, Protocol
 from .content import ToolContent
 from .state import JsonValue
 
-SessionInputRole = Literal["system", "user", "assistant", "tool_result", "harness"]
-
 
 @dataclass(frozen=True)
 class ModelToolCall:
     id: str
     name: str
-    arguments: dict[str, JsonValue]
+    arguments: JsonValue
 
 
 class ModelOutputRejected(ValueError):
@@ -69,34 +67,6 @@ class RunTools(Protocol):
     async def execute_model_response(
         self, response_id: str, *, checkpoint: JsonValue
     ) -> ToolBatchResult: ...
-
-
-@dataclass(frozen=True)
-class RunInput:
-    """A detached view of one committed input message, including its provenance."""
-
-    message_id: str
-    role: SessionInputRole
-    content: tuple[dict[str, JsonValue], ...]
-
-    semantic_tag: str | None
-    metadata: dict[str, JsonValue]
-    resource_refs: tuple[str, ...] = ()
-    semantic_attributes: dict[str, str] = field(default_factory=dict)
-
-    @property
-    def text(self) -> str:
-        return "".join(
-            text
-            for block in self.content
-            if block.get("type") == "text" and isinstance(text := block.get("text"), str)
-        )
-
-
-class RunInputs(Protocol):
-    async def consume(self) -> tuple[RunInput, ...]:
-        """Commit pending steering at a settled decision boundary chosen by the algorithm."""
-        ...
 
 
 @dataclass(frozen=True)
@@ -183,9 +153,6 @@ class RunDriverContext(Protocol):
 
     @property
     def agents(self) -> RunAgents: ...
-
-    @property
-    def inputs(self) -> RunInputs: ...
 
 
 @dataclass(frozen=True)

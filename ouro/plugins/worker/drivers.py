@@ -21,11 +21,9 @@ class WorkerDriverBridge:
         *,
         models: sdk.RunModels | None = None,
         tools: sdk.RunTools | None = None,
-        inputs: sdk.RunInputs | None = None,
     ) -> None:
         self.client = client
         self.models, self.tools = models, tools
-        self.inputs = inputs
 
     def handler(self, driver_id: str) -> sdk.RunDriverHandler:
         async def invoke(
@@ -55,10 +53,6 @@ class WorkerDriverBridge:
         return invoke
 
     async def dispatch(self, method: str, params: Mapping[str, object]) -> object:
-        if method == "run.inputs.consume":
-            if self.inputs is None:
-                raise RuntimeError("native Run inputs are unavailable")
-            return [to_jsonable_python(item) for item in await self.inputs.consume()]
         if self.models is None or self.tools is None:
             raise RuntimeError("native Run ports are unavailable")
         if method == "run.models.request":

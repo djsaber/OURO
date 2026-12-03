@@ -60,7 +60,6 @@ class WorkerPluginInstance:
         processes: sdk.PluginProcesses | None = None,
         environment: sdk.PluginEnvironment | None = None,
         models: sdk.PluginModels | None = None,
-        inputs: sdk.RunInputs | None = None,
         tools: sdk.RunTools | None = None,
         tool_groups: PluginToolGroups | None = None,
         scheduler: sdk.PluginScheduler | None = None,
@@ -92,9 +91,7 @@ class WorkerPluginInstance:
             WorkerProcessBridge(self.client, processes) if processes is not None else None
         )
         self.provider_bridge = WorkerProviderBridge(self.client)
-        self.driver_bridge = WorkerDriverBridge(
-            self.client, models=models, tools=tools, inputs=inputs
-        )
+        self.driver_bridge = WorkerDriverBridge(self.client, models=models, tools=tools)
         self.model_bridge = WorkerModelBridge(self.client, models) if models is not None else None
         self.tool_group_bridge = (
             WorkerToolGroupBridge(

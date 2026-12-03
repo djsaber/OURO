@@ -121,7 +121,10 @@ class ToolCallStart(VersionedOuroModel):
             or call.turn_id != self.binding.turn_id
         ):
             raise ValueError("Call start does not belong to the accepted Call")
-        if self.arguments_override == call.request.arguments:
+        if (
+            self.arguments_override is not None
+            and self.arguments_override == call.request.arguments
+        ):
             raise ValueError("unchanged execution arguments must reference the accepted Call")
 
     def materialize(self, call: ToolCallRecord) -> ToolInvocation:

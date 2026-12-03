@@ -29,14 +29,13 @@ async def test_driver_invocation_inherits_accepted_run_workspace():
     assert current_invocation.get() is None
 
 
-@pytest.mark.parametrize("method", ["run.models.request", "run.inputs.consume"])
-async def test_worker_native_ports_reject_requests_without_a_live_parent(method):
+async def test_worker_native_ports_reject_requests_without_a_live_parent():
     ports = PluginNativePorts(
         GenerationGate("generation"), frozenset({"sessions.write"}), plugin_id="dev.ouro.test"
     )
-    bridge = WorkerDriverBridge(SimpleNamespace(), models=ports, tools=ports, inputs=ports)
+    bridge = WorkerDriverBridge(SimpleNamespace(), models=ports, tools=ports)
     with pytest.raises(RuntimeError, match="live parent"):
-        await bridge.dispatch(method, {"run_id": "forged"})
+        await bridge.dispatch("run.models.request", {"run_id": "forged"})
 
 
 async def test_accepted_child_driver_gets_its_own_scope_after_parent_callback_has_ended():

@@ -1222,8 +1222,9 @@ async def test_runtime_rejects_incomplete_streamed_tool_arguments_before_batch_c
     assert result.run.status == "completed"
     assert result.final_text == "Which file should I write?"
     assert result.run.model_round_count == 2
-    (feedback,) = [m for m in snapshot.messages if m.semantic_tag == "model-output-correction"]
-    assert "tool call arguments are not valid JSON" in feedback.text_content
+    (feedback,) = [m for m in snapshot.messages if m.semantic_tag == "tool-calls-rejected"]
+    assert "Tool call 1 (Write)" in feedback.text_content
+    assert "Invalid JSON" in feedback.text_content
     assert all(not m.tool_calls and m.tool_result is None for m in snapshot.messages)
     assert "model_tool_call_delta" not in [
         event.event_type for event in recorded_events(snapshot.session.session_id)

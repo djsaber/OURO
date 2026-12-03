@@ -79,8 +79,7 @@ Enter 进入目录或引用文件，Space 多选文件，`..` 返回上一级，
 `OURO_HOME/sessions/<session_id>/resources/files/`，不自动写入工作目录；`@file` 保留原文件位置，不复制为会话附件。
 带附件输入可照常排队；`/unqueue` 恢复文字和附件元素，保留已有草稿。细节与限额见[附件规格](../specs/attachments.md)。
 
-`run --queue-mode follow-up|steer` 选择排队交付边界。follow-up 在当前 Run 结束后进入后续 Run，steer 在当前
-完整 model turn 结束后进入同一 Run。TUI 在 Composer 中提供同一输入交付模式。
+`run --queue-mode follow-up|steer` 选择排队交付边界。follow-up 在当前 Run 结束后进入后续 Run，steer 在当前 Run 准备下一次模型请求时交付。TUI 在 Composer 中提供同一输入交付模式。
 `session summary <session_id>` 查询会话历次保留的压缩摘要，显示完整正文、生成时间和生效状态，支持 `--json`。
 TUI 使用无参数命令 `/summary` 仅显示当前可见会话最新一次摘要，命令输出和提示不展示会话 ID。查询不会调用模型或改变会话状态。
 

@@ -325,8 +325,7 @@ Host 调用继承其只读和 workspace 约束。请求有独立关联 ID、有�
 重入不占用新的独立请求槽位，但仍受总上限约束。业务完成时释放独立槽位，响应写入任务仍由传输层持有。
 
 反向方法包括 `services.call`、`services.register`、`registrations.close`、`handlers.invoke`、
-`processes.run`、`environment.agent_instructions` 及 Run 的模型、工具和 `run.inputs.consume` 领域操作。
-`run.inputs.consume` 只允许持有有效父 Driver 调用上下文的请求，输入交付与进程内 Driver 遵循同一原生契约。
+`processes.run`、`environment.agent_instructions` 及当前 Run 的模型请求和工具执行。
 Host 仅调用明确的 worker 方法，handler 通过所属 worker
 内部的 ID 寻址；进程输出通过 `processes.output` 回调传递。没有任意对象反射或远程属性访问。
 

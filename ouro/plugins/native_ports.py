@@ -11,7 +11,6 @@ from ouro.sdk.plugins.models import ModelOutput, ModelRequest, ModelResult, Mode
 from ouro.sdk.plugins.run_drivers import (
     ModelResponse,
     RunDriverContext,
-    RunInput,
     RunToolCall,
     ToolBatchResult,
 )
@@ -91,10 +90,6 @@ class PluginNativePorts:
     ) -> ModelResponse:
         async with self._invocation() as context:
             return await context.models.request(prompt=prompt, tools=tools)
-
-    async def consume(self) -> tuple[RunInput, ...]:
-        async with self._invocation() as context:
-            return await context.inputs.consume()
 
     async def execute(
         self, calls: tuple[RunToolCall, ...], *, checkpoint: JsonValue

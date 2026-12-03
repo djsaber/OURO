@@ -7,6 +7,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from time import monotonic
 
+from pydantic import ValidationError
+
 from ouro.core.adapter import RuntimeAdapter
 from ouro.core.base import utc_now
 from ouro.core.cancellation import AbortSignal
@@ -15,7 +17,7 @@ from ouro.core.messages import ModelResponseRecord, ProviderContinuationArtifact
 from ouro.core.model_completion import model_completion_failure
 from ouro.core.provider import ProviderCompletion, ProviderStreamEvent, ToolCallDelta, Usage
 from ouro.core.request_context import ProviderRequestContext
-from ouro.core.tools import ToolCallRequest, parse_tool_arguments
+from ouro.core.tools import ToolArgumentValueError, ToolCallRequest, parse_tool_arguments
 
 
 @dataclass(frozen=True)
@@ -244,13 +246,16 @@ def _complete_tool_calls(parts_by_index: dict[int, _ToolCallParts]) -> tuple[Too
         call_id = "".join(parts.ids)
         name = "".join(parts.names)
         raw_arguments = "".join(parts.arguments)
+        label = f"Tool call {source_index + 1}" + (f" ({name})" if name else "")
         identity_error = None
-        if not call_id:
-            identity_error = f"provider tool call id must not be empty at stream index {index}"
+        if not call_id and not name:
+            identity_error = f"{label} is missing both the tool name and the call ID."
+        elif not call_id:
+            identity_error = f"{label} is missing its call ID."
         elif not name:
-            identity_error = f"provider tool call name must not be empty at stream index {index}"
+            identity_error = f"{label} (ID {call_id!r}) is missing its tool name."
         elif call_id in ids:
-            identity_error = f"duplicate provider tool call id: {call_id}"
+            identity_error = f"{label} repeats call ID {call_id!r}. Each call needs a unique ID."
         if identity_error is not None:
             raise _InvalidToolCall(
                 ToolCallFailure("model_tool_identity_invalid", identity_error, index, name)
@@ -258,23 +263,31 @@ def _complete_tool_calls(parts_by_index: dict[int, _ToolCallParts]) -> tuple[Too
         ids.add(call_id)
         try:
             arguments = parse_tool_arguments(raw_arguments) if parts.arguments else {}
-        except (ValueError, RecursionError) as exc:
-            error = (
-                "provider tool call arguments are not valid JSON"
-                if isinstance(exc, json.JSONDecodeError)
-                else "invalid provider tool call arguments"
+            call = ToolCallRequest(
+                id=call_id, name=name, arguments=arguments, source_index=source_index
             )
+        except (ValueError, RecursionError) as exc:
+            if isinstance(exc, json.JSONDecodeError):
+                reason = (
+                    f"Invalid JSON at line {exc.lineno}, column {exc.colno}: "
+                    f"{exc.msg.removesuffix(' at')}."
+                )
+            elif isinstance(exc, ToolArgumentValueError):
+                reason = str(exc)
+            elif isinstance(exc, (RecursionError, ValidationError)):
+                reason = "The JSON is nested too deeply."
+            else:
+                # The integer decoder can reject a literal before it becomes a JSON value.
+                reason = "An integer has too many digits."
             raise _InvalidToolCall(
                 ToolCallFailure(
                     "model_tool_arguments_invalid",
-                    f"{error} at stream index {index}: {exc}",
+                    f"{label} has unreadable arguments. {reason}",
                     index=index,
                     name=name,
                     arguments=raw_arguments,
                     position=exc.pos if isinstance(exc, json.JSONDecodeError) else 0,
                 )
             ) from exc
-        calls.append(
-            ToolCallRequest(id=call_id, name=name, arguments=arguments, source_index=source_index)
-        )
+        calls.append(call)
     return tuple(calls)

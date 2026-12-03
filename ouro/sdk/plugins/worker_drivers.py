@@ -16,8 +16,6 @@ from .run_drivers import (
     NativeToolResult,
     RunAgents,
     RunDriverContribution,
-    RunInput,
-    RunInputs,
     RunModels,
     RunToolCall,
     RunTools,
@@ -44,25 +42,6 @@ class WorkerRunPorts:
     @property
     def agents(self) -> RunAgents:
         return RunAgents(self)
-
-    @property
-    def inputs(self) -> RunInputs:
-        return self
-
-    async def consume(self) -> tuple[RunInput, ...]:
-        raw = cast(list[dict], await self.peer.request("run.inputs.consume", {}, timeout=0))
-        return tuple(
-            RunInput(
-                item["message_id"],
-                item["role"],
-                tuple(item["content"]),
-                item["semantic_tag"],
-                item["metadata"],
-                tuple(item["resource_refs"]),
-                item["semantic_attributes"],
-            )
-            for item in raw
-        )
 
     async def request(
         self, *, prompt: str = "", tools: tuple[str, ...] | None = None

@@ -129,10 +129,10 @@ class ToolExecutor:
             )
         argument_error = tool_argument_error(tool.definition, invocation.arguments)
         if argument_error is not None:
-            return _error_outcome(
-                invocation,
-                error_type="ToolArgumentValidationError",
-                error_message=argument_error,
+            return ToolExecutionOutcome(
+                status="completed",
+                invocation=invocation,
+                result=invalid_argument_result(invocation, argument_error),
             )
         return tool
 
@@ -369,21 +369,24 @@ def _error_outcome(
     return ToolExecutionOutcome(status="completed", invocation=invocation, result=result)
 
 
+def invalid_argument_result(invocation: ToolInvocation, reason: str) -> ToolResult:
+    return _error_result(
+        invocation,
+        error_type="ToolArgumentValidationError",
+        error_message=reason,
+        content=f"Invalid arguments for {invocation.tool_name}: {reason}",
+    )
+
+
 def _error_result(
-    invocation: ToolInvocation,
-    *,
-    error_type: str,
-    error_message: str,
+    invocation: ToolInvocation, *, error_type: str, error_message: str, content: str | None = None
 ) -> ToolResult:
     return ToolResult(
         tool_call_id=invocation.tool_call_id,
         tool_name=invocation.tool_name,
         is_error=True,
-        content=f"Tool {invocation.tool_name} failed: [{error_type}] {error_message}",
-        structured={
-            "error_type": error_type,
-            "error_message": error_message,
-        },
+        content=content or f"Tool {invocation.tool_name} failed: [{error_type}] {error_message}",
+        structured={"error_type": error_type, "error_message": error_message},
         ended_at=utc_now(),
     )
 

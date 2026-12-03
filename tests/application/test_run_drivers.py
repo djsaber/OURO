@@ -318,7 +318,6 @@ async def test_driver_cannot_leave_a_native_operation_running_after_return(tmp_p
         request_model=native_request,
         request_tools=unused_tools,
         request_driver_tools=unused_tools,
-        consume_inputs=runtime._consume_driver_inputs,
         runs=runtime.run_lifecycle,
     )
     try:
@@ -447,7 +446,7 @@ async def test_model_cannot_call_tools_excluded_by_the_driver_request(tmp_path, 
     try:
         result = await runtime.run("deploy", driver_id=DRIVER)
         assert result.run.status == "failed"
-        assert "selected tools" in result.run.error
+        assert "Unavailable tools in your reply: Deploy" in result.run.error
         assert result.run.model_round_count == 1
         assert calls == []
     finally:
@@ -495,11 +494,13 @@ async def test_driver_decides_how_to_handle_one_rejected_model_response(
         result = await runtime.run("review", driver_id=DRIVER)
         assert result.run.status == "completed", result.run.error
         assert result.final_text.startswith(f"{code}: ")
+        if code == "model_tool_not_selected":
+            assert "Available tools: none." in result.final_text
         assert result.run.model_round_count == 1
         assert calls == []
         snapshot = store.load_session(result.session.session_id)
         assert all(m.role != "tool_result" and not m.tool_calls for m in snapshot.messages)
-        assert sum(m.semantic_tag == "model-output-correction" for m in snapshot.messages) == 1
+        assert sum(m.semantic_tag == "tool-calls-rejected" for m in snapshot.messages) == 1
     finally:
         await runtime.close()
         await plugins.close()

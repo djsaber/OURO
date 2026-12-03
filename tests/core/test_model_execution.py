@@ -1,4 +1,5 @@
 import asyncio
+import sys
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 
@@ -317,7 +318,7 @@ async def test_usage_observation_precedes_output_validation(finish_reason) -> No
         assert output.error_code == "model_output_limit"
         assert output.continuation is None
     else:
-        assert "not valid JSON" in output.error
+        assert "Invalid JSON" in output.error
         assert output.error_code == "model_tool_arguments_invalid"
         assert output.continuation is None
         assert output.tool_call_failure is not None
@@ -330,6 +331,8 @@ async def test_usage_observation_precedes_output_validation(finish_reason) -> No
         ({}, {}, {}),
         ({"arguments_delta": ""}, {"arguments_delta": '{"value":1}'}, {"value": 1}),
         ({"arguments_delta": "{}"}, {}, {}),
+        ({"arguments_delta": "[]"}, {}, []),
+        ({"arguments_delta": "null"}, {}, None),
     ],
 )
 async def test_tool_arguments_are_assembled_at_completion(header_arguments, tail, expected):
@@ -347,8 +350,18 @@ async def test_tool_arguments_are_assembled_at_completion(header_arguments, tail
     assert [call.arguments for call in output.tool_calls] == [expected]
 
 
-@pytest.mark.parametrize("arguments", ["", '{"value":"line\nbreak"}', "[]"])
-async def test_invalid_arguments_preserve_diagnostic_without_executable_calls(arguments):
+@pytest.mark.parametrize(
+    ("arguments", "reason"),
+    [
+        ("", "Expecting value"),
+        ('{"value":"line\nbreak"}', "Invalid control character"),
+        ('{"x":0,"x":1}', "JSON field 'x' occurs more than once"),
+        ('{"x":1e999}', "numbers must be finite"),
+        ("[" * sys.getrecursionlimit() + "0" + "]" * sys.getrecursionlimit(), "nested too deeply"),
+    ],
+    ids=["empty", "invalid-json", "duplicate-key", "number-range", "unrepresentable-nesting"],
+)
+async def test_invalid_arguments_preserve_diagnostic_without_executable_calls(arguments, reason):
     output = await _execute(
         FauxProvider(
             [
@@ -369,6 +382,8 @@ async def test_invalid_arguments_preserve_diagnostic_without_executable_calls(ar
     assert output.tool_call_failure is not None
     assert output.tool_call_failure.arguments == arguments
     assert output.tool_call_failure.name == "Write"
+    assert reason in output.tool_call_failure.error
+    assert "pydantic" not in output.tool_call_failure.error.lower()
     assert output.error_code == "model_tool_arguments_invalid"
 
 
@@ -439,5 +454,5 @@ async def test_duplicate_tool_ids_reject_the_entire_batch() -> None:
             + [ProviderStreamEvent(type="done")]
         )
     )
-    assert output.error == "duplicate provider tool call id: duplicate"
+    assert "Tool call 2 (Write) repeats call ID 'duplicate'" in output.error
     assert output.tool_calls == ()

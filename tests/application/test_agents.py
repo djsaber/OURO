@@ -465,7 +465,9 @@ class NextBoundaryRaceProvider:
             self.root_round += 1
             self.root_blocked.set()
             await self.root_release.wait()
-            yield ProviderStreamEvent(type="text_delta", text="parent reached boundary")
+            yield ProviderStreamEvent.from_tool_call(
+                {"id": "parent-write", "name": "Write", "arguments": {}}
+            )
             yield ProviderStreamEvent(type="done")
             return
         yield ProviderStreamEvent(type="text_delta", text="parent consumed child result")
@@ -3843,6 +3845,10 @@ async def test_next_boundary_delivery_racing_parent_round_is_committed_once(tmp_
             assert delivery_messages[0].role == "harness"
             assert len(snapshot.runs) == 1
             assert snapshot.messages[-1].text_content == "parent consumed child result"
+            tool_result, child_result = provider.root_messages[-1][-2:]
+            assert tool_result.tool_result.tool_call_id == "parent-write"
+            assert tool_result.text_content == "ok"
+            assert "boundary child result" in child_result.text_content
             await service.reconcile()
             assert len(store.load_session(parent_handle.session_id).messages) == len(
                 snapshot.messages

@@ -52,7 +52,7 @@ def _tool_activities_from_messages(
                     tool_name=call.name,
                     status="unknown_outcome",
                     source_index=call.source_index,
-                    arguments=call.arguments,
+                    arguments=call.named_arguments,
                     requested_at=message.created_at,
                 )
         elif message.role == "tool_result" and message.tool_result is not None:

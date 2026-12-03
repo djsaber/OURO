@@ -308,11 +308,13 @@ async def test_queue_consumption_failure_is_one_native_decision(
                 assert (
                     store.find_queued_input_message(session.session_id, item.queue_id) is not None
                 )
-            assert runtime._consume_queued_turn_inputs(
-                run=run,
-                inputs=inputs,
-                turn_id="turn-consume",
-            ) == ([], ())
+            events = runtime._consume_queued_turn_inputs(
+                run=run, inputs=inputs, turn_id="turn-consume"
+            )
+            assert events == ()
+            assert store.load_session_record(session.session_id).message_count == len(
+                after.messages
+            )
     finally:
         await runtime.close()
 

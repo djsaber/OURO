@@ -28,12 +28,9 @@ from .run_drivers import (
     RunAgents,
     RunDriverContext,
     RunDriverContribution,
-    RunInput,
-    RunInputs,
     RunModels,
     RunToolCall,
     RunTools,
-    SessionInputRole,
     ToolBatchResult,
 )
 from .scheduling import PluginScheduler
@@ -51,6 +48,7 @@ ToolPermissionControl = Literal["host", "tool"]
 ToolEffect = Literal["read_only", "state_changing", "unknown"]
 ToolBatchBehavior = Literal["compatible", "exclusive"]
 SessionInputMode = Literal["follow_up", "steer"]
+SessionInputRole = Literal["system", "user", "assistant", "tool_result", "harness"]
 PromptInputSource = Literal["user", "host", "plugin", "delegation"]
 SessionKind = Literal["primary", "subagent"]
 RunStatus = Literal[
@@ -848,8 +846,6 @@ PluginFactory = Callable[[PluginContext], PluginInstance | Awaitable[PluginInsta
 
 
 __all__ = [
-    "RunInput",
-    "RunInputs",
     "PluginToolGroups",
     "ToolGroupContribution",
     "Registration",
