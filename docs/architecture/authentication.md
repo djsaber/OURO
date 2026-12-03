@@ -42,7 +42,8 @@ OpenCode 主仓库的内置 Codex 插件提供浏览器 PKCE 和设备码登录�
 | `application/models/catalog.py` / `local_configuration.py` | 模型目录契约与本地路由实现；本地目录拥有 adapter 生命周期，请求认证独立取得当前凭据 |
 | `config/provider_templates/` | 产品默认连接与模型数据，模板不保存账户 |
 | `application/configuration/views.py` | 对 Host 投影安全配置和认证状态 |
-| `providers/http_transport.py`、`retrying.py` | HTTP/SSE、统一尝试预算和输出前认证恢复 |
+| `providers/http_provider.py`、`providers/retrying.py` | 内置 HTTP 协议的请求头解析、统一尝试预算和输出前认证恢复 |
+| `providers/http_transport.py` | HTTP 请求和 SSE 传输 |
 | `core/messages.py` | 不透明 continuation；Responses envelope 与 scope 由协议层解释 |
 | `core/billing.py`、`application/usage.py` | 请求计费归属、未知金额和 priced/unpriced 计数 |
 

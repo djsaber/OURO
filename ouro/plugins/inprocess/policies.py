@@ -11,7 +11,6 @@ from ouro.core.prompt_policies import (
     PromptPolicyDecision,
     PromptPolicyRegistration,
 )
-from ouro.core.session_controls import SessionControlTransitionRequest
 from ouro.core.tool_policies import ToolPolicyCall, ToolPolicyDecision, ToolPolicyRegistration
 from ouro.core.turn_policies import (
     TurnCompletionCandidate,
@@ -19,6 +18,7 @@ from ouro.core.turn_policies import (
     TurnPolicyRegistration,
 )
 from ouro.plugins.harness_calls import invoke_plugin_callback
+from ouro.plugins.inprocess.session_controls import from_sdk_control_transitions
 from ouro.sdk.plugins import v7 as sdk
 
 
@@ -58,18 +58,9 @@ def adapt_continuation_policy(
             semantic_tag=raw.semantic_tag,
             coalesce_key=raw.coalesce_key,
             reason=raw.reason,
-            session_control_transitions=[
-                SessionControlTransitionRequest(
-                    action=item.action,
-                    controller_id=item.controller_id,
-                    activation_id=item.activation_id,
-                    replace_activation_ids=list(item.replace_activation_ids),
-                    expected_session_revision=item.expected_session_revision,
-                    payload=item.payload,
-                    reason=item.reason,
-                )
-                for item in raw.session_control_transitions
-            ],
+            session_control_transitions=from_sdk_control_transitions(
+                raw.session_control_transitions
+            ),
         )
 
     return ContinuationPolicyRegistration(

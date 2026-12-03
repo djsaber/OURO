@@ -235,8 +235,8 @@ class PluginService:
         state = self.store.read_state()
         definition = self.builtin_plugins.get(plugin_id)
         if definition is None:
-            record = self._record(plugin_id, state=state)
-            installed = _require_selected(record)
+            record = state.require_plugin(plugin_id)
+            installed = record.require_install()
             summary = self._summary(installed, record, state)
             manifest = installed.manifest
             configuration = record.activation.configuration_for(installed.package_digest)
@@ -405,7 +405,7 @@ class PluginService:
         manifest = (
             definition.manifest
             if definition is not None
-            else _require_selected(self._record(plugin_id)).manifest
+            else self._record(plugin_id).require_install().manifest
         )
         return [
             item.model_dump(mode="json", exclude_none=True)
@@ -469,8 +469,8 @@ class PluginService:
     ) -> PluginActionResult:
         self._require_user_operation(plugin_id, "select a release for")
         expected = await run_blocking(self.store.read_state)
-        record = _state_plugin_record(expected, plugin_id)
-        installed = _select_install(record, package_digest)
+        record = expected.require_plugin(plugin_id)
+        installed = record.require_install(package_digest)
         previous_digest = record.activation.selected_digest
         changed = previous_digest != package_digest
         if record.activation.desired_enabled and self.runtime is None:
@@ -546,7 +546,7 @@ class PluginService:
         request_id: str | None = None,
     ) -> PluginActionResult:
         self._require_user_operation(plugin_id, "update")
-        _require_selected(await run_blocking(self._record, plugin_id))
+        (await run_blocking(self._record, plugin_id)).require_install()
         result = await run_blocking(
             self.installer.install,
             source,
@@ -559,7 +559,7 @@ class PluginService:
         return PluginActionResult(
             action="update",
             plugin_id=plugin_id,
-            status=self._status(_state_plugin_record(state, plugin_id), state=state),
+            status=self._status(state.require_plugin(plugin_id), state=state),
             package_digest=result.installed.package_digest,
             diagnostics=list(result.diagnostics),
         )
@@ -647,10 +647,7 @@ class PluginService:
     ) -> PluginActionResult:
         self._require_user_operation(plugin_id, "remove")
         record = await run_blocking(self._record, plugin_id)
-        target_digest = package_digest or record.activation.selected_digest
-        if target_digest is None:
-            raise ValueError(f"plugin has no selected install: {plugin_id}")
-        target = _select_install(record, target_digest)
+        target = record.require_install(package_digest or None)
         target_digest = target.package_digest
         if purge_data:
             record.require_final_install(target_digest)
@@ -803,7 +800,7 @@ class PluginService:
                 diagnostics=self.diagnostics(plugin_id),
             )
         record = self._record(plugin_id)
-        installed = _require_selected(record)
+        installed = record.require_install()
         diagnostics = self.diagnostics(plugin_id)
         status: PluginStatus
         try:
@@ -930,13 +927,8 @@ class PluginService:
         package_root = self.store.package_path(record.plugin_id, installed.package_digest)
         return plugin_install_readiness(installed, record.activation, package_root)
 
-    def _record(self, plugin_id: str, *, state: PluginStateDocument | None = None) -> PluginRecord:
-        if state is None:
-            state = self.store.read_state()
-        try:
-            return state.plugins[plugin_id]
-        except KeyError as exc:
-            raise KeyError(f"plugin is not installed: {plugin_id}") from exc
+    def _record(self, plugin_id: str) -> PluginRecord:
+        return self.store.read_state().require_plugin(plugin_id)
 
     def _require_user_operation(self, plugin_id: str, operation: str) -> None:
         if self.builtin_plugins.get(plugin_id) is not None:
@@ -1002,26 +994,3 @@ def _icon_data_url(root: Path, icon: str | None) -> str | None:
     except OSError, ValueError:
         return None
     return f"data:image/png;base64,{b64encode(content).decode('ascii')}" if content else None
-
-
-def _require_selected(record: PluginRecord) -> InstalledPlugin:
-    installed = record.selected()
-    if installed is None:
-        raise ValueError(f"plugin has no selected install: {record.plugin_id}")
-    return installed
-
-
-def _state_plugin_record(state: PluginStateDocument, plugin_id: str) -> PluginRecord:
-    try:
-        return state.plugins[plugin_id]
-    except KeyError as exc:
-        raise KeyError(f"plugin is not installed: {plugin_id}") from exc
-
-
-def _select_install(record: PluginRecord, digest: str | None) -> InstalledPlugin:
-    if digest is None:
-        return _require_selected(record)
-    installed = record.install_for(digest)
-    if installed is None:
-        raise ValueError(f"plugin digest is not installed: {record.plugin_id}@{digest}")
-    return installed

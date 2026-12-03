@@ -1,15 +1,16 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from typing import Any, NotRequired, TypedDict
 
 from ouro.auth.request_auth import RequestAuthenticator
 from ouro.config.credentials import CredentialRef, CredentialResolver
+from ouro.config.provider_headers import ProviderHeaderValue
 from ouro.config.provider_models import (
     ProviderProtocol,
     ProviderRuntimeOptions,
-    default_api_path,
     is_plugin_protocol,
     provider_protocol_spec,
     validate_media_protocol_compatibility,
@@ -23,7 +24,7 @@ from ouro.config.reasoning import EndpointReasoningConfig
 from ouro.core.adapter import RuntimeAdapter
 from ouro.core.billing import BillingMode
 from ouro.core.errors import ConfigError
-from ouro.core.provider import ModelMetadata, Provider
+from ouro.core.provider import ModelMetadata, Provider, ProviderRetryPolicy
 from ouro.core.reasoning import ReasoningRequest
 from ouro.providers.anthropic_messages.adapter import AnthropicMessagesProvider
 from ouro.providers.authentication import ProviderRequestPolicy
@@ -80,10 +81,9 @@ def build_runtime_adapter(
         raise ConfigError("managed request authenticator must be supplied by composition")
     if protocol == "faux" and options.headers:
         raise ConfigError("faux protocol does not accept HTTP headers")
-    default_provider_id = "faux" if protocol == "faux" else protocol
     provider_id = _normalized_identifier(
         options.provider_id,
-        default=default_provider_id,
+        default=protocol,
         option="--provider",
     )
     assert provider_id is not None
@@ -140,70 +140,59 @@ def _build_faux(context: ProviderBuildContext) -> RuntimeAdapter:
     return RuntimeAdapter(FauxProvider(), context.model)
 
 
-def _build_openai_chat_completions(context: ProviderBuildContext) -> RuntimeAdapter:
+class _HTTPOptions(TypedDict):
+    base_url: str
+    api_path: NotRequired[str]
+    api_key: str | None
+    authenticator: RequestAuthenticator | None
+    request_policy: ProviderRequestPolicy | None
+    provider_id: str
+    timeout: float
+    headers: Mapping[str, ProviderHeaderValue] | None
+    request_options: Mapping[str, Any] | None
+    reasoning_encoder: ReasoningPayloadEncoder
+    retry_policy: ProviderRetryPolicy | None
+
+
+def _http_options(context: ProviderBuildContext) -> _HTTPOptions:
+    options = context.options
     assert context.base_url is not None
-    api_path = context.options.api_path or default_api_path("openai-chat-completions")
-    assert api_path is not None
-    provider = OpenAIChatCompletionsProvider(
-        reasoning_text_field=context.options.reasoning_text_field,
+    kwargs = _HTTPOptions(
         base_url=context.base_url,
         api_key=context.api_key,
         authenticator=context.authenticator,
         request_policy=context.request_policy,
         provider_id=context.provider_id,
-        api_path=api_path,
         timeout=context.timeout,
-        headers=context.options.headers,
-        request_options=context.options.extra,
+        headers=options.headers,
+        request_options=options.extra,
         reasoning_encoder=ReasoningPayloadEncoder(
-            context.options.reasoning.profile if context.options.reasoning is not None else None
+            options.reasoning.profile if options.reasoning else None
         ),
-        retry_policy=context.options.retry_policy,
+        retry_policy=options.retry_policy,
+    )
+    if options.api_path:
+        kwargs["api_path"] = options.api_path
+    return kwargs
+
+
+def _build_openai_chat_completions(context: ProviderBuildContext) -> RuntimeAdapter:
+    provider = OpenAIChatCompletionsProvider(
+        reasoning_text_field=context.options.reasoning_text_field,
+        **_http_options(context),
     )
     return RuntimeAdapter(provider, context.model)
 
 
 def _build_anthropic_messages(context: ProviderBuildContext) -> RuntimeAdapter:
-    assert context.base_url is not None
-    api_path = context.options.api_path or default_api_path("anthropic-messages")
-    assert api_path is not None
-    provider = AnthropicMessagesProvider(
-        base_url=context.base_url,
-        api_key=context.api_key,
-        authenticator=context.authenticator,
-        request_policy=context.request_policy,
-        provider_id=context.provider_id,
-        api_path=api_path,
-        timeout=context.timeout,
-        headers=context.options.headers,
-        request_options=context.options.extra,
-        reasoning_encoder=ReasoningPayloadEncoder(
-            context.options.reasoning.profile if context.options.reasoning is not None else None
-        ),
-        retry_policy=context.options.retry_policy,
-    )
+    provider = AnthropicMessagesProvider(**_http_options(context))
     return RuntimeAdapter(provider, context.model)
 
 
 def _build_openai_responses(context: ProviderBuildContext) -> RuntimeAdapter:
-    assert context.base_url is not None
-    api_path = context.options.api_path or default_api_path("openai-responses")
-    assert api_path is not None
     provider = OpenAIResponsesProvider(
         system_prompt_message_role=context.options.system_prompt_message_role,
-        base_url=context.base_url,
-        api_key=context.api_key,
-        authenticator=context.authenticator,
-        request_policy=context.request_policy,
-        provider_id=context.provider_id,
-        api_path=api_path,
-        timeout=context.timeout,
-        headers=context.options.headers,
-        request_options=context.options.extra,
-        reasoning_encoder=ReasoningPayloadEncoder(
-            context.options.reasoning.profile if context.options.reasoning is not None else None
-        ),
-        retry_policy=context.options.retry_policy,
+        **_http_options(context),
     )
     return RuntimeAdapter(provider, context.model)
 
@@ -228,9 +217,7 @@ def _model_metadata(
     if options.temperature is not None and not 0.0 <= options.temperature <= 2.0:
         raise ConfigError("temperature must be between 0 and 2")
 
-    supports_structured_output = (
-        False if options.supports_structured_output is None else options.supports_structured_output
-    )
+    supports_structured_output = bool(options.supports_structured_output)
     reasoning = options.reasoning or EndpointReasoningConfig()
     try:
         validate_request_options(
@@ -254,15 +241,9 @@ def _model_metadata(
             max_output_tokens=options.max_output_tokens,
             temperature=options.temperature,
             supports_tools=True if options.supports_tools is None else options.supports_tools,
-            supports_image_input=False
-            if options.supports_image_input is None
-            else options.supports_image_input,
-            supports_audio_input=False
-            if options.supports_audio_input is None
-            else options.supports_audio_input,
-            supports_video_input=False
-            if options.supports_video_input is None
-            else options.supports_video_input,
+            supports_image_input=bool(options.supports_image_input),
+            supports_audio_input=bool(options.supports_audio_input),
+            supports_video_input=bool(options.supports_video_input),
             supports_inline_system_messages=bool(options.supports_inline_system_messages),
             supports_streaming=True
             if options.supports_streaming is None

@@ -1,15 +1,14 @@
 from __future__ import annotations
 
-from collections.abc import Iterable
-
 from pydantic import Field
 
 from ouro.core.base import OuroModel
 from ouro.core.errors import PersistenceError
-from ouro.core.resources import ResourceRecord, SessionResourceReference
+from ouro.core.resources import SessionResourceReference
 from ouro.core.session_ports import SessionRepository, SessionSnapshot
 from ouro.resources import ResourceStore
 from ouro.sessions.backends.sqlite.store import SQLiteSessionStore
+from ouro.sessions.portable import restore_session_snapshot
 
 
 class SQLiteImportReport(OuroModel):
@@ -60,20 +59,14 @@ def import_sessions_to_sqlite(
                         if resources is not None
                         else ()
                     )
-                    _copy_snapshot(target, snapshot, references, contents)
+                    restore_session_snapshot(target, snapshot, references, contents)
                 _verify_snapshot(target, snapshot, references)
-                report = report.model_copy(
-                    update={
-                        "session_ids": [*report.session_ids, session.session_id],
-                        "message_count": report.message_count + len(snapshot.messages),
-                        "run_count": report.run_count + len(snapshot.runs),
-                        "compaction_count": report.compaction_count + len(snapshot.compactions),
-                        "resource_reference_count": report.resource_reference_count
-                        + len(references),
-                        "extension_state_count": report.extension_state_count
-                        + len(snapshot.extension_states),
-                    }
-                )
+                report.session_ids.append(session.session_id)
+                report.message_count += len(snapshot.messages)
+                report.run_count += len(snapshot.runs)
+                report.compaction_count += len(snapshot.compactions)
+                report.resource_reference_count += len(references)
+                report.extension_state_count += len(snapshot.extension_states)
             root_ids = sorted(
                 {
                     session.agent_root_session_id
@@ -91,9 +84,7 @@ def import_sessions_to_sqlite(
                     raise PersistenceError(
                         f"SQLite import verification failed for root Delegations {root_id}"
                     )
-                report = report.model_copy(
-                    update={"delegation_count": report.delegation_count + len(expected)}
-                )
+                report.delegation_count += len(expected)
             target.rebuild_catalog()
     except PersistenceError:
         raise
@@ -101,30 +92,6 @@ def import_sessions_to_sqlite(
         raise PersistenceError(f"SQLite Session import failed and was rolled back: {exc}") from exc
 
     return report
-
-
-def _copy_snapshot(
-    target: SQLiteSessionStore,
-    snapshot: SessionSnapshot,
-    references: list[SessionResourceReference],
-    contents: Iterable[tuple[ResourceRecord, bytes]],
-) -> None:
-    target.create_session_snapshot(
-        snapshot.session,
-        snapshot.messages,
-        resource_references=references,
-        resource_contents=contents,
-        harness_versions=snapshot.harness_versions,
-        compactions=snapshot.compactions,
-        inputs=tuple(snapshot.inputs),
-        input_states=tuple(snapshot.input_states),
-        tool_facts=snapshot.tool_facts,
-        call_states=snapshot.call_states,
-        request_headers=tuple(snapshot.request_headers),
-        latest_manifest=snapshot.latest_manifest,
-    )
-    for run in snapshot.runs:
-        target.save_run(run)
 
 
 def _verify_snapshot(

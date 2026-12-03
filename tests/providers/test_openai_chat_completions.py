@@ -422,46 +422,49 @@ async def test_openai_endpoint_rejects_images_when_multimodal_is_disabled() -> N
 
 
 @pytest.mark.asyncio
-async def test_openai_endpoint_rejects_unexpected_tool_calls_when_tools_are_disabled() -> None:
-    transport = FakeTransport(
-        {
-            "choices": [
-                {
-                    "message": {
-                        "role": "assistant",
-                        "content": None,
-                        "tool_calls": [
-                            {
-                                "id": "call_1",
-                                "type": "function",
-                                "function": {"name": "Read", "arguments": "{}"},
-                            }
-                        ],
-                    }
-                }
+@pytest.mark.parametrize("streaming", [False, True], ids=["json", "sse"])
+async def test_tool_support_stays_fixed_while_consuming_a_response(streaming: bool) -> None:
+    tool_call = {
+        "id": "call_1",
+        "type": "function",
+        "function": {"name": "Read", "arguments": "{}"},
+    }
+    transport: FakeTransport | FakeStreamingTransport
+    if streaming:
+        transport = FakeStreamingTransport(
+            [
+                {"choices": [{"delta": {"content": "hello"}}]},
+                {"choices": [{"delta": {"tool_calls": [{"index": 0, **tool_call}]}}]},
             ]
-        }
-    )
-    provider = OpenAIChatCompletionsProvider(
-        base_url="https://example.test/v1",
-        transport=transport,
-    )
-
-    events = [
-        event
-        async for event in provider.stream(
-            model=ModelMetadata(
-                model_id="text-model",
-                provider_id="glm",
-                supports_tools=False,
-                supports_streaming=False,
-            ),
-            messages=[MessageRecord.text(session_id="ses_1", role="user", text="hello")],
         )
-    ]
-
-    assert [event.type for event in events] == ["error"]
-    assert "without tool support" in (events[0].error or "")
+    else:
+        transport = FakeTransport(
+            {
+                "choices": [
+                    {
+                        "message": {
+                            "role": "assistant",
+                            "content": "hello",
+                            "tool_calls": [tool_call],
+                        }
+                    }
+                ]
+            }
+        )
+    provider = OpenAIChatCompletionsProvider(
+        base_url="https://example.test/v1", transport=transport
+    )
+    model = ModelMetadata(
+        model_id="text-model", provider_id="glm", supports_tools=False, supports_streaming=streaming
+    )
+    events = provider.stream(
+        model=model, messages=[MessageRecord.text(session_id="ses_1", role="user", text="hello")]
+    )
+    assert (await anext(events)).text == "hello"
+    model.supports_tools = True
+    remaining = [event async for event in events]
+    assert [event.type for event in remaining] == ["error"]
+    assert "without tool support" in (remaining[0].error or "")
 
 
 @pytest.mark.asyncio

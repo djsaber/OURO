@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from contextlib import suppress
+from functools import partial
 from pathlib import Path
 from time import monotonic
-from typing import Any
+from typing import Any, Protocol
 
 from pydantic_core import to_jsonable_python
 
@@ -17,22 +18,14 @@ from ouro.plugins.tool_groups import PluginToolGroups
 from ouro.plugins.worker.client import JsonRpcWorkerClient
 from ouro.plugins.worker.codec import (
     WorkerProtocolError,
-    _decode_worker_command,
-    _decode_worker_compaction,
-    _decode_worker_context,
-    _decode_worker_continuation,
     _decode_worker_contributions,
     _decode_worker_initialization,
     _decode_worker_observer,
-    _decode_worker_prompt_policy,
-    _decode_worker_session_controller,
     _decode_worker_system_prompt,
     _decode_worker_tool,
-    _decode_worker_tool_policy,
-    _decode_worker_turn_policy,
     _object_result,
-    _worker_input_resolution,
     _worker_observation_payload,
+    encode_tool,
 )
 from ouro.plugins.worker.drivers import WorkerDriverBridge
 from ouro.plugins.worker.models import WorkerModelBridge
@@ -42,6 +35,11 @@ from ouro.plugins.worker.scheduling import WorkerSchedulerBridge
 from ouro.plugins.worker.services import WorkerServiceBridge
 from ouro.plugins.worker.tool_groups import WorkerToolGroupBridge
 from ouro.sdk.plugins import v7 as sdk
+
+
+class _SessionCall(Protocol):
+    @property
+    def session_state(self) -> sdk.PluginSessionStateView | None: ...
 
 
 class WorkerPluginInstance:
@@ -95,7 +93,11 @@ class WorkerPluginInstance:
         self.model_bridge = WorkerModelBridge(self.client, models) if models is not None else None
         self.tool_group_bridge = (
             WorkerToolGroupBridge(
-                self.client, tool_groups, self._tool_handler, self._tool_resume_handler, diagnostic
+                self.client,
+                tool_groups,
+                self._tool_handler,
+                partial(self._tool_handler, resume=True),
+                diagnostic,
             )
             if tool_groups is not None
             else None
@@ -328,22 +330,23 @@ class WorkerPluginInstance:
             raise CallbackCancelled(decode(result, method)) from None
         return self._result(raw, method, decode, state_view=state_view)
 
-    def _tool_handler(self, identity: str, registration_id: str | None = None):
-        async def handler(call: sdk.ToolCall) -> sdk.ToolOutput | sdk.ToolInputRequest:
+    def _tool_handler(
+        self, identity: str, registration_id: str | None = None, *, resume: bool = False
+    ) -> Callable[
+        [sdk.ToolCall | sdk.ToolResumeCall], Awaitable[sdk.ToolOutput | sdk.ToolInputRequest]
+    ]:
+        group = "tool" if registration_id is None else "tool_groups"
+        method = f"{group}.{'resume' if resume else 'call'}"
+        params = {"contribution_id": identity}
+        if registration_id is not None:
+            params["registration_id"] = registration_id
+
+        async def handler(
+            call: sdk.ToolCall | sdk.ToolResumeCall,
+        ) -> sdk.ToolOutput | sdk.ToolInputRequest:
             return await self._session_request(
-                "tool.call" if registration_id is None else "tool_groups.call",
-                {
-                    "contribution_id": identity,
-                    **({"registration_id": registration_id} if registration_id is not None else {}),
-                    "call": {
-                        "tool_call_id": call.tool_call_id,
-                        "session_id": call.session_id,
-                        "run_id": call.run_id,
-                        "tool_name": call.tool_name,
-                        "arguments": dict(call.arguments),
-                        "workspace": call.workspace,
-                    },
-                },
+                method,
+                {**params, "call": encode_tool(call)},
                 decode=_decode_worker_tool,
                 state_view=call.session_state,
                 timeout=0,
@@ -352,30 +355,19 @@ class WorkerPluginInstance:
 
         return handler
 
-    def _tool_resume_handler(self, identity: str, registration_id: str | None = None):
-        async def handler(
-            call: sdk.ToolResumeCall,
-        ) -> sdk.ToolOutput | sdk.ToolInputRequest:
+    def session_handler[Call: _SessionCall, T](
+        self,
+        method: str,
+        identity: str,
+        encode: Callable[[Call], dict[str, object]],
+        decode: Callable[[dict[str, Any], str], T],
+    ) -> Callable[[Call], Awaitable[T]]:
+        async def handler(call: Call) -> T:
             return await self._session_request(
-                "tool.resume" if registration_id is None else "tool_groups.resume",
-                {
-                    "contribution_id": identity,
-                    **({"registration_id": registration_id} if registration_id is not None else {}),
-                    "call": {
-                        "tool_call_id": call.tool_call_id,
-                        "session_id": call.session_id,
-                        "run_id": call.run_id,
-                        "tool_name": call.tool_name,
-                        "arguments": dict(call.arguments),
-                        "request": call.request,
-                        "resolution": _worker_input_resolution(call.resolution),
-                        "workspace": call.workspace,
-                    },
-                },
-                decode=_decode_worker_tool,
+                method,
+                {"contribution_id": identity, "call": encode(call)},
+                decode=decode,
                 state_view=call.session_state,
-                timeout=0,
-                retain_result_on_cancel=True,
             )
 
         return handler
@@ -394,26 +386,6 @@ class WorkerPluginInstance:
 
         return handler
 
-    def _context_handler(self, identity: str):
-        async def handler(call: sdk.ContextCall) -> sdk.ContextOutput:
-            return await self._session_request(
-                "context.call",
-                {
-                    "contribution_id": identity,
-                    "call": {
-                        "session_id": call.session_id,
-                        "run_id": call.run_id,
-                        "message_count": call.message_count,
-                        "model_round": call.model_round,
-                        "workspace": call.workspace,
-                    },
-                },
-                decode=_decode_worker_context,
-                state_view=call.session_state,
-            )
-
-        return handler
-
     def _system_prompt_handler(self, identity: str):
         async def handler(call: sdk.SystemPromptCall) -> sdk.SystemPromptFragment:
             method = "system_prompt.call"
@@ -422,179 +394,6 @@ class WorkerPluginInstance:
                 {"contribution_id": identity, "call": {"workspace": call.workspace}},
             )
             return self._result(raw, method, _decode_worker_system_prompt)
-
-        return handler
-
-    def _command_handler(self, identity: str):
-        async def handler(call: sdk.CommandCall) -> sdk.CommandOutput:
-            return await self._session_request(
-                "command.call",
-                {
-                    "contribution_id": identity,
-                    "call": {
-                        "command_id": call.command_id,
-                        "argument": call.argument,
-                        "session_id": call.session_id,
-                        "workspace": call.workspace,
-                    },
-                },
-                decode=_decode_worker_command,
-                state_view=call.session_state,
-            )
-
-        return handler
-
-    def _session_controller_handler(self, identity: str):
-        async def handler(call: sdk.SessionControllerCall) -> sdk.SessionControllerOutput:
-            return await self._session_request(
-                "session_controller.call",
-                {
-                    "contribution_id": identity,
-                    "call": {
-                        "session_id": call.session_id,
-                        "session_kind": call.session_kind,
-                        "activation_id": call.activation_id,
-                        "controller_id": call.controller_id,
-                        "action": call.action,
-                        "replacement_controller_id": call.replacement_controller_id,
-                        "payload": call.payload,
-                        "reason": call.reason,
-                        "workspace": call.workspace,
-                    },
-                },
-                decode=_decode_worker_session_controller,
-                state_view=call.session_state,
-            )
-
-        return handler
-
-    def _compaction_handler(self, identity: str):
-        async def handler(call: sdk.CompactionCall) -> sdk.CompactionOutput:
-            return await self._session_request(
-                "compaction.call",
-                {
-                    "contribution_id": identity,
-                    "call": {
-                        "session_id": call.session_id,
-                        "run_id": call.run_id,
-                        "agent_system_prompt": call.agent_system_prompt,
-                        "previous_summary": call.previous_summary,
-                        "messages": [dict(message) for message in call.messages],
-                    },
-                },
-                decode=_decode_worker_compaction,
-                state_view=call.session_state,
-            )
-
-        return handler
-
-    def _continuation_handler(self, identity: str):
-        async def handler(call: sdk.RunOutcome) -> sdk.ContinuationDecision:
-            return await self._session_request(
-                "continuation.call",
-                {
-                    "contribution_id": identity,
-                    "call": {
-                        "session_id": call.session_id,
-                        "run_id": call.run_id,
-                        "status": call.status,
-                        "origin": call.origin,
-                        "final_text": call.final_text,
-                        "error": call.error,
-                        "usage": dict(call.usage),
-                        "tool_call_count": call.tool_call_count,
-                        "automatic_continuation": call.automatic_continuation,
-                    },
-                },
-                decode=_decode_worker_continuation,
-                state_view=call.session_state,
-            )
-
-        return handler
-
-    def _tool_policy_handler(self, identity: str):
-        async def handler(call: sdk.ToolPolicyCall) -> sdk.ToolPolicyDecision:
-            return await self._session_request(
-                "tool_policy.call",
-                {
-                    "contribution_id": identity,
-                    "call": {
-                        "session_id": call.session_id,
-                        "run_id": call.run_id,
-                        "tool_call_id": call.tool_call_id,
-                        "tool_name": call.tool_name,
-                        "canonical_tool_id": call.canonical_tool_id,
-                        "owner_id": call.owner_id,
-                        "arguments": dict(call.arguments),
-                        "source": call.source,
-                        "effect": call.effect,
-                        "batch_behavior": call.batch_behavior,
-                        "permission_control": call.permission_control,
-                        "workspace": call.workspace,
-                    },
-                },
-                decode=_decode_worker_tool_policy,
-                state_view=call.session_state,
-            )
-
-        return handler
-
-    def _prompt_policy_handler(self, identity: str):
-        async def handler(call: sdk.PromptPolicyCall) -> sdk.PromptPolicyDecision:
-            return await self._session_request(
-                "prompt_policy.call",
-                {
-                    "contribution_id": identity,
-                    "call": {
-                        "session_id": call.session_id,
-                        "prospective_run_id": call.prospective_run_id,
-                        "prompt": call.prompt,
-                        "input_source": call.input_source,
-                        "workspace": call.workspace,
-                        "attachments": [
-                            {
-                                "resource_id": item.resource_id,
-                                "media_type": item.media_type,
-                                "size": item.size,
-                            }
-                            for item in call.attachments
-                        ],
-                        "skill_activation": (
-                            {
-                                "name": call.skill_activation.name,
-                                "source": call.skill_activation.source,
-                                "location": call.skill_activation.location,
-                            }
-                            if call.skill_activation is not None
-                            else None
-                        ),
-                        "catalog_id": call.catalog_id,
-                        "execution_contracts": dict(call.execution_contracts),
-                    },
-                },
-                decode=_decode_worker_prompt_policy,
-                state_view=call.session_state,
-            )
-
-        return handler
-
-    def _turn_policy_handler(self, identity: str):
-        async def handler(call: sdk.TurnCompletionCall) -> sdk.TurnPolicyDecision:
-            return await self._session_request(
-                "turn_policy.call",
-                {
-                    "contribution_id": identity,
-                    "call": {
-                        "session_id": call.session_id,
-                        "run_id": call.run_id,
-                        "turn_id": call.turn_id,
-                        "assistant_text": call.assistant_text,
-                        "assistant_reasoning": call.assistant_reasoning,
-                    },
-                },
-                decode=_decode_worker_turn_policy,
-                state_view=call.session_state,
-            )
 
         return handler
 

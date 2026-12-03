@@ -149,6 +149,17 @@ class PluginRecord(OuroModel):
     def install_for(self, digest: str) -> InstalledPlugin | None:
         return next((item for item in self.installs if item.package_digest == digest), None)
 
+    def require_install(self, digest: str | None = None) -> InstalledPlugin:
+        if digest is None:
+            selected = self.selected()
+            if selected is None:
+                raise ValueError(f"plugin has no selected install: {self.plugin_id}")
+            return selected
+        installed = self.install_for(digest)
+        if installed is None:
+            raise ValueError(f"plugin digest is not installed: {self.plugin_id}@{digest}")
+        return installed
+
     def require_final_install(self, digest: str) -> None:
         if any(install.package_digest != digest for install in self.installs):
             raise ValueError(
@@ -168,6 +179,12 @@ class PluginStateDocument(OuroModel):
     builtin_activation_overrides: dict[str, BuiltinPluginActivationOverride] = Field(
         default_factory=dict
     )
+
+    def require_plugin(self, plugin_id: str) -> PluginRecord:
+        try:
+            return self.plugins[plugin_id]
+        except KeyError as exc:
+            raise KeyError(f"plugin is not installed: {plugin_id}") from exc
 
     @model_validator(mode="after")
     def _validate_records(self) -> PluginStateDocument:

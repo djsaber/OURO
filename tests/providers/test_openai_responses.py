@@ -439,7 +439,7 @@ async def test_responses_visible_reasoning_reaches_adapter_without_becoming_answ
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
         monkeypatch.setattr(
-            "ouro.providers.openai_responses.adapter.HttpxProviderHTTPTransport",
+            "ouro.providers.http_provider.HttpxProviderHTTPTransport",
             lambda: HttpxProviderHTTPTransport(client),
         )
         adapter = build_runtime_adapter(

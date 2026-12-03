@@ -38,6 +38,131 @@ def _object_result(raw: object, method: str) -> dict[str, Any]:
     return raw
 
 
+def encode_tool(call: sdk.ToolCall | sdk.ToolResumeCall) -> dict[str, object]:
+    payload: dict[str, object] = {
+        "tool_call_id": call.tool_call_id,
+        "session_id": call.session_id,
+        "run_id": call.run_id,
+        "tool_name": call.tool_name,
+        "arguments": dict(call.arguments),
+        "workspace": call.workspace,
+    }
+    if isinstance(call, sdk.ToolResumeCall):
+        payload.update(request=call.request, resolution=_worker_input_resolution(call.resolution))
+    return payload
+
+
+def encode_context(call: sdk.ContextCall) -> dict[str, object]:
+    return {
+        "session_id": call.session_id,
+        "run_id": call.run_id,
+        "message_count": call.message_count,
+        "model_round": call.model_round,
+        "workspace": call.workspace,
+    }
+
+
+def encode_command(call: sdk.CommandCall) -> dict[str, object]:
+    return {
+        "command_id": call.command_id,
+        "argument": call.argument,
+        "session_id": call.session_id,
+        "workspace": call.workspace,
+    }
+
+
+def encode_session_controller(call: sdk.SessionControllerCall) -> dict[str, object]:
+    return {
+        "session_id": call.session_id,
+        "session_kind": call.session_kind,
+        "activation_id": call.activation_id,
+        "controller_id": call.controller_id,
+        "action": call.action,
+        "replacement_controller_id": call.replacement_controller_id,
+        "payload": call.payload,
+        "reason": call.reason,
+        "workspace": call.workspace,
+    }
+
+
+def encode_compaction(call: sdk.CompactionCall) -> dict[str, object]:
+    return {
+        "session_id": call.session_id,
+        "run_id": call.run_id,
+        "agent_system_prompt": call.agent_system_prompt,
+        "previous_summary": call.previous_summary,
+        "messages": [dict(message) for message in call.messages],
+    }
+
+
+def encode_continuation(call: sdk.RunOutcome) -> dict[str, object]:
+    return {
+        "session_id": call.session_id,
+        "run_id": call.run_id,
+        "status": call.status,
+        "origin": call.origin,
+        "final_text": call.final_text,
+        "error": call.error,
+        "usage": dict(call.usage),
+        "tool_call_count": call.tool_call_count,
+        "automatic_continuation": call.automatic_continuation,
+    }
+
+
+def encode_tool_policy(call: sdk.ToolPolicyCall) -> dict[str, object]:
+    return {
+        "session_id": call.session_id,
+        "run_id": call.run_id,
+        "tool_call_id": call.tool_call_id,
+        "tool_name": call.tool_name,
+        "canonical_tool_id": call.canonical_tool_id,
+        "owner_id": call.owner_id,
+        "arguments": dict(call.arguments),
+        "source": call.source,
+        "effect": call.effect,
+        "batch_behavior": call.batch_behavior,
+        "permission_control": call.permission_control,
+        "workspace": call.workspace,
+    }
+
+
+def encode_prompt_policy(call: sdk.PromptPolicyCall) -> dict[str, object]:
+    return {
+        "session_id": call.session_id,
+        "prospective_run_id": call.prospective_run_id,
+        "prompt": call.prompt,
+        "input_source": call.input_source,
+        "workspace": call.workspace,
+        "attachments": [
+            {
+                "resource_id": item.resource_id,
+                "media_type": item.media_type,
+                "size": item.size,
+            }
+            for item in call.attachments
+        ],
+        "skill_activation": {
+            "name": call.skill_activation.name,
+            "source": call.skill_activation.source,
+            "location": call.skill_activation.location,
+        }
+        if call.skill_activation is not None
+        else None,
+        "catalog_id": call.catalog_id,
+        "execution_contracts": dict(call.execution_contracts),
+    }
+
+
+def encode_turn_policy(call: sdk.TurnCompletionCall) -> dict[str, object]:
+    return {
+        "session_id": call.session_id,
+        "run_id": call.run_id,
+        "turn_id": call.turn_id,
+        "assistant_text": call.assistant_text,
+        "assistant_reasoning": call.assistant_reasoning,
+    }
+
+
 def _worker_observation_payload(observation: sdk.Observation) -> dict[str, object]:
     if isinstance(observation, sdk.RuntimeEventObservation):
         record = observation.record
@@ -205,7 +330,7 @@ def _decode_worker_observer(result: dict[str, Any], method: str) -> None:
         raise WorkerProtocolError(f"worker {method} result must be empty")
 
 
-def _decode_worker_context(result: dict[str, Any], method: str) -> sdk.ContextOutput:
+def decode_context(result: dict[str, Any], method: str) -> sdk.ContextOutput:
     output = _decode(_CONTEXT, result, method, extra="forbid")
     for fragment in result.get("fragments", ()):
         if isinstance(fragment, dict):
@@ -221,7 +346,7 @@ def _decode_worker_system_prompt(result: dict[str, Any], method: str) -> sdk.Sys
     return sdk.SystemPromptFragment(text=part.text, semantic_tag=part.semantic_tag)
 
 
-def _decode_worker_command(result: dict[str, Any], method: str) -> sdk.CommandOutput:
+def decode_command(result: dict[str, Any], method: str) -> sdk.CommandOutput:
     if result.get("session_control_transitions"):
         result = {**result, "session_control_transitions": _worker_control_transitions(result)}
     output = _decode(_COMMAND, result, method)
@@ -232,13 +357,11 @@ def _decode_worker_command(result: dict[str, Any], method: str) -> sdk.CommandOu
     return output
 
 
-def _decode_worker_session_controller(
-    result: dict[str, Any], method: str
-) -> sdk.SessionControllerOutput:
+def decode_session_controller(result: dict[str, Any], method: str) -> sdk.SessionControllerOutput:
     return _decode(_CONTROLLER, result, method)
 
 
-def _decode_worker_compaction(result: dict[str, Any], method: str) -> sdk.CompactionOutput:
+def decode_compaction(result: dict[str, Any], method: str) -> sdk.CompactionOutput:
     usage = result.get("usage", {})
     if not isinstance(usage, dict) or any(
         isinstance(value, bool) or not isinstance(value, (int, float)) for value in usage.values()
@@ -247,7 +370,7 @@ def _decode_worker_compaction(result: dict[str, Any], method: str) -> sdk.Compac
     return _decode(_COMPACTION, result, method)
 
 
-def _decode_worker_continuation(result: dict[str, Any], method: str) -> sdk.ContinuationDecision:
+def decode_continuation(result: dict[str, Any], method: str) -> sdk.ContinuationDecision:
     if result.get("session_control_transitions"):
         result = {**result, "session_control_transitions": _worker_control_transitions(result)}
     decision = _decode(_CONTINUATION, result, method)
@@ -255,15 +378,15 @@ def _decode_worker_continuation(result: dict[str, Any], method: str) -> sdk.Cont
     return decision
 
 
-def _decode_worker_tool_policy(result: dict[str, Any], method: str) -> sdk.ToolPolicyDecision:
+def decode_tool_policy(result: dict[str, Any], method: str) -> sdk.ToolPolicyDecision:
     return _decode(_TOOL_POLICY, result, method)
 
 
-def _decode_worker_prompt_policy(result: dict[str, Any], method: str) -> sdk.PromptPolicyDecision:
+def decode_prompt_policy(result: dict[str, Any], method: str) -> sdk.PromptPolicyDecision:
     return _decode(_PROMPT_POLICY, result, method)
 
 
-def _decode_worker_turn_policy(result: dict[str, Any], method: str) -> sdk.TurnPolicyDecision:
+def decode_turn_policy(result: dict[str, Any], method: str) -> sdk.TurnPolicyDecision:
     return _decode(_TURN_POLICY, result, method)
 
 

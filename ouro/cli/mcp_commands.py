@@ -4,22 +4,20 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from ouro.cli.errors import report_error
+from ouro.cli.errors import report_error, reports_ouro_errors
 from ouro.cli.output import print_json
 from ouro.core.errors import OuroError
 from ouro.local_configuration import build_local_configuration
 from ouro.mcp import MCPServerConfigUpdate
 
 
+@reports_ouro_errors
 def list_mcp_configs(
     *,
     home: str | Path | None = None,
     json_mode: bool = False,
 ) -> int:
-    try:
-        snapshot = build_local_configuration(home).mcp_catalog()
-    except OuroError as exc:
-        return report_error(exc, json_mode=json_mode)
+    snapshot = build_local_configuration(home).mcp_catalog()
 
     servers = [config.model_dump(mode="json") for config in snapshot.servers]
     if json_mode:
@@ -40,17 +38,15 @@ def list_mcp_configs(
     return 0
 
 
+@reports_ouro_errors
 def show_mcp_config(
     server_name: str,
     *,
     home: str | Path | None = None,
     json_mode: bool = False,
 ) -> int:
-    try:
-        facade = build_local_configuration(home)
-        config = facade.mcp_server_by_name(server_name)
-    except OuroError as exc:
-        return report_error(exc, json_mode=json_mode)
+    facade = build_local_configuration(home)
+    config = facade.mcp_server_by_name(server_name)
 
     public = config.model_dump(mode="json")
     if json_mode:
@@ -76,6 +72,7 @@ def show_mcp_config(
     return 0
 
 
+@reports_ouro_errors
 def set_mcp_config(
     server_name: str,
     update: MCPServerConfigUpdate,
@@ -83,11 +80,8 @@ def set_mcp_config(
     home: str | Path | None = None,
     json_mode: bool = False,
 ) -> int:
-    try:
-        facade = build_local_configuration(home)
-        config = facade.set_mcp_server_by_name(server_name, update)
-    except OuroError as exc:
-        return report_error(exc, json_mode=json_mode)
+    facade = build_local_configuration(home)
+    config = facade.set_mcp_server_by_name(server_name, update)
 
     public = config.model_dump(mode="json")
     if json_mode:
@@ -97,18 +91,16 @@ def set_mcp_config(
     return 0
 
 
+@reports_ouro_errors
 def remove_mcp_config(
     server_name: str,
     *,
     home: str | Path | None = None,
     json_mode: bool = False,
 ) -> int:
-    try:
-        facade = build_local_configuration(home)
-        config = facade.mcp_server_by_name(server_name)
-        catalog = facade.remove_mcp_server(config.server_id)
-    except OuroError as exc:
-        return report_error(exc, json_mode=json_mode)
+    facade = build_local_configuration(home)
+    config = facade.mcp_server_by_name(server_name)
+    catalog = facade.remove_mcp_server(config.server_id)
 
     if json_mode:
         print_json({"status": "ok", "config_path": catalog.config_path, "removed": server_name})

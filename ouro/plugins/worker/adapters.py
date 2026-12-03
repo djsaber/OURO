@@ -6,6 +6,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from ouro.plugins.contributions.models import CommandBinding
+from ouro.plugins.worker import codec
 from ouro.sdk.plugins import v7 as sdk
 
 if TYPE_CHECKING:
@@ -30,7 +31,7 @@ def tool(
         parameters_schema=dict(descriptor.get("parameters_schema", {})),
         result_schema=dict(descriptor.get("result_schema", {})),
         handler=instance._tool_handler(item.id),
-        resume_handler=(instance._tool_resume_handler(item.id) if item.resumable else None),
+        resume_handler=(instance._tool_handler(item.id, resume=True) if item.resumable else None),
         supports_unattended=item.supports_unattended,
         active_when=item.active_when,
         interaction_controller=item.interaction_controller,
@@ -58,7 +59,12 @@ def command(
     item: manifest.CommandContributionSpec,
     _descriptor: dict[str, Any],
 ) -> CommandBinding:
-    return CommandBinding(id=item.id, handler=instance._command_handler(item.id))
+    return CommandBinding(
+        id=item.id,
+        handler=instance.session_handler(
+            "command.call", item.id, codec.encode_command, codec.decode_command
+        ),
+    )
 
 
 def session_controller(
@@ -66,6 +72,12 @@ def session_controller(
     item: manifest.SessionControllerContributionSpec,
     _descriptor: dict[str, Any],
 ) -> sdk.SessionControllerContribution:
+    handler = instance.session_handler(
+        "session_controller.call",
+        item.id,
+        codec.encode_session_controller,
+        codec.decode_session_controller,
+    )
     return sdk.SessionControllerContribution(
         id=item.id,
         description=item.description,
@@ -73,8 +85,8 @@ def session_controller(
             sdk.SessionControlClaim(domain=claim.domain, access=claim.access)
             for claim in item.claims
         ),
-        activate=instance._session_controller_handler(item.id),
-        deactivate=instance._session_controller_handler(item.id),
+        activate=handler,
+        deactivate=handler,
         timeout_seconds=item.timeout_seconds,
     )
 
@@ -84,7 +96,9 @@ def context_provider(
 ) -> sdk.ContextContribution:
     return sdk.ContextContribution(
         id=item.id,
-        handler=instance._context_handler(item.id),
+        handler=instance.session_handler(
+            "context.call", item.id, codec.encode_context, codec.decode_context
+        ),
         priority=item.priority,
         timeout_seconds=item.timeout_seconds,
         failure_mode=item.failure_mode,
@@ -113,7 +127,9 @@ def compaction_strategy(
     return sdk.CompactionContribution(
         id=item.id,
         version="1",
-        handler=instance._compaction_handler(item.id),
+        handler=instance.session_handler(
+            "compaction.call", item.id, codec.encode_compaction, codec.decode_compaction
+        ),
     )
 
 
@@ -136,7 +152,9 @@ def continuation_policy(
 ) -> sdk.ContinuationPolicyContribution:
     return sdk.ContinuationPolicyContribution(
         id=item.id,
-        handler=instance._continuation_handler(item.id),
+        handler=instance.session_handler(
+            "continuation.call", item.id, codec.encode_continuation, codec.decode_continuation
+        ),
         priority=item.priority,
         timeout_seconds=item.timeout_seconds,
         active_when=item.active_when,
@@ -150,7 +168,9 @@ def tool_policy(
 ) -> sdk.ToolPolicyContribution:
     return sdk.ToolPolicyContribution(
         id=item.id,
-        handler=instance._tool_policy_handler(item.id),
+        handler=instance.session_handler(
+            "tool_policy.call", item.id, codec.encode_tool_policy, codec.decode_tool_policy
+        ),
         priority=item.priority,
         timeout_seconds=item.timeout_seconds,
         active_when=item.active_when,
@@ -164,7 +184,9 @@ def prompt_policy(
 ) -> sdk.PromptPolicyContribution:
     return sdk.PromptPolicyContribution(
         id=item.id,
-        handler=instance._prompt_policy_handler(item.id),
+        handler=instance.session_handler(
+            "prompt_policy.call", item.id, codec.encode_prompt_policy, codec.decode_prompt_policy
+        ),
         priority=item.priority,
         timeout_seconds=item.timeout_seconds,
         active_when=item.active_when,
@@ -178,7 +200,9 @@ def turn_policy(
 ) -> sdk.TurnPolicyContribution:
     return sdk.TurnPolicyContribution(
         id=item.id,
-        handler=instance._turn_policy_handler(item.id),
+        handler=instance.session_handler(
+            "turn_policy.call", item.id, codec.encode_turn_policy, codec.decode_turn_policy
+        ),
         priority=item.priority,
         timeout_seconds=item.timeout_seconds,
         active_when=item.active_when,

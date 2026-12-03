@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from typing import Protocol, Self
 
 from pydantic import ConfigDict, Field, model_validator
@@ -21,7 +21,7 @@ from ouro.core.harness import HarnessVersion
 from ouro.core.inputs import InputRecord, InputState, validate_input_snapshot
 from ouro.core.message_content import materialize_message, validate_tool_message_snapshot
 from ouro.core.messages import MessageFact
-from ouro.core.resources import SessionResourceReference
+from ouro.core.resources import ResourceRecord, SessionResourceReference
 from ouro.core.session_extensions import SessionExtensionStateRecord
 from ouro.core.session_ports import SessionRepository, SessionSnapshot, SessionStore
 from ouro.core.state import ACTIVE_RUN_STATUSES, RunRecord, SessionRecord
@@ -230,6 +230,30 @@ class SessionBundle(OuroModel):
         return self
 
 
+def restore_session_snapshot(
+    target: SessionRepository,
+    snapshot: SessionSnapshot,
+    references: list[SessionResourceReference],
+    contents: Iterable[tuple[ResourceRecord, bytes]],
+) -> None:
+    target.create_session_snapshot(
+        snapshot.session,
+        snapshot.messages,
+        resource_references=references,
+        resource_contents=contents,
+        harness_versions=snapshot.harness_versions,
+        compactions=snapshot.compactions,
+        inputs=tuple(snapshot.inputs),
+        input_states=tuple(snapshot.input_states),
+        tool_facts=snapshot.tool_facts,
+        call_states=snapshot.call_states,
+        request_headers=tuple(snapshot.request_headers),
+        latest_manifest=snapshot.latest_manifest,
+    )
+    for run in snapshot.runs:
+        target.save_run(run)
+
+
 def populate_sessions(
     target: SessionRepository,
     bundle: SessionBundle,
@@ -239,27 +263,15 @@ def populate_sessions(
     """Write into a private staging store or a backend transaction, then verify."""
     for item in bundle.sessions:
         snapshot = item.snapshot.materialize()
-        target.create_session_snapshot(
-            snapshot.session,
-            snapshot.messages,
-            resource_references=item.resources,
-            harness_versions=snapshot.harness_versions,
-            compactions=snapshot.compactions,
-            inputs=tuple(snapshot.inputs),
-            input_states=tuple(snapshot.input_states),
-            tool_facts=snapshot.tool_facts,
-            call_states=snapshot.call_states,
-            request_headers=tuple(snapshot.request_headers),
-            latest_manifest=snapshot.latest_manifest,
-            resource_contents=(
+        contents = (
+            (
                 (record, resource_contents[snapshot.session.session_id][record.filename])
                 for record in item.resources
             )
             if resource_contents is not None
-            else (),
+            else ()
         )
-        for run in snapshot.runs:
-            target.save_run(run)
+        restore_session_snapshot(target, snapshot, item.resources, contents)
         actual = target.load_session(snapshot.session.session_id)
         if SessionArchiveSnapshot.from_snapshot(actual) != item.snapshot:
             raise PersistenceError("Session transfer failed snapshot verification")

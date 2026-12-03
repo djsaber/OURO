@@ -5,25 +5,30 @@ from __future__ import annotations
 import re
 import sqlite3
 from abc import abstractmethod
+from collections.abc import Iterable
 from contextlib import AbstractContextManager
 from datetime import datetime
 
 from ouro.core.compaction import CompactionRecord
-from ouro.core.context_snapshots import ModelRequestHeader
+from ouro.core.context_snapshots import ModelRequestHeader, RequestManifestRecord
 from ouro.core.errors import PersistenceError
+from ouro.core.harness import HarnessVersion
 from ouro.core.inputs import InputRecord, InputState
 from ouro.core.message_frames import MessageTruncation
 from ouro.core.messages import MessageRecord
 from ouro.core.provider import ProviderRetryNotice
-from ouro.core.resources import SessionResourceReference
+from ouro.core.resources import ResourceRecord, SessionResourceReference
 from ouro.core.session_commits import SessionCommit, SessionCommitConflict, SessionCommitStep
 from ouro.core.session_extensions import SessionExtensionStateRecord
 from ouro.core.session_ports import SessionRepository
 from ouro.core.state import RunRequestCounts, SessionRecord
 from ouro.core.tool_batches import ToolCallState
-from ouro.core.tool_facts import ToolCallIdentity, ToolCallRecord, ToolCallStart
+from ouro.core.tool_facts import ToolCallFacts, ToolCallIdentity, ToolCallRecord, ToolCallStart
 from ouro.sessions import sqlite_facts, sqlite_resources
-from ouro.sessions.sqlite_inputs import read_input, read_state
+from ouro.sessions.snapshots import PreparedSessionSnapshot, prepare_session_snapshot
+from ouro.sessions.sqlite_compactions import insert_compaction
+from ouro.sessions.sqlite_drafts import publish_draft
+from ouro.sessions.sqlite_inputs import read_input, read_state, write_input, write_state
 from ouro.sessions.sqlite_observation import advance_revision
 from ouro.sessions.sqlite_requests import read_latest_header, read_request_header, write_header
 from ouro.sessions.sqlite_runs import read_request_counts
@@ -46,6 +51,50 @@ class NativeSessionRecords(SessionRepository):
 
     def create_session(self, session: SessionRecord) -> None:
         self.create_session_snapshot(session, [])
+
+    def create_session_snapshot(
+        self,
+        session: SessionRecord,
+        messages: list[MessageRecord],
+        resource_references: list[SessionResourceReference] | None = None,
+        harness_versions: list[HarnessVersion] | None = None,
+        compactions: list[CompactionRecord] | None = None,
+        resource_contents: Iterable[tuple[ResourceRecord, bytes]] = (),
+        *,
+        prepared_resources: bool = False,
+        inputs: tuple[InputRecord, ...] = (),
+        input_states: tuple[InputState, ...] | None = None,
+        tool_facts: ToolCallFacts | None = None,
+        call_states: tuple[ToolCallState, ...] = (),
+        request_headers: tuple[ModelRequestHeader, ...] = (),
+        latest_manifest: RequestManifestRecord | None = None,
+    ) -> None:
+        snapshot = prepare_session_snapshot(
+            session,
+            messages,
+            resource_references=resource_references or [],
+            harness_versions=harness_versions,
+            compactions=compactions or [],
+            inputs=inputs,
+            input_states=input_states,
+            tool_facts=tool_facts,
+            call_states=call_states,
+            request_headers=request_headers,
+            latest_manifest=latest_manifest,
+        )
+        with self.session_mutation(session.session_id):
+            self._store_snapshot(snapshot, resource_contents, prepared_resources=prepared_resources)
+
+    @abstractmethod
+    def _store_snapshot(
+        self,
+        snapshot: PreparedSessionSnapshot,
+        resource_contents: Iterable[tuple[ResourceRecord, bytes]],
+        *,
+        prepared_resources: bool,
+    ) -> None:
+        """Publish validated records under the caller's mutation lock."""
+        ...
 
     def save_session(self, session: SessionRecord) -> None:
         with self.session_mutation(session.session_id):
@@ -183,6 +232,28 @@ class NativeSessionRecords(SessionRepository):
     def load_run_request_counts(self, session_id: str) -> tuple[RunRequestCounts, ...]:
         with self._record_connection(session_id) as connection:
             return read_request_counts(connection, session_id)
+
+
+def write_snapshot_records(
+    connection: sqlite3.Connection, snapshot: PreparedSessionSnapshot
+) -> None:
+    """Insert the records both backends store in native tables, in the publishing transaction."""
+    sqlite_facts.write_facts(connection, snapshot.tool_facts.records)
+    for call in snapshot.call_states:
+        sqlite_facts.write_call_state(connection, call)
+    for record in snapshot.inputs:
+        write_input(connection, record)
+    for state in snapshot.input_states:
+        write_state(connection, state)
+    for compaction in snapshot.compactions:
+        insert_compaction(connection, compaction)
+    for header in snapshot.request_headers:
+        write_header(connection, header)
+        if (
+            snapshot.latest_manifest is not None
+            and header.context_id == snapshot.latest_manifest.context_id
+        ):
+            publish_draft(connection, header)
 
 
 def validated_record_id(value: str, *, kind: str) -> str:

@@ -46,7 +46,9 @@ TUI、AgentService 和任务协调器保留自己的业务身份、授权与结�
 ConfiguredModelCatalog，负责配置路由、adapter 配置缓存键、并发构造及关闭；Runtime 通过目录协议和
 配置、提示词、技能查询回调取得当前能力。
 AgentDefinitionService 显式接收默认模型路由查询，在调用时取得当前路由；Agent 配置不提供 Provider 配置的装配信息。
-Provider 构造参数统一使用 `config/provider_models.py` 的 ProviderRuntimeOptions。
+模型目录把已解析的 `ProviderRuntimeOptions` 交给 `providers/factory.py` 装配适配器。
+三个内置 HTTP Provider 保留各自的公开构造参数，共用 `providers/http_provider.py` 的连接和重试逻辑。
+Chat Completions 和 Anthropic Messages 在 `providers/chat_messages.py` 选择流式或单次 JSON 请求。Responses 在自己的适配器中管理续接状态。
 
 `application/configuration/live.py` 负责配置保存、运行时发布和失败补偿。LocalApplication 装配 MCP
 协调与 Skill 目录，每个运行实例分别串行处理同类编辑。配置管理器在文件事务内取得写入前后的状态。
@@ -75,7 +77,7 @@ SessionService 从当前历史代次选择可继续的 Run 或待消费输入。
 Run 恢复与终态结算由对应流程在持久边界调用 Agent 服务。
 
 `sessions/snapshots.py` 在内存中准备会话头、消息顺序、Harness 检查点以及输入与工具事实。
-Files 在暂存目录完成写入后发布，SQLite 在单个事务内发布。两个后端各自处理资源流和已有资源。
+两个后端通过 `sessions/backends/records.py` 写入共用的事实表。Files 在暂存目录完成写入后发布，SQLite 在单个事务内发布。两个后端各自处理资源流和已有资源。
 读取检查点时，应用通过 `SessionHarnessReader` 在一次一致读中取得会话及其引用的 Harness。Files 与 SQLite 均提供这对记录，跨记录写入通过 `SessionCommit` 原子提交。
 
 Runtime 通过 `RuntimeExtensions` 获取当前能力，通过 `RuntimeCapabilities` 持有一次决策的租约。
@@ -150,9 +152,10 @@ Controller 或 Textual；提交取消时保护已有保存任务，关闭时等�
 | `plugins/catalog/` | generation gate、绑定包装、Catalog 构建、快照和租约 |
 | `plugins/lifecycle/` | 激活、代次、候选就绪与资源释放 |
 | `plugins/installation/` | 包校验、安装、发布、来源、支架及声明路径解析 |
-| `plugins/configuration/` | 配置服务、schema 与配置值 |
+| `plugins/configuration/` | 配置 schema、凭据绑定校验与配置值转换 |
+| `plugins/models.py`、`application/plugins/configuration.py` | 安装记录持有配置修订，配置用例负责预览、应用和报告冲突 |
 
-`inprocess/loading.py` 负责私有模块加载，`worker/codec.py` 负责编解码。两者都能独立于宿主运行。路径校验与错误定义位于
+`inprocess/loading.py` 负责私有模块加载。`worker/adapters.py` 注册会话回调时，从 `worker/codec.py` 选定该调用的请求编码和结果解码函数。路径校验与错误定义位于
 `installation/paths.py`，包校验和 MCP 声明处理共用它。`contributions/inventory.py` 保留显式、
 封闭的贡献类型清单与注册顺序。每项登记该类型使用的准备、投影、协议或资源适配器。Skill 由资源加载器准备，目录发布时检查名称冲突。
 

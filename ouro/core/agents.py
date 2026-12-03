@@ -9,7 +9,7 @@ from pydantic import Field, field_validator, model_validator
 
 from ouro.core.approvals import PermissionMode, SessionApprovalMode
 from ouro.core.base import OuroModel, VersionedOuroModel, new_id, utc_now
-from ouro.core.errors import PersistenceError
+from ouro.core.errors import DelegationRevisionConflictError, PersistenceError
 from ouro.core.extensions import ToolSource
 from ouro.core.interactions import SessionInteractionMode
 from ouro.core.model_selection import DEFAULT_MODEL
@@ -267,6 +267,21 @@ class DelegationRecord(VersionedOuroModel):
         if self.parent_tool_call_id is None:
             return "notify_only"
         return delivery_policy_for_execution_mode(self.execution_mode)
+
+    def next_revision(self, expected_revision: int) -> DelegationRecord:
+        if self.revision != expected_revision:
+            raise DelegationRevisionConflictError(
+                "delegation revision conflict: supplied record does not match expected revision"
+            )
+        values = self.model_dump()
+        values.update(revision=expected_revision + 1, updated_at=utc_now())
+        return DelegationRecord.model_validate(values)
+
+    def require_revision(self, expected_revision: int) -> None:
+        if self.revision != expected_revision:
+            raise DelegationRevisionConflictError(
+                f"delegation revision conflict: expected {expected_revision}, found {self.revision}"
+            )
 
     def require_frozen_contract(self, previous: DelegationRecord) -> None:
         """Lifecycle revisions cannot replace the accepted child authority."""

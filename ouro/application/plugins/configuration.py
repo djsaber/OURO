@@ -279,11 +279,8 @@ class PluginConfigurationService:
     def _target(
         self, state: PluginStateDocument, plugin_id: str, digest: str | None
     ) -> _ConfigurationTarget:
-        record = state.plugins.get(plugin_id)
-        if record is None:
-            raise KeyError(f"plugin is not installed: {plugin_id}")
-        digest = digest if digest is not None else record.activation.selected_digest
-        installed = next((item for item in record.installs if item.package_digest == digest), None)
+        record = state.require_plugin(plugin_id)
+        installed = record.selected() if digest is None else record.install_for(digest)
         if installed is None:
             raise ValueError("Plugin configuration target is not installed.")
         revision = record.activation.configuration_for(installed.package_digest)

@@ -7,8 +7,8 @@ from types import MappingProxyType
 from ouro.core.callbacks import CallbackCancelled
 from ouro.core.harness_calls import HarnessStateChange
 from ouro.core.interactions import AnswerResolution, ToolInputResolution, UnattendedResolution
-from ouro.core.session_controls import SessionControlTransitionRequest
 from ouro.plugins.harness_calls import bind_context_callback, invoke_plugin_callback
+from ouro.plugins.inprocess.session_controls import from_sdk_control_transitions
 from ouro.plugins.tool_content import from_sdk_content
 from ouro.sdk.plugins import v7 as sdk
 from ouro.tools import (
@@ -135,18 +135,7 @@ def _tool_output(
         structured=dict(raw.structured),
         resource_refs=list(raw.resource_refs),
         is_error=raw.is_error,
-        session_control_transitions=[
-            SessionControlTransitionRequest(
-                action=item.action,
-                controller_id=item.controller_id,
-                activation_id=item.activation_id,
-                replace_activation_ids=list(item.replace_activation_ids),
-                expected_session_revision=item.expected_session_revision,
-                payload=item.payload,
-                reason=item.reason,
-            )
-            for item in raw.session_control_transitions
-        ]
+        session_control_transitions=from_sdk_control_transitions(raw.session_control_transitions)
         if controls
         else [],
     )

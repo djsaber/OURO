@@ -14,7 +14,6 @@ from ouro.plugins.inprocess.adapters import (
     adapt_command,
     adapt_context,
     adapt_observer,
-    adapt_session_controller,
     adapt_system_prompt,
 )
 from ouro.plugins.inprocess.policies import (
@@ -23,6 +22,7 @@ from ouro.plugins.inprocess.policies import (
     adapt_tool_policy,
     adapt_turn_policy,
 )
+from ouro.plugins.inprocess.session_controls import adapt_session_controller
 from ouro.plugins.inprocess.tools import adapt_tool
 from ouro.plugins.lifecycle.generation_resources import (
     MCP_RESOURCE_ADAPTER,

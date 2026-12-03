@@ -1183,7 +1183,8 @@ correlation id，并经过敏感值脱敏。每个 generation 的 diagnostic 必
 | 边界 | 职责 |
 |---|---|
 | `ouro/plugins/installation/` | 来源读取、静态包校验、安装代码与持久状态 |
-| `ouro/plugins/configuration/` | 配置 schema、取值校验、修订和不可变配置快照 |
+| `ouro/plugins/configuration/` | 配置 schema、取值与凭据绑定校验、不可变配置值 |
+| `ouro/plugins/models.py` | 插件安装记录、当前选定的安装及其配置修订 |
 | `ouro/plugins/contributions/` | 贡献契约、声明校验和类型适配 |
 | `ouro/plugins/catalog/` | 不可变目录、贡献绑定与调用门控 |
 | `ouro/plugins/lifecycle/` | 候选构建、激活、资源交接、退役及关闭 |

@@ -75,7 +75,7 @@ def managed_runtime(tmp_path, monkeypatch):
             pass
 
     monkeypatch.setattr(
-        "ouro.providers.openai_chat_completions.adapter.HttpxProviderHTTPTransport",
+        "ouro.providers.http_provider.HttpxProviderHTTPTransport",
         Transport,
     )
     return configs, drivers, policies, requests

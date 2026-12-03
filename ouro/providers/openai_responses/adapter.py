@@ -7,10 +7,11 @@ from contextlib import aclosing
 from copy import deepcopy
 from typing import Any
 
-from ouro.auth.request_auth import RequestAuthenticator, StaticRequestAuthenticator
+from ouro.auth.request_auth import RequestAuthenticator
 from ouro.config.endpoints import SystemPromptMessageRole
 from ouro.config.provider_headers import ProviderHeaderValue
 from ouro.config.provider_models import (
+    OPENAI_RESPONSES_API_PATH,
     validate_request_options,
     validate_responses_reasoning_profile,
 )
@@ -24,20 +25,16 @@ from ouro.core.provider import (
 from ouro.core.request_context import ProviderRequestContext
 from ouro.providers.authentication import ProviderRequestPolicy, request_authentication
 from ouro.providers.connection_check import check_connection_events
-from ouro.providers.headers import ProviderHeaderResolver
-from ouro.providers.http_transport import (
-    HttpxProviderHTTPTransport,
-    ProviderHTTPTransport,
-)
+from ouro.providers.http_provider import HTTPModelProvider
+from ouro.providers.http_transport import ProviderHTTPTransport
 from ouro.providers.openai_responses.codec import responses_input, responses_tools
 from ouro.providers.openai_responses.errors import OpenAIResponsesError
 from ouro.providers.openai_responses.stream import responses_events
 from ouro.providers.reasoning import ReasoningPayloadEncoder
 from ouro.providers.request_context import model_request_context
-from ouro.providers.retrying import stream_with_retries
 
 
-class OpenAIResponsesProvider:
+class OpenAIResponsesProvider(HTTPModelProvider):
     provider_id = "openai-responses"
 
     def __init__(
@@ -48,7 +45,7 @@ class OpenAIResponsesProvider:
         authenticator: RequestAuthenticator | None = None,
         request_policy: ProviderRequestPolicy | None = None,
         provider_id: str | None = None,
-        api_path: str = "/responses",
+        api_path: str = OPENAI_RESPONSES_API_PATH,
         timeout: float = 60,
         transport: ProviderHTTPTransport | None = None,
         default_headers: Mapping[str, str] | None = None,
@@ -58,54 +55,21 @@ class OpenAIResponsesProvider:
         reasoning_encoder: ReasoningPayloadEncoder | None = None,
         retry_policy: ProviderRetryPolicy | None = None,
     ) -> None:
-        if authenticator is not None and api_key is not None:
-            raise ValueError("provide either an API Key or a request authenticator")
-        self.provider_id = provider_id or self.provider_id
-        self.base_url = base_url.rstrip("/")
-        self.api_path = api_path if api_path.startswith("/") else "/" + api_path
-        self.timeout = timeout
-        self.authenticator = authenticator or StaticRequestAuthenticator(
-            {"authorization": "Bearer " + api_key} if api_key else {},
-        )
+        self.authenticator = self._request_authenticator(api_key, authenticator)
         self.request_policy = request_policy or ProviderRequestPolicy()
-        self.transport = transport or HttpxProviderHTTPTransport()
-        self.default_headers = dict(default_headers or {})
-        self.header_resolver = ProviderHeaderResolver(headers)
-        self.redact_errors = bool(headers)
-        self.request_options = deepcopy(dict(request_options or {}))
-        self.system_prompt_message_role = system_prompt_message_role
-        self.reasoning_encoder = reasoning_encoder or ReasoningPayloadEncoder(None)
-        self.retry_policy = retry_policy or ProviderRetryPolicy()
-
-    async def close(self) -> None:
-        close = getattr(self.transport, "aclose", None)
-        if close is not None:
-            await close()
-
-    async def stream(
-        self,
-        *,
-        model: ModelMetadata,
-        system_prompt: str = "",
-        messages: list[ModelMessage],
-        tools: list[dict[str, Any]] | None = None,
-        request_context: ProviderRequestContext | None = None,
-    ) -> AsyncGenerator[ProviderStreamEvent]:
-        request_context = model_request_context(model, request_context)
-        headers = self.header_resolver.resolve(request_context, defaults=self.default_headers)
-        attempts = stream_with_retries(
-            lambda: self._stream_once(
-                model=model,
-                system_prompt=system_prompt,
-                messages=messages,
-                tools=tools,
-                headers=headers,
-            ),
-            self.retry_policy,
+        super().__init__(
+            base_url=base_url,
+            api_path=api_path,
+            provider_id=provider_id,
+            timeout=timeout,
+            transport=transport,
+            default_headers=default_headers,
+            headers=headers,
+            retry_policy=retry_policy,
         )
-        async with aclosing(attempts):
-            async for event in attempts:
-                yield event
+        self.request_options = deepcopy(dict(request_options or {}))
+        self.reasoning_encoder = reasoning_encoder or ReasoningPayloadEncoder(None)
+        self.system_prompt_message_role = system_prompt_message_role
 
     async def _stream_once(
         self,

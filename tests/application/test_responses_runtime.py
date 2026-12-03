@@ -114,11 +114,7 @@ async def responses_runtime(tmp_path, monkeypatch, request):
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
         monkeypatch.setattr(
-            "ouro.providers.openai_responses.adapter.HttpxProviderHTTPTransport",
-            lambda: HttpxProviderHTTPTransport(client),
-        )
-        monkeypatch.setattr(
-            "ouro.providers.openai_chat_completions.adapter.HttpxProviderHTTPTransport",
+            "ouro.providers.http_provider.HttpxProviderHTTPTransport",
             lambda: HttpxProviderHTTPTransport(client),
         )
 

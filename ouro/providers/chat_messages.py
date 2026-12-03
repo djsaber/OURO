@@ -1,20 +1,15 @@
-"""HTTP request lifecycle shared by Chat Completions and Messages adapters."""
+"""SSE and single-response execution for chat message protocols."""
 
 from __future__ import annotations
 
-from abc import ABC, abstractmethod
-from collections.abc import AsyncGenerator, Mapping
+from abc import abstractmethod
+from collections.abc import AsyncGenerator, AsyncIterator, Mapping
 from contextlib import aclosing
 from typing import Any
 
 from ouro.auth.request_auth import RequestAuthenticator
 from ouro.core.messages import ModelMessage
-from ouro.core.provider import (
-    ModelMetadata,
-    ProviderCheckResult,
-    ProviderRetryPolicy,
-    ProviderStreamEvent,
-)
+from ouro.core.provider import ModelMetadata, ProviderCheckResult, ProviderStreamEvent
 from ouro.core.request_context import ProviderRequestContext
 from ouro.providers.authentication import (
     ProviderRequestPolicy,
@@ -22,29 +17,39 @@ from ouro.providers.authentication import (
     safe_response_event,
 )
 from ouro.providers.connection_check import check_connection_events
-from ouro.providers.headers import ProviderHeaderResolver
-from ouro.providers.http_transport import ProviderHTTPTransport
+from ouro.providers.http_provider import HTTPModelProvider
 from ouro.providers.request_context import model_request_context
-from ouro.providers.retrying import stream_with_retries
 
 
-class ChatMessageProvider(ABC):
-    provider_id: str
-    base_url: str
-    api_path: str
-    transport: ProviderHTTPTransport
+class ChatMessageProvider(HTTPModelProvider):
     authenticator: RequestAuthenticator
-    header_resolver: ProviderHeaderResolver
-    default_headers: dict[str, str]
     request_policy: ProviderRequestPolicy
-    retry_policy: ProviderRetryPolicy
-    redact_errors: bool
-
-    def _headers(self) -> Mapping[str, str]:
-        return self.default_headers
 
     @abstractmethod
-    def _stream_response(
+    def _message_payload(
+        self,
+        *,
+        model: ModelMetadata,
+        system_prompt: str,
+        messages: list[ModelMessage],
+        tools: list[dict[str, Any]] | None,
+    ) -> dict[str, Any]: ...
+
+    @abstractmethod
+    def _events_from_stream(
+        self,
+        chunks: AsyncIterator[Mapping[str, Any]],
+        *,
+        model: ModelMetadata,
+        supports_tools: bool,
+    ) -> AsyncGenerator[ProviderStreamEvent]: ...
+
+    @abstractmethod
+    def _events_from_response(
+        self, response: Mapping[str, Any], *, model: ModelMetadata, supports_tools: bool
+    ) -> AsyncGenerator[ProviderStreamEvent]: ...
+
+    async def _stream_response(
         self,
         *,
         headers: Mapping[str, str],
@@ -52,47 +57,64 @@ class ChatMessageProvider(ABC):
         system_prompt: str,
         messages: list[ModelMessage],
         tools: list[dict[str, Any]] | None,
-    ) -> AsyncGenerator[ProviderStreamEvent]: ...
+    ) -> AsyncGenerator[ProviderStreamEvent]:
+        stream_json = getattr(self.transport, "stream_json", None)
+        payload = self._message_payload(
+            model=model, system_prompt=system_prompt, messages=messages, tools=tools
+        )
+        url = f"{self.base_url}{self.api_path}"
+        if model.supports_streaming and callable(stream_json):
+            payload["stream"] = True
+            chunks = stream_json(url=url, headers=headers, payload=payload, timeout=self.timeout)
+            async with (
+                aclosing(chunks),
+                aclosing(
+                    self._events_from_stream(
+                        chunks, model=model, supports_tools=model.supports_tools
+                    )
+                ) as events,
+            ):
+                async for event in events:
+                    yield event
+        else:
+            payload["stream"] = False
+            response = await self.transport.post_json(
+                url=url, headers=headers, payload=payload, timeout=self.timeout
+            )
+            async with aclosing(
+                self._events_from_response(
+                    response, model=model, supports_tools=model.supports_tools
+                )
+            ) as events:
+                async for event in events:
+                    yield event
 
-    async def close(self) -> None:
-        close = getattr(self.transport, "aclose", None)
-        if close is not None:
-            await close()
-
-    async def stream(
+    async def _stream_once(
         self,
         *,
         model: ModelMetadata,
-        system_prompt: str = "",
+        system_prompt: str,
         messages: list[ModelMessage],
-        tools: list[dict[str, Any]] | None = None,
-        request_context: ProviderRequestContext | None = None,
+        tools: list[dict[str, Any]] | None,
+        headers: Mapping[str, str],
     ) -> AsyncGenerator[ProviderStreamEvent]:
-        request_context = model_request_context(model, request_context)
-        headers = self.header_resolver.resolve(request_context, defaults=self._headers())
-
-        async def attempt() -> AsyncGenerator[ProviderStreamEvent]:
-            async with request_authentication(
-                self.authenticator,
-                url=f"{self.base_url}{self.api_path}",
-                headers=headers,
-                redact_errors=self.redact_errors,
-                policy=self.request_policy,
-            ) as snapshot:
-                events = self._stream_response(
-                    model=model,
-                    system_prompt=system_prompt,
-                    messages=messages,
-                    tools=tools,
-                    headers=snapshot.headers,
-                )
-                async with aclosing(events):
-                    async for event in events:
-                        yield safe_response_event(event, snapshot, redact_errors=self.redact_errors)
-
-        async with aclosing(stream_with_retries(attempt, self.retry_policy)) as attempts:
-            async for event in attempts:
-                yield event
+        async with request_authentication(
+            self.authenticator,
+            url=f"{self.base_url}{self.api_path}",
+            headers=headers,
+            redact_errors=self.redact_errors,
+            policy=self.request_policy,
+        ) as snapshot:
+            events = self._stream_response(
+                model=model,
+                system_prompt=system_prompt,
+                messages=messages,
+                tools=tools,
+                headers=snapshot.headers,
+            )
+            async with aclosing(events):
+                async for event in events:
+                    yield safe_response_event(event, snapshot, redact_errors=self.redact_errors)
 
     async def check_connection(
         self, model: ModelMetadata, *, request_context: ProviderRequestContext | None = None

@@ -130,6 +130,33 @@ class FakeStreamingTransport(FakeTransport):
             yield chunk
 
 
+async def test_messages_tool_support_stays_fixed_while_consuming_a_stream() -> None:
+    transport = FakeStreamingTransport(
+        [
+            {
+                "type": "content_block_delta",
+                "index": 0,
+                "delta": {"type": "text_delta", "text": "hello"},
+            },
+            {
+                "type": "content_block_start",
+                "index": 1,
+                "content_block": {"type": "tool_use", "id": "call_1", "name": "Read", "input": {}},
+            },
+        ]
+    )
+    provider = AnthropicMessagesProvider(base_url="https://example.test", transport=transport)
+    model = ModelMetadata(
+        model_id="test", provider_id="test", max_output_tokens=64, supports_tools=False
+    )
+    events = provider.stream(model=model, messages=[])
+    assert (await anext(events)).text == "hello"
+    model.supports_tools = True
+    remaining = [event async for event in events]
+    assert [event.type for event in remaining] == ["error"]
+    assert "without tool support" in (remaining[0].error or "")
+
+
 async def test_messages_requires_output_limit_before_transport() -> None:
     transport = FakeTransport({})
     provider = AnthropicMessagesProvider(base_url="https://example.test", transport=transport)

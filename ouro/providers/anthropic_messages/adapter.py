@@ -1,12 +1,12 @@
 from __future__ import annotations
 
 from collections.abc import AsyncGenerator, AsyncIterator, Mapping
-from contextlib import aclosing
 from copy import deepcopy
 from typing import Any
 
-from ouro.auth.request_auth import RequestAuthenticator, StaticRequestAuthenticator
+from ouro.auth.request_auth import RequestAuthenticator
 from ouro.config.provider_headers import ProviderHeaderValue
+from ouro.config.provider_models import ANTHROPIC_MESSAGES_API_PATH
 from ouro.core.messages import ModelMessage, ProviderContinuationArtifact
 from ouro.core.provider import (
     ModelMetadata,
@@ -27,12 +27,9 @@ from ouro.providers.anthropic_messages.codec import (
     tool_use_delta,
     usage_from_anthropic,
 )
-from ouro.providers.authentication import (
-    ProviderRequestPolicy,
-)
+from ouro.providers.authentication import ProviderRequestPolicy
 from ouro.providers.chat_messages import ChatMessageProvider
-from ouro.providers.headers import ProviderHeaderResolver
-from ouro.providers.http_transport import HttpxProviderHTTPTransport, ProviderHTTPTransport
+from ouro.providers.http_transport import ProviderHTTPTransport
 from ouro.providers.reasoning import ReasoningPayloadEncoder
 
 
@@ -49,7 +46,7 @@ class AnthropicMessagesProvider(ChatMessageProvider):
         authenticator: RequestAuthenticator | None = None,
         request_policy: ProviderRequestPolicy | None = None,
         provider_id: str | None = None,
-        api_path: str = "/v1/messages",
+        api_path: str = ANTHROPIC_MESSAGES_API_PATH,
         timeout: float = 60.0,
         transport: ProviderHTTPTransport | None = None,
         default_headers: Mapping[str, str] | None = None,
@@ -58,97 +55,26 @@ class AnthropicMessagesProvider(ChatMessageProvider):
         reasoning_encoder: ReasoningPayloadEncoder | None = None,
         retry_policy: ProviderRetryPolicy | None = None,
     ) -> None:
-        self.provider_id = provider_id or self.provider_id
-        self.base_url = base_url.rstrip("/")
-        self.api_path = api_path if api_path.startswith("/") else f"/{api_path}"
-        if authenticator is not None and api_key is not None:
-            raise ValueError("provide either an API Key or a request authenticator")
-        self.api_key = api_key
-        self.authenticator = authenticator or StaticRequestAuthenticator(
-            {"x-api-key": api_key} if api_key else {}
-        )
+        self.authenticator = self._request_authenticator(api_key, authenticator)
         self.request_policy = request_policy or ProviderRequestPolicy()
         if not self.request_policy.supports_output_limit:
             raise ValueError("Messages protocol requires a request output limit")
-        self.timeout = timeout
-        self.transport = transport or HttpxProviderHTTPTransport()
-        self.default_headers = dict(default_headers or {})
-        self.header_resolver = ProviderHeaderResolver(headers)
-        self.redact_errors = bool(headers)
+        super().__init__(
+            base_url=base_url,
+            api_path=api_path,
+            provider_id=provider_id,
+            timeout=timeout,
+            transport=transport,
+            default_headers=default_headers,
+            headers=headers,
+            retry_policy=retry_policy,
+        )
         self.request_options = dict(request_options or {})
         self.reasoning_encoder = reasoning_encoder or ReasoningPayloadEncoder(None)
-        self.retry_policy = retry_policy or ProviderRetryPolicy()
+        self.api_key = api_key
 
-    async def _stream_response(
-        self,
-        *,
-        headers: Mapping[str, str],
-        model: ModelMetadata,
-        system_prompt: str,
-        messages: list[ModelMessage],
-        tools: list[dict[str, Any]] | None,
-    ) -> AsyncGenerator[ProviderStreamEvent]:
-        stream_json = getattr(self.transport, "stream_json", None)
-        if model.supports_streaming and callable(stream_json):
-            payload = self._message_payload(
-                model=model,
-                system_prompt=system_prompt,
-                messages=messages,
-                tools=tools,
-                extra_payload={"stream": True},
-            )
-            chunks = stream_json(
-                url=f"{self.base_url}{self.api_path}",
-                headers=headers,
-                payload=payload,
-                timeout=self.timeout,
-            )
-            async with aclosing(chunks):
-                events = self._events_from_stream(
-                    chunks, model=model, supports_tools=model.supports_tools
-                )
-                async with aclosing(events):
-                    async for event in events:
-                        yield event
-            return
-
-        response = await self._post_message(
-            headers=headers,
-            model=model,
-            system_prompt=system_prompt,
-            messages=messages,
-            tools=tools,
-            extra_payload={"stream": False},
-        )
-        async for event in self._events_from_response(
-            response,
-            model=model,
-            supports_tools=model.supports_tools,
-        ):
-            yield event
-
-    async def _post_message(
-        self,
-        *,
-        headers: Mapping[str, str],
-        model: ModelMetadata,
-        system_prompt: str,
-        messages: list[ModelMessage],
-        tools: list[dict[str, Any]] | None,
-        extra_payload: Mapping[str, Any],
-    ) -> dict[str, Any]:
-        return await self.transport.post_json(
-            url=f"{self.base_url}{self.api_path}",
-            headers=headers,
-            payload=self._message_payload(
-                model=model,
-                system_prompt=system_prompt,
-                messages=messages,
-                tools=tools,
-                extra_payload=extra_payload,
-            ),
-            timeout=self.timeout,
-        )
+    def _api_key_headers(self, api_key: str) -> dict[str, str]:
+        return {"x-api-key": api_key}
 
     def _message_payload(
         self,
@@ -157,7 +83,6 @@ class AnthropicMessagesProvider(ChatMessageProvider):
         system_prompt: str,
         messages: list[ModelMessage],
         tools: list[dict[str, Any]] | None,
-        extra_payload: Mapping[str, Any],
     ) -> dict[str, Any]:
         if model.max_output_tokens is None:
             raise ValueError("Messages protocol requires an explicit max_output_tokens")
@@ -194,7 +119,6 @@ class AnthropicMessagesProvider(ChatMessageProvider):
             payload["tools"] = [tool_to_anthropic_messages(tool) for tool in tools]
         else:
             payload.pop("tools", None)
-        payload.update(extra_payload)
         return payload
 
     def _headers(self) -> dict[str, str]:
@@ -206,7 +130,7 @@ class AnthropicMessagesProvider(ChatMessageProvider):
         *,
         model: ModelMetadata,
         supports_tools: bool,
-    ) -> AsyncIterator[ProviderStreamEvent]:
+    ) -> AsyncGenerator[ProviderStreamEvent]:
         response_error = error_from_anthropic(response)
         if response_error:
             yield ProviderStreamEvent(type="error", error=response_error)

@@ -16,12 +16,13 @@ from time import perf_counter_ns
 
 async def measure(args):
     sys.path.insert(0, str(args.source.resolve()))
-    from ouro.plugins.manifest import PluginManifest
+    from ouro.plugins import manifest as specs
+    from ouro.plugins.worker import adapters
     from ouro.plugins.worker.instance import WorkerPluginInstance
     from ouro.sdk.plugins import v7 as sdk
 
     package = args.source / "examples/plugins/worker-tool"
-    manifest = PluginManifest.model_validate_json(
+    manifest = specs.PluginManifest.model_validate_json(
         (package / ".ouro-plugin/plugin.json").read_text(encoding="utf-8")
     )
     calls = {
@@ -42,6 +43,21 @@ async def measure(args):
             credentials={},
             diagnostic=lambda *_: None,
         )
+        handlers = {
+            "context": adapters.context_provider(
+                instance, specs.RequestProviderSpec(id="example"), {}
+            ).handler,
+            "command": adapters.command(
+                instance, specs.CommandContributionSpec(id="example", description="Command"), {}
+            ).handler,
+            "tool": adapters.tool(instance, manifest.contributes.tools[0], {}).handler,
+            "continuation": adapters.continuation_policy(
+                instance, specs.ContinuationPolicyContributionSpec(id="example"), {}
+            ).handler,
+            "compaction": adapters.compaction_strategy(
+                instance, specs.NamedContributionSpec(id="example"), {}
+            ).handler,
+        }
         for count in (1, 64, 512):
             inputs = [{"prompt": f"input {i}", "semantic_tag": "context"} for i in range(count)]
             transitions = [{"action": "acquire", "controller_id": f"mode{i}"} for i in range(count)]
@@ -102,7 +118,7 @@ async def measure(args):
             ]
             for workload, kind, payload in payloads:
                 encoded = json.dumps(payload)
-                handler = getattr(instance, f"_{kind}_handler")("example")
+                handler = handlers[kind]
                 call = calls[kind]
                 for transport in ("decoded", "json"):
 

@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any, Literal, TypedDict
+from typing import Annotated, Any, Literal, TypedDict
 
-from pydantic import ConfigDict, Field, field_validator, model_validator
+from pydantic import AfterValidator, ConfigDict, Field, field_validator, model_validator
 
 from ouro.config.reasoning import EndpointReasoningConfig
 from ouro.core.base import Metadata, MetadataField, OuroModel, new_id
@@ -50,6 +50,22 @@ class EndpointChanges(EndpointOptions, total=False):
     model_id: str
 
 
+def _normalize_base_url(value: str | None) -> str | None:
+    if value is None:
+        return None
+    return value.strip().rstrip("/") or None
+
+
+def _normalize_api_path(value: str | None) -> str | None:
+    if value is None or not (path := value.strip()):
+        return None
+    return path if path.startswith("/") else f"/{path}"
+
+
+ProviderBaseURL = Annotated[str | None, AfterValidator(_normalize_base_url)]
+ProviderAPIPath = Annotated[str | None, AfterValidator(_normalize_api_path)]
+
+
 class ProviderEndpointConfig(OuroModel):
     """Configuration and capabilities for one callable model endpoint."""
 
@@ -58,8 +74,8 @@ class ProviderEndpointConfig(OuroModel):
     endpoint_id: str = Field(default_factory=lambda: new_id("endpoint"))
     display_name: str | None = None
     model_id: str
-    base_url: str | None = None
-    api_path: str | None = None
+    base_url: ProviderBaseURL = None
+    api_path: ProviderAPIPath = None
     temperature: float | None = Field(default=None, ge=0.0, le=2.0)
     context_window: int = Field(default=1_000_000, ge=1)
     max_output_tokens: int | None = Field(default=None, ge=1, strict=True)
@@ -95,24 +111,6 @@ class ProviderEndpointConfig(OuroModel):
             return None
         normalized = value.strip()
         return normalized or None
-
-    @field_validator("base_url")
-    @classmethod
-    def _normalize_base_url(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        normalized = value.strip().rstrip("/")
-        return normalized or None
-
-    @field_validator("api_path")
-    @classmethod
-    def _normalize_api_path(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        normalized = value.strip()
-        if not normalized:
-            return None
-        return normalized if normalized.startswith("/") else f"/{normalized}"
 
     @field_validator("reasoning", "request_options", "metadata", mode="before")
     @classmethod

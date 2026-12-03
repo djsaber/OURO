@@ -9,7 +9,12 @@ from typing import Annotated, Any, Literal, Required, TypedDict
 from pydantic import AfterValidator, ConfigDict, Field, field_validator, model_validator
 
 from ouro.config.credentials import CredentialRef
-from ouro.config.endpoints import ProviderEndpointConfig, SystemPromptMessageRole
+from ouro.config.endpoints import (
+    ProviderAPIPath,
+    ProviderBaseURL,
+    ProviderEndpointConfig,
+    SystemPromptMessageRole,
+)
 from ouro.config.provider_headers import ProviderHeaderValue, parse_provider_headers
 from ouro.config.reasoning import EndpointReasoningConfig, ReasoningProfileConfig
 from ouro.core.base import Metadata, MetadataField, OuroModel, new_id
@@ -227,10 +232,14 @@ _PROVIDER_TYPE_SPECS: dict[ProviderType, ProviderTypeSpec] = {
     ),
 }
 
+OPENAI_RESPONSES_API_PATH = "/responses"
+OPENAI_CHAT_COMPLETIONS_API_PATH = "/chat/completions"
+ANTHROPIC_MESSAGES_API_PATH = "/v1/messages"
+
 _PROVIDER_PROTOCOL_SPECS: dict[ProviderProtocol, ProviderProtocolSpec] = {
     "openai-responses": ProviderProtocolSpec(
         protocol="openai-responses",
-        default_api_path="/responses",
+        default_api_path=OPENAI_RESPONSES_API_PATH,
         requires_base_url=True,
         encodable_input_modalities=frozenset({"image"}),
         reasoning_summaries=("auto", "concise", "detailed"),
@@ -243,13 +252,13 @@ _PROVIDER_PROTOCOL_SPECS: dict[ProviderProtocol, ProviderProtocolSpec] = {
     ),
     "openai-chat-completions": ProviderProtocolSpec(
         protocol="openai-chat-completions",
-        default_api_path="/chat/completions",
+        default_api_path=OPENAI_CHAT_COMPLETIONS_API_PATH,
         requires_base_url=True,
         encodable_input_modalities=frozenset({"image", "audio", "video"}),
     ),
     "anthropic-messages": ProviderProtocolSpec(
         protocol="anthropic-messages",
-        default_api_path="/v1/messages",
+        default_api_path=ANTHROPIC_MESSAGES_API_PATH,
         requires_base_url=True,
         encodable_input_modalities=frozenset({"image"}),
         reasoning_summaries=("summarized", "omitted"),
@@ -507,8 +516,8 @@ class ProviderConfig(OuroModel):
     credential_ref: CredentialRef = Field(default_factory=CredentialRef)
     default_endpoint: str | None = None
     endpoints: tuple[ProviderEndpointConfig, ...] = Field(default_factory=tuple)
-    base_url: str | None = None
-    api_path: str | None = None
+    base_url: ProviderBaseURL = None
+    api_path: ProviderAPIPath = None
     enabled: bool = True
     timeout_seconds: float = Field(default=60.0, gt=0, allow_inf_nan=False)
     retry_policy: ProviderRetryPolicy = Field(default_factory=ProviderRetryPolicy)
@@ -525,24 +534,6 @@ class ProviderConfig(OuroModel):
         if not normalized:
             raise ValueError("must not be empty")
         return normalized
-
-    @field_validator("base_url")
-    @classmethod
-    def _normalize_base_url(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        normalized = value.strip().rstrip("/")
-        return normalized or None
-
-    @field_validator("api_path")
-    @classmethod
-    def _normalize_api_path(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        normalized = value.strip()
-        if not normalized:
-            return None
-        return normalized if normalized.startswith("/") else f"/{normalized}"
 
     @field_validator("credential_ref", mode="before")
     @classmethod

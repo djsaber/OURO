@@ -7,8 +7,9 @@ import pytest
 
 from ouro.core.harness import HarnessState
 from ouro.core.harness_calls import HarnessCallSnapshot
+from ouro.plugins import manifest as specs
 from ouro.plugins.harness_calls import PluginStateView
-from ouro.plugins.manifest import PluginManifest
+from ouro.plugins.worker import adapters
 from ouro.plugins.worker.codec import WorkerProtocolError
 from ouro.plugins.worker.instance import WorkerPluginInstance
 from ouro.sdk.plugins import v7 as sdk
@@ -29,7 +30,17 @@ CALLS = {
     ),
     "continuation": sdk.RunOutcome("session", "run", "completed", "user"),
     "tool_policy": sdk.ToolPolicyCall("session", "run", "call", "echo", "echo", "owner"),
-    "prompt_policy": sdk.PromptPolicyCall("session", "run", "hello"),
+    "prompt_policy": sdk.PromptPolicyCall(
+        "session",
+        "run",
+        "hello",
+        attachments=(
+            sdk.PromptAttachmentMetadata(
+                "attachment", "text/plain", 5, "reference", "local.txt", "/local.txt"
+            ),
+        ),
+        skill_activation=sdk.PromptSkillActivationMetadata("review", "workspace", "project"),
+    ),
     "turn_policy": sdk.TurnCompletionCall("session", "run", "turn", "done"),
 }
 DEFAULTS = {
@@ -73,7 +84,7 @@ async def test_worker_decodes_content_parts_and_rejects_unknown_types(worker, ki
 @pytest.fixture
 def worker(monkeypatch, tmp_path):
     package = Path(__file__).parents[2] / "examples/plugins/worker-tool"
-    manifest = PluginManifest.model_validate_json(
+    manifest = specs.PluginManifest.model_validate_json(
         (package / ".ouro-plugin/plugin.json").read_text(encoding="utf-8")
     )
     diagnostics = []
@@ -88,6 +99,43 @@ def worker(monkeypatch, tmp_path):
         diagnostic=lambda *entry: diagnostics.append(entry),
     )
 
+    item = {"id": "example"}
+    request_provider = specs.RequestProviderSpec(**item)
+    controller = specs.SessionControllerContributionSpec(
+        **item, description="Mode", claims=[specs.SessionControlClaimSpec(domain="example.mode")]
+    )
+    tool = adapters.tool(
+        instance, manifest.contributes.tools[0].model_copy(update={**item, "resumable": True}), {}
+    )
+    handlers = {
+        "tool": tool.handler,
+        "tool_resume": tool.resume_handler,
+        "observer": adapters.observer(
+            instance, specs.ObserverContributionSpec(**item, event="context_prepared"), {}
+        ).handler,
+        "context": adapters.context_provider(instance, request_provider, {}).handler,
+        "system_prompt": adapters.system_prompt(instance, request_provider, {}).handler,
+        "command": adapters.command(
+            instance, specs.CommandContributionSpec(**item, description="Command"), {}
+        ).handler,
+        "compaction": adapters.compaction_strategy(
+            instance, specs.NamedContributionSpec(**item), {}
+        ).handler,
+        "session_controller": adapters.session_controller(instance, controller, {}).activate,
+        "continuation": adapters.continuation_policy(
+            instance, specs.ContinuationPolicyContributionSpec(**item), {}
+        ).handler,
+        "tool_policy": adapters.tool_policy(
+            instance, specs.ToolPolicyContributionSpec(**item), {}
+        ).handler,
+        "prompt_policy": adapters.prompt_policy(
+            instance, specs.PromptPolicyContributionSpec(**item), {}
+        ).handler,
+        "turn_policy": adapters.turn_policy(
+            instance, specs.TurnPolicyContributionSpec(**item), {}
+        ).handler,
+    }
+
     async def invoke(kind, payload, view=None):
         async def respond(method, params, *, timeout=None, retain_result_on_cancel=False):
             expected = {"tool_resume": "tool.resume", "observer": "observer.observe"}.get(
@@ -95,12 +143,23 @@ def worker(monkeypatch, tmp_path):
             )
             assert method == expected
             assert params["contribution_id"] == "example"
+            if "call" in params:
+                assert "session_state" not in params["call"]
+            if kind == "prompt_policy":
+                assert params["call"]["attachments"] == [
+                    {"resource_id": "attachment", "media_type": "text/plain", "size": 5}
+                ]
+                assert params["call"]["skill_activation"] == {
+                    "name": "review",
+                    "source": "workspace",
+                    "location": "project",
+                }
             if kind == "compaction":
                 assert params["call"]["agent_system_prompt"] == "Agent system background"
             return dict(payload) if isinstance(payload, dict) else payload
 
         monkeypatch.setattr(instance.client, "request", respond)
-        handler = getattr(instance, f"_{kind}_handler")("example")
+        handler = handlers[kind]
         if kind == "system_prompt":
             return await handler(sdk.SystemPromptCall(workspace="/project"))
         return await handler(replace(CALLS[kind], session_state=view))

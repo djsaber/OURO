@@ -3,17 +3,25 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Unpack
 
-from ouro.cli.errors import report_error
+from ouro.application.contracts.configuration import (
+    CompactionConfigView,
+    QueuedInputConfigView,
+    RunBudgetConfigView,
+    SkillPolicyView,
+    ToolExecutionConfigView,
+)
+from ouro.cli.errors import reports_ouro_errors
 from ouro.cli.output import print_json
 from ouro.config import QueuedInputConsumptionMode
 from ouro.config.compaction import CompactionRequestChanges
 from ouro.core.agents import ExecutionMode
-from ouro.core.errors import ConfigError, OuroError
+from ouro.core.errors import ConfigError
 from ouro.core.tool_batches import ToolExecutionMode
 from ouro.core.tools import PermissionMode
 from ouro.local_configuration import build_local_configuration
 
 
+@reports_ouro_errors
 def show_permissions_config(
     *,
     home: str | Path | None = None,
@@ -22,24 +30,21 @@ def show_permissions_config(
     mode: PermissionMode | None = None,
     json_mode: bool = False,
 ) -> int:
-    try:
-        facade = build_local_configuration(home)
-        if tool_name is not None and plugin_id is not None:
-            raise ConfigError("--tool and --plugin are mutually exclusive")
-        if mode is not None and tool_name is None and plugin_id is None:
-            raise ConfigError("--mode requires --tool or --plugin")
-        if tool_name is not None and mode is not None:
-            config = facade.set_tool_permission(tool_name, mode)
-        elif tool_name is not None and mode is None:
-            config = facade.clear_tool_permission(tool_name)
-        elif plugin_id is not None and mode is not None:
-            config = facade.set_plugin_permission(plugin_id, mode)
-        elif plugin_id is not None:
-            config = facade.clear_plugin_permission(plugin_id)
-        else:
-            config = facade.permission_config()
-    except OuroError as exc:
-        return report_error(exc, json_mode=json_mode)
+    facade = build_local_configuration(home)
+    if tool_name is not None and plugin_id is not None:
+        raise ConfigError("--tool and --plugin are mutually exclusive")
+    if mode is not None and tool_name is None and plugin_id is None:
+        raise ConfigError("--mode requires --tool or --plugin")
+    if tool_name is not None and mode is not None:
+        config = facade.set_tool_permission(tool_name, mode)
+    elif tool_name is not None and mode is None:
+        config = facade.clear_tool_permission(tool_name)
+    elif plugin_id is not None and mode is not None:
+        config = facade.set_plugin_permission(plugin_id, mode)
+    elif plugin_id is not None:
+        config = facade.clear_plugin_permission(plugin_id)
+    else:
+        config = facade.permission_config()
 
     if json_mode:
         print_json(
@@ -65,6 +70,7 @@ def show_permissions_config(
     return 0
 
 
+@reports_ouro_errors
 def show_skill_discovery_config(
     *,
     home: str | Path | None = None,
@@ -73,40 +79,29 @@ def show_skill_discovery_config(
     disable_sources: list[str] | None = None,
     json_mode: bool = False,
 ) -> int:
-    try:
-        enabled_sources = set(enable_sources or ())
-        disabled_sources = set(disable_sources or ())
-        conflicts = sorted(enabled_sources & disabled_sources)
-        if conflicts:
-            raise ConfigError(
-                "skill sources cannot be enabled and disabled together: " + ", ".join(conflicts)
-            )
-        source_updates = {
-            **{source_id: True for source_id in enabled_sources},
-            **{source_id: False for source_id in disabled_sources},
-        }
-        facade = build_local_configuration(home)
-        config = (
-            facade.update_skill_discovery(
-                enabled=enabled,
-                source_updates=source_updates,
-            )
-            if enabled is not None or source_updates
-            else facade.skill_policy()
+    enabled_sources = set(enable_sources or ())
+    disabled_sources = set(disable_sources or ())
+    conflicts = sorted(enabled_sources & disabled_sources)
+    if conflicts:
+        raise ConfigError(
+            "skill sources cannot be enabled and disabled together: " + ", ".join(conflicts)
         )
-    except OuroError as exc:
-        return report_error(exc, json_mode=json_mode)
+    source_updates = {
+        **{source_id: True for source_id in enabled_sources},
+        **{source_id: False for source_id in disabled_sources},
+    }
+    facade = build_local_configuration(home)
+    config = (
+        facade.update_skill_discovery(
+            enabled=enabled,
+            source_updates=source_updates,
+        )
+        if enabled is not None or source_updates
+        else facade.skill_policy()
+    )
 
-    public = config.model_dump(exclude={"config_path", "change"})
     if json_mode:
-        print_json(
-            {
-                "status": "ok",
-                "config_path": config.config_path,
-                "skills": public,
-            }
-        )
-        return 0
+        return _print_config_section("skills", config)
 
     print(f"Host skill directory discovery: {'enabled' if config.enabled else 'disabled'}")
     for source in config.sources:
@@ -121,6 +116,7 @@ def show_skill_discovery_config(
     return 0
 
 
+@reports_ouro_errors
 def show_compaction_config(
     *,
     home: str | Path | None = None,
@@ -132,41 +128,31 @@ def show_compaction_config(
     json_mode: bool = False,
     **request: Unpack[CompactionRequestChanges],
 ) -> int:
-    try:
-        facade = build_local_configuration(home)
+    facade = build_local_configuration(home)
+    has_update = any(
+        (
+            provider_id is not None,
+            endpoint_id is not None,
+            runtime_endpoint,
+            default_model,
+            clear,
+            bool(request),
+        )
+    )
+    if has_update:
+        config = facade.update_compaction_model(
+            provider_id=provider_id,
+            endpoint_id=endpoint_id,
+            use_runtime_endpoint=runtime_endpoint,
+            use_default_model=default_model,
+            clear=clear,
+            **request,
+        )
+    else:
         config = facade.compaction_config()
-        has_update = any(
-            (
-                provider_id is not None,
-                endpoint_id is not None,
-                runtime_endpoint,
-                default_model,
-                clear,
-                bool(request),
-            )
-        )
-        if has_update:
-            config = facade.update_compaction_model(
-                provider_id=provider_id,
-                endpoint_id=endpoint_id,
-                use_runtime_endpoint=runtime_endpoint,
-                use_default_model=default_model,
-                clear=clear,
-                **request,
-            )
-    except OuroError as exc:
-        return report_error(exc, json_mode=json_mode)
 
-    public = config.model_dump(exclude={"config_path", "change"}, exclude_none=True)
     if json_mode:
-        print_json(
-            {
-                "status": "ok",
-                "config_path": config.config_path,
-                "compaction": public,
-            }
-        )
-        return 0
+        return _print_config_section("compaction", config, exclude_none=True)
 
     model = config.model
     route = (
@@ -193,6 +179,7 @@ def show_compaction_config(
     return 0
 
 
+@reports_ouro_errors
 def show_tool_execution_config(
     *,
     home: str | Path | None = None,
@@ -201,30 +188,19 @@ def show_tool_execution_config(
     max_output_chars: int | None = None,
     json_mode: bool = False,
 ) -> int:
-    try:
-        facade = build_local_configuration(home)
-        config = (
-            facade.update_tool_execution(
-                mode=mode,
-                max_concurrency=max_concurrency,
-                max_output_chars=max_output_chars,
-            )
-            if any(value is not None for value in (mode, max_concurrency, max_output_chars))
-            else facade.tool_execution_config()
+    facade = build_local_configuration(home)
+    config = (
+        facade.update_tool_execution(
+            mode=mode,
+            max_concurrency=max_concurrency,
+            max_output_chars=max_output_chars,
         )
-    except OuroError as exc:
-        return report_error(exc, json_mode=json_mode)
+        if any(value is not None for value in (mode, max_concurrency, max_output_chars))
+        else facade.tool_execution_config()
+    )
 
-    public = config.model_dump(exclude={"config_path", "change"})
     if json_mode:
-        print_json(
-            {
-                "status": "ok",
-                "config_path": config.config_path,
-                "tool_execution": public,
-            }
-        )
-        return 0
+        return _print_config_section("tool_execution", config)
     print(
         "\n".join(
             [
@@ -238,32 +214,22 @@ def show_tool_execution_config(
     return 0
 
 
+@reports_ouro_errors
 def show_queued_input_config(
     *,
     home: str | Path | None = None,
     consumption_mode: QueuedInputConsumptionMode | None = None,
     json_mode: bool = False,
 ) -> int:
-    try:
-        facade = build_local_configuration(home)
-        config = (
-            facade.update_queued_inputs(consumption_mode=consumption_mode)
-            if consumption_mode is not None
-            else facade.queued_input_config()
-        )
-    except OuroError as exc:
-        return report_error(exc, json_mode=json_mode)
+    facade = build_local_configuration(home)
+    config = (
+        facade.update_queued_inputs(consumption_mode=consumption_mode)
+        if consumption_mode is not None
+        else facade.queued_input_config()
+    )
 
-    public = config.model_dump(exclude={"config_path", "change"})
     if json_mode:
-        print_json(
-            {
-                "status": "ok",
-                "config_path": config.config_path,
-                "queued_inputs": public,
-            }
-        )
-        return 0
+        return _print_config_section("queued_inputs", config)
     print(
         "\n".join(
             [
@@ -275,6 +241,7 @@ def show_queued_input_config(
     return 0
 
 
+@reports_ouro_errors
 def show_run_budget_config(
     *,
     home: str | Path | None = None,
@@ -285,41 +252,30 @@ def show_run_budget_config(
     clear: bool = False,
     json_mode: bool = False,
 ) -> int:
-    try:
-        facade = build_local_configuration(home)
-        has_update = clear or any(
-            value is not None
-            for value in (
-                max_model_rounds,
-                max_input_tokens,
-                max_output_tokens,
-                max_elapsed_seconds,
-            )
+    facade = build_local_configuration(home)
+    has_update = clear or any(
+        value is not None
+        for value in (
+            max_model_rounds,
+            max_input_tokens,
+            max_output_tokens,
+            max_elapsed_seconds,
         )
-        policy = (
-            facade.update_run_budget(
-                max_model_rounds=max_model_rounds,
-                max_input_tokens=max_input_tokens,
-                max_output_tokens=max_output_tokens,
-                max_elapsed_seconds=max_elapsed_seconds,
-                clear=clear,
-            )
-            if has_update
-            else facade.run_budget_config()
+    )
+    policy = (
+        facade.update_run_budget(
+            max_model_rounds=max_model_rounds,
+            max_input_tokens=max_input_tokens,
+            max_output_tokens=max_output_tokens,
+            max_elapsed_seconds=max_elapsed_seconds,
+            clear=clear,
         )
-    except OuroError as exc:
-        return report_error(exc, json_mode=json_mode)
+        if has_update
+        else facade.run_budget_config()
+    )
 
-    public = policy.model_dump(exclude={"config_path", "change"}, exclude_none=True)
     if json_mode:
-        print_json(
-            {
-                "status": "ok",
-                "config_path": policy.config_path,
-                "run_budget": public,
-            }
-        )
-        return 0
+        return _print_config_section("run_budget", policy, exclude_none=True)
     print(
         "\n".join(
             [
@@ -335,6 +291,7 @@ def show_run_budget_config(
     return 0
 
 
+@reports_ouro_errors
 def show_agent_runtime_config(
     *,
     home: str | Path | None = None,
@@ -346,45 +303,40 @@ def show_agent_runtime_config(
     allow_mcp: bool | None = None,
     json_mode: bool = False,
 ) -> int:
-    try:
-        facade = build_local_configuration(home)
-        has_update = any(
-            value is not None
-            for value in (
-                allowed_agent_id_patterns,
-                allowed_model_patterns,
-                allowed_execution_modes,
-                allow_write,
-                allow_mcp,
-            )
+    facade = build_local_configuration(home)
+    has_update = any(
+        value is not None
+        for value in (
+            allowed_agent_id_patterns,
+            allowed_model_patterns,
+            allowed_execution_modes,
+            allow_write,
+            allow_mcp,
         )
-        if has_update and expected_revision is None:
-            raise ConfigError("--expected-revision is required for Agent runtime updates")
-        config = (
-            facade.update_agent_runtime(
-                expected_revision=expected_revision,
-                allowed_agent_id_patterns=(
-                    tuple(allowed_agent_id_patterns)
-                    if allowed_agent_id_patterns is not None
-                    else None
-                ),
-                allowed_model_patterns=(
-                    tuple(allowed_model_patterns) if allowed_model_patterns is not None else None
-                ),
-                allowed_execution_modes=(
-                    tuple(allowed_execution_modes) if allowed_execution_modes is not None else None
-                ),
-                allow_write=allow_write,
-                allow_mcp=allow_mcp,
-            )
-            if has_update and expected_revision is not None
-            else facade.agent_runtime_config()
+    )
+    if has_update and expected_revision is None:
+        raise ConfigError("--expected-revision is required for Agent runtime updates")
+    config = (
+        facade.update_agent_runtime(
+            expected_revision=expected_revision,
+            allowed_agent_id_patterns=(
+                tuple(allowed_agent_id_patterns) if allowed_agent_id_patterns is not None else None
+            ),
+            allowed_model_patterns=(
+                tuple(allowed_model_patterns) if allowed_model_patterns is not None else None
+            ),
+            allowed_execution_modes=(
+                tuple(allowed_execution_modes) if allowed_execution_modes is not None else None
+            ),
+            allow_write=allow_write,
+            allow_mcp=allow_mcp,
         )
-    except OuroError as exc:
-        return report_error(exc, json_mode=json_mode)
+        if has_update and expected_revision is not None
+        else facade.agent_runtime_config()
+    )
 
-    public = config.model_dump(exclude={"config_path", "change"}, exclude_none=True)
     if json_mode:
+        public = config.model_dump(exclude={"config_path", "change"}, exclude_none=True)
         print_json(
             {
                 "status": "ok",
@@ -410,4 +362,19 @@ def show_agent_runtime_config(
             ]
         )
     )
+    return 0
+
+
+def _print_config_section(
+    section: str,
+    config: SkillPolicyView
+    | CompactionConfigView
+    | ToolExecutionConfigView
+    | QueuedInputConfigView
+    | RunBudgetConfigView,
+    *,
+    exclude_none: bool = False,
+) -> int:
+    values = config.model_dump(exclude={"change", "config_path"}, exclude_none=exclude_none)
+    print_json({"status": "ok", "config_path": config.config_path, section: values})
     return 0

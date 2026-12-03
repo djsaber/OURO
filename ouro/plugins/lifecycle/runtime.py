@@ -83,7 +83,6 @@ from ouro.plugins.models import (
     PluginAuditEvent,
     PluginDiagnostic,
     PluginGenerationRecord,
-    PluginRecord,
     PluginStateConflictError,
     PluginStateDocument,
     PluginStatus,
@@ -865,7 +864,7 @@ class PluginRuntimeResource:
             state = self.store.read_state()
         definition = self.builtin_plugins.get(plugin_id)
         if definition is None:
-            installed = _state_plugin_record(state, plugin_id).selected()
+            installed = state.require_plugin(plugin_id).selected()
             if installed is None:
                 return "invalid"
             release_id = installed.package_digest
@@ -2044,7 +2043,7 @@ class PluginRuntimeResource:
         definition = self.builtin_plugins.get(plugin_id)
         if definition is not None:
             return builtin_desired_enabled(state, definition.dependency_contract())
-        return _state_plugin_record(state, plugin_id).activation.desired_enabled
+        return state.require_plugin(plugin_id).activation.desired_enabled
 
     def _with_desired_enabled(
         self, state: PluginStateDocument, plugin_ids: tuple[str, ...], desired_enabled: bool
@@ -2057,7 +2056,7 @@ class PluginRuntimeResource:
                     desired_enabled=desired_enabled
                 )
             else:
-                record = _state_plugin_record(state, plugin_id)
+                record = state.require_plugin(plugin_id)
                 activation = record.activation.model_copy(
                     update={"desired_enabled": desired_enabled}
                 )
@@ -2088,10 +2087,8 @@ class PluginRuntimeResource:
                 factory=definition.factory,
                 execution_api_version=definition.execution_api_version,
             )
-        record = _state_plugin_record(state, plugin_id)
-        installed = record.selected()
-        if installed is None:
-            raise ValueError(f"plugin has no selected install: {plugin_id}")
+        record = state.require_plugin(plugin_id)
+        installed = record.require_install()
         configuration = record.activation.configuration_for(installed.package_digest)
         if configuration is None:
             raise RuntimeError("plugin configuration revision is unavailable")
@@ -2153,13 +2150,6 @@ class _DeclarativePluginInstance:
 def _worker_unavailable(generation: PluginGeneration) -> bool:
     instance = generation.instance
     return isinstance(instance, WorkerPluginInstance) and not instance.is_healthy
-
-
-def _state_plugin_record(state: PluginStateDocument, plugin_id: str) -> PluginRecord:
-    try:
-        return state.plugins[plugin_id]
-    except KeyError as exc:
-        raise KeyError(f"plugin is not installed: {plugin_id}") from exc
 
 
 def _retirement_reason(

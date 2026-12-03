@@ -11,7 +11,7 @@ from ouro.application.contracts.configuration import (
     ProviderTemplateView,
     ProviderView,
 )
-from ouro.cli.errors import report_error
+from ouro.cli.errors import report_error, reports_ouro_errors
 from ouro.cli.output import print_json
 from ouro.config import ProviderProtocol, ProviderType
 from ouro.config.endpoints import EndpointChanges, EndpointOptions
@@ -71,15 +71,13 @@ async def check_provider_connection(
     return 0 if result.ok else 3
 
 
+@reports_ouro_errors
 def list_provider_configs(
     *,
     home: str | Path | None = None,
     json_mode: bool = False,
 ) -> int:
-    try:
-        catalog = build_local_configuration(home).provider_catalog()
-    except OuroError as exc:
-        return report_error(exc, json_mode=json_mode)
+    catalog = build_local_configuration(home).provider_catalog()
 
     providers = [_provider_to_public(provider) for provider in catalog.providers]
     if json_mode:
@@ -108,17 +106,15 @@ def list_provider_configs(
     return 0
 
 
+@reports_ouro_errors
 def list_provider_templates(
     template_id: str | None = None,
     *,
     home: str | Path | None = None,
     json_mode: bool = False,
 ) -> int:
-    try:
-        facade = build_local_configuration(home)
-        catalog = facade.provider_template_catalog(template_id)
-    except OuroError as exc:
-        return report_error(exc, json_mode=json_mode)
+    facade = build_local_configuration(home)
+    catalog = facade.provider_template_catalog(template_id)
 
     public = [_template_to_public(template) for template in catalog.templates]
     if json_mode:
@@ -150,17 +146,15 @@ def list_provider_templates(
     return 0
 
 
+@reports_ouro_errors
 def restore_provider_template(
     template_id: str,
     *,
     home: str | Path | None = None,
     json_mode: bool = False,
 ) -> int:
-    try:
-        facade = build_local_configuration(home)
-        template = facade.restore_provider_template(template_id)
-    except OuroError as exc:
-        return report_error(exc, json_mode=json_mode)
+    facade = build_local_configuration(home)
+    template = facade.restore_provider_template(template_id)
 
     if json_mode:
         print_json({"status": "ok", "template": _template_to_public(template)})
@@ -173,17 +167,15 @@ def restore_provider_template(
     return 0
 
 
+@reports_ouro_errors
 def show_provider_config(
     provider_id: str | None = None,
     *,
     home: str | Path | None = None,
     json_mode: bool = False,
 ) -> int:
-    try:
-        facade = build_local_configuration(home)
-        provider = facade.provider(provider_id)
-    except OuroError as exc:
-        return report_error(exc, json_mode=json_mode)
+    facade = build_local_configuration(home)
+    provider = facade.provider(provider_id)
 
     public = _provider_to_public(provider)
     if json_mode:
@@ -218,6 +210,7 @@ def show_provider_config(
     return 0
 
 
+@reports_ouro_errors
 def mutate_provider_config(
     operation: Literal["add", "update", "replace", "reset"],
     provider_id: str | None,
@@ -232,65 +225,60 @@ def mutate_provider_config(
     json_mode: bool = False,
     **options: Unpack[ProviderEditOptions],
 ) -> int:
-    try:
-        facade = build_local_configuration(home)
-        if operation == "reset":
-            assert provider_id is not None
-            catalog = facade.reset_provider(provider_id)
-        elif operation == "update":
-            if provider_id is None:
-                raise AssertionError("provider id is required for update")
-            edits = (display_name, model, enabled, *options.values())
-            if not make_default and all(value is None for value in edits):
-                raise ConfigError(
-                    "specify a setting to update or use 'provider reset <provider_id>' "
-                    "to restore the built-in preset"
-                )
-            catalog = facade.update_provider(
-                provider_id,
+    facade = build_local_configuration(home)
+    if operation == "reset":
+        assert provider_id is not None
+        catalog = facade.reset_provider(provider_id)
+    elif operation == "update":
+        if provider_id is None:
+            raise AssertionError("provider id is required for update")
+        edits = (display_name, model, enabled, *options.values())
+        if not make_default and all(value is None for value in edits):
+            raise ConfigError(
+                "specify a setting to update or use 'provider reset <provider_id>' "
+                "to restore the built-in preset"
+            )
+        catalog = facade.update_provider(
+            provider_id,
+            display_name=display_name,
+            model=model,
+            enabled=enabled,
+            make_default=make_default,
+            **options,
+        )
+    else:
+        if provider_type is None:
+            raise AssertionError(f"provider type is required for {operation}")
+        configured_enabled = True if enabled is None else enabled
+        if operation == "add":
+            if display_name is None:
+                raise AssertionError("provider display name is required for add")
+            catalog = facade.add_provider(
                 display_name=display_name,
+                provider_type=provider_type,
+                protocol=protocol,
                 model=model,
-                enabled=enabled,
+                enabled=configured_enabled,
                 make_default=make_default,
                 **options,
             )
         else:
-            if provider_type is None:
-                raise AssertionError(f"provider type is required for {operation}")
-            configured_enabled = True if enabled is None else enabled
-            if operation == "add":
-                if display_name is None:
-                    raise AssertionError("provider display name is required for add")
-                catalog = facade.add_provider(
-                    display_name=display_name,
-                    provider_type=provider_type,
-                    protocol=protocol,
-                    model=model,
-                    enabled=configured_enabled,
-                    make_default=make_default,
-                    **options,
-                )
-            else:
-                if provider_id is None:
-                    raise AssertionError("provider id is required for replace")
-                replacement_name = display_name or facade.provider(provider_id).display_name
-                catalog = facade.replace_provider(
-                    provider_id,
-                    display_name=replacement_name,
-                    provider_type=provider_type,
-                    protocol=protocol,
-                    model=model,
-                    enabled=configured_enabled,
-                    make_default=make_default,
-                    **options,
-                )
-        changed_provider_id = catalog.changed_provider_id
-        assert changed_provider_id is not None
-        provider = next(
-            item for item in catalog.providers if item.provider_id == changed_provider_id
-        )
-    except OuroError as exc:
-        return report_error(exc, json_mode=json_mode)
+            if provider_id is None:
+                raise AssertionError("provider id is required for replace")
+            replacement_name = display_name or facade.provider(provider_id).display_name
+            catalog = facade.replace_provider(
+                provider_id,
+                display_name=replacement_name,
+                provider_type=provider_type,
+                protocol=protocol,
+                model=model,
+                enabled=configured_enabled,
+                make_default=make_default,
+                **options,
+            )
+    changed_provider_id = catalog.changed_provider_id
+    assert changed_provider_id is not None
+    provider = next(item for item in catalog.providers if item.provider_id == changed_provider_id)
 
     public = _provider_to_public(provider)
     if json_mode:
@@ -313,17 +301,15 @@ def mutate_provider_config(
     return 0
 
 
+@reports_ouro_errors
 def use_provider_config(
     provider_id: str,
     *,
     home: str | Path | None = None,
     json_mode: bool = False,
 ) -> int:
-    try:
-        catalog = build_local_configuration(home).use_provider(provider_id)
-        provider = next(item for item in catalog.providers if item.provider_id == provider_id)
-    except OuroError as exc:
-        return report_error(exc, json_mode=json_mode)
+    catalog = build_local_configuration(home).use_provider(provider_id)
+    provider = next(item for item in catalog.providers if item.provider_id == provider_id)
 
     public = _provider_to_public(provider)
     if json_mode:
@@ -340,16 +326,14 @@ def use_provider_config(
     return 0
 
 
+@reports_ouro_errors
 def remove_provider_config(
     provider_id: str,
     *,
     home: str | Path | None = None,
     json_mode: bool = False,
 ) -> int:
-    try:
-        catalog = build_local_configuration(home).remove_provider(provider_id)
-    except OuroError as exc:
-        return report_error(exc, json_mode=json_mode)
+    catalog = build_local_configuration(home).remove_provider(provider_id)
 
     if json_mode:
         print_json(
@@ -365,16 +349,14 @@ def remove_provider_config(
     return 0
 
 
+@reports_ouro_errors
 def list_provider_endpoints(
     provider_id: str,
     *,
     home: str | Path | None = None,
     json_mode: bool = False,
 ) -> int:
-    try:
-        catalog = build_local_configuration(home).endpoint_catalog(provider_id)
-    except OuroError as exc:
-        return report_error(exc, json_mode=json_mode)
+    catalog = build_local_configuration(home).endpoint_catalog(provider_id)
 
     endpoints = [_endpoint_to_public(endpoint) for endpoint in catalog.endpoints]
     if json_mode:
@@ -403,6 +385,7 @@ def list_provider_endpoints(
     return 0
 
 
+@reports_ouro_errors
 def show_provider_endpoint(
     provider_id: str,
     endpoint_id: str | None = None,
@@ -410,10 +393,7 @@ def show_provider_endpoint(
     home: str | Path | None = None,
     json_mode: bool = False,
 ) -> int:
-    try:
-        endpoint = build_local_configuration(home).endpoint(provider_id, endpoint_id)
-    except OuroError as exc:
-        return report_error(exc, json_mode=json_mode)
+    endpoint = build_local_configuration(home).endpoint(provider_id, endpoint_id)
 
     public = _endpoint_to_public(endpoint)
     if json_mode:
@@ -436,6 +416,7 @@ def show_provider_endpoint(
     return 0
 
 
+@reports_ouro_errors
 def create_provider_endpoint(
     provider_id: str,
     *,
@@ -445,12 +426,9 @@ def create_provider_endpoint(
     json_mode: bool = False,
     **options: Unpack[EndpointOptions],
 ) -> int:
-    try:
-        endpoint = build_local_configuration(home).create_endpoint(
-            provider_id, model=model, make_default=make_default, **options
-        )
-    except OuroError as exc:
-        return report_error(exc, json_mode=json_mode)
+    endpoint = build_local_configuration(home).create_endpoint(
+        provider_id, model=model, make_default=make_default, **options
+    )
 
     public = _endpoint_to_public(endpoint)
     if json_mode:
@@ -469,6 +447,7 @@ def create_provider_endpoint(
     return 0
 
 
+@reports_ouro_errors
 def update_provider_endpoint(
     provider_id: str,
     endpoint_id: str,
@@ -478,13 +457,10 @@ def update_provider_endpoint(
     json_mode: bool = False,
     **changes: Unpack[EndpointChanges],
 ) -> int:
-    try:
-        catalog = build_local_configuration(home).update_endpoint(
-            provider_id, endpoint_id, make_default=make_default, **changes
-        )
-        endpoint = next(item for item in catalog.endpoints if item.endpoint_id == endpoint_id)
-    except OuroError as exc:
-        return report_error(exc, json_mode=json_mode)
+    catalog = build_local_configuration(home).update_endpoint(
+        provider_id, endpoint_id, make_default=make_default, **changes
+    )
+    endpoint = next(item for item in catalog.endpoints if item.endpoint_id == endpoint_id)
 
     public = _endpoint_to_public(endpoint)
     if json_mode:
@@ -503,6 +479,7 @@ def update_provider_endpoint(
     return 0
 
 
+@reports_ouro_errors
 def use_provider_endpoint(
     provider_id: str,
     endpoint_id: str,
@@ -510,11 +487,8 @@ def use_provider_endpoint(
     home: str | Path | None = None,
     json_mode: bool = False,
 ) -> int:
-    try:
-        catalog = build_local_configuration(home).use_endpoint(provider_id, endpoint_id)
-        endpoint = next(item for item in catalog.endpoints if item.endpoint_id == endpoint_id)
-    except OuroError as exc:
-        return report_error(exc, json_mode=json_mode)
+    catalog = build_local_configuration(home).use_endpoint(provider_id, endpoint_id)
+    endpoint = next(item for item in catalog.endpoints if item.endpoint_id == endpoint_id)
     if json_mode:
         print_json(
             {
@@ -528,6 +502,7 @@ def use_provider_endpoint(
     return 0
 
 
+@reports_ouro_errors
 def remove_provider_endpoint(
     provider_id: str,
     endpoint_id: str,
@@ -535,12 +510,9 @@ def remove_provider_endpoint(
     home: str | Path | None = None,
     json_mode: bool = False,
 ) -> int:
-    try:
-        facade = build_local_configuration(home)
-        catalog = facade.remove_endpoint(provider_id, endpoint_id)
-        providers = facade.provider_catalog()
-    except OuroError as exc:
-        return report_error(exc, json_mode=json_mode)
+    facade = build_local_configuration(home)
+    catalog = facade.remove_endpoint(provider_id, endpoint_id)
+    providers = facade.provider_catalog()
     if json_mode:
         print_json(
             {

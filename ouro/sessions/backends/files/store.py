@@ -27,13 +27,11 @@ from ouro.core.context_snapshots import (
     validate_request_snapshot,
 )
 from ouro.core.errors import (
-    DelegationRevisionConflictError,
     PersistenceError,
     SessionRecoveryRequiredError,
     UnsupportedDataVersionError,
 )
 from ouro.core.harness import HarnessVersion
-from ouro.core.inputs import InputRecord, InputState
 from ouro.core.message_statistics import RunMessageCounts, RunResultReferences
 from ouro.core.messages import MessageFact, MessageRecord
 from ouro.core.persistence import decode_versioned_record_json
@@ -48,9 +46,8 @@ from ouro.core.session_observation import FactCursor
 from ouro.core.session_ports import RuntimeSessionSnapshot, SessionHistorySnapshot, SessionSnapshot
 from ouro.core.session_queries import SessionIndexEntry, SessionRemovalEntry
 from ouro.core.state import RunRecord, SessionRecord
-from ouro.core.tool_batches import ToolCallState, validate_call_states
+from ouro.core.tool_batches import validate_call_states
 from ouro.core.tool_facts import (
-    ToolCallFacts,
     ToolCallIdentity,
     ToolOutcomeRecord,
 )
@@ -105,37 +102,31 @@ from ouro.sessions.backends.records import (
     NativeSessionRecords,
     validated_page_args,
     validated_record_id,
+    write_snapshot_records,
 )
 from ouro.sessions.index import SessionIndex
 from ouro.sessions.layout import DATA_LAYOUT_VERSION, DataLayoutManifest
 from ouro.sessions.locks import SessionMutationLock, SessionRunLock
 from ouro.sessions.outcome_media import capture_commit_outcomes, capture_stored_outcome
 from ouro.sessions.portable import SessionBundle, populate_sessions
-from ouro.sessions.snapshots import prepare_session_snapshot
-from ouro.sessions.sqlite_compactions import insert_compaction
+from ouro.sessions.snapshots import PreparedSessionSnapshot
 from ouro.sessions.sqlite_connections import ExecutionConnections, NativeSessionRunLock
 from ouro.sessions.sqlite_drafts import append_chunk as append_draft_chunk
-from ouro.sessions.sqlite_drafts import publish_draft
 from ouro.sessions.sqlite_drafts import read_head as read_draft_head
 from ouro.sessions.sqlite_drafts import read_page as read_draft_page
 from ouro.sessions.sqlite_facts import load_snapshot as load_tool_facts
 from ouro.sessions.sqlite_facts import (
     load_states,
     run_has_tool_error,
-    write_call_state,
-    write_facts,
 )
 from ouro.sessions.sqlite_inputs import (
     read_inputs,
     read_states,
-    write_input,
-    write_state,
 )
 from ouro.sessions.sqlite_observation import read_changes, read_revision
 from ouro.sessions.sqlite_requests import (
     read_headers,
     read_latest_header,
-    write_header,
 )
 from ouro.sessions.sqlite_runs import (
     read_pending_runs,
@@ -331,20 +322,8 @@ class LocalSessionStore(NativeSessionRecords):
         root_id = delegation.root_session_id
         with self.session_mutation(root_id):
             current = self.load_delegation(root_id, delegation.delegation_id)
-            if current.revision != expected_revision:
-                raise DelegationRevisionConflictError(
-                    "delegation revision conflict: "
-                    f"expected {expected_revision}, found {current.revision}"
-                )
-            if delegation.revision != expected_revision:
-                raise DelegationRevisionConflictError(
-                    "delegation revision conflict: supplied record does not match expected revision"
-                )
-            updated = DelegationRecord.model_validate(
-                delegation.model_copy(
-                    update={"revision": expected_revision + 1, "updated_at": utc_now()}
-                ).model_dump()
-            )
+            current.require_revision(expected_revision)
+            updated = delegation.next_revision(expected_revision)
             updated.require_frozen_contract(current)
             self._commits.commit_delegation(updated, previous=current)
             return updated
@@ -400,71 +379,15 @@ class LocalSessionStore(NativeSessionRecords):
                 idempotency_key,
             )
 
-    def create_session_snapshot(
+    def _store_snapshot(
         self,
-        session: SessionRecord,
-        messages: list[MessageRecord],
-        resource_references: list[SessionResourceReference] | None = None,
-        harness_versions: list[HarnessVersion] | None = None,
-        compactions: list[CompactionRecord] | None = None,
-        resource_contents: Iterable[tuple[ResourceRecord, bytes]] = (),
-        *,
-        prepared_resources: bool = False,
-        inputs: tuple[InputRecord, ...] = (),
-        input_states: tuple[InputState, ...] | None = None,
-        tool_facts: ToolCallFacts | None = None,
-        call_states: tuple[ToolCallState, ...] = (),
-        request_headers: tuple[ModelRequestHeader, ...] = (),
-        latest_manifest: RequestManifestRecord | None = None,
-    ) -> None:
-        with self.session_mutation(session.session_id):
-            self._create_session_snapshot(
-                session,
-                messages,
-                resource_references,
-                harness_versions,
-                compactions,
-                resource_contents,
-                prepared_resources=prepared_resources,
-                inputs=inputs,
-                input_states=input_states,
-                tool_facts=tool_facts,
-                call_states=call_states,
-                request_headers=request_headers,
-                latest_manifest=latest_manifest,
-            )
-
-    def _create_session_snapshot(
-        self,
-        session: SessionRecord,
-        messages: list[MessageRecord],
-        resource_references: list[SessionResourceReference] | None,
-        harness_versions: list[HarnessVersion] | None,
-        compactions: list[CompactionRecord] | None,
+        snapshot: PreparedSessionSnapshot,
         resource_contents: Iterable[tuple[ResourceRecord, bytes]],
         *,
-        prepared_resources: bool = False,
-        inputs: tuple[InputRecord, ...] = (),
-        input_states: tuple[InputState, ...] | None = None,
-        tool_facts: ToolCallFacts | None = None,
-        call_states: tuple[ToolCallState, ...] = (),
-        request_headers: tuple[ModelRequestHeader, ...] = (),
-        latest_manifest: RequestManifestRecord | None = None,
+        prepared_resources: bool,
     ) -> None:
-        compaction_records = compactions or []
-        session, messages, versions, states = prepare_session_snapshot(
-            session,
-            messages,
-            resource_references=resource_references,
-            harness_versions=harness_versions,
-            compactions=compaction_records,
-            inputs=inputs,
-            input_states=input_states,
-            tool_facts=tool_facts,
-            call_states=call_states,
-            request_headers=request_headers,
-            latest_manifest=latest_manifest,
-        )
+        session = snapshot.session
+        latest_manifest = snapshot.latest_manifest
         session_dir = self._session_dir(session.session_id)
         database = session_dir / "session-data.sqlite3"
         published = False
@@ -475,7 +398,7 @@ class LocalSessionStore(NativeSessionRecords):
             raise PersistenceError(f"session already exists: {session.session_id}")
 
         if prepared_resources:
-            validate_prepared_resources(self.root, session.session_id, resource_references or [])
+            validate_prepared_resources(self.root, session.session_id, snapshot.resources)
         staging_dir = (
             session_dir if prepared_resources else self.sessions_dir / f".{new_id('stage')}"
         )
@@ -490,13 +413,13 @@ class LocalSessionStore(NativeSessionRecords):
                         shutil.rmtree(path)
             (staging_dir / "harness").mkdir(parents=True, exist_ok=prepared_resources)
             staged = FileSessionCommits(lambda _session_id: staging_dir)
-            for version in versions:
+            for version in snapshot.harness_versions:
                 staged.save_version(version)
-            session.resource_count = len({item.resource_id for item in resource_references or ()})
+            session.resource_count = len({item.resource_id for item in snapshot.resources})
             write_resource_contents(
                 staging_dir / "resources" / "files",
                 resource_contents,
-                references=resource_references or () if not prepared_resources else (),
+                references=() if prepared_resources else snapshot.resources,
             )
             if latest_manifest is not None:
                 content_path = request_input_path(staging_dir, latest_manifest.context_id)
@@ -504,33 +427,15 @@ class LocalSessionStore(NativeSessionRecords):
                 write_model_atomic(content_path, latest_manifest)
             with connect_data(staging_dir, mode="rwc") as connection:
                 initialize_index(connection)
-                self._messages.create(connection, staging_dir, messages)
+                self._messages.create(connection, staging_dir, snapshot.messages)
                 write_session(connection, session)
-                for record in inputs:
-                    write_input(connection, record)
-                for state in states:
-                    write_state(connection, state)
-                for reference in resource_references or ():
+                write_snapshot_records(connection, snapshot)
+                for reference in snapshot.resources:
                     sqlite_resources.insert_reference(connection, session.session_id, reference)
-                write_facts(connection, tool_facts.records if tool_facts is not None else ())
-                for call_state in call_states:
-                    write_call_state(connection, call_state)
-                for compaction in compaction_records:
-                    insert_compaction(connection, compaction)
-                for header in request_headers:
-                    write_header(connection, header)
                 if latest_manifest is not None:
                     connection.execute(
                         "INSERT INTO latest_contexts VALUES (?, ?)",
                         (session.session_id, latest_manifest.context_id),
-                    )
-                    publish_draft(
-                        connection,
-                        next(
-                            header
-                            for header in request_headers
-                            if header.context_id == latest_manifest.context_id
-                        ),
                     )
             if not prepared_resources:
                 replace_path_with_retry(staging_dir, session_dir)

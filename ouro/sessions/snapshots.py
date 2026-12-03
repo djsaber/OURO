@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 from ouro.core.compaction import CompactionRecord, validate_compaction_snapshot
 from ouro.core.context_selection import validate_media_selection
 from ouro.core.context_snapshots import (
@@ -21,11 +23,26 @@ from ouro.core.tool_facts import ToolCallFacts
 from ouro.resources.media import validate_media_references
 
 
+@dataclass(frozen=True, slots=True)
+class PreparedSessionSnapshot:
+    session: SessionRecord
+    messages: list[MessageRecord]
+    resources: list[SessionResourceReference]
+    harness_versions: list[HarnessVersion]
+    compactions: list[CompactionRecord]
+    inputs: tuple[InputRecord, ...]
+    input_states: tuple[InputState, ...]
+    tool_facts: ToolCallFacts
+    call_states: tuple[ToolCallState, ...]
+    request_headers: tuple[ModelRequestHeader, ...]
+    latest_manifest: RequestManifestRecord | None
+
+
 def prepare_session_snapshot(
     session: SessionRecord,
     messages: list[MessageRecord],
     *,
-    resource_references: list[SessionResourceReference] | None,
+    resource_references: list[SessionResourceReference],
     harness_versions: list[HarnessVersion] | None,
     compactions: list[CompactionRecord],
     inputs: tuple[InputRecord, ...],
@@ -34,7 +51,7 @@ def prepare_session_snapshot(
     call_states: tuple[ToolCallState, ...],
     request_headers: tuple[ModelRequestHeader, ...],
     latest_manifest: RequestManifestRecord | None,
-) -> tuple[SessionRecord, list[MessageRecord], list[HarnessVersion], tuple[InputState, ...]]:
+) -> PreparedSessionSnapshot:
     messages = [
         item if item.sequence == index else item.model_copy(update={"sequence": index})
         for index, item in enumerate(messages, start=1)
@@ -47,7 +64,7 @@ def prepare_session_snapshot(
     validate_media_references(
         messages,
         latest_manifest,
-        (record.resource_id for record in resource_references or []),
+        (record.resource_id for record in resource_references),
         facts.outcomes,
     )
     validate_compaction_snapshot(session, by_id, compactions)
@@ -99,4 +116,16 @@ def prepare_session_snapshot(
             "last_message_id": messages[-1].message_id if messages else None,
         }
     )
-    return head, messages, versions, states
+    return PreparedSessionSnapshot(
+        session=head,
+        messages=messages,
+        resources=resource_references,
+        harness_versions=versions,
+        compactions=compactions,
+        inputs=inputs,
+        input_states=states,
+        tool_facts=facts,
+        call_states=call_states,
+        request_headers=request_headers,
+        latest_manifest=latest_manifest,
+    )

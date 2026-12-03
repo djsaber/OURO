@@ -65,16 +65,16 @@ def test_all_protocols_reject_invalid_timeout_before_building_adapter(protocol, 
 
 
 @pytest.mark.parametrize(
-    ("protocol", "module", "limit_field"),
+    ("protocol", "limit_field"),
     [
-        ("openai-responses", "openai_responses", "max_output_tokens"),
-        ("openai-chat-completions", "openai_chat_completions", "max_tokens"),
+        ("openai-responses", "max_output_tokens"),
+        ("openai-chat-completions", "max_tokens"),
     ],
 )
 @pytest.mark.parametrize("supports_limit", [False, True])
 @pytest.mark.parametrize("billing_mode", ["subscription", "usage_based"])
 async def test_output_limit_follows_service_capability_not_billing_or_auth(
-    monkeypatch, protocol, module, limit_field, supports_limit, billing_mode
+    monkeypatch, protocol, limit_field, supports_limit, billing_mode
 ):
     payloads = []
 
@@ -90,7 +90,7 @@ async def test_output_limit_follows_service_capability_not_billing_or_auth(
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
         monkeypatch.setattr(
-            f"ouro.providers.{module}.adapter.HttpxProviderHTTPTransport",
+            "ouro.providers.http_provider.HttpxProviderHTTPTransport",
             lambda: HttpxProviderHTTPTransport(client),
         )
         adapter = build_runtime_adapter(

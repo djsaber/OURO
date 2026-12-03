@@ -27,7 +27,7 @@ from ouro.core.errors import (
     UnsupportedDataVersionError,
 )
 from ouro.core.harness import HarnessVersion
-from ouro.core.inputs import InputRecord, InputState, resolve_input_content
+from ouro.core.inputs import resolve_input_content
 from ouro.core.message_content import (
     decode_message_content,
     materialize_owned_message,
@@ -47,9 +47,8 @@ from ouro.core.session_observation import FactCursor
 from ouro.core.session_ports import RuntimeSessionSnapshot, SessionHistorySnapshot, SessionSnapshot
 from ouro.core.session_queries import SessionIndexEntry, SessionRemovalEntry
 from ouro.core.state import RunRecord, SessionRecord
-from ouro.core.tool_batches import ToolCallState, validate_call_states
+from ouro.core.tool_batches import validate_call_states
 from ouro.core.tool_facts import (
-    ToolCallFacts,
     ToolCallIdentity,
     ToolCallRecord,
     ToolOutcomeRecord,
@@ -72,6 +71,7 @@ from ouro.sessions.backends.records import (
     NativeSessionRecords,
     validated_page_args,
     validated_record_id,
+    write_snapshot_records,
 )
 from ouro.sessions.backends.sqlite.commits import SQLiteSessionCommits
 from ouro.sessions.backends.sqlite.messages import (
@@ -95,11 +95,9 @@ from ouro.sessions.locks import SessionRunLock
 from ouro.sessions.message_reads import check_referenced_media, resolve_messages
 from ouro.sessions.outcome_media import capture_commit_outcomes, capture_stored_outcome
 from ouro.sessions.portable import SessionBundle, populate_sessions
-from ouro.sessions.snapshots import prepare_session_snapshot
-from ouro.sessions.sqlite_compactions import insert_compaction
+from ouro.sessions.snapshots import PreparedSessionSnapshot
 from ouro.sessions.sqlite_connections import ExecutionConnections, NativeSessionRunLock
 from ouro.sessions.sqlite_drafts import append_chunk as append_draft_chunk
-from ouro.sessions.sqlite_drafts import publish_draft
 from ouro.sessions.sqlite_drafts import read_head as read_draft_head
 from ouro.sessions.sqlite_drafts import read_page as read_draft_page
 from ouro.sessions.sqlite_facts import (
@@ -107,8 +105,6 @@ from ouro.sessions.sqlite_facts import (
     load_states,
     read_fact,
     run_has_tool_error,
-    write_call_state,
-    write_fact,
 )
 from ouro.sessions.sqlite_facts import load_snapshot as load_tool_facts
 from ouro.sessions.sqlite_inputs import (
@@ -116,8 +112,6 @@ from ouro.sessions.sqlite_inputs import (
     read_input,
     read_inputs,
     read_states,
-    write_input,
-    write_state,
 )
 from ouro.sessions.sqlite_observation import (
     OBSERVATION_SCHEMA,
@@ -493,22 +487,10 @@ class SQLiteSessionStore(NativeSessionRecords):
         *,
         expected_revision: int,
     ) -> DelegationRecord:
-        if delegation.revision != expected_revision:
-            raise DelegationRevisionConflictError(
-                "delegation revision conflict: supplied record does not match expected revision"
-            )
-        updated = DelegationRecord.model_validate(
-            delegation.model_copy(
-                update={"revision": expected_revision + 1, "updated_at": utc_now()}
-            ).model_dump()
-        )
+        updated = delegation.next_revision(expected_revision)
         with self.session_mutation(delegation.root_session_id):
             current = self.load_delegation(delegation.root_session_id, delegation.delegation_id)
-            if current.revision != expected_revision:
-                raise DelegationRevisionConflictError(
-                    "delegation revision conflict: "
-                    f"expected {expected_revision}, found {current.revision}"
-                )
+            current.require_revision(expected_revision)
             updated.require_frozen_contract(current)
             connection = self._transaction_connection()
             cursor = connection.execute(
@@ -593,95 +575,48 @@ class SQLiteSessionStore(NativeSessionRecords):
                 else self._validate_model(DelegationRecord, row[0], "delegation by idempotency key")
             )
 
-    def create_session_snapshot(
+    def _store_snapshot(
         self,
-        session: SessionRecord,
-        messages: list[MessageRecord],
-        resource_references: list[SessionResourceReference] | None = None,
-        harness_versions: list[HarnessVersion] | None = None,
-        compactions: list[CompactionRecord] | None = None,
-        resource_contents: Iterable[tuple[ResourceRecord, bytes]] = (),
+        snapshot: PreparedSessionSnapshot,
+        resource_contents: Iterable[tuple[ResourceRecord, bytes]],
         *,
-        prepared_resources: bool = False,
-        inputs: tuple[InputRecord, ...] = (),
-        input_states: tuple[InputState, ...] | None = None,
-        tool_facts: ToolCallFacts | None = None,
-        call_states: tuple[ToolCallState, ...] = (),
-        request_headers: tuple[ModelRequestHeader, ...] = (),
-        latest_manifest: RequestManifestRecord | None = None,
+        prepared_resources: bool,
     ) -> None:
-        compaction_records = compactions or []
-        session, messages, versions, states = prepare_session_snapshot(
-            session,
-            messages,
-            resource_references=resource_references,
-            harness_versions=harness_versions,
-            compactions=compaction_records,
-            inputs=inputs,
-            input_states=input_states,
-            tool_facts=tool_facts,
-            call_states=call_states,
-            request_headers=request_headers,
-            latest_manifest=latest_manifest,
-        )
-        with self.session_mutation(session.session_id):
-            if prepared_resources:
-                validate_prepared_resources(
-                    self.database.parent, session.session_id, resource_references or []
-                )
-            connection = self._transaction_connection()
-            try:
+        session = snapshot.session
+        latest_manifest = snapshot.latest_manifest
+        if prepared_resources:
+            validate_prepared_resources(
+                self.database.parent, session.session_id, snapshot.resources
+            )
+        connection = self._transaction_connection()
+        try:
+            connection.execute(
+                "INSERT INTO sessions(session_id, payload) VALUES(?, ?)",
+                (session.session_id, session.model_dump_json()),
+            )
+            storage = SQLiteSessionCommits(connection)
+            write_snapshot_records(connection, snapshot)
+            for version in snapshot.harness_versions:
+                storage.save_version(version)
+            write_messages(connection, snapshot.messages)
+            if latest_manifest is not None:
                 connection.execute(
-                    "INSERT INTO sessions(session_id, payload) VALUES(?, ?)",
-                    (session.session_id, session.model_dump_json()),
+                    "INSERT INTO latest_contexts(session_id, context_id, payload) VALUES(?, ?, ?)",
+                    (
+                        session.session_id,
+                        latest_manifest.context_id,
+                        latest_manifest.model_dump_json(),
+                    ),
                 )
-                storage = SQLiteSessionCommits(connection)
-                for fact in tool_facts.records if tool_facts is not None else ():
-                    write_fact(connection, fact)
-                for call_state in call_states:
-                    write_call_state(connection, call_state)
-                for record in inputs:
-                    write_input(connection, record)
-                for state in states:
-                    write_state(connection, state)
-                for version in versions:
-                    storage.save_version(version)
-                write_messages(connection, messages)
-                for compaction in compaction_records:
-                    insert_compaction(connection, compaction)
-                for header in request_headers:
-                    connection.execute(
-                        "INSERT INTO request_headers(session_id, context_id, payload) "
-                        "VALUES(?, ?, ?)",
-                        (session.session_id, header.context_id, header.model_dump_json()),
-                    )
-                if latest_manifest is not None:
-                    connection.execute(
-                        "INSERT INTO latest_contexts(session_id, context_id, payload) "
-                        "VALUES(?, ?, ?)",
-                        (
-                            session.session_id,
-                            latest_manifest.context_id,
-                            latest_manifest.model_dump_json(),
-                        ),
-                    )
-                    publish_draft(
-                        connection,
-                        next(
-                            header
-                            for header in request_headers
-                            if header.context_id == latest_manifest.context_id
-                        ),
-                    )
-                write_resource_contents(
-                    session_resource_directory(self.database.parent, session.session_id),
-                    resource_contents,
-                    references=resource_references or () if not prepared_resources else (),
-                )
-                for reference in resource_references or ():
-                    sqlite_resources.attach_reference(connection, session.session_id, reference)
-            except sqlite3.IntegrityError as exc:
-                raise PersistenceError(f"session already exists: {session.session_id}") from exc
+            write_resource_contents(
+                session_resource_directory(self.database.parent, session.session_id),
+                resource_contents,
+                references=() if prepared_resources else snapshot.resources,
+            )
+            for reference in snapshot.resources:
+                sqlite_resources.attach_reference(connection, session.session_id, reference)
+        except sqlite3.IntegrityError as exc:
+            raise PersistenceError(f"session already exists: {session.session_id}") from exc
 
     def trash_session_tree(
         self,
