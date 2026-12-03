@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 from textual.widgets import Static
 
@@ -23,15 +25,7 @@ from tests.tui.helpers import run_ready_app, two_route_application
         (2, 1, 0.1, ("subscription", "usage_based")),
     ],
 )
-@pytest.mark.parametrize("width", [80, 120])
-async def test_welcome_shows_usage_without_cost_or_billing_information(
-    tmp_path,
-    count,
-    priced,
-    cost,
-    modes,
-    width,
-):
+def test_welcome_usage_totals_are_independent_of_pricing(count, priced, cost, modes):
     totals = UsageTotals(
         request_count=count,
         priced_request_count=priced,
@@ -43,19 +37,13 @@ async def test_welcome_shows_usage_without_cost_or_billing_information(
     )
     summary = UsageSummary(usage_filter=UsageFilter(), totals=totals)
     status = project_usage_system_status(TuiSystemStatus(), summary)
-    app = OuroTuiApp(application=two_route_application(tmp_path))
-    async with run_ready_app(app, size=(width, 40)) as pilot:
-        block = app.query_one(WelcomeUsage)
-        app.query_one(WelcomePanel).set_system_status(status)
-        await pilot.pause()
-        assert block._requests.render().plain == f"{count} request(s)"
-        assert block._requests.content_size.width >= block._requests.render().cell_length
-        assert [widget.render().plain for widget in block.query(Static)] == [
-            "USAGE",
-            block._chart.render().plain,
-            f"{count} request(s)",
-            "30 in • 4 out • 33.33% cache",
-        ]
+    assert status == replace(
+        TuiSystemStatus(),
+        usage_request_count=count,
+        usage_input_tokens=30,
+        usage_output_tokens=4,
+        usage_cache_read_tokens=10,
+    )
 
 
 async def test_hovered_day_shows_request_count_without_cost_or_billing_information(tmp_path):

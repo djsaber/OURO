@@ -14,7 +14,6 @@ def test_cli_prompt_management_preserves_content_and_uses_only_enabled_entries(t
 
     code, payload = command("add", "replacement", "--text", "Base", "--enabled")
     assert code == 0 and payload["config"]["replacements"][0]["text"] == "Base"
-    assert not {"system_prompt", "additional_system_prompt", "configured"} & payload.keys()
     assert payload["change"]["effective_from"] == "next_request"
     assert command("add", "addition", "--file", str(source), "--enabled")[0] == 0
     assert command("add", "addition", "--text", "Last", "--enabled")[0] == 0

@@ -6,7 +6,6 @@ import weakref
 import pytest
 
 from ouro.application.runs.drivers import NativeRunDriverContext
-from ouro.core.results import RunResult
 from ouro.sessions.backends.files.store import LocalSessionStore
 from ouro.sessions.backends.sqlite.store import SQLiteSessionStore
 from tests.application.test_run_drivers import DRIVER, PLUGIN, host, plugin_source, set_driver_body
@@ -58,7 +57,7 @@ async def review(context, resume):
         assert accepted == rounds
         assert len(calls) == rounds
         assert not result.had_tool_error
-        assert not {"events", "tool_results", "usage_entry_ids"} & RunResult.model_fields.keys()
+        assert "x" * 65536 not in result.model_dump_json()
         gc.collect()
         assert not any(reference() is not None for reference in previous)
     finally:

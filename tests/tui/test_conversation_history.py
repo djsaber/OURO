@@ -59,20 +59,6 @@ Final paragraph.
 """
 
 
-def test_single_tool_entry_uses_background_rendering() -> None:
-    entry = TranscriptEntry(
-        kind="tool",
-        tool=RuntimeToolCallActivity(
-            tool_call_id="tool_background",
-            tool_name="Probe",
-            source_index=0,
-            status="completed",
-        ),
-    )
-
-    assert ConversationHistory._requires_background_render((entry,))
-
-
 def test_user_message_timestamp_uses_local_date_only_before_today() -> None:
     local_zone = timezone(timedelta(hours=8))
     now = datetime(2026, 9, 16, 16, 20, tzinfo=local_zone)
@@ -393,7 +379,7 @@ class _LiveToolApp(App[None]):
 
 
 @pytest.mark.asyncio
-async def test_streaming_tail_strips_carry_styles_and_preserve_text() -> None:
+async def test_streaming_tail_preserves_completed_and_unterminated_lines() -> None:
     app = _StreamingLinesApp()
 
     async with app.run_test(size=(40, 8)) as pilot:
@@ -401,10 +387,7 @@ async def test_streaming_tail_strips_carry_styles_and_preserve_text() -> None:
         app.tail.append("streaming tail\nnext line")
         await pilot.pause()
 
-        strips = (*app.tail._lines, *app.tail._pending_lines)
-        assert strips
         assert app.tail.rendered_text == "streaming tail\nnext line"
-        assert all(segment.style is not None for strip in strips for segment in strip)
 
 
 @pytest.mark.asyncio
@@ -763,11 +746,27 @@ async def test_cold_history_load_publishes_one_complete_window(
 
 
 @pytest.mark.asyncio
-async def test_large_history_markdown_renders_outside_the_ui_event_loop(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+@pytest.mark.parametrize(
+    ("entry", "visible_text"),
+    [
+        (
+            TranscriptEntry(kind="assistant", text="```python\n" + "value = 1\n" * 512 + "```"),
+            "value = 1",
+        ),
+        (
+            TranscriptEntry(
+                kind="tool",
+                tool=RuntimeToolCallActivity(
+                    tool_call_id="call_probe", tool_name="Probe", source_index=0, status="completed"
+                ),
+            ),
+            "Probe",
+        ),
+    ],
+    ids=["large-markdown", "single-tool"],
+)
+async def test_history_render_leaves_the_event_loop_responsive(monkeypatch, entry, visible_text):
     app = _HistoryApp()
-    source = "```python\n" + "value = 1\n" * 512 + "```\n"
 
     async with app.run_test(size=(100, 30)) as pilot:
         await pilot.pause()
@@ -779,7 +778,7 @@ async def test_large_history_markdown_renders_outside_the_ui_event_loop(
         def blocking_render(*args, **kwargs):
             render_threads.append(threading.get_ident())
             entered.set()
-            release.wait()
+            assert release.wait(30), "event loop did not release the history renderer"
             return render_entries(*args, **kwargs)
 
         monkeypatch.setattr(
@@ -787,25 +786,17 @@ async def test_large_history_markdown_renders_outside_the_ui_event_loop(
             "_render_entry_requests",
             blocking_render,
         )
-        watchdog = threading.Timer(1, release.set)
-        watchdog.start()
         event_loop_thread = threading.get_ident()
-        loading = asyncio.create_task(
-            app.history.load((TranscriptEntry(kind="assistant", text=source),))
-        )
-
+        loading = asyncio.create_task(app.history.load((entry,)))
         try:
-            render_entered = await asyncio.to_thread(entered.wait, 2)
-            event_loop_remained_responsive = not loading.done()
+            assert await asyncio.to_thread(entered.wait, 30)
+            assert event_loop_thread not in render_threads
+            assert not loading.done()
         finally:
             release.set()
-            watchdog.cancel()
-        await loading
+            await loading
 
-        assert render_entered is True
-        assert event_loop_remained_responsive is True
-        assert render_threads != [event_loop_thread]
-        assert "value = 1" in app.history.rendered_text
+        assert visible_text in app.history.rendered_text
 
 
 @pytest.mark.asyncio

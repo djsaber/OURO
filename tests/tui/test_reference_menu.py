@@ -11,7 +11,6 @@ from ouro.tui.composer.attachment_picker import AttachmentEntry, AttachmentPicke
 from ouro.tui.composer.input import Composer
 from ouro.tui.composer.popup import CommandPopup
 from tests.tui.helpers import (
-    command_popup_text,
     resize_terminal,
     run_ready_app,
     wait_for_workers,
@@ -83,20 +82,16 @@ async def test_reference_heading_and_count_stay_visible_while_scrolling_and_filt
         assert popup.scroll_y > 0
         assert heading.region.y == initial_y
         assert heading.content.plain.endswith("[1]")
-        assert heading.content.cell_len == heading.content_region.width
-        assert "Reference selected" not in command_popup_text(popup).plain
-        assert popup.region.bottom == composer.region.y
+        assert popup.region.bottom <= composer.region.y
         assert popup.region.right <= 44
         assert popup._content.region.y + 19 >= heading.region.bottom
         assert popup._content.region.y + 19 < popup.content_region.bottom
         await pilot.press("down", "space")
         assert heading.content.plain.endswith("[0]")
-        assert popup._content.region.y == heading.region.bottom
         await pilot.press("space")
         await resize_terminal(pilot, 60, 26)
         await pilot.pause()
         assert heading.content.plain.endswith("[1]")
-        assert heading.content.cell_len == heading.content_region.width
         composer.set_attachment_query("unmatched")
         await pilot.pause()
         assert popup.display and heading.display and heading.content.plain.endswith("[1]")

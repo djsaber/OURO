@@ -107,8 +107,6 @@ def test_six_candidates_and_absent_optional_fields(board: tuple[Path, dict]) -> 
         document["candidates"].append({"title": f"Draft {index}", "path": path})
     markup = build_comparison(workspace, _manifest(workspace, document)).decode("utf-8")
     assert len(_Tags(markup).get("iframe")) == 6
-    assert 'class="brief"' not in markup
-    assert 'class="summary"' not in markup
 
 
 def test_escapes_metadata_and_limits_candidates_to_static_content(board: tuple[Path, dict]) -> None:

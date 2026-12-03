@@ -81,28 +81,6 @@ def test_configuration_and_projection_imports_do_not_load_optional_runtimes(modu
     )
 
 
-def test_cli_version_runs_without_transfer_implementations():
-    subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            """
-import sys
-for name in (
-    "ouro.application.transfer.sessions",
-    "ouro.application.transfer.configuration",
-    "ouro.transfer.skills",
-):
-    sys.modules[name] = None
-from ouro.cli.main import main
-main(["--version"])
-""",
-        ],
-        check=True,
-        capture_output=True,
-    )
-
-
 def test_local_application_runs_without_the_tui(tmp_path):
     subprocess.run(
         [

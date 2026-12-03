@@ -18,7 +18,7 @@ from ouro.tui.composer.popup import CommandPopup
 from ouro.tui.menus.choice import ChoiceScreen
 from ouro.tui.view_models import TuiPluginCommandExecution
 from tests.tui.app.support import _application
-from tests.tui.helpers import command_popup_text, run_ready_app
+from tests.tui.helpers import command_popup_text, resize_terminal, run_ready_app
 
 
 @pytest.mark.asyncio
@@ -173,18 +173,21 @@ async def test_command_popup_hides_when_no_commands_match(
 
 
 @pytest.mark.asyncio
-async def test_model_command_selects_from_inline_argument_menu(tmp_path: Path) -> None:
+async def test_model_command_selects_from_inline_argument_menu_after_resize(tmp_path: Path) -> None:
     app = OuroTuiApp(application=_application(tmp_path))
 
     async with run_ready_app(app, size=(100, 32), notifications=True) as pilot:
-        await pilot.pause()
-        await pilot.press("slash", *"model", "enter")
+        await pilot.press("slash")
+        await resize_terminal(pilot, 40, 16)
+        await pilot.press(*"model", "enter")
         await pilot.pause()
 
         composer = app.query_one(Composer)
         popup = app.query_one(CommandPopup)
         assert not isinstance(app.screen, ChoiceScreen)
         assert composer.text == "/model "
+        assert popup.display and popup.region in app.screen.region
+        assert not popup.region.overlaps(composer.region)
         assert popup.argument_command is not None
         assert popup.argument_command.name == "/model"
         assert popup.selected_argument is not None

@@ -98,7 +98,7 @@ async def test_btw_command_and_node_switches_keep_independent_input_surfaces(
         assert not application.runtime.store.load_session(source).messages
         panel = app.query_one(SessionNavigationPanel)
         node_text = panel.render_content(120).plain
-        assert panel.current_session_id == side and node_text.endswith("▣ | ■")
+        assert panel.current_session_id == side
         assert "explain" in node_text
         side_draft = InputContent(text="side draft", skills=(InputSkillReference(name="debug"),))
         composer.load_input(side_draft)
@@ -496,7 +496,8 @@ async def test_side_navigation_and_picker_when_source_is_deleted(tmp_path):
             pilot,
             description="archived side removed from navigation",
         )
-        assert panel.current_session_id == side and panel.render_content(80).plain.strip() == "■"
+        assert panel.current_session_id == side
+        assert not panel.visible_related_session_ids
         await pilot.press("escape")
         await wait_for_screen(app, ChoiceScreen, title="ACTIONS")
         await choose_menu(pilot, "Delete session", title="DELETE SESSIONS • ARCHIVED")

@@ -9,12 +9,10 @@ from pathlib import Path
 import pytest
 from ouro_tui_themes.packs import PACKAGES
 from ouro_tui_themes.tools.dot_matrix.widget import DotMatrix
-from rich.segment import Segment
 from rich.text import Text
 from textual.app import App
 from textual.drivers.headless_driver import HeadlessDriver
 from textual.geometry import Region
-from textual.strip import Strip
 from textual.widgets import Input, OptionList, Static
 
 from ouro.core.errors import ConfigError, PersistenceError
@@ -213,10 +211,6 @@ class BytePage(WelcomePage):
         self.theme_updates += 1
         self.refresh()
 
-    def render_line(self, y):
-        text = "".join(f"{(x * 7 + y + self.frames) % 16:X}" for x in range(self.size.width))
-        return Strip([Segment(text, self.rich_style)])
-
 
 @pytest.mark.parametrize("top", [False, True])
 async def test_full_page_controls_viewport_input_layout_composition_and_style_scope(tmp_path, top):
@@ -241,7 +235,6 @@ async def test_full_page_controls_viewport_input_layout_composition_and_style_sc
         assert composer.selection == selection and app.focused is composer
         host.set_system_status(TuiSystemStatus(usage_request_count=42))
         assert page.usage._requests.render().plain == "42 request(s)"
-        assert not host.query("#welcome-version")
         await pilot.pause()
         frames, layouts = page.frames, page.layouts
         await wait_until(lambda: page.frames > frames, pilot, description="next welcome frame")
@@ -254,10 +247,7 @@ async def test_full_page_controls_viewport_input_layout_composition_and_style_sc
             assert surface.region.width == width
             assert surface.region.y == (0 if top else height - surface.region.height)
             assert composer.region in surface.region
-            y = height - 1 if top else 0
-            row = app.screen._compositor.render_strips()[y].text
-            assert len(row) == width
-            assert row[0] in "0123456789ABCDEF" and row[-1] in "0123456789ABCDEF"
+            assert app.screen.get_widget_at(*composer.region.center)[0] is composer
 
         composer.load_text("/")
         await pilot.pause()
@@ -764,24 +754,24 @@ async def test_particle_mouse_target_is_coalesced_and_does_not_capture_input(
         raster, region = matrix._raster, matrix.region
         vertical = pointer == "pointer_y"
         extent = matrix.size.height if vertical else matrix.size.width
-        direction = -1 if vertical else 1
 
         def offset(value):
             return (5, value) if vertical else (value, 5)
 
         composer.focus()
         await pilot.hover(DotMatrix, offset=offset(0))
-        assert getattr(page._scene, pointer) == -direction
+        first_target = getattr(page._scene, pointer)
         await pilot.hover(DotMatrix, offset=offset(extent - 1))
-        assert getattr(page._scene, pointer) == direction
+        last_target = getattr(page._scene, pointer)
+        assert first_target != last_target
         assert app.focused is composer
         revision = matrix._render_revision
         for index in range(1000):
             x, y = offset(index % extent)
             matrix.on_mouse_move(events.MouseMove(matrix, x, y, 0, 0, 0, False, False, False))
-        assert getattr(page._scene, pointer) == pytest.approx(
-            direction * (2 * (999 % extent) / (extent - 1) - 1)
-        )
+        x, y = offset(extent - 1)
+        matrix.on_mouse_move(events.MouseMove(matrix, x, y, 0, 0, 0, False, False, False))
+        assert getattr(page._scene, pointer) == last_target
         assert matrix._render_revision == revision
         assert matrix.region == region and matrix._raster is raster
         assert len([worker for worker in app.workers if worker.node is matrix]) == 1

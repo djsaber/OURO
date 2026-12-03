@@ -6,7 +6,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from rich.text import Text
 from textual.widgets import Input, Static
 
 from ouro.application.inputs.queue import QueuedUserInputView
@@ -84,7 +83,9 @@ async def test_input_accepted_after_reopening_compacting_session_is_executed(tmp
 
 
 @pytest.mark.asyncio
-async def test_queued_input_rows_use_single_line_tokenized_previews(tmp_path: Path) -> None:
+async def test_queued_input_previews_show_delivery_mode_and_fit_one_row_each(
+    tmp_path: Path,
+) -> None:
     app = OuroTuiApp(application=_application(tmp_path))
     long_prompt = "first line\nsecond line " + ("queued detail " * 12) + "hidden suffix"
     inputs = (
@@ -111,19 +112,11 @@ async def test_queued_input_rows_use_single_line_tokenized_previews(tmp_path: Pa
         await pilot.pause()
 
         content_widget = panel.query_one("#queued-input-content", Static)
-        source = content_widget.content
-        assert isinstance(source, Text)
-        assert source.plain.count("\n") == len(inputs) - 1
-        assert source.plain.startswith(
-            f"1. Guide{DEFAULT_TUI_THEME.inline_separator}first line ↵ second line"
-        )
-        assert f"2. Follow-up{DEFAULT_TUI_THEME.inline_separator}follow next" in source.plain
-
         assert content_widget.content_size.height == len(inputs)
-        first_visible_line = content_widget.render_line(0).text.rstrip()
-        assert first_visible_line.startswith(f"1. Guide{DEFAULT_TUI_THEME.inline_separator}")
-        assert first_visible_line.endswith("…")
-        assert "hidden suffix" not in first_visible_line
+        first, second = (content_widget.render_line(i).text for i in range(len(inputs)))
+        assert all(part in first for part in ("1.", "Guide", "first line", "second line"))
+        assert "hidden suffix" not in first
+        assert all(part in second for part in ("2.", "Follow-up", "follow next"))
 
 
 @pytest.mark.asyncio

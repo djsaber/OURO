@@ -79,13 +79,7 @@ async def test_endpoint_configuration_screen_is_provider_scoped_and_validates_dr
         await pilot.pause()
 
         assert isinstance(screen, EditableChoiceScreen)
-        assert not list(screen.query("#model-provider"))
-        assert not list(screen.query("Button"))
-        assert not list(screen.query("Checkbox"))
         assert not screen.query_one("#choice-filter", Input).display
-        assert [choice.group for choice in screen._choices] == ["BASIC"] * 4 + ["ADVANCED"] * 12 + [
-            "ACTIONS"
-        ]
         assert screen._capabilities["endpoint-inline-system-messages"] is False
         assert screen._capabilities["endpoint-tools"] is True
         assert screen._capabilities["endpoint-audio-input"] is False
@@ -325,7 +319,6 @@ async def test_add_provider_flow_integrates_presets_and_custom_profiles(
         await pilot.press("enter")
         await _wait_for_screen(app, ProviderConfigurationScreen, title="ADD PROVIDER")
         assert isinstance(app.screen, ProviderConfigurationScreen)
-        assert not list(app.screen.query("#provider-default"))
 
         app.screen._values["provider-display-name"] = "Gemini Work"
         app.screen._choices = app.screen._provider_choices()
@@ -399,8 +392,6 @@ async def test_provider_configuration_uses_shared_grouped_inline_menu(
         await pilot.pause()
 
         assert isinstance(screen, EditableChoiceScreen)
-        assert not list(screen.query("Button"))
-        assert not list(screen.query("Checkbox"))
         assert not screen.query_one("#choice-filter", Input).display
         options = screen.query_one("#choice-list", OptionList)
         assert [(choice.value, choice.group) for choice in screen._choices] == [

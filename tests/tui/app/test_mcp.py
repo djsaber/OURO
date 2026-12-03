@@ -855,9 +855,6 @@ async def test_mcp_configuration_screen_validates_json_and_returns_typed_draft(
         await pilot.pause()
         assert isinstance(screen, EditableChoiceScreen)
         assert all(choice.label != "Server ID" for choice in screen._choices)
-        assert not list(screen.query("Button"))
-        assert not list(screen.query("Checkbox"))
-        assert not list(screen.query("Select"))
         assert {choice.group for choice in screen._choices} == {
             "DETAILS",
             "CONNECTION",

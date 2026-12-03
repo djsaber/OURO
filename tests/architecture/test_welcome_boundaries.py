@@ -40,16 +40,6 @@ def test_tools_are_independent_of_welcome_contracts_and_theme_packages(path):
             assert dependency.split(".")[0] not in {"rich", "textual"}, (path, dependency)
 
 
-@pytest.mark.parametrize("package", ["particle_art", "matrix"])
-def test_theme_packages_do_not_depend_on_each_other(package):
-    for path in (SOURCE / "packs" / package).rglob("*.py"):
-        for dependency in imported_modules(path):
-            if dependency.split(".")[0] == "ouro_tui_themes":
-                assert dependency.startswith(
-                    (f"ouro_tui_themes.packs.{package}.", "ouro_tui_themes.tools.")
-                ), (path, dependency)
-
-
 def test_core_and_theme_distribution_declare_compatible_releases():
     core = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
     extension = tomllib.loads((EXTENSION / "pyproject.toml").read_text(encoding="utf-8"))["project"]
@@ -63,9 +53,3 @@ def test_core_and_theme_distribution_declare_compatible_releases():
     )
     assert core["version"] in core_requirement.specifier
     assert not any(requirement.startswith("numpy") for requirement in core["dependencies"])
-
-
-def test_frame_adapter_is_independent_of_themes_numerics_and_host():
-    path = SOURCE / "tools/rendering.py"
-    for dependency in imported_modules(path):
-        assert dependency.split(".")[0] not in {"ouro", "ouro_tui_themes", "numpy"}

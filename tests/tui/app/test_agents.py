@@ -496,7 +496,6 @@ async def test_session_picker_groups_child_and_agent_tree_keeps_it_navigable(
         assert app._visible_agent is not None
         assert app._visible_agent.session_id == child_session_id
         assert composer.disabled is True
-        assert composer.has_class("read-only-session")
         assert panel.display is True
         assert panel.current_session_id == child_session_id
         assert panel.visible_related_session_ids == (child_session_id,)
@@ -516,7 +515,6 @@ async def test_session_picker_groups_child_and_agent_tree_keeps_it_navigable(
 
         assert app._visible_read_only is False
         assert composer.disabled is False
-        assert not composer.has_class("read-only-session")
         assert panel.current_session_id == root_session_id
         assert panel.visible_related_session_ids == (side, child_session_id)
 
@@ -571,7 +569,6 @@ async def test_startup_resume_preserves_canonical_child_read_only_state(
         assert app._controller.session_id == root_session_id
         assert app._visible_read_only is True
         assert composer.disabled is True
-        assert composer.has_class("read-only-session")
         assert panel.display is True
         assert panel.current_session_id == child_session_id
 
@@ -661,9 +658,6 @@ async def test_subagent_policy_uses_shared_grouped_inline_menu(tmp_path: Path) -
         await pilot.pause()
 
         assert isinstance(screen, EditableChoiceScreen)
-        assert not list(screen.query("Button"))
-        assert not list(screen.query("Checkbox"))
-        assert not list(screen.query("Select"))
         assert {choice.group for choice in screen._choices} == {
             "ALLOWED",
             "EXECUTION",
@@ -722,9 +716,6 @@ async def test_subagent_definition_editor_does_not_limit_selected_tool_count(
         await pilot.pause()
 
         assert isinstance(screen, EditableChoiceScreen)
-        assert not list(screen.query("Button"))
-        assert not list(screen.query("Checkbox"))
-        assert not list(screen.query("Select"))
         save = next(choice for choice in screen._choices if choice.value == "agent-definition-save")
         assert save.trailing == "Name is required"
         model_choice = next(

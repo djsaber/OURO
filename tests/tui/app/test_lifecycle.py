@@ -447,7 +447,7 @@ async def test_plan_status_keeps_its_conversation_notice(tmp_path: Path) -> None
             if entry.kind == "notice"
         )
         assert notices == ("Plan mode phase: inactive.",)
-        assert "▣ Plan mode phase: inactive." in "\n".join(
+        assert "Plan mode phase: inactive." in "\n".join(
             line.text for line in app.query_one(ConversationHistory).lines
         )
         assert app.query_one(ConversationView).showing_welcome is False

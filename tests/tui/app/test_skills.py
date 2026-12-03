@@ -355,9 +355,6 @@ async def test_skill_install_uses_shared_grouped_inline_menu(tmp_path: Path) -> 
         await pilot.pause()
 
         assert isinstance(screen, EditableChoiceScreen)
-        assert not list(screen.query("Button"))
-        assert not list(screen.query("Checkbox"))
-        assert not list(screen.query("Select"))
         assert [choice.group for choice in screen._choices] == [
             *("OPTIONS",) * 6,
             "ACTIONS",

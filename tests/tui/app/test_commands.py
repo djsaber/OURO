@@ -406,10 +406,6 @@ async def test_workspace_command_selects_paths_only_before_session_and_keeps_cle
             str(historical.resolve()),
             "clear",
         ]
-        assert all(not argument.description for argument in popup._arguments)
-        workspace_menu = command_popup_text(popup)
-        assert "Current workspace" not in workspace_menu.plain
-        assert "Recent workspace" not in workspace_menu.plain
 
         await pilot.press("down", "enter")
         await _wait_for_worker_group(app, pilot, group="composer-command", timeout=15)

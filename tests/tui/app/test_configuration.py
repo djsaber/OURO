@@ -4,7 +4,6 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from rich.text import Text
 from textual.containers import Vertical
 from textual.widgets import Input, OptionList
 
@@ -13,9 +12,8 @@ from ouro.tui.app import OuroTuiApp
 from ouro.tui.features.configuration.compaction import CompactionConfigurationScreen
 from ouro.tui.menus.choice import ChoiceScreen
 from ouro.tui.menus.editable import EditableChoiceScreen
-from ouro.tui.menus.models import Choice
 from tests.tui.app.support import _application
-from tests.tui.helpers import resize_terminal, run_ready_app
+from tests.tui.helpers import run_ready_app
 from tests.tui.helpers import wait_for_screen as _wait_for_screen
 
 
@@ -153,73 +151,3 @@ async def test_configuration_editors_replace_visible_parent_at_every_depth(
         await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
         assert app.screen is action_screen
         assert action_screen.query_one("#choice-panel", Vertical).display is True
-
-
-@pytest.mark.asyncio
-async def test_shared_inline_editor_keeps_cursor_in_horizontal_viewport(
-    tmp_path: Path,
-) -> None:
-    app = OuroTuiApp(application=_application(tmp_path))
-    long_value = "begin-" + "思考" * 80 + "-end"
-
-    async def save_value(_field_id: str, _value: str) -> tuple[Choice, ...]:
-        return ()
-
-    async with run_ready_app(app, size=(64, 24)) as pilot:
-        await pilot.pause()
-        screen = EditableChoiceScreen(
-            title="INLINE EDIT",
-            placeholder="Filter values…",
-            choices=(
-                Choice(
-                    "long-value",
-                    "Long value",
-                    group="VALUE",
-                    edit_value=long_value,
-                ),
-            ),
-            on_save=save_value,
-        )
-        app.push_screen(screen)
-        await pilot.pause()
-
-        options = screen.query_one("#choice-list", OptionList)
-        options.highlighted = options.get_option_index("long-value")
-        options.focus()
-        await pilot.press("enter")
-        await pilot.pause()
-
-        def rendered_prompt() -> Text:
-            screen._edit_cursor_visible = True
-            screen._render_editor()
-            prompt = options.get_option("long-value").prompt
-            assert isinstance(prompt, Text)
-            assert any("reverse" in str(span.style) for span in prompt.spans)
-            editor_width = (
-                options.scrollable_content_region.width
-                - options.get_component_styles("option-list--option").padding.width
-            )
-            assert prompt.cell_len <= editor_width
-            return prompt
-
-        prompt = rendered_prompt()
-        assert prompt.plain.startswith("…")
-        assert prompt.plain.endswith(" ")
-
-        screen.action_edit_home()
-        prompt = rendered_prompt()
-        assert prompt.plain.startswith("begin-")
-        assert prompt.plain.endswith("…")
-
-        screen._edit_cursor = len(long_value) // 2
-        screen._reset_edit_cursor()
-        prompt = rendered_prompt()
-        assert prompt.plain.startswith("…")
-        assert prompt.plain.endswith("…")
-
-        screen.action_edit_end()
-        await resize_terminal(pilot, 42, 18)
-        await pilot.pause()
-        prompt = rendered_prompt()
-        assert prompt.plain.startswith("…")
-        assert prompt.plain.endswith(" ")

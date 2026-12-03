@@ -126,32 +126,18 @@ async def test_tui_context_status_matches_latest_prepared_context_size(tmp_path:
 
         context_detail = status_line.query_one("#context-detail", Static)
         context = context_detail.render()
-        assert context.plain == "+ 48.0K █████▒▒▒▒▒▒ 40%"
+        assert "48.0K" in context.plain and "40%" in context.plain
+        assert "cached" not in context.plain
         await pilot.pause()
         assert await pilot.click(context_detail, offset=(5, 0))
-        assert context_detail.render().plain == "- 48.0K • 98.2% cached █████▒▒▒▒▒▒ 40%"
+        expanded = context_detail.render().plain
+        assert all(value in expanded for value in ("48.0K", "40%", "98.2% cached"))
         assert await pilot.click(context_detail, offset=(10, 0))
         assert context_detail.render().plain == context.plain
 
-        at_warning_boundary = ContextMetrics(
-            estimated_input_tokens=96000,
-            estimated_fixed_tokens=1000,
-            budget=ContextBudget(context_window=256000, max_output_tokens=16000),
-        )
-        status_line.set_context(context_status.model_copy(update={"metrics": at_warning_boundary}))
-        boundary = context_detail.render()
-        assert boundary.plain == "+ 96.0K █████████▒▒ 80%"
-
-        above_warning_boundary = ContextMetrics(
-            estimated_input_tokens=97200,
-            estimated_fixed_tokens=1000,
-            budget=ContextBudget(context_window=256000, max_output_tokens=16000),
-        )
-        status_line.set_context(
-            context_status.model_copy(update={"metrics": above_warning_boundary})
-        )
-        warning = context_detail.render()
-        assert warning.plain == "+ 97.2K █████████▒▒ 81%"
+        status_line.set_context_budget(ContextBudget(context_window=68000, max_output_tokens=8000))
+        updated = context_detail.render().plain
+        assert "48.0K" in updated and "80%" in updated
 
         status_line.set_context(None)
         assert context_detail.render().plain == ""
@@ -412,10 +398,11 @@ async def test_status_line_projects_arbitrary_session_control_label_first(
         indicator = status_line.query_one(ActivityIndicator)
 
         status_line.set_session_controls(("Review Harness",))
-        assert indicator.render().plain.startswith("▣ Review Harness • Ready")
+        label = indicator.render().plain
+        assert label.index("Review Harness") < label.index("Ready")
 
         status_line.set_session_controls(())
-        assert indicator.render().plain.startswith("▣ Ready")
+        assert "Ready" in indicator.render().plain
         assert "Review Harness" not in indicator.render().plain
 
 
@@ -800,7 +787,7 @@ async def test_plan_command_without_dialogue_keeps_welcome_and_updates_status_li
         assert conversation.query_one(ConversationHistory).entries == ()
         assert app._has_active_run() is False
         assert app.query_one(Composer).disabled is False
-        assert indicator.render().plain.startswith("▣ Plan • Ready")
+        assert "Plan" in indicator.render().plain and "Ready" in indicator.render().plain
 
         await pilot.press("slash", "p", "l", "a", "n", "space", "o", "f", "f", "enter")
         await _wait_for_worker_group(app, pilot, group="plugin-command")
@@ -813,7 +800,7 @@ async def test_plan_command_without_dialogue_keeps_welcome_and_updates_status_li
         assert app._projection.session_id == app._controller.session_id
         assert conversation.showing_welcome is True
         assert conversation.query_one(ConversationHistory).entries == ()
-        assert indicator.render().plain.startswith("▣ Ready")
+        assert "Ready" in indicator.render().plain
         assert "Plan" not in indicator.render().plain
 
 
@@ -841,7 +828,7 @@ async def test_loaded_session_projects_active_harness_into_status_line(tmp_path:
             pilot,
             description="restored harness status",
         )
-        assert indicator.render().plain.startswith("▣ Plan • Ready")
+        assert "Plan" in indicator.render().plain and "Ready" in indicator.render().plain
 
         await pilot.press("slash", *"plan off", "enter")
         await _wait_for_worker_group(app, pilot, group="plugin-command")

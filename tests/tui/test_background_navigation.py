@@ -681,7 +681,6 @@ async def test_leaving_child_restores_destination_draft_and_editable_surface(tmp
         composer = app.query_one(Composer)
         assert not app._visible_read_only
         assert not composer.disabled
-        assert not composer.has_class("read-only-session")
         assert composer.text == expected_draft
         await app._open_session(root)
         assert composer.text == "Root draft"

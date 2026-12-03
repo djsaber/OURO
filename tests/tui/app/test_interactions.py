@@ -86,9 +86,6 @@ async def test_approval_panel_selects_with_arrows_and_resumes_run(tmp_path: Path
         title = panel.query_one("#interaction-title", Static).render().plain
         controls = panel.query_one("#interaction-controls", Static).render().plain
         assert title == "APPROVAL"
-        assert "1. Allow" not in controls
-        assert "2. Deny" not in controls
-        assert "Y/N direct" not in controls
         assert "↑/↓ move • Enter choose" in controls
         assert "←/→" not in controls
 

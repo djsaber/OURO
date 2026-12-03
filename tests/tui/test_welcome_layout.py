@@ -1,10 +1,6 @@
 from __future__ import annotations
 
-import asyncio
-
-import pytest
 from ouro_tui_themes.packs import PACKAGES
-from ouro_tui_themes.tools.dot_matrix.widget import DotMatrix
 from textual import events
 
 from ouro.tui.app import OuroTuiApp
@@ -16,44 +12,32 @@ from tests.tui.helpers import (
     resize_terminal,
     run_ready_app,
     two_route_application,
-    wait_for_workers,
+    wait_for_worker_group,
     wait_until,
 )
 
 WELCOME_STYLES = welcome_catalog(PACKAGES)
 
 
-@pytest.mark.parametrize(
-    "keys",
-    [("slash",), ("slash", *"approval", "space"), ("@",), ("@", *"file", "enter")],
-    ids=["commands", "arguments", "references", "files"],
-)
-async def test_welcome_menu_stays_attached_above_input_across_terminal_heights(tmp_path, keys):
+async def test_welcome_file_picker_filters_and_attaches_after_terminal_shrinks(tmp_path):
+    target = tmp_path / "notes.txt"
+    target.write_text("meeting notes", encoding="utf-8")
     app = OuroTuiApp(application=two_route_application(tmp_path))
     async with run_ready_app(app, size=(100, 33)) as pilot:
+        app._active_workspace = str(tmp_path)
         composer = app.query_one(Composer)
+        await pilot.press("@", *"file", "enter")
+        await wait_for_worker_group(app, pilot, group="attachment-directory")
+        await resize_terminal(pilot, 40, 16)
+        await pilot.press(*"notes")
         popup = app.query_one(CommandPopup)
-        input_region = composer.region
-        await pilot.press(*keys)
-        await wait_for_workers(
-            app, [worker for worker in app.workers if worker.group == "attachment-directory"]
-        )
-        await pilot.pause()
-        assert composer.region == input_region
-
-        for width, height in ((100, 33), (100, 32), (100, 31), (40, 17), (40, 16), (100, 33)):
-            await resize_terminal(pilot, width, height)
-            assert popup.display and popup.region in app.screen.region
-            assert popup.region.bottom == composer.region.y
-            assert popup.region.x == composer.region.x
-            assert popup.region.right == composer.region.right
-            assert app.focused is composer
-
-        await pilot.press("down", "up")
-        input_region = composer.region
-        await pilot.press("escape")
-        await pilot.pause()
-        assert not popup.display and composer.region == input_region
+        assert popup.display and popup.region in app.screen.region
+        assert not popup.region.overlaps(composer.region)
+        assert popup.selected_argument.value == str(target)
+        await pilot.press("enter")
+        await wait_for_worker_group(app, pilot, group="attachment-reference")
+        assert [ref.path for ref in composer.input_content.attachments] == [str(target)]
+        assert app.focused is composer and not popup.display
 
 
 async def test_animation_keeps_editor_layout_and_cursor_stable_during_cjk_edits(tmp_path):
@@ -62,27 +46,25 @@ async def test_animation_keeps_editor_layout_and_cursor_stable_during_cjk_edits(
         welcome = app.query_one(WelcomePanel)
         await welcome.set_welcome_style(WELCOME_STYLES["quantum-veil"])
         await pilot.pause()
-        assert welcome.page.query_one(DotMatrix) is welcome.page.matrix
         matrix = welcome.page.matrix
         composer = app.query_one(Composer)
-        before = composer.region, welcome.input_surface.region, matrix.region
+        before = composer.region
         elapsed = matrix.elapsed
         expected = ""
-        for _ in range(4):
-            for key in ("你", "好", "世", "界", "backspace", "backspace", "backspace", "backspace"):
-                deleting = key == "backspace"
-                expected = expected[:-1] if deleting else expected + key
-                app.post_message(events.Key(key, None if deleting else key))
-                async with asyncio.timeout(2):
-                    while composer.text != expected:
-                        await asyncio.sleep(0.01)
-                assert (composer.region, welcome.input_surface.region, matrix.region) == before
-                assert app.cursor_position == composer.cursor_screen_offset
-                assert app.focused is composer
+        for key in ("你", "好", "世", "界", "backspace", "backspace", "backspace", "backspace"):
+            deleting = key == "backspace"
+            expected = expected[:-1] if deleting else expected + key
+            app.post_message(events.Key(key, None if deleting else key))
+            await wait_until(
+                lambda text=expected: composer.text == text, pilot, description="CJK edit applied"
+            )
+            assert composer.region == before
+            assert app.cursor_position == composer.cursor_screen_offset
+            assert app.focused is composer
         assert composer.text == ""
         await wait_until(
             lambda: matrix.elapsed > elapsed, pilot, description="animation frame during editing"
         )
         assert matrix.elapsed > elapsed
-        assert (composer.region, welcome.input_surface.region, matrix.region) == before
+        assert composer.region == before
         assert app.cursor_position == composer.cursor_screen_offset

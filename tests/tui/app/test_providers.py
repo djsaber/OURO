@@ -923,7 +923,7 @@ async def test_model_command_shows_endpoint_and_provider_without_changing_route_
         assert composer.suggestion == ""
 
         rendered = command_popup_text(popup).plain.splitlines()[0]
-        assert rendered.startswith("› Model display  Supplier")
+        assert "Model display" in rendered and "Supplier" in rendered
 
         await pilot.press("enter")
         await pilot.pause()

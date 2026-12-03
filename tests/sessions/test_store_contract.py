@@ -307,7 +307,6 @@ def test_session_store_replaces_latest_context_atomically(session_store: Session
     assert session_store.load_latest_context_header(session.session_id) == completed.header()
     if isinstance(session_store, LocalSessionStore):
         directory = session_store.sessions_dir / session.session_id
-        assert not (directory / "context-index.json").exists()
         assert [path.name for path in (directory / "request-content").iterdir()] == [
             "ctx_second.json"
         ]

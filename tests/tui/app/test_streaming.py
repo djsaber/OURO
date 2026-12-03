@@ -17,7 +17,6 @@ from ouro.tui.conversation.history_rendering import (
 from ouro.tui.conversation.turn import AssistantTurn
 from ouro.tui.conversation.view import ConversationView
 from ouro.tui.state import TuiSessionProjection
-from ouro.tui.theme import DEFAULT_TUI_THEME
 from tests.tui.app.support import _application
 from tests.tui.helpers import run_ready_app
 from tests.tui.helpers import wait_until as _wait_until
@@ -198,18 +197,12 @@ async def test_reasoning_stream_renders_markup_syntax_as_plain_text(tmp_path: Pa
         turn = app.query_one(AssistantTurn)
         reasoning = turn.reasoning
         assert reasoning.text == expected
-        for _ in range(10):
-            if reasoning._content.rendered_text:
-                break
-            await pilot.pause(0.05)
-        assert reasoning._content.rendered_text == f"│ {expected}"
-        assert reasoning.label.render().plain.startswith(
-            f"{DEFAULT_TUI_THEME.expanded_disclosure_marker} Thinking"
-            f"{DEFAULT_TUI_THEME.inline_separator}"
+        await _wait_until(
+            lambda: reasoning._content.rendered_text.endswith(expected),
+            pilot,
+            description="literal reasoning content is visible",
         )
-        assert reasoning.label.render().plain.endswith("s")
         assert "Thinking" in reasoning.label.render_line(0).text
-        assert not turn.query(".assistant-label")
 
 
 def _reasoning_delta_events(

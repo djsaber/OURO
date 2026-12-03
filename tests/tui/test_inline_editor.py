@@ -12,7 +12,7 @@ from ouro.tui.menus.editable import EditableChoiceScreen
 from ouro.tui.menus.inline_editor import MultilineEditableChoiceScreen, multiline_edit_prompt
 from ouro.tui.menus.models import Choice
 from ouro.tui.theme import DEFAULT_TUI_THEME
-from tests.tui.helpers import resize_terminal, wait_for_menu_action
+from tests.tui.helpers import resize_terminal, wait_for_menu_action, wait_until
 
 
 @pytest.mark.parametrize("placeholder", (None, "Filter…"))
@@ -61,6 +61,34 @@ async def test_pending_inline_save_preserves_new_edits_and_respects_close(action
             assert form._edit_text == "saved"
 
 
+async def test_long_inline_value_remains_editable_after_resize():
+    value = "begin-" + "思考" * 80 + "-end"
+    choices = (Choice("value", "Value", edit_value=value),)
+    saved = []
+
+    async def save(_field, text):
+        saved.append(text)
+        return choices
+
+    app = App()
+    async with app.run_test(size=(64, 24)) as pilot:
+        form = EditableChoiceScreen(
+            title="SETTINGS", choices=choices, on_save=save, placeholder=None
+        )
+        await app.push_screen(form)
+        options = form.query_one(OptionList)
+        await pilot.press("enter", "end", "!")
+        assert "-end!" in options.get_option("value").prompt.plain
+        await pilot.press("home", "x")
+        assert "xbegin-" in options.get_option("value").prompt.plain
+        await resize_terminal(pilot, 42, 18)
+        await pilot.press("end", "y")
+        assert "-end!y" in options.get_option("value").prompt.plain
+        await pilot.press("enter")
+        await wait_for_menu_action(pilot, form)
+        assert saved == ["x" + value + "!y"]
+
+
 async def test_empty_single_line_editor_bounds_placeholder_through_typing_and_resize():
     choices = (
         Choice("json", "Settings (JSON)", edit_value="", edit_placeholder="Example: 示例\n" * 40),
@@ -81,8 +109,6 @@ async def test_empty_single_line_editor_bounds_placeholder_through_typing_and_re
 
         async def assert_single_line():
             await pilot.pause()
-            form._edit_cursor_visible = True
-            form._render_editor()
             prompt = options.get_option("json").prompt
             assert isinstance(prompt, Text)
             assert prompt.cell_len <= form._editor_width()
@@ -92,15 +118,19 @@ async def test_empty_single_line_editor_bounds_placeholder_through_typing_and_re
                 )
                 == 1
             )
-            assert any("reverse" in str(span.style) for span in prompt.spans)
 
         await assert_single_line()
         await pilot.press("{")
         await assert_single_line()
         await pilot.press("ctrl+u")
         await resize_terminal(pilot, 30, 18)
+        await wait_until(
+            lambda: options.get_option("json").prompt.cell_len <= form._editor_width(),
+            pilot,
+            description="placeholder fits the resized editor",
+        )
         await assert_single_line()
-        assert options.get_option("json").prompt.plain.endswith("…")
+        assert "Example:" in options.get_option("json").prompt.plain
 
 
 async def test_reusable_multiline_form_preserves_newlines_across_save_reopen_and_cancel():
@@ -137,7 +167,7 @@ async def test_reusable_multiline_form_preserves_newlines_across_save_reopen_and
         assert form._edit_text == "a\nb\nc"
         options = form.query_one(OptionList)
         prompt = options.get_option("instruction").prompt
-        assert prompt.plain.split("\n") == ["a ", "b ", "c "]
+        assert [line.rstrip() for line in prompt.plain.splitlines()] == ["a", "b", "c"]
         await pilot.press("home", "backspace")
         assert form._edit_text == "a\nbc"
         await pilot.press("ctrl+enter", "enter")
