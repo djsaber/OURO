@@ -138,27 +138,12 @@ class ProviderView(ApplicationDTO):
         return len(self.endpoints)
 
 
-class ProviderTemplateUpdateView(ApplicationDTO):
-    template_id: str
-    from_revision: int
-    to_revision: int
-    changed: bool = False
-    added_endpoints: list[str] = Field(default_factory=list)
-    updated_endpoints: list[str] = Field(default_factory=list)
-    removed_endpoints: list[str] = Field(default_factory=list)
-    preserved_endpoints: list[str] = Field(default_factory=list)
-    conflicted_endpoints: list[str] = Field(default_factory=list)
-    updated_fields: list[str] = Field(default_factory=list)
-    preserved_fields: list[str] = Field(default_factory=list)
-
-
 class ProviderCatalogView(ApplicationDTO):
     config_path: str
     default_provider_id: str | None = None
     changed_provider_id: str | None = None
     providers: list[ProviderView] = Field(default_factory=list)
     change: ConfigurationChange | None = None
-    template_update: ProviderTemplateUpdateView | None = None
 
 
 class ProviderEndpointCatalogView(ApplicationDTO):

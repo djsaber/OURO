@@ -12,7 +12,6 @@ from ouro.application.configuration.views import (
     loaded_skill_view,
     mcp_server_view,
     permission_view,
-    provider_template_update_view,
     provider_template_view,
     provider_view,
     queued_input_view,
@@ -42,7 +41,6 @@ from ouro.application.contracts.configuration import (
     ProviderEndpointCatalogView,
     ProviderEndpointView,
     ProviderTemplateCatalogView,
-    ProviderTemplateUpdateView,
     ProviderTemplateView,
     ProviderView,
     QueuedInputConfigView,
@@ -241,7 +239,6 @@ class ConfigurationFacade:
         *,
         change: ConfigurationChange | None = None,
         changed_provider_id: str | None = None,
-        template_update: ProviderTemplateUpdateView | None = None,
     ) -> ProviderCatalogView:
         snapshot = self.providers.snapshot(include_builtin=False)
         default_provider_id = (
@@ -261,7 +258,6 @@ class ConfigurationFacade:
                 for provider in snapshot.providers
             ],
             change=change,
-            template_update=template_update,
         )
 
     def provider(self, provider_id: str | None = None) -> ProviderView:
@@ -386,60 +382,27 @@ class ConfigurationFacade:
         with self.providers.mutation():
             current = self._require_provider(provider_id)
             settings = _provider_write_options(current.retry_policy, **options)
-            if current.provider_type in INTEGRATED_PROVIDER_TYPES:
-                entry = self._provider_template_for_update(current)
-                result = self.providers.update_from_template(
-                    entry.template,
-                    template_origin=entry.origin,
-                    provider_id=provider_id,
-                    display_name=display_name,
-                    model_id=model,
-                    enabled=enabled,
-                    make_default=make_default,
-                    **settings,
-                )
-                template_update = provider_template_update_view(result)
-            else:
+            if current.provider_type not in INTEGRATED_PROVIDER_TYPES:
                 self._reject_template_options(
                     current.provider_type, model=model, make_default=False
                 )
-                self.providers.update_provider(
-                    provider_id,
-                    display_name=display_name,
-                    enabled=enabled,
-                    make_default=make_default,
-                    **settings,
-                )
-                template_update = None
+            self.providers.update_provider(
+                provider_id,
+                display_name=display_name,
+                model_id=model,
+                enabled=enabled,
+                make_default=make_default,
+                **settings,
+            )
         return self.provider_catalog(
             change=configuration_change("providers", "updated", "next_request"),
             changed_provider_id=provider_id,
-            template_update=template_update,
         )
 
-    def update_provider_settings(
-        self,
-        provider_id: str,
-        *,
-        display_name: str | None = None,
-        timeout: float | None = None,
-        retry_policy: ProviderRetryPolicy | None = None,
-        enabled: bool | None = None,
-        make_default: bool = False,
-        **connection: Unpack[ProviderConnectionOptions],
-    ) -> ProviderCatalogView:
-        """Edit supplier settings independently of template synchronization."""
-        self.providers.update_provider(
-            provider_id,
-            display_name=display_name,
-            timeout_seconds=timeout,
-            retry_policy=retry_policy,
-            enabled=enabled,
-            make_default=make_default,
-            **connection,
-        )
+    def reset_provider(self, provider_id: str) -> ProviderCatalogView:
+        self.providers.reset_provider(provider_id)
         return self.provider_catalog(
-            change=configuration_change("providers", "settings_updated", "next_request"),
+            change=configuration_change("providers", "reset", "next_request"),
             changed_provider_id=provider_id,
         )
 
@@ -985,28 +948,6 @@ class ConfigurationFacade:
         if provider is None:
             raise ConfigError(f"provider not found: {provider_id}")
         return provider
-
-    def _provider_template_for_update(
-        self,
-        provider: ProviderConfig,
-    ) -> ProviderTemplateEntry:
-        template_id = (
-            provider.template.template_id
-            if provider.template is not None
-            else provider.provider_type
-        )
-        entry = self.provider_templates.get_entry(template_id)
-        if entry.deprecated:
-            raise ConfigError(
-                f"provider template was removed from OURO: {template_id}; "
-                "the provider was left unchanged"
-            )
-        if not entry.enabled:
-            raise ConfigError(
-                f"provider template is disabled: {template_id}; "
-                "enable it before updating the provider"
-            )
-        return entry
 
 
 def _provider_write_options(

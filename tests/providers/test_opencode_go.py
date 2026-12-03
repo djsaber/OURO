@@ -86,7 +86,7 @@ async def test_go_template_reaches_its_protocol_with_session_headers(
     assert saved.headers == {"x-opencode-session": ContextHeaderValue(key="session.id")}
 
 
-def test_template_headers_are_creation_defaults_and_updates_preserve_instance_choices(tmp_path):
+def test_template_headers_are_creation_defaults_and_reset_reapplies_them(tmp_path):
     template = get_provider_template("opencode-go")
     manager = ProviderConfigManager(tmp_path)
     created = manager.create_from_template(template)
@@ -95,8 +95,8 @@ def test_template_headers_are_creation_defaults_and_updates_preserve_instance_ch
 
     custom = {"X-Tenant": {"source": "literal", "value": "private-value"}}
     changed = manager.update_provider(created.provider_id, headers=custom)
-    updated = manager.update_from_template(template, provider_id=created.provider_id).provider
-    assert updated.headers == changed.headers
+    updated = manager.reset_provider(created.provider_id)
+    assert updated.headers == template.headers != changed.headers
 
     replaced = manager.replace_from_template(
         template, provider_id=created.provider_id, display_name="Go"

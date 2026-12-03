@@ -50,7 +50,7 @@ config 是结构与合法组合的唯一校验者：static 只接受既有静态
 
 未登录可以持久化完整 Provider 与 managed ref，此时 credential 记录可以不存在。未登录的默认 Provider 不能导致 Host 无法启动、进入设置或注销；秘密解析延迟到需要网络认证时。
 
-模板 API Key 分支可声明 credential_env，OAuth 分支无需该字段；模板只提供 auth_driver 默认值，不保存 credential id 或账户。实例 managed ref 由创建用例生成。普通模板更新保留实例认证选择和引用，变更认证方式必须显式执行。模板绑定、指纹、严格 codec 与公开 DTO 使用一致的认证字段定义。
+模板 API Key 分支可声明 credential_env，OAuth 分支无需该字段；模板只提供 auth_driver 默认值，不保存 credential id 或账户。实例 managed ref 由创建用例生成。恢复内置模板保留实例的凭据引用，要求模板认证驱动与实例匹配。
 
 可选字段使用确定默认值。模板/凭据存储只接受当前格式，不兼容时明确失败，不自动清理或迁移数据。
 

@@ -350,7 +350,7 @@ def test_facade_creates_and_replaces_managed_config_without_resolving_credential
     provider_id = first.changed_provider_id
     assert provider_id is not None
     previous = facade.provider(provider_id).credential.reference
-    facade.update_provider_settings(provider_id, timeout=42)
+    facade.update_provider(provider_id, timeout=42)
     assert facade.provider(provider_id).credential.reference == previous
     facade.replace_provider(
         provider_id,
@@ -378,48 +378,16 @@ def subscription_template(**overrides) -> ProviderTemplate:
     )
 
 
-def test_template_creates_instance_id_and_update_preserves_auth_choice(tmp_path, fixture_product):
+def test_template_credential_ids_belong_to_instances(tmp_path, fixture_product):
     manager = ProviderConfigManager(tmp_path)
     template = subscription_template()
     first = manager.create_from_template(template, display_name="First")
     second = manager.create_from_template(template, display_name="Second")
     assert first.credential_ref != second.credential_ref
-    assert first.auth_driver == "browser-fixture"
-    assert first.template.auth_driver == "browser-fixture"
-    assert first.template.credential_env is None
-    next_template = subscription_template(
-        auth_driver="static", credential_env="NEW_KEY", revision=template.revision + 1
-    )
-    updated = manager.update_from_template(next_template, provider_id=first.provider_id)
-    assert updated.provider.auth_driver == first.auth_driver
-    assert updated.provider.credential_ref == first.credential_ref
-    assert "auth_driver" in updated.preserved_fields
-    repeated = manager.update_from_template(next_template, provider_id=first.provider_id)
-    assert repeated.changed is False
-    assert repeated.provider.credential_ref == first.credential_ref
-    replacement = manager.replace_from_template(
-        next_template,
-        provider_id=first.provider_id,
-        display_name="First",
-    )
-    assert replacement.auth_driver == "static"
-    assert replacement.credential_ref.type == "none"
-
-
-def test_template_auth_override_is_explicit_and_update_does_not_switch_it(
-    tmp_path, fixture_product
-):
-    manager = ProviderConfigManager(tmp_path)
-    static = subscription_template(auth_driver="static", credential_env="ORIGINAL_KEY")
-    original = manager.create_from_template(static, auth_driver="browser-fixture")
-    updated = manager.update_from_template(
-        subscription_template(
-            auth_driver="static", credential_env="NEW_KEY", revision=static.revision + 1
-        ),
-        provider_id=original.provider_id,
-    )
-    assert updated.provider.auth_driver == original.auth_driver
-    assert updated.provider.credential_ref == original.credential_ref
+    before = manager.config_path.read_bytes()
+    with pytest.raises(ConfigError, match="different authentication driver"):
+        manager.reset_provider(first.provider_id)
+    assert manager.config_path.read_bytes() == before
 
 
 def test_managed_template_rejects_api_key_and_static_template_may_omit_env(

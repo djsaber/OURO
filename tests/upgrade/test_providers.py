@@ -7,13 +7,11 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from ouro.config.provider_templates import get_provider_template
 from ouro.config.providers.codec import provider_config_from_mapping
 from ouro.config.providers.manager import ProviderConfigManager
 from ouro.config.providers.template_store import (
     SCHEMA_VERSION,
     ProviderTemplateStore,
-    template_fingerprint,
 )
 from ouro.config.reasoning import EndpointReasoningConfig
 from ouro.core.errors import ConfigError, InvalidConfigDataError
@@ -52,7 +50,7 @@ def text_field_home(tmp_path: Path) -> Path:
     return tmp_path
 
 
-def test_reasoning_text_upgrade_preserves_controls_and_binding_ownership(text_field_home):
+def test_reasoning_text_upgrade_preserves_controls_and_endpoint_ids(text_field_home):
     path = text_field_home / "config/providers.json"
     original_bytes = path.read_bytes()
     before = json.loads(original_bytes)
@@ -70,21 +68,17 @@ def test_reasoning_text_upgrade_preserves_controls_and_binding_ownership(text_fi
     assert report["files"] == ["config/providers.json"]
     assert (text_field_home / report["backup"] / "0").read_bytes() == original_bytes
     converted = json.loads(path.read_text("utf-8"))["providers"]["items"][provider_id]
-    parsed = provider_config_from_mapping(provider_id, converted)
     expected = copy.deepcopy(original)
     for endpoint in expected["endpoints"].values():
         profile = endpoint["reasoning"]["profile"]
         endpoint["reasoning_text_field"] = profile.pop("text_field")
         if endpoint["model_id"] == "text-only":
             endpoint["reasoning"]["profile"] = None
+    expected["template"] = {
+        key: expected["template"][key] for key in ("template_id", "origin", "revision", "endpoints")
+    }
     for binding in expected["template"]["endpoints"]:
-        endpoint = parsed.endpoint(binding["configured_endpoint_id"])
-        business = endpoint.model_dump(mode="json")
-        business["endpoint_id"] = binding["template_endpoint_id"]
-        fingerprint = template_fingerprint(business)
-        assert binding["fingerprint"] != fingerprint
-        if endpoint.model_id != "customized":
-            binding["fingerprint"] = fingerprint
+        binding.pop("fingerprint")
     assert converted == expected
     snapshot = ProviderConfigManager(text_field_home).snapshot(include_builtin=False)
     assert snapshot.default_provider_id == provider_id
@@ -257,19 +251,10 @@ def test_provider_upgrade_preserves_configuration_and_is_idempotent(provider_hom
                     ),
                 )
                 assert payload == expected
-    for old, new in zip(
-        source["template"]["endpoints"], converted["template"]["endpoints"], strict=True
-    ):
-        endpoint = parsed.endpoint(new["configured_endpoint_id"])
-        assert endpoint is not None
-        business = endpoint.model_dump(mode="json")
-        business["endpoint_id"] = new["template_endpoint_id"]
-        if new["configured_endpoint_id"] == "local-selected":
-            assert new == old
-            assert new["fingerprint"] != template_fingerprint(business)
-        else:
-            assert new == {**old, "fingerprint": template_fingerprint(business)}
-            assert new["fingerprint"] != old["fingerprint"]
+    assert converted["template"]["endpoints"] == [
+        {key: binding[key] for key in ("template_endpoint_id", "configured_endpoint_id")}
+        for binding in source["template"]["endpoints"]
+    ]
     assert templates_path.read_bytes() == original_templates
     manifest = json.loads((provider_home / report["manifest"]).read_text("utf-8"))
     assert len(manifest["changes"]) == 1
@@ -369,44 +354,6 @@ def test_mixed_endpoint_formats_preserve_current_capabilities(provider_home: Pat
     after = json.loads(path.read_text("utf-8"))
     assert after["providers"]["items"]["provider_fixture"]["endpoints"]["text"] == endpoint
     assert after["providers"]["items"]["reasoning_fixture"] == reasoning_provider
-
-
-@pytest.mark.parametrize("modified", [False, True])
-def test_removing_response_controls_preserves_endpoint_binding_ownership(tmp_path, modified):
-    manager = ProviderConfigManager(tmp_path)
-    created = manager.create_from_template(get_provider_template("deepseek"))
-    raw = json.loads((tmp_path / "config/providers.json").read_text("utf-8"))
-    provider = raw["providers"]["items"][created.provider_id]
-    for binding in provider["template"]["endpoints"]:
-        endpoint = provider["endpoints"][binding["configured_endpoint_id"]]
-        endpoint["reasoning"]["capability"].update(output="text", continuation="text")
-        business = created.endpoint(binding["configured_endpoint_id"]).model_dump(mode="json")
-        business["endpoint_id"] = binding["template_endpoint_id"]
-        business["reasoning"]["capability"].update(output="text", continuation="text")
-        binding["fingerprint"] = template_fingerprint(business)
-        if modified:
-            endpoint["context_window"] += 1
-    original = copy.deepcopy(raw)
-    with pytest.raises(ConfigError):
-        provider_config_from_mapping(created.provider_id, provider)
-    converted = configuration.convert_providers(raw)
-    assert raw == original
-    assert configuration.convert_providers(converted) == converted
-    value = converted["providers"]["items"][created.provider_id]
-    parsed = provider_config_from_mapping(created.provider_id, value)
-    for old, binding in zip(
-        provider["template"]["endpoints"], value["template"]["endpoints"], strict=True
-    ):
-        endpoint = parsed.endpoint(binding["configured_endpoint_id"])
-        business = endpoint.model_dump(mode="json")
-        business["endpoint_id"] = binding["template_endpoint_id"]
-        assert binding["fingerprint"] == (
-            old["fingerprint"] if modified else template_fingerprint(business)
-        )
-        assert (
-            not {"output", "continuation"}
-            & value["endpoints"][endpoint.endpoint_id]["reasoning"]["capability"].keys()
-        )
 
 
 @pytest.mark.parametrize("home_fixture", ["provider_home", "text_field_home"])

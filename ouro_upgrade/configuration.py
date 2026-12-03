@@ -7,10 +7,8 @@ from collections.abc import Callable
 from typing import Any
 
 from ouro.config.agents import AgentDefinitionsConfig
-from ouro.config.endpoints import ProviderEndpointConfig
 from ouro.config.provider_models import BUILTIN_FAUX_PROVIDER_ID
 from ouro.config.providers.codec import provider_config_from_mapping
-from ouro.config.providers.template_store import template_fingerprint
 from ouro.config.reasoning import ReasoningProfileConfig
 from ouro.core.errors import ConfigError
 from ouro_upgrade.agents import upgrade_definition, upgrade_spawn_policy
@@ -114,72 +112,6 @@ ENDPOINT_STEPS: tuple[Callable[[dict[str, Any]], None], ...] = (
 )
 
 
-def _previous_endpoint_fingerprint(
-    endpoint: ProviderEndpointConfig, source: dict[str, Any], template_endpoint_id: str
-) -> str:
-    """Reconstruct the source schema's normalized hash without inferring template content."""
-    business = endpoint.model_dump(mode="json")
-    if "supports_inline_system_messages" not in source:
-        business.pop("supports_inline_system_messages")
-    business["endpoint_id"] = template_endpoint_id
-    previous = source.get("reasoning") or {}
-    source_capability = previous.get("capability") or {}
-    capability = business["reasoning"]["capability"]
-    profile = previous.get("profile")
-    historical = "supported_summaries" not in source_capability
-    for field in ("output", "continuation"):
-        if historical or field in source_capability:
-            capability[field] = source_capability.get(field, "none")
-    if historical:
-        capability.pop("supported_summaries")
-        default = source_capability.get("default") or {}
-        capability["default"] = {
-            "mode": default.get("mode", "default"),
-            "effort": default.get("effort"),
-        }
-        effort = source_capability.get("default_effort") or default.get("effort")
-        if effort is None and len(capability["supported_efforts"]) == 1:
-            effort = capability["supported_efforts"][0]
-        if effort is not None:
-            capability["default_effort"] = effort
-        if profile is not None and "variants" in profile:
-            business["reasoning"]["profile"] = {
-                "name": profile["name"].strip(),
-                "variants": profile["variants"],
-            }
-    if profile is not None and "text_field" in profile:
-        business.pop("reasoning_text_field", None)
-        if business["reasoning"]["profile"] is None:
-            business["reasoning"]["profile"] = {
-                "name": profile["name"].strip(),
-                "effort": {},
-                "summary": {},
-            }
-        if profile["text_field"] is not None:
-            business["reasoning"]["profile"]["text_field"] = profile["text_field"]
-    return template_fingerprint(business)
-
-
-def _rebase_endpoint_bindings(
-    provider: dict[str, Any], source: dict[str, Any], endpoints: tuple[ProviderEndpointConfig, ...]
-) -> None:
-    binding = provider.get("template")
-    if not binding:
-        return
-    by_id = {endpoint.endpoint_id: endpoint for endpoint in endpoints}
-    for item in binding.get("endpoints", []):
-        endpoint_id = item["configured_endpoint_id"]
-        endpoint = by_id.get(endpoint_id)
-        if endpoint is None:
-            continue
-        template_id = item["template_endpoint_id"]
-        original = source["endpoints"][endpoint_id]
-        if item["fingerprint"] == _previous_endpoint_fingerprint(endpoint, original, template_id):
-            business = endpoint.model_dump(mode="json")
-            business["endpoint_id"] = template_id
-            item["fingerprint"] = template_fingerprint(business)
-
-
 def convert_providers(raw: dict[str, Any]) -> dict[str, Any]:
     """Preserve raw values; codecs validate the result but do not rewrite it."""
     require(set(raw) <= {"providers"}, _PATH, "unsupported root configuration fields")
@@ -208,9 +140,8 @@ def convert_providers(raw: dict[str, Any]) -> dict[str, Any]:
             _PATH,
             "reserved provider configuration",
         )
-        _rebase_endpoint_bindings(
-            provider, raw["providers"]["items"][provider_id], parsed.endpoints
-        )
+        if parsed.template is not None:
+            provider["template"] = parsed.template.model_dump(mode="json")
     if "default" in section:
         default = section["default"]
         require(

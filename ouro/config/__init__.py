@@ -41,7 +41,6 @@ from ouro.config.provider_models import (
     ProviderTemplateBinding,
     ProviderTemplateEndpointBinding,
     ProviderTemplateOrigin,
-    ProviderTemplateUpdateResult,
     ProviderType,
 )
 from ouro.config.provider_templates import (
@@ -110,7 +109,6 @@ __all__ = [
     "ProviderTemplateBinding",
     "ProviderTemplateEndpointBinding",
     "ProviderTemplateOrigin",
-    "ProviderTemplateUpdateResult",
     "ReasoningProfileConfig",
     "REASONING_EFFORT_PRESETS",
     "REASONING_SUMMARY_PRESETS",

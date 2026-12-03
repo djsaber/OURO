@@ -453,13 +453,12 @@ def validate_responses_reasoning_profile(profile: ReasoningProfileConfig) -> Non
 
 
 class ProviderTemplateEndpointBinding(OuroModel):
-    """Last template baseline for one configured endpoint identity."""
+    """Identity of a template endpoint within one provider instance."""
 
     template_endpoint_id: str
     configured_endpoint_id: str
-    fingerprint: str
 
-    @field_validator("template_endpoint_id", "configured_endpoint_id", "fingerprint")
+    @field_validator("template_endpoint_id", "configured_endpoint_id")
     @classmethod
     def _require_binding_value(cls, value: str) -> str:
         normalized = value.strip()
@@ -469,32 +468,20 @@ class ProviderTemplateEndpointBinding(OuroModel):
 
 
 class ProviderTemplateBinding(OuroModel):
-    """Provenance and compact baseline needed for safe explicit template updates."""
+    """Template source and endpoint identities of a configured provider."""
 
     template_id: str
     origin: ProviderTemplateOrigin
     revision: int = Field(ge=1)
-    auth_driver: str = "static"
-    credential_env: str | None = None
-    base_url: str
-    api_path: str
-    default_endpoint: str
     endpoints: tuple[ProviderTemplateEndpointBinding, ...] = Field(default_factory=tuple)
 
-    @field_validator("template_id", "auth_driver", "base_url", "api_path", "default_endpoint")
+    @field_validator("template_id")
     @classmethod
     def _require_template_value(cls, value: str) -> str:
         normalized = value.strip()
         if not normalized:
             raise ValueError("template binding values must not be empty")
         return normalized
-
-    @field_validator("credential_env")
-    @classmethod
-    def _validate_credential_env(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        return cls._require_template_value(value)
 
     @model_validator(mode="after")
     def _validate_endpoint_bindings(self) -> ProviderTemplateBinding:
@@ -505,15 +492,6 @@ class ProviderTemplateBinding(OuroModel):
         if len(set(configured_ids)) != len(configured_ids):
             raise ValueError("configured endpoint binding ids must be unique")
         return self
-
-    def endpoint_binding(
-        self,
-        template_endpoint_id: str,
-    ) -> ProviderTemplateEndpointBinding | None:
-        return next(
-            (item for item in self.endpoints if item.template_endpoint_id == template_endpoint_id),
-            None,
-        )
 
 
 class ProviderConfig(OuroModel):
@@ -639,23 +617,6 @@ class ProviderConfig(OuroModel):
             (endpoint for endpoint in self.endpoints if endpoint.endpoint_id == target),
             None,
         )
-
-
-class ProviderTemplateUpdateResult(OuroModel):
-    """Typed, user-facing facts produced by one atomic template update."""
-
-    provider: ProviderConfig
-    template_id: str
-    from_revision: int
-    to_revision: int
-    changed: bool = False
-    added_endpoints: tuple[str, ...] = ()
-    updated_endpoints: tuple[str, ...] = ()
-    removed_endpoints: tuple[str, ...] = ()
-    preserved_endpoints: tuple[str, ...] = ()
-    conflicted_endpoints: tuple[str, ...] = ()
-    updated_fields: tuple[str, ...] = ()
-    preserved_fields: tuple[str, ...] = ()
 
 
 class ProviderRuntimeOptions(OuroModel):

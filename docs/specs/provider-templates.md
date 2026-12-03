@@ -22,7 +22,7 @@
 
 模板可通过 `headers` 声明默认请求头，使用与 Provider 相同的 literal、env、context 来源和校验。
 创建或替换 Provider 时，未显式传入请求头则复制模板声明；显式 `{}` 清空，非空对象整组替换。
-普通模板更新保留实例请求头。模板不写入会话运行值；`context` 来源在每次调用时解析。
+恢复供应商实例时复制代码模板中的整组请求头。模板不写入会话运行值；`context` 来源在每次调用时解析。
 省略 `headers` 等同空对象；该可选字段不改变文件结构版本。公开模板查询对 literal 值脱敏。
 
 ## 总体模型
@@ -91,13 +91,12 @@
 端点 reasoning 分别声明 effort 与 summary 请求控制及原生映射，默认偏好统一保存在 capability.default。
 思考正文解析与原生续接由协议适配器负责。Chat Completions 端点可通过
 `reasoning_text_field` 声明回传历史思考文本的字段，该声明独立于思考开关和档位。
-模板中的 `endpoint_id` 是模板目录内部用于版本合并的稳定身份，不会成为实例 Endpoint ID；实例化时
+模板中的 `endpoint_id` 是模板目录内部用于关联实例端点的稳定身份，不会成为实例 Endpoint ID；实例化时
 OURO 为 Provider 和每个 Endpoint 分别生成内部 ID。模板 auth_driver 默认 static；credential_env 可省略，
 managed 模板必须省略或置为 null。
 静态模板的 credential_env 是建议名称，创建时不自动绑定；未显式提供密钥或环境变量时创建 none 引用。
 模板不提供 credential id 或账户材料；
-managed 引用属于实例，创建/显式替换时生成。模板业务指纹包含认证默认值，实例模板绑定保存其基线；普通模板更新
-保留实例认证选择与 managed 引用，不因模板默认值改变而换绑。详细合并语义见 Provider 配置规格。
+managed 引用属于实例，创建或替换时生成，恢复内置模板时复用。
 
 版本为两个独立维度，不可混用：
 
@@ -195,9 +194,8 @@ managed 引用属于实例，创建/显式替换时生成。模板业务指纹�
 
 ## 边界与约束
 
-- 模板与实例为复制关系而非引用关系：模板升级不自动改动任何已配置的实际供应商，用户需要同步
-  时须显式执行基于模板的更新操作；实例侧以紧凑旧基线做三方合并，完整规则见
-  [Provider 配置](provider-configuration.md#模板来源与显式更新)；
+- 已配置的供应商仅在用户执行 `provider reset` 或 TUI 的恢复操作时从代码模板重新载入。
+  实例身份和凭据规则见 [Provider 配置](provider-configuration.md#恢复内置模板)。
 - 模板文件不承载明文凭据：模板仅包含凭据环境变量名等引用信息，schema 校验对疑似明文密钥内容
   给出告警；
 - 内联目录在代码中继续维护，作为首次初始化、运行时回退与升级比对的唯一依据；

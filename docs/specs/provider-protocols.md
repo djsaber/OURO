@@ -159,19 +159,16 @@ Provider 设置复用 `EditableChoiceScreen` 和 `ChoiceScreen`，从类型连�
 插件协议通过 CLI 创建。协议经 `TuiProviderConfiguration` 传入 Application，
 不增加 Responses 专属供应商类型，也不在界面层复制连接组合校验。
 
-Provider mutation 使用三个明确操作：
+Provider 配置操作如下：
 
 - `provider add`：唯一创建入口；根据 type 为集成厂商原子装载模板，或为 `custom` 类型创建空 Provider；
   接收必填展示名并返回框架生成的 `provider_id`；
-- `provider update`：只更新现有 Provider；模板来源类型使用持久化旧模板基线做三方合并，只更新未被用户
-  修改的模板值，保留未知、修改或主动删除的 Endpoint，并报告同 id 冲突；`custom` 类型只修改连接、凭据、
-  timeout、retry 和 enabled；
+- `provider update` 编辑指定的实例字段。
+- `provider reset` 将实例恢复到代码内置的供应商模板，保留凭据和已有模板端点的实例身份。
 - `provider replace`：只替换现有 Provider；内置类型装载新类型模板，`custom` 类型清空原 Endpoint、凭据和
   扩展设置。
 
-模板更新根据持久化模板绑定定位同来源模板；缺少绑定时拒绝更新。持久化的
-type/protocol 组合必须合法。所有冲突与校验在一次写盘前完成；失败时配置保持不变。交互 Host 遇到 Provider
-更新与替换以已生成 id 选择目标；Host 不提供编辑内部身份的入口。
+各入口以生成的 Provider ID 选择实例。恢复规则见 [Provider 配置](provider-configuration.md#恢复内置模板)。
 
 ## 扩展边界
 

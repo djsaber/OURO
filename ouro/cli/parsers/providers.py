@@ -83,8 +83,7 @@ then create its model route with 'ouro provider endpoint add'.""",
   ouro provider add "Private Responses" --type custom --protocol openai-responses \\
     --base-url https://models.example.com/v1 --api-key-env PRIVATE_API_KEY
 
-OURO generates the Provider id. Use 'provider update' for an existing Provider or
-'provider replace' when its type and complete template-owned configuration must change.""",
+OURO generates the Provider id. Use it to edit, reset, or replace the provider.""",
     )
     provider_add_parser.add_argument("display_name", help="Provider display name")
     _add_provider_identity_args(provider_add_parser)
@@ -95,13 +94,7 @@ OURO generates the Provider id. Use 'provider update' for an existing Provider o
 
     provider_update_parser = provider_subparsers.add_parser(
         "update",
-        help="Update a provider and safely merge its latest preset",
-        description=(
-            "Update connection, credential, retry, or enabled state without changing the "
-            "Provider type.\nFor preset providers, unchanged template-owned values follow "
-            "the latest preset while customized, locally removed, and user-created "
-            "Endpoints are preserved."
-        ),
+        help="Edit the specified provider settings",
     )
     provider_update_parser.add_argument("provider_id", help="Provider/supplier id")
     provider_update_parser.add_argument("--name", dest="display_name", help="Display name")
@@ -110,13 +103,17 @@ OURO generates the Provider id. Use 'provider update' for an existing Provider o
         enabled_default=None,
     )
 
+    reset_parser = provider_subparsers.add_parser(
+        "reset", help="Restore the provider and all endpoints to the built-in preset"
+    )
+    reset_parser.add_argument("provider_id", help="Provider/supplier id")
+    add_command_options(reset_parser)
+
     provider_replace_parser = provider_subparsers.add_parser(
         "replace",
         help="Replace a provider; integrated types include preset endpoints",
         description=(
-            "Replace an existing Provider with the selected type and its complete initial "
-            "configuration.\nUse this when changing Provider type or intentionally resetting "
-            "template-owned Endpoints."
+            "Replace the provider configuration and endpoints while keeping the provider ID."
         ),
     )
     provider_replace_parser.add_argument("provider_id", help="Provider/supplier id")
@@ -388,7 +385,7 @@ def _add_provider_mutation_args(
     parser.add_argument("--home", metavar="HOME", help="Override OURO_HOME")
     parser.add_argument(
         "--model",
-        help="Override the default preset endpoint model id (integrated types only)",
+        help="Set the default endpoint model id (integrated types only)",
     )
     parser.add_argument(
         "--base-url",

@@ -57,12 +57,11 @@ TUI 经 `TuiController` 调用 Application，使用 Runtime 事件与 Session ob
 
 ## 命令资源层级
 
-- `provider list/show/templates/restore-template/add/update/replace/use/remove/check` 管理供应商与内置模板；
+- `provider list/show/templates/restore-template/add/update/reset/replace/use/remove/check` 管理供应商与内置模板；
 - `provider add <display_name> --type <type>` 是唯一创建入口：内置厂商类型自动装载模板，`custom` 类型必须显式指定 `--protocol` 并创建空 Provider；Provider ID 由框架生成并随结果返回；
-- `provider add/update/replace --headers '<JSON>'` 接受 Provider 级请求头声明，值来源为 literal/env/context；省略保留当前值（创建与 replace 使用空配置），`{}` 清空，非空对象整组替换。`show` 和 JSON 结果隐藏所有 literal 值，只公开头名、来源与引用；字段和解析契约见 Provider 配置规格。
+- `provider add/update/replace --headers '<JSON>'` 接受 Provider 级请求头声明，值来源为 literal/env/context；编辑时省略保留当前值，创建与替换使用所选模板的默认值，`{}` 清空，非空对象整组替换。`show` 和 JSON 结果隐藏所有 literal 值，只公开头名、来源与引用；字段和解析契约见 Provider 配置规格。
 - 相同展示名可创建为不同实例；`update`/`replace` 使用框架已返回的 ID 选择目标；内部 Faux 不出现在用户侧 Provider 命令中；
-- 模板来源 Provider 的 `provider update` 返回三方合并报告；TUI Provider 子菜单的 `Update from preset` 调用
-  同一 application 用例，不在 Host 重写合并规则；
+- `provider reset <id>` 和 TUI 的 `Reset` 恢复所选供应商的内置模板，保留凭据绑定和对应的实例 ID。
 - `provider endpoint list/show/add/update/use/remove` 管理具体 Endpoint；`add` 生成并返回 Endpoint ID，`update` 以该 ID 选择目标；两者通过互斥的 `--reasoning-preset` 或
   `--reasoning-config` 声明思考契约；
 - `provider auth methods/login/status/logout/list/forget` 使用轻量认证用例，见下节；

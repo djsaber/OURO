@@ -33,14 +33,10 @@ MiniMax、豆包、Cohere 和 OpenCode Go（三个协议）；每个模板携带
 一个明确的默认 Endpoint、仓库预制的模型 Endpoint、预定义展示名、官方文档链接与核验日期。列表不是服务端实时目录。`--model`
 只覆盖默认 Endpoint 的模型标识。模型与视觉能力的核对依据见[预置供应商配置](../specs/provider-presets.md)。
 OpenRouter 等聚合服务通过 `custom` 与兼容协议配置。`add` 根据 `--type` 自动判断是否装载内置模板并返回生成的 Provider ID。
-内置类型的 `update` 会基于创建时记录的模板基线做安全三方
-合并：未修改的预置值跟随新模板，用户修改或删除的预置 Endpoint、未知 Endpoint 和自定义连接信息保留；新增
-模板 Endpoint 自动加入，同名占用会报告而不覆盖。没有模板基线的 Provider 不执行推断式更新，必须显式
-`replace` 后才能跟踪模板版本。`replace` 会用所选类型的模板完整替换现有 Provider。
-
-CLI 更新会在文本或 `--json` 输出中给出 added/updated/removed/preserved/conflicts 报告；TUI 可在供应商列表选中
-Provider 回车后，通过 `Update from preset` 执行同一更新逻辑。模板已删除、禁用或来源发生替换时，更新失败且
-Provider 保持不变。
+要将已配置的供应商恢复到 OURO 随包提供的预设，在 TUI 打开 `Manage providers`，选择供应商和
+`Reset`，或运行 `ouro provider reset <provider_id>`。恢复会重置名称、请求头、
+连接设置、默认模型和全部端点，补齐缺失端点并删除模板之外的端点。凭据绑定、供应商 ID 和已有模板端点的 ID 保留。
+只需调整个别字段时，使用 TUI 的 `Edit` 或 CLI 的 `provider update`。
 
 OpenCode Go 按协议提供三种预置供应商。选择所需类型并配置同一 Go API Key，即可获得对应模型目录、
 服务地址和会话请求头；不需要手工分配协议或填写 `x-opencode-session`。使用环境变量时：

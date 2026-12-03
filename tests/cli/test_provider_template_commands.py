@@ -52,7 +52,7 @@ def test_add_go_preset_creates_matching_route_and_automatic_headers(
         main(
             [
                 "provider",
-                "update",
+                "reset",
                 provider.provider_id,
                 "--home",
                 str(tmp_path),
@@ -202,7 +202,7 @@ def test_provider_add_grok_installs_latest_reviewed_endpoint(tmp_path, capsys) -
     assert configured.credential_ref.type == "none"
 
 
-def test_provider_update_json_exposes_safe_template_merge_report(tmp_path, capsys) -> None:
+def test_provider_reset_restores_builtin_provider(tmp_path, capsys) -> None:
     assert (
         main(
             [
@@ -220,10 +220,14 @@ def test_provider_update_json_exposes_safe_template_merge_report(tmp_path, capsy
     )
     provider_id = json.loads(capsys.readouterr().out)["provider"]["provider_id"]
 
+    assert main(["provider", "update", provider_id, "--home", str(tmp_path), "--json"]) != 0
+    assert "provider reset" in capsys.readouterr().out
+    assert ProviderConfigManager(tmp_path).get_provider(provider_id).display_name == "Primary"
+
     code = main(
         [
             "provider",
-            "update",
+            "reset",
             provider_id,
             "--home",
             str(tmp_path),
@@ -234,26 +238,14 @@ def test_provider_update_json_exposes_safe_template_merge_report(tmp_path, capsy
     assert code == 0
     payload = json.loads(capsys.readouterr().out)
     revision = get_provider_template("openai").revision
-    assert payload["operation"] == "update"
+    assert payload["operation"] == "reset"
     assert payload["provider"]["template"] == {
         "template_id": "openai",
         "origin": "inline",
         "revision": revision,
-        "tracked": True,
     }
-    assert payload["template_update"] == {
-        "template_id": "openai",
-        "from_revision": revision,
-        "to_revision": revision,
-        "changed": False,
-        "added_endpoints": [],
-        "updated_endpoints": [],
-        "removed_endpoints": [],
-        "preserved_endpoints": [],
-        "conflicted_endpoints": [],
-        "updated_fields": [],
-        "preserved_fields": [],
-    }
+    assert payload["provider"]["display_name"] == get_provider_template("openai").display_name
+    assert payload["provider"]["provider_id"] == provider_id
 
 
 def test_unknown_provider_type_is_not_parseable() -> None:

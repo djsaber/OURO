@@ -8,7 +8,6 @@ from typing import Any, Literal, Unpack
 from ouro.application.contracts.configuration import (
     ProviderEditOptions,
     ProviderEndpointView,
-    ProviderTemplateUpdateView,
     ProviderTemplateView,
     ProviderView,
 )
@@ -18,7 +17,7 @@ from ouro.config import ProviderProtocol, ProviderType
 from ouro.config.endpoints import EndpointChanges, EndpointOptions
 from ouro.config.provider_models import ProviderRuntimeOptions
 from ouro.core.base import new_id
-from ouro.core.errors import OuroError
+from ouro.core.errors import ConfigError, OuroError
 from ouro.core.request_context import ProviderRequestContext
 from ouro.local_configuration import build_local_configuration
 
@@ -220,7 +219,7 @@ def show_provider_config(
 
 
 def mutate_provider_config(
-    operation: Literal["add", "update", "replace"],
+    operation: Literal["add", "update", "replace", "reset"],
     provider_id: str | None,
     *,
     home: str | Path | None = None,
@@ -235,9 +234,18 @@ def mutate_provider_config(
 ) -> int:
     try:
         facade = build_local_configuration(home)
-        if operation == "update":
+        if operation == "reset":
+            assert provider_id is not None
+            catalog = facade.reset_provider(provider_id)
+        elif operation == "update":
             if provider_id is None:
                 raise AssertionError("provider id is required for update")
+            edits = (display_name, model, enabled, *options.values())
+            if not make_default and all(value is None for value in edits):
+                raise ConfigError(
+                    "specify a setting to update or use 'provider reset <provider_id>' "
+                    "to restore the built-in preset"
+                )
             catalog = facade.update_provider(
                 provider_id,
                 display_name=display_name,
@@ -286,28 +294,22 @@ def mutate_provider_config(
 
     public = _provider_to_public(provider)
     if json_mode:
-        template_update = (
-            catalog.template_update.model_dump(mode="json", exclude_none=True)
-            if catalog.template_update is not None
-            else None
-        )
         print_json(
             {
                 "status": "ok",
                 "operation": operation,
                 "config_path": catalog.config_path,
                 "provider": public,
-                "template_update": template_update,
             }
         )
         return 0
     suffix = " and set as default" if public["default"] else ""
-    action = {"add": "added", "update": "updated", "replace": "replaced"}[operation]
+    action = {"add": "added", "update": "updated", "replace": "replaced", "reset": "reset"}[
+        operation
+    ]
     print(f"Provider {action}: {provider.display_name} ({provider.provider_id}){suffix}")
     if provider.notice:
         print(provider.notice)
-    if catalog.template_update is not None:
-        print(_template_update_summary(catalog.template_update))
     return 0
 
 
@@ -581,7 +583,6 @@ def _provider_to_public(provider: ProviderView) -> dict[str, Any]:
                 "template_id": provider.template_id,
                 "origin": provider.template_origin,
                 "revision": provider.template_revision,
-                "tracked": provider.template_revision is not None,
             }
             if provider.template_id is not None
             else None
@@ -610,15 +611,3 @@ def _checked_target_label(
     if model_id and model_id != endpoint_id:
         parts.append(model_id)
     return "/".join(parts)
-
-
-def _template_update_summary(update: ProviderTemplateUpdateView) -> str:
-    mode = f"r{update.from_revision} -> r{update.to_revision}"
-    counts = (
-        f"{len(update.added_endpoints)} added",
-        f"{len(update.updated_endpoints)} updated",
-        f"{len(update.removed_endpoints)} removed",
-        f"{len(update.preserved_endpoints)} preserved",
-        f"{len(update.conflicted_endpoints)} conflicts",
-    )
-    return f"Template {update.template_id} {mode}: " + ", ".join(counts)

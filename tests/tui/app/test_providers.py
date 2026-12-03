@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 from pathlib import Path
 
 import pytest
@@ -214,49 +213,31 @@ async def test_provider_enable_action_is_owned_by_provider_submenu(
 
 
 @pytest.mark.asyncio
-async def test_provider_submenu_updates_from_latest_preset_in_place(tmp_path: Path) -> None:
+async def test_provider_submenu_restores_builtin_preset_after_confirmation(tmp_path: Path) -> None:
     configuration = build_local_configuration(tmp_path)
-    created = configuration.add_provider(display_name="Primary", provider_type="openai")
+    created = configuration.add_provider(
+        display_name="My Codex", provider_type="openai-codex", headers={}
+    )
     provider_id = created.changed_provider_id
-    assert provider_id is not None
-    template_path = tmp_path / "config" / "provider-templates.json"
-    root = json.loads(template_path.read_text(encoding="utf-8"))
-    template = root["templates"]["openai"]
-    initial_revision = template["revision"]
-    template["revision"] = initial_revision + 1
-    endpoint = next(item for item in template["endpoints"] if item["endpoint_id"] == "gpt-5.6-sol")
-    endpoint["context_window"] = 2_000_000
-    template_path.write_text(json.dumps(root), encoding="utf-8")
     app = OuroTuiApp(application=_application(tmp_path))
 
     async with run_ready_app(app, size=(100, 34)) as pilot:
         await pilot.press("ctrl+p")
         await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
         await choose_menu(pilot, "Manage providers", title="PROVIDERS")
-        await choose_menu(pilot, "Primary", title="PROVIDER • Primary")
+        await choose_menu(pilot, "My Codex", title="PROVIDER • My Codex")
         menu = app.screen
-
-        update = next(choice for choice in app.screen._choices if choice.value == "update-template")
-        assert update.label == "Update"
-        assert update.trailing == "Apply latest preset"
-        options = app.screen.query_one("#choice-list", OptionList)
-        options.highlighted = options.get_option_index("update-template")
-        options.focus()
+        await choose_menu(pilot, "Reset", title="CONFIRM RESET PROVIDER")
         await pilot.press("enter")
         await wait_for_menu_action(pilot, menu)
-
-        assert (
-            next(
-                endpoint.context_window
-                for endpoint in build_local_configuration(tmp_path).provider(provider_id).endpoints
-                if endpoint.model_id == "gpt-5.6-sol"
-            )
-            == 2_000_000
+        assert configuration.provider(provider_id).headers == {}
+        await choose_menu(pilot, "Reset", title="CONFIRM RESET PROVIDER")
+        await pilot.press("down", "enter")
+        await _wait_for_screen(app, ChoiceScreen, title="PROVIDERS")
+        assert "session-id" in configuration.provider(provider_id).headers
+        assert any(
+            choice.value == provider_id and "ChatGPT" in choice.label for choice in menu._choices
         )
-        refreshed = next(
-            choice for choice in app.screen._choices if choice.value == "update-template"
-        )
-        assert refreshed.trailing == "Apply latest preset"
 
 
 @pytest.mark.asyncio

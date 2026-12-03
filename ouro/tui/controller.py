@@ -1075,9 +1075,9 @@ class TuiController:
         return await asyncio.to_thread(self._update_provider, provider_id, draft)
 
     @publishes_status
-    async def update_provider_template(self, provider_id: str) -> ProviderCatalogView:
+    async def reset_provider(self, provider_id: str) -> ProviderCatalogView:
         configuration = self._require_configuration()
-        return await asyncio.to_thread(configuration.update_provider, provider_id)
+        return await asyncio.to_thread(configuration.reset_provider, provider_id)
 
     def _update_provider(
         self,
@@ -1096,7 +1096,7 @@ class TuiController:
                 "provider protocol cannot be changed by editing settings: "
                 f"{current.protocol} != {draft.protocol}"
             )
-        catalog = configuration.update_provider_settings(
+        catalog = configuration.update_provider(
             provider_id,
             display_name=draft.display_name,
             base_url=draft.base_url,
@@ -1118,7 +1118,7 @@ class TuiController:
         configuration = self._require_configuration()
 
         def update() -> ProviderView:
-            catalog = configuration.update_provider_settings(provider_id, enabled=enabled)
+            catalog = configuration.update_provider(provider_id, enabled=enabled)
             return next(item for item in catalog.providers if item.provider_id == provider_id)
 
         return await asyncio.to_thread(update)

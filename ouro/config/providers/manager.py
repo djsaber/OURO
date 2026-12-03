@@ -20,19 +20,15 @@ from ouro.config.provider_models import (
     ProviderCreationOptions,
     ProviderProtocol,
     ProviderRuntimeOptions,
-    ProviderTemplateBinding,
-    ProviderTemplateEndpointBinding,
     ProviderTemplateOptions,
     ProviderTemplateOrigin,
-    ProviderTemplateUpdateResult,
     ProviderType,
     builtin_faux_provider,
     resolve_provider_connection,
 )
-from ouro.config.provider_templates import ProviderTemplate
+from ouro.config.provider_templates import ProviderTemplate, get_provider_template
 from ouro.config.providers.codec import provider_config_from_mapping, provider_config_to_raw
 from ouro.config.providers.runtime import merge_runtime_options, runtime_options_from_config
-from ouro.config.providers.template_store import template_fingerprint
 from ouro.core.base import new_id
 from ouro.core.errors import ConfigError, InvalidConfigDataError
 from ouro.core.provider import ProviderRetryPolicy
@@ -230,6 +226,7 @@ class ProviderConfigManager:
         provider_id: str,
         *,
         display_name: str | None = None,
+        model_id: str | None = None,
         base_url: str | None = None,
         api_path: str | None = None,
         api_key: str | None = None,
@@ -249,10 +246,21 @@ class ProviderConfigManager:
         current = configured.get(provider_id)
         if current is None:
             raise ConfigError(f"provider not found: {provider_id}")
+        endpoints = current.endpoints
+        if model_id is not None:
+            if current.default_endpoint is None:
+                raise ConfigError("provider has no default endpoint")
+            endpoints = tuple(
+                item.model_copy(update={"model_id": model_id})
+                if item.endpoint_id == current.default_endpoint
+                else item
+                for item in endpoints
+            )
         try:
             provider = ProviderConfig.model_validate(
                 current.model_copy(
                     update={
+                        "endpoints": endpoints,
                         "display_name": (
                             display_name if display_name is not None else current.display_name
                         ),
@@ -313,265 +321,33 @@ class ProviderConfigManager:
         return self._configure_template(template, target, display_name=display_name, **options)
 
     @atomic_config_update
-    def update_from_template(
-        self,
-        template: ProviderTemplate,
-        *,
-        template_origin: ProviderTemplateOrigin = "inline",
-        provider_id: str,
-        display_name: str | None = None,
-        model_id: str | None = None,
-        base_url: str | None = None,
-        api_path: str | None = None,
-        api_key: str | None = None,
-        api_key_env: str | None = None,
-        timeout_seconds: float | None = None,
-        retry_policy: ProviderRetryPolicy | None = None,
-        headers: Mapping[str, Any] | None = None,
-        provider_options: Mapping[str, Any] | None = None,
-        enabled: bool | None = None,
-        make_default: bool = False,
-    ) -> ProviderTemplateUpdateResult:
-        """Three-way merge one configured provider against its latest template."""
-
-        target_provider_id = self._validate_mutable_provider_id(provider_id)
+    def reset_provider(self, provider_id: str) -> ProviderConfig:
+        """Restore a bound provider and its endpoint registry in one transaction."""
         raw = self.load_raw()
         configured = self._configured_providers(raw)
-        current = configured.get(target_provider_id)
+        current = configured.get(provider_id)
         if current is None:
-            raise ConfigError(f"provider not found: {target_provider_id}")
-        if current.provider_type != template.provider_type or current.protocol != template.protocol:
-            raise ConfigError(
-                f"provider type/protocol does not match template {template.template_id}: "
-                f"{current.provider_type}/{current.protocol} != "
-                f"{template.provider_type}/{template.protocol}"
-            )
-
-        previous = current.template
-        if previous is None:
-            raise ConfigError(
-                "provider has no template provenance; replace it from a template before updating"
-            )
-        if previous.template_id != template.template_id:
-            raise ConfigError(
-                f"provider is bound to template {previous.template_id}, not {template.template_id}"
-            )
-        if previous.origin != template_origin:
-            raise ConfigError(
-                f"provider template source changed: {previous.origin} != "
-                f"{template_origin}; replace the provider to accept a different source"
-            )
-
-        added: list[str] = []
-        updated: list[str] = []
-        removed: list[str] = []
-        preserved: list[str] = []
-        conflicts: list[str] = []
-        updated_fields: list[str] = []
-        preserved_fields: list[str] = []
-
-        current_endpoints = {item.endpoint_id: item for item in current.endpoints}
-        latest_endpoints = {item.endpoint_id: item for item in template.endpoints}
-        next_endpoints = dict(current_endpoints)
-        endpoint_ids: dict[str, str] = {}
-
-        old_bindings = {item.template_endpoint_id: item for item in previous.endpoints}
-        old_default_binding = old_bindings.get(previous.default_endpoint)
-        old_configured_default = (
-            old_default_binding.configured_endpoint_id if old_default_binding is not None else None
+            raise ConfigError(f"provider not found: {provider_id}")
+        binding = current.template
+        if binding is None or binding.origin != "inline":
+            raise ConfigError("provider is not bound to a built-in template")
+        template = get_provider_template(binding.template_id)
+        if current.auth_driver != template.auth_driver:
+            raise ConfigError("the built-in template requires a different authentication driver")
+        provider = template.instantiate(
+            provider_id,
+            credential_ref=current.credential_ref,
+            endpoint_ids={
+                item.template_endpoint_id: item.configured_endpoint_id for item in binding.endpoints
+            },
         )
-        default_was_managed = current.default_endpoint == old_configured_default
-
-        for template_endpoint_id, old_binding in old_bindings.items():
-            configured_endpoint_id = old_binding.configured_endpoint_id
-            existing = current_endpoints.get(configured_endpoint_id)
-            latest = latest_endpoints.get(template_endpoint_id)
-            if latest is None:
-                if existing is None:
-                    continue
-                endpoint_was_managed = (
-                    _template_endpoint_fingerprint(
-                        existing,
-                        template_endpoint_id=template_endpoint_id,
-                    )
-                    == old_binding.fingerprint
-                )
-                user_selected_endpoint = (
-                    current.default_endpoint == configured_endpoint_id and not default_was_managed
-                )
-                if endpoint_was_managed and not user_selected_endpoint:
-                    next_endpoints.pop(configured_endpoint_id, None)
-                    removed.append(configured_endpoint_id)
-                else:
-                    preserved.append(configured_endpoint_id)
-                continue
-
-            endpoint_ids[template_endpoint_id] = configured_endpoint_id
-            if existing is None:
-                # Absence is a user edit just like a changed field. Keep the
-                # binding so later template releases do not recreate it.
-                preserved.append(configured_endpoint_id)
-                continue
-            endpoint_was_managed = (
-                _template_endpoint_fingerprint(
-                    existing,
-                    template_endpoint_id=template_endpoint_id,
-                )
-                == old_binding.fingerprint
-            )
-            projected_latest = _configured_template_endpoint(
-                latest,
-                configured_endpoint_id=configured_endpoint_id,
-            )
-            if endpoint_was_managed:
-                if existing != projected_latest:
-                    next_endpoints[configured_endpoint_id] = projected_latest
-                    updated.append(configured_endpoint_id)
-            elif old_binding.fingerprint != _template_endpoint_fingerprint(latest):
-                preserved.append(configured_endpoint_id)
-
-        for template_endpoint in template.endpoints:
-            template_endpoint_id = template_endpoint.endpoint_id
-            if template_endpoint_id in endpoint_ids:
-                continue
-            configured_endpoint_id = new_id("endpoint")
-            configured_endpoint = _configured_template_endpoint(
-                template_endpoint,
-                configured_endpoint_id=configured_endpoint_id,
-            )
-            next_endpoints[configured_endpoint_id] = configured_endpoint
-            endpoint_ids[template_endpoint_id] = configured_endpoint_id
-            added.append(configured_endpoint_id)
-
-        next_default = current.default_endpoint
-        latest_default_id = endpoint_ids.get(template.default_endpoint)
-        if default_was_managed:
-            if latest_default_id is not None and latest_default_id in next_endpoints:
-                next_default = latest_default_id
-                if next_default != current.default_endpoint:
-                    updated_fields.append("default_endpoint")
-            elif current.default_endpoint in current_endpoints:
-                next_endpoints[current.default_endpoint] = current_endpoints[
-                    current.default_endpoint
-                ]
-                if current.default_endpoint in removed:
-                    removed.remove(current.default_endpoint)
-                preserved.append(current.default_endpoint)
-                preserved_fields.append("default_endpoint")
-        elif previous.default_endpoint != template.default_endpoint:
-            preserved_fields.append("default_endpoint")
-
-        next_credential = current.credential_ref
-        if previous.auth_driver != template.auth_driver:
-            preserved_fields.append("auth_driver")
-        if (
-            current.auth_driver == previous.auth_driver == template.auth_driver == "static"
-            and previous.credential_env != template.credential_env
-        ):
-            old_credential = CredentialRef.parse(
-                f"env:{previous.credential_env}" if previous.credential_env else None
-            )
-            if current.credential_ref.type == "env" and current.credential_ref == old_credential:
-                next_credential = CredentialRef.parse(
-                    f"env:{template.credential_env}" if template.credential_env else None
-                )
-                updated_fields.append("credential")
-            else:
-                preserved_fields.append("credential")
-        next_base_url = current.base_url
-        if previous.base_url != template.base_url:
-            if current.base_url == previous.base_url:
-                next_base_url = template.base_url
-                updated_fields.append("base_url")
-            else:
-                preserved_fields.append("base_url")
-        next_api_path = current.api_path
-        if previous.api_path != template.api_path:
-            if current.api_path == previous.api_path:
-                next_api_path = template.api_path
-                updated_fields.append("api_path")
-            else:
-                preserved_fields.append("api_path")
-
-        next_binding = _provider_template_binding(
-            template,
-            origin=template_origin,
-            endpoint_ids=endpoint_ids,
-        )
-
-        if model_id is not None:
-            default_binding = next_binding.endpoint_binding(template.default_endpoint)
-            if default_binding is None:
-                raise ConfigError(
-                    "template default endpoint conflicts with an existing custom endpoint: "
-                    f"{template.default_endpoint}"
-                )
-            source_endpoint_id = default_binding.configured_endpoint_id
-            configured_default = next_endpoints.get(source_endpoint_id)
-            if configured_default is None:
-                configured_default = _configured_template_endpoint(
-                    template.endpoint(),
-                    configured_endpoint_id=source_endpoint_id,
-                )
-                next_endpoints[source_endpoint_id] = configured_default
-                added.append(source_endpoint_id)
-            next_endpoints[source_endpoint_id] = ProviderEndpointConfig.model_validate(
-                configured_default.model_copy(
-                    update={
-                        "model_id": model_id,
-                    }
-                ).model_dump()
-            )
-            next_default = source_endpoint_id
-
-        next_credential = self._updated_credential(
-            next_credential,
-            api_key=api_key,
-            api_key_env=api_key_env,
-        )
-        try:
-            provider = ProviderConfig(
-                provider_id=target_provider_id,
-                display_name=display_name or current.display_name,
-                provider_type=current.provider_type,
-                protocol=current.protocol,
-                auth_driver=current.auth_driver,
-                credential_ref=next_credential,
-                default_endpoint=next_default,
-                endpoints=tuple(next_endpoints[key] for key in sorted(next_endpoints)),
-                base_url=base_url if base_url is not None else next_base_url,
-                api_path=api_path if api_path is not None else next_api_path,
-                enabled=enabled if enabled is not None else current.enabled,
-                timeout_seconds=(
-                    timeout_seconds if timeout_seconds is not None else current.timeout_seconds
-                ),
-                retry_policy=retry_policy or current.retry_policy,
-                headers=dict(headers) if headers is not None else current.headers,
-                extra=(dict(provider_options) if provider_options is not None else current.extra),
-                template=next_binding,
-            )
-        except ValidationError as exc:
-            raise ConfigError(f"invalid provider template update: {exc}") from exc
-        self._store_provider(
+        configured[provider_id] = provider
+        self._save_configured_providers(
             raw,
             configured=configured,
-            provider=provider,
-            make_default=make_default,
+            default_provider_id=self._default_provider_id(raw, configured),
         )
-        return ProviderTemplateUpdateResult(
-            provider=provider,
-            template_id=template.template_id,
-            from_revision=previous.revision,
-            to_revision=template.revision,
-            changed=provider != current,
-            added_endpoints=tuple(sorted(set(added))),
-            updated_endpoints=tuple(sorted(set(updated))),
-            removed_endpoints=tuple(sorted(set(removed))),
-            preserved_endpoints=tuple(sorted(set(preserved))),
-            conflicted_endpoints=tuple(sorted(set(conflicts))),
-            updated_fields=tuple(sorted(set(updated_fields))),
-            preserved_fields=tuple(sorted(set(preserved_fields))),
-        )
+        return provider
 
     def _configure_template(
         self,
@@ -615,50 +391,21 @@ class ProviderConfigManager:
             credential_ref, api_key=api_key, api_key_env=api_key_env
         )
 
-        try:
-            endpoints: dict[str, ProviderEndpointConfig] = {}
-            endpoint_ids: dict[str, str] = {}
-            for template_endpoint in template.endpoints:
-                configured_endpoint_id = new_id("endpoint")
-                configured_model_id = (
-                    model_id
-                    if template_endpoint.endpoint_id == template.default_endpoint
-                    and model_id is not None
-                    else template_endpoint.model_id
-                )
-                endpoint_ids[template_endpoint.endpoint_id] = configured_endpoint_id
-                endpoints[configured_endpoint_id] = ProviderEndpointConfig.model_validate(
-                    template_endpoint.model_copy(
-                        update={
-                            "endpoint_id": configured_endpoint_id,
-                            "model_id": configured_model_id,
-                        }
-                    ).model_dump()
-                )
-            provider = ProviderConfig(
-                provider_id=target_provider_id,
-                display_name=display_name or template.display_name,
-                provider_type=template.provider_type,
-                protocol=template.protocol,
-                auth_driver=selected_driver,
-                credential_ref=credential_ref,
-                default_endpoint=endpoint_ids[template.default_endpoint],
-                endpoints=tuple(endpoints[key] for key in sorted(endpoints)),
-                base_url=base_url if base_url is not None else template.base_url,
-                api_path=api_path if api_path is not None else template.api_path,
-                enabled=(enabled if enabled is not None else True),
-                timeout_seconds=(timeout_seconds if timeout_seconds is not None else 60.0),
-                retry_policy=retry_policy or ProviderRetryPolicy(),
-                headers=dict(headers) if headers is not None else dict(template.headers),
-                extra=(dict(provider_options) if provider_options is not None else {}),
-                template=_provider_template_binding(
-                    template,
-                    origin=template_origin,
-                    endpoint_ids=endpoint_ids,
-                ),
-            )
-        except ValidationError as exc:
-            raise ConfigError(f"invalid provider template config: {exc}") from exc
+        provider = template.instantiate(
+            target_provider_id,
+            credential_ref=credential_ref,
+            origin=template_origin,
+            auth_driver=selected_driver,
+            display_name=display_name,
+            model_id=model_id,
+            base_url=base_url,
+            api_path=api_path,
+            enabled=enabled,
+            timeout_seconds=timeout_seconds,
+            retry_policy=retry_policy,
+            headers=headers,
+            provider_options=provider_options,
+        )
         self._store_provider(
             raw, configured=configured, provider=provider, make_default=make_default
         )
@@ -1016,55 +763,3 @@ class ProviderConfigManager:
             },
         }
         self._file.write(next_raw)
-
-
-def _template_endpoint_fingerprint(
-    endpoint: ProviderEndpointConfig,
-    *,
-    template_endpoint_id: str | None = None,
-) -> str:
-    """Fingerprint endpoint business fields under its stable template identity."""
-
-    normalized = (
-        endpoint
-        if template_endpoint_id is None
-        else endpoint.model_copy(update={"endpoint_id": template_endpoint_id})
-    )
-    return template_fingerprint(normalized.model_dump(mode="json"))
-
-
-def _configured_template_endpoint(
-    endpoint: ProviderEndpointConfig,
-    *,
-    configured_endpoint_id: str,
-) -> ProviderEndpointConfig:
-    return ProviderEndpointConfig.model_validate(
-        endpoint.model_copy(update={"endpoint_id": configured_endpoint_id}).model_dump()
-    )
-
-
-def _provider_template_binding(
-    template: ProviderTemplate,
-    *,
-    origin: ProviderTemplateOrigin,
-    endpoint_ids: Mapping[str, str],
-) -> ProviderTemplateBinding:
-    return ProviderTemplateBinding(
-        template_id=template.template_id,
-        origin=origin,
-        revision=template.revision,
-        auth_driver=template.auth_driver,
-        credential_env=template.credential_env,
-        base_url=template.base_url,
-        api_path=template.api_path,
-        default_endpoint=template.default_endpoint,
-        endpoints=tuple(
-            ProviderTemplateEndpointBinding(
-                template_endpoint_id=endpoint.endpoint_id,
-                configured_endpoint_id=endpoint_ids[endpoint.endpoint_id],
-                fingerprint=_template_endpoint_fingerprint(endpoint),
-            )
-            for endpoint in template.endpoints
-            if endpoint.endpoint_id in endpoint_ids
-        ),
-    )

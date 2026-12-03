@@ -293,6 +293,8 @@ def _provider_command(args: argparse.Namespace) -> int:
         return commands.show_provider_config(args.provider_id, **common)
     if args.provider_command == "templates":
         return commands.list_provider_templates(args.template_id, **common)
+    if args.provider_command == "reset":
+        return commands.mutate_provider_config("reset", args.provider_id, **common)
     if args.provider_command == "restore-template":
         return commands.restore_provider_template(args.template_id, **common)
     if args.provider_command in {"add", "update", "replace"}:

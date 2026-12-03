@@ -122,9 +122,7 @@ def test_configuration_round_trip_preserve_replace_clear_and_public_redaction(
             provider_id, headers={"X-Bad": {"source": "literal", "value": "secret\n"}}
         )
     assert configs.config_path.read_bytes() == before
-    facade.update_provider_settings(
-        provider_id, headers={"X-New": {"source": "literal", "value": "new"}}
-    )
+    facade.update_provider(provider_id, headers={"X-New": {"source": "literal", "value": "new"}})
     assert set(configs.get_provider(provider_id).headers) == {"x-new"}
     facade.update_provider(provider_id, headers={})
     assert configs.get_provider(provider_id).headers == {}

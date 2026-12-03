@@ -18,7 +18,6 @@ from ouro.application.contracts.configuration import (
     PermissionConfigView,
     ProviderEndpointCatalogView,
     ProviderEndpointView,
-    ProviderTemplateUpdateView,
     ProviderTemplateView,
     ProviderView,
     QueuedInputConfigView,
@@ -31,14 +30,12 @@ from ouro.application.contracts.configuration import (
     ToolExecutionConfigView,
 )
 from ouro.config import (
-    INTEGRATED_PROVIDER_TYPES,
     CompactionConfig,
     CredentialResolver,
     PermissionConfigSnapshot,
     ProviderConfig,
     ProviderEndpointConfig,
     ProviderTemplate,
-    ProviderTemplateUpdateResult,
     QueuedInputConfig,
     ToolExecutionConfig,
     endpoint_config_to_public_dict,
@@ -129,23 +126,9 @@ def provider_view(provider: ProviderConfig, *, is_default: bool) -> ProviderView
             endpoint_view(endpoint, default_endpoint=provider.default_endpoint)
             for endpoint in provider.endpoints
         ],
-        template_id=(
-            provider.template.template_id
-            if provider.template is not None
-            else provider.provider_type
-            if provider.provider_type in INTEGRATED_PROVIDER_TYPES
-            else None
-        ),
+        template_id=provider.template.template_id if provider.template is not None else None,
         template_origin=(provider.template.origin if provider.template is not None else None),
         template_revision=(provider.template.revision if provider.template is not None else None),
-    )
-
-
-def provider_template_update_view(
-    result: ProviderTemplateUpdateResult,
-) -> ProviderTemplateUpdateView:
-    return ProviderTemplateUpdateView.model_validate(
-        result.model_dump(mode="json", exclude={"provider"})
     )
 
 

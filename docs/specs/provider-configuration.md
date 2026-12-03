@@ -202,7 +202,7 @@ Provider 的 `headers` 是独立于请求体参数的 HTTP 连接配置，适用
 仅配置引用的字段被发送，运行值不写回配置、不进入共享 adapter 状态或模型消息。
 
 配置 mutation 对 `headers` 使用整组原子替换：省略表示保留，空对象表示清空。Provider 创建和 replace
-省略时采用所选模板的请求头默认值；不使用模板时为空配置。模板同步保留实例请求头，除非调用方显式替换；请求头声明参与运行参数指纹，
+省略时采用所选模板的请求头默认值；不使用模板时为空配置。恢复内置模板时整组载入模板请求头。请求头声明参与运行参数指纹，
 使后续路由选择读取有效配置。环境变量在每次模型调用开始时解析，重试复用本次解析结果；认证材料仍
 按每次尝试独立获取。`faux` 不接受 HTTP 请求头。
 
@@ -342,7 +342,7 @@ manager。Provider retry 的关联字段作为一个原子 mutation 提交，不
 `config/provider_templates/` 保存经过核验的只读模板目录。模板是配置域数据；多个
 厂商可复用同一线协议。每项包含稳定 template id、必填展示名、默认模板 Endpoint 身份、非空且模板身份唯一的
 Endpoint 集合、连接地址、凭据环境变量、Endpoint capability、官方文档和核验日期。默认 Endpoint 必须存在于
-模板 Endpoint 集合中；模板 Endpoint 身份只服务模板版本合并，实例化时不会复用为运行时 Endpoint ID。
+模板 Endpoint 集合中；模板 Endpoint 身份用于定位实例中对应的 Endpoint ID。
 
 模型目录、默认端点、连接参数与能力声明见[预置供应商配置](provider-presets.md)。
 
@@ -351,44 +351,19 @@ Endpoint 集合、连接地址、凭据环境变量、Endpoint capability、官�
 
 `provider add <display_name> --type <type>` 是唯一创建用例。application 根据 type 判断：集成厂商类型由配置 manager
 在一次校验和一次写盘中创建 Provider 与全部模板 Endpoint；`custom` 类型只创建 Provider，Endpoint 由独立
-命令管理。失败不得产生半配置。相同展示名允许存在，身份仍保持唯一。内置类型的 update 按下述模板基线规则
-合并，replace 按所选类型完整替换；默认 Endpoint 的 model 覆盖在写盘前完成校验。
+命令管理。失败不得产生半配置。相同展示名允许存在，身份仍保持唯一。`provider update` 编辑指定字段，`provider replace` 按所选类型完整替换实例配置。
 
-### 模板来源与显式更新
+### 恢复内置模板
 
-从模板创建或替换 Provider 时，配置随实例持久化紧凑的 `template` 绑定。绑定只记录模板 id、来源、修订号、
-Provider 级模板值，以及每个模板 Endpoint 到配置 Endpoint 的 id 映射和旧内容指纹；不复制完整旧模板，也不保存
-凭据值。该基线是区分“模板旧值”和“用户当前值”的必要事实，不能仅凭 `provider_type` 或 Endpoint 名称猜测。
+`ouro provider reset <provider_id>` 与 TUI 的 `Reset` 根据实例绑定的 `template_id`
+读取当前安装版本中的代码模板。供应商设置、默认 Endpoint 和全部 Endpoint 配置按新建实例的默认值一次写入。
+即使实例记录的修订号与内置模板相同，也可执行恢复。
 
-`provider update <id>` 对模板来源 Provider 执行一次显式、原子的三方合并：旧模板基线、当前 Provider 配置和
-当前本地模板目录中的最新模板。TUI 在 Provider 子菜单提供 `Update from preset`，调用同一 application 用例。
-合并以保留用户意图为优先，规则如下：
-
-| 情况 | 更新结果 |
-| --- | --- |
-| 模板 Endpoint 相对旧基线有变化，当前 Endpoint 与旧指纹一致 | 用新模板完整 Endpoint 更新 |
-| 当前模板 Endpoint 内容被用户修改 | 完整保留当前 Endpoint；不做易产生混合语义的字段级拼接 |
-| 最新模板新增 Endpoint，配置中无同 id Endpoint | 新增并纳入模板管理 |
-| 最新模板新增 Endpoint，但同 id 已被未知/自定义 Endpoint 占用 | 保留用户 Endpoint、报告冲突，不接管 |
-| 用户删除了仍在模板中的 Endpoint | 保持删除状态，后续更新不反复补回 |
-| 最新模板移除未修改的 Endpoint | 删除该 Endpoint |
-| 最新模板移除已修改或被用户选为默认的 Endpoint | 保留并解除模板管理 |
-| 配置中的未知 Endpoint | 始终保留 |
-
-Provider 级 `base_url`、`api_path`、已绑定的静态模板凭据环境变量和默认 Endpoint 采用同样的旧值比较：当前值仍等于旧模板值
-才跟随新模板，否则保留用户值。`enabled`、timeout、retry、provider options 和展示名归用户管理；Provider id
-始终由框架管理。
-未绑定凭据的实例不会因模板新增或修改环境变量建议而自动绑定。
-实例 `auth_driver` 和 managed 引用始终保留；模板认证默认值改变时不自动切换实例认证。只有实例、旧基线和新模板
-均使用 static 时，才合并环境变量变化。创建或显式替换可选择允许的认证组合；managed 每次生成新的 credential id。
-Endpoint model、连接和凭据等本次 CLI 显式参数在合并后应用，并作为用户覆盖留待后续合并识别。
-
-没有 `template` 绑定的 Provider 无法执行模板更新，不根据类型或端点名称接管已有配置。
-用户可显式从模板替换该 Provider，建立当前基线后再使用 update。
-
-模板已被删除或禁用、绑定模板来源发生 inline/custom 替换、Provider type/protocol 与模板不一致时，更新明确
-失败且 Provider 配置不变。每次成功更新返回新增、更新、删除、保留、冲突 Endpoint 及 Provider 字段的类型化
-报告；相同输入重复执行不得产生新的语义变化。
+- 实例保留 Provider ID 和凭据引用。全局默认供应商的选择保持有效。
+- `template` 绑定保存模板 ID、来源、修订号和模板 Endpoint ID 到实例 Endpoint ID 的映射。
+  恢复时按映射复用 ID，包括用户已删除的模板端点。首次出现的模板端点分配新 ID。
+- 恢复后的端点集合与模板一致。模板以外的端点被移除，供应商默认端点指向模板指定的实例端点。
+- 恢复需要有效的内置模板绑定以及与实例凭据匹配的认证驱动。读取模板和校验配置成功后才写入供应商注册表。
 
 Faux 只作为框架内部安全运行时和测试实现存在，不进入 application/CLI 的 Provider 目录、默认展示、选择或
 连接检查；没有用户配置时，公开目录的默认 Provider 为 `null`。

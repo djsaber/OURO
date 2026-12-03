@@ -159,7 +159,7 @@ def test_provider_detail_uses_one_snapshot_per_request(tmp_path, monkeypatch):
     identity = facade.add_provider(display_name="First", provider_type="openai").changed_provider_id
     facade.use_provider(identity)
     first = facade.providers.snapshot(include_builtin=False)
-    facade.update_provider_settings(identity, display_name="Second")
+    facade.update_provider(identity, display_name="Second")
     second = facade.providers.snapshot(include_builtin=False)
     snapshots = iter((first, second))
     monkeypatch.setattr(facade.providers, "snapshot", lambda *, include_builtin: next(snapshots))
@@ -525,7 +525,7 @@ def test_provider_templates_are_typed_and_apply_provider_endpoint_atomically(
     )
 
 
-def test_provider_template_reapply_preserves_other_endpoints_and_credential(tmp_path) -> None:
+def test_editing_default_model_preserves_other_endpoints_and_credential(tmp_path) -> None:
     facade = build_local_configuration(tmp_path)
     created = facade.add_provider(
         display_name="Primary",
@@ -553,57 +553,25 @@ def test_provider_template_reapply_preserves_other_endpoints_and_credential(tmp_
     assert facade.endpoint(provider_id, provider.default_endpoint).model_id == "gpt-custom"
 
 
-def test_provider_update_returns_template_merge_report_and_tracking_state(tmp_path) -> None:
+def test_provider_reset_reads_builtin_preset_independently_of_local_catalog(tmp_path):
     facade = build_local_configuration(tmp_path)
-    created = facade.add_provider(display_name="Primary", provider_type="openai")
+    created = facade.add_provider(display_name="Primary", provider_type="openai-codex", headers={})
     provider_id = created.changed_provider_id
-    assert provider_id is not None
     template_path = tmp_path / "config" / "provider-templates.json"
     root = json.loads(template_path.read_text(encoding="utf-8"))
-    template = root["templates"]["openai"]
-    from_revision = template["revision"]
-    template["revision"] = from_revision + 1
-    endpoint = next(item for item in template["endpoints"] if item["endpoint_id"] == "gpt-5.6-sol")
-    endpoint["context_window"] = 2_000_000
+    local = root["templates"]["openai-codex"]
+    local.update(headers={}, revision=99, display_name="Local catalog")
+    local["meta"]["enabled"] = False
     template_path.write_text(json.dumps(root), encoding="utf-8")
+    before = template_path.read_bytes()
 
-    updated = facade.update_provider(provider_id)
+    result = facade.reset_provider(provider_id)
+    assert result.changed_provider_id == provider_id
     provider = facade.provider(provider_id)
-
-    assert updated.template_update is not None
-    assert updated.template_update.template_id == "openai"
-    assert updated.template_update.from_revision == from_revision
-    assert updated.template_update.to_revision == from_revision + 1
-    assert len(updated.template_update.updated_endpoints) == 1
-    assert provider.template_id == "openai"
-    assert provider.template_origin == "inline"
-    assert provider.template_revision == from_revision + 1
-    changed_endpoint_id = updated.template_update.updated_endpoints[0]
-    assert facade.endpoint(provider_id, changed_endpoint_id).context_window == 2_000_000
-
-
-def test_removed_provider_template_rejects_update_without_changing_provider(
-    tmp_path,
-    monkeypatch,
-) -> None:
-    import ouro.config.providers.template_store as store_module
-    from ouro.config.provider_templates import provider_templates
-
-    facade = build_local_configuration(tmp_path)
-    created = facade.add_provider(display_name="Primary", provider_type="openai")
-    provider_id = created.changed_provider_id
-    assert provider_id is not None
-    config_path = tmp_path / "config" / "providers.json"
-    before = json.loads(config_path.read_text(encoding="utf-8"))
-    without_openai = tuple(
-        template for template in provider_templates() if template.template_id != "openai"
-    )
-    monkeypatch.setattr(store_module, "inline_provider_templates", lambda: without_openai)
-
-    with pytest.raises(ConfigError, match="template was removed"):
-        facade.update_provider(provider_id)
-
-    assert json.loads(config_path.read_text(encoding="utf-8")) == before
+    assert "session-id" in provider.headers
+    assert provider.display_name == "OpenAI Codex (ChatGPT subscription)"
+    assert provider.template_revision != 99
+    assert template_path.read_bytes() == before
 
 
 def test_provider_settings_update_preserves_integrated_endpoint_registry(tmp_path) -> None:
@@ -614,7 +582,7 @@ def test_provider_settings_update_preserves_integrated_endpoint_registry(tmp_pat
     facade.add_endpoint(provider_id, display_name="Private", model="private-model")
     before = facade.provider(provider_id).endpoints
 
-    updated = facade.update_provider_settings(
+    updated = facade.update_provider(
         provider_id,
         base_url="https://gateway.example.invalid/v1",
         api_key_env="PRIVATE_OPENAI_KEY",
@@ -629,7 +597,7 @@ def test_provider_settings_update_preserves_integrated_endpoint_registry(tmp_pat
     assert provider.enabled is False
     assert provider.endpoints == before
     assert updated.change is not None
-    assert updated.change.action == "settings_updated"
+    assert updated.change.action == "updated"
 
 
 def test_provider_settings_reject_disabling_the_default_provider(tmp_path) -> None:
@@ -639,7 +607,7 @@ def test_provider_settings_reject_disabling_the_default_provider(tmp_path) -> No
     assert provider_id is not None
 
     with pytest.raises(ConfigError, match="select another default provider first"):
-        facade.update_provider_settings(provider_id, enabled=False)
+        facade.update_provider(provider_id, enabled=False)
 
     assert facade.provider(provider_id).enabled is True
 

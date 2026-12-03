@@ -28,7 +28,7 @@ They contain inherited, explicit and disabled reasoning defaults, embedded nativ
 summary options, an unsupported endpoint, and opaque metadata with legacy-looking
 keys. A template and an endpoint were edited after their baselines were recorded
 to represent user customizations. Tests verify provider payload semantics,
-preservation of customizations, rebasing of untouched bindings, atomic recovery
+preservation of customizations, endpoint ID mappings, atomic recovery
 and idempotence. The old template file is outside offline upgrade scope; the
 template reader backs it up and materializes the current catalog.
 No credentials are resolved and no user data is included.
@@ -39,7 +39,7 @@ unmodified provider manager and template store at `2f565af`. They contain a
 generation profile with effort and summary controls, a text-only profile, and
 an endpoint edited after its template binding was recorded. Both text field
 names, a fake inline credential and opaque metadata are included. Tests cover
-field relocation, profile retirement, binding ownership, startup recovery,
+field relocation, profile retirement, endpoint identity, startup recovery,
 backup restoration and idempotence. The schema 6 template catalog exercises
 the template reader's independent backup and materialization contract.
 

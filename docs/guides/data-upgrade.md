@@ -70,7 +70,7 @@ ouro-upgrade --home 'C:\data\ouro-home' --session-backend sqlite --task-backend 
 插件状态文件可独立确认删除，安装包、审计与插件私有数据保留。
 
 升级包含 `config/providers.json` 中旧端点能力与 reasoning 配置的转换。
-保留连接设置、凭据引用、原生请求映射、默认行为和用户自定义内容，并维护实例模板绑定所用的基线。
+保留连接设置、凭据引用、原生请求映射、默认行为、用户自定义内容和端点 ID 映射。
 reasoning.profile.text_field 转为端点的 reasoning_text_field，仅声明文本字段的空生成预设置为 null；
 思考生成映射与默认值保持原样。新旧文本字段同时存在时拒绝转换，不自行选择其一。
 不会自动添加摘要能力或刷新认证。旧 default_effort 与 default.effort 同时存在且不同时，

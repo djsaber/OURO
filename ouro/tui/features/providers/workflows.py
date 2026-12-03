@@ -5,7 +5,6 @@ from typing import cast
 
 from ouro.application.contracts.configuration import (
     ProviderEndpointView,
-    ProviderTemplateUpdateView,
     ProviderView,
 )
 from ouro.tui.features.providers.authentication import ProviderAuthenticationScreen
@@ -192,11 +191,11 @@ class ProviderConfigurationWorkflows:
                 await self._manage_provider_authentication(provider, menu=menu)
             elif selected == "edit":
                 await self._edit_provider(provider, menu=menu)
-            elif selected in {"update-template", "toggle"}:
-                if selected == "toggle":
-                    saved = await self._set_provider_enabled(provider, enabled=not provider.enabled)
-                else:
-                    saved = await self._update_provider_template(provider)
+            elif selected == "reset":
+                if await self._reset_provider(provider, menu=menu):
+                    await menu.pop_page_refreshed()
+            elif selected == "toggle":
+                saved = await self._set_provider_enabled(provider, enabled=not provider.enabled)
                 if saved is None:
                     return None
                 provider = saved
@@ -280,26 +279,21 @@ class ProviderConfigurationWorkflows:
             markup=False,
         )
 
-    async def _update_provider_template(
-        self,
-        provider: ProviderView,
-    ) -> ProviderView | None:
+    async def _reset_provider(self, provider: ProviderView, *, menu: ChoiceScreen) -> bool:
+        screen = ConfirmationScreen(
+            title="RESET PROVIDER",
+            message=f"Reset {provider.display_name} to defaults and remove custom endpoints?",
+            confirm_label="Reset",
+        )
+        if not ConfirmationScreen.confirmed(await menu.open_child(screen)):
+            return False
         try:
-            catalog = await self._ui.controller().update_provider_template(provider.provider_id)
+            await self._ui.controller().reset_provider(provider.provider_id)
         except Exception as exc:  # noqa: BLE001 - configuration errors are user-visible.
-            self._ui.notify_error(exc, title="Could not update the provider preset")
-            return None
-        updated = next(
-            item for item in catalog.providers if item.provider_id == provider.provider_id
-        )
-        report = catalog.template_update
-        if report is None:
-            self._ui.notify_error(f"There is no preset to update for {provider.display_name}.")
-            return None
-        self._ui.notify(
-            _provider_template_update_notice(report, theme=self._ui.theme()), markup=False
-        )
-        return updated
+            self._ui.notify_error(exc, title="Could not reset the provider")
+            return False
+        self._ui.notify("Provider reset.")
+        return True
 
     async def _set_provider_enabled(
         self,
@@ -707,14 +701,8 @@ def _provider_management_choices(
         choices.append(
             Choice("service-notice", "Service limits", description=provider.notice, disabled=True)
         )
-    if provider.template_id is not None:
-        choices.append(
-            Choice(
-                "update-template",
-                "Update",
-                trailing="Apply latest preset",
-            )
-        )
+    if provider.template_origin == "inline":
+        choices.append(Choice("reset", "Reset", destructive=True))
     choices.extend(
         (
             Choice("endpoints", "Endpoints"),
@@ -733,25 +721,6 @@ def _provider_management_choices(
         )
     )
     return tuple(choices)
-
-
-def _provider_template_update_notice(
-    update: ProviderTemplateUpdateView,
-    *,
-    theme: TuiTheme = DEFAULT_TUI_THEME,
-) -> str:
-    changes = (
-        f"{len(update.added_endpoints)} added",
-        f"{len(update.updated_endpoints)} updated",
-        f"{len(update.removed_endpoints)} deleted",
-        f"{len(update.preserved_endpoints)} preserved",
-        f"{len(update.conflicted_endpoints)} conflicts",
-    )
-    status = "Updated" if update.changed else "No changes to"
-    details = theme.inline_separator.join(changes)
-    return (
-        f"{status} preset {update.template_id} (version {update.to_revision}). Endpoints: {details}"
-    )
 
 
 def _endpoint_choice(
