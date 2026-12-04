@@ -47,7 +47,7 @@ from ouro.application.inputs.requests import (
     UserInputRequest,
     queued_run,
 )
-from ouro.application.inputs.skills import SkillActivationService
+from ouro.application.inputs.skills import SkillActivationService, SkillCatalogResolver
 from ouro.application.inputs.source_history import freeze_source_history, prepend_source_history
 from ouro.application.models.catalog import (
     FixedRuntimeAdapterCatalog,
@@ -215,7 +215,7 @@ class RuntimeService:
         turn_policies: TurnPolicyRegistry | None = None,
         queued_input_config: QueuedInputConfig | None = None,
         skills: tuple[SkillMetadata, ...] = (),
-        skill_catalog_resolver: Callable[[], tuple[SkillMetadata, ...]] | None = None,
+        skill_catalog_resolver: SkillCatalogResolver | None = None,
         resources: ResourceService | None = None,
         usage_service: UsageService | None = None,
         default_workspace: str | Path | None = None,
@@ -819,7 +819,10 @@ class RuntimeService:
         finally:
             lease.close()
 
-    async def refresh_skills(self, skills: tuple[SkillMetadata, ...] | None = None) -> None:
+    async def refresh_skills(
+        self,
+        skills: tuple[SkillMetadata, ...] | SkillCatalogResolver | None = None,
+    ) -> None:
         """Resolve and publish directory skills at a use boundary, without polling."""
 
         await self.skill_activations.refresh(self._host.catalog, skills)
@@ -828,14 +831,17 @@ class RuntimeService:
         """Return current directory and active plugin skills for one Host query."""
 
         await self.refresh_skills()
+        return await self.published_skills()
+
+    async def published_skills(self) -> tuple[SkillMetadata, ...]:
+        """Read published metadata after reconciling plugin intent."""
         await self._host.synchronize()
-        if self._host.catalog is None:
-            return self.skill_activations.list_for_host(self.skill_activations.base_skills)
-        lease = self._host.catalog.snapshot()
-        try:
-            return self.skill_activations.list_for_host(lease.skills)
-        finally:
-            lease.close()
+        if self._host.catalog is not None:
+            return self._host.catalog.catalog().skills
+        return tuple(
+            skill.model_copy(deep=True)
+            for skill in sorted(self.skill_activations.base_skills, key=lambda item: item.name)
+        )
 
     def pending_user_inputs(self, session_id: str) -> tuple[QueuedUserInputView, ...]:
         """Return direct user inputs queued for this Session."""

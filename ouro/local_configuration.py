@@ -35,7 +35,8 @@ from ouro.core.errors import ConfigError
 from ouro.core.run_budget import RunBudgetPolicy
 from ouro.core.tools import PermissionMode
 from ouro.mcp import MCPConfigStore
-from ouro.skills import SkillManager, SkillMetadata, discover_skill_catalog
+from ouro.skills import SkillManager, SkillMetadata
+from ouro.skills.context import SkillDirectory
 
 AdapterBuilder = Callable[[ProviderRuntimeOptions], RuntimeAdapter]
 
@@ -77,7 +78,7 @@ class RuntimeConfigurationResolver:
     def __init__(self, root: str | Path | None = None) -> None:
         self._providers = ProviderConfigManager(root)
         self.root = self._providers.root
-        self._workspace = Path.cwd()
+        self.skills = SkillDirectory(self.root.expanduser().resolve(), Path.cwd().resolve())
         self._prompts = PromptConfigManager(self.root)
         self.settings = RuntimeSettingsResolver(self.root)
 
@@ -104,11 +105,6 @@ class RuntimeConfigurationResolver:
             queued_inputs=settings.queued_inputs,
             skills=self.skills(),
         )
-
-    def skills(self) -> tuple[SkillMetadata, ...]:
-        """Discover the current directory entries and source policy on demand."""
-
-        return tuple(discover_skill_catalog(home=self.root, cwd=self._workspace).skills)
 
     def prompt_context(self, *, system_prompt: str | None = None) -> PromptContext:
         prompts = self._prompts.snapshot().config

@@ -18,35 +18,35 @@ from ouro.skills import SkillMetadata, load_skill_from_metadata
 if TYPE_CHECKING:
     from ouro.application.runtime.extensions import RuntimeExtensions
 
+type SkillCatalogResolver = Callable[[], tuple[SkillMetadata, ...]]
+
 
 class SkillActivationService:
-    """Resolve user selections and capture their current documents as accepted input."""
+    """Publish directory metadata and capture selected documents as accepted user input."""
 
     def __init__(
         self,
         skills: tuple[SkillMetadata, ...] = (),
-        resolver: Callable[[], tuple[SkillMetadata, ...]] | None = None,
+        resolver: SkillCatalogResolver | None = None,
     ) -> None:
         self.base_skills = tuple(item.model_copy(deep=True) for item in skills)
         self.resolver = resolver
         self._refresh_lock = asyncio.Lock()
 
     async def refresh(
-        self, extensions: RuntimeExtensions | None, skills: tuple[SkillMetadata, ...] | None = None
+        self,
+        extensions: RuntimeExtensions | None,
+        skills: tuple[SkillMetadata, ...] | SkillCatalogResolver | None = None,
     ) -> None:
+        source = self.resolver if skills is None else skills
+        if source is None:
+            return
         async with self._refresh_lock:
-            if skills is None:
-                if self.resolver is None:
-                    return
-                skills = await run_blocking(self.resolver)
+            entries = await run_blocking(source) if callable(source) else source
             if extensions is not None:
-                await extensions.replace_base_skills(skills)
-            self.base_skills = tuple(item.model_copy(deep=True) for item in skills)
-
-    def list_for_host(self, skills: Sequence[SkillMetadata]) -> tuple[SkillMetadata, ...]:
-        return tuple(
-            skill.model_copy(deep=True) for skill in sorted(skills, key=lambda item: item.name)
-        )
+                await extensions.replace_base_skills(entries)
+            if entries != self.base_skills:
+                self.base_skills = tuple(item.model_copy(deep=True) for item in entries)
 
     def resolve_user_activation(
         self,
@@ -114,4 +114,4 @@ def compacted_skill_messages(
     ]
 
 
-__all__ = ["SkillActivationService", "compacted_skill_messages"]
+__all__ = ["SkillActivationService", "SkillCatalogResolver", "compacted_skill_messages"]

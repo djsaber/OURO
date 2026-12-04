@@ -755,18 +755,52 @@ class ConfigurationWorkflows:
         switch: bool = False,
     ) -> None:
         revision = menu.page_revision if menu is not None else None
+        skills: dict[str, SkillView] = {}
 
         async def refresh_skills() -> tuple[Choice, ...] | None:
+            nonlocal skills
             try:
                 with self._ui.loading(None):
                     refreshed = await self._ui.controller().skill_catalog()
             except Exception as exc:  # noqa: BLE001
                 self._ui.notify_error(exc, title="Could not load skills")
                 return None
-            return _skill_choices(refreshed.skills, theme=self._ui.theme())
+            skills = {skill.name: skill for skill in refreshed.skills}
+            return _skill_choices(skills.values(), theme=self._ui.theme())
 
         async def select_skill(name: str) -> None:
-            await self._manage_skill(name, menu=skill_menu)
+            skill = skills.get(name)
+            if skill is None:
+                return
+            plugin_id = _plugin_skill_owner(skill)
+            if plugin_id is not None:
+                await self._manage_plugin(plugin_id, skill_menu)
+                return
+
+            async def toggle(selected: str) -> tuple[Choice, ...] | None:
+                revision = skill_menu.page_revision
+                enabled = selected == "enable"
+                try:
+                    await self._ui.controller().set_skill_enabled(name, enabled=enabled)
+                except Exception as exc:  # noqa: BLE001
+                    self._ui.notify_error(exc, title="Could not change the skill status")
+                    return None
+                if not skill_menu.is_attached or skill_menu.page_revision != revision:
+                    return None
+                updated = skill.model_copy(update={"enabled": enabled})
+                skills[name] = updated
+                skill_menu.update_parent_choices(
+                    _skill_choices(skills.values(), theme=self._ui.theme()), initial_value=name
+                )
+                return _skill_management_choices(updated)
+
+            skill_menu.push_page(
+                title=f"SKILL{self._ui.theme().inline_separator}{name}",
+                description=f"{skill.description}\n\n{skill.location}",
+                placeholder=None,
+                choices=_skill_management_choices(skill),
+                on_select=toggle,
+            )
 
         choices = await refresh_skills()
         if choices is None:
@@ -783,87 +817,6 @@ class ConfigurationWorkflows:
             choices=choices,
             on_select=select_skill,
             on_refresh=refresh_skills,
-        )
-
-    async def _manage_skill(
-        self,
-        name: str,
-        *,
-        menu: ChoiceScreen,
-    ) -> None:
-        try:
-            with self._ui.loading(None):
-                catalog = await self._ui.controller().skill_catalog()
-            skill = next(
-                (item for item in catalog.skills if item.name == name),
-                None,
-            )
-        except Exception as exc:  # noqa: BLE001
-            self._ui.notify_error(exc, title="Could not load skills")
-            return
-        if skill is None:
-            self._ui.notify_error(f"Skill not found: {name}")
-            return
-        plugin_id = _plugin_skill_owner(skill)
-        if plugin_id is not None:
-            await self._manage_plugin(plugin_id, menu)
-            return
-
-        actions = _skill_management_choices(skill)
-
-        async def refresh_skill_actions() -> tuple[Choice, ...] | None:
-            nonlocal skill
-            try:
-                with self._ui.loading(None):
-                    catalog = await self._ui.controller().skill_catalog()
-            except Exception as exc:  # noqa: BLE001
-                self._ui.notify_error(exc, title="Could not load skills")
-                return None
-            refreshed = next(
-                (item for item in catalog.skills if item.name == name),
-                None,
-            )
-            if refreshed is None:
-                return ()
-            skill = refreshed
-            return _skill_management_choices(skill)
-
-        async def select_action(selected: str) -> tuple[Choice, ...] | None:
-            nonlocal skill
-            if selected in {"enable", "disable"}:
-                if not await self._set_skill_enabled(
-                    name,
-                    enabled=selected == "enable",
-                ):
-                    return None
-                with self._ui.loading(None):
-                    catalog = await self._ui.controller().skill_catalog()
-                refreshed = next(
-                    (item for item in catalog.skills if item.name == name),
-                    None,
-                )
-                if refreshed is None:
-                    self._ui.notify_error(f"The skill {name} is no longer listed.")
-                    return None
-                skill = refreshed
-                menu.update_parent_choices(
-                    _skill_choices(catalog.skills, theme=self._ui.theme()),
-                    initial_value=name,
-                )
-                return _skill_management_choices(skill)
-            elif selected == "update":
-                await self._update_skill(name)
-            elif selected == "remove":
-                await self._remove_skill(name, menu=menu)
-            return None
-
-        menu.push_page(
-            title=f"SKILL{self._ui.theme().inline_separator}{name}",
-            description=f"{skill.description}\n\n{skill.location}",
-            placeholder=None,
-            choices=actions,
-            on_select=select_action,
-            on_refresh=refresh_skill_actions,
         )
 
     async def install_skill(self, *, menu: ChoiceScreen) -> None:
@@ -883,47 +836,6 @@ class ConfigurationWorkflows:
         names = ", ".join(item.name for item in result.skills)
         self._ui.notify(
             f"Installed skills: {names}" if names else "No skills were installed.", markup=False
-        )
-
-    async def _set_skill_enabled(self, name: str, *, enabled: bool) -> bool:
-        try:
-            await self._ui.controller().set_skill_enabled(name, enabled=enabled)
-        except Exception as exc:  # noqa: BLE001
-            self._ui.notify_error(exc, title="Could not change the skill status")
-            return False
-        return True
-
-    async def _update_skill(self, name: str) -> None:
-        try:
-            with self._ui.loading("update"):
-                await self._ui.controller().update_skill(name)
-        except Exception as exc:  # noqa: BLE001
-            self._ui.notify_error(exc, title="Could not update the skill")
-            return
-        self._ui.notify(f"Updated {name}. Restart OURO to use the updated skill.", markup=False)
-
-    async def _remove_skill(
-        self,
-        name: str,
-        *,
-        menu: ChoiceScreen,
-    ) -> None:
-        screen = ConfirmationScreen(
-            title="DELETE SKILL",
-            message=f"Delete the skill {name}? The change takes effect when OURO restarts.",
-            confirm_label="Delete",
-        )
-        selected = await menu.open_child(screen)
-        if not ConfirmationScreen.confirmed(selected):
-            return
-        try:
-            with self._ui.loading("remove"):
-                await self._ui.controller().remove_skill(name)
-        except Exception as exc:  # noqa: BLE001
-            self._ui.notify_error(exc, title="Could not delete the skill")
-            return
-        self._ui.notify(
-            f"Deleted the skill {name}. Restart OURO to apply the change.", markup=False
         )
 
 
@@ -1114,6 +1026,8 @@ def _skill_management_choices(skill: SkillView) -> tuple[Choice, ...]:
 
 
 def _plugin_skill_owner(skill: SkillView) -> str | None:
+    if skill.source != "plugin":
+        return None
     ouro = skill.extensions.get("ouro")
     if not isinstance(ouro, dict):
         return None

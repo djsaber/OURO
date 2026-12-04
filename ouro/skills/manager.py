@@ -17,7 +17,7 @@ from ouro.config.skills import (
     SkillInstallScope,
 )
 from ouro.core.errors import SkillManagementError
-from ouro.skills.context import discover_skill_catalog
+from ouro.skills.context import SkillDirectory, discover_skill_catalog
 from ouro.skills.loader import SkillLoader
 from ouro.skills.models import SkillCatalog, SkillDiagnostic, SkillMetadata
 from ouro.skills.parser import SkillDocumentParser
@@ -80,6 +80,10 @@ class SkillManager:
         self.home = self.config.root.expanduser().resolve()
         self.cwd = (Path(cwd) if cwd is not None else Path.cwd()).expanduser().resolve()
         self.parser = SkillDocumentParser()
+
+    @property
+    def directory(self) -> SkillDirectory:
+        return SkillDirectory(self.home, self.cwd)
 
     def catalog(self, *, include_disabled: bool = False) -> SkillCatalog:
         return discover_skill_catalog(
@@ -210,9 +214,9 @@ class SkillManager:
     def set_enabled_with_previous(
         self, name: str, *, enabled: bool
     ) -> tuple[SkillManagementResult, bool]:
-        catalog = self.catalog(include_disabled=True)
-        metadata = catalog.by_name().get(name)
-        if metadata is None and name not in self.config.snapshot().config.installed:
+        directory = self.directory.inspect(include_disabled=True)
+        metadata = next((item for item in directory.catalog.skills if item.name == name), None)
+        if metadata is None and name not in directory.config.installed:
             raise SkillManagementError(f"skill not found: {name}")
         previous = self.config.exchange_enabled(name, enabled=enabled)
         skills: tuple[ManagedSkillResult, ...] = ()

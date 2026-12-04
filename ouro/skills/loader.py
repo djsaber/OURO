@@ -49,7 +49,7 @@ class SkillLoader:
         return tuple(self._diagnostics)
 
     def load_catalog(self) -> SkillCatalog:
-        discovered: dict[str, SkillMetadata] = {}
+        candidates: dict[str, list[SkillMetadata]] = {}
         self._diagnostics = []
         for location in self._skill_paths():
             result = self.parser.parse(
@@ -59,27 +59,29 @@ class SkillLoader:
                 metadata_only=True,
             )
             self._diagnostics.extend(result.diagnostics)
-            if result.skill is None:
-                continue
-            metadata = result.skill.metadata
-            existing = discovered.get(metadata.name)
-            if existing is not None:
+            if result.skill is not None:
+                metadata = result.skill.metadata
+                candidates.setdefault(metadata.name, []).append(metadata)
+
+        discovered: list[SkillMetadata] = []
+        for name, matches in sorted(candidates.items()):
+            if len(matches) > 1:
+                # Directory aliases follow the precedence of their canonical manifests.
+                matches.sort(
+                    key=lambda item: (len(Path(item.location).parts), item.location.casefold())
+                )
+            winner = matches[0]
+            discovered.append(winner)
+            for shadowed in matches[1:]:
                 self._diagnostics.append(
                     SkillDiagnostic(
                         code="duplicate_name",
-                        message=(
-                            f"skill {metadata.name!r} at {metadata.location} is shadowed by "
-                            f"{existing.location} within the same root"
-                        ),
-                        path=metadata.location,
+                        message=f"skill {name!r} at {shadowed.location} is shadowed by "
+                        f"{winner.location} within the same root",
+                        path=shadowed.location,
                     )
                 )
-                continue
-            discovered[metadata.name] = metadata
-        return SkillCatalog(
-            skills=sorted(discovered.values(), key=lambda item: item.name),
-            diagnostics=list(self._diagnostics),
-        )
+        return SkillCatalog(skills=discovered, diagnostics=list(self._diagnostics))
 
     def load_metadata(self) -> list[SkillMetadata]:
         return self.load_catalog().skills
@@ -91,7 +93,7 @@ class SkillLoader:
         return load_skill_from_metadata(metadata)
 
     def _skill_paths(self) -> list[Path]:
-        if not self.root.exists() or not self.root.is_dir():
+        if not self.root.is_dir():
             return []
         direct = self.root / "SKILL.md"
         if direct.is_file():
@@ -133,15 +135,15 @@ class SkillLoader:
                 continue
             next_directories: list[Path] = []
             for child in children:
-                if not child.is_dir() or child.name in _SKIP_DIRECTORIES:
+                if child.name in _SKIP_DIRECTORIES or not child.info.is_dir():
                     continue
                 manifest = child / "SKILL.md"
                 if manifest.is_file():
-                    found.append(manifest.resolve())
+                    found.append(manifest)
                 elif depth < self.max_depth:
                     next_directories.append(child)
             stack.extend((child, depth + 1) for child in reversed(next_directories))
-        return sorted(found, key=lambda path: (len(path.parts), str(path).casefold()))
+        return found
 
 
 def load_skill_from_metadata(

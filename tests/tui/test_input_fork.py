@@ -13,7 +13,7 @@ from ouro.core.input_content import (
 from ouro.tui.app import OuroTuiApp
 from ouro.tui.composer.input import Composer
 from tests.application.test_skill_activations import CapturingProvider
-from tests.tui.helpers import run_ready_app, wait_for_workers
+from tests.tui.helpers import run_ready_app, wait_for_observed_status, wait_for_worker_group
 from tests.tui.test_history_commands import application_at
 
 
@@ -76,7 +76,6 @@ async def test_fork_and_edit_restore_complete_input_without_reupload(
         ]
         assert [item.value for item in app._fork_arguments()] == ["full", "#1", "#2"]
         await app._fork_session("#2").wait()
-        await pilot.pause()
         branch_id = app._controller.session_id
         assert branch_id != session.session_id
         composer = app.query_one(Composer)
@@ -95,9 +94,11 @@ async def test_fork_and_edit_restore_complete_input_without_reupload(
         runtime.sessions.trash(session.session_id)
 
         for attempt in range(3):
+            calls_before = len(provider.calls)
             await pilot.press("enter")
-            await wait_for_workers(app, [w for w in app.workers if w.group == "run"], timeout=10)
-            await pilot.pause()
+            await wait_for_worker_group(app, pilot, group="run")
+            await wait_for_observed_status(pilot, status="completed")
+            assert len(provider.calls) == calls_before + 1
             sent = "\n".join(m.text_content for m in provider.calls[-1])
             for path in upload_paths:
                 assert (
@@ -117,7 +118,6 @@ async def test_fork_and_edit_restore_complete_input_without_reupload(
             )
             if attempt < 2:
                 await app._edit_message("#2")
-                await pilot.pause()
                 assert composer.input_content == original
                 assert "Edit Message" in composer.text
                 assert len(runtime.store.load_session(branch_id).messages) == len(before)

@@ -22,9 +22,11 @@ from ouro.application.contracts.configuration import (
     ProviderView,
     QueuedInputConfigView,
     RunBudgetConfigView,
+    SkillCatalogView,
     SkillDiagnosticView,
     SkillManagementView,
     SkillPolicyView,
+    SkillRootView,
     SkillSourcePolicyView,
     SkillView,
     ToolExecutionConfigView,
@@ -49,6 +51,7 @@ from ouro.core.errors import CredentialError
 from ouro.core.run_budget import RunBudgetPolicy
 from ouro.mcp import MCPServerConfig, mcp_config_to_public_dict
 from ouro.skills import LoadedSkill, SkillDiagnostic, SkillManagementResult, SkillMetadata
+from ouro.skills.context import DirectorySkillCatalog, SkillRoot
 
 
 def configuration_change(
@@ -264,6 +267,35 @@ def skill_policy_view(
 
 def managed_skill_view(name: str, record: Any) -> ManagedSkillView:
     return ManagedSkillView(name=name, **record.model_dump())
+
+
+def skill_root_view(root: SkillRoot) -> SkillRootView:
+    return SkillRootView(
+        path=str(root.path),
+        source=root.source,
+        source_id=root.source_id,
+        origin=root.origin,
+        enabled=root.enabled,
+        exists=root.path.exists(),
+    )
+
+
+def skill_catalog_view(
+    directory: DirectorySkillCatalog, effective: tuple[SkillMetadata, ...] = ()
+) -> SkillCatalogView:
+    configured = directory.catalog.by_name()
+    skills = configured | {skill.name: skill for skill in effective}
+    installed = {
+        name: record for name, record in directory.config.installed.items() if name in configured
+    }
+    return SkillCatalogView(
+        roots=[skill_root_view(root) for root in directory.roots],
+        skills=[
+            skill_view(skill, installed=installed if skill.source != "plugin" else None)
+            for skill in sorted(skills.values(), key=lambda item: item.name)
+        ],
+        diagnostics=[skill_diagnostic_view(item) for item in directory.catalog.diagnostics],
+    )
 
 
 def skill_view(

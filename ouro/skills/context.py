@@ -31,6 +31,29 @@ class SkillRoot:
         return f"{self.origin}.{self.source}"
 
 
+@dataclass(frozen=True)
+class SkillDirectory:
+    """The directory source bound to a local Host."""
+
+    home: Path
+    cwd: Path
+
+    def __call__(self) -> tuple[SkillMetadata, ...]:
+        return tuple(discover_skill_catalog(home=self.home, cwd=self.cwd).skills)
+
+    def inspect(self, *, include_disabled: bool) -> DirectorySkillCatalog:
+        config = SkillConfigManager(self.home).snapshot().config
+        roots = default_skill_roots(home=self.home, cwd=self.cwd, config=config)
+        return DirectorySkillCatalog(roots, config, _scan(roots, config, include_disabled))
+
+
+@dataclass(frozen=True)
+class DirectorySkillCatalog:
+    roots: list[SkillRoot]
+    config: SkillConfig
+    catalog: SkillCatalog
+
+
 def discover_skill_catalog(
     *,
     home: str | Path | None = None,
@@ -48,6 +71,10 @@ def discover_skill_catalog(
         user_home=user_home,
         config=config,
     )
+    return _scan(roots, config, include_disabled)
+
+
+def _scan(roots: list[SkillRoot], config: SkillConfig, include_disabled: bool) -> SkillCatalog:
     return skill_catalog_from_roots(
         roots,
         disabled=config.disabled,
@@ -124,7 +151,7 @@ def default_skill_roots(
     config: SkillConfig | None = None,
 ) -> list[SkillRoot]:
     ouro_home = _ouro_home(home)
-    workspace = Path(cwd) if cwd is not None else Path.cwd()
+    workspace = Path(cwd).expanduser() if cwd is not None else Path.cwd()
     profile_home = (
         (Path(user_home) if user_home is not None else Path.home()).expanduser().resolve()
     )
@@ -137,7 +164,7 @@ def default_skill_roots(
         _native_root(profile_home / ".codex" / "skills", "user", "codex", config),
         _native_root(ouro_home / "skills", "user", "ouro", config),
     ]
-    user_paths = {root.path.resolve() for root in user_roots}
+    user_paths = {root.path for root in user_roots}
     user_paths.add((Path.home() / ".ouro" / "skills").resolve())
 
     workspace_roots = [
@@ -149,7 +176,7 @@ def default_skill_roots(
     ]
     # User directories retain their scope even when cwd exposes them as workspace roots.
     # This also keeps a custom OURO home from rediscovering ~/.ouro/skills.
-    workspace_roots = [root for root in workspace_roots if root.path.resolve() not in user_paths]
+    workspace_roots = [root for root in workspace_roots if root.path not in user_paths]
 
     for item in config.paths:
         base = workspace if item.source == "workspace" else ouro_home
@@ -157,7 +184,7 @@ def default_skill_roots(
         if not path.is_absolute():
             path = base / path
         root = SkillRoot(
-            path,
+            path.resolve(),
             item.source,
             "configured",
             enabled=config.enabled and item.enabled,
@@ -166,7 +193,12 @@ def default_skill_roots(
             workspace_roots.append(root)
         else:
             user_roots.append(root)
-    return _dedupe_roots([*user_roots, *workspace_roots])
+    # Later declarations take precedence, including their position in the scan order.
+    roots: dict[Path, SkillRoot] = {}
+    for root in (*user_roots, *workspace_roots):
+        roots.pop(root.path, None)
+        roots[root.path] = root
+    return list(roots.values())
 
 
 def _ouro_home(home: str | Path | None) -> Path:
@@ -176,26 +208,6 @@ def _ouro_home(home: str | Path | None) -> Path:
         .expanduser()
         .resolve()
     )
-
-
-def _dedupe_roots(candidates: list[SkillRoot]) -> list[SkillRoot]:
-    roots: list[SkillRoot] = []
-    positions: dict[Path, int] = {}
-    for candidate in candidates:
-        resolved = candidate.path.expanduser().resolve()
-        normalized = SkillRoot(
-            resolved,
-            candidate.source,
-            candidate.origin,
-            enabled=candidate.enabled,
-        )
-        previous = positions.get(resolved)
-        if previous is not None:
-            roots.pop(previous)
-            positions = {root.path: index for index, root in enumerate(roots)}
-        positions[resolved] = len(roots)
-        roots.append(normalized)
-    return roots
 
 
 def _native_root(
@@ -208,7 +220,7 @@ def _native_root(
     if source_id not in SKILL_DISCOVERY_SOURCE_IDS:
         raise ValueError(f"unsupported native skill source: {source_id}")
     return SkillRoot(
-        path,
+        path.resolve(),
         source,
         origin,
         enabled=config.enabled and source_id not in config.disabled_sources,

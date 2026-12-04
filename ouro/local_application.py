@@ -12,9 +12,11 @@ from ouro.application.agents.definitions import AgentDefinitionService
 from ouro.application.agents.service import AgentService
 from ouro.application.configuration.facade import ConfigurationFacade
 from ouro.application.configuration.live import LiveConfigurationService
+from ouro.application.configuration.views import skill_catalog_view
 from ouro.application.contracts.base import ApplicationStartupReport, Diagnostic
-from ouro.application.contracts.configuration import MCPRuntimeServerView
+from ouro.application.contracts.configuration import MCPRuntimeServerView, SkillCatalogView
 from ouro.application.events import RuntimeEventSink
+from ouro.application.inputs.skills import SkillCatalogResolver
 from ouro.application.models.generation import ModelGenerationService
 from ouro.application.plugins.service import PluginService
 from ouro.application.provider_auth.service import ProviderAuthService
@@ -84,6 +86,7 @@ from ouro.sessions.backends.files.store import LocalSessionStore
 from ouro.sessions.backends.sqlite.store import SQLiteSessionStore
 from ouro.sessions.portable import SessionTransferStore
 from ouro.skills import SkillMetadata
+from ouro.skills.context import DirectorySkillCatalog
 from ouro.tools import ToolRegistry, builtin_tools
 
 if TYPE_CHECKING:
@@ -187,13 +190,16 @@ class LocalApplication:
         return self._startup_report
 
     def configuration_changes(self, configuration: ConfigurationFacade) -> LiveConfigurationService:
+        source = self.runtime.skill_activations.resolver
+        if source is None:
+            source = configuration.skills.directory
         return LiveConfigurationService(
             configuration,
             mcp_edit_lock=self._mcp_edit_lock,
             skill_edit_lock=self._skill_edit_lock,
             reconcile_mcp=self.mcp.reconcile_config,
-            refresh_skills=self.refresh_skills,
-            available_skills=self.runtime.available_skills,
+            refresh_skills=partial(self.refresh_skills, source),
+            available_skills=self.runtime.published_skills,
         )
 
     def transfer_data(self, request: DataTransferRequest) -> DataTransferResult:
@@ -397,8 +403,10 @@ class LocalApplication:
     async def refresh_mcp_server_tools(self, server_id: str) -> MCPRuntimeServerView:
         return _mcp_runtime_server_view(await self.mcp.refresh_server_tools(server_id))
 
-    async def refresh_skills(self, skills: tuple[SkillMetadata, ...]) -> None:
-        """Publish a new Host Skill baseline for subsequent Runs."""
+    async def refresh_skills(
+        self, skills: tuple[SkillMetadata, ...] | SkillCatalogResolver
+    ) -> None:
+        """Publish directory skills for subsequent catalog reads and model requests."""
 
         await self.runtime.refresh_skills(skills)
 
@@ -406,6 +414,25 @@ class LocalApplication:
         """Read current directory skills together with active plugin contributions."""
 
         return await self.runtime.available_skills()
+
+    async def skill_catalog(self, configuration: ConfigurationFacade) -> SkillCatalogView:
+        """Inspect configured and effective skills for a local management client."""
+        source = configuration.skills.directory
+        directory: DirectorySkillCatalog
+        if self.runtime.skill_activations.resolver == source:
+
+            def read_enabled() -> tuple[SkillMetadata, ...]:
+                nonlocal directory
+                directory = source.inspect(include_disabled=True)
+                return tuple(skill for skill in directory.catalog.skills if skill.enabled)
+
+            await self.refresh_skills(read_enabled)
+            effective = await self.runtime.published_skills()
+        else:
+            # An embedded Host may supply its own skills independently of these directories.
+            directory = await asyncio.to_thread(source.inspect, include_disabled=True)
+            effective = await self.available_skills()
+        return await asyncio.to_thread(skill_catalog_view, directory, effective)
 
     async def close(self) -> None:
         self._closed = True

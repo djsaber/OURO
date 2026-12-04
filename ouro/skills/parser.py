@@ -10,6 +10,8 @@ import yaml
 
 from ouro.skills.models import SkillDiagnostic, SkillMetadata, SkillOrigin, SkillSource
 
+_SAFE_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+
 _VALID_NAME = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 _FRONTMATTER_BOUNDARY = re.compile(r"^---[ \t]*$", re.MULTILINE)
 _STANDARD_FIELDS = {
@@ -59,7 +61,7 @@ class SkillDocumentParser:
                 diagnostics=(self._error("read_failed", str(exc), path),),
             )
 
-        extracted = self._extract_frontmatter(raw, path)
+        extracted = self._extract_frontmatter(raw)
         if extracted is None:
             return SkillParseResult(
                 skill=None,
@@ -177,7 +179,7 @@ class SkillDocumentParser:
                     break
         return "".join(lines)
 
-    def _extract_frontmatter(self, raw: str, path: Path) -> tuple[str, str] | None:
+    def _extract_frontmatter(self, raw: str) -> tuple[str, str] | None:
         normalized = raw.replace("\r\n", "\n").replace("\r", "\n")
         if not normalized.startswith("---"):
             return None
@@ -193,7 +195,7 @@ class SkillDocumentParser:
         path: Path,
     ) -> tuple[dict[str, Any] | None, list[SkillDiagnostic]]:
         try:
-            loaded = yaml.safe_load(text)
+            loaded = yaml.load(text, Loader=_SAFE_LOADER)
         except yaml.YAMLError as exc:
             return None, [self._error("invalid_yaml", str(exc), path)]
         if loaded is None:

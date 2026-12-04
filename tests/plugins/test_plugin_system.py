@@ -1230,13 +1230,17 @@ async def test_replacing_host_skills_publishes_new_catalog_and_preserves_old_lea
     with runtime.snapshot() as current:
         assert [skill.name for skill in current.skills] == ["reviewer"]
         assert current.catalog_id != old.catalog_id
+        assert current.tools is old.tools
+        assert "ouro.host/skills/reviewer" in current.catalog.owners
+        assert "ouro.host/skills/calendar" not in current.catalog.owners
     assert [skill.name for skill in old.skills] == ["calendar"]
+    assert "ouro.host/skills/calendar" in old.catalog.owners
     old.close()
     await runtime.close()
 
 
 @pytest.mark.asyncio
-async def test_replacing_host_skills_rejects_plugin_conflict_without_publication(
+async def test_host_skill_can_take_over_after_its_plugin_is_disabled_by_another_host(
     tmp_path,
 ) -> None:
     source = tmp_path / "skill-plugin"
@@ -1266,8 +1270,17 @@ async def test_replacing_host_skills_rejects_plugin_conflict_without_publication
     with runtime.snapshot() as current:
         assert current.catalog_id == before.catalog_id
         assert current.skills[0].description == "Plugin calendar."
-    before.close()
-    await runtime.close()
+    other, *_ = _runtime(tmp_path / "home")
+    try:
+        await other.start()
+        await other.disable("dev.ouro.echo")
+        await runtime.replace_base_skills((conflicting,))
+        assert runtime.catalog().skills == (conflicting,)
+        assert before.skills[0].description == "Plugin calendar."
+    finally:
+        before.close()
+        await other.close()
+        await runtime.close()
 
 
 @pytest.mark.asyncio

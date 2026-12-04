@@ -37,7 +37,7 @@ class LiveConfigurationService:
         mcp_edit_lock: asyncio.Lock,
         skill_edit_lock: asyncio.Lock,
         reconcile_mcp: Callable[[MCPServerConfig], Awaitable[object]],
-        refresh_skills: Callable[[tuple[SkillMetadata, ...]], Awaitable[None]],
+        refresh_skills: Callable[[], Awaitable[None]],
         available_skills: Callable[[], Awaitable[tuple[SkillMetadata, ...]]],
     ) -> None:
         self.configuration = configuration
@@ -132,7 +132,7 @@ class LiveConfigurationService:
             source_updates=updates,
         )
         try:
-            await self._refresh_runtime_skills()
+            await self._refresh_skills()
         except Exception:
             changed_sources = previous.config.disabled_sources ^ saved.config.disabled_sources
             changed_enabled = previous.config.enabled != saved.config.enabled
@@ -158,7 +158,7 @@ class LiveConfigurationService:
     ) -> SkillManagementView:
         async with self._skill_edit_lock:
             if any(
-                skill.name == name and _plugin_skill_owner(skill) is not None
+                skill.name == name and skill.source == "plugin"
                 for skill in await self._available_skills()
             ):
                 raise ConfigError(f"plugin skill {name!r} is managed through its owning plugin")
@@ -170,16 +170,12 @@ class LiveConfigurationService:
             manager.set_enabled_with_previous, name, enabled=enabled
         )
         try:
-            await self._refresh_runtime_skills()
+            await self._refresh_skills()
         except Exception:
             if previous != enabled:
                 await asyncio.to_thread(manager.config.exchange_enabled, name, enabled=previous)
             raise
         return skill_management_view(result)
-
-    async def _refresh_runtime_skills(self) -> None:
-        catalog = await asyncio.to_thread(self.configuration.skills.catalog)
-        await self._refresh_skills(tuple(catalog.skills))
 
 
 async def _finish_edit[T](edit: Coroutine[None, None, T]) -> T:
@@ -189,11 +185,3 @@ async def _finish_edit[T](edit: Coroutine[None, None, T]) -> T:
     if cancelled:
         raise asyncio.CancelledError
     return result
-
-
-def _plugin_skill_owner(skill: SkillMetadata) -> str | None:
-    ouro = skill.extensions.get("ouro")
-    if not isinstance(ouro, dict):
-        return None
-    plugin_id = ouro.get("plugin_id")
-    return plugin_id if isinstance(plugin_id, str) and plugin_id else None

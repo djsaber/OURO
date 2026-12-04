@@ -239,8 +239,11 @@ async def test_skill_menu_opens_live_plugin_details(
 
         catalog_started, release_catalog = asyncio.Event(), asyncio.Event()
         load_catalog = app._controller.skill_catalog
+        reads = 0
 
         async def held_catalog() -> SkillCatalogView:
+            nonlocal reads
+            reads += 1
             catalog_started.set()
             await release_catalog.wait()
             return await load_catalog()
@@ -264,6 +267,7 @@ async def test_skill_menu_opens_live_plugin_details(
         assert app.screen._choices[0].trailing == "TUI Skill • plugin"
         await pilot.press("enter")
         await _wait_for_screen(app, ChoiceScreen, title="PLUGIN • TUI Skill")
+        assert reads == 1
         assert any(c.value == "contribution:skills:calendar" for c in app.screen._choices)
         await choose_menu(pilot, "Disable")
         await _wait_until(
@@ -285,7 +289,8 @@ async def test_skill_disable_action_is_owned_by_skill_submenu(tmp_path: Path) ->
     skill_dir = tmp_path / "skills" / "demo"
     skill_dir.mkdir(parents=True)
     (skill_dir / "SKILL.md").write_text(
-        "---\nname: demo\ndescription: Demo skill.\n---\n\nUse the demo workflow.\n",
+        "---\nname: demo\ndescription: Demo skill.\nouro: {plugin_id: dev.example.demo}\n"
+        "---\n\nUse the demo workflow.\n",
         encoding="utf-8",
     )
     app = OuroTuiApp(home=tmp_path, application=_application(tmp_path))

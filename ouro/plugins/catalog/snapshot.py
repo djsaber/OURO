@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import threading
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from copy import copy
 from dataclasses import dataclass, replace
 from types import MappingProxyType
 
@@ -97,6 +98,10 @@ class ExtensionCatalogBase:
     skills: tuple[SkillMetadata, ...]
     session_controllers: dict[str, SessionController]
 
+    def __post_init__(self) -> None:
+        if len({skill.name for skill in self.skills}) != len(self.skills):
+            raise ValueError("Host baseline contains duplicate skill names")
+
     @classmethod
     def capture(
         cls,
@@ -114,10 +119,6 @@ class ExtensionCatalogBase:
         skills: Sequence[SkillMetadata] = (),
         session_controllers: SessionControllerRegistry | None = None,
     ) -> ExtensionCatalogBase:
-        captured_skills = tuple(skill.model_copy(deep=True) for skill in skills)
-        skill_names = [skill.name for skill in captured_skills]
-        if len(skill_names) != len(set(skill_names)):
-            raise ValueError("Host baseline contains duplicate skill names")
         return cls(
             tools=tools.snapshot(),
             tool_registry_revision=tools.revision,
@@ -130,7 +131,7 @@ class ExtensionCatalogBase:
             prompt_policies=(prompt_policies or PromptPolicyRegistry()).snapshot(),
             turn_policies=(turn_policies or TurnPolicyRegistry()).snapshot(),
             tool_policies=(tool_policies or ToolPolicyRegistry()).snapshot(),
-            skills=captured_skills,
+            skills=tuple(skill.model_copy(deep=True) for skill in skills),
             session_controllers=(session_controllers or SessionControllerRegistry()).snapshot(),
         )
 
@@ -153,20 +154,16 @@ class ExtensionCatalog:
         prompt_policies: PromptPolicyRegistry,
         turn_policies: TurnPolicyRegistry,
         tool_policies: ToolPolicyRegistry,
-        skills: Sequence[SkillMetadata],
+        skills: Iterable[SkillMetadata],
         session_controllers: SessionControllerRegistry,
         owners: Mapping[str, ContributionOwnerRecord],
         dependencies: Mapping[str, tuple[str, ...]] | None = None,
         tool_groups: Sequence[CatalogToolGroup] = (),
     ) -> None:
-        self.catalog_id = new_id("cat")
         self._generation_sources = tuple(generations)
         self._tool_groups = tuple(tool_groups)
         self._generations_by_plugin = {source.record.plugin_id: source for source in generations}
         self._dependencies = dict(dependencies or {})
-        self.generations = tuple(
-            source.record.model_copy(deep=True) for source in self._generation_sources
-        )
         self.tools = tools
         self.observers = observers
         self.request_providers = request_providers
@@ -179,8 +176,19 @@ class ExtensionCatalog:
         self.turn_policies = turn_policies
         self.tool_policies = tool_policies
         self.session_controllers = session_controllers
-        self._skills = tuple(skill.model_copy(deep=True) for skill in skills)
-        self.owners = MappingProxyType(dict(owners))
+        self._start_publication(skills, dict(owners))
+
+    def _start_publication(
+        self, skills: Iterable[SkillMetadata], owners: dict[str, ContributionOwnerRecord]
+    ) -> None:
+        self.catalog_id = new_id("cat")
+        self.generations = tuple(
+            source.record.model_copy(deep=True) for source in self._generation_sources
+        )
+        self._skills = tuple(
+            skill.model_copy(deep=True) for skill in sorted(skills, key=lambda item: item.name)
+        )
+        self.owners = MappingProxyType(owners)
         self._lease_count = 0
         self._lock = threading.Lock()
 
@@ -212,6 +220,30 @@ class ExtensionCatalog:
             dependencies=self._dependencies,
             tool_groups=self._tool_groups,
         )
+
+    def with_base_skills(
+        self, previous: ExtensionCatalogBase, updated: ExtensionCatalogBase
+    ) -> ExtensionCatalog:
+        """Replace directory metadata while sharing the published executable registries."""
+        from ouro.plugins.contributions.inventory import publish_skills
+
+        skills = {skill.name: skill for skill in updated.skills}
+        for generation in self._generation_sources:
+            prepared = generation.contributions
+            try:
+                publish_skills(skills, prepared.owner.key, prepared.skills, generation.gate)
+            except ValueError as exc:
+                raise CatalogContributionError(generation.record.plugin_id, exc) from exc
+        owners = dict(self.owners)
+        for skill in previous.skills:
+            del owners[f"ouro.host/skills/{skill.name}"]
+        for skill in updated.skills:
+            identity = f"ouro.host/skills/{skill.name}"
+            owners[identity] = _host_owner(identity)
+        # Registries and generation bindings are frozen. Each publication owns its leases.
+        catalog = copy(self)
+        catalog._start_publication(skills.values(), owners)
+        return catalog
 
     def with_tool_groups(
         self, base: ExtensionCatalogBase, groups: Sequence[CatalogToolGroup]
@@ -504,7 +536,7 @@ def build_extension_catalog(
     tool_policies.restore(base.tool_policies)
     session_controllers = SessionControllerRegistry()
     session_controllers.restore(base.session_controllers)
-    skills = {skill.name: skill.model_copy(deep=True) for skill in base.skills}
+    skills = {skill.name: skill for skill in base.skills}
     owners = _base_owner_records(base)
     targets = CatalogProjectionTargets(
         tools=tools,
@@ -582,7 +614,7 @@ def build_extension_catalog(
         turn_policies=turn_policies,
         tool_policies=tool_policies,
         session_controllers=session_controllers,
-        skills=tuple(skills[name] for name in sorted(skills)),
+        skills=skills.values(),
         owners=owners,
         dependencies=dependencies,
         tool_groups=tool_groups,
@@ -615,15 +647,16 @@ def _base_owner_records(
             f"ouro.host/{kind}/{item.plugin_id}:{item.policy_id}" for item in policies
         )
     identities.extend(f"ouro.host/skills/{item.name}" for item in base.skills)
-    return {
-        identity: ContributionOwnerRecord(
-            canonical_identity=identity,
-            owner_id="ouro.host",
-            plugin_class="builtin",
-            plugin_id="ouro.host",
-            release_id=None,
-            package_digest=None,
-            generation_id=None,
-        )
-        for identity in identities
-    }
+    return {identity: _host_owner(identity) for identity in identities}
+
+
+def _host_owner(identity: str) -> ContributionOwnerRecord:
+    return ContributionOwnerRecord(
+        canonical_identity=identity,
+        owner_id="ouro.host",
+        plugin_class="builtin",
+        plugin_id="ouro.host",
+        release_id=None,
+        package_digest=None,
+        generation_id=None,
+    )

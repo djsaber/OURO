@@ -16,9 +16,11 @@ from ouro.application.configuration.views import (
     provider_view,
     queued_input_view,
     run_budget_view,
+    skill_catalog_view,
     skill_diagnostic_view,
     skill_management_view,
     skill_policy_view,
+    skill_root_view,
     skill_view,
     tool_execution_view,
 )
@@ -849,35 +851,22 @@ class ConfigurationFacade:
         return skill_policy_view(self.skills.config.snapshot(), change=change)
 
     def skill_catalog(self, *, include_disabled: bool = False) -> SkillCatalogView:
-        catalog = self.skills.catalog(include_disabled=include_disabled)
-        installed = self.skills.config.snapshot().config.installed
-        return SkillCatalogView(
-            roots=self.skill_roots(),
-            skills=[skill_view(skill, installed=installed) for skill in catalog.skills],
-            diagnostics=[skill_diagnostic_view(item) for item in catalog.diagnostics],
-        )
+        return skill_catalog_view(self.skills.directory.inspect(include_disabled=include_disabled))
 
     def skill_roots(self) -> list[SkillRootView]:
         return [
-            SkillRootView(
-                path=str(root.path),
-                source=root.source,
-                source_id=root.source_id,
-                origin=root.origin,
-                enabled=root.enabled,
-                exists=root.path.exists(),
-            )
+            skill_root_view(root)
             for root in default_skill_roots(home=self.skills.home, cwd=self.skills.cwd)
         ]
 
     def skill(self, name: str) -> LoadedSkillView:
-        catalog = self.skills.catalog(include_disabled=True)
-        metadata = next((item for item in catalog.skills if item.name == name), None)
+        directory = self.skills.directory.inspect(include_disabled=True)
+        metadata = next((item for item in directory.catalog.skills if item.name == name), None)
         if metadata is None:
             raise ConfigError(f"skill not found: {name}")
         return loaded_skill_view(
             load_skill_from_metadata(metadata),
-            installed=self.skills.config.snapshot().config.installed,
+            installed=directory.config.installed,
         )
 
     def skills_prompt(self) -> SkillsPromptView:

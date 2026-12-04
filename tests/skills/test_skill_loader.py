@@ -201,6 +201,20 @@ def test_loader_recurses_with_bounds_and_ignores_skill_json_as_a_manifest(tmp_pa
     assert [skill.name for skill in catalog.skills] == ["nested-skill"]
 
 
+def test_duplicate_name_uses_shallowest_manifest_then_path_order(tmp_path) -> None:
+    first = tmp_path / "beta" / "review"
+    others = [tmp_path / "alpha" / "nested" / "review", tmp_path / "zeta" / "review"]
+    for path in [*others, first]:
+        _write_skill(path, "review", "Review the changes.")
+
+    catalog = SkillLoader(tmp_path).load_catalog()
+
+    assert [skill.location for skill in catalog.skills] == [str(first / "SKILL.md")]
+    assert {item.path for item in catalog.diagnostics if item.code == "duplicate_name"} == {
+        str(path / "SKILL.md") for path in others
+    }
+
+
 def test_workspace_skill_deterministically_overrides_user_skill(tmp_path) -> None:
     user_root = tmp_path / "user"
     workspace_root = tmp_path / "workspace"
@@ -219,20 +233,18 @@ def test_workspace_skill_deterministically_overrides_user_skill(tmp_path) -> Non
     assert any(item.code == "shadowed_skill" for item in catalog.diagnostics)
 
 
-def test_central_config_controls_paths_and_disabled_skills(tmp_path) -> None:
+def test_central_config_controls_paths_and_disabled_skills(tmp_path, user_profile) -> None:
     home = tmp_path / "home"
-    workspace = tmp_path / "workspace"
-    workspace.mkdir()
-    external = home / "shared-skills"
     _write_skill(home / "skills" / "disabled-skill", "disabled-skill", "Disabled.")
-    _write_skill(external / "shared", "shared", "Shared skill.")
+    _write_skill(home / "shared-skills" / "shared", "shared", "Shared skill.")
+    _write_skill(user_profile / "workspace" / "extra" / "local", "local", "Local skill.")
     config_dir = home / "config"
     config_dir.mkdir(parents=True)
     (config_dir / "config.json").write_text(
         json.dumps(
             {
                 "skills": {
-                    "paths": ["shared-skills"],
+                    "paths": ["shared-skills", {"path": "extra", "source": "workspace"}],
                     "disabled": ["disabled-skill"],
                     "disabled_sources": ["claude.user", "claude.workspace"],
                 }
@@ -241,9 +253,12 @@ def test_central_config_controls_paths_and_disabled_skills(tmp_path) -> None:
         encoding="utf-8",
     )
 
-    skills = discover_available_skills(home=home, cwd=workspace)
+    skills = discover_available_skills(home=home, cwd="~/workspace")
 
-    assert [skill.name for skill in skills] == ["shared"]
+    assert [(skill.name, skill.source) for skill in skills] == [
+        ("local", "workspace"),
+        ("shared", "user"),
+    ]
 
 
 def test_scoped_sources_distinguish_ouro_from_other_hosts(tmp_path, user_profile) -> None:

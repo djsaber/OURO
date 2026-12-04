@@ -720,11 +720,7 @@ class PluginRuntimeResource:
 
         if self._closed:
             raise RuntimeError("plugin runtime is closed")
-        self._ensure_catalog()
-        with self._catalog_pointer_lock:
-            catalog = self._current_catalog
-            assert catalog is not None
-            return catalog
+        return self._ensure_catalog()
 
     @asynccontextmanager
     async def bind_driver(
@@ -863,25 +859,38 @@ class PluginRuntimeResource:
     async def replace_base_skills(self, skills: tuple[SkillMetadata, ...]) -> None:
         """Publish a new Host Skill baseline for future Catalog leases.
 
-        Existing leases retain their immutable Catalog. The candidate is fully
-        projected with the active plugin generations before the pointer moves,
-        so a Host/plugin Skill conflict cannot partially publish.
+        Check active plugin Skill contributions before moving the Catalog pointer.
+        Existing leases retain their metadata and executable bindings.
         """
 
+        if not self._closed and skills == self.base_skills:
+            return
+        try:
+            await self._publish_base_skills(skills)
+        except CatalogContributionError:
+            # Another Host may already have disabled the plugin that owns the name.
+            previous = self._current_catalog
+            await self.synchronize()
+            if self._current_catalog is previous:
+                raise
+            await self._publish_base_skills(skills)
+
+    async def _publish_base_skills(self, skills: tuple[SkillMetadata, ...]) -> None:
         async with self._mutation_lock:
             if self._closed:
                 raise RuntimeError("plugin runtime is closed")
             if skills == self.base_skills:
                 return
             candidate_skills = tuple(skill.model_copy(deep=True) for skill in skills)
-            current = self._ensure_catalog()
-            catalog_base = self._capture_catalog_base(skills=candidate_skills)
-            catalog = current.rebase(catalog_base)
-            self._publish_catalog(
-                catalog,
-                catalog_base=catalog_base,
-                base_skills=candidate_skills,
-            )
+            self._ensure_catalog()
+            with self._catalog_pointer_lock:
+                assert self._catalog_base is not None
+                assert self._current_catalog is not None
+                catalog_base = replace(self._catalog_base, skills=candidate_skills)
+                catalog = self._current_catalog.with_base_skills(self._catalog_base, catalog_base)
+                self._catalog_base = catalog_base
+                self.base_skills = candidate_skills
+                self._current_catalog = catalog
 
     async def _current_status(self, plugin_id: str) -> PluginStatus:
         state = await run_blocking(self.store.read_state)
@@ -1394,7 +1403,7 @@ class PluginRuntimeResource:
                 and self._catalog_base.tool_registry_revision == self.tools.revision
             ):
                 return current
-            catalog_base = self._capture_catalog_base(skills=self.base_skills)
+            catalog_base = self._capture_catalog_base()
             catalog = (
                 build_extension_catalog(catalog_base, ())
                 if current is None
@@ -1404,11 +1413,7 @@ class PluginRuntimeResource:
             self._current_catalog = catalog
             return catalog
 
-    def _capture_catalog_base(
-        self,
-        *,
-        skills: tuple[SkillMetadata, ...],
-    ) -> ExtensionCatalogBase:
+    def _capture_catalog_base(self) -> ExtensionCatalogBase:
         return ExtensionCatalogBase.capture(
             tools=self.tools,
             observers=self.observers,
@@ -1420,7 +1425,7 @@ class PluginRuntimeResource:
             prompt_policies=self.prompt_policies,
             turn_policies=self.turn_policies,
             tool_policies=self.tool_policies,
-            skills=skills,
+            skills=self.base_skills,
         )
 
     def _build_catalog(
@@ -1496,18 +1501,8 @@ class PluginRuntimeResource:
                 self._current_catalog = catalog
                 endpoint.commit(group_id, version)
 
-    def _publish_catalog(
-        self,
-        catalog: ExtensionCatalog,
-        *,
-        catalog_base: ExtensionCatalogBase | None = None,
-        base_skills: tuple[SkillMetadata, ...] | None = None,
-    ) -> None:
+    def _publish_catalog(self, catalog: ExtensionCatalog) -> None:
         with self._catalog_pointer_lock:
-            if catalog_base is not None:
-                self._catalog_base = catalog_base
-            if base_skills is not None:
-                self.base_skills = base_skills
             self._current_catalog = catalog
         if self._task_service is not None:
             self._task_service.notify_plugin_change()

@@ -18,6 +18,7 @@ from ouro.local_application import (
     build_local_services,
     open_local_agent_definitions,
 )
+from ouro.local_configuration import build_local_configuration
 from ouro.sessions.backends.files.index import LocalSessionIndex
 from ouro.sessions.backends.files.store import LocalSessionStore
 from ouro.sessions.backends.sqlite.store import SQLiteSessionStore
@@ -41,20 +42,51 @@ async def test_unbound_protocol_does_not_prevent_local_session_operations(tmp_pa
         assert result.message == "plugin provider runtime is unavailable"
 
 
-async def test_local_application_discovers_skills_after_startup(tmp_path):
+async def test_local_application_discovers_skills_after_startup(tmp_path, monkeypatch):
     async with LocalApplication.build(tmp_path) as application:
+
+        def reject_execution_lease(*args, **kwargs):
+            pytest.fail("Listing metadata acquired an execution lease")
+
+        monkeypatch.setattr(application.plugin_runtime, "snapshot", reject_execution_lease)
         assert await application.available_skills() == ()
         skill = tmp_path / "skills" / "writer" / "SKILL.md"
         skill.parent.mkdir(parents=True)
         skill.write_text(
             "---\nname: writer\ndescription: Write text.\n---\nWrite.\n", encoding="utf-8"
         )
-        assert [item.name for item in await application.available_skills()] == ["writer"]
+        (writer,) = await application.available_skills()
+        assert writer.name == "writer"
+        writer.metadata["consumer"] = "private"
         previous = application.plugin_runtime.catalog()
+        assert previous.skills[0].metadata == {}
         assert [item.name for item in await application.available_skills()] == ["writer"]
         assert application.plugin_runtime.catalog() is previous
         skill.unlink()
         assert await application.available_skills() == ()
+
+
+async def test_management_catalog_preserves_an_independently_bound_runtime(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    for name in ("runtime", "configured"):
+        manifest = tmp_path / name / ".ouro" / "skills" / name / "SKILL.md"
+        manifest.parent.mkdir(parents=True)
+        manifest.write_text(f"---\nname: {name}\ndescription: {name}.\n---\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path / "runtime")
+    async with LocalApplication.build(home) as application:
+        monkeypatch.chdir(tmp_path / "configured")
+        configuration = build_local_configuration(home)
+        await application.configuration_changes(configuration).set_skill_enabled(
+            "configured", enabled=False
+        )
+        assert [item.name for item in await application.runtime.published_skills()] == ["runtime"]
+
+        catalog = await application.skill_catalog(configuration)
+        assert [(item.name, item.enabled) for item in catalog.skills] == [
+            ("configured", False),
+            ("runtime", True),
+        ]
+        assert [item.name for item in await application.available_skills()] == ["runtime"]
 
 
 async def test_application_close_retries_failed_plugin_cleanup(tmp_path, monkeypatch):

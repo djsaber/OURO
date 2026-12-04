@@ -231,8 +231,11 @@ class RunDriverExecution:
         )
         return providers, resources.controller_ids
 
-    async def bind_decision(self, run: RunRecord, model_round: int) -> RunRecord:
+    async def _bind_model_decision(self, run: RunRecord, model_round: int) -> RunRecord:
         await self.refresh_skills()
+        return await self.bind_decision(run, model_round)
+
+    async def bind_decision(self, run: RunRecord, model_round: int) -> RunRecord:
         await self.host.synchronize()
         return await run_blocking(self._capture_decision, run=run, model_round=model_round)
 
@@ -312,7 +315,7 @@ class RunDriverExecution:
                 tool_definitions=lambda: self.tools_for_run(run.run_id).definitions(),
                 run_budget=self.delegation_budget(run.run_id) or self.root_budget_for_run(run),
                 ports=self.model_ports,
-                bind_decision=self.bind_decision,
+                bind_decision=self._bind_model_decision,
                 on_stream_start=on_provider_stream_start,
             )
             context = NativeRunDriverContext(

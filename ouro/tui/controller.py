@@ -40,7 +40,6 @@ from ouro.application.contracts.configuration import (
     SkillCatalogView,
     SkillManagementView,
     SkillPolicyView,
-    SkillView,
     SystemPromptConfigView,
     ToolExecutionConfigView,
 )
@@ -282,6 +281,9 @@ class TuiController:
             except CallbackCancelled as exc:
                 await cast(LocalApplication, exc.result).close()
                 raise asyncio.CancelledError from None
+            read_skills = self._application.runtime.published_skills
+        else:
+            read_skills = self._application.available_skills
         startup_configs = self._application.mcp.startup_configs
         if startup_configs:
             self._publish_lifecycle(
@@ -307,7 +309,7 @@ class TuiController:
         models_task = asyncio.create_task(self.models())
         model_task = asyncio.create_task(self.default_model())
         usage_task = asyncio.create_task(self.usage_summary())
-        skills_task = asyncio.create_task(self._application.available_skills())
+        skills_task = asyncio.create_task(read_skills())
         tasks_task = asyncio.create_task(self.task_status())
         await asyncio.gather(
             models_task, model_task, usage_task, skills_task, tasks_task, return_exceptions=True
@@ -362,7 +364,7 @@ class TuiController:
                         ),
                         model_count=len(models),
                         skill_count=len(skills),
-                        skill_names=tuple(sorted(item.name for item in skills)),
+                        skill_names=tuple(item.name for item in skills),
                     ),
                     usage,
                 ),
@@ -1569,21 +1571,7 @@ class TuiController:
         return await asyncio.to_thread(self._application.data_transfer_items, request)
 
     async def skill_catalog(self) -> SkillCatalogView:
-        configuration = self._require_configuration()
-        configured = await asyncio.to_thread(
-            configuration.skill_catalog,
-            include_disabled=True,
-        )
-        effective = await self._services().available_skills()
-        skills = {skill.name: skill for skill in configured.skills}
-        for metadata in effective:
-            configured_skill = skills.get(metadata.name)
-            skills[metadata.name] = SkillView(
-                **metadata.model_dump(mode="python"),
-                managed=(configured_skill.managed if configured_skill is not None else False),
-                install=(configured_skill.install if configured_skill is not None else None),
-            )
-        return configured.model_copy(update={"skills": [skills[name] for name in sorted(skills)]})
+        return await self._services().skill_catalog(self._require_configuration())
 
     async def skill_policy(self) -> SkillPolicyView:
         configuration = self._require_configuration()
@@ -1616,16 +1604,6 @@ class TuiController:
             force=draft.force,
             ref=draft.ref,
         )
-
-    @publishes_status
-    async def update_skill(self, name: str) -> SkillManagementView:
-        configuration = self._require_configuration()
-        return await asyncio.to_thread(configuration.update_skill, name)
-
-    @publishes_status
-    async def remove_skill(self, name: str) -> SkillManagementView:
-        configuration = self._require_configuration()
-        return await asyncio.to_thread(configuration.remove_skill, name)
 
     @publishes_status
     async def set_skill_enabled(self, name: str, *, enabled: bool) -> SkillManagementView:

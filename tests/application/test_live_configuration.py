@@ -168,7 +168,7 @@ async def test_configuration_compensates_failed_skill_refresh_without_a_host(
     configuration = build_local_configuration(tmp_path)
     offline = build_local_configuration(tmp_path)
 
-    async def fail(skills):
+    async def fail():
         offline.update_skill_discovery(enabled=False, source_updates={"agents.user": False})
         raise RuntimeError("refresh failed")
 
@@ -199,8 +199,8 @@ async def test_failed_skill_toggle_preserves_persisted_policy(tmp_path, initial,
     write_echo_skill(tmp_path / "skills")
     configuration.set_skill_enabled("echo", enabled=initial)
 
-    async def fail(skills):
-        assert ("echo" in {item.name for item in skills}) is requested
+    async def fail():
+        assert ("echo" not in configuration.skill_policy().disabled) is requested
         configuration.skills.config.exchange_enabled("other", enabled=False)
         raise RuntimeError("refresh failed")
 
@@ -221,12 +221,12 @@ async def test_cancelled_skill_edit_finishes_publication(tmp_path):
     configuration = build_local_configuration(tmp_path)
     write_echo_skill(tmp_path / "skills")
     entered, release = asyncio.Event(), asyncio.Event()
-    published = []
+    published = asyncio.Event()
 
-    async def refresh(skills):
+    async def refresh():
         entered.set()
         await release.wait()
-        published.append(skills)
+        published.set()
 
     service = LiveConfigurationService(
         configuration,
@@ -242,7 +242,7 @@ async def test_cancelled_skill_edit_finishes_publication(tmp_path):
     release.set()
     with pytest.raises(asyncio.CancelledError):
         await task
-    assert published == [()]
+    assert published.is_set()
     assert configuration.skill_policy().disabled == ["echo"]
 
 

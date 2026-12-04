@@ -30,7 +30,7 @@ from ouro.local_configuration import build_local_configuration
 from ouro.mcp import MCPServerConfigUpdate
 from ouro.providers import FauxProvider
 from ouro.sessions.backends.files.store import LocalSessionStore
-from ouro.skills import discover_skill_catalog
+from ouro.skills import SkillDocumentParser, discover_skill_catalog
 from ouro.tools import Tool, ToolDefinition, ToolRegistry, ToolResult, builtin_tools
 from ouro.tui.controller import TuiController
 from ouro.tui.status import project_usage_system_status
@@ -2415,43 +2415,36 @@ async def test_controller_configuration_reads_do_not_block_the_event_loop(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     configuration = build_local_configuration(tmp_path)
+    manifest = tmp_path / "skills" / "demo" / "SKILL.md"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text("---\nname: demo\ndescription: Current skill.\n---\n", encoding="utf-8")
     controller = TuiController(
         lambda _event: None,
         lambda _status: None,
-        application=_reasoning_application(tmp_path),
+        application=LocalApplication.build(tmp_path),
         configuration=configuration,
     )
     await controller.start()
 
     try:
-        entered = threading.Event()
-        release = threading.Event()
-        reader_threads: list[int] = []
-        original_catalog = configuration.skill_catalog
+        loop = asyncio.get_running_loop()
+        loop_thread = threading.get_ident()
+        reads = []
+        parse = SkillDocumentParser.parse
 
-        def blocking_catalog(*, include_disabled: bool = False):
-            reader_threads.append(threading.get_ident())
-            entered.set()
-            release.wait()
-            return original_catalog(include_disabled=include_disabled)
+        def parse_off_loop(parser, path, **kwargs):
+            assert threading.get_ident() != loop_thread
+            resumed = threading.Event()
+            loop.call_soon_threadsafe(resumed.set)
+            assert resumed.wait(timeout=15), "The event loop was blocked during skill discovery"
+            reads.append(path)
+            return parse(parser, path, **kwargs)
 
-        monkeypatch.setattr(configuration, "skill_catalog", blocking_catalog)
-        watchdog = threading.Timer(1, release.set)
-        watchdog.start()
-        event_loop_thread = threading.get_ident()
-        loading = asyncio.create_task(controller.skill_catalog())
+        monkeypatch.setattr(SkillDocumentParser, "parse", parse_off_loop)
+        catalog = await controller.skill_catalog()
 
-        try:
-            reader_entered = await asyncio.to_thread(entered.wait, 2)
-            event_loop_remained_responsive = not loading.done()
-        finally:
-            release.set()
-            watchdog.cancel()
-        await loading
-
-        assert reader_entered is True
-        assert event_loop_remained_responsive is True
-        assert reader_threads != [event_loop_thread]
+        assert reads == [manifest]
+        assert [item.name for item in catalog.skills] == ["demo"]
     finally:
         await controller.close()
 
