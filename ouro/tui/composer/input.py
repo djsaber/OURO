@@ -276,7 +276,7 @@ class Composer(ElementTextArea):
         value = self.input_text
         previous = self._observed_text
         draft = self._command_draft
-        if draft is None and previous:
+        if draft is None and value != previous:
             inserted = self._prefix_before_draft(previous)
             if inserted is not None and inserted.startswith("/") and "\n" not in inserted:
                 draft = previous
@@ -305,7 +305,7 @@ class Composer(ElementTextArea):
                 return command_text, draft
             self._command_draft = None
         text = self.input_text
-        if text.startswith("/") and "\n" not in text:
+        if self.context_element is None and text.startswith("/") and "\n" not in text:
             return text, ""
         if self.attachment_menu_open and text.startswith("@") and "\n" not in text:
             return text, ""
@@ -408,7 +408,7 @@ class Composer(ElementTextArea):
             ),
             context_element=self.context_element,
         )
-        self._command_draft = draft or None
+        self._command_draft = draft
         self.move_cursor((0, len(command_text)))
 
     def restore_command_draft(self, draft: str) -> None:
@@ -511,7 +511,7 @@ class Composer(ElementTextArea):
             return
         position = self.plain_document.get_index_from_location(self.selection.end)
         if event.character == "/" and position == 0 and self.selection.is_empty and context is None:
-            self._command_draft = self.input_text or None
+            self._command_draft = self.input_text
         if (
             event.character == "@"
             and self.attachments_enabled

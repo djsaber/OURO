@@ -611,7 +611,7 @@ async def test_late_import_preserves_original_position_and_new_session_is_editab
     tmp_path, monkeypatch, replace_target
 ):
     application = application_at(tmp_path)
-    first = (await application.runtime.run("original")).session
+    first = (await application.runtime.run("before after")).session
     second = application.runtime.create_session(title="second")
     app = OuroTuiApp(application=application, resume_session_id=first.session_id)
     path = tmp_path / "late.txt"
@@ -629,7 +629,6 @@ async def test_late_import_preserves_original_position_and_new_session_is_editab
         composer = app.query_one(Composer)
         if replace_target:
             await app._edit_message("#1")
-            composer.insert_plain_paste("before after")
             composer.move_cursor((1, 0))
             composer.action_cursor_right(select=True)
         else:

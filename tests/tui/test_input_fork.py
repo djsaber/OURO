@@ -48,9 +48,9 @@ async def test_fork_and_edit_restore_complete_input_without_reupload(
             InputFileReference(name=reference.name, path=str(reference), workspace=str(tmp_path))
         )
     original = InputContent(
-        text="Inspect this" if kind == "mixed" else "",
+        text="Inspect this\n核对这两份文件。" if kind == "mixed" else "",
         attachments=tuple(files),
-        skills=(InputSkillReference(name="reviewer", order=1),)
+        skills=(InputSkillReference(name="reviewer", text_offset=8 if kind == "mixed" else 0),)
         if kind in {"mixed", "skill_only"}
         else (),
     )
@@ -118,6 +118,6 @@ async def test_fork_and_edit_restore_complete_input_without_reupload(
             if attempt < 2:
                 await app._edit_message("#2")
                 await pilot.pause()
-                assert composer.input_content == original.model_copy(update={"text": ""})
-                assert "Edit #2" in composer.text
+                assert composer.input_content == original
+                assert "Edit Message" in composer.text
                 assert len(runtime.store.load_session(branch_id).messages) == len(before)

@@ -488,7 +488,7 @@ class TuiController:
             attachments=pending.attachments,
             new_session_id=pending.session_id if pending.origin_session_id is None else None,
             input_id=pending.input_id,
-            edit=pending.edit.as_selection() if pending.edit else None,
+            edit=pending.edit,
             on_input_accepted=on_input_accepted,
         )
 
@@ -613,9 +613,9 @@ class TuiController:
     async def runtime_skill_names(self) -> tuple[str, ...]:
         return tuple(skill.name for skill in await self._services().available_skills())
 
-    async def continue_session(self) -> RunResult:
+    async def continue_session(self, session_id: str) -> RunResult:
         assert self._application is not None
-        handle = await self._application.supervisor.continue_run(session_id=self._require_session())
+        handle = await self._application.supervisor.continue_run(session_id=session_id)
         result = await self._supervised_result(handle)
         if result.session.archived:
             await self.set_session_archived(result.session.session_id, archived=False)

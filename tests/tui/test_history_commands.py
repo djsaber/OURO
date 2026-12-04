@@ -30,7 +30,7 @@ from ouro.tui.conversation.view import ConversationView
 from ouro.tui.preferences import TuiPreferences, TuiPreferencesStore
 from tests.application.test_skill_activations import CapturingProvider
 from tests.run_facts import run_events
-from tests.tui.helpers import run_ready_app, wait_for_workers, wait_until
+from tests.tui.helpers import run_ready_app, wait_for_worker_group, wait_for_workers, wait_until
 
 
 def application_at(tmp_path, provider=None, *, backend="files", skills=None):
@@ -76,7 +76,7 @@ async def test_edit_skill_and_attachment_survive_navigation_restart_and_submissi
     resource_file.write_text("reference details", encoding="utf-8")
     resource = runtime.resources.import_resource(session.session_id, resource_file).resource
     original = await runtime.run(
-        "original",
+        "edit",
         session_id=session.session_id,
         skill_invocations=(InputSkillReference(name="demo"),),
         resource_refs=(resource.resource_id,),
@@ -86,13 +86,13 @@ async def test_edit_skill_and_attachment_survive_navigation_restart_and_submissi
     async with run_ready_app(app, size=(100, 32)) as pilot:
         await command(app, pilot, "/edit #1")
         composer = app.query_one(Composer)
-        assert composer.input_text == ""
-        await pilot.press(*"edited")
+        assert composer.input_text == "edit"
+        await pilot.press(*"ed")
         await app._open_session(other.session_id)
         assert composer.context_element is None
         assert app._input_drafts.resources_for(other.session_id) == ()
         await app._open_session(session.session_id)
-        assert composer.input_text == "edited" and "Edit #1" in composer.text
+        assert composer.input_text == "edited" and "Edit Message" in composer.text
         assert app._input_drafts.resources_for(session.session_id) == (resource.resource_id,)
     assert TuiInputDraftStore(tmp_path).load().resources_for(session.session_id) == (
         resource.resource_id,
@@ -101,7 +101,7 @@ async def test_edit_skill_and_attachment_survive_navigation_restart_and_submissi
     restarted = OuroTuiApp(application=restarted_application, resume_session_id=session.session_id)
     async with run_ready_app(restarted, size=(100, 32)) as pilot:
         composer = restarted.query_one(Composer)
-        assert composer.input_text == "edited" and "Edit #1" in composer.text
+        assert composer.input_text == "edited" and "Edit Message" in composer.text
         assert [item.name for item in composer.input_content.skills] == ["demo"]
         await pilot.press("enter")
         async with asyncio.timeout(10):
@@ -245,27 +245,28 @@ async def test_edit_numbered_message_replaces_suffix_on_submit(tmp_path, monkeyp
         await pilot.press("down", "down", "enter")
         composer = app.query_one(Composer)
         await wait_until(
-            lambda: "Edit #3「third question」" in composer.text, pilot, description="edit target"
+            lambda: composer.text.rstrip() == "third question\nEdit Message",
+            pilot,
+            description="selected message in editor",
         )
         assert store.load_session(session_id).messages == before
         assert cuts == []
-        assert composer.input_content.is_empty
-        await pilot.press(*"edited", "space", *"question")
+        await pilot.press("space", *"draft")
         await pilot.press("ctrl+home", "slash", *"edit", "space", "#", "2", "enter")
         await wait_until(
-            lambda: "Edit #2「second question」" in composer.text,
+            lambda: composer.text.rstrip() == "second question\nEdit Message",
             pilot,
             description="reselected target",
         )
+        await pilot.press("ctrl+home", *"revised", "space")
         await pilot.press("ctrl+home", "slash", *"edit", "enter", "up", "escape")
-        assert composer.input_content == InputContent(text="edited question")
-        assert composer.text.count("Edit #") == 1
-        assert "Edit #2「second question」" in composer.text
+        assert composer.text.rstrip() == "revised second question\nEdit Message"
+        assert cuts == []
         await pilot.press("enter")
         await wait_until(
             lambda: (
                 app.query_one(ConversationView).user_turn_summaries()
-                == ("first question", "edited question")
+                == ("first question", "revised second question")
                 and app._projection.activity.status == "completed"
             ),
             pilot,
@@ -275,10 +276,10 @@ async def test_edit_numbered_message_replaces_suffix_on_submit(tmp_path, monkeyp
         assert app._controller.session_id == session_id
         assert after.messages[: len(prefix)] == prefix
         assert after.session.history_epoch == 1
-        assert cuts == [(before[len(prefix)].message_id, ["edited question"])]
+        assert cuts == [(before[len(prefix)].message_id, ["revised second question"])]
         assert [m.text_content for m in provider.calls[-1] if m.role == "user"] == [
             "first question",
-            "edited question",
+            "revised second question",
         ]
         assert {m.message_id for m in after.messages}.isdisjoint(
             m.message_id for m in before[len(prefix) :]
@@ -286,8 +287,30 @@ async def test_edit_numbered_message_replaces_suffix_on_submit(tmp_path, monkeyp
         await app._apply_runtime_event_batch(run_events(store, third), input_messages={})
         assert app.query_one(ConversationView).user_turn_summaries() == (
             "first question",
-            "edited question",
+            "revised second question",
         )
+
+
+async def test_edit_submits_command_shaped_message_as_text(tmp_path):
+    application = application_at(tmp_path)
+    runtime = application.runtime
+    session_id = (await runtime.run("/help")).session.session_id
+    app = OuroTuiApp(application=application, resume_session_id=session_id)
+    async with run_ready_app(app) as pilot:
+        await command(app, pilot, "/edit #1")
+        assert app.query_one(Composer).input_text == "/help"
+        assert not app.query_one(CommandPopup).display
+        await pilot.press("enter")
+        await wait_until(
+            lambda: (
+                app._projection.history_epoch == 1
+                and app._projection.activity.status == "completed"
+            ),
+            pilot,
+            description="literal command text accepted as a replacement",
+        )
+        messages = runtime.store.load_messages_tail(session_id)
+        assert [m.text_content for m in messages if m.role == "user"] == ["/help"]
 
 
 async def test_removing_edit_target_keeps_files_and_submits_a_new_message(tmp_path):
@@ -304,9 +327,9 @@ async def test_removing_edit_target_keeps_files_and_submits_a_new_message(tmp_pa
     async with run_ready_app(app) as pilot:
         await command(app, pilot, "/edit #1")
         composer = app.query_one(Composer)
-        await pilot.press(*"next", "down", "home", "delete")
-        assert "Edit #1" not in composer.text
-        assert composer.input_text == "next"
+        await pilot.press("space", *"again", "down", "home", "delete")
+        assert composer.context_element is None
+        assert composer.input_text == "original again"
         assert composer.input_content.resource_refs == (resource.resource_id,)
         await pilot.press("enter")
         await wait_until(
@@ -317,7 +340,7 @@ async def test_removing_edit_target_keeps_files_and_submits_a_new_message(tmp_pa
         after = runtime.store.load_session(session.session_id)
         assert after.session.history_epoch == 0
         users = [message for message in after.messages if message.role == "user"]
-        assert [message.text_content for message in users] == ["original", "next"]
+        assert [message.text_content for message in users] == ["original", "original again"]
         assert users[-1].input_attachments[0].resource_id == resource.resource_id
 
 
@@ -333,7 +356,7 @@ async def test_failed_edit_can_retry_or_cancel_to_previous_draft(tmp_path, monke
         composer.load_text("unsent follow-up")
         await pilot.pause()
         await app._edit_message("#1")
-        assert "Edit #1「original」" in composer.text
+        assert composer.text.rstrip() == "original\nEdit Message"
 
         async def fail(*args, **kwargs):
             raise PersistenceError("not accepted")
@@ -341,7 +364,7 @@ async def test_failed_edit_can_retry_or_cancel_to_previous_draft(tmp_path, monke
         monkeypatch.setattr(app._controller, "submit", fail)
         await command(app, pilot, "updated")
         await wait_until(
-            lambda: composer.input_text == "updated" and "Edit #1「original」" in composer.text,
+            lambda: composer.text.rstrip() == "updated\nEdit Message",
             pilot,
             description="rejected edit restored",
         )
@@ -353,7 +376,7 @@ async def test_failed_edit_can_retry_or_cancel_to_previous_draft(tmp_path, monke
         assert composer.text == "updated"
         composer.undo()
         await pilot.pause()
-        assert "Edit #1「original」" in composer.text
+        assert composer.text.rstrip() == "updated\nEdit Message"
         await pilot.press("escape")
         assert composer.text == "unsent follow-up"
         assert app._input_drafts.context_for(session_id) is None
@@ -371,11 +394,11 @@ async def test_submitted_edit_keeps_its_target_while_waiting_for_a_command(tmp_p
         await pilot.pause()
         await app._edit_message("#1")
         async with app._composer_submission_lock:
-            composer.insert("replacement", (0, 0))
+            composer.insert("updated ", (0, 0))
             await pilot.press("enter", "escape")
             assert composer.text == "unsent follow-up"
         await wait_until(
-            lambda: app.query_one(ConversationView).user_turn_summaries() == ("replacement",),
+            lambda: app.query_one(ConversationView).user_turn_summaries() == ("updated original",),
             pilot,
             description="submitted edit replaced the selected input",
         )
@@ -419,7 +442,7 @@ async def test_edit_loads_global_numbers_and_preserves_direct_input_identity(tmp
     async with run_ready_app(app) as pilot:
         assert app._history_before_cursor is not None
         await command(app, pilot, "/edit #1")
-        assert "Edit #1「message 1」" in app.query_one(Composer).text
+        assert app.query_one(Composer).text.rstrip() == "message 1\nEdit Message"
         assert app._history_before_cursor is None
         assert [arg.value for arg in app._user_message_arguments(direct_only=True)] == [
             "#1",
@@ -521,7 +544,7 @@ async def test_abort_edit_resubmit_and_restart_in_tui(tmp_path, backend, edited)
         session_id = app._controller.session_id
         original = application.runtime.store.load_messages_tail(session_id)[0]
         await command(app, pilot, "/edit #1")
-        assert "Edit #1「first question」" in app.query_one(Composer).text
+        assert app.query_one(Composer).text.rstrip() == "first question\nEdit Message"
         assert app.query_one(ConversationView).user_turn_summaries() == ("first question",)
         late = EventRecord.model_validate(
             EventRecord(
@@ -604,6 +627,69 @@ async def test_continue_completed_and_empty_commands_show_warning_without_new_ru
         assert not app.query_one(Composer).disabled
 
 
+async def test_pending_continuation_blocks_edits_only_in_its_session(tmp_path, monkeypatch):
+    done = [ProviderStreamEvent(type="text_delta", text="done"), ProviderStreamEvent(type="done")]
+    application = application_at(tmp_path, FauxProvider(event_batches=[[], done, done]))
+    interrupted = await application.runtime.run("resume this")
+    ready = await application.runtime.run("edit this")
+    assert interrupted.run.status == "failed" and ready.run.status == "completed"
+
+    entered, release = asyncio.Event(), asyncio.Event()
+    continue_run = application.supervisor.continue_run
+
+    async def delayed_continue(*, session_id):
+        entered.set()
+        await release.wait()
+        return await continue_run(session_id=session_id)
+
+    monkeypatch.setattr(application.supervisor, "continue_run", delayed_continue)
+    app = OuroTuiApp(application=application, resume_session_id=interrupted.session.session_id)
+    async with run_ready_app(app) as pilot:
+        composer = app.query_one(Composer)
+        worker = app._continue_session(interrupted.session.session_id)
+        try:
+            await asyncio.wait_for(entered.wait(), 5)
+            await app._edit_message("#1")
+            assert composer.context_element is None
+
+            await app._open_session(ready.session.session_id)
+            await pilot.press("slash", *"edit", "space", "#", "1", "enter")
+            await wait_for_worker_group(app, pilot, group="composer-command")
+            assert composer.text.rstrip() == "edit this\nEdit Message"
+            session = application.runtime.store.load_session_record(ready.session.session_id)
+            assert session.history_epoch == 0
+        finally:
+            release.set()
+            await worker.wait()
+
+        await app._open_session(interrupted.session.session_id)
+        await app._edit_message("#1")
+        assert composer.text.rstrip() == "resume this\nEdit Message"
+
+
+async def test_queued_continue_cannot_resume_a_different_session(tmp_path):
+    done = [
+        ProviderStreamEvent(type="text_delta", text="resumed"),
+        ProviderStreamEvent(type="done"),
+    ]
+    application = application_at(tmp_path, FauxProvider(event_batches=[[], [], done]))
+    runtime = application.runtime
+    first = await runtime.run("first")
+    other = await runtime.run("other")
+    assert first.run.status == other.run.status == "failed"
+    app = OuroTuiApp(application=application, resume_session_id=first.session.session_id)
+    async with run_ready_app(app) as pilot:
+        async with app._composer_submission_lock:
+            await pilot.press("slash", *"continue", "enter")
+            commands = tuple(w for w in app.workers if w.group == "composer-command")
+            assert commands
+            await app._open_session(other.session.session_id)
+        await wait_for_workers(app, commands)
+        await wait_for_worker_group(app, pilot, group="session-history")
+        assert runtime.store.load_run(other.session.session_id, other.run.run_id).status == "failed"
+        assert runtime.store.load_run(first.session.session_id, first.run.run_id).status == "failed"
+
+
 @pytest.mark.parametrize("status", ["failed", "paused"])
 async def test_continue_interrupted_run_uses_command_without_a_user_message(tmp_path, status):
     application = application_at(
@@ -662,7 +748,7 @@ async def test_edit_after_repeated_partial_failure_restores_editable_input(tmp_p
     app = OuroTuiApp(application=application, resume_session_id=first.session.session_id)
     async with app.run_test(size=(100, 32)) as pilot:
         await command(app, pilot, "/edit #2")
-        assert "Edit #2「continue」" in app.query_one(Composer).text
+        assert app.query_one(Composer).text.rstrip() == "continue\nEdit Message"
         assert not app.query_one(Composer).disabled
         assert app.query_one(ConversationView).user_turn_summaries() == (
             "first question",

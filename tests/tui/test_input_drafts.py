@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from ouro.application.inputs.requests import UserMessageEdit
 from ouro.core.errors import ConfigError
 from ouro.core.input_content import (
     InputAttachment,
@@ -16,7 +17,6 @@ from ouro.core.input_content import (
 from ouro.core.reasoning import ReasoningRequest
 from ouro.tui.composer.drafts import (
     MAX_SESSION_DRAFTS,
-    TuiEditTarget,
     TuiInputDrafts,
     TuiInputDraftStore,
 )
@@ -66,9 +66,7 @@ def test_input_drafts_round_trip_and_keep_a_bounded_session_mru(tmp_path: Path) 
 @pytest.mark.parametrize("accepted", (False, True))
 async def test_interrupted_edit_recovers_its_target_until_accepted(tmp_path, accepted):
     session_id = "ses_edit"
-    target = TuiEditTarget(
-        message_id="original", history_epoch=1, message_count=5, number=2, summary="original"
-    )
+    target = UserMessageEdit(message_id="original", history_epoch=1, message_count=5)
     content = InputContent(text="edited text")
     drafts = TuiInputDrafts().remember(session_id, "next question")
     editing = drafts.edit_message(session_id, target, content)

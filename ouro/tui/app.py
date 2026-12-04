@@ -43,6 +43,7 @@ from ouro.application.contracts.sessions import (
     SessionSummary,
     SessionView,
 )
+from ouro.application.inputs.requests import UserMessageEdit
 from ouro.application.observations.content import restore_session_content
 from ouro.application.observations.sessions import SessionObservation
 from ouro.core.approvals import SessionApprovalMode
@@ -88,7 +89,6 @@ from ouro.tui.composer.attachment_picker import AttachmentPicker
 from ouro.tui.composer.draft_persistence import InputDraftPersistence
 from ouro.tui.composer.drafts import (
     MessageEditContext,
-    TuiEditTarget,
     TuiInputDrafts,
     TuiInputDraftStore,
     TuiPendingInput,
@@ -528,7 +528,7 @@ class OuroTuiApp(App[int]):
         self._resume_session_id = resume_session_id
         self._projection: TuiSessionProjection | None = None
         self._forking_view_revision: int | None = None
-        self._continuing_session = False
+        self._continuing_sessions: set[str] = set()
         self._visible_read_only = False
         self._visible_is_side = False
         self._visible_agent: AgentTreeNode | None = None
@@ -2425,7 +2425,7 @@ class OuroTuiApp(App[int]):
                             severity="warning",
                         )
                         return
-                await self._dispatch_command(value)
+                await self._dispatch_command(value, source_id=source_id)
 
     def on_composer_command_navigated(self, message: Composer.CommandNavigated) -> None:
         if self._attachment_picker is not None and self._attachment_picker.loading:
@@ -2852,7 +2852,7 @@ class OuroTuiApp(App[int]):
             return
         await self._draft_persistence.flush()
 
-    async def _dispatch_command(self, value: str) -> None:
+    async def _dispatch_command(self, value: str, *, source_id: str | None = None) -> None:
         command, argument = resolve_command(value)
         if command is None:
             self._run_plugin_command(value)
@@ -2892,7 +2892,7 @@ class OuroTuiApp(App[int]):
                     "Type /continue on its own to continue this conversation.", severity="warning"
                 )
             else:
-                self._continue_session()
+                self._continue_session(source_id)
         elif command.name == "/edit":
             if argument:
                 await self._edit_message(argument)
@@ -4386,27 +4386,29 @@ class OuroTuiApp(App[int]):
         )
 
     @work(group="session-history")
-    async def _continue_session(self) -> None:
+    async def _continue_session(self, session_id: str | None) -> None:
+        if session_id != self._controller.session_id:
+            self.notify("The conversation changed before /continue started.", severity="warning")
+            return
         if (
             self._visible_read_only
             or self._has_active_run()
             or self._activity_override is not None
-            or self._continuing_session
+            or session_id in self._continuing_sessions
         ):
             self.notify(
                 "Continue from the main conversation once its current work has finished.",
                 severity="warning",
             )
             return
-        if self._controller.session_id is None:
+        if session_id is None:
             self.notify("Open the conversation you want to continue.", severity="warning")
             return
-        self._continuing_session = True
-        session_id = self._controller.session_id
         revision = self._controller.selection_revision
-        self.query_one(StatusLine).set_activity("preparing_model")
+        self._continuing_sessions.add(session_id)
         try:
-            result = await self._controller.continue_session()
+            self.query_one(StatusLine).set_activity("preparing_model")
+            result = await self._controller.continue_session(session_id)
             await self._refresh_welcome_status()
             if not self._owns_session_surface(session_id):
                 return
@@ -4422,14 +4424,14 @@ class OuroTuiApp(App[int]):
         except Exception as exc:  # noqa: BLE001 - command failures are user-visible.
             self._notify_error("Could not continue the conversation", exc, severity="warning")
         finally:
-            self._continuing_session = False
+            self._continuing_sessions.remove(session_id)
             if revision == self._controller.selection_revision:
                 self._restore_projection_activity(self._projection)
                 self._sync_input_state(self._interaction, focus=True)
 
     async def _numbered_user_message(
         self, session_id: str, target: str, *, direct_only: bool = False
-    ) -> tuple[int, MessageRecord]:
+    ) -> MessageRecord:
         number = target.removeprefix("#")
         if number == target or not number.isdecimal() or int(number) < 1:
             raise ValueError("Choose a message by its number, such as #1.")
@@ -4447,7 +4449,7 @@ class OuroTuiApp(App[int]):
             raise ValueError(
                 f"Choose a message you sent. Message {target} is unavailable for this action."
             )
-        return index + 1, await self._controller.message(session_id, entry.message_id)
+        return await self._controller.message(session_id, entry.message_id)
 
     async def _message_draft(self, session_id: str, message: MessageRecord) -> InputContent:
         attachments = message.input_attachments or await self._controller.input_attachments(
@@ -4470,7 +4472,7 @@ class OuroTuiApp(App[int]):
         if (
             self._visible_read_only
             or self._has_active_run()
-            or self._continuing_session
+            or self._controller.session_id in self._continuing_sessions
             or self.query_one(Composer).submission_pending
         ):
             self.notify(
@@ -4488,33 +4490,19 @@ class OuroTuiApp(App[int]):
         self._loading_edit_session = session_id
         self._sync_input_state(self._interaction)
         try:
-            number, selected = await self._numbered_user_message(
-                session_id, target, direct_only=True
-            )
+            selected = await self._numbered_user_message(session_id, target, direct_only=True)
             content = await self._message_draft(session_id, selected)
             if history != self._visible_history():
                 raise ValueError("Conversation history changed. Select the message again.")
             if composer.context_element is not previous_target:
                 return
-            edit = TuiEditTarget(
-                number=number,
-                summary=_summarize(
-                    content.text or " ".join(item.label for item in content.elements)
-                ),
+            edit = UserMessageEdit(
                 message_id=selected.message_id,
                 history_epoch=history_epoch,
                 message_count=message_count,
             )
-            body = composer.draft_content.text if previous_target else ""
-            replacement = InputContent.from_elements(
-                body,
-                tuple(
-                    item.model_copy(update={"text_offset": min(item.text_offset, len(body))})
-                    for item in content.elements
-                ),
-            )
-            self._set_input_drafts(self._input_drafts.edit_message(session_id, edit, replacement))
-            self._edit_draft(replacement)
+            self._set_input_drafts(self._input_drafts.edit_message(session_id, edit, content))
+            self._edit_draft(content)
         except Exception as exc:  # noqa: BLE001 - report an unavailable history selection.
             self.notify(str(exc), severity="warning", markup=False)
         finally:
@@ -4540,7 +4528,7 @@ class OuroTuiApp(App[int]):
             if target == "full":
                 result = await self._controller.branch_session()
             else:
-                _, selected_message = await self._numbered_user_message(session_id, target)
+                selected_message = await self._numbered_user_message(session_id, target)
                 if not self._owns_session_surface(session_id):
                     raise ValueError("The conversation changed. Select the message again.")
                 result = await self._controller.branch_session(selected_message.message_id)
@@ -4885,6 +4873,7 @@ class OuroTuiApp(App[int]):
             return self._action_choices()
 
         async def select_action(selected: str) -> tuple[Choice, ...] | None:
+            source_id = self._controller.session_id
             action_id = selected.removeprefix(_RECENT_ACTION_PREFIX)
             await self._remember_action(action_id)
             if action_id.startswith(_SYSTEM_SETTING_ACTION_PREFIX):
@@ -4928,7 +4917,7 @@ class OuroTuiApp(App[int]):
                 await self._choose_help(menu=action_screen)
                 return None
             action_screen.dismiss(None)
-            await self._dispatch_command(action_id)
+            await self._dispatch_command(action_id, source_id=source_id)
             return None
 
         action_screen = open_navigation_menu(

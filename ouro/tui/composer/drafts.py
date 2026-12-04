@@ -21,27 +21,15 @@ from ouro.tui.view_models import TuiDraftConfiguration
 MAX_SESSION_DRAFTS = 20
 
 
-class TuiEditTarget(UserMessageEdit):
-    number: int = Field(ge=1)
-    summary: str
-
-    def as_selection(self) -> UserMessageEdit:
-        return UserMessageEdit(
-            message_id=self.message_id,
-            history_epoch=self.history_epoch,
-            message_count=self.message_count,
-        )
-
-
 class TuiEditDraft(InputContent):
-    target: TuiEditTarget
+    target: UserMessageEdit
 
 
 class TuiSessionDraft(InputContent):
     session_id: str
     edit: TuiEditDraft | None = None
 
-    def with_edit(self, target: TuiEditTarget, content: InputContent) -> TuiSessionDraft:
+    def with_edit(self, target: UserMessageEdit, content: InputContent) -> TuiSessionDraft:
         edit = TuiEditDraft(
             target=target, text=content.text, attachments=content.attachments, skills=content.skills
         )
@@ -57,7 +45,7 @@ class TuiSessionDraft(InputContent):
 
 @dataclass(frozen=True, kw_only=True)
 class MessageEditContext(ContextElement):
-    target: TuiEditTarget
+    target: UserMessageEdit
     previous_draft: TuiSessionDraft
 
 
@@ -67,7 +55,7 @@ class TuiPendingInput(InputContent):
     input_id: str = Field(min_length=1)
     session_id: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
     origin_session_id: str | None = None
-    edit: TuiEditTarget | None = None
+    edit: UserMessageEdit | None = None
 
 
 class TuiInputDrafts(VersionedOuroModel):
@@ -122,11 +110,10 @@ class TuiInputDrafts(VersionedOuroModel):
         draft = self._session_draft(session_id)
         if draft is None or draft.edit is None:
             return None
-        target = draft.edit.target
         return MessageEditContext(
-            label=f"Edit #{target.number}",
-            preview=target.summary,
-            target=target,
+            label="Edit Message",
+            preview="",
+            target=draft.edit.target,
             previous_draft=draft.model_copy(update={"edit": None}),
         )
 
@@ -146,7 +133,7 @@ class TuiInputDrafts(VersionedOuroModel):
         return self._save_session(draft)
 
     def edit_message(
-        self, session_id: str, target: TuiEditTarget, content: InputContent
+        self, session_id: str, target: UserMessageEdit, content: InputContent
     ) -> TuiInputDrafts:
         draft = self._session_draft(session_id) or TuiSessionDraft(session_id=session_id)
         return self._save_session(draft.with_edit(target, content))
@@ -325,7 +312,6 @@ class TuiInputDraftStore:
 
 __all__ = [
     "MAX_SESSION_DRAFTS",
-    "TuiEditTarget",
     "TuiInputDrafts",
     "TuiInputDraftStore",
     "TuiPendingInput",
