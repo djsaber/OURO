@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
 from functools import partial
@@ -765,11 +766,11 @@ class ConfigurationWorkflows:
             except Exception as exc:  # noqa: BLE001
                 self._ui.notify_error(exc, title="Could not load skills")
                 return None
-            skills = {skill.name: skill for skill in refreshed.skills}
+            skills = {skill.location: skill for skill in refreshed.skills}
             return _skill_choices(skills.values(), theme=self._ui.theme())
 
-        async def select_skill(name: str) -> None:
-            skill = skills.get(name)
+        async def select_skill(location: str) -> None:
+            skill = skills.get(location)
             if skill is None:
                 return
             plugin_id = _plugin_skill_owner(skill)
@@ -781,21 +782,21 @@ class ConfigurationWorkflows:
                 revision = skill_menu.page_revision
                 enabled = selected == "enable"
                 try:
-                    await self._ui.controller().set_skill_enabled(name, enabled=enabled)
+                    await self._ui.controller().set_skill_enabled(location, enabled=enabled)
                 except Exception as exc:  # noqa: BLE001
                     self._ui.notify_error(exc, title="Could not change the skill status")
                     return None
                 if not skill_menu.is_attached or skill_menu.page_revision != revision:
                     return None
                 updated = skill.model_copy(update={"enabled": enabled})
-                skills[name] = updated
+                skills[location] = updated
                 skill_menu.update_parent_choices(
-                    _skill_choices(skills.values(), theme=self._ui.theme()), initial_value=name
+                    _skill_choices(skills.values(), theme=self._ui.theme()), initial_value=location
                 )
                 return _skill_management_choices(updated)
 
             skill_menu.push_page(
-                title=f"SKILL{self._ui.theme().inline_separator}{name}",
+                title=f"SKILL{self._ui.theme().inline_separator}{skill.name}",
                 description=f"{skill.description}\n\n{skill.location}",
                 placeholder=None,
                 choices=_skill_management_choices(skill),
@@ -960,10 +961,12 @@ def _skill_choice(
     skill: SkillView,
     *,
     theme: TuiTheme = DEFAULT_TUI_THEME,
+    show_location: bool = False,
 ) -> Choice:
     return Choice(
+        skill.location,
         skill.name,
-        skill.name,
+        description=skill.location if show_location else "",
         trailing=_skill_source_label(skill, theme=theme),
         enabled_state=skill.enabled,
     )
@@ -982,16 +985,17 @@ def _skill_source_label(skill: SkillView, *, theme: TuiTheme) -> str:
 def _skill_choices(
     skills: Iterable[SkillView], *, theme: TuiTheme = DEFAULT_TUI_THEME
 ) -> tuple[Choice, ...]:
+    ordered = sorted(
+        skills,
+        key=lambda skill: (
+            skill.source == "plugin",
+            _skill_source_label(skill, theme=theme).casefold(),
+            display_sort_key(skill.name, fallback=skill.name),
+        ),
+    )
+    names = Counter(skill.name for skill in ordered)
     return tuple(
-        _skill_choice(skill, theme=theme)
-        for skill in sorted(
-            skills,
-            key=lambda skill: (
-                skill.source == "plugin",
-                _skill_source_label(skill, theme=theme).casefold(),
-                display_sort_key(skill.name, fallback=skill.name),
-            ),
-        )
+        _skill_choice(skill, theme=theme, show_location=names[skill.name] > 1) for skill in ordered
     )
 
 
@@ -1017,6 +1021,8 @@ def _skill_source_choices(policy: SkillPolicyView) -> tuple[Choice, ...]:
 
 
 def _skill_management_choices(skill: SkillView) -> tuple[Choice, ...]:
+    if not skill.can_toggle:
+        return ()
     return (
         Choice(
             "disable" if skill.enabled else "enable",

@@ -4,7 +4,7 @@ import asyncio
 import json
 import logging
 import sys
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from collections.abc import Callable, Coroutine, Sequence
 from contextlib import ExitStack, aclosing
 from dataclasses import dataclass, field, replace
@@ -60,7 +60,7 @@ from ouro.core.errors import (
     UnsupportedDataVersionError,
 )
 from ouro.core.events import SESSION_INPUT_MESSAGE_EVENTS, SESSION_MESSAGE_ADDED_EVENTS, EventRecord
-from ouro.core.input_content import InputContent, InputSkillReference
+from ouro.core.input_content import InputContent
 from ouro.core.interactions import SessionInteractionMode
 from ouro.core.messages import MessageRecord
 from ouro.core.reasoning import REASONING_EFFORTS, ReasoningRequest
@@ -1704,11 +1704,19 @@ class OuroTuiApp(App[int]):
                 self._notify_error("Could not list skills", exc)
             return
         if picker is self._skill_picker and revision == self._controller.selection_revision:
-            existing = {item.name for item in self.query_one(Composer).draft_content.skills}
+            existing = {item.identity for item in self.query_one(Composer).draft_content.skills}
+            names = Counter(skill.name for skill in skills)
             picker.options = tuple(
-                TuiCommandArgument(skill.name, skill.description)
+                TuiCommandArgument(
+                    skill.location,
+                    f"{skill.description}  {skill.location}"
+                    if names[skill.name] > 1
+                    else skill.description,
+                    label=skill.name,
+                )
                 for skill in skills
-                if skill.name not in existing
+                if Path(skill.location) not in existing
+                and (names[skill.name] > 1 or skill.name not in existing)
             )
             picker.loading = False
             self._show_attachment_menu()
@@ -1779,7 +1787,7 @@ class OuroTuiApp(App[int]):
         if self._skill_picker is not None:
             argument = self.query_one(CommandPopup).selected_argument
             if argument is not None:
-                self._skill_picker.toggle(argument.value)
+                self._skill_picker.toggle(argument)
                 self._show_attachment_menu()
             return
         picker = self._attachment_picker
@@ -1805,10 +1813,10 @@ class OuroTuiApp(App[int]):
             return
         if self._skill_picker is not None:
             argument = popup.selected_argument
-            names = self._skill_picker.skills_for(argument.value if argument is not None else "")
-            if names:
+            skills = self._skill_picker.skills_for(argument)
+            if skills:
                 self._close_attachment_menu()
-                composer.insert_skills(tuple(InputSkillReference(name=name) for name in names))
+                composer.insert_skills(skills)
             return
         argument = self.query_one(CommandPopup).selected_argument
         if picker is None:

@@ -48,6 +48,11 @@ def test_skill_management_cli_lifecycle(tmp_path, monkeypatch, capsys) -> None:
     assert listed["skills"][0]["enabled"] is False
     assert listed["skills"][0]["managed"] is True
 
+    assert main(["skills", "validate", "--home", str(home), "--json"]) == 0
+    (configured_skill,) = json.loads(capsys.readouterr().out)["skills"]
+    assert configured_skill["location"] == shown["skill"]["location"]
+    assert configured_skill["enabled"] is False
+
     assert main(["skills", "enable", "writer", "--home", str(home), "--json"]) == 0
     capsys.readouterr()
 
@@ -69,6 +74,28 @@ def test_skill_management_cli_lifecycle(tmp_path, monkeypatch, capsys) -> None:
     assert not (workspace / ".ouro" / "skills" / "writer").exists()
 
 
+def test_prompt_counts_only_the_packages_listed_for_the_model(tmp_path, capsys):
+    user_only = tmp_path / "skills" / "team-review"
+    model_only = tmp_path / "skills" / "personal-review"
+    for folder, flag in (
+        (user_only, "disable-model-invocation: true"),
+        (model_only, "user-invocable: false"),
+    ):
+        folder.mkdir(parents=True)
+        (folder / "SKILL.md").write_text(
+            f"---\nname: review\ndescription: {folder.name}\n{flag}\n---\n", encoding="utf-8"
+        )
+    options = ["skills", "prompt", "--home", str(tmp_path), "--json"]
+    assert main(options) == 0
+    preview = json.loads(capsys.readouterr().out)
+    assert preview["skill_count"] == 1
+    assert str(model_only / "SKILL.md") in preview["prompt"]
+    assert str(user_only / "SKILL.md") not in preview["prompt"]
+    (model_only / "SKILL.md").unlink()
+    assert main(options) == 0
+    assert json.loads(capsys.readouterr().out) == {"status": "ok", "skill_count": 0, "prompt": ""}
+
+
 def test_install_cli_requires_skill_selection_for_collections(tmp_path, capsys) -> None:
     source = tmp_path / "collection"
     _write_skill(source / "one", "one", "First.")
@@ -88,7 +115,34 @@ def test_install_cli_requires_skill_selection_for_collections(tmp_path, capsys) 
 
     assert code == 1
     assert payload["status"] == "failed"
-    assert "use --skill NAME or --all" in payload["error"]
+    assert "use --skill NAME_OR_PATH or --all" in payload["error"]
+
+
+def test_same_folder_in_two_scopes_can_be_selected_by_listed_location(
+    tmp_path, monkeypatch, capsys
+):
+    home = tmp_path / "home"
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    monkeypatch.chdir(workspace)
+    options = ["--home", str(home), "--json"]
+    for scope in ("workspace", "user"):
+        source = tmp_path / "source" / scope / "review"
+        _write_skill(source, "review", f"{scope} notes", f"{scope} instructions")
+        assert main(["skills", "install", str(source), "--scope", scope, *options]) == 0
+        capsys.readouterr()
+
+    assert main(["skills", "list", *options]) == 0
+    skills = json.loads(capsys.readouterr().out)["skills"]
+    assert {item["source"] for item in skills} == {"workspace", "user"}
+    assert main(["skills", "show", "review", *options]) == 1
+    ambiguity = json.loads(capsys.readouterr().out)["error"]
+    for skill in skills:
+        assert skill["location"] in ambiguity
+        assert skill["managed"] and skill["install"]["scope"] == skill["source"]
+        assert main(["skills", "show", skill["location"], *options]) == 0
+        shown = json.loads(capsys.readouterr().out)["skill"]
+        assert shown["content"].strip().endswith(f"{skill['source']} instructions")
 
 
 @pytest.mark.parametrize("isolated", [False, True])

@@ -1174,16 +1174,23 @@ async def test_declarative_skill_is_projected_into_immutable_catalog(tmp_path, m
 
 
 @pytest.mark.asyncio
-async def test_plugin_skill_name_conflicts_fail_candidate_without_overriding_host(tmp_path) -> None:
-    source = tmp_path / "conflicting-skill"
-    (source / "skills" / "calendar").mkdir(parents=True)
+async def test_plugin_skill_uses_declared_id_and_coexists_with_same_named_host(tmp_path) -> None:
+    source = tmp_path / "calendar-plugin"
+    folders = ("team-calendar", "personal-calendar")
+    for folder in folders:
+        manifest = source / "skills" / folder / "SKILL.md"
+        manifest.parent.mkdir(parents=True)
+        manifest.write_text(
+            f"---\nname: calendar\ndescription: Use {folder}.\n---\n", encoding="utf-8"
+        )
     _write_native_plugin(
         source,
-        contributes={"skills": [{"id": "calendar", "path": "./skills/calendar"}]},
-    )
-    (source / "skills" / "calendar" / "SKILL.md").write_text(
-        "---\nname: calendar\ndescription: Plugin calendar.\n---\n",
-        encoding="utf-8",
+        contributes={
+            "skills": [
+                {"id": folders[0], "path": f"./skills/{folders[0]}"},
+                {"id": folders[1], "path": f"./skills/{folders[1]}/SKILL.md"},
+            ]
+        },
     )
     host_skill = SkillMetadata(
         name="calendar",
@@ -1194,16 +1201,15 @@ async def test_plugin_skill_name_conflicts_fail_candidate_without_overriding_hos
     service = PluginService(runtime.store, runtime=runtime)
     service.install(source)
 
-    assert (await service.enable("dev.ouro.echo")).status == "failed"
+    assert (await service.enable("dev.ouro.echo")).status == "active"
     with runtime.snapshot() as snapshot:
-        assert [(skill.name, skill.description) for skill in snapshot.skills] == [
-            ("calendar", "Host calendar.")
-        ]
-        assert snapshot.generations == ()
-    assert any(
-        "catalog skill name conflict" in item.message
-        for item in service.diagnostics("dev.ouro.echo")
-    )
+        assert {(skill.name, skill.description) for skill in snapshot.skills} == {
+            ("calendar", "Host calendar."),
+            ("calendar", "Use team-calendar."),
+            ("calendar", "Use personal-calendar."),
+        }
+        for folder in folders:
+            assert f"dev.ouro.echo/skills/{folder}" in snapshot.catalog.owners
     await runtime.close()
 
 
@@ -1231,16 +1237,16 @@ async def test_replacing_host_skills_publishes_new_catalog_and_preserves_old_lea
         assert [skill.name for skill in current.skills] == ["reviewer"]
         assert current.catalog_id != old.catalog_id
         assert current.tools is old.tools
-        assert "ouro.host/skills/reviewer" in current.catalog.owners
-        assert "ouro.host/skills/calendar" not in current.catalog.owners
+        assert f"ouro.host/skills/{replacement.location}" in current.catalog.owners
+        assert f"ouro.host/skills/{original.location}" not in current.catalog.owners
     assert [skill.name for skill in old.skills] == ["calendar"]
-    assert "ouro.host/skills/calendar" in old.catalog.owners
+    assert f"ouro.host/skills/{original.location}" in old.catalog.owners
     old.close()
     await runtime.close()
 
 
 @pytest.mark.asyncio
-async def test_host_skill_can_take_over_after_its_plugin_is_disabled_by_another_host(
+async def test_host_can_add_same_named_skill_while_plugin_is_active(
     tmp_path,
 ) -> None:
     source = tmp_path / "skill-plugin"
@@ -1264,22 +1270,17 @@ async def test_host_skill_can_take_over_after_its_plugin_is_disabled_by_another_
         location=str(tmp_path / "host" / "SKILL.md"),
     )
 
-    with pytest.raises(ValueError, match="catalog skill name conflict"):
-        await runtime.replace_base_skills((conflicting,))
-
-    with runtime.snapshot() as current:
-        assert current.catalog_id == before.catalog_id
-        assert current.skills[0].description == "Plugin calendar."
-    other, *_ = _runtime(tmp_path / "home")
     try:
-        await other.start()
-        await other.disable("dev.ouro.echo")
         await runtime.replace_base_skills((conflicting,))
+        assert {item.description for item in runtime.catalog().skills} == {
+            "Host calendar.",
+            "Plugin calendar.",
+        }
+        await service.disable("dev.ouro.echo")
         assert runtime.catalog().skills == (conflicting,)
         assert before.skills[0].description == "Plugin calendar."
     finally:
         before.close()
-        await other.close()
         await runtime.close()
 
 
@@ -1338,41 +1339,30 @@ def create_plugin(context): return Plugin(context)
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("declared_id", "skill_name", "expected"),
-    [
-        ("calendar", "weather", "does not match contribution id"),
-        ("calendar", "calendar", "must resolve to exactly one skill"),
-    ],
+    ("path", "diagnostic"),
+    [("./skills", "must resolve to exactly one skill"), ("./skills/first/notes.md", "empty")],
 )
-async def test_plugin_skill_declaration_resolves_exactly_one_matching_skill(
-    tmp_path,
-    declared_id,
-    skill_name,
-    expected,
+async def test_plugin_skill_declaration_must_identify_one_package(
+    tmp_path, path, diagnostic
 ) -> None:
-    source = tmp_path / f"skill-{skill_name}"
+    source = tmp_path / "collection-plugin"
     skill_root = source / "skills"
-    (skill_root / "first").mkdir(parents=True)
     _write_native_plugin(
         source,
-        contributes={"skills": [{"id": declared_id, "path": "./skills"}]},
+        contributes={"skills": [{"id": "calendar", "path": path}]},
     )
-    (skill_root / "first" / "SKILL.md").write_text(
-        f"---\nname: {skill_name}\ndescription: First.\n---\n",
-        encoding="utf-8",
-    )
-    if skill_name == declared_id:
-        (skill_root / "second").mkdir()
-        (skill_root / "second" / "SKILL.md").write_text(
-            "---\nname: second\ndescription: Second.\n---\n",
-            encoding="utf-8",
+    for folder in ("first", "second"):
+        (skill_root / folder).mkdir(parents=True)
+        (skill_root / folder / "SKILL.md").write_text(
+            f"---\nname: calendar\ndescription: {folder}.\n---\n", encoding="utf-8"
         )
+    (skill_root / "first" / "notes.md").write_text("Supporting file.", encoding="utf-8")
     runtime, *_ = _runtime(tmp_path / "home")
     service = PluginService(runtime.store, runtime=runtime)
     service.install(source)
 
     assert (await service.enable("dev.ouro.echo")).status == "failed"
-    assert any(expected in item.message for item in service.diagnostics("dev.ouro.echo"))
+    assert any(diagnostic in item.message for item in service.diagnostics("dev.ouro.echo"))
     await runtime.close()
 
 

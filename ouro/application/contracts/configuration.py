@@ -365,6 +365,7 @@ class SkillPolicyView(ApplicationDTO):
     config_path: str
     enabled: bool
     disabled: list[str] = Field(default_factory=list)
+    enabled_by_location: dict[str, bool] = Field(default_factory=dict)
     disabled_sources: list[str] = Field(default_factory=list)
     sources: list[SkillSourcePolicyView] = Field(default_factory=list)
     paths: list[dict[str, str | bool]] = Field(default_factory=list)
@@ -397,6 +398,7 @@ class SkillView(ApplicationDTO):
     source: Literal["user", "workspace", "plugin"]
     origin: str
     enabled: bool
+    can_toggle: bool = False
     managed: bool = False
     install: ManagedSkillView | None = None
     license: str | None = None

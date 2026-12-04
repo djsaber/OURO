@@ -251,7 +251,7 @@ class TuiPluginInstallConfiguration:
 class TuiSkillInvocationOption:
     name: str
     description: str
-    argument_hint: str | None = None
+    location: str
 
 
 @dataclass(frozen=True)

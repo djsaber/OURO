@@ -209,7 +209,7 @@ class DataTransferScreen(ChoiceScreen):
                     Choice(
                         item.identity,
                         item.label,
-                        trailing=item.identity if self._kind == "sessions" else "",
+                        trailing=item.identity,
                     )
                     for item in items
                 ),

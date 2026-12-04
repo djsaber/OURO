@@ -100,7 +100,7 @@ from ouro.plugins.tasks import PluginTaskBinding, bind_plugin_task
 from ouro.plugins.tool_groups import PluginToolGroups, ToolGroupVersion
 from ouro.plugins.worker.instance import WorkerPluginInstance
 from ouro.sdk.plugins.v8 import StopReason
-from ouro.skills import SkillMetadata
+from ouro.skills.models import SkillMetadata, capture_skills
 from ouro.tools.registry import ToolRegistry
 
 type ReleasePluginControls = Callable[[str, tuple[SessionController, ...]], Awaitable[int]]
@@ -167,7 +167,7 @@ class PluginRuntimeResource:
         self.stop_timeout_seconds = stop_timeout_seconds
         self.builtin_plugins = builtin_plugins
         self.builtin_contracts = builtin_plugins.contracts
-        self.base_skills = tuple(skill.model_copy(deep=True) for skill in base_skills)
+        self.base_skills = capture_skills(base_skills)
         self.session_repository = session_repository
         self._task_service: TaskServicePort | None = None
         self._model_generation: ModelGenerationPort | None = None
@@ -859,29 +859,17 @@ class PluginRuntimeResource:
     async def replace_base_skills(self, skills: tuple[SkillMetadata, ...]) -> None:
         """Publish a new Host Skill baseline for future Catalog leases.
 
-        Check active plugin Skill contributions before moving the Catalog pointer.
         Existing leases retain their metadata and executable bindings.
         """
 
         if not self._closed and skills == self.base_skills:
             return
-        try:
-            await self._publish_base_skills(skills)
-        except CatalogContributionError:
-            # Another Host may already have disabled the plugin that owns the name.
-            previous = self._current_catalog
-            await self.synchronize()
-            if self._current_catalog is previous:
-                raise
-            await self._publish_base_skills(skills)
-
-    async def _publish_base_skills(self, skills: tuple[SkillMetadata, ...]) -> None:
         async with self._mutation_lock:
             if self._closed:
                 raise RuntimeError("plugin runtime is closed")
             if skills == self.base_skills:
                 return
-            candidate_skills = tuple(skill.model_copy(deep=True) for skill in skills)
+            candidate_skills = capture_skills(skills)
             self._ensure_catalog()
             with self._catalog_pointer_lock:
                 assert self._catalog_base is not None

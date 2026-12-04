@@ -1,13 +1,16 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from ouro.config.skills import (
     SKILL_DISCOVERY_SOURCE_IDS,
+    ManagedSkillRecord,
     SkillConfig,
     SkillConfigManager,
+    SkillInstallScope,
 )
 from ouro.skills.loader import SkillLoader
 from ouro.skills.models import (
@@ -16,7 +19,9 @@ from ouro.skills.models import (
     SkillMetadata,
     SkillOrigin,
     SkillSource,
+    skills_by_location,
 )
+from ouro.skills.parser import SkillDocumentParser
 
 
 @dataclass(frozen=True)
@@ -41,10 +46,24 @@ class SkillDirectory:
     def __call__(self) -> tuple[SkillMetadata, ...]:
         return tuple(discover_skill_catalog(home=self.home, cwd=self.cwd).skills)
 
+    @property
+    def install_roots(self) -> dict[SkillInstallScope, Path]:
+        return {"workspace": self.cwd / ".ouro" / "skills", "user": self.home / "skills"}
+
     def inspect(self, *, include_disabled: bool) -> DirectorySkillCatalog:
         config = SkillConfigManager(self.home).snapshot().config
         roots = default_skill_roots(home=self.home, cwd=self.cwd, config=config)
-        return DirectorySkillCatalog(roots, config, _scan(roots, config, include_disabled))
+        install_roots = frozenset(root.resolve() for root in self.install_roots.values())
+        return DirectorySkillCatalog(
+            roots, config, _scan(roots, config, include_disabled), install_roots
+        )
+
+
+@dataclass(frozen=True)
+class SkillManagementEntry:
+    package: SkillMetadata | ManagedSkillRecord
+    install: ManagedSkillRecord | None
+    can_toggle: bool
 
 
 @dataclass(frozen=True)
@@ -52,6 +71,31 @@ class DirectorySkillCatalog:
     roots: list[SkillRoot]
     config: SkillConfig
     catalog: SkillCatalog
+    install_roots: frozenset[Path]
+
+    def management_entries(
+        self, published: Sequence[SkillMetadata] = ()
+    ) -> dict[Path, SkillManagementEntry]:
+        local = skills_by_location(self.catalog.skills)
+
+        def name_at(location: Path) -> str | None:
+            skill = local.get(location)
+            return skill.name if skill is not None else SkillDocumentParser().name_at(location)
+
+        installed = self.config.installs_by_location(self.install_roots, name_at)
+        packages: dict[Path, SkillMetadata | ManagedSkillRecord] = {**installed, **local}
+        for skill in published:
+            location = Path(skill.location)
+            if skill.source == "plugin" or location not in local:
+                packages[location] = skill
+        entries = {}
+        for location, package in packages.items():
+            plugin = isinstance(package, SkillMetadata) and package.source == "plugin"
+            record = None if plugin else installed.get(location)
+            entries[location] = SkillManagementEntry(
+                package, record, not plugin and (location in local or record is not None)
+            )
+        return entries
 
 
 def discover_skill_catalog(
@@ -74,16 +118,6 @@ def discover_skill_catalog(
     return _scan(roots, config, include_disabled)
 
 
-def _scan(roots: list[SkillRoot], config: SkillConfig, include_disabled: bool) -> SkillCatalog:
-    return skill_catalog_from_roots(
-        roots,
-        disabled=config.disabled,
-        include_disabled=include_disabled,
-        max_depth=config.max_depth,
-        max_directories=config.max_directories,
-    )
-
-
 def discover_available_skills(
     *,
     home: str | Path | None = None,
@@ -101,11 +135,24 @@ def skill_catalog_from_roots(
     roots: list[SkillRoot],
     *,
     disabled: set[str] | frozenset[str] = frozenset(),
+    enabled_by_location: dict[str, bool] | None = None,
     include_disabled: bool = False,
     max_depth: int = 6,
     max_directories: int = 2000,
 ) -> SkillCatalog:
-    merged: dict[str, SkillMetadata] = {}
+    policy = SkillConfig.model_construct(
+        disabled=disabled,
+        enabled_by_location={
+            Path(path): enabled for path, enabled in (enabled_by_location or {}).items()
+        },
+        max_depth=max_depth,
+        max_directories=max_directories,
+    )
+    return _scan(roots, policy, include_disabled)
+
+
+def _scan(roots: list[SkillRoot], config: SkillConfig, include_disabled: bool) -> SkillCatalog:
+    merged: dict[Path, SkillMetadata] = {}
     diagnostics: list[SkillDiagnostic] = []
     for root in roots:
         if not root.enabled:
@@ -114,31 +161,20 @@ def skill_catalog_from_roots(
             root.path,
             default_source=root.source,
             default_origin=root.origin,
-            max_depth=max_depth,
-            max_directories=max_directories,
+            max_depth=config.max_depth,
+            max_directories=config.max_directories,
         )
         catalog = loader.load_catalog()
         diagnostics.extend(catalog.diagnostics)
         for metadata in catalog.skills:
-            if metadata.name in disabled:
+            location = Path(metadata.location)
+            if not config.package_enabled(metadata.name, location):
                 if not include_disabled:
                     continue
                 metadata = metadata.model_copy(update={"enabled": False})
-            existing = merged.get(metadata.name)
-            if existing is not None:
-                diagnostics.append(
-                    SkillDiagnostic(
-                        code="shadowed_skill",
-                        message=(
-                            f"{metadata.location} overrides {existing.location} for skill "
-                            f"{metadata.name!r}"
-                        ),
-                        path=metadata.location,
-                    )
-                )
-            merged[metadata.name] = metadata
+            merged[location] = metadata
     return SkillCatalog(
-        skills=sorted(merged.values(), key=lambda item: item.name),
+        skills=sorted(merged.values(), key=lambda item: (item.name, item.location)),
         diagnostics=diagnostics,
     )
 
@@ -156,13 +192,14 @@ def default_skill_roots(
         (Path(user_home) if user_home is not None else Path.home()).expanduser().resolve()
     )
     config = config or SkillConfigManager(ouro_home).snapshot().config
+    install_roots = SkillDirectory(ouro_home, workspace).install_roots
 
     user_roots = [
         _native_root(profile_home / ".agents" / "skills", "user", "agents", config),
         _native_root(profile_home / ".claude" / "skills", "user", "claude", config),
         _native_root(profile_home / ".copilot" / "skills", "user", "copilot", config),
         _native_root(profile_home / ".codex" / "skills", "user", "codex", config),
-        _native_root(ouro_home / "skills", "user", "ouro", config),
+        _native_root(install_roots["user"], "user", "ouro", config),
     ]
     user_paths = {root.path for root in user_roots}
     user_paths.add((Path.home() / ".ouro" / "skills").resolve())
@@ -172,7 +209,7 @@ def default_skill_roots(
         _native_root(workspace / ".claude" / "skills", "workspace", "claude", config),
         _native_root(workspace / ".github" / "skills", "workspace", "github", config),
         _native_root(workspace / ".codex" / "skills", "workspace", "codex", config),
-        _native_root(workspace / ".ouro" / "skills", "workspace", "ouro", config),
+        _native_root(install_roots["workspace"], "workspace", "ouro", config),
     ]
     # User directories retain their scope even when cwd exposes them as workspace roots.
     # This also keeps a custom OURO home from rediscovering ~/.ouro/skills.

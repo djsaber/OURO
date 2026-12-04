@@ -157,7 +157,7 @@ Controller 或 Textual；提交取消时保护已有保存任务，关闭时等�
 
 `inprocess/loading.py` 负责私有模块加载。`worker/adapters.py` 注册会话回调时，从 `worker/codec.py` 选定该调用的请求编码和结果解码函数。路径校验与错误定义位于
 `installation/paths.py`，包校验和 MCP 声明处理共用它。`contributions/inventory.py` 保留显式、
-封闭的贡献类型清单与注册顺序。每项登记该类型使用的准备、投影、协议或资源适配器。Skill 由资源加载器准备，目录发布时检查名称冲突。
+封闭的贡献类型清单与注册顺序。每项登记该类型使用的准备、投影、协议或资源适配器。Skill 由资源加载器准备，目录发布时按 `SKILL.md` 位置合并，同名包可各占一项。
 
 `prepare_contributions` 编排准备过程，宿主注册表由 PluginRuntimeResource 持有。
 `preparation_rules.py` 依据 Manifest、owner 和贡献值完成校验与绑定。静态贡献与动态工具组复用这些规则。

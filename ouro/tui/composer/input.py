@@ -540,8 +540,8 @@ class Composer(ElementTextArea):
         self.insert_elements(attachments)
 
     def insert_skills(self, skills: tuple[InputSkillReference, ...]) -> None:
-        existing = {item.name for item in self.input_content.skills}
-        self.insert_elements(tuple(item for item in skills if item.name not in existing))
+        existing = {item.identity for item in self.input_content.skills}
+        self.insert_elements(tuple(item for item in skills if item.identity not in existing))
 
     def action_submit(self) -> None:
         self._submit("follow_up")

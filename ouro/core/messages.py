@@ -9,7 +9,7 @@ from ouro.core.base import Metadata, MetadataField, OuroModel, VersionedOuroMode
 from ouro.core.content import ImageContent as ImageContent
 from ouro.core.content import MediaContent, media_reference, media_resource_ids
 from ouro.core.content import TextContent as TextContent
-from ouro.core.input_content import InputContent, InputFile
+from ouro.core.input_content import InputContent, InputFile, InputSkillReference
 from ouro.core.message_roles import MessageRole, RunMessageKind, run_message_kind
 from ouro.core.message_semantics import (
     MessageSemantics,
@@ -42,6 +42,11 @@ class SkillActivationContent(OuroModel):
         if not value.strip():
             raise ValueError("skill activation fields must not be blank")
         return value
+
+    def reference(self) -> InputSkillReference:
+        return InputSkillReference(
+            name=self.name, location=self.location, text_offset=self.text_offset, order=self.order
+        )
 
     def render(self) -> str:
         attributes = {
@@ -513,8 +518,5 @@ def model_visible_messages(
 
 
 def _validate_skill_activation_blocks(role: MessageRole, content: list[ContentBlock]) -> None:
-    activations = [block for block in content if isinstance(block, SkillActivationContent)]
-    if activations and role != "user":
+    if role != "user" and any(isinstance(block, SkillActivationContent) for block in content):
         raise ValueError("skill activation content is only valid on user messages")
-    if len({item.name for item in activations}) != len(activations):
-        raise ValueError("skill activations must have unique names")

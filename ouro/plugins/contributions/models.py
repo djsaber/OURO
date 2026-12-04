@@ -131,7 +131,9 @@ class PreparedContributionSet:
         yield from (controller.canonical_id for controller in self.session_controllers)
         yield from (f"{plugin}/observers/{item.observer_id}" for item in self.observers)
         yield from (f"{plugin}/commands/{item.name}" for item in self.commands)
-        yield from (f"{plugin}/skills/{item.name}" for item in self.skills)
+        for skill in self.skills:
+            contribution_id = skill.extensions["ouro"]["contribution_id"]
+            yield f"{plugin}/skills/{contribution_id}"
         yield from (f"{plugin}/mcp_servers/{name}" for name in self.mcp_server_ids)
         yield from (
             f"{plugin}/background_services/{item.service_id}" for item in self.background_services

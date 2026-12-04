@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from pathlib import PurePosixPath, PureWindowsPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Annotated, Literal, Self
 
 from pydantic import Field, field_validator, model_validator
@@ -59,7 +59,12 @@ InputFile = Annotated[InputAttachment | InputFileReference, Field(discriminator=
 
 
 class InputSkillReference(InputElement):
-    name: str = Field(pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+    name: str = Field(min_length=1)
+    location: str | None = Field(default=None, min_length=1)
+
+    @property
+    def identity(self) -> Path | str:
+        return Path(self.location) if self.location is not None else self.name
 
     @property
     def label(self) -> str:
@@ -126,7 +131,7 @@ class InputContent(OuroModel):
         if other.is_empty:
             return self
         prefix = self.text + "\n"
-        existing_skills = {item.name for item in self.skills}
+        existing_skills = {item.identity for item in self.skills}
         return InputContent(
             text=prefix + other.text,
             attachments=(
@@ -141,7 +146,7 @@ class InputContent(OuroModel):
                 *(
                     item.model_copy(update={"text_offset": len(prefix) + item.text_offset})
                     for item in other.skills
-                    if item.name not in existing_skills
+                    if item.identity not in existing_skills
                 ),
             ),
         )

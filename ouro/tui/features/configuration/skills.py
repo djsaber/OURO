@@ -56,7 +56,7 @@ class SkillInstallScreen(EditableChoiceScreen):
         if not source:
             raise ValueError("Source is required")
         if selector is not None and install_all:
-            raise ValueError("Choose a skill name or Install all, not both")
+            raise ValueError("Clear the skill selection to install all packages")
         return TuiSkillInstallConfiguration(
             source=source,
             scope=cast(SkillInstallScopeInput, self._values["skill-scope"]),
@@ -80,11 +80,11 @@ class SkillInstallScreen(EditableChoiceScreen):
             Choice("skill-scope", "Scope", trailing=self._values["skill-scope"], group="OPTIONS"),
             Choice(
                 "skill-selector",
-                "Skill name",
+                "Skill",
                 trailing=self._values["skill-selector"] or "Choose one or Install all",
                 group="OPTIONS",
                 edit_value=self._values["skill-selector"],
-                edit_placeholder="skill-name",
+                edit_placeholder="Name or path to SKILL.md",
             ),
             Choice(
                 "skill-install-all",

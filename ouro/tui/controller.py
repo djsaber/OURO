@@ -606,14 +606,11 @@ class TuiController:
             TuiSkillInvocationOption(
                 name=skill.name,
                 description=skill.description,
-                argument_hint=skill.argument_hint,
+                location=skill.location,
             )
             for skill in await self._services().available_skills()
-            if skill.enabled and skill.user_invocable
+            if skill.user_invocation_error is None
         )
-
-    async def runtime_skill_names(self) -> tuple[str, ...]:
-        return tuple(skill.name for skill in await self._services().available_skills())
 
     async def continue_session(self, session_id: str) -> RunResult:
         assert self._application is not None

@@ -7,7 +7,11 @@ from typing import TYPE_CHECKING
 from ouro.application.agents.recovery import AgentRecoveryService
 from ouro.application.contracts.execution import HostInputReceipt
 from ouro.application.harness import capture_harness
-from ouro.application.inputs.queue import QueuedInputQueue, same_input_submission
+from ouro.application.inputs.queue import (
+    QueuedInputQueue,
+    same_input_submission,
+    same_skill_selections,
+)
 from ouro.application.inputs.requests import (
     IncomingRunInput,
     InputSessionSettings,
@@ -440,8 +444,7 @@ class InputAdmissionService:
             or item.attachments != request.attachments
             or item.source_history != request.source_history
             or item.resource_refs != request.input_resource_refs
-            or [(skill.name, skill.text_offset, skill.order) for skill in item.skill_activations]
-            != [(skill.name, skill.text_offset, skill.order) for skill in request.skill_invocations]
+            or not same_skill_selections(item.skill_activations, request.skill_invocations)
         ):
             raise ValueError("Input id is already bound to another input")
         return self._item_receipt(session_id, item)

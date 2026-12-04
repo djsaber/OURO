@@ -198,10 +198,12 @@ async def test_failed_skill_toggle_preserves_persisted_policy(tmp_path, initial,
     configuration = build_local_configuration(tmp_path)
     write_echo_skill(tmp_path / "skills")
     configuration.set_skill_enabled("echo", enabled=initial)
+    location = str(tmp_path / "skills" / "echo" / "SKILL.md")
+    other = str(tmp_path / "skills" / "other" / "SKILL.md")
 
     async def fail():
-        assert ("echo" not in configuration.skill_policy().disabled) is requested
-        configuration.skills.config.exchange_enabled("other", enabled=False)
+        assert configuration.skill("echo").skill.enabled is requested
+        configuration.skills.config.exchange_enabled("other", other, enabled=False)
         raise RuntimeError("refresh failed")
 
     service = LiveConfigurationService(
@@ -214,7 +216,9 @@ async def test_failed_skill_toggle_preserves_persisted_policy(tmp_path, initial,
     )
     with pytest.raises(RuntimeError, match="refresh failed"):
         await service.set_skill_enabled("echo", enabled=requested)
-    assert configuration.skill_policy().disabled == (["other"] if initial else ["echo", "other"])
+    assert configuration.skill_policy().enabled_by_location == (
+        {other: False} if initial else {location: False, other: False}
+    )
 
 
 async def test_cancelled_skill_edit_finishes_publication(tmp_path):
@@ -243,7 +247,7 @@ async def test_cancelled_skill_edit_finishes_publication(tmp_path):
     with pytest.raises(asyncio.CancelledError):
         await task
     assert published.is_set()
-    assert configuration.skill_policy().disabled == ["echo"]
+    assert configuration.skill("echo").skill.enabled is False
 
 
 async def test_skill_catalog_keeps_the_workspace_bound_at_assembly(tmp_path, monkeypatch):

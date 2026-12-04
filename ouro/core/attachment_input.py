@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from ouro.core.base import new_id
-from ouro.core.input_content import InputContent, InputFile, InputSkillReference
+from ouro.core.input_content import InputContent, InputFile
 from ouro.core.messages import MessageRecord, ModelMessage, SkillActivationContent, TextContent
 
 
@@ -31,7 +31,7 @@ def editable_input_content(
         text="" if message.semantic_tag == "attachments" else message.text_content,
         attachments=attachments,
         skills=tuple(
-            InputSkillReference(name=block.name, text_offset=block.text_offset, order=block.order)
+            block.reference()
             for block in message.content
             if isinstance(block, SkillActivationContent)
         ),

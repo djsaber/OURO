@@ -12,7 +12,6 @@ from ouro.skills.models import SkillDiagnostic, SkillMetadata, SkillOrigin, Skil
 
 _SAFE_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 
-_VALID_NAME = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 _FRONTMATTER_BOUNDARY = re.compile(r"^---[ \t]*$", re.MULTILINE)
 _STANDARD_FIELDS = {
     "name",
@@ -43,6 +42,10 @@ class SkillParseResult:
 class SkillDocumentParser:
     """Parse the standard Agent Skills frontmatter contract without repairing input."""
 
+    def name_at(self, location: Path) -> str | None:
+        skill = self.parse(location, metadata_only=True).skill
+        return skill.metadata.name if skill is not None else None
+
     def parse(
         self,
         location: str | Path,
@@ -51,7 +54,8 @@ class SkillDocumentParser:
         origin: SkillOrigin = "configured",
         metadata_only: bool = False,
     ) -> SkillParseResult:
-        path = Path(location).expanduser().resolve()
+        manifest = Path(location).expanduser()
+        path = manifest.parent.resolve() / manifest.name
         diagnostics: list[SkillDiagnostic] = []
         try:
             raw = self._read_document(path, metadata_only=metadata_only)
@@ -79,7 +83,6 @@ class SkillDocumentParser:
         if frontmatter is None:
             return SkillParseResult(skill=None, diagnostics=tuple(diagnostics))
 
-        parent_name = path.parent.name
         name = self._optional_text(frontmatter.get("name"))
         if not name:
             diagnostics.append(
@@ -102,7 +105,6 @@ class SkillDocumentParser:
             )
             return SkillParseResult(skill=None, diagnostics=tuple(diagnostics))
 
-        diagnostics.extend(self._name_diagnostics(name, parent_name, path))
         if len(description) > 1024:
             diagnostics.append(
                 self._warning(
@@ -203,35 +205,6 @@ class SkillDocumentParser:
         if not isinstance(loaded, Mapping):
             return None, [self._error("invalid_frontmatter", "frontmatter must be a mapping", path)]
         return {str(key): value for key, value in loaded.items()}, []
-
-    def _name_diagnostics(
-        self,
-        name: str,
-        parent_name: str,
-        path: Path,
-    ) -> list[SkillDiagnostic]:
-        diagnostics: list[SkillDiagnostic] = []
-        if name != parent_name:
-            diagnostics.append(
-                self._warning(
-                    "name_directory_mismatch",
-                    f"skill name {name!r} does not match directory {parent_name!r}",
-                    path,
-                )
-            )
-        if len(name) > 64:
-            diagnostics.append(
-                self._warning("name_too_long", "skill name exceeds 64 characters", path)
-            )
-        if not _VALID_NAME.fullmatch(name):
-            diagnostics.append(
-                self._warning(
-                    "nonstandard_name",
-                    "skill name is outside the lowercase alphanumeric-and-hyphen convention",
-                    path,
-                )
-            )
-        return diagnostics
 
     def _allowed_tools(
         self,

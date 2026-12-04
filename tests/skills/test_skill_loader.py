@@ -201,21 +201,7 @@ def test_loader_recurses_with_bounds_and_ignores_skill_json_as_a_manifest(tmp_pa
     assert [skill.name for skill in catalog.skills] == ["nested-skill"]
 
 
-def test_duplicate_name_uses_shallowest_manifest_then_path_order(tmp_path) -> None:
-    first = tmp_path / "beta" / "review"
-    others = [tmp_path / "alpha" / "nested" / "review", tmp_path / "zeta" / "review"]
-    for path in [*others, first]:
-        _write_skill(path, "review", "Review the changes.")
-
-    catalog = SkillLoader(tmp_path).load_catalog()
-
-    assert [skill.location for skill in catalog.skills] == [str(first / "SKILL.md")]
-    assert {item.path for item in catalog.diagnostics if item.code == "duplicate_name"} == {
-        str(path / "SKILL.md") for path in others
-    }
-
-
-def test_workspace_skill_deterministically_overrides_user_skill(tmp_path) -> None:
+def test_overlapping_roots_list_each_review_package_once(tmp_path) -> None:
     user_root = tmp_path / "user"
     workspace_root = tmp_path / "workspace"
     _write_skill(user_root / "review", "review", "User review instructions.")
@@ -224,13 +210,16 @@ def test_workspace_skill_deterministically_overrides_user_skill(tmp_path) -> Non
     catalog = skill_catalog_from_roots(
         [
             SkillRoot(user_root, "user"),
+            SkillRoot(user_root / "review", "user"),
             SkillRoot(workspace_root, "workspace"),
         ]
     )
 
-    assert catalog.skills[0].description == "Workspace review instructions."
-    assert catalog.skills[0].source == "workspace"
-    assert any(item.code == "shadowed_skill" for item in catalog.diagnostics)
+    assert [(skill.source, skill.description) for skill in catalog.skills] == [
+        ("user", "User review instructions."),
+        ("workspace", "Workspace review instructions."),
+    ]
+    assert not catalog.diagnostics
 
 
 def test_central_config_controls_paths_and_disabled_skills(tmp_path, user_profile) -> None:

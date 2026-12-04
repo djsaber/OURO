@@ -13,6 +13,7 @@ from ouro.plugins.lifecycle.candidates import PluginRuntimeCandidate
 from ouro.plugins.mcp import PluginMCPResource
 from ouro.plugins.models import PluginConfigurationRevision, PluginGenerationRecord
 from ouro.skills import SkillLoader, SkillMetadata
+from ouro.skills.models import skill_document_path
 from ouro.tools import Tool
 
 
@@ -73,7 +74,8 @@ class PluginSkillResourceAdapter:
                 declaration.path,
                 allow_directory=True,
             )
-            root = declared_path.parent if declared_path.is_file() else declared_path
+            document = skill_document_path(declared_path)
+            root = document.parent if document is not None and document.is_file() else declared_path
             catalog = SkillLoader(
                 root,
                 default_source="plugin",
@@ -90,11 +92,6 @@ class PluginSkillResourceAdapter:
                     f"plugin skill contribution must resolve to exactly one skill: {declaration.id}"
                 )
             skill = catalog.skills[0]
-            if skill.name != declaration.id:
-                raise ValueError(
-                    "plugin skill name does not match contribution id: "
-                    f"{skill.name} != {declaration.id}"
-                )
             skills.append(
                 skill.model_copy(
                     update={

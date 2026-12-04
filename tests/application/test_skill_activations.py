@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import pytest
@@ -24,10 +25,12 @@ from ouro.core.prompt_policies import (
     PromptPolicyRegistry,
 )
 from ouro.core.provider import ModelMetadata, ProviderStreamEvent
+from ouro.local_application import LocalApplication
 from ouro.local_configuration import RuntimeConfigurationResolver
 from ouro.sessions.backends.files.store import LocalSessionStore
 from ouro.skills import SkillLoader, SkillManager
 from ouro.tools import Tool, ToolDefinition, ToolRegistry, ToolResult
+from tests.plugins.test_plugin_system import _write_native_plugin
 from tests.run_facts import run_events
 
 
@@ -254,6 +257,119 @@ async def test_model_request_after_install_tool_sees_the_new_skill(tmp_path):
         assert "<name>reviewer</name>" in provider.system_prompts[1]
     finally:
         await runtime.close()
+
+
+async def test_embedded_host_selects_a_literal_name_and_publishes_one_entry_per_location(tmp_path):
+    folder = tmp_path / "skills" / "team"
+    _write_skill(folder, name="SKILL.md", body="Team instructions.")
+    skill = _metadata(folder)
+    previous = skill.model_copy(update={"name": "outdated"})
+    provider = CapturingProvider()
+    runtime = _runtime(tmp_path, provider, (previous, skill))
+    try:
+        assert await runtime.available_skills() == (skill,)
+        await runtime.run("", skill_invocations=(InputSkillReference(name="SKILL.md"),))
+        assert provider.system_prompts[-1].count("<name>SKILL.md</name>") == 1
+        assert "outdated" not in provider.system_prompts[-1]
+        assert "Team instructions." in provider.calls[-1][-1].text_content
+        with pytest.raises(SkillActivationError) as error:
+            await runtime.run("", skill_invocations=(InputSkillReference(name=skill.location),))
+        assert error.value.code == "unknown_skill"
+    finally:
+        await runtime.close()
+
+
+async def test_same_named_installs_reach_the_model_and_activate_by_location(tmp_path):
+    source = tmp_path / "collection"
+    home = tmp_path / "home"
+    documents = {}
+    for folder in ("team-review", "personal-review"):
+        _write_skill(
+            source / folder, name="review", description=f"Use {folder}.", body=f"Follow {folder}."
+        )
+        manifest = home / "skills" / folder / "SKILL.md"
+        documents[str(manifest)] = (source / folder / "SKILL.md").read_text(encoding="utf-8")
+
+    provider = CapturingProvider()
+    runtime = _runtime(
+        home, provider, (), skill_catalog_resolver=RuntimeConfigurationResolver(home).skills
+    )
+    try:
+        installed = SkillManager(home).install(str(source), install_all=True)
+        assert len(installed.skills) == 2 and not installed.diagnostics
+        await runtime.run("Review my changes")
+        prompt = provider.system_prompts[-1]
+        catalog_xml = prompt.split("<available_skills>")[1].split("</available_skills>")[0]
+        entries = ET.fromstring(f"<skills>{catalog_xml}</skills>")
+        assert {
+            (entry.findtext("name"), entry.findtext("description"), entry.findtext("location"))
+            for entry in entries
+        } == {("review", f"Use {Path(path).parent.name}.", path) for path in documents}
+        assert "Follow team-review." not in prompt and "Follow personal-review." not in prompt
+
+        with pytest.raises(SkillActivationError, match="ambiguous") as error:
+            await runtime.run("", skill_invocations=(InputSkillReference(name="review"),))
+        assert error.value.code == "ambiguous_skill"
+        refs = tuple(InputSkillReference(name="review", location=path) for path in documents)
+        result = await runtime.run("", skill_invocations=refs, input_id="chosen-reviews")
+        messages = runtime.store.load_session(result.session.session_id).messages
+        message = next(item for item in messages if item.skill_activations)
+        assert [(item.location, item.instructions) for item in message.skill_activations] == list(
+            documents.items()
+        )
+        retried = tuple(
+            ref.model_copy(update={"location": f"{Path(ref.location).parent}/./SKILL.md"})
+            for ref in refs
+        )
+        await runtime.run(
+            "",
+            session_id=result.session.session_id,
+            input_id="chosen-reviews",
+            skill_invocations=retried,
+        )
+        with pytest.raises(ValueError, match="already bound to another input"):
+            await runtime.run(
+                "",
+                session_id=result.session.session_id,
+                input_id="chosen-reviews",
+                skill_invocations=refs[::-1],
+            )
+        SkillManager(home).remove(refs[0].location)
+        with pytest.raises(SkillActivationError) as missing:
+            await runtime.run("", skill_invocations=refs[:1])
+        assert missing.value.code == "unknown_skill"
+    finally:
+        await runtime.close()
+
+
+async def test_withdrawn_plugin_skill_leaves_accepted_instructions_in_the_session(tmp_path):
+    home = tmp_path / "home"
+    source = tmp_path / "plugin"
+    _write_native_plugin(source, contributes={"skills": [{"id": "team", "path": "./team"}]})
+    _write_skill(source / "team", name="review", body="Use the team checklist.")
+    _write_skill(home / "skills" / "personal", name="review", body="Use personal notes.")
+    provider = CapturingProvider()
+    runtime = _runtime(
+        home, provider, (), skill_catalog_resolver=RuntimeConfigurationResolver(home).skills
+    )
+    async with LocalApplication.from_runtime(runtime, home=home) as app:
+        app.plugins.install(source)
+        await app.plugins.enable("dev.ouro.echo")
+        local, plugin = sorted(
+            await app.available_skills(), key=lambda skill: skill.source == "plugin"
+        )
+        ref = InputSkillReference(name="review", location=plugin.location)
+        accepted = await runtime.run("", skill_invocations=(ref,))
+        await app.plugins.disable("dev.ouro.echo")
+        await runtime.run("Continue the review.", session_id=accepted.session.session_id)
+        assert (
+            local.location in provider.system_prompts[-1]
+            and plugin.location not in provider.system_prompts[-1]
+        )
+        assert any("Use the team checklist." in msg.text_content for msg in provider.calls[-1])
+        with pytest.raises(SkillActivationError) as error:
+            await runtime.run("", skill_invocations=(ref,))
+        assert error.value.code == "unknown_skill"
 
 
 @pytest.mark.asyncio

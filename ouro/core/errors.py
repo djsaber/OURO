@@ -123,6 +123,7 @@ class SkillManagementError(OuroError):
 
 SkillActivationErrorCode = Literal[
     "unknown_skill",
+    "ambiguous_skill",
     "disabled_skill",
     "not_user_invocable",
     "unloadable_skill",

@@ -1,5 +1,6 @@
 import asyncio
 from collections import Counter
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -12,9 +13,8 @@ from ouro.plugins.installation.store import PluginPackageStore
 from ouro.plugins.lifecycle.runtime import PluginRuntimeResource
 from ouro.plugins.manifest import PluginManifest
 from ouro.plugins.models import BuiltinPluginActivationOverride, PluginStateDocument
-from ouro.plugins.registry import PluginCommandRegistry
+from ouro.plugins.registry import PluginCommand, PluginCommandRegistry
 from ouro.sdk.plugins import v8 as sdk
-from ouro.skills import SkillMetadata
 from ouro.tools import ToolRegistry
 from tests.plugins.test_plugin_system import _runtime, _write_native_plugin
 
@@ -174,9 +174,9 @@ async def test_start_discards_staged_graph_if_shared_state_changes(tmp_path):
 
 
 async def test_catalog_conflict_discards_only_the_failed_candidate_and_its_dependants(tmp_path):
-    runtime, *_ = _runtime(
-        tmp_path / "home",
-        base_skills=(SkillMetadata(name="calendar", description="Host", location="host/SKILL.md"),),
+    runtime, _, _, commands, _ = _runtime(tmp_path / "home")
+    commands.register(
+        PluginCommand(name="hello", plugin_id="test.graph.b", handler=lambda _: "Host")
     )
     service = PluginService(runtime.store, runtime=runtime)
     for key, dependencies in {"a": [], "b": [], "c": ["b"], "d": ["a"]}.items():
@@ -187,14 +187,19 @@ async def test_catalog_conflict_discards_only_the_failed_candidate_and_its_depen
             dependencies=[
                 {"plugin_id": f"test.graph.{item}", "version": "^1.0.0"} for item in dependencies
             ],
-            contributes={"skills": [{"id": "calendar", "path": "./skills/calendar"}]}
+            runtime={"kind": "python-inprocess", "entrypoint": "b_plugin:create_plugin"}
+            if key == "b"
+            else None,
+            contributes={"commands": [{"id": "hello", "description": "Return a greeting."}]}
             if key == "b"
             else {},
         )
         if key == "b":
-            skill = source / "skills/calendar/SKILL.md"
-            skill.parent.mkdir(parents=True)
-            skill.write_text("---\nname: calendar\ndescription: Conflict\n---\n", encoding="utf-8")
+            example = (
+                Path(__file__).resolve().parents[2]
+                / "examples/plugins/inprocess-command/inprocess_command_plugin.py"
+            )
+            (source / "b_plugin.py").write_bytes(example.read_bytes())
         service.install(source)
     state = runtime.store.read_state()
     enabled = state.model_copy(deep=True)
@@ -209,7 +214,7 @@ async def test_catalog_conflict_discards_only_the_failed_candidate_and_its_depen
             "test.graph.a",
             "test.graph.d",
         }
-        assert runtime.catalog().skills[0].description == "Host"
+        assert "test.graph.b:hello" in runtime.catalog().commands.snapshot()
         assert runtime.status("test.graph.b") == "failed"
         assert runtime.status("test.graph.c") == "blocked"
         assert not runtime.has_resources("test.graph.b")

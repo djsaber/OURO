@@ -16,6 +16,10 @@ uv run --frozen python dev/benchmarks/tool_call_pipeline.py --repeat 9 --sizes 4
 `wait` 通过正常答复入口立即恢复单项提问，原工具的 resume handler 恰好执行一次。输出含逐次耗时、提交与点读方法调用数，以及实际重叠峰值。磁盘缓存保持暖态。
 跨版本可用同一解释器和同一份脚本，将 `PYTHONPATH` 依次指向各版本的源码根，核对输出首行的 `code`。运行结果见[工具调用管线性能实测](../../docs/plans/archive/2026-11-27-tool-call-pipeline-refactor.md#性能实测)。
 
+## 技能目录与显式选择
+
+`uv run --frozen python -m dev.benchmarks.skill_catalog --packages 18 --plugin --repeat 30` 使用文件会话后端和离线 Provider。每个样本打开管理列表，在新会话发送普通请求，再在同一会话按位置提交两份同名技能。请求计时止于 Provider 收到调用。可选 2 包或 18 包，18 包场景包含重叠来源和 16 KiB 正文。[分阶段实测](../../docs/plans/archive/2026-12-05-skills-refactoring.md)
+
 ## 长 Run、慢查询与取消
 
 ```powershell

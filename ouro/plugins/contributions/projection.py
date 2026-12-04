@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 
 from ouro.core.compaction import CompactionStrategyRegistry
 from ouro.core.context_providers import ContextProviderRegistry
@@ -36,7 +37,7 @@ class CatalogProjectionTargets:
     prompt_policies: PromptPolicyRegistry
     turn_policies: TurnPolicyRegistry
     tool_policies: ToolPolicyRegistry
-    skills: dict[str, SkillMetadata]
+    skills: dict[Path, SkillMetadata]
     session_controllers: SessionControllerRegistry
 
 

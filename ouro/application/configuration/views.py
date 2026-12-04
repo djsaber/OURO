@@ -1,8 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
 
 from ouro.application.contracts.configuration import (
     CompactionConfigView,
@@ -11,7 +9,6 @@ from ouro.application.contracts.configuration import (
     ConfigurationEffectiveFrom,
     ConfigurationSection,
     CredentialStatus,
-    LoadedSkillView,
     ManagedSkillResultView,
     ManagedSkillView,
     MCPServerConfigView,
@@ -46,11 +43,11 @@ from ouro.config import (
 from ouro.config.endpoints import redact_sensitive_mapping
 from ouro.config.provider_headers import public_provider_headers
 from ouro.config.provider_models import resolve_provider_connection
-from ouro.config.skills import SKILL_DISCOVERY_SOURCE_IDS, SkillConfigSnapshot
+from ouro.config.skills import SKILL_DISCOVERY_SOURCE_IDS, ManagedSkillRecord, SkillConfigSnapshot
 from ouro.core.errors import CredentialError
 from ouro.core.run_budget import RunBudgetPolicy
 from ouro.mcp import MCPServerConfig, mcp_config_to_public_dict
-from ouro.skills import LoadedSkill, SkillDiagnostic, SkillManagementResult, SkillMetadata
+from ouro.skills import SkillDiagnostic, SkillManagementResult, SkillMetadata
 from ouro.skills.context import DirectorySkillCatalog, SkillRoot
 
 
@@ -245,6 +242,9 @@ def skill_policy_view(
         config_path=str(snapshot.config_path),
         enabled=config.enabled,
         disabled=sorted(config.disabled),
+        enabled_by_location={
+            str(path): enabled for path, enabled in config.enabled_by_location.items()
+        },
         disabled_sources=sorted(config.disabled_sources),
         sources=[
             SkillSourcePolicyView(
@@ -258,15 +258,13 @@ def skill_policy_view(
         paths=[item.model_dump(mode="json") for item in config.paths],
         max_depth=config.max_depth,
         max_directories=config.max_directories,
-        installed=[
-            managed_skill_view(name, record) for name, record in sorted(config.installed.items())
-        ],
+        installed=[managed_skill_view(record) for record in config.installed.values()],
         change=change,
     )
 
 
-def managed_skill_view(name: str, record: Any) -> ManagedSkillView:
-    return ManagedSkillView(name=name, **record.model_dump())
+def managed_skill_view(record: ManagedSkillRecord) -> ManagedSkillView:
+    return ManagedSkillView(**record.model_dump())
 
 
 def skill_root_view(root: SkillRoot) -> SkillRootView:
@@ -283,16 +281,15 @@ def skill_root_view(root: SkillRoot) -> SkillRootView:
 def skill_catalog_view(
     directory: DirectorySkillCatalog, effective: tuple[SkillMetadata, ...] = ()
 ) -> SkillCatalogView:
-    configured = directory.catalog.by_name()
-    skills = configured | {skill.name: skill for skill in effective}
-    installed = {
-        name: record for name, record in directory.config.installed.items() if name in configured
-    }
+    entries = directory.management_entries(effective).values()
     return SkillCatalogView(
         roots=[skill_root_view(root) for root in directory.roots],
         skills=[
-            skill_view(skill, installed=installed if skill.source != "plugin" else None)
-            for skill in sorted(skills.values(), key=lambda item: item.name)
+            skill_view(entry.package, install=entry.install, can_toggle=entry.can_toggle)
+            for entry in sorted(
+                entries, key=lambda item: (item.package.name, item.package.location)
+            )
+            if isinstance(entry.package, SkillMetadata)
         ],
         diagnostics=[skill_diagnostic_view(item) for item in directory.catalog.diagnostics],
     )
@@ -301,26 +298,14 @@ def skill_catalog_view(
 def skill_view(
     skill: SkillMetadata,
     *,
-    installed: Mapping[str, Any] | None = None,
+    install: ManagedSkillRecord | None = None,
+    can_toggle: bool = False,
 ) -> SkillView:
-    installed = installed or {}
-    record = installed.get(skill.name)
     return SkillView(
         **skill.model_dump(),
-        managed=record is not None,
-        install=managed_skill_view(skill.name, record) if record is not None else None,
-    )
-
-
-def loaded_skill_view(
-    loaded: LoadedSkill,
-    *,
-    installed: Mapping[str, Any],
-) -> LoadedSkillView:
-    return LoadedSkillView(
-        skill=skill_view(loaded.metadata, installed=installed),
-        content=loaded.content,
-        resources=loaded.resources,
+        can_toggle=can_toggle,
+        managed=install is not None,
+        install=managed_skill_view(install) if install is not None else None,
     )
 
 

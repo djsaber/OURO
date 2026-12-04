@@ -592,7 +592,7 @@ Canonical identity：
 - 目录贡献随不可变 Catalog 发布。运行中的决策或回调通过租约持有其代次。Session Controller 的激活状态由 Session 持久化。
 - Background Service 由生命周期管理器在声明的 host/home 作用域内交接，旧服务停止成功后才启动替代代次。
 
-Skill 的准备与目录投影共享同一组规则。准备阶段收集已加载的技能并报告缺失的可选声明，构建目录时按公开名称检查冲突。Skill 和 MCP 资源只为成功加载的技能和已连接的服务生成契约。可选资源失败时，宿主记录降级状态。
+Skill 准备阶段收集已加载的技能并报告缺失的可选声明，构建目录时按文档位置合并条目。Skill 和 MCP 资源只为成功加载的技能和已连接的服务生成契约。可选资源失败时，宿主记录降级状态。
 
 ### 9.4 ExtensionCatalog
 
@@ -609,11 +609,10 @@ Background Service 由 activation owner 管理，不是 Catalog callback。Catal
 目标 Session 已激活的控制器及各 owner 的传递依赖；Observer mailbox 只保留实际匹配的 registration 及其
 owner 的传递依赖。这些局部绑定不保留父 Catalog，关闭时释放各自的租约。
 
-基础 user/workspace Skill 与 Plugin Skill 是同一 Catalog 中的 `SkillMetadata`。Skill 名称全局唯一；与 Host baseline
-或其他 active user generation 冲突时，候选 Catalog 整体失败，不存在加载顺序覆盖。每个插件 Skill 声明必须恰好
-解析一个 `SKILL.md`，且 frontmatter `name` 等于 contribution id。完整 Skill 正文仍按需要从 Catalog 固定的
-immutable package path 读取，不能重新发现 current plugin state。Catalog 对外返回防御性副本，消费者不能修改
-共享 Skill metadata。
+基础 user/workspace Skill 与 Plugin Skill 在同一 Catalog 中按 `SKILL.md` 位置列出，各自保留文档中的名称和描述。
+每个插件 Skill 声明指向一份 `SKILL.md`，或恰好包含一个技能包的目录。contribution id 标识插件内的贡献，frontmatter `name` 可以与它不同，
+也可与其他包的名称相同。消费者按需从 Catalog 固定的 immutable package path 读取完整正文。
+Catalog 对外返回 Skill metadata 的副本。
 
 ### 9.5 动态工具组
 

@@ -98,12 +98,11 @@ class UserInputRequest(ApplicationDTO):
             for name in ("initial_model", "initial_reasoning_request", "workspace"):
                 if getattr(self, name) is not None:
                     raise ValueError(f"{name} can only be set when creating a session")
-        skills = self.skill_invocations
-        content = InputContent(text=self.prompt, attachments=self.attachments, skills=skills)
+        content = InputContent(
+            text=self.prompt, attachments=self.attachments, skills=self.skill_invocations
+        )
         if content.is_empty and not self.resource_refs:
             raise ValueError("run input requires a prompt or skill invocation")
-        if skills and len({skill.name for skill in skills}) != len(skills):
-            raise ValueError("skill invocations must have unique names")
         if self.attachments and self.resource_refs and self.resource_refs != content.resource_refs:
             raise ValueError("Attachment identities must match resource references")
         if self.session_id is None and self.new_session_id is None:

@@ -37,6 +37,7 @@ from ouro.local_application import (
 from ouro.mcp.configuration import MCPConfigStore, MCPServerConfigUpdate
 from ouro.resources.local import LocalResourceStore
 from ouro.sessions.backends.sqlite.store import SQLiteSessionStore
+from ouro.skills import SkillLoader
 from ouro.transfer.archive import (
     ArchiveManifest,
     DataArchive,
@@ -772,13 +773,11 @@ def test_skill_replacement_rolls_back_files_and_preserves_policy_on_failure(tmp_
                 f"---\nname: {name}\ndescription: Test skill\n---\n{body}", encoding="utf-8"
             )
     policy = SkillConfigManager(target)
-    policy.record_install(
-        "first",
-        ManagedSkillRecord(
-            source="original", scope="user", target=str(target / "skills" / "first")
-        ),
+    record = ManagedSkillRecord(
+        name="first", source="original", scope="user", target=str(target / "skills" / "first")
     )
-    policy.set_skill_enabled("first", enabled=False)
+    policy.record_installs([record])
+    policy.exchange_enabled("first", record.location, enabled=False)
     before = policy.load_raw()
     original_files = {path: path.read_bytes() for path in (target / "skills").rglob("SKILL.md")}
     archive = tmp_path / "skills.zip"
@@ -798,7 +797,7 @@ def test_skill_replacement_rolls_back_files_and_preserves_policy_on_failure(tmp_
     assert all(path.read_bytes() == content for path, content in original_files.items())
     transfer(target, "import", "skills", archive, replace=True)
     assert policy.snapshot().config.installed == {}
-    assert policy.snapshot().config.disabled == {"first"}
+    assert policy.load_raw()["skills"]["enabled_by_location"] == {record.location: False}
     assert all("New skill" in path.read_text(encoding="utf-8") for path in original_files)
 
 
@@ -846,10 +845,9 @@ def test_skill_rollback_failure_keeps_original_backup(tmp_path, monkeypatch):
     monkeypatch.setattr(SkillConfigManager, "forget_installs", fail_policy_write)
     with pytest.raises(DataTransferError, match="original backups retained") as error:
         transfer(target, "import", "skills", archive, replace=True)
-    backups = list(target.glob(".skill-import-*/backups/review/SKILL.md"))
-    assert len(backups) == 1
-    assert backups[0].read_bytes() == before
-    assert str(backups[0].parents[2]) in str(error.value)
+    backup_directory = Path(str(error.value).split("original backups retained at ")[1])
+    assert (backup_directory / "backups" / "review" / "SKILL.md").read_bytes() == before
+    assert not SkillLoader(target / "skills").load_metadata()
 
 
 @pytest.mark.parametrize("version", [None, True, "1"])
@@ -864,17 +862,25 @@ def test_archive_requires_explicit_integer_version(tmp_path, version):
         transfer(tmp_path / "target", "import", "sessions", path)
 
 
-def test_skill_export_rejects_shadowed_native_names(tmp_path):
-    for folder in ("first", "second"):
+def test_skill_transfer_preserves_distinct_folders_with_the_same_display_name(tmp_path):
+    for folder in ("team-review", "personal-review"):
         path = tmp_path / "skills" / folder
         path.mkdir(parents=True)
         (path / "SKILL.md").write_text(
-            "---\nname: review\ndescription: Review\n---\nReview", encoding="utf-8"
+            f"---\nname: review\ndescription: Review\n---\nUse {folder}", encoding="utf-8"
         )
     archive = tmp_path / "skills.zip"
-    with pytest.raises(DataTransferError, match="incomplete native skill discovery"):
-        transfer(tmp_path, "export", "skills", archive)
-    assert not archive.exists()
+    with pytest.raises(DataTransferError, match="ambiguous"):
+        transfer(tmp_path, "export", "skills", archive, ids=("review",))
+    transfer(tmp_path, "export", "skills", archive)
+    target = tmp_path / "target"
+    transfer(target, "import", "skills", archive)
+    for folder in ("team-review", "personal-review"):
+        assert (
+            (target / "skills" / folder / "SKILL.md")
+            .read_text(encoding="utf-8")
+            .endswith(f"Use {folder}")
+        )
 
 
 @pytest.mark.parametrize("backend", ["files", "sqlite"])

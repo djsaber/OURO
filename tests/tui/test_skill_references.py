@@ -30,7 +30,15 @@ def application_with_skills(home):
 
 
 async def test_skill_multiselect_is_inline_atomic_and_preserves_the_draft(tmp_path):
-    app = OuroTuiApp(application=application_with_skills(tmp_path))
+    paths = [
+        tmp_path / "skills" / folder / "SKILL.md" for folder in ("personal-review", "team-review")
+    ]
+    for path in paths:
+        path.parent.mkdir(parents=True)
+        path.write_text(
+            f"---\nname: review\ndescription: Use {path.parent.name}.\n---\n", encoding="utf-8"
+        )
+    app = OuroTuiApp(application=application_at(tmp_path))
     async with run_ready_app(app, size=(80, 28)) as pilot:
         composer = app.query_one(Composer)
         composer.load_text("before after")
@@ -46,12 +54,14 @@ async def test_skill_multiselect_is_inline_atomic_and_preserves_the_draft(tmp_pa
         await pilot.press("space", "down", "space", "enter")
         content = composer.input_content
         assert content.text == "before after"
-        assert [item.name for item in content.skills] == ["reviewer", "writer"]
+        assert [(item.name, item.location) for item in content.skills] == [
+            ("review", str(path)) for path in paths
+        ]
         assert [item.text_offset for item in content.skills] == [0, 0]
         assert not popup.display and app._controller.session_id is None
         composer.move_cursor(composer.document.end)
         await pilot.press("backspace")
-        assert [item.name for item in composer.input_content.skills] == ["reviewer"]
+        assert [item.location for item in composer.input_content.skills] == [str(paths[0])]
         composer.undo()
         assert composer.input_content == content
         composer.redo()
@@ -92,7 +102,7 @@ async def test_skill_menu_discovers_external_install_and_filters_without_rescann
         workers = [worker for worker in app.workers if worker.group == "skill-options"]
         await wait_for_workers(app, workers)
         await pilot.pause()
-        assert [item.value for item in app._skill_picker.options] == ["reviewer"]
+        assert [item.value for item in app._skill_picker.options] == [str(installed)]
         assert len(reads) == 1
         await pilot.press(*"rev", "backspace", "space")
         assert len(reads) == 1
@@ -154,7 +164,12 @@ async def test_mixed_references_survive_restart_and_form_one_complete_attachment
     async with run_ready_app(app) as pilot:
         composer = app.query_one(Composer)
         composer.insert_skills(
-            (InputSkillReference(name="reviewer"), InputSkillReference(name="writer"))
+            tuple(
+                InputSkillReference(
+                    name=name, location=str(tmp_path / "skills" / name / "SKILL.md")
+                )
+                for name in ("reviewer", "writer")
+            )
         )
         files = []
         for directory in ("one", "two"):
@@ -242,7 +257,12 @@ async def test_unqueue_restores_multiple_skills_and_files_after_an_existing_draf
     async with run_ready_app(app) as pilot:
         composer = app.query_one(Composer)
         composer.insert_skills(
-            (InputSkillReference(name="reviewer"), InputSkillReference(name="writer"))
+            tuple(
+                InputSkillReference(
+                    name=name, location=str(tmp_path / "skills" / name / "SKILL.md")
+                )
+                for name in ("reviewer", "writer")
+            )
         )
         composer.insert_attachments(
             (InputFileReference(name="a.txt", path=str(tmp_path / "a.txt")),)

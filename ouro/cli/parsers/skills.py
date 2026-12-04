@@ -21,7 +21,9 @@ def add_skills_parser(subparsers: argparse._SubParsersAction) -> None:
     )
 
     skills_show_parser = skills_subparsers.add_parser("show", help="Show a skill")
-    skills_show_parser.add_argument("skill_name", help="Skill name")
+    skills_show_parser.add_argument(
+        "skill_name", metavar="SKILL", help="Name or listed SKILL.md path"
+    )
     add_command_options(skills_show_parser)
 
     skills_roots_parser = skills_subparsers.add_parser("roots", help="Show skill search roots")
@@ -53,7 +55,9 @@ def add_skills_parser(subparsers: argparse._SubParsersAction) -> None:
         help="Install into OURO_HOME/skills or ./.ouro/skills",
     )
     install_selection = skills_install_parser.add_mutually_exclusive_group()
-    install_selection.add_argument("--skill", dest="skill_selector", help="Select one skill")
+    install_selection.add_argument(
+        "--skill", dest="skill_selector", help="Name or path to SKILL.md within the source"
+    )
     install_selection.add_argument(
         "--all",
         dest="install_all",
@@ -72,14 +76,18 @@ def add_skills_parser(subparsers: argparse._SubParsersAction) -> None:
         "update",
         help="Update an Ouro-managed skill from its recorded source",
     )
-    skills_update_parser.add_argument("skill_name", help="Skill name")
+    skills_update_parser.add_argument(
+        "skill_name", metavar="SKILL", help="Name or listed SKILL.md path"
+    )
     add_command_options(skills_update_parser)
 
     skills_remove_parser = skills_subparsers.add_parser(
         "remove",
         help="Remove an Ouro-managed skill",
     )
-    skills_remove_parser.add_argument("skill_name", help="Skill name")
+    skills_remove_parser.add_argument(
+        "skill_name", metavar="SKILL", help="Name or listed SKILL.md path"
+    )
     skills_remove_parser.add_argument("--home", metavar="HOME", help="Override OURO_HOME")
     skills_remove_parser.add_argument(
         "--force",
@@ -93,5 +101,7 @@ def add_skills_parser(subparsers: argparse._SubParsersAction) -> None:
         ("disable", "Disable a discovered skill"),
     ):
         command_parser = skills_subparsers.add_parser(command, help=help_text)
-        command_parser.add_argument("skill_name", help="Skill name")
+        command_parser.add_argument(
+            "skill_name", metavar="SKILL", help="Name or listed SKILL.md path"
+        )
         add_command_options(command_parser)

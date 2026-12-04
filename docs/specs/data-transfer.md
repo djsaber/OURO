@@ -52,9 +52,9 @@ kind 取 `providers`、`provider-templates`、`mcp`、`agents`、`prompts`、`se
   primary tree，包含其全部子会话与 Delegation。普通 fork 的来源仅作历史 provenance，不强制传输来源。
 - 会话导入保留 ID。默认跳过存在任一 ID 冲突的完整 primary tree；显式 `--replace` 替换所选整树，
   包括其子会话和附件。已有会话必须空闲或失败且没有活跃 Run；同一 ID 的树归属与会话类型必须一致。
-- 技能传输原生用户目录 `OURO_HOME/skills` 中的完整内容；export 可重复指定技能名称。导入同名冲突
-  可显式替换，不删除未选中技能。保留脚本执行位，排除版本控制、虚拟环境及常见缓存目录。
-  不传输 discovery policy；替换成功后清除目标同名技能的旧安装来源，保留启停等策略。
+- 技能传输原生用户目录 `OURO_HOME/skills` 中的完整包。export 可重复指定文档位置或无歧义的名称。
+  归档中的每个包使用原文件夹名。导入时已存在的目标目录可显式替换。保留脚本执行位，排除版本控制、虚拟环境及常见缓存目录。
+  发现策略保存在本机。替换成功后清除该目标目录的旧安装来源，保留启停等策略。
 - 导出已存在文件需要 `--replace`；目的地不能指向 OURO 管理的配置、会话、资源、技能、凭据或锁路径。
 
 配置及技能导入只改变持久数据，不会在导入时连接 MCP 或执行技能。个性化提示词由每次模型请求读取，
@@ -64,7 +64,7 @@ kind 取 `providers`、`provider-templates`、`mcp`、`agents`、`prompts`、`se
 
 ZIP 根部 `manifest.json` 包含 `format=ouro-data`、`version=1`、kind 与领域 data。
 配置原样保留当前权威 JSON 结构。会话 data 使用后端无关的 `SessionBundle`；其中 `layout_version=43` 标识归档内记录的组织方式，独立于 Files 布局和 SQLite schema。
-内容文件由清单中的类型化引用关联。技能内容位于 `skills/<name>/…`，资源内容位于 `sessions/<session_id>/resources/files/<filename>`。
+内容文件由清单中的类型化引用关联。技能内容位于 `skills/<包文件夹名>/…`，资源内容位于 `sessions/<session_id>/resources/files/<filename>`。
 
 读取前检查数量与声明解压体积，上限 10,000 条目与 512 MiB。拒绝路径穿越、绝对路径、Windows 特殊路径、
 符号链接、非普通文件、加密条目和大小写冲突路径；只向新建 staging 写入已校验的条目，不使用 `extractall`。

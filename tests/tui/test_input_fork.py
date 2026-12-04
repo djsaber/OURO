@@ -50,7 +50,11 @@ async def test_fork_and_edit_restore_complete_input_without_reupload(
     original = InputContent(
         text="Inspect this\n核对这两份文件。" if kind == "mixed" else "",
         attachments=tuple(files),
-        skills=(InputSkillReference(name="reviewer", text_offset=8 if kind == "mixed" else 0),)
+        skills=(
+            InputSkillReference(
+                name="reviewer", location=str(skill), text_offset=8 if kind == "mixed" else 0
+            ),
+        )
         if kind in {"mixed", "skill_only"}
         else (),
     )

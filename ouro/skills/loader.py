@@ -9,8 +9,10 @@ from ouro.skills.models import (
     SkillMetadata,
     SkillOrigin,
     SkillSource,
+    select_skill,
 )
 from ouro.skills.parser import SkillDocumentParser
+from ouro.skills.storage import is_skill_workspace
 
 _SKIP_DIRECTORIES = {
     ".git",
@@ -49,7 +51,7 @@ class SkillLoader:
         return tuple(self._diagnostics)
 
     def load_catalog(self) -> SkillCatalog:
-        candidates: dict[str, list[SkillMetadata]] = {}
+        discovered: dict[str, SkillMetadata] = {}
         self._diagnostics = []
         for location in self._skill_paths():
             result = self.parser.parse(
@@ -61,39 +63,25 @@ class SkillLoader:
             self._diagnostics.extend(result.diagnostics)
             if result.skill is not None:
                 metadata = result.skill.metadata
-                candidates.setdefault(metadata.name, []).append(metadata)
-
-        discovered: list[SkillMetadata] = []
-        for name, matches in sorted(candidates.items()):
-            if len(matches) > 1:
-                # Directory aliases follow the precedence of their canonical manifests.
-                matches.sort(
-                    key=lambda item: (len(Path(item.location).parts), item.location.casefold())
-                )
-            winner = matches[0]
-            discovered.append(winner)
-            for shadowed in matches[1:]:
-                self._diagnostics.append(
-                    SkillDiagnostic(
-                        code="duplicate_name",
-                        message=f"skill {name!r} at {shadowed.location} is shadowed by "
-                        f"{winner.location} within the same root",
-                        path=shadowed.location,
-                    )
-                )
-        return SkillCatalog(skills=discovered, diagnostics=list(self._diagnostics))
+                discovered[metadata.location] = metadata
+        return SkillCatalog(
+            skills=sorted(discovered.values(), key=lambda item: (item.name, item.location)),
+            diagnostics=list(self._diagnostics),
+        )
 
     def load_metadata(self) -> list[SkillMetadata]:
         return self.load_catalog().skills
 
     def load_content(self, skill_name: str) -> LoadedSkill:
-        metadata = self.load_catalog().by_name().get(skill_name)
+        metadata = select_skill(self.load_metadata(), skill_name)
         if metadata is None:
             raise KeyError(f"unknown skill: {skill_name}")
         return load_skill_from_metadata(metadata)
 
     def _skill_paths(self) -> list[Path]:
         if not self.root.is_dir():
+            return []
+        if any(is_skill_workspace(path) for path in (self.root, *self.root.parents)):
             return []
         direct = self.root / "SKILL.md"
         if direct.is_file():
@@ -133,9 +121,15 @@ class SkillLoader:
                     )
                 )
                 continue
+            if is_skill_workspace(directory):
+                continue
             next_directories: list[Path] = []
             for child in children:
-                if child.name in _SKIP_DIRECTORIES or not child.info.is_dir():
+                if (
+                    child.name in _SKIP_DIRECTORIES
+                    or not child.info.is_dir()
+                    or is_skill_workspace(child)
+                ):
                     continue
                 manifest = child / "SKILL.md"
                 if manifest.is_file():

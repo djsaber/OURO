@@ -70,7 +70,7 @@ def test_skill_catalog_sorts_by_source_without_groups_or_status_labels() -> None
             skill("plugin-a", "plugin", "plugin", extensions={"ouro": {"plugin_id": "a"}}),
         ]
     )
-    assert [c.value for c in choices] == ["a", "b", "z", "plugin-a", "plugin-b"]
+    assert [c.label for c in choices] == ["a", "b", "z", "plugin-a", "plugin-b"]
     assert [c.trailing for c in choices] == [
         "codex • user",
         "ouro • user",
@@ -107,7 +107,7 @@ async def test_skill_actions_open_skill_catalog(
 
         assert isinstance(app.screen, ChoiceScreen)
         assert app.screen.query_one("#choice-title", Static).render().plain == "SKILLS"
-        assert [choice.value for choice in app.screen._choices] == ["claude", "codex", "demo"]
+        assert [choice.label for choice in app.screen._choices] == ["claude", "codex", "demo"]
         assert app.screen._choices[0].description == ""
         assert [choice.trailing for choice in app.screen._choices] == [
             "claude • user",
@@ -189,7 +189,7 @@ async def test_skill_directory_sources_use_shared_menu_and_persist_toggles(tmp_p
 
         policy = build_local_configuration(tmp_path).skill_policy()
         assert policy.disabled_sources == ["ouro.user"]
-        assert await app._controller.runtime_skill_names() == ()
+        assert await app._controller.skill_invocation_options() == ()
         assert (
             next(
                 choice for choice in action_screen._choices if choice.value == "ouro.user"
@@ -262,7 +262,7 @@ async def test_skill_menu_opens_live_plugin_details(
 
         assert isinstance(app.screen, ChoiceScreen)
         assert app.screen.query_one("#choice-title", Static).render().plain == "SKILLS"
-        assert [choice.value for choice in app.screen._choices] == ["calendar"]
+        assert [choice.label for choice in app.screen._choices] == ["calendar"]
         assert app.screen._choices[0].disabled is False
         assert app.screen._choices[0].trailing == "TUI Skill • plugin"
         await pilot.press("enter")
@@ -278,15 +278,36 @@ async def test_skill_menu_opens_live_plugin_details(
         await pilot.press("escape")
         await _wait_for_screen(app, ChoiceScreen, title="SKILLS")
         await _wait_until(
-            lambda: not any(c.value == "calendar" for c in app.screen._choices),
+            lambda: not any(c.label == "calendar" for c in app.screen._choices),
             pilot,
             description="plugin contributions removed from skill catalog",
         )
 
 
+async def test_runtime_only_skill_opens_details_without_a_configuration_action(tmp_path):
+    directory = tmp_path / "external"
+    directory.mkdir()
+    manifest = directory / "SKILL.md"
+    manifest.write_text("---\nname: review\ndescription: Runtime review.\n---\n", encoding="utf-8")
+    application = _application(tmp_path / "home")
+    application.runtime.skill_activations.resolver = lambda: tuple(
+        SkillLoader(directory).load_metadata()
+    )
+    app = OuroTuiApp(application=application)
+    async with run_ready_app(app) as pilot:
+        await pilot.press("ctrl+s")
+        await _wait_for_screen(app, ChoiceScreen, title="SKILLS")
+        await choose_menu(pilot, "review", title="SKILL • review")
+        assert str(manifest) in app.screen.query_one("#choice-description", Static).render().plain
+        assert not app.screen._choices
+
+
 @pytest.mark.asyncio
 async def test_skill_disable_action_is_owned_by_skill_submenu(tmp_path: Path) -> None:
     skill_dir = tmp_path / "skills" / "demo"
+    peer = tmp_path / "skills" / "another-demo" / "SKILL.md"
+    peer.parent.mkdir(parents=True)
+    peer.write_text("---\nname: demo\ndescription: Another workflow.\n---\n", encoding="utf-8")
     skill_dir.mkdir(parents=True)
     (skill_dir / "SKILL.md").write_text(
         "---\nname: demo\ndescription: Demo skill.\nouro: {plugin_id: dev.example.demo}\n"
@@ -299,6 +320,8 @@ async def test_skill_disable_action_is_owned_by_skill_submenu(tmp_path: Path) ->
         await pilot.pause()
         await pilot.press("ctrl+s")
         await _wait_for_screen(app, ChoiceScreen, title="SKILLS")
+        options = app.screen.query_one("#choice-list", OptionList)
+        options.highlighted = options.get_option_index(str(skill_dir / "SKILL.md"))
         await pilot.press("enter")
         await _wait_for_screen(app, ChoiceScreen, title="SKILL • demo")
 
@@ -316,17 +339,23 @@ async def test_skill_disable_action_is_owned_by_skill_submenu(tmp_path: Path) ->
             pilot,
             description="skill disable completion",
         )
-        assert await app._controller.runtime_skill_names() == ()
+        assert [skill.location for skill in await app._controller.skill_invocation_options()] == [
+            str(peer)
+        ]
         assert app.screen._choices[-1].label == "Enable"
         assert [choice.value for choice in app.screen._choices] == ["enable"]
 
         await pilot.press("escape")
         await pilot.pause()
         assert (
-            next(choice for choice in app.screen._choices if choice.value == "demo").trailing
+            next(
+                choice
+                for choice in app.screen._choices
+                if choice.value == str(skill_dir / "SKILL.md")
+            ).trailing
             == "ouro • user"
         )
-        disabled = next(c for c in app.screen._choices if c.value == "demo")
+        disabled = next(c for c in app.screen._choices if c.value == str(skill_dir / "SKILL.md"))
         assert not disabled.disabled
         await pilot.press("enter")
         await _wait_for_screen(app, ChoiceScreen, title="SKILL • demo")
@@ -336,13 +365,20 @@ async def test_skill_disable_action_is_owned_by_skill_submenu(tmp_path: Path) ->
             pilot,
             description="skill enable completion",
         )
-        assert await app._controller.runtime_skill_names() == ("demo",)
+        assert {item.location for item in await app._controller.skill_invocation_options()} == {
+            str(skill_dir / "SKILL.md"),
+            str(peer),
+        }
         assert app.screen._choices[-1].label == "Disable"
 
         await pilot.press("escape")
         await pilot.pause()
         assert (
-            next(choice for choice in app.screen._choices if choice.value == "demo").trailing
+            next(
+                choice
+                for choice in app.screen._choices
+                if choice.value == str(skill_dir / "SKILL.md")
+            ).trailing
             == "ouro • user"
         )
         await pilot.press("escape")
@@ -397,13 +433,21 @@ async def test_skill_command_uses_inline_catalog_and_durable_activation(tmp_path
 name: reviewer
 description: Review source code.
 argument-hint: <task>
+disable-model-invocation: true
 ---
 Review the requested code carefully.
 """,
         encoding="utf-8",
     )
-    skill = SkillLoader(skill_root.parent).load_metadata()[0]
-    application = _application(tmp_path, skills=(skill,))
+    model_only = skill_root.parent / "model-review" / "SKILL.md"
+    model_only.parent.mkdir()
+    model_only.write_text(
+        "---\nname: reviewer\ndescription: Model review.\nuser-invocable: false\n---\n",
+        encoding="utf-8",
+    )
+    application = _application(
+        tmp_path, skills=tuple(SkillLoader(skill_root.parent).load_metadata())
+    )
     app = OuroTuiApp(application=application)
 
     async with run_ready_app(app, size=(100, 32)) as pilot:
@@ -416,7 +460,8 @@ Review the requested code carefully.
         assert popup.argument_command is not None
         assert popup.argument_command.name == "@skill"
         assert popup.selected_argument is not None
-        assert popup.selected_argument.value == "reviewer"
+        assert [item.value for item in app._skill_picker.options] == [str(skill_root / "SKILL.md")]
+        assert popup.selected_argument.value == str(skill_root / "SKILL.md")
 
         await pilot.press("enter")
         await pilot.pause()

@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from itertools import islice
+from pathlib import Path
 
 from ouro.application.contracts.execution import HostInputReceipt
 from ouro.application.contracts.sessions import QueuedUserInputView as QueuedUserInputView
@@ -14,7 +15,7 @@ from ouro.core.input_content import InputSkillReference
 from ouro.core.inputs import InputRecord, InputState, InputStateChange
 from ouro.core.inputs import QueuedInput as QueuedInput
 from ouro.core.inputs import QueuedInputMode as QueuedInputMode
-from ouro.core.messages import MessageRecord
+from ouro.core.messages import MessageRecord, SkillActivationContent
 from ouro.core.run_drivers import RunDriverBinding
 from ouro.core.session_commits import SessionCommit, SessionCommitConflict, SessionCommitResult
 from ouro.core.session_controls import AttributedSessionInputBatch, HostSessionInput
@@ -561,12 +562,25 @@ def project_queued_user_input(
         mode=item.mode,
         queued_at=item.queued_at,
         waiting_on_run_id=waiting_on_run_id,
-        skills=tuple(
-            InputSkillReference(name=skill.name, text_offset=skill.text_offset, order=skill.order)
-            for skill in item.skill_activations
-        ),
+        skills=tuple(skill.reference() for skill in item.skill_activations),
         attachments=item.attachments,
         resource_refs=item.resource_refs,
+    )
+
+
+def same_skill_selections(
+    accepted: Sequence[SkillActivationContent],
+    proposed: Sequence[InputSkillReference | SkillActivationContent],
+) -> bool:
+    return len(accepted) == len(proposed) and all(
+        saved.text_offset == ref.text_offset
+        and saved.order == ref.order
+        and (
+            Path(saved.location) == Path(ref.location)
+            if ref.location is not None
+            else saved.name == ref.name
+        )
+        for saved, ref in zip(accepted, proposed, strict=True)
     )
 
 
@@ -595,8 +609,7 @@ def same_input_submission(accepted: InputRecord, proposed: InputRecord) -> bool:
         and all(getattr(first, name) == getattr(second, name) for name in fields)
         and (first.driver.driver_id if first.driver else None)
         == (second.driver.driver_id if second.driver else None)
-        and [(item.name, item.text_offset, item.order) for item in first.skill_activations]
-        == [(item.name, item.text_offset, item.order) for item in second.skill_activations]
+        and same_skill_selections(first.skill_activations, second.skill_activations)
     )
 
 

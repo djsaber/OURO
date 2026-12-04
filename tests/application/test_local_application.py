@@ -8,7 +8,7 @@ import pytest
 from ouro.automation.local_files import LocalTaskRepository
 from ouro.automation.sqlite import SQLiteTaskRepository
 from ouro.config.provider_models import ProviderRuntimeOptions
-from ouro.core.errors import ConfigError
+from ouro.core.errors import ConfigError, SkillManagementError
 from ouro.core.state import SessionRecord
 from ouro.core.tasks import AgentTaskTarget, TaskConfiguration, TaskSchedule
 from ouro.deployment import resolve_session_backend, resolve_task_backend
@@ -68,25 +68,73 @@ async def test_local_application_discovers_skills_after_startup(tmp_path, monkey
 
 async def test_management_catalog_preserves_an_independently_bound_runtime(tmp_path, monkeypatch):
     home = tmp_path / "home"
+    locations = {}
     for name in ("runtime", "configured"):
-        manifest = tmp_path / name / ".ouro" / "skills" / name / "SKILL.md"
-        manifest.parent.mkdir(parents=True)
-        manifest.write_text(f"---\nname: {name}\ndescription: {name}.\n---\n", encoding="utf-8")
+        workspace = tmp_path / name
+        workspace.mkdir()
+        monkeypatch.chdir(workspace)
+        source = tmp_path / "source" / name
+        source.mkdir(parents=True)
+        (source / "SKILL.md").write_text(
+            f"---\nname: review\ndescription: {name}.\n---\n", encoding="utf-8"
+        )
+        build_local_configuration(home).install_skills(str(source), scope="workspace")
+        locations[name] = str(workspace / ".ouro" / "skills" / name / "SKILL.md")
     monkeypatch.chdir(tmp_path / "runtime")
     async with LocalApplication.build(home) as application:
         monkeypatch.chdir(tmp_path / "configured")
         configuration = build_local_configuration(home)
-        await application.configuration_changes(configuration).set_skill_enabled(
-            "configured", enabled=False
+        local = configuration.set_skill_enabled("review", enabled=True)
+        assert local.skills[0].target == str(
+            tmp_path / "configured" / ".ouro" / "skills" / "configured"
         )
-        assert [item.name for item in await application.runtime.published_skills()] == ["runtime"]
+        with pytest.raises(SkillManagementError, match="not managed by Ouro in this workspace"):
+            configuration.update_skill(locations["runtime"])
+        changes = application.configuration_changes(configuration)
+        with pytest.raises(SkillManagementError, match="ambiguous skill"):
+            await changes.set_skill_enabled("review", enabled=False)
+        with pytest.raises(SkillManagementError, match="another runtime directory"):
+            await changes.set_skill_enabled(locations["runtime"], enabled=False)
+        await changes.set_skill_enabled(locations["configured"], enabled=False)
+        assert [item.location for item in await application.runtime.published_skills()] == [
+            locations["runtime"]
+        ]
 
         catalog = await application.skill_catalog(configuration)
-        assert [(item.name, item.enabled) for item in catalog.skills] == [
-            ("configured", False),
-            ("runtime", True),
+        assert {item.location: (item.enabled, item.can_toggle) for item in catalog.skills} == {
+            locations["configured"]: (False, True),
+            locations["runtime"]: (True, False),
+        }
+        assert [item.location for item in await application.available_skills()] == [
+            locations["runtime"]
         ]
-        assert [item.name for item in await application.available_skills()] == ["runtime"]
+
+
+@pytest.mark.parametrize("by_location", [False, True])
+async def test_live_toggle_resolves_the_current_name_or_selected_location(tmp_path, by_location):
+    team = tmp_path / "skills" / "team-review" / "SKILL.md"
+    personal = tmp_path / "skills" / "personal-review" / "SKILL.md"
+
+    def write(path, name):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            f"---\nname: {name}\ndescription: {path.parent.name}\n---\n", encoding="utf-8"
+        )
+
+    write(team, "review")
+    write(personal, "notes")
+    async with LocalApplication.build(tmp_path) as app:
+        configuration = build_local_configuration(tmp_path)
+        await app.available_skills()
+        write(team, "team")
+        write(personal, "review")
+        target, visible = (team, personal) if by_location else (personal, team)
+        result = await app.configuration_changes(configuration).set_skill_enabled(
+            str(team) if by_location else "review", enabled=False
+        )
+        assert result.skills[0].target == str(target.parent)
+        assert configuration.skill_policy().enabled_by_location == {str(target): False}
+        assert [skill.location for skill in await app.runtime.published_skills()] == [str(visible)]
 
 
 async def test_application_close_retries_failed_plugin_cleanup(tmp_path, monkeypatch):

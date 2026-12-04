@@ -83,7 +83,7 @@ class DataTransferService:
             from ouro.skills.loader import SkillLoader
 
             return tuple(
-                DataTransferItem(identity=skill.name, label=skill.name)
+                DataTransferItem(identity=skill.location, label=skill.name)
                 for skill in SkillLoader(self.home / "skills").load_catalog().skills
             )
         return ()

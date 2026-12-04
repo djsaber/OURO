@@ -157,23 +157,24 @@ class LiveConfigurationService:
         enabled: bool,
     ) -> SkillManagementView:
         async with self._skill_edit_lock:
-            if any(
-                skill.name == name and skill.source == "plugin"
-                for skill in await self._available_skills()
-            ):
-                raise ConfigError(f"plugin skill {name!r} is managed through its owning plugin")
-            return await _finish_edit(self._apply_skill_enabled(name, enabled))
+            published = await self._available_skills()
+            return await _finish_edit(self._apply_skill_enabled(name, enabled, published))
 
-    async def _apply_skill_enabled(self, name: str, enabled: bool) -> SkillManagementView:
+    async def _apply_skill_enabled(
+        self, name: str, enabled: bool, published: tuple[SkillMetadata, ...]
+    ) -> SkillManagementView:
         manager = self.configuration.skills
         result, previous = await asyncio.to_thread(
-            manager.set_enabled_with_previous, name, enabled=enabled
+            manager.set_enabled_with_previous, name, enabled=enabled, published=published
         )
         try:
             await self._refresh_skills()
         except Exception:
             if previous != enabled:
-                await asyncio.to_thread(manager.config.exchange_enabled, name, enabled=previous)
+                (skill,) = result.skills
+                await asyncio.to_thread(
+                    manager.config.exchange_enabled, skill.name, skill.location, enabled=previous
+                )
             raise
         return skill_management_view(result)
 

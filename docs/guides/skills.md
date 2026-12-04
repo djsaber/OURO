@@ -40,6 +40,11 @@ Skills 使用标准 `SKILL.md` YAML frontmatter。用户级原生目录是 `OURO
 恰好是系统用户主目录而作为工作区来源加载。同一路径同时属于用户目录和工作区候选目录时，保留用户作用域。
 需要额外共享目录时使用 `skills.paths`；完整路径规则见[Skills 发现规格](../specs/skills.md#skills-发现)。
 
+每个包含 `SKILL.md` 的目录都是一个包。例如 `team-review` 和 `personal-review` 都可以声明 `name: review`。
+使用 `ouro skills install ./collection --all` 可同时安装这两个包。只安装前者时可用
+`ouro skills install ./collection --skill team-review/SKILL.md`。目标文件夹已存在时，`--force` 显式替换该文件夹。
+模型可看到两份描述和各自的文档位置。`ouro skills list` 列出的位置也可传给 `show`、`update`、`remove`、`enable` 或 `disable`。
+
 目录来源按 Host 与作用域使用稳定 id，例如 `ouro.user`、`ouro.workspace`、`codex.user` 和
 `codex.workspace`。所有来源默认启用，可通过 `ouro config skills --disable-source <id>` 独立关闭；
 TUI 的 `Actions > Skill sources` 提供相同的总开关与逐源开关，并即时刷新当前 Runtime；
@@ -47,7 +52,7 @@ TUI 的 `Actions > Skill sources` 提供相同的总开关与逐源开关，并�
 不受目录发现源开关影响。格式错误会产生明确诊断，OURO 不会猜测或修复无效 frontmatter。
 
 TUI 中按 `Ctrl+S` 或在 Actions 选择 `Manage skills` 浏览技能。列表按来源连续排列，右侧只显示来源，
-禁用技能低亮显示且仍可进入。普通技能详情的简介栏展示介绍，空一行后展示可换行的 `SKILL.md` 完整路径，选项栏提供启停操作；
+禁用技能低亮显示且仍可进入。普通技能详情展示介绍和 `SKILL.md` 完整路径。当前配置可管理的包提供启停操作，仅由独立运行目录提供的包可查看详情。
 插件技能点击后进入所属插件页，由插件统一管理。Actions 中的 `+ skill` 打开安装页，Source 可输入本地路径或
 `github:owner/repo`，编辑时显示输入示例。
 

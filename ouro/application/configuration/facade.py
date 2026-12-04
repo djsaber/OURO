@@ -9,7 +9,6 @@ from ouro.application.configuration.views import (
     configuration_change,
     endpoint_catalog_view,
     endpoint_view,
-    loaded_skill_view,
     mcp_server_view,
     permission_view,
     provider_template_view,
@@ -102,12 +101,13 @@ from ouro.mcp import (
     MCPServerConfigUpdate,
     check_mcp_server_connection,
 )
-from ouro.prompts import render_agent_skills_prompt
+from ouro.prompts import render_agent_skills_catalog
 from ouro.skills import (
     SkillManager,
     default_skill_roots,
     load_skill_from_metadata,
 )
+from ouro.skills.models import select_skill
 
 
 class ConfigurationFacade:
@@ -861,29 +861,22 @@ class ConfigurationFacade:
 
     def skill(self, name: str) -> LoadedSkillView:
         directory = self.skills.directory.inspect(include_disabled=True)
-        metadata = next((item for item in directory.catalog.skills if item.name == name), None)
+        metadata = select_skill(directory.catalog.skills, name)
         if metadata is None:
             raise ConfigError(f"skill not found: {name}")
-        return loaded_skill_view(
-            load_skill_from_metadata(metadata),
-            installed=directory.config.installed,
+        entry = directory.management_entries()[Path(metadata.location)]
+        loaded = load_skill_from_metadata(metadata)
+        return LoadedSkillView(
+            skill=skill_view(metadata, install=entry.install, can_toggle=entry.can_toggle),
+            content=loaded.content,
+            resources=loaded.resources,
         )
 
     def skills_prompt(self) -> SkillsPromptView:
-        skills = self.skills.catalog().skills
-        return SkillsPromptView(skill_count=len(skills), prompt=render_agent_skills_prompt(skills))
+        prompt, count = render_agent_skills_catalog(self.skills.catalog().skills)
+        return SkillsPromptView(skill_count=count, prompt=prompt)
 
     def validate_skills(self, path: str | Path | None = None) -> SkillValidationView:
-        if path is None:
-            catalog = self.skills.catalog(include_disabled=True)
-            valid = bool(catalog.skills) and not any(
-                item.level == "error" for item in catalog.diagnostics
-            )
-            return SkillValidationView(
-                valid=valid,
-                skills=[skill_view(item) for item in catalog.skills],
-                diagnostics=[skill_diagnostic_view(item) for item in catalog.diagnostics],
-            )
         result = self.skills.validate(path)
         return SkillValidationView(
             valid=result.valid,

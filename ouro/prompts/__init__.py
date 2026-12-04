@@ -130,9 +130,8 @@ AGENT_SKILLS_PROMPT_TEMPLATE = """
 ## Agent Skills
 
 <skills_instructions>
-Skills provide task-specific instructions and supporting files. When a task matches a listed skill,
-read its full SKILL.md before using it. Resolve relative references from the directory containing
-SKILL.md. Load supporting files only as needed by those instructions.
+Choose a skill by its description and read the full SKILL.md at its listed location before using
+it. Resolve references and scripts relative to that file's directory and load them as needed.
 </skills_instructions>
 
 <available_skills>
@@ -142,13 +141,18 @@ SKILL.md. Load supporting files only as needed by those instructions.
 
 
 def render_agent_skills_prompt(skills: Sequence[Any]) -> str:
+    return render_agent_skills_catalog(skills)[0]
+
+
+def render_agent_skills_catalog(skills: Sequence[Any]) -> tuple[str, int]:
+    """Render the model's directory and return the number of entries it contains."""
     enabled_skills = [
         skill
         for skill in skills
         if skill.enabled and not getattr(skill, "disable_model_invocation", False)
     ]
     if not enabled_skills:
-        return ""
+        return "", 0
     available_lines: list[str] = []
     for skill in sorted(enabled_skills, key=lambda item: item.name):
         description = getattr(skill, "description", "") or "(no description)"
@@ -161,7 +165,8 @@ def render_agent_skills_prompt(skills: Sequence[Any]) -> str:
                 "  </skill>",
             ]
         )
-    return AGENT_SKILLS_PROMPT_TEMPLATE.replace("{{ skills }}", "\n".join(available_lines))
+    prompt = AGENT_SKILLS_PROMPT_TEMPLATE.replace("{{ skills }}", "\n".join(available_lines))
+    return prompt, len(enabled_skills)
 
 
 SUMMARIZATION_PROMPT = """
@@ -203,6 +208,7 @@ __all__ = [
     "AFK_CONTEXT_PROMPT",
     "DEFAULT_SYSTEM_PROMPT",
     "AGENT_SKILLS_PROMPT_TEMPLATE",
+    "render_agent_skills_catalog",
     "render_agent_skills_prompt",
     "SUMMARIZATION_PROMPT",
 ]

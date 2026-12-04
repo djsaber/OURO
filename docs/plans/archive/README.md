@@ -2,6 +2,7 @@
 
 | 归档日期 | 记录 |
 |---|---|
+| 2026-12-05 | [Skills 模块重构与验收](2026-12-05-skills-refactoring.md) |
 | 2026-12-04 | [Run 执行控制、插件契约与配置事务](2026-12-04-core-architecture-refactoring.md) |
 | 2026-12-02 | [插件发布、Run 结算与宿主配置](2026-12-02-runtime-and-host-simplification.md) |
 | 2026-12-02 | [核心架构审查与演进方案](2026-12-02-core-architecture-evolution.md) |

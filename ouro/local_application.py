@@ -190,16 +190,23 @@ class LocalApplication:
         return self._startup_report
 
     def configuration_changes(self, configuration: ConfigurationFacade) -> LiveConfigurationService:
-        source = self.runtime.skill_activations.resolver
-        if source is None:
-            source = configuration.skills.directory
+        directory = configuration.skills.directory
+        source = self.runtime.skill_activations.resolver or directory
+
+        async def additional_skills() -> tuple[SkillMetadata, ...]:
+            if self.runtime.skill_activations.resolver == directory:
+                return tuple(
+                    s for s in await self.runtime.published_skills() if s.source == "plugin"
+                )
+            return await self.available_skills()
+
         return LiveConfigurationService(
             configuration,
             mcp_edit_lock=self._mcp_edit_lock,
             skill_edit_lock=self._skill_edit_lock,
             reconcile_mcp=self.mcp.reconcile_config,
             refresh_skills=partial(self.refresh_skills, source),
-            available_skills=self.runtime.published_skills,
+            available_skills=additional_skills,
         )
 
     def transfer_data(self, request: DataTransferRequest) -> DataTransferResult:

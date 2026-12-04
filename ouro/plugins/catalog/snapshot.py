@@ -41,6 +41,7 @@ from ouro.plugins.providers import ProviderRegistration, ProviderRegistry
 from ouro.plugins.registry import PluginCommand, PluginCommandRegistry
 from ouro.plugins.run_drivers import RunDriverRegistry
 from ouro.skills import SkillMetadata
+from ouro.skills.models import capture_skills, skills_by_location
 from ouro.tools import Tool, ToolRegistry
 
 
@@ -98,10 +99,6 @@ class ExtensionCatalogBase:
     skills: tuple[SkillMetadata, ...]
     session_controllers: dict[str, SessionController]
 
-    def __post_init__(self) -> None:
-        if len({skill.name for skill in self.skills}) != len(self.skills):
-            raise ValueError("Host baseline contains duplicate skill names")
-
     @classmethod
     def capture(
         cls,
@@ -131,7 +128,7 @@ class ExtensionCatalogBase:
             prompt_policies=(prompt_policies or PromptPolicyRegistry()).snapshot(),
             turn_policies=(turn_policies or TurnPolicyRegistry()).snapshot(),
             tool_policies=(tool_policies or ToolPolicyRegistry()).snapshot(),
-            skills=tuple(skill.model_copy(deep=True) for skill in skills),
+            skills=capture_skills(skills),
             session_controllers=(session_controllers or SessionControllerRegistry()).snapshot(),
         )
 
@@ -227,18 +224,15 @@ class ExtensionCatalog:
         """Replace directory metadata while sharing the published executable registries."""
         from ouro.plugins.contributions.inventory import publish_skills
 
-        skills = {skill.name: skill for skill in updated.skills}
+        skills = skills_by_location(updated.skills)
         for generation in self._generation_sources:
             prepared = generation.contributions
-            try:
-                publish_skills(skills, prepared.owner.key, prepared.skills, generation.gate)
-            except ValueError as exc:
-                raise CatalogContributionError(generation.record.plugin_id, exc) from exc
+            publish_skills(skills, prepared.owner.key, prepared.skills, generation.gate)
         owners = dict(self.owners)
         for skill in previous.skills:
-            del owners[f"ouro.host/skills/{skill.name}"]
+            owners.pop(f"ouro.host/skills/{skill.location}", None)
         for skill in updated.skills:
-            identity = f"ouro.host/skills/{skill.name}"
+            identity = f"ouro.host/skills/{skill.location}"
             owners[identity] = _host_owner(identity)
         # Registries and generation bindings are frozen. Each publication owns its leases.
         catalog = copy(self)
@@ -536,7 +530,7 @@ def build_extension_catalog(
     tool_policies.restore(base.tool_policies)
     session_controllers = SessionControllerRegistry()
     session_controllers.restore(base.session_controllers)
-    skills = {skill.name: skill for skill in base.skills}
+    skills = skills_by_location(base.skills)
     owners = _base_owner_records(base)
     targets = CatalogProjectionTargets(
         tools=tools,
@@ -646,7 +640,7 @@ def _base_owner_records(
         identities.extend(
             f"ouro.host/{kind}/{item.plugin_id}:{item.policy_id}" for item in policies
         )
-    identities.extend(f"ouro.host/skills/{item.name}" for item in base.skills)
+    identities.extend(f"ouro.host/skills/{item.location}" for item in base.skills)
     return {identity: _host_owner(identity) for identity in identities}
 
 

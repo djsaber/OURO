@@ -13,7 +13,7 @@ from ouro.application.contracts.configuration import (
 )
 from ouro.cli.output import print_json
 from ouro.config.skills import SkillInstallScope
-from ouro.core.errors import ConfigError, OuroError
+from ouro.core.errors import OuroError
 from ouro.local_configuration import build_local_configuration
 
 
@@ -75,10 +75,10 @@ def show_skill(
 ) -> int:
     try:
         loaded = build_local_configuration(home).skill(name)
-    except ConfigError as exc:
+    except OuroError as exc:
         _print_skill_error(str(exc), json_mode=json_mode)
         return 1
-    except (OuroError, OSError, ValueError) as exc:
+    except (OSError, ValueError) as exc:
         _print_skill_error(f"failed to load skill content: {exc}", json_mode=json_mode)
         return 1
 
@@ -159,7 +159,7 @@ def show_skills_prompt(
         )
         return 0
 
-    print(prompt.prompt or "No skills prompt: no skills found.")
+    print(prompt.prompt or "No skills are visible to the model.")
     return 0
 
 
