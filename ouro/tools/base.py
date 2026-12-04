@@ -182,12 +182,6 @@ class ToolExecutionContext:
             raise NotADirectoryError(f"working directory is not a directory: {resolved}")
         return resolved
 
-    def limit_output(self, text: str) -> tuple[str, bool]:
-        limit = self.max_output_chars
-        if limit is None or len(text) <= limit:
-            return text, False
-        return _bounded_text(text, limit, truncated=True), True
-
     def _resolved_workspace(self) -> Path | None:
         if self.workspace is None:
             return None
@@ -257,14 +251,6 @@ def _cancelled_result(execution: asyncio.Task[object]) -> object:
         return exc.result
     except Exception:
         return None
-
-
-def _bounded_text(text: str, limit: int, *, truncated: bool) -> str:
-    if not truncated and len(text) <= limit:
-        return text
-    marker = f"\n...[tool output truncated at {limit} characters]"
-    prefix_length = max(0, limit - len(marker))
-    return f"{text[:prefix_length]}{marker}"
 
 
 ToolExecutionResult = ToolResult | ToolInputRequest | AgentControlRequest

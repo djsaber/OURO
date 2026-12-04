@@ -8,7 +8,37 @@ from pathlib import Path
 
 import pytest
 
-from ouro.local_locks import FileMutationLock, is_lock_held
+from ouro.local_locks import FileMutationLock, FileOwnerLock, is_lock_held
+
+
+def test_owner_can_reacquire_without_releasing_to_a_peer(tmp_path: Path) -> None:
+    path = tmp_path / "owner.lock"
+    owner = FileOwnerLock(path, owner={"id": "first"})
+    peer = FileOwnerLock(path, owner={"id": "second"})
+    with owner:
+        assert owner.acquire()
+        assert not peer.acquire()
+    with peer:
+        assert not owner.acquire()
+
+
+def test_owner_lock_closes_descriptor_when_os_lock_fails(tmp_path, monkeypatch) -> None:
+    opened = []
+
+    def fail(descriptor):
+        opened.append(descriptor)
+        raise OSError("lock failed")
+
+    lock = FileOwnerLock(tmp_path / "owner.lock", owner={})
+    with monkeypatch.context() as patch:
+        patch.setattr("ouro.local_locks.try_lock_descriptor", fail)
+        with pytest.raises(OSError, match="lock failed"):
+            lock.acquire()
+    (descriptor,) = opened
+    with pytest.raises(OSError):
+        os.fstat(descriptor)
+    with lock:
+        assert is_lock_held(lock.path)
 
 
 def _hold_lock(path, ready, release) -> None:

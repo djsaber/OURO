@@ -5,7 +5,6 @@ from threading import get_ident
 
 import pytest
 
-from ouro.application.inputs.skills import SkillInvocationRequest
 from ouro.core import input_content
 from ouro.core.errors import SessionBranchError
 from ouro.core.messages import ImageContent, MessageRecord
@@ -328,7 +327,7 @@ async def test_branch_preserves_observed_files_and_skill_instructions(
             input_content.InputAttachment(name=source.name, resource_id=resource.resource_id),
             input_content.InputFileReference(name=reference.name, path=str(reference)),
         ),
-        skill_invocation=SkillInvocationRequest(name="reviewer", arguments="Review"),
+        skill_invocations=(input_content.InputSkillReference(name="reviewer"),),
     )
     saved_context = runtime.sessions.context(session.session_id)
     before = runtime.store.load_session(session.session_id).messages

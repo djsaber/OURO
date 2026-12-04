@@ -846,7 +846,6 @@ class RuntimeSupervisor:
             raise OuroError("runtime supervisor is closed")
         current = self._activities.get(session_id)
         # Only a live update during this read may supersede the fresh snapshot.
-        # Delivery sequence numbers do not survive a follower's lifetime.
         if current is None or current is previous:
             self._activities[session_id] = initial
         if session_id not in self._event_streams and position is not None:
@@ -855,7 +854,6 @@ class RuntimeSupervisor:
                 session_id,
                 position=position,
                 history_epoch=epoch,
-                sequence=self._activities[session_id].sequence,
                 publish=self._publish_observed_event,
                 publish_facts=self._publish_observed_facts,
                 report=self._report_observation_error,

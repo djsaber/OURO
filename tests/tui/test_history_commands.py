@@ -3,14 +3,13 @@ import asyncio
 import pytest
 from textual.worker import WorkerCancelled
 
-from ouro.application.inputs.skills import SkillInvocationRequest
 from ouro.application.resources import ResourceService
 from ouro.application.runtime.environment import RuntimeEnvironment
 from ouro.application.runtime.service import RuntimeService
 from ouro.core.adapter import RuntimeAdapter
 from ouro.core.errors import PersistenceError
 from ouro.core.events import EventRecord
-from ouro.core.input_content import InputAttachment, InputContent
+from ouro.core.input_content import InputAttachment, InputContent, InputSkillReference
 from ouro.core.messages import MessageRecord, SkillActivationContent
 from ouro.core.provider import ModelMetadata, ProviderStreamEvent
 from ouro.core.session_commits import SessionCommit, SessionCommitStep
@@ -79,7 +78,7 @@ async def test_edit_skill_and_attachment_survive_navigation_restart_and_submissi
     original = await runtime.run(
         "original",
         session_id=session.session_id,
-        skill_invocation=SkillInvocationRequest(name="demo", arguments="original"),
+        skill_invocations=(InputSkillReference(name="demo"),),
         resource_refs=(resource.resource_id,),
     )
     other = runtime.create_session(title="other")
@@ -459,13 +458,12 @@ async def test_tui_message_query_reloads_if_history_changes_during_event_deliver
             return read(*args, **kwargs)
 
         monkeypatch.setattr(runtime.sessions, "messages_at_history", withdraw_before_read)
-        event = EventRecord(
+        await runtime.event_recorder.publish(
             session_id=session_id,
-            sequence=app._projection.last_sequence + 1,
+            run_id=None,
             event_type="user_message_added",
             payload={"message_id": message.message_id},
         )
-        await application.supervisor._on_event(event)
         async with asyncio.timeout(8):
             while app._projection.history_epoch != 1:
                 await pilot.pause()
@@ -475,13 +473,11 @@ async def test_tui_message_query_reloads_if_history_changes_during_event_deliver
         monkeypatch.setattr(runtime.sessions, "messages_at_history", read)
         failures = []
         monkeypatch.setattr(app, "notify", lambda message, **kwargs: failures.append(message))
-        await application.supervisor._on_event(
-            EventRecord(
-                session_id=session_id,
-                history_epoch=1,
-                event_type="user_message_added",
-                payload={"message_id": message.message_id},
-            )
+        await runtime.event_recorder.publish(
+            session_id=session_id,
+            run_id=None,
+            event_type="user_message_added",
+            payload={"message_id": message.message_id},
         )
         async with asyncio.timeout(8):
             while not failures:

@@ -15,12 +15,13 @@ from types import ModuleType
 import pytest
 
 import ouro.local_processes as worker_module_local_processes
-from ouro.application.inputs.skills import SkillActivationService, SkillInvocationRequest
+from ouro.application.inputs.skills import SkillActivationService
 from ouro.application.plugins.service import PluginOperationNotAllowedError, PluginService
 from ouro.core.base import utc_now
 from ouro.core.compaction import CompactionStrategyRegistry
 from ouro.core.context_providers import ContextProviderCall
 from ouro.core.continuations import RunContinuationRegistry
+from ouro.core.input_content import InputSkillReference
 from ouro.core.interactions import UnattendedResolution
 from ouro.core.observers import (
     ContextPreparedObservation,
@@ -1159,7 +1160,7 @@ async def test_declarative_skill_is_projected_into_immutable_catalog(tmp_path, m
         "contribution_id": "calendar",
     }
     activation = SkillActivationService().resolve_user_activation(
-        snapshot.skills, SkillInvocationRequest(name="calendar")
+        snapshot.skills, InputSkillReference(name="calendar")
     )
     assert activation.instructions == Path(skill.location).read_text(encoding="utf-8")
     await service.disable("dev.ouro.echo")

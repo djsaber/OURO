@@ -136,8 +136,9 @@ async def test_local_events_arrive_without_per_event_reads(stores, monkeypatch):
 
         monkeypatch.setattr(supervisor.runtime.sessions, "observation_changes", reject)
         result = append(writer, session.session_id, "immediate")
-        await supervisor._on_event(result.events[0])
-        await supervisor._on_event(result.events[0])
+        event = result.events[0].model_copy(update={"sequence": 1})
+        await supervisor._on_event(event)
+        await supervisor._on_event(event)
         item = subscription.get_nowait()
         assert item.event.event_id == result.events[0].event_id
         assert subscription._queue.empty()
@@ -297,11 +298,13 @@ async def test_reattach_discards_cached_activity_from_a_previous_follower(stores
     writer.save_run(completed)
     supervisor = supervisor_for(reader)
     first = await supervisor.subscribe(completed.session_id, include_activity=True)
-    await supervisor._on_event(
-        EventRecord(
-            session_id=completed.session_id, run_id=completed.run_id, event_type="run_completed"
-        )
+    await supervisor.runtime.event_recorder.publish(
+        session_id=completed.session_id,
+        run_id=completed.run_id,
+        event_type="run_completed",
+        payload={},
     )
+    await supervisor.runtime.event_recorder.drain()
     assert supervisor._activities[completed.session_id].sequence > 0
     first.close()
     await asyncio.sleep(0)

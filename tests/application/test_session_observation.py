@@ -86,7 +86,7 @@ async def test_slow_and_fast_observers_have_independent_positions(stores):
     try:
         for index in range(20):
             result = append(writer, session.session_id, str(index))
-            await supervisor._on_event(result.events[0])
+            await supervisor.runtime.event_recorder.publish_committed(result.events)
         fast_messages, slow_messages = await asyncio.gather(collect(fast, 20), collect(slow, 20))
         assert {m.sequence for m in fast_messages} == set(range(1, 21))
         assert [m.sequence for m in slow_messages] == list(range(1, 21))
@@ -119,7 +119,7 @@ async def test_history_change_replaces_only_invalidated_snapshot(stores, local):
             )
         )
         if local:
-            await supervisor._on_event(removed.events[-1])
+            await supervisor.runtime.event_recorder.publish_committed(removed.events)
         batch = await asyncio.wait_for(observer.get(), 3)
         assert batch.snapshot is not None
         assert batch.history_epoch == 1
@@ -225,7 +225,7 @@ async def test_local_push_cannot_overtake_an_unseen_message_prefix(stores):
     try:
         append(writer, session.session_id, "external prefix")
         local = append(writer, session.session_id, "local suffix")
-        await supervisor._on_event(local.events[0])
+        await supervisor.runtime.event_recorder.publish_committed(local.events)
         messages = await collect(observer, 2)
         assert [message.text_content for message in messages] == ["external prefix", "local suffix"]
     finally:

@@ -1,4 +1,4 @@
-"""User-authored text, uploaded copies and original-file references in one submission."""
+"""User-authored text, file attachments and skill references in one submission."""
 
 from __future__ import annotations
 
@@ -73,12 +73,13 @@ class InputContent(OuroModel):
 
     @model_validator(mode="after")
     def validate_positions(self) -> Self:
-        offsets = [item.text_offset for item in self.attachments]
-        if offsets != sorted(offsets) or any(offset > len(self.text) for offset in offsets):
-            raise ValueError("attachment positions must be ordered within the input text")
-        offsets = [item.text_offset for item in self.skills]
-        if offsets != sorted(offsets) or any(offset > len(self.text) for offset in offsets):
-            raise ValueError("skill positions must be ordered within the input text")
+        text_length = len(self.text)
+        for kind, items in (("attachment", self.attachments), ("skill", self.skills)):
+            previous = 0
+            for item in items:
+                if not previous <= item.text_offset <= text_length:
+                    raise ValueError(f"{kind} positions must be ordered within the input text")
+                previous = item.text_offset
         return self
 
     @property

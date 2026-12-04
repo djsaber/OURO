@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import pytest
 
-from ouro.application.inputs.skills import SkillInvocationRequest
 from ouro.application.runtime.service import RuntimeService
 from ouro.application.sessions.service import SessionService
 from ouro.config.compaction import CompactionConfig
@@ -14,6 +13,7 @@ from ouro.core.compaction import (
     CompactionStrategyRegistry,
 )
 from ouro.core.context import ContextBuilder
+from ouro.core.input_content import InputSkillReference
 from ouro.core.messages import ModelMessage
 from ouro.core.provider import ModelMetadata, ProviderStreamEvent
 from ouro.core.run_budget import RunBudgetPolicy
@@ -142,8 +142,7 @@ async def test_long_run_compacts_between_tool_rounds_and_continues(tmp_path, ski
         result = await runtime.run(
             "Complete this long task",
             skill_invocations=tuple(
-                SkillInvocationRequest(name=f"skill-{index}", arguments="Complete this long task")
-                for index in range(skill_count)
+                InputSkillReference(name=f"skill-{index}") for index in range(skill_count)
             ),
         )
 

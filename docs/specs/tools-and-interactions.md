@@ -72,7 +72,7 @@ AskUser 复用其交互参数模型；Agent 控制工具从 Run 目录投影参�
 - SpawnAgent、SendAgentMessage、InterruptAgent：从 parent 当前决策绑定目录投影的
   product-owned Agent 控制工具；只在标准 Agent-capable composition 中出现。
 
-Glob/Grep 使用 `ToolExecutionContext` 的 workspace、忽略规则与有界输出。TodoList 是无状态工具，不读取或写入
+Glob 和 Grep 通过 `ToolExecutionContext` 解析搜索路径，由搜索后端执行忽略规则。TodoList 是无状态工具，不读取或写入
 Harness；每次调用独立处理输入，可与其他兼容工具同批顺序或并行执行。任务列表通过普通工具调用与结果保留在
 会话历史中，模型每次提交完整列表。三者由基础 `ToolRegistry` 在组合根注册，不依赖插件 generation 或启停生命周期。
 

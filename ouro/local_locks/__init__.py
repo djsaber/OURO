@@ -88,16 +88,18 @@ class FileOwnerLock:
     def __init__(self, path: Path, *, owner: Mapping[str, object]) -> None:
         self.path = path
         self.owner = dict(owner)
-        self._acquired = False
         self._descriptor: int | None = None
 
     def acquire(self) -> bool:
+        """Acquire once per instance until release, including across repeated calls."""
+        if self._descriptor is not None:
+            return True
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        descriptor = os.open(self.path, os.O_CREAT | os.O_RDWR)
-        if not try_lock_descriptor(descriptor):
-            os.close(descriptor)
-            return False
+        descriptor: int | None = None
         try:
+            descriptor = os.open(self.path, os.O_CREAT | os.O_RDWR)
+            if not try_lock_descriptor(descriptor):
+                return False
             payload = json.dumps(
                 {
                     **self.owner,
@@ -111,26 +113,23 @@ class FileOwnerLock:
             os.write(descriptor, payload.encode("utf-8"))
             os.write(descriptor, b"\n")
             os.fsync(descriptor)
-        except Exception:
-            unlock_descriptor(descriptor)
-            os.close(descriptor)
-            raise
-        self._descriptor = descriptor
-        self._acquired = True
-        return True
+            self._descriptor, descriptor = descriptor, None
+            return True
+        finally:
+            if descriptor is not None:
+                os.close(descriptor)
 
     def release(self) -> None:
-        if not self._acquired or self._descriptor is None:
+        descriptor, self._descriptor = self._descriptor, None
+        if descriptor is None:
             return
         try:
-            unlock_descriptor(self._descriptor)
+            unlock_descriptor(descriptor)
         finally:
-            os.close(self._descriptor)
-            self._descriptor = None
-            self._acquired = False
+            os.close(descriptor)
 
     def __enter__(self) -> Self:
-        if not self._acquired and not self.acquire():
+        if not self.acquire():
             raise RuntimeError(f"file owner lock is already held: {self.path}")
         return self
 
@@ -154,7 +153,6 @@ class FileMutationLock:
             self._local_lock = _LOCAL_MUTATION_LOCKS.setdefault(self._key, threading.RLock())
         self._descriptor: int | None = None
         self._acquired = False
-        self._outermost = False
 
     def acquire(
         self,
@@ -206,7 +204,6 @@ class FileMutationLock:
             _check_lock_cancellation(cancel_event)
             depths[self._key] = 1
             self._descriptor = descriptor
-            self._outermost = True
             self._acquired = True
             return True
         finally:
@@ -223,7 +220,7 @@ class FileMutationLock:
         try:
             if depth <= 1:
                 depths.pop(self._key, None)
-                if self._outermost and self._descriptor is not None:
+                if self._descriptor is not None:
                     try:
                         unlock_descriptor(self._descriptor)
                     finally:

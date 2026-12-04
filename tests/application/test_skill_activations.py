@@ -4,17 +4,18 @@ import asyncio
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from ouro.application.inputs.requests import UserInputRequest
 from ouro.application.inputs.skills import (
     SkillActivationService,
-    SkillInvocationRequest,
     compacted_skill_messages,
 )
 from ouro.application.runtime.service import RuntimeService
 from ouro.config.queued_inputs import QueuedInputConfig
 from ouro.core.adapter import RuntimeAdapter
 from ouro.core.errors import PromptRejectedError, SkillActivationError
+from ouro.core.input_content import InputSkillReference
 from ouro.core.messages import ModelMessage, SkillActivationContent
 from ouro.core.prompt_policies import (
     PromptPolicyCall,
@@ -100,6 +101,18 @@ def _runtime(
     )
 
 
+@pytest.mark.parametrize(("first", "second"), [(0, 4), (2, 1)])
+def test_user_input_rejects_skill_positions_that_cannot_be_restored(first, second):
+    with pytest.raises(ValidationError, match="skill positions"):
+        UserInputRequest(
+            prompt="abc",
+            skill_invocations=(
+                InputSkillReference(name="reviewer", text_offset=first),
+                InputSkillReference(name="writer", text_offset=second),
+            ),
+        )
+
+
 def test_skill_activation_service_respects_selection_and_reads_current_content(
     tmp_path,
 ) -> None:
@@ -110,7 +123,7 @@ def test_skill_activation_service_respects_selection_and_reads_current_content(
 
     activation = service.resolve_user_activation(
         (metadata,),
-        SkillInvocationRequest(name="reviewer", arguments="target.py"),
+        InputSkillReference(name="reviewer"),
     )
 
     assert activation.name == "reviewer"
@@ -119,24 +132,24 @@ def test_skill_activation_service_respects_selection_and_reads_current_content(
 
     disabled = metadata.model_copy(update={"enabled": False})
     with pytest.raises(SkillActivationError) as disabled_error:
-        service.resolve_user_activation((disabled,), SkillInvocationRequest(name="reviewer"))
+        service.resolve_user_activation((disabled,), InputSkillReference(name="reviewer"))
     assert disabled_error.value.code == "disabled_skill"
 
     internal = metadata.model_copy(update={"user_invocable": False})
     with pytest.raises(SkillActivationError) as internal_error:
-        service.resolve_user_activation((internal,), SkillInvocationRequest(name="reviewer"))
+        service.resolve_user_activation((internal,), InputSkillReference(name="reviewer"))
     assert internal_error.value.code == "not_user_invocable"
 
     with pytest.raises(SkillActivationError) as unknown_error:
-        service.resolve_user_activation((), SkillInvocationRequest(name="reviewer"))
+        service.resolve_user_activation((), InputSkillReference(name="reviewer"))
     assert unknown_error.value.code == "unknown_skill"
 
     _write_skill(root, description="Changed after discovery.")
-    changed = service.resolve_user_activation((metadata,), SkillInvocationRequest(name="reviewer"))
+    changed = service.resolve_user_activation((metadata,), InputSkillReference(name="reviewer"))
     assert "Changed after discovery." in changed.instructions
     (root / "SKILL.md").unlink()
     with pytest.raises(SkillActivationError) as missing_error:
-        service.resolve_user_activation((metadata,), SkillInvocationRequest(name="reviewer"))
+        service.resolve_user_activation((metadata,), InputSkillReference(name="reviewer"))
     assert missing_error.value.code == "unloadable_skill"
 
 
@@ -152,14 +165,14 @@ async def test_runtime_discovers_installed_updated_and_removed_skills_at_use_bou
         _write_skill(root)
         assert [item.name for item in await runtime.available_skills()] == ["reviewer"]
         _write_skill(root, description="Current description.", body="Current instructions.")
-        result = await runtime.run("", skill_invocation=SkillInvocationRequest(name="reviewer"))
+        result = await runtime.run("", skill_invocations=(InputSkillReference(name="reviewer"),))
         assert "Current description." in provider.calls[-1][-1].text_content
         assert "Current instructions." in provider.calls[-1][-1].text_content
 
         (root / "SKILL.md").unlink()
         assert await runtime.available_skills() == ()
         with pytest.raises(SkillActivationError) as missing:
-            await runtime.run("", skill_invocation=SkillInvocationRequest(name="reviewer"))
+            await runtime.run("", skill_invocations=(InputSkillReference(name="reviewer"),))
         assert missing.value.code == "unknown_skill"
         await runtime.run("next", session_id=result.session.session_id)
         assert "<name>reviewer</name>" not in provider.system_prompts[-1]
@@ -262,8 +275,8 @@ async def test_runtime_persists_typed_user_activation_and_exposes_it_to_prompt_p
     runtime = _runtime(tmp_path, provider, metadata, policies=policies)
 
     result = await runtime.run(
-        "",
-        skill_invocation=SkillInvocationRequest(name="reviewer", arguments="Review this change"),
+        "Review this change",
+        skill_invocations=(InputSkillReference(name="reviewer"),),
     )
 
     assert result.run.status == "completed"
@@ -298,7 +311,7 @@ async def test_runtime_allows_argumentless_skill_and_uses_skill_title(tmp_path) 
     provider = CapturingProvider()
     runtime = _runtime(tmp_path, provider, metadata)
 
-    result = await runtime.run("", skill_invocation=SkillInvocationRequest(name="reviewer"))
+    result = await runtime.run("", skill_invocations=(InputSkillReference(name="reviewer"),))
 
     assert result.session.title == "Skill: reviewer"
     assert "Review the requested code carefully." in provider.calls[0][-1].text_content
@@ -324,7 +337,7 @@ async def test_queued_skill_activation_uses_the_instructions_frozen_at_acceptanc
     queued = await runtime.run(
         "",
         session_id=session.session_id,
-        skill_invocation=SkillInvocationRequest(name="reviewer"),
+        skill_invocations=(InputSkillReference(name="reviewer"),),
         queue_mode=mode,
     )
     pending = runtime.pending_user_inputs(session.session_id)
@@ -369,7 +382,7 @@ async def test_multiple_skills_are_accepted_as_one_input_after_all_policies_allo
 
     policies.register(PromptPolicyRegistration("test", "review", review))
     runtime = _runtime(tmp_path, provider, metadata, policies=policies)
-    invocations = tuple(SkillInvocationRequest(name=item.name) for item in metadata)
+    invocations = tuple(InputSkillReference(name=item.name) for item in metadata)
     if reject_second:
         with pytest.raises(PromptRejectedError, match="Writer unavailable"):
             await runtime.run("", skill_invocations=invocations)
@@ -415,8 +428,8 @@ async def test_queued_skills_and_text_share_consumption_boundaries(
                 session_id=session.session_id,
                 queue_mode=mode,
                 skill_invocations=(
-                    SkillInvocationRequest(name="reviewer"),
-                    SkillInvocationRequest(name="writer"),
+                    InputSkillReference(name="reviewer"),
+                    InputSkillReference(name="writer"),
                 ),
             )
         )

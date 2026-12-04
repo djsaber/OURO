@@ -535,7 +535,7 @@ async def test_host_event_projection_is_typed_and_redacts_payload_secrets(tmp_pa
     supervisor = RuntimeSupervisor(runtime)
     subscription = await supervisor.subscribe(session.session_id)
 
-    await supervisor._on_event(event)
+    await runtime.event_recorder.publish_committed((event,))
     notification = await subscription.get()
     assert notification.event is not None
     assert notification.event.category == "text"
@@ -572,7 +572,7 @@ async def test_agent_relation_events_have_a_dedicated_category(tmp_path) -> None
     supervisor = RuntimeSupervisor(runtime)
     subscription = await supervisor.subscribe(session.session_id)
 
-    await supervisor._on_event(event)
+    await runtime.event_recorder.publish_committed((event,))
     notification = await subscription.get()
 
     assert notification.event is not None
@@ -854,6 +854,38 @@ async def test_host_input_accepted_during_execution_release_gets_scheduled(
         if completion is not None:
             completion.cancel()
             await asyncio.gather(completion, return_exceptions=True)
+        await supervisor.shutdown()
+
+
+async def test_subscriber_receives_run_completion_after_a_local_event_during_attach(
+    tmp_path, monkeypatch
+):
+    runtime = _runtime(tmp_path, FauxProvider())
+    session = runtime.sessions.create(title="Attaching").session
+    supervisor = RuntimeSupervisor(runtime)
+    observe = supervisor._observe_session_state
+
+    async def publish(event_type):
+        event = EventRecord(
+            session_id=session.session_id, run_id="run_observed", event_type=event_type
+        )
+        await runtime.event_recorder.publish_committed((event,))
+        await runtime.event_recorder.drain()
+
+    async def start_during_attach(session_id):
+        await publish("run_started")
+        return await observe(session_id)
+
+    monkeypatch.setattr(supervisor, "_observe_session_state", start_during_attach)
+    subscription = await supervisor.subscribe(session.session_id)
+    try:
+        await publish("run_completed")
+        first = subscription.get_nowait().event
+        last = subscription.get_nowait().event
+        assert first.event_type == "run_started" and last.event_type == "run_completed"
+        assert first.sequence < last.sequence
+    finally:
+        subscription.close()
         await supervisor.shutdown()
 
 

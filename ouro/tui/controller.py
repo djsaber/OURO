@@ -72,7 +72,6 @@ from ouro.application.contracts.sessions import (
 from ouro.application.contracts.tool_activity import PendingInteraction
 from ouro.application.events import RuntimeEventSinkRegistration
 from ouro.application.inputs.requests import UserInputRequest, UserMessageEdit
-from ouro.application.inputs.skills import SkillInvocationRequest
 from ouro.application.plugins.commands import consume_plugin_command, submit_plugin_command
 from ouro.application.provider_auth.service import ProviderAuthService
 from ouro.application.runtime.service import RuntimeService
@@ -92,7 +91,12 @@ from ouro.core.callbacks import CallbackCancelled, invoke_owned_callback, run_bl
 from ouro.core.compaction import CompactionCommandResult
 from ouro.core.errors import ConfigError, PersistenceError, SessionNotFoundError
 from ouro.core.events import EventRecord
-from ouro.core.input_content import InputAttachment, InputFile, InputFileReference
+from ouro.core.input_content import (
+    InputAttachment,
+    InputFile,
+    InputFileReference,
+    InputSkillReference,
+)
 from ouro.core.inputs import SourceHistory
 from ouro.core.interactions import SessionInteractionMode
 from ouro.core.messages import MessageRecord
@@ -480,15 +484,7 @@ class TuiController:
         return self.submit(
             pending.text,
             queue_mode=queue_mode,
-            skill_invocations=tuple(
-                SkillInvocationRequest(
-                    name=item.name,
-                    arguments=pending.text,
-                    text_offset=item.text_offset,
-                    order=item.order,
-                )
-                for item in pending.skills
-            ),
+            skill_invocations=pending.skills,
             attachments=pending.attachments,
             new_session_id=pending.session_id if pending.origin_session_id is None else None,
             input_id=pending.input_id,
@@ -501,7 +497,7 @@ class TuiController:
         prompt: str,
         *,
         queue_mode: SessionInputMode = "follow_up",
-        skill_invocations: tuple[SkillInvocationRequest, ...] = (),
+        skill_invocations: tuple[InputSkillReference, ...] = (),
         resource_refs: tuple[str, ...] = (),
         attachments: tuple[InputFile, ...] = (),
         on_input_accepted: Callable[[], None] | None = None,

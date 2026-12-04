@@ -7,7 +7,7 @@ from collections.abc import Callable
 from pathlib import Path
 from threading import Lock
 
-from ouro.sessions.locks import SessionRunLock
+from ouro.local_locks import FileOwnerLock
 
 
 class ExecutionConnections:
@@ -75,8 +75,8 @@ class ExecutionConnections:
         connection.close()
 
 
-class NativeSessionRunLock(SessionRunLock):
-    """The existing execution lock also owns its backend's idle connections."""
+class NativeSessionRunLock(FileOwnerLock):
+    """Hold a Session's execution lock and retain its backend connections until release."""
 
     def __init__(
         self,
@@ -87,7 +87,7 @@ class NativeSessionRunLock(SessionRunLock):
         connections: ExecutionConnections,
         on_release: Callable[[], None] | None = None,
     ) -> None:
-        super().__init__(path, session_id=session_id, run_id=run_id)
+        super().__init__(path, owner={"session_id": session_id, "run_id": run_id})
         self._connections = connections
         self._retained = False
         self._on_release = on_release

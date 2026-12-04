@@ -9,11 +9,10 @@ from pydantic import Field, model_validator
 
 from ouro.application.contracts.base import ApplicationDTO
 from ouro.application.contracts.execution import HostInputReceipt
-from ouro.application.inputs.skills import SkillInvocationRequest
 from ouro.core.approvals import SessionApprovalMode
 from ouro.core.base import new_id, utc_now
 from ouro.core.errors import SessionBusyError
-from ouro.core.input_content import InputContent, InputFile
+from ouro.core.input_content import InputContent, InputFile, InputSkillReference
 from ouro.core.inputs import QueuedInput, SourceHistory
 from ouro.core.interactions import SessionInteractionMode
 from ouro.core.messages import SkillActivationContent
@@ -82,7 +81,7 @@ class UserInputRequest(ApplicationDTO):
     interaction_mode: SessionInteractionMode | None = None
     workspace: str | None = None
     queue_mode: SessionInputMode = "follow_up"
-    skill_invocations: tuple[SkillInvocationRequest, ...] = ()
+    skill_invocations: tuple[InputSkillReference, ...] = ()
     resource_refs: tuple[str, ...] = ()
     attachments: tuple[InputFile, ...] = Field(default=(), max_length=16)
     source_history: SourceHistory | None = None
@@ -99,16 +98,12 @@ class UserInputRequest(ApplicationDTO):
             for name in ("initial_model", "initial_reasoning_request", "workspace"):
                 if getattr(self, name) is not None:
                     raise ValueError(f"{name} can only be set when creating a session")
-        if not (
-            self.prompt.strip() or self.skill_invocations or self.resource_refs or self.attachments
-        ):
+        skills = self.skill_invocations
+        content = InputContent(text=self.prompt, attachments=self.attachments, skills=skills)
+        if content.is_empty and not self.resource_refs:
             raise ValueError("run input requires a prompt or skill invocation")
-        if self.skill_invocations:
-            if any(item.arguments != self.prompt for item in self.skill_invocations):
-                raise ValueError("prompt must match the skill invocation arguments")
-            if len({item.name for item in self.skill_invocations}) != len(self.skill_invocations):
-                raise ValueError("skill invocations must have unique names")
-        content = InputContent(text=self.prompt, attachments=self.attachments)
+        if skills and len({skill.name for skill in skills}) != len(skills):
+            raise ValueError("skill invocations must have unique names")
         if self.attachments and self.resource_refs and self.resource_refs != content.resource_refs:
             raise ValueError("Attachment identities must match resource references")
         if self.session_id is None and self.new_session_id is None:
@@ -149,7 +144,7 @@ class IncomingRunInput:
         )
 
     @property
-    def skills(self) -> tuple[SkillInvocationRequest, ...]:
+    def skills(self) -> tuple[InputSkillReference, ...]:
         return self.request.skill_invocations if isinstance(self.request, UserInputRequest) else ()
 
     @property

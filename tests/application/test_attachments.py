@@ -5,10 +5,14 @@ import base64
 
 import pytest
 
-from ouro.application.inputs.skills import SkillInvocationRequest
 from ouro.core.compaction import conversation_turns
 from ouro.core.errors import ResourceNotFoundError
-from ouro.core.input_content import InputAttachment, InputFile, InputFileReference
+from ouro.core.input_content import (
+    InputAttachment,
+    InputFile,
+    InputFileReference,
+    InputSkillReference,
+)
 from ouro.core.messages import ImageContent, MessageRecord
 from ouro.core.session_commits import SessionCommitConflict
 from tests.application.helpers import wait_for_input_settlement
@@ -79,14 +83,14 @@ async def test_active_run_consumes_files_and_skills_as_one_input(tmp_path, mode,
         ref = runtime.resources.import_resource(session.session_id, path).resource.resource_id
         item = InputAttachment(resource_id=ref, name=path.name, text_offset=4)
         attachments: tuple[InputFile, ...] = (item,)
-        invocations: tuple[SkillInvocationRequest, ...] = ()
+        invocations: tuple[InputSkillReference, ...] = ()
         if with_references:
             reference = tmp_path / "reference.txt"
             reference.write_text("referenced material", encoding="utf-8")
             attachments += (
                 InputFileReference(name=reference.name, path=str(reference), text_offset=4),
             )
-            invocations = (SkillInvocationRequest(name="reviewer", arguments="next"),)
+            invocations = (InputSkillReference(name="reviewer"),)
         accepted = []
         await runtime.run(
             "next",

@@ -5,11 +5,9 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from pydantic import Field, field_validator
-
-from ouro.core.base import OuroModel
 from ouro.core.callbacks import run_blocking
 from ouro.core.errors import SkillActivationError
+from ouro.core.input_content import InputSkillReference
 from ouro.core.messages import (
     MessageRecord,
     ModelMessage,
@@ -19,23 +17,6 @@ from ouro.skills import SkillMetadata, load_skill_from_metadata
 
 if TYPE_CHECKING:
     from ouro.application.runtime.extensions import RuntimeExtensions
-
-
-class SkillInvocationRequest(OuroModel):
-    """Host-neutral selector for one explicit user skill invocation."""
-
-    name: str = Field(pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
-    arguments: str = ""
-    text_offset: int = Field(default=0, ge=0)
-    order: int = Field(default=0, ge=0)
-
-    @field_validator("name")
-    @classmethod
-    def normalize_name(cls, value: str) -> str:
-        normalized = value.strip()
-        if not normalized:
-            raise ValueError("skill name must not be blank")
-        return normalized
 
 
 class SkillActivationService:
@@ -70,7 +51,7 @@ class SkillActivationService:
     def resolve_user_activation(
         self,
         skills: Sequence[SkillMetadata],
-        request: SkillInvocationRequest,
+        request: InputSkillReference,
     ) -> SkillActivationContent:
         matches = [skill for skill in skills if skill.name == request.name]
         if not matches:
@@ -115,7 +96,7 @@ class SkillActivationService:
     def resolve_user_activations(
         self,
         skills: Sequence[SkillMetadata],
-        requests: Sequence[SkillInvocationRequest],
+        requests: Sequence[InputSkillReference],
     ) -> tuple[SkillActivationContent, ...]:
         return tuple(self.resolve_user_activation(skills, request) for request in requests)
 
@@ -133,4 +114,4 @@ def compacted_skill_messages(
     ]
 
 
-__all__ = ["SkillActivationService", "SkillInvocationRequest", "compacted_skill_messages"]
+__all__ = ["SkillActivationService", "compacted_skill_messages"]

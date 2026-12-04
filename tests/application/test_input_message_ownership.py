@@ -7,8 +7,7 @@ from contextlib import closing
 import pytest
 
 from ouro.application.inputs.requests import UserInputRequest
-from ouro.application.inputs.skills import SkillInvocationRequest
-from ouro.core.input_content import InputFileReference
+from ouro.core.input_content import InputFileReference, InputSkillReference
 from ouro.sessions.portable import PortableSession, SessionBundle
 from tests.event_capture import recorded_events
 from tests.tui.test_history_commands import application_at
@@ -36,7 +35,7 @@ async def test_input_owns_body_and_attachments_across_history_branch_and_export(
         prompt=prompt,
         workspace=str(tmp_path),
         attachments=(attachment,),
-        skill_invocations=(SkillInvocationRequest(name="demo", arguments=prompt),) if body else (),
+        skill_invocations=(InputSkillReference(name="demo"),) if body else (),
     )
     app = application_at(home, backend=backend)
     try:

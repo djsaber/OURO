@@ -44,7 +44,6 @@ class LocalTaskRepository:
         self._intent_path = self.path / "transaction.json"
         self._mutation_path = home / "locks" / "task-data.lock"
         self._owner = FileOwnerLock(home / "locks" / "tasks.lock", owner={"component": "tasks"})
-        self._owns_scheduler = False
         self._index: TaskFileIndex | None = None
         self._index_stamp: tuple[int, int, int] | None = None
 
@@ -63,13 +62,10 @@ class LocalTaskRepository:
             self._catalog()
 
     def acquire_scheduler(self) -> bool:
-        if not self._owns_scheduler:
-            self._owns_scheduler = self._owner.acquire()
-        return self._owns_scheduler
+        return self._owner.acquire()
 
     def release_scheduler(self) -> None:
         self._owner.release()
-        self._owns_scheduler = False
 
     @contextmanager
     def _io_errors(self) -> Generator[None]:

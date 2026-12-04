@@ -6,7 +6,7 @@ import shutil
 import sqlite3
 from collections import OrderedDict
 from collections.abc import Callable, Generator, Iterable, Iterator, Mapping
-from contextlib import ExitStack, closing, contextmanager, suppress
+from contextlib import AbstractContextManager, ExitStack, closing, contextmanager, suppress
 from functools import cache
 from itertools import islice
 from pathlib import Path
@@ -43,7 +43,12 @@ from ouro.core.session_commits import (
 )
 from ouro.core.session_facts import SessionFactPage
 from ouro.core.session_observation import FactCursor
-from ouro.core.session_ports import RuntimeSessionSnapshot, SessionHistorySnapshot, SessionSnapshot
+from ouro.core.session_ports import (
+    RuntimeSessionSnapshot,
+    SessionHistorySnapshot,
+    SessionLock,
+    SessionSnapshot,
+)
 from ouro.core.session_queries import SessionIndexEntry, SessionRemovalEntry
 from ouro.core.state import RunRecord, SessionRecord
 from ouro.core.tool_batches import validate_call_states
@@ -106,7 +111,6 @@ from ouro.sessions.backends.records import (
 )
 from ouro.sessions.index import SessionIndex
 from ouro.sessions.layout import DATA_LAYOUT_VERSION, DataLayoutManifest
-from ouro.sessions.locks import SessionMutationLock, SessionRunLock
 from ouro.sessions.outcome_media import capture_commit_outcomes, capture_stored_outcome
 from ouro.sessions.portable import SessionBundle, populate_sessions
 from ouro.sessions.snapshots import PreparedSessionSnapshot
@@ -464,9 +468,7 @@ class LocalSessionStore(NativeSessionRecords):
             # before taking their per-Session locks so disjoint removals cannot deadlock.
             stack.enter_context(self._trash_lock())
             for session_id in sorted(normalized):
-                stack.enter_context(
-                    SessionMutationLock(self._mutation_lock_path(session_id), session_id=session_id)
-                )
+                stack.enter_context(FileMutationLock(self._mutation_lock_path(session_id)))
             if validate_scope is not None:
                 validate_scope()
             trash_id, error = self._trash_session_tree(root_session_id, normalized, stack)
@@ -1124,7 +1126,7 @@ class LocalSessionStore(NativeSessionRecords):
     def read_catalog_for_sources(self, source_ids: frozenset[str]) -> list[SessionIndexEntry]:
         return self._catalog.load(source_ids).sessions
 
-    def acquire_session_lock(self, session_id: str, run_id: str) -> SessionRunLock | None:
+    def acquire_session_lock(self, session_id: str, run_id: str) -> SessionLock | None:
         connections = ExecutionConnections(
             self._session_dir(session_id) / "session-data.sqlite3", create=False
         )
@@ -1169,7 +1171,7 @@ class LocalSessionStore(NativeSessionRecords):
             with _SessionRead(self, session_id) as reader:
                 yield reader
 
-    def session_mutation(self, session_id: str) -> SessionMutationLock:
+    def session_mutation(self, session_id: str) -> AbstractContextManager[object, None]:
         return _SessionMutation(self, session_id)
 
     def is_session_locked(self, session_id: str) -> bool:
@@ -1262,9 +1264,7 @@ class LocalSessionStore(NativeSessionRecords):
             target_dir = self.trash_sessions_dir / target_name
             with ExitStack() as locks:
                 for identity in sorted(normalized):
-                    locks.enter_context(
-                        SessionMutationLock(self._mutation_lock_path(identity), session_id=identity)
-                    )
+                    locks.enter_context(FileMutationLock(self._mutation_lock_path(identity)))
                     lock = self.acquire_session_lock(identity, target_name)
                     if lock is None:
                         raise PersistenceError(
@@ -1304,25 +1304,26 @@ class LocalSessionStore(NativeSessionRecords):
             raise PersistenceError(f"could not read {path}: {exc}") from exc
 
 
-class _SessionRead(SessionMutationLock):
+class _SessionRead(FileMutationLock):
     def __init__(self, store: LocalSessionStore, session_id: str) -> None:
-        super().__init__(store._mutation_lock_path(session_id), session_id=session_id)
+        super().__init__(store._mutation_lock_path(session_id))
         self._store = store
+        self._session_id = session_id
         self._connection: sqlite3.Connection | None = None
         self._resources = ExitStack()
 
     def __enter__(self) -> Self:
         super().__enter__()
         try:
-            if (self._store._session_dir(self.session_id) / "commit.json").exists():
+            if (self._store._session_dir(self._session_id) / "commit.json").exists():
                 raise SessionRecoveryRequiredError(
-                    f"Session {self.session_id} has a pending native decision; "
+                    f"Session {self._session_id} has a pending native decision; "
                     "enter session_mutation to recover it before reading"
                 )
             scopes = getattr(self._store._read_state, "scopes", None)
             if scopes is None:
                 scopes = self._store._read_state.scopes = {}
-            scopes[self.session_id] = self
+            scopes[self._session_id] = self
         except BaseException:
             super().release()
             raise
@@ -1331,22 +1332,22 @@ class _SessionRead(SessionMutationLock):
     def connection(self) -> sqlite3.Connection:
         assert self._acquired
         if self._connection is None:
-            directory = self._store._session_dir(self.session_id)
+            directory = self._store._session_dir(self._session_id)
             if not (directory / "session-data.sqlite3").is_file():
-                raise FileNotFoundError(self.session_id)
+                raise FileNotFoundError(self._session_id)
             self._connection = self._resources.enter_context(
                 connect_data(
                     directory,
-                    connections=self._store._connections.get(self.session_id),
+                    connections=self._store._connections.get(self._session_id),
                 )
             )
-            require_session(self._connection, self.session_id)
+            require_session(self._connection, self._session_id)
         return self._connection
 
     def release(self) -> None:
         try:
             if self._acquired:
-                self._store._read_state.scopes.pop(self.session_id)
+                self._store._read_state.scopes.pop(self._session_id)
                 self._resources.close()
         finally:
             super().release()
@@ -1363,18 +1364,19 @@ class _SessionRead(SessionMutationLock):
             self.release()
 
 
-class _SessionMutation(SessionMutationLock):
+class _SessionMutation(FileMutationLock):
     def __init__(self, store: LocalSessionStore, session_id: str) -> None:
-        super().__init__(store._mutation_lock_path(session_id), session_id=session_id)
+        super().__init__(store._mutation_lock_path(session_id))
         self._store = store
+        self._session_id = session_id
 
     def __enter__(self) -> Self:
         super().__enter__()
         try:
-            self._store._commits.finish(self.session_id)
+            self._store._commits.finish(self._session_id)
         except OSError as exc:
             self.release()
-            raise PersistenceError(f"could not recover Session {self.session_id}: {exc}") from exc
+            raise PersistenceError(f"could not recover Session {self._session_id}: {exc}") from exc
         except BaseException:
             self.release()
             raise

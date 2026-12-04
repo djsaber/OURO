@@ -44,7 +44,12 @@ from ouro.core.session_commits import (
 )
 from ouro.core.session_facts import SessionFactPage
 from ouro.core.session_observation import FactCursor
-from ouro.core.session_ports import RuntimeSessionSnapshot, SessionHistorySnapshot, SessionSnapshot
+from ouro.core.session_ports import (
+    RuntimeSessionSnapshot,
+    SessionHistorySnapshot,
+    SessionLock,
+    SessionSnapshot,
+)
 from ouro.core.session_queries import SessionIndexEntry, SessionRemovalEntry
 from ouro.core.state import RunRecord, SessionRecord
 from ouro.core.tool_batches import validate_call_states
@@ -91,7 +96,6 @@ from ouro.sessions.index import (
     invalid_session_index_entry,
     retain_unreadable_session_links,
 )
-from ouro.sessions.locks import SessionRunLock
 from ouro.sessions.message_reads import check_referenced_media, resolve_messages
 from ouro.sessions.outcome_media import capture_commit_outcomes, capture_stored_outcome
 from ouro.sessions.portable import SessionBundle, populate_sessions
@@ -1329,7 +1333,7 @@ class SQLiteSessionStore(NativeSessionRecords):
             self._replace_catalog(connection, entries)
         return SessionIndex(sessions=sort_catalog_entries(entries))
 
-    def acquire_session_lock(self, session_id: str, run_id: str) -> SessionRunLock | None:
+    def acquire_session_lock(self, session_id: str, run_id: str) -> SessionLock | None:
         lock = NativeSessionRunLock(
             self._lock_path(session_id),
             session_id=session_id,

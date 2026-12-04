@@ -4,7 +4,6 @@ from html import escape
 
 import pytest
 
-from ouro.application.inputs.skills import SkillInvocationRequest
 from ouro.core.input_content import (
     InputAttachment,
     InputContent,
@@ -60,10 +59,7 @@ async def test_fork_and_edit_restore_complete_input_without_reupload(
         original.text,
         session_id=session.session_id,
         attachments=original.attachments,
-        skill_invocations=tuple(
-            SkillInvocationRequest(arguments=original.text, **item.model_dump())
-            for item in original.skills
-        ),
+        skill_invocations=original.skills,
     )
     before = runtime.store.load_session(session.session_id).messages
     source.unlink()

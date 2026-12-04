@@ -39,7 +39,7 @@ class ToolCallFailure:
     position: int = 0
 
 
-class _InvalidToolCall(ValueError):
+class _InvalidToolCallError(ValueError):
     def __init__(self, failure: ToolCallFailure) -> None:
         super().__init__(failure.error)
         self.failure = failure
@@ -147,7 +147,7 @@ class _Response:
             return
         try:
             self.tool_calls = _complete_tool_calls(self.tool_parts)
-        except _InvalidToolCall as exc:
+        except _InvalidToolCallError as exc:
             self.tool_call_failure = exc.failure
             self.error = str(exc)
             self.error_code = exc.failure.code
@@ -257,7 +257,7 @@ def _complete_tool_calls(parts_by_index: dict[int, _ToolCallParts]) -> tuple[Too
         elif call_id in ids:
             identity_error = f"{label} repeats call ID {call_id!r}. Each call needs a unique ID."
         if identity_error is not None:
-            raise _InvalidToolCall(
+            raise _InvalidToolCallError(
                 ToolCallFailure("model_tool_identity_invalid", identity_error, index, name)
             )
         ids.add(call_id)
@@ -279,7 +279,7 @@ def _complete_tool_calls(parts_by_index: dict[int, _ToolCallParts]) -> tuple[Too
             else:
                 # The integer decoder can reject a literal before it becomes a JSON value.
                 reason = "An integer has too many digits."
-            raise _InvalidToolCall(
+            raise _InvalidToolCallError(
                 ToolCallFailure(
                     "model_tool_arguments_invalid",
                     f"{label} has unreadable arguments. {reason}",

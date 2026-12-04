@@ -19,7 +19,6 @@ class SQLiteTaskRepository:
     def __init__(self, home: Path) -> None:
         self.path = home / "tasks.sqlite3"
         self._owner = FileOwnerLock(home / "locks" / "tasks.lock", owner={"component": "tasks"})
-        self._owns_scheduler = False
 
     @contextmanager
     def _connection(self) -> Generator[sqlite3.Connection]:
@@ -82,13 +81,10 @@ class SQLiteTaskRepository:
             """)
 
     def acquire_scheduler(self) -> bool:
-        if not self._owns_scheduler:
-            self._owns_scheduler = self._owner.acquire()
-        return self._owns_scheduler
+        return self._owner.acquire()
 
     def release_scheduler(self) -> None:
         self._owner.release()
-        self._owns_scheduler = False
 
     def get(self, task_id: str) -> TaskRecord:
         with self._connection() as connection:

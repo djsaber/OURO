@@ -47,7 +47,7 @@ from ouro.application.inputs.requests import (
     UserInputRequest,
     queued_run,
 )
-from ouro.application.inputs.skills import SkillActivationService, SkillInvocationRequest
+from ouro.application.inputs.skills import SkillActivationService
 from ouro.application.inputs.source_history import freeze_source_history, prepend_source_history
 from ouro.application.models.catalog import (
     FixedRuntimeAdapterCatalog,
@@ -115,6 +115,7 @@ from ouro.core.input_content import (
     InputAttachment,
     InputContent,
     InputFile,
+    InputSkillReference,
 )
 from ouro.core.inputs import InputRecord, SourceHistory
 from ouro.core.interactions import (
@@ -1083,8 +1084,7 @@ class RuntimeService:
         self,
         prompt: str,
         *,
-        skill_invocations: tuple[SkillInvocationRequest, ...] = (),
-        skill_invocation: SkillInvocationRequest | None = None,
+        skill_invocations: tuple[InputSkillReference, ...] = (),
         session_id: str | None = None,
         new_session_id: str | None = None,
         input_id: str | None = None,
@@ -1104,12 +1104,6 @@ class RuntimeService:
         on_input_accepted: Callable[[], None] | None = None,
     ) -> RunResult:
         """Submit user input and own its execution until the next Run boundary."""
-        if skill_invocation is not None:
-            if skill_invocations:
-                raise ValueError("use either skill_invocation or skill_invocations")
-            skill_invocations = (skill_invocation,)
-        if skill_invocations and not prompt:
-            prompt = skill_invocations[0].arguments
         if len(attachments) > 16:
             raise ResourceAttachmentError("A message can contain at most 16 attachments")
         attachment_refs = InputContent(text=prompt, attachments=attachments).resource_refs

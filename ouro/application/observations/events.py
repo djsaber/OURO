@@ -21,7 +21,6 @@ class SessionEventStream:
         *,
         position: SessionObservationPosition,
         history_epoch: int,
-        sequence: int = 0,
         publish: Callable[[EventRecord], None],
         publish_facts: Callable[[SessionObservationBatch], None],
         report: Callable[[Diagnostic], None],
@@ -35,7 +34,6 @@ class SessionEventStream:
         self._is_running = is_running
         self._position = position
         self._history_epoch = history_epoch
-        self._sequence = sequence
         self._required_message_sequence = position.message_sequence
         self._wake = asyncio.Event()
         self._closed = False
@@ -50,8 +48,7 @@ class SessionEventStream:
         if event.commit_revision is not None and event.commit_revision <= self._position.revision:
             return
         if event.history_epoch > self._history_epoch:
-            self._sequence += 1
-            self._publish(event.model_copy(update={"sequence": self._sequence}))
+            self._publish(event)
             self._wake.set()
             return
         if event.message_after is not None:
@@ -87,8 +84,7 @@ class SessionEventStream:
                     }
                 )
                 self._wake.set()
-        self._sequence += 1
-        self._publish(event.model_copy(update={"sequence": self._sequence}))
+        self._publish(event)
 
     async def follow(self) -> None:
         try:
