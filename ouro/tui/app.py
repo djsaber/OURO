@@ -527,7 +527,7 @@ class OuroTuiApp(App[int]):
         self._recovery_screen: DataRecoveryScreen | None = None
         self._resume_session_id = resume_session_id
         self._projection: TuiSessionProjection | None = None
-        self._activity_override: str | None = None
+        self._forking_view_revision: int | None = None
         self._continuing_session = False
         self._visible_read_only = False
         self._visible_is_side = False
@@ -1295,6 +1295,10 @@ class OuroTuiApp(App[int]):
         if not self._host_closing:
             self.post_message(LifecycleStatusReceived(status))
 
+    @property
+    def _activity_override(self) -> str | None:
+        return "forking" if self._forking_view_revision == self._view_revision else None
+
     def on_lifecycle_status_received(self, message: LifecycleStatusReceived) -> None:
         if self._activity_override is None:
             self.query_one(StatusLine).set_activity(message.status.activity)
@@ -1975,8 +1979,7 @@ class OuroTuiApp(App[int]):
                 if not self._input_drafts.has_pending(pending.input_id):
                     return
                 if revision != self._controller.selection_revision or self._visible_read_only:
-                    self._restore_unsent_input(pending, revision, pending.origin_session_id)
-                    self._sync_input_state(self._interaction)
+                    await self._restore_unsent_input(pending, pending.origin_session_id)
                     self.notify("The conversation changed before sending. Your draft was restored.")
                     return
                 view_revision = self._view_revision
@@ -2023,38 +2026,37 @@ class OuroTuiApp(App[int]):
         except InputDeliveryUnknown as exc:
             self._notify_error("Delivery status unknown", exc)
         except Exception as exc:  # noqa: BLE001 - providers and tools fail across this boundary.
-            same_selection = revision == self._controller.selection_revision
+            session_id = pending.session_id if accepted else pending.origin_session_id
             if not accepted:
                 if not self._input_drafts.has_pending(pending.input_id):
                     return
-                self._restore_unsent_input(pending, revision, pending.origin_session_id)
-                if welcome_on_failure and same_selection and view_revision == self._view_revision:
+                await self._restore_unsent_input(pending, session_id)
+            if (
+                revision == self._controller.selection_revision
+                and view_revision == self._view_revision
+                and self._controller.session_id == session_id
+            ):
+                if not accepted and welcome_on_failure:
                     self._set_welcome_mode(True)
-            if same_selection and view_revision == self._view_revision:
                 self.query_one(StatusLine).set_activity("failed")
                 if isinstance(exc, NoInputModels):
                     self._prompt_provider_setup()
             self._notify_error("Error after sending" if accepted else "Message not sent", exc)
-        finally:
-            if revision == self._controller.selection_revision:
-                self._sync_input_state(self._interaction)
 
-    def _restore_unsent_input(
-        self, content: InputContent, revision: int, origin_session_id: str | None
-    ) -> bool:
-        same_selection = revision == self._controller.selection_revision
-        target_session = self._controller.session_id if same_selection else origin_session_id
-        editable = same_selection and not self._visible_read_only
-        current = (
-            self.query_one(Composer).draft_content
-            if editable
-            else self._input_drafts.content_for(target_session)
-        )
-        drafts = self._input_drafts.restore_input(target_session, content, current=current)
-        self._set_input_drafts(drafts)
-        if editable:
-            self._edit_draft(drafts.content_for(target_session))
-        return not current.is_empty
+    async def _restore_unsent_input(self, content: InputContent, session_id: str | None) -> bool:
+        async with self._session_surface_lock:
+            editable = self._controller.session_id == session_id and not self._visible_read_only
+            current = (
+                self.query_one(Composer).draft_content
+                if editable
+                else self._input_drafts.content_for(session_id)
+            )
+            drafts = self._input_drafts.restore_input(session_id, content, current=current)
+            self._set_input_drafts(drafts)
+            if editable:
+                self._edit_draft(drafts.content_for(session_id))
+                self._sync_input_state(self._interaction)
+            return not current.is_empty
 
     def _owns_session_surface(self, session_id: str) -> bool:
         if self._visible_read_only:
@@ -3053,7 +3055,6 @@ class OuroTuiApp(App[int]):
 
     async def _unqueue_message(self, queue_id: str) -> None:
         session_id = self._controller.session_id
-        revision = self._controller.selection_revision
         try:
             cancelled = await self._controller.cancel_queued_user_input(queue_id)
         except Exception as exc:  # noqa: BLE001 - surface application boundary failures.
@@ -3080,7 +3081,7 @@ class OuroTuiApp(App[int]):
                 severity="warning",
                 markup=False,
             )
-        if self._restore_unsent_input(content, revision, session_id):
+        if await self._restore_unsent_input(content, session_id):
             self.notify("Added the queued message to the end of your draft.")
 
     def _navigate_options(self) -> tuple[TuiCommandArgument, ...]:
@@ -4096,21 +4097,6 @@ class OuroTuiApp(App[int]):
                     self._projection = None
                     self._interaction = None
                     self._sync_interaction(None)
-                    has_conversation = bool(
-                        session.context_source_session_id
-                        or transcript
-                        or snapshot.queued_inputs
-                        or session.active_run_id
-                    )
-                    if (
-                        selection is not None
-                        or (
-                            visible_session_id is not None
-                            and visible_session_id != session.session_id
-                        )
-                        or has_conversation
-                    ):
-                        self._set_welcome_mode(not has_conversation)
                     await conversation.load_transcript(
                         transcript,
                         hide_inherited=session.context_source_session_id is not None,
@@ -4547,9 +4533,9 @@ class OuroTuiApp(App[int]):
         if session_id is None:
             return
         content: InputContent | None = None
-        previous_projection = self._projection
-        self._activity_override = "forking"
-        self.query_one(StatusLine).set_activity(self._activity_override)
+        revision = self._view_revision
+        self._forking_view_revision = revision
+        self.query_one(StatusLine).set_activity("forking")
         try:
             if target == "full":
                 result = await self._controller.branch_session()
@@ -4559,22 +4545,26 @@ class OuroTuiApp(App[int]):
                     raise ValueError("The conversation changed. Select the message again.")
                 result = await self._controller.branch_session(selected_message.message_id)
                 content = await self._message_draft(result.session.session_id, selected_message)
-                self._remember_input_draft(result.session.session_id, content)
-            menu = self._active_navigation_menu()
-            if menu is not None:
-                menu.dismiss(None)
-            self._activity_override = None
-            await self._open_session(result.session.session_id)
-        except asyncio.CancelledError:
-            self._activity_override = None
-            self._restore_projection_activity(previous_projection)
-            raise
+                if self._input_drafts.content_for(result.session.session_id).is_empty:
+                    self._remember_input_draft(result.session.session_id, content)
+            if revision == self._view_revision:
+                menu = self._active_navigation_menu()
+                if menu is not None:
+                    menu.dismiss(None)
+                await self._open_session(result.session.session_id)
         except Exception as exc:  # noqa: BLE001 - branch validation is user-visible.
-            self._activity_override = None
-            self._restore_projection_activity(previous_projection)
             self._notify_error("Could not finish copying the conversation", exc)
             return
-        if content is not None and self._owns_session_surface(result.session.session_id):
+        finally:
+            if self._forking_view_revision == revision:
+                self._forking_view_revision = None
+                if self._view_revision == revision:
+                    self._restore_projection_activity(self._projection)
+        if (
+            content is not None
+            and self._owns_session_surface(result.session.session_id)
+            and self.query_one(Composer).draft_content.is_empty
+        ):
             self._edit_draft(content)
 
     def _restore_projection_activity(

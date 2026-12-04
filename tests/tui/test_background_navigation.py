@@ -24,6 +24,7 @@ from ouro.tui.conversation.view import ConversationView
 from ouro.tui.interactions.bar import InteractionBar
 from ouro.tui.menus.choice import ChoiceScreen
 from ouro.tui.widgets.activity import ActivityIndicator
+from ouro.tui.widgets.brand import BrandHeader
 from tests.tui.app.support import _application, _approval_application, _persist_direct_child_session
 from tests.tui.helpers import (
     run_ready_app,
@@ -618,14 +619,95 @@ async def test_late_submission_failure_does_not_restore_input_into_another_sessi
         await worker.wait()
         await pilot.pause()
         assert app._controller.session_id == destination
-        assert app.query_one(ConversationView).showing_welcome
+        assert not app.query_one(ConversationView).showing_welcome
         assert app.query_one(Composer).text == "Destination draft"
         assert app._input_drafts.draft_for(destination) == "Destination draft"
         assert app._input_drafts.draft_for(None) == "Original prompt"
 
 
+@pytest.mark.parametrize("existing_session", [False, True], ids=["welcome", "session"])
+async def test_late_rejection_after_return_merges_into_the_visible_draft(
+    tmp_path, monkeypatch, existing_session
+):
+    application = _application(tmp_path)
+    origin = application.runtime.create_session().session_id if existing_session else None
+    other = application.runtime.create_session().session_id
+    app = OuroTuiApp(application=application, resume_session_id=origin)
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def reject(*args, **kwargs):
+        entered.set()
+        await release.wait()
+        raise ValueError("Submission failed")
+
+    async with run_ready_app(app) as pilot:
+        monkeypatch.setattr(app._controller, "submit", reject)
+        composer = app.query_one(Composer)
+        composer.load_text("Original prompt")
+        await pilot.press("enter")
+        await wait_for_events(entered, pilot=pilot, description="submission awaiting acceptance")
+        try:
+            await app._open_session(other)
+            composer.load_text("Other draft")
+            await pilot.pause()
+            if origin is None:
+                await app._new_session()
+            else:
+                await app._open_session(origin)
+            composer.load_text("Next thought")
+        finally:
+            release.set()
+        await wait_for_worker_group(app, pilot, group="run")
+
+        assert app.query_one(ConversationView).showing_welcome is (origin is None)
+        assert composer.text == "Next thought\nOriginal prompt"
+        assert app._input_drafts.draft_for(origin) == composer.text
+        assert app._input_drafts.draft_for(other) == "Other draft"
+        assert not composer.submission_pending
+
+
+@pytest.mark.parametrize("destination", ["welcome", "fork"])
+async def test_background_fork_preserves_navigation_and_drafts(tmp_path, monkeypatch, destination):
+    application = _application(tmp_path)
+    source = await application.runtime.run("Fork this message")
+    app = OuroTuiApp(application=application, resume_session_id=source.session.session_id)
+    created: asyncio.Future[str] = asyncio.get_running_loop().create_future()
+    release = asyncio.Event()
+    branch_session = app._controller.branch_session
+
+    async def held_branch(message_id):
+        result = await branch_session(message_id)
+        created.set_result(result.session.session_id)
+        await release.wait()
+        return result
+
+    async with run_ready_app(app) as pilot:
+        monkeypatch.setattr(app._controller, "branch_session", held_branch)
+        await app._dispatch_command("/fork #1")
+        fork_id = await asyncio.wait_for(created, 60)
+        composer = app.query_one(Composer)
+        try:
+            if destination == "welcome":
+                await pilot.press("ctrl+n")
+                await wait_for_worker_group(app, pilot, group="navigation")
+            else:
+                await app._open_session(fork_id)
+            composer.load_text("New draft")
+            await pilot.pause()
+        finally:
+            release.set()
+        await wait_for_worker_group(app, pilot, group="session-fork")
+
+        assert app.query_one(ConversationView).showing_welcome is (destination == "welcome")
+        assert composer.text == "New draft"
+        await app._new_session()
+        await app._open_session(fork_id)
+        assert not app.query_one(ConversationView).showing_welcome
+        assert composer.text == ("Fork this message" if destination == "welcome" else "New draft")
+
+
 @pytest.mark.parametrize("existing_session", [False, True])
-async def test_rejected_first_input_restores_welcome_and_draft(
+async def test_rejected_first_input_restores_original_page_and_draft(
     tmp_path, monkeypatch, existing_session
 ):
     application = _application(tmp_path)
@@ -639,15 +721,14 @@ async def test_rejected_first_input_restores_welcome_and_draft(
 
     async with run_ready_app(app) as pilot:
         monkeypatch.setattr(app._controller, "submit", fail)
+        assert app.query_one(BrandHeader).display is existing_session
         app.query_one(Composer).load_text("Unsent input")
         await pilot.press("enter")
-        await wait_until(
-            lambda: app.query_one(Composer).text == "Unsent input",
-            pilot,
-            description="rejected draft restored",
-        )
-        assert app.query_one(ConversationView).showing_welcome
-        assert app.query_one(WelcomePanel).welcome_active
+        await wait_for_worker_group(app, pilot, group="run")
+        assert app.query_one(Composer).text == "Unsent input"
+        expect_welcome = not existing_session
+        assert app.query_one(ConversationView).showing_welcome is expect_welcome
+        assert app.query_one(WelcomePanel).welcome_active is expect_welcome
         assert not app.query_one(Composer).disabled
 
 
@@ -745,7 +826,7 @@ async def test_queue_read_finishing_after_navigation_does_not_replace_destinatio
         assert reads == 1
         assert app.query_one(QueuedInputPanel).inputs == ()
         assert not app.query_one(QueuedInputPanel).display
-        assert app.query_one(ConversationView).showing_welcome
+        assert app.query_one(ConversationView).showing_welcome == (destination == "new")
 
 
 @pytest.mark.parametrize("change", ("enqueue", "unqueue", "consume"))

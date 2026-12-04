@@ -18,6 +18,7 @@ from ouro.tui.menus.choice import ChoiceScreen
 from ouro.tui.preferences import TuiPreferences, TuiPreferencesStore
 from ouro.tui.state import TuiSessionProjection
 from ouro.tui.view_models import TuiPluginCommandExecution
+from ouro.tui.widgets.brand import BrandHeader
 from tests.tui.app.support import _application
 from tests.tui.helpers import (
     command_popup_text,
@@ -36,24 +37,15 @@ async def test_fork_command_uses_inline_targets_for_full_and_user_boundary(
     tmp_path: Path,
 ) -> None:
     application = _application(tmp_path)
-    app = OuroTuiApp(application=application)
+    workspace = tmp_path / "project"
+    workspace.mkdir()
+    result = await application.runtime.run("fork", workspace=workspace)
+    source_session_id = result.session.session_id
+    source = application.runtime.store.load_session(source_session_id)
+    app = OuroTuiApp(application=application, resume_session_id=source_session_id)
 
-    async with run_ready_app(app, size=(100, 34), notifications=True) as pilot:
-        await pilot.pause()
-        await pilot.press("f", "o", "r", "k", "enter")
-        await _wait_until(
-            lambda: (
-                app._controller.session_id is not None
-                and app._projection is not None
-                and app._projection.activity.status == "completed"
-            ),
-            pilot,
-            description="source session",
-        )
-        source_session_id = app._controller.session_id
-        assert source_session_id is not None
-        source = application.runtime.store.load_session(source_session_id)
-
+    width = max(100, len(str(workspace)) + 20)
+    async with run_ready_app(app, size=(width, 34), notifications=True) as pilot:
         await pilot.press("slash", *"fork", "enter")
         await pilot.pause()
         popup = app.query_one(CommandPopup)
@@ -102,6 +94,9 @@ async def test_fork_command_uses_inline_targets_for_full_and_user_boundary(
             pilot,
             description="forked user input restored",
         )
+        header = app.query_one(BrandHeader)
+        assert header.display
+        assert str(workspace) in header.render().plain
         assert app.query_one(Composer).has_focus is True
         assert not isinstance(app.screen, ChoiceScreen)
         assert not list(app.screen.query_one("#textual-toastrack").query("Toast"))

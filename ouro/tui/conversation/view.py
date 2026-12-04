@@ -68,7 +68,7 @@ class ConversationView(RangeSelectionOnly, VerticalScroll):
             id="conversation-transcript",
         )
         self._system_status = TuiSystemStatus()
-        self._showing_welcome = False
+        self._showing_welcome: bool | None = None
         self._restored_scroll_y: float | None = None
         self._assistant: AssistantTurn | None = None
         self._tools: dict[str, ToolActivityRow] = {}
@@ -209,7 +209,7 @@ class ConversationView(RangeSelectionOnly, VerticalScroll):
 
     @property
     def showing_welcome(self) -> bool:
-        return self._showing_welcome
+        return self._showing_welcome is True
 
     def set_welcome_mode(self, showing: bool) -> None:
         if self._showing_welcome == showing:
@@ -293,6 +293,7 @@ class ConversationView(RangeSelectionOnly, VerticalScroll):
         reusable_history: ConversationHistoryState | None = None,
     ) -> None:
         """Commit prepared content without waiting for history layout."""
+        self.set_welcome_mode(False)
         self.hide_inherited = hide_inherited
         self.anchor()
         await self._clear_live_transcript()
@@ -312,7 +313,6 @@ class ConversationView(RangeSelectionOnly, VerticalScroll):
             self.anchor()
             return
 
-        self.set_welcome_mode(False)
         await self._history.load(transcript, reusable_state=reusable_history, wait_for_render=False)
         if held_scroll_y is None:
             self.anchor()

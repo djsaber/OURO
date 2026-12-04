@@ -755,7 +755,7 @@ async def test_status_line_hides_thinking_when_disabled(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_plan_command_without_dialogue_keeps_welcome_and_updates_status_line(
+async def test_plan_command_opens_empty_session_and_updates_status_line(
     tmp_path: Path,
 ) -> None:
     application = _application(tmp_path)
@@ -783,7 +783,7 @@ async def test_plan_command_without_dialogue_keeps_welcome_and_updates_status_li
         conversation = app.query_one(ConversationView)
         indicator = app.query_one(ActivityIndicator)
         assert app._projection.session_id == app._controller.session_id
-        assert conversation.showing_welcome is True
+        assert not conversation.showing_welcome
         assert conversation.query_one(ConversationHistory).entries == ()
         assert app._has_active_run() is False
         assert app.query_one(Composer).disabled is False
@@ -798,7 +798,7 @@ async def test_plan_command_without_dialogue_keeps_welcome_and_updates_status_li
         )
 
         assert app._projection.session_id == app._controller.session_id
-        assert conversation.showing_welcome is True
+        assert not conversation.showing_welcome
         assert conversation.query_one(ConversationHistory).entries == ()
         assert "Ready" in indicator.render().plain
         assert "Plan" not in indicator.render().plain
