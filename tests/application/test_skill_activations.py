@@ -351,12 +351,31 @@ async def test_same_named_installs_reach_the_model_and_activate_by_location(tmp_
                 input_id="chosen-reviews",
                 skill_invocations=refs[::-1],
             )
-        SkillManager(home).remove(refs[0].location)
+        team, personal = tuple(Path(path) for path in documents)
+        _write_skill(source / team.parent.name, name="review", body="New team instructions.")
+        manager = SkillManager(home)
+        manager.update(str(team))
+        assert "New team instructions." in team.read_text(encoding="utf-8")
+        assert personal.read_text(encoding="utf-8") == documents[str(personal)]
+        manager.remove(str(team))
         with pytest.raises(SkillActivationError) as missing:
             await runtime.run("", skill_invocations=refs[:1])
         assert missing.value.code == "unknown_skill"
     finally:
         await runtime.close()
+
+    restored_provider = CapturingProvider()
+    restored = _runtime(
+        home,
+        restored_provider,
+        (),
+        skill_catalog_resolver=RuntimeConfigurationResolver(home).skills,
+    )
+    async with restored:
+        await restored.run("Continue.", session_id=result.session.session_id)
+        history = "\n".join(message.text_content for message in restored_provider.calls[-1])
+        assert all(original in history for original in documents.values())
+        assert "New team instructions." not in history
 
 
 async def test_withdrawn_plugin_skill_leaves_accepted_instructions_in_the_session(tmp_path):

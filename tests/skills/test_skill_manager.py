@@ -37,6 +37,43 @@ def test_install_records_provenance_without_mutating_skill_md(tmp_path) -> None:
     assert "source" not in _frontmatter_text(target / "SKILL.md")
 
 
+def test_discovery_and_install_management_use_independent_sources(tmp_path):
+    home, workspace = tmp_path / "home", tmp_path / "workspace"
+    manager = SkillManager(home, cwd=workspace)
+    source = tmp_path / "source" / "local-review"
+    _write_skill(source, "review", "Original.")
+    target = manager.install(str(source)).skills[0].target
+    external = workspace / ".agents" / "skills" / "external-review"
+    _write_skill(external, "review", "External.")
+    revised = _write_skill(source, "review", "Updated.")
+    manager.update("review")
+    assert (target / "SKILL.md").read_text(encoding="utf-8") == revised
+    manager.remove("review")
+    assert not target.exists() and (external / "SKILL.md").is_file()
+
+    manager.config.config_path.write_text(
+        json.dumps({"skills": {"installed": {"broken": {}}}}), encoding="utf-8"
+    )
+    assert [item.location for item in manager.directory()] == [str(external / "SKILL.md")]
+
+
+def test_install_operations_only_require_valid_provenance(tmp_path):
+    manager = SkillManager(tmp_path / "home", cwd=tmp_path)
+    source = tmp_path / "source" / "review"
+    _write_skill(source, "review", "Original.")
+    config_path = manager.config.config_path
+    config_path.parent.mkdir(parents=True)
+    config_path.write_text(json.dumps({"skills": {"max_depth": "invalid"}}), encoding="utf-8")
+
+    installed = manager.install(str(source)).skills[0]
+    changed = _write_skill(source, "review", "Revised.")
+    manager.update("review")
+    assert Path(installed.location).read_text(encoding="utf-8") == changed
+    manager.remove(installed.location)
+    assert not installed.target.exists()
+    assert manager.config.load_raw()["skills"] == {"max_depth": "invalid"}
+
+
 def test_workspace_install_from_the_package_itself_excludes_its_output(tmp_path, monkeypatch):
     package = tmp_path / "team-review"
     _write_skill(package, "review", "Team.")

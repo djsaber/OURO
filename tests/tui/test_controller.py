@@ -8,7 +8,6 @@ from pathlib import Path
 
 import pytest
 
-from ouro.application.configuration.facade import ConfigurationFacade
 from ouro.application.contracts.plugins import PluginCommandExecutionView, PluginCommandView
 from ouro.application.runtime.environment import RuntimeEnvironment
 from ouro.application.runtime.service import RuntimeService
@@ -30,7 +29,7 @@ from ouro.local_configuration import build_local_configuration
 from ouro.mcp import MCPServerConfigUpdate
 from ouro.providers import FauxProvider
 from ouro.sessions.backends.files.store import LocalSessionStore
-from ouro.skills import discover_skill_catalog
+from ouro.skills import SkillMetadata, discover_skill_catalog
 from ouro.skills import loader as skill_loader
 from ouro.tools import Tool, ToolDefinition, ToolRegistry, ToolResult, builtin_tools
 from ouro.tui.controller import TuiController
@@ -645,7 +644,14 @@ def _skill_prompt_application(
             ModelMetadata(model_id="skill-prompt", provider_id="faux"),
         ),
         tools=ToolRegistry(),
-        skills=tuple(discover_skill_catalog(home=tmp_path).skills),
+        skills=(
+            *discover_skill_catalog(home=tmp_path).skills,
+            SkillMetadata(
+                name="embedded",
+                description="Host entry.",
+                location=str(tmp_path / "extra" / "SKILL.md"),
+            ),
+        ),
         default_workspace=tmp_path,
         environment=RuntimeEnvironment.local(tmp_path),
     )
@@ -1509,32 +1515,6 @@ async def test_controller_updates_skill_directory_sources_and_live_runtime(
 
 
 @pytest.mark.asyncio
-async def test_controller_rolls_back_skill_source_when_runtime_refresh_fails(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    configuration = build_local_configuration(tmp_path)
-    controller = TuiController(
-        lambda _event: None,
-        lambda _status: None,
-        application=_reasoning_application(tmp_path),
-        configuration=configuration,
-    )
-    await controller.start()
-
-    async def fail_refresh(_configuration: ConfigurationFacade) -> None:
-        raise RuntimeError("refresh failed")
-
-    monkeypatch.setattr(controller._application, "refresh_skills", fail_refresh)
-    try:
-        with pytest.raises(RuntimeError, match="refresh failed"):
-            await controller.update_skill_discovery(source_updates={"ouro.user": False})
-        assert configuration.skill_policy().disabled_sources == []
-    finally:
-        await controller.close()
-
-
-@pytest.mark.asyncio
 async def test_controller_skill_catalog_tracks_live_plugin_skills(tmp_path: Path) -> None:
     config_dir = tmp_path / "config"
     config_dir.mkdir()
@@ -1630,10 +1610,22 @@ async def test_skill_toggle_changes_subsequent_dialogue_runs_in_same_controller(
         await controller.set_skill_enabled("demo", enabled=False)
         await controller.submit("second turn")
         assert "<name>demo</name>" not in provider.system_prompts[-1]
+        assert "<name>embedded</name>" in provider.system_prompts[-1]
+
+        extra = tmp_path / "extra" / "SKILL.md"
+        extra.parent.mkdir()
+        extra.write_text("---\nname: embedded\ndescription: On disk.\n---\n", encoding="utf-8")
+        config = configuration.skills.config
+        raw = config.load_raw()
+        raw["skills"]["paths"] = [str(extra.parent)]
+        config.config_path.write_text(json.dumps(raw), encoding="utf-8")
+        await controller.set_skill_enabled(str(extra), enabled=False)
+        assert "embedded" not in [item.name for item in await controller.skill_invocation_options()]
 
         await controller.set_skill_enabled("demo", enabled=True)
         await controller.submit("third turn")
         assert "<name>demo</name>" in provider.system_prompts[-1]
+        assert "<name>embedded</name>" not in provider.system_prompts[-1]
     finally:
         await controller.close()
 

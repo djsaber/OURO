@@ -93,7 +93,6 @@ from ouro.plugins.worker.client import JsonRpcWorkerClient
 from ouro.plugins.worker.codec import WorkerProtocolError
 from ouro.sdk.plugins.v8 import ContributionSet
 from ouro.sessions.backends.files.store import LocalSessionStore
-from ouro.skills import SkillMetadata
 from ouro.tools import (
     Tool,
     ToolDefinition,
@@ -145,7 +144,6 @@ def _runtime(
     home: Path,
     *,
     builtin_plugins: BuiltinPluginRegistry = EMPTY_BUILTIN_PLUGIN_REGISTRY,
-    base_skills: tuple[SkillMetadata, ...] = (),
 ):
     tools = ToolRegistry()
     observers = ObserverRegistry()
@@ -162,7 +160,6 @@ def _runtime(
         continuations=continuations,
         tool_policies=tool_policies,
         builtin_plugins=builtin_plugins,
-        base_skills=base_skills,
     )
     return runtime, tools, observers, commands, compaction
 
@@ -1173,7 +1170,7 @@ async def test_declarative_skill_is_projected_into_immutable_catalog(tmp_path, m
 
 
 @pytest.mark.asyncio
-async def test_plugin_skill_uses_declared_id_and_coexists_with_same_named_host(tmp_path) -> None:
+async def test_same_named_plugin_skills_keep_their_declared_ids(tmp_path) -> None:
     source = tmp_path / "calendar-plugin"
     folders = ("team-calendar", "personal-calendar")
     for folder in folders:
@@ -1191,96 +1188,19 @@ async def test_plugin_skill_uses_declared_id_and_coexists_with_same_named_host(t
             ]
         },
     )
-    host_skill = SkillMetadata(
-        name="calendar",
-        description="Host calendar.",
-        location=str(tmp_path / "host" / "SKILL.md"),
-    )
-    runtime, *_ = _runtime(tmp_path / "home", base_skills=(host_skill,))
+    runtime, *_ = _runtime(tmp_path / "home")
     service = PluginService(runtime.store, runtime=runtime)
     service.install(source)
 
     assert (await service.enable("dev.ouro.echo")).status == "active"
     with runtime.snapshot() as snapshot:
         assert {(skill.name, skill.description) for skill in snapshot.skills} == {
-            ("calendar", "Host calendar."),
             ("calendar", "Use team-calendar."),
             ("calendar", "Use personal-calendar."),
         }
         for folder in folders:
             assert f"dev.ouro.echo/skills/{folder}" in snapshot.catalog.owners
     await runtime.close()
-
-
-@pytest.mark.asyncio
-async def test_replacing_host_skills_publishes_new_catalog_and_preserves_old_lease(
-    tmp_path,
-) -> None:
-    original = SkillMetadata(
-        name="calendar",
-        description="Original calendar.",
-        location=str(tmp_path / "calendar" / "SKILL.md"),
-    )
-    replacement = SkillMetadata(
-        name="reviewer",
-        description="Review changes.",
-        location=str(tmp_path / "reviewer" / "SKILL.md"),
-    )
-    runtime, *_ = _runtime(tmp_path / "home", base_skills=(original,))
-    await runtime.start()
-    old = runtime.snapshot()
-
-    await runtime.replace_base_skills((replacement,))
-
-    with runtime.snapshot() as current:
-        assert [skill.name for skill in current.skills] == ["reviewer"]
-        assert current.catalog_id != old.catalog_id
-        assert current.tools is old.tools
-        assert f"ouro.host/skills/{replacement.location}" in current.catalog.owners
-        assert f"ouro.host/skills/{original.location}" not in current.catalog.owners
-    assert [skill.name for skill in old.skills] == ["calendar"]
-    assert f"ouro.host/skills/{original.location}" in old.catalog.owners
-    old.close()
-    await runtime.close()
-
-
-@pytest.mark.asyncio
-async def test_host_can_add_same_named_skill_while_plugin_is_active(
-    tmp_path,
-) -> None:
-    source = tmp_path / "skill-plugin"
-    (source / "skills" / "calendar").mkdir(parents=True)
-    _write_native_plugin(
-        source,
-        contributes={"skills": [{"id": "calendar", "path": "./skills/calendar"}]},
-    )
-    (source / "skills" / "calendar" / "SKILL.md").write_text(
-        "---\nname: calendar\ndescription: Plugin calendar.\n---\n",
-        encoding="utf-8",
-    )
-    runtime, *_ = _runtime(tmp_path / "home")
-    service = PluginService(runtime.store, runtime=runtime)
-    service.install(source)
-    assert (await service.enable("dev.ouro.echo")).status == "active"
-    before = runtime.snapshot()
-    conflicting = SkillMetadata(
-        name="calendar",
-        description="Host calendar.",
-        location=str(tmp_path / "host" / "SKILL.md"),
-    )
-
-    try:
-        await runtime.replace_base_skills((conflicting,))
-        assert {item.description for item in runtime.catalog().skills} == {
-            "Host calendar.",
-            "Plugin calendar.",
-        }
-        await service.disable("dev.ouro.echo")
-        assert runtime.catalog().skills == (conflicting,)
-        assert before.skills[0].description == "Plugin calendar."
-    finally:
-        before.close()
-        await runtime.close()
 
 
 @pytest.mark.asyncio

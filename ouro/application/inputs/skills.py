@@ -1,11 +1,8 @@
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING
 
-from ouro.core.callbacks import run_blocking
 from ouro.core.errors import SkillActivationError, SkillManagementError
 from ouro.core.input_content import InputSkillReference
 from ouro.core.messages import (
@@ -14,54 +11,43 @@ from ouro.core.messages import (
     SkillActivationContent,
 )
 from ouro.skills import SkillMetadata, read_skill_document
-from ouro.skills.models import select_skill_by_name, skills_by_location, unique_skills
-
-if TYPE_CHECKING:
-    from ouro.application.runtime.extensions import RuntimeExtensions
+from ouro.skills.models import select_skill_by_name, skills_by_location
 
 type SkillCatalogResolver = Callable[[], tuple[SkillMetadata, ...]]
 
 
 class SkillActivationService:
-    """Publish directory metadata and capture selected documents as accepted user input."""
+    """Resolve available documents and capture explicit selections as accepted user input."""
 
     def __init__(
         self,
         skills: tuple[SkillMetadata, ...] = (),
         resolver: SkillCatalogResolver | None = None,
     ) -> None:
-        self.base_skills = unique_skills(skills)
         self.resolver = resolver
-        self._refresh_lock = asyncio.Lock()
+        self.skills = skills if resolver is None else ()
 
-    async def refresh(
-        self,
-        extensions: RuntimeExtensions | None,
-        skills: tuple[SkillMetadata, ...] | SkillCatalogResolver | None = None,
-    ) -> None:
-        source = self.resolver if skills is None else skills
-        if source is None:
-            return
-        async with self._refresh_lock:
-            entries = await run_blocking(source) if callable(source) else source
-            captured = self.base_skills if entries == self.base_skills else unique_skills(entries)
-            if extensions is not None:
-                await extensions.replace_base_skills(captured)
-            self.base_skills = captured
+    def _by_location(self, contributions: Sequence[SkillMetadata]) -> dict[Path, SkillMetadata]:
+        local = self.resolver() if self.resolver is not None else self.skills
+        return skills_by_location((*local, *contributions))
+
+    def available(self, contributions: Sequence[SkillMetadata]) -> tuple[SkillMetadata, ...]:
+        entries = self._by_location(contributions).values()
+        return tuple(sorted(entries, key=lambda entry: entry.name))
 
     def resolve_user_activation(
         self,
-        skills: Sequence[SkillMetadata],
+        contributions: Sequence[SkillMetadata],
         request: InputSkillReference,
     ) -> SkillActivationContent:
-        return self.resolve_user_activations(skills, (request,))[0]
+        return self.resolve_user_activations(contributions, (request,))[0]
 
     def resolve_user_activations(
         self,
-        skills: Sequence[SkillMetadata],
+        contributions: Sequence[SkillMetadata],
         requests: Sequence[InputSkillReference],
     ) -> tuple[SkillActivationContent, ...]:
-        by_location = skills_by_location(skills)
+        by_location = self._by_location(contributions)
         return tuple(self._load_activation(by_location, request) for request in requests)
 
     @staticmethod

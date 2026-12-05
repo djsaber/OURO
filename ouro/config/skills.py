@@ -4,9 +4,9 @@ from collections import defaultdict
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, Self
 
-from pydantic import Field, ValidationError
+from pydantic import Field, ValidationError, field_validator
 
 from ouro.config.file import JsonConfigFile, atomic_config_update
 from ouro.core.base import OuroModel
@@ -84,7 +84,7 @@ def _record_for_package(
     return records[0] if records else None
 
 
-class SkillConfig(OuroModel):
+class SkillDiscoveryConfig(OuroModel):
     enabled: bool = True
     paths: list[SkillPathConfig] = Field(default_factory=list)
     disabled: set[str] = Field(default_factory=set)
@@ -92,7 +92,52 @@ class SkillConfig(OuroModel):
     disabled_sources: set[SkillDiscoverySourceId] = Field(default_factory=set)
     max_depth: int = Field(default=6, ge=0, le=12)
     max_directories: int = Field(default=2000, ge=1, le=100_000)
+
+    @classmethod
+    def from_section(cls, section: Mapping[str, Any]) -> Self:
+        normalized = dict(section)
+        removed_fields = sorted(_REMOVED_SCAN_FIELDS & normalized.keys())
+        if removed_fields:
+            fields = ", ".join(removed_fields)
+            raise ConfigError(
+                "skills config uses removed scan fields "
+                f"({fields}); use disabled_sources with scoped source ids instead"
+            )
+        paths = normalized.get("paths")
+        if isinstance(paths, list):
+            normalized["paths"] = [
+                {"path": item, "source": "user"} if isinstance(item, str) else item
+                for item in paths
+            ]
+        try:
+            return cls.model_validate(normalized)
+        except ValidationError as exc:
+            raise ConfigError(f"invalid skills config: {exc}") from exc
+
+    def package_enabled(self, name: str, location: str | Path) -> bool:
+        return self.enabled_by_location.get(Path(location), name not in self.disabled)
+
+    def set_package_enabled(self, name: str, location: str | Path, enabled: bool) -> bool:
+        location = Path(location)
+        previous = self.package_enabled(name, location)
+        self.enabled_by_location.pop(location, None)
+        if self.package_enabled(name, location) != enabled:
+            self.enabled_by_location[location] = enabled
+        return previous
+
+
+class SkillInstallRecords(OuroModel):
     installed: dict[str, ManagedSkillRecord] = Field(default_factory=dict)
+
+    @field_validator("installed", mode="before")
+    @classmethod
+    def read_legacy_install_names(cls, value: object) -> object:
+        if isinstance(value, Mapping):
+            return {
+                key: {"name": key, **record} if isinstance(record, Mapping) else record
+                for key, record in value.items()
+            }
+        return value
 
     def install_at(
         self, target: Path, name_at: Callable[[Path], str | None]
@@ -115,23 +160,16 @@ class SkillConfig(OuroModel):
                 selected[location] = matched
         return selected
 
-    def package_enabled(self, name: str, location: str | Path) -> bool:
-        return self.enabled_by_location.get(Path(location), name not in self.disabled)
-
-    def set_package_enabled(self, name: str, location: str | Path, enabled: bool) -> bool:
-        location = Path(location)
-        previous = self.package_enabled(name, location)
-        self.enabled_by_location.pop(location, None)
-        if self.package_enabled(name, location) != enabled:
-            self.enabled_by_location[location] = enabled
-        return previous
-
     def forget_targets(self, targets: Collection[str]) -> bool:
         paths = {Path(target) for target in targets}
         keys = [key for key, record in self.installed.items() if Path(record.target) in paths]
         for key in keys:
             del self.installed[key]
         return bool(keys)
+
+
+class SkillConfig(SkillDiscoveryConfig, SkillInstallRecords):
+    """Complete configuration for clients that display both policy and install records."""
 
 
 @dataclass(frozen=True)
@@ -152,33 +190,23 @@ class SkillConfigManager:
         _, skills = self._read_skills()
         return self._snapshot_from_section(skills)
 
-    def _snapshot_from_section(self, section: Mapping[str, Any]) -> SkillConfigSnapshot:
-        normalized = dict(section)
-        removed_fields = sorted(_REMOVED_SCAN_FIELDS & normalized.keys())
-        if removed_fields:
-            fields = ", ".join(removed_fields)
-            raise ConfigError(
-                "skills config uses removed scan fields "
-                f"({fields}); use disabled_sources with scoped source ids instead"
-            )
-        paths = normalized.get("paths")
-        if isinstance(paths, list):
-            normalized["paths"] = [
-                {"path": item, "source": "user"} if isinstance(item, str) else item
-                for item in paths
-            ]
-        installed = normalized.get("installed")
-        if isinstance(installed, Mapping):
-            # Older records used the display name as their key and already stored the target.
-            normalized["installed"] = {
-                key: {"name": key, **record} if isinstance(record, Mapping) else record
-                for key, record in installed.items()
-            }
+    def discovery(self) -> SkillDiscoveryConfig:
+        _, section = self._read_skills()
+        return SkillDiscoveryConfig.from_section(section)
+
+    def installs(self) -> SkillInstallRecords:
+        _, skills = self._read_skills()
+        return self._install_records(skills)
+
+    @staticmethod
+    def _install_records(section: Mapping[str, Any]) -> SkillInstallRecords:
         try:
-            config = SkillConfig.model_validate(normalized)
+            return SkillInstallRecords.model_validate(section)
         except ValidationError as exc:
-            raise ConfigError(f"invalid skills config: {exc}") from exc
-        return SkillConfigSnapshot(config=config, config_path=self.config_path)
+            raise ConfigError(f"invalid skill installation records: {exc}") from exc
+
+    def _snapshot_from_section(self, section: Mapping[str, Any]) -> SkillConfigSnapshot:
+        return SkillConfigSnapshot(SkillConfig.from_section(section), self.config_path)
 
     def load_raw(self) -> dict[str, Any]:
         return self._file.read()
@@ -187,36 +215,25 @@ class SkillConfigManager:
     def exchange_enabled(self, name: str, location: str, *, enabled: bool) -> bool:
         """Set one directory skill's policy and return its value before the write."""
         raw, skills = self._read_skills()
-        config = self._snapshot_from_section(skills).config
+        config = SkillDiscoveryConfig.from_section(skills)
         previous = config.set_package_enabled(name, location, enabled)
         if previous != enabled:
             skills.update(config.model_dump(mode="json", include={"enabled_by_location"}))
             self._write_skills(raw, skills)
         return previous
 
-    def update_discovery(
-        self,
-        *,
-        enabled: bool | None = None,
-        source_updates: Mapping[str, bool] | None = None,
-    ) -> SkillConfigSnapshot:
-        _, saved = self.update_discovery_with_previous(
-            enabled=enabled, source_updates=source_updates
-        )
-        return saved
-
     @atomic_config_update
-    def update_discovery_with_previous(
+    def update_discovery(
         self, *, enabled: bool | None = None, source_updates: Mapping[str, bool] | None = None
-    ) -> tuple[SkillConfigSnapshot, SkillConfigSnapshot]:
+    ) -> SkillConfigSnapshot:
         raw, skills = self._read_skills()
-        previous = self._snapshot_from_section(skills)
+        policy = SkillDiscoveryConfig.from_section(skills)
         updates = dict(source_updates or {})
         unknown = sorted(set(updates) - _SKILL_DISCOVERY_SOURCE_ID_SET)
         if unknown:
             raise ConfigError(f"unknown skill discovery source: {', '.join(unknown)}")
 
-        disabled_sources: set[str] = set(previous.config.disabled_sources)
+        disabled_sources: set[str] = set(policy.disabled_sources)
         for source_id, source_enabled in updates.items():
             if source_enabled:
                 disabled_sources.discard(source_id)
@@ -231,37 +248,30 @@ class SkillConfigManager:
             skills.pop("disabled_sources", None)
         saved = self._snapshot_from_section(skills)
         self._write_skills(raw, skills)
-        return previous, saved
+        return saved
 
     @atomic_config_update
-    def record_installs(
-        self,
-        records: Sequence[ManagedSkillRecord],
-    ) -> SkillConfigSnapshot:
+    def record_installs(self, records: Sequence[ManagedSkillRecord]) -> None:
         raw, skills = self._read_skills()
-        config = self._snapshot_from_section(skills).config
-        config.forget_targets({record.target for record in records})
+        installs = self._install_records(skills)
+        installs.forget_targets({record.target for record in records})
         for record in records:
-            config.installed[record.target] = record
-        skills.update(config.model_dump(mode="json", include={"installed"}, exclude_none=True))
+            installs.installed[record.target] = record
+        skills.update(installs.model_dump(mode="json", exclude_none=True))
         self._write_skills(raw, skills)
-        return SkillConfigSnapshot(config=config, config_path=self.config_path)
 
     @atomic_config_update
-    def forget_installs(self, targets: tuple[str, ...]) -> SkillConfigSnapshot:
+    def forget_installs(self, targets: tuple[str, ...]) -> None:
         """Forget replaced installation provenance while keeping discovery policy."""
         raw, skills = self._read_skills()
-        current = self._snapshot_from_section(skills)
-        if not current.config.forget_targets(targets):
-            return current
-        if current.config.installed:
-            skills["installed"] = current.config.model_dump(mode="json", exclude_none=True)[
-                "installed"
-            ]
+        installs = self._install_records(skills)
+        if not installs.forget_targets(targets):
+            return
+        if installs.installed:
+            skills.update(installs.model_dump(mode="json", exclude_none=True))
         else:
             skills.pop("installed", None)
         self._write_skills(raw, skills)
-        return current
 
     def _read_skills(self) -> tuple[dict[str, Any], dict[str, Any]]:
         raw = self.load_raw()

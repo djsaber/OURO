@@ -2,6 +2,7 @@
 
 | 归档日期 | 记录 |
 |---|---|
+| 2026-12-05 | [技能请求绑定与安装管理重构](2026-12-05-skill-request-binding.md) |
 | 2026-12-05 | [Skills 模块重构与验收](2026-12-05-skills-refactoring.md) |
 | 2026-12-04 | [Run 执行控制、插件契约与配置事务](2026-12-04-core-architecture-refactoring.md) |
 | 2026-12-02 | [插件发布、Run 结算与宿主配置](2026-12-02-runtime-and-host-simplification.md) |

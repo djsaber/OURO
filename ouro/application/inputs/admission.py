@@ -98,7 +98,7 @@ class InputAdmissionService:
         existing = await run_blocking(self._accepted_submission, session_id, request)
         if existing is not None:
             return existing
-        await self.refresh_sources(request)
+        await self.host.synchronize()
         if request.session_id is None:
             initial = await self.accept_new(request)
             if not isinstance(initial, PreparedUserInput):
@@ -145,7 +145,7 @@ class InputAdmissionService:
             target = existing
         if request.input_resource_refs:
             await self.refresh_configuration()
-        await self.refresh_sources(request)
+        await self.host.synchronize()
         driver = self.select_driver(driver_id)
         if target is not None:
             return target, IncomingRunInput(request, driver)
@@ -160,12 +160,6 @@ class InputAdmissionService:
         if self.host.catalog is None:
             raise ValueError("plugin Run drivers require an extension catalog")
         return self.host.catalog.select_driver(driver_id)
-
-    async def refresh_sources(self, request: UserInputRequest) -> None:
-        if request.skill_invocations:
-            await self.skill_activations.refresh(self.host.catalog)
-        if self.host.catalog is not None:
-            await self.host.catalog.synchronize()
 
     async def _prepare_initial(
         self,
@@ -268,7 +262,7 @@ class InputAdmissionService:
         skills = (
             await run_blocking(
                 self.skill_activations.resolve_user_activations,
-                catalog.skills if catalog is not None else self.skill_activations.base_skills,
+                catalog.skills if catalog else (),
                 incoming.skills,
             )
             if incoming.skills

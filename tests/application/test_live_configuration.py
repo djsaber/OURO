@@ -38,9 +38,7 @@ async def test_configuration_compensates_failed_activation_without_a_host(
     service = LiveConfigurationService(
         configuration,
         mcp_edit_lock=asyncio.Lock(),
-        skill_edit_lock=asyncio.Lock(),
         reconcile_mcp=reconcile,
-        refresh_skills=AsyncMock(),
         available_skills=AsyncMock(return_value=()),
     )
 
@@ -85,9 +83,7 @@ async def test_failed_mcp_activation_preserves_another_writers_save(
     service = LiveConfigurationService(
         configuration,
         mcp_edit_lock=asyncio.Lock(),
-        skill_edit_lock=asyncio.Lock(),
         reconcile_mcp=reconcile,
-        refresh_skills=AsyncMock(),
         available_skills=AsyncMock(),
     )
     saving = asyncio.create_task(
@@ -162,94 +158,6 @@ async def test_live_mcp_edits_settle_with_their_runtime(tmp_path, monkeypatch, c
         await app.close()
 
 
-async def test_configuration_compensates_failed_skill_refresh_without_a_host(
-    tmp_path: Path,
-) -> None:
-    configuration = build_local_configuration(tmp_path)
-    offline = build_local_configuration(tmp_path)
-
-    async def fail():
-        offline.update_skill_discovery(enabled=False, source_updates={"agents.user": False})
-        raise RuntimeError("refresh failed")
-
-    service = LiveConfigurationService(
-        configuration,
-        mcp_edit_lock=asyncio.Lock(),
-        skill_edit_lock=asyncio.Lock(),
-        reconcile_mcp=AsyncMock(),
-        refresh_skills=fail,
-        available_skills=AsyncMock(return_value=()),
-    )
-
-    with pytest.raises(RuntimeError, match="refresh failed"):
-        await service.update_skill_discovery(
-            enabled=True, source_updates={"agents.user": True, "ouro.user": False}
-        )
-
-    policy = configuration.skill_policy()
-    assert not policy.enabled
-    assert policy.disabled_sources == ["agents.user"]
-
-
-@pytest.mark.parametrize(
-    "initial,requested", [(True, True), (False, False), (True, False), (False, True)]
-)
-async def test_failed_skill_toggle_preserves_persisted_policy(tmp_path, initial, requested):
-    configuration = build_local_configuration(tmp_path)
-    write_echo_skill(tmp_path / "skills")
-    configuration.set_skill_enabled("echo", enabled=initial)
-    location = str(tmp_path / "skills" / "echo" / "SKILL.md")
-    other = str(tmp_path / "skills" / "other" / "SKILL.md")
-
-    async def fail():
-        assert configuration.skill("echo").skill.enabled is requested
-        configuration.skills.config.exchange_enabled("other", other, enabled=False)
-        raise RuntimeError("refresh failed")
-
-    service = LiveConfigurationService(
-        configuration,
-        mcp_edit_lock=asyncio.Lock(),
-        skill_edit_lock=asyncio.Lock(),
-        reconcile_mcp=AsyncMock(),
-        refresh_skills=fail,
-        available_skills=AsyncMock(return_value=()),
-    )
-    with pytest.raises(RuntimeError, match="refresh failed"):
-        await service.set_skill_enabled("echo", enabled=requested)
-    assert configuration.skill_policy().enabled_by_location == (
-        {other: False} if initial else {location: False, other: False}
-    )
-
-
-async def test_cancelled_skill_edit_finishes_publication(tmp_path):
-    configuration = build_local_configuration(tmp_path)
-    write_echo_skill(tmp_path / "skills")
-    entered, release = asyncio.Event(), asyncio.Event()
-    published = asyncio.Event()
-
-    async def refresh():
-        entered.set()
-        await release.wait()
-        published.set()
-
-    service = LiveConfigurationService(
-        configuration,
-        mcp_edit_lock=asyncio.Lock(),
-        skill_edit_lock=asyncio.Lock(),
-        reconcile_mcp=AsyncMock(),
-        refresh_skills=refresh,
-        available_skills=AsyncMock(return_value=()),
-    )
-    task = asyncio.create_task(service.set_skill_enabled("echo", enabled=False))
-    await entered.wait()
-    task.cancel()
-    release.set()
-    with pytest.raises(asyncio.CancelledError):
-        await task
-    assert published.is_set()
-    assert configuration.skill("echo").skill.enabled is False
-
-
 async def test_skill_catalog_keeps_the_workspace_bound_at_assembly(tmp_path, monkeypatch):
     workspace, home = tmp_path / "workspace", tmp_path / "home"
     write_echo_skill(workspace / ".agents" / "skills")
@@ -261,43 +169,7 @@ async def test_skill_catalog_keeps_the_workspace_bound_at_assembly(tmp_path, mon
         await app.configuration_changes(config).set_skill_enabled("echo", enabled=True)
 
         assert [entry.name for entry in config.skill_catalog().skills] == ["echo"]
-        assert [entry.name for entry in app.runtime.skill_activations.base_skills] == ["echo"]
         assert "echo" in {entry.name for entry in await app.available_skills()}
-
-
-async def test_live_skill_edits_publish_in_save_order(tmp_path, monkeypatch):
-    write_echo_skill(tmp_path / "skills")
-    config = build_local_configuration(tmp_path)
-    config.set_skill_enabled("echo", enabled=False)
-    entered, release = asyncio.Event(), asyncio.Event()
-    async with LocalApplication.build(tmp_path) as app:
-        refresh = app.refresh_skills
-
-        async def hold_first(skills):
-            if not entered.is_set():
-                entered.set()
-                await release.wait()
-            await refresh(skills)
-
-        async def inline(operation, *args, **kwargs):
-            return operation(*args, **kwargs)
-
-        monkeypatch.setattr(app, "refresh_skills", hold_first)
-        first = asyncio.create_task(
-            app.configuration_changes(config).set_skill_enabled("echo", enabled=True)
-        )
-        await asyncio.wait_for(entered.wait(), 5)
-        with monkeypatch.context() as patch:
-            # Reach the competing save without waiting on a thread-pool worker.
-            patch.setattr(asyncio, "to_thread", inline)
-            second = asyncio.create_task(
-                app.configuration_changes(config).update_skill_discovery(enabled=False),
-                eager_start=True,
-            )
-            release.set()
-            await asyncio.gather(first, second)
-        assert not config.skill_policy().enabled
-        assert app.runtime.skill_activations.base_skills == ()
 
 
 @pytest.mark.parametrize("use_default", [False, True])
@@ -307,9 +179,7 @@ async def test_compaction_adapter_failure_preserves_persisted_configuration(tmp_
     service = LiveConfigurationService(
         configuration,
         mcp_edit_lock=asyncio.Lock(),
-        skill_edit_lock=asyncio.Lock(),
         reconcile_mcp=AsyncMock(),
-        refresh_skills=AsyncMock(),
         available_skills=AsyncMock(return_value=()),
     )
     model = available_model(ModelMetadata(model_id="summary", provider_id="faux"))

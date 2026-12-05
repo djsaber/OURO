@@ -5,7 +5,6 @@ from pathlib import Path
 
 import pytest
 
-from ouro.skills import SkillMetadata
 from ouro.tui.app import OuroTuiApp
 from ouro.tui.composer.input import Composer
 from ouro.tui.composer.surface import WelcomePanel
@@ -66,12 +65,11 @@ async def test_welcome_refreshes_live_system_status_each_time_it_opens(tmp_path:
 
     async with run_ready_app(app, size=(100, 32)) as pilot:
         await pilot.pause()
-        live_skill = SkillMetadata(
-            name="live-skill",
-            description="Added after TUI startup.",
-            location=str(tmp_path / "live-skill" / "SKILL.md"),
+        manifest = tmp_path / "skills" / "live-skill" / "SKILL.md"
+        manifest.parent.mkdir(parents=True)
+        manifest.write_text(
+            "---\nname: live-skill\ndescription: Added after startup.\n---\n", encoding="utf-8"
         )
-        await application.refresh_skills((live_skill,))
         assert app._system_status.skill_names == ()
 
         await app._show_welcome()

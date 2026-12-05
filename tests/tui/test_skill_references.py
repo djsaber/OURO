@@ -269,8 +269,10 @@ async def test_unqueue_restores_multiple_skills_and_files_after_an_existing_draf
         )
         composer.insert_plain_paste("task")
         original = composer.input_content
-        available = await runtime.available_skills()
-        activations = runtime.skill_activations.resolve_user_activations(available, original.skills)
+        contributions = await runtime.plugin_skills()
+        activations = runtime.skill_activations.resolve_user_activations(
+            contributions, original.skills
+        )
         _, queued, _ = runtime.queued_inputs.enqueue(
             session_id=session.session_id,
             item=queued_input(

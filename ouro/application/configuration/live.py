@@ -5,10 +5,8 @@ from collections.abc import Awaitable, Callable, Coroutine, Mapping
 
 from ouro.application.configuration.facade import ConfigurationFacade
 from ouro.application.configuration.views import (
-    configuration_change,
     mcp_server_view,
     skill_management_view,
-    skill_policy_view,
 )
 from ouro.application.contracts.configuration import (
     CompactionConfigInput,
@@ -19,6 +17,7 @@ from ouro.application.contracts.configuration import (
     SkillPolicyView,
 )
 from ouro.application.models.catalog import RuntimeAdapterCatalog
+from ouro.core.callbacks import run_blocking
 from ouro.core.cancellation import settle_owned_tasks
 from ouro.core.errors import ConfigError
 from ouro.core.reasoning import resolve_reasoning
@@ -35,16 +34,12 @@ class LiveConfigurationService:
         configuration: ConfigurationFacade,
         *,
         mcp_edit_lock: asyncio.Lock,
-        skill_edit_lock: asyncio.Lock,
         reconcile_mcp: Callable[[MCPServerConfig], Awaitable[object]],
-        refresh_skills: Callable[[], Awaitable[None]],
         available_skills: Callable[[], Awaitable[tuple[SkillMetadata, ...]]],
     ) -> None:
         self.configuration = configuration
         self._mcp_edit_lock = mcp_edit_lock
-        self._skill_edit_lock = skill_edit_lock
         self._reconcile_mcp = reconcile_mcp
-        self._refresh_skills = refresh_skills
         self._available_skills = available_skills
 
     async def save_compaction(
@@ -119,35 +114,8 @@ class LiveConfigurationService:
         updates = dict(source_updates or {})
         if enabled is None and not updates:
             return await asyncio.to_thread(self.configuration.skill_policy)
-        async with self._skill_edit_lock:
-            return await _finish_edit(self._apply_skill_discovery(enabled, updates))
-
-    async def _apply_skill_discovery(
-        self, enabled: bool | None, updates: dict[str, bool]
-    ) -> SkillPolicyView:
-        policy = self.configuration.skills.config
-        previous, saved = await asyncio.to_thread(
-            policy.update_discovery_with_previous,
-            enabled=enabled,
-            source_updates=updates,
-        )
-        try:
-            await self._refresh_skills()
-        except Exception:
-            changed_sources = previous.config.disabled_sources ^ saved.config.disabled_sources
-            changed_enabled = previous.config.enabled != saved.config.enabled
-            if changed_enabled or changed_sources:
-                await asyncio.to_thread(
-                    policy.update_discovery,
-                    enabled=previous.config.enabled if changed_enabled else None,
-                    source_updates={
-                        source: source not in previous.config.disabled_sources
-                        for source in changed_sources
-                    },
-                )
-            raise
-        return skill_policy_view(
-            saved, change=configuration_change("skills", "discovery_updated", "next_request")
+        return await run_blocking(
+            self.configuration.update_skill_discovery, enabled=enabled, source_updates=updates
         )
 
     async def set_skill_enabled(
@@ -156,26 +124,10 @@ class LiveConfigurationService:
         *,
         enabled: bool,
     ) -> SkillManagementView:
-        async with self._skill_edit_lock:
-            published = await self._available_skills()
-            return await _finish_edit(self._apply_skill_enabled(name, enabled, published))
-
-    async def _apply_skill_enabled(
-        self, name: str, enabled: bool, published: tuple[SkillMetadata, ...]
-    ) -> SkillManagementView:
-        manager = self.configuration.skills
-        result, previous = await asyncio.to_thread(
-            manager.set_enabled_with_previous, name, enabled=enabled, published=published
+        additional = await self._available_skills()
+        result = await run_blocking(
+            self.configuration.skills.set_enabled, name, enabled=enabled, additional=additional
         )
-        try:
-            await self._refresh_skills()
-        except Exception:
-            if previous != enabled:
-                (skill,) = result.skills
-                await asyncio.to_thread(
-                    manager.config.exchange_enabled, skill.name, skill.location, enabled=previous
-                )
-            raise
         return skill_management_view(result)
 
 

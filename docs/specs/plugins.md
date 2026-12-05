@@ -611,7 +611,7 @@ Background Service 由 activation owner 管理，不是 Catalog callback。Catal
 目标 Session 已激活的控制器及各 owner 的传递依赖；Observer mailbox 只保留实际匹配的 registration 及其
 owner 的传递依赖。这些局部绑定不保留父 Catalog，关闭时释放各自的租约。
 
-基础 user/workspace Skill 与 Plugin Skill 在同一 Catalog 中按 `SKILL.md` 位置列出，各自保留文档中的名称和描述。
+Catalog 的技能条目与 owner 索引记录已发布的插件贡献。本地 user/workspace 技能由 Host 在请求时读取。本地文档变化沿用当前插件 Catalog ID。
 每个插件 Skill 声明指向一份 `SKILL.md`，或恰好包含一个技能包的目录。contribution id 标识插件内的贡献，frontmatter `name` 可以与它不同，
 也可与其他包的名称相同。消费者按需从 Catalog 固定的 immutable package path 读取完整正文。
 Catalog 向消费者共享只读 Skill 条目。插件条目携带插件 ID、展示名称和贡献 ID，版本与代次信息由 Catalog 的归属记录提供。文档中的作者扩展字段随原文交付，插件健康状态反映实际贡献的发布结果。
@@ -1250,7 +1250,7 @@ Host 通过 Application 用例访问插件能力；插件依赖公开 SDK，不�
 - in-process 与 worker 的 observation/policy 类型、错误、取消和 contract 行为等价。
 
 Plugin Skill 不转换为 Observer；`RuntimeService` 每轮从该 Run 的
-`ExtensionCatalogLease.skills` 生成 Skill 提示词。Plugin MCP 只为 connected server 生成 contract，required 失败
+Host 合并本轮本地条目与 `ExtensionCatalogLease.skills` 生成 Skill 提示词。Plugin MCP 只为 connected server 生成 contract，required 失败
 中止候选，optional 失败产生 degraded；发现工具结构冻结在 Catalog，连接由 generation owner 在 retire 时关闭。
 
 ### Durable recovery

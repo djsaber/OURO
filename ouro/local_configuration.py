@@ -35,7 +35,7 @@ from ouro.core.errors import ConfigError
 from ouro.core.run_budget import RunBudgetPolicy
 from ouro.core.tools import PermissionMode
 from ouro.mcp import MCPConfigStore
-from ouro.skills import SkillManager, SkillMetadata
+from ouro.skills import SkillManager
 from ouro.skills.context import SkillDirectory
 
 AdapterBuilder = Callable[[ProviderRuntimeOptions], RuntimeAdapter]
@@ -69,7 +69,6 @@ class RuntimeConfigurationSnapshot:
     tool_execution: ToolExecutionConfig
     run_budget: RunBudgetPolicy
     queued_inputs: QueuedInputConfig
-    skills: tuple[SkillMetadata, ...]
 
 
 class RuntimeConfigurationResolver:
@@ -103,7 +102,6 @@ class RuntimeConfigurationResolver:
             tool_execution=settings.tool_execution,
             run_budget=settings.run_budget,
             queued_inputs=settings.queued_inputs,
-            skills=self.skills(),
         )
 
     def prompt_context(self, *, system_prompt: str | None = None) -> PromptContext:

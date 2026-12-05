@@ -100,7 +100,6 @@ from ouro.plugins.tasks import PluginTaskBinding, bind_plugin_task
 from ouro.plugins.tool_groups import PluginToolGroups, ToolGroupVersion
 from ouro.plugins.worker.instance import WorkerPluginInstance
 from ouro.sdk.plugins.v8 import StopReason
-from ouro.skills.models import SkillMetadata, unique_skills
 from ouro.tools.registry import ToolRegistry
 
 type ReleasePluginControls = Callable[[str, tuple[SessionController, ...]], Awaitable[int]]
@@ -149,7 +148,6 @@ class PluginRuntimeResource:
         credential_resolver=None,
         stop_timeout_seconds: float = 5.0,
         builtin_plugins: BuiltinPluginRegistry = EMPTY_BUILTIN_PLUGIN_REGISTRY,
-        base_skills: tuple[SkillMetadata, ...] = (),
         session_repository: SessionRepository | None = None,
     ) -> None:
         self.store = store
@@ -167,7 +165,6 @@ class PluginRuntimeResource:
         self.stop_timeout_seconds = stop_timeout_seconds
         self.builtin_plugins = builtin_plugins
         self.builtin_contracts = builtin_plugins.contracts
-        self.base_skills = unique_skills(base_skills)
         self.session_repository = session_repository
         self._task_service: TaskServicePort | None = None
         self._model_generation: ModelGenerationPort | None = None
@@ -856,30 +853,6 @@ class PluginRuntimeResource:
             await self._discard_candidates(tuple(reversed(created)))
             raise
 
-    async def replace_base_skills(self, skills: tuple[SkillMetadata, ...]) -> None:
-        """Publish a new Host Skill baseline for future Catalog leases.
-
-        Existing leases retain their metadata and executable bindings.
-        """
-
-        if not self._closed and skills == self.base_skills:
-            return
-        async with self._mutation_lock:
-            if self._closed:
-                raise RuntimeError("plugin runtime is closed")
-            if skills == self.base_skills:
-                return
-            candidate_skills = unique_skills(skills)
-            self._ensure_catalog()
-            with self._catalog_pointer_lock:
-                assert self._catalog_base is not None
-                assert self._current_catalog is not None
-                catalog_base = replace(self._catalog_base, skills=candidate_skills)
-                catalog = self._current_catalog.with_base_skills(self._catalog_base, catalog_base)
-                self._catalog_base = catalog_base
-                self.base_skills = candidate_skills
-                self._current_catalog = catalog
-
     async def _current_status(self, plugin_id: str) -> PluginStatus:
         state = await run_blocking(self.store.read_state)
         return self.status(plugin_id, state=state)
@@ -1413,7 +1386,6 @@ class PluginRuntimeResource:
             prompt_policies=self.prompt_policies,
             turn_policies=self.turn_policies,
             tool_policies=self.tool_policies,
-            skills=self.base_skills,
         )
 
     def _build_catalog(

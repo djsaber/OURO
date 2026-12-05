@@ -281,9 +281,7 @@ class TuiController:
             except CallbackCancelled as exc:
                 await cast(LocalApplication, exc.result).close()
                 raise asyncio.CancelledError from None
-            read_skills = self._application.runtime.published_skills
-        else:
-            read_skills = self._application.available_skills
+        read_skills = self._application.available_skills
         startup_configs = self._application.mcp.startup_configs
         if startup_configs:
             self._publish_lifecycle(

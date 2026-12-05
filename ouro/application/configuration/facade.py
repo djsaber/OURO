@@ -104,6 +104,7 @@ from ouro.mcp import (
 from ouro.prompts import render_agent_skills_catalog
 from ouro.skills import (
     SkillManager,
+    SkillMetadata,
     default_skill_roots,
     load_skill_from_metadata,
 )
@@ -850,8 +851,12 @@ class ConfigurationFacade:
     ) -> SkillPolicyView:
         return skill_policy_view(self.skills.config.snapshot(), change=change)
 
-    def skill_catalog(self, *, include_disabled: bool = False) -> SkillCatalogView:
-        return skill_catalog_view(self.skills.directory.inspect(include_disabled=include_disabled))
+    def skill_catalog(
+        self, *, include_disabled: bool = False, additional: tuple[SkillMetadata, ...] = ()
+    ) -> SkillCatalogView:
+        return skill_catalog_view(
+            self.skills.inspect(include_disabled=include_disabled), additional
+        )
 
     def skill_roots(self) -> list[SkillRootView]:
         return [
@@ -860,14 +865,14 @@ class ConfigurationFacade:
         ]
 
     def skill(self, name: str) -> LoadedSkillView:
-        directory = self.skills.directory.inspect(include_disabled=True)
-        metadata = select_skill(directory.catalog.skills, name)
+        directory = self.skills.inspect(include_disabled=True)
+        metadata = select_skill(directory.local.values(), name)
         if metadata is None:
             raise ConfigError(f"skill not found: {name}")
-        entry = directory.management_entries()[Path(metadata.location)]
+        install = directory.installed.get(Path(metadata.location))
         loaded = load_skill_from_metadata(metadata)
         return LoadedSkillView(
-            skill=skill_view(metadata, install=entry.install, can_toggle=entry.can_toggle),
+            skill=skill_view(metadata, install=install, can_toggle=True),
             content=loaded.content,
             resources=loaded.resources,
         )

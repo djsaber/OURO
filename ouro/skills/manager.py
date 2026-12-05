@@ -16,7 +16,12 @@ from ouro.config.skills import (
     SkillInstallScope,
 )
 from ouro.core.errors import ConfigError, SkillManagementError
-from ouro.skills.context import SkillDirectory, discover_skill_catalog
+from ouro.skills.context import (
+    SkillDirectory,
+    SkillRoot,
+    discover_skill_catalog,
+    native_skill_roots,
+)
 from ouro.skills.loader import SkillLoader
 from ouro.skills.models import (
     SkillCatalog,
@@ -26,8 +31,9 @@ from ouro.skills.models import (
     select_skill_by_name,
     skill_document_path,
     skill_locations,
+    skills_by_location,
 )
-from ouro.skills.parser import read_skill_name
+from ouro.skills.parser import read_skill_metadata, read_skill_name
 from ouro.skills.storage import (
     is_package_link,
     is_package_target,
@@ -76,6 +82,28 @@ class _Deployment:
         return Path(self.record.target)
 
 
+@dataclass(frozen=True)
+class SkillManagementCatalog:
+    roots: list[SkillRoot]
+    local: dict[Path, SkillMetadata]
+    diagnostics: list[SkillDiagnostic]
+    installed: dict[Path, ManagedSkillRecord]
+
+    def entries(self, additional: Sequence[SkillMetadata] = ()) -> dict[Path, SkillMetadata]:
+        entries = dict(self.local)
+        for skill in additional:
+            path = Path(skill.location)
+            if skill.source == "plugin" or path not in entries:
+                entries[path] = skill
+        return entries
+
+    def can_toggle(self, skill: SkillMetadata | ManagedSkillRecord) -> bool:
+        if isinstance(skill, SkillMetadata) and skill.source == "plugin":
+            return False
+        location = Path(skill.location)
+        return location in self.local or location in self.installed
+
+
 class SkillManager:
     """Manage Ouro-owned Agent Skills without mutating community skill documents."""
 
@@ -89,9 +117,22 @@ class SkillManager:
         self.home = self.config.root.expanduser().resolve()
         self.cwd = (Path(cwd) if cwd is not None else Path.cwd()).expanduser().resolve()
 
-    @property
-    def directory(self) -> SkillDirectory:
-        return SkillDirectory(self.home, self.cwd)
+        self.directory = SkillDirectory(self.home, self.cwd)
+        self.install_roots = native_skill_roots(self.home, self.cwd)
+
+    def inspect(self, *, include_disabled: bool) -> SkillManagementCatalog:
+        config = self.config.snapshot().config
+        roots, catalog = self.directory.inspect(config, include_disabled=include_disabled)
+        install_roots = {root.resolve() for root in self.install_roots.values()}
+        local = skills_by_location(catalog.skills)
+
+        def name_at(location: Path) -> str | None:
+            entry = local.get(location)
+            return entry.name if entry is not None else read_skill_name(location)
+
+        return SkillManagementCatalog(
+            roots, local, catalog.diagnostics, config.installs_by_location(install_roots, name_at)
+        )
 
     def catalog(
         self, *, include_disabled: bool = False, path: str | Path | None = None
@@ -168,7 +209,7 @@ class SkillManager:
             if update_target is not None and len(candidates) == 1:
                 selector = None
             selected = self._select_skills(candidates, selector, install_all, resolved.root)
-            root = self.directory.install_roots[scope].resolve()
+            root = self.install_roots[scope].resolve()
             with JsonConfigFile(self.home).mutation(), skill_workspace(root) as work:
                 if updating is not None:
                     current = self._installed_at(Path(updating.target))
@@ -216,25 +257,35 @@ class SkillManager:
         )
 
     def _installed_at(self, target: Path) -> ManagedSkillRecord | None:
-        config = self.config.snapshot().config
-        return config.install_at(target, read_skill_name)
+        return self.config.installs().install_at(target, read_skill_name)
 
     def _installation(
-        self, selector: str
+        self, selector: str, *, include_unrecorded: bool = False
     ) -> tuple[Path, SkillInstallScope, ManagedSkillRecord | None]:
         document = skill_document_path(selector)
         if document is not None:
             target = self._checked_target(document.parent)
             return target, self._scope_for_target(target), self._installed_at(target)
-        package, record = self._locate(selector)
+        roots = {root.resolve() for root in self.install_roots.values()}
+        installed = self.config.installs().installs_by_location(roots, read_skill_name)
+        documents = set(installed)
+        if include_unrecorded:
+            for root in roots:
+                documents.update(root.glob("*/SKILL.md"))
+        candidates: dict[Path, SkillMetadata | ManagedSkillRecord] = dict(installed)
+        for path in sorted(documents):
+            entry = read_skill_metadata(path)
+            if isinstance(entry, SkillMetadata):
+                candidates[path] = entry
+        package = select_skill_by_name(candidates.values(), selector)
         if package is None:
             raise SkillManagementError(f"skill is not managed by Ouro: {selector}")
         target = self._checked_target(Path(package.location).parent)
-        return target, self._scope_for_target(target), record
+        return target, self._scope_for_target(target), installed.get(Path(package.location))
 
     def remove(self, name: str, *, force: bool = False) -> SkillManagementResult:
         with JsonConfigFile(self.home).mutation():
-            target, scope, record = self._installation(name)
+            target, scope, record = self._installation(name, include_unrecorded=True)
             document = target / "SKILL.md"
             if record is None:
                 if not document.is_file():
@@ -265,17 +316,24 @@ class SkillManager:
                 ),
             )
 
-    def set_enabled(self, name: str, *, enabled: bool) -> SkillManagementResult:
-        result, _ = self.set_enabled_with_previous(name, enabled=enabled)
-        return result
-
-    def set_enabled_with_previous(
-        self, name: str, *, enabled: bool, published: Sequence[SkillMetadata] = ()
-    ) -> tuple[SkillManagementResult, bool]:
-        selected, record = self._locate(name, published)
+    def set_enabled(
+        self, name: str, *, enabled: bool, additional: Sequence[SkillMetadata] = ()
+    ) -> SkillManagementResult:
+        catalog = self.inspect(include_disabled=True)
+        candidates: dict[Path, SkillMetadata | ManagedSkillRecord] = dict(catalog.installed)
+        candidates.update(catalog.entries(additional))
+        selected = select_skill(candidates.values(), name)
         if selected is None:
             raise SkillManagementError(f"skill not found: {name}")
-        previous = self.config.exchange_enabled(selected.name, selected.location, enabled=enabled)
+        location = Path(selected.location)
+        record = catalog.installed.get(location)
+        if not catalog.can_toggle(selected):
+            if isinstance(selected, SkillMetadata) and selected.source == "plugin":
+                raise ConfigError(
+                    f"plugin skill {selected.name!r} is managed through its owning plugin"
+                )
+            raise SkillManagementError(f"skill belongs to another runtime directory: {location}")
+        self.config.exchange_enabled(selected.name, selected.location, enabled=enabled)
         target = Path(selected.location).parent
         result = ManagedSkillResult(
             name=selected.name,
@@ -285,27 +343,7 @@ class SkillManager:
             if record
             else ("workspace" if selected.source == "workspace" else "user"),
         )
-        return SkillManagementResult(
-            action="enabled" if enabled else "disabled", skills=(result,)
-        ), previous
-
-    def _locate(
-        self, selector: str, published: Sequence[SkillMetadata] = ()
-    ) -> tuple[SkillMetadata | ManagedSkillRecord | None, ManagedSkillRecord | None]:
-        entries = self.directory.inspect(include_disabled=True).management_entries(published)
-        selected = select_skill((entry.package for entry in entries.values()), selector)
-        if selected is None:
-            return None, None
-        entry = entries[Path(selected.location)]
-        if not entry.can_toggle:
-            if isinstance(selected, SkillMetadata) and selected.source == "plugin":
-                raise ConfigError(
-                    f"plugin skill {selected.name!r} is managed through its owning plugin"
-                )
-            raise SkillManagementError(
-                f"skill belongs to another runtime directory: {selected.location}"
-            )
-        return selected, entry.install
+        return SkillManagementResult(action="enabled" if enabled else "disabled", skills=(result,))
 
     def _select_skills(
         self,
@@ -465,7 +503,7 @@ class SkillManager:
         return target.resolve()
 
     def _scope_for_target(self, target: Path) -> SkillInstallScope:
-        for scope, root in self.directory.install_roots.items():
+        for scope, root in self.install_roots.items():
             if target.parent == root.resolve():
                 return scope
         raise SkillManagementError(f"skill is not managed by Ouro in this workspace: {target}")

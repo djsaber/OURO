@@ -12,11 +12,9 @@ from ouro.application.agents.definitions import AgentDefinitionService
 from ouro.application.agents.service import AgentService
 from ouro.application.configuration.facade import ConfigurationFacade
 from ouro.application.configuration.live import LiveConfigurationService
-from ouro.application.configuration.views import skill_catalog_view
 from ouro.application.contracts.base import ApplicationStartupReport, Diagnostic
 from ouro.application.contracts.configuration import MCPRuntimeServerView, SkillCatalogView
 from ouro.application.events import RuntimeEventSink
-from ouro.application.inputs.skills import SkillCatalogResolver
 from ouro.application.models.generation import ModelGenerationService
 from ouro.application.plugins.service import PluginService
 from ouro.application.provider_auth.service import ProviderAuthService
@@ -86,7 +84,7 @@ from ouro.sessions.backends.files.store import LocalSessionStore
 from ouro.sessions.backends.sqlite.store import SQLiteSessionStore
 from ouro.sessions.portable import SessionTransferStore
 from ouro.skills import SkillMetadata
-from ouro.skills.context import DirectorySkillCatalog
+from ouro.skills.context import SkillDirectory
 from ouro.tools import ToolRegistry, builtin_tools
 
 if TYPE_CHECKING:
@@ -170,7 +168,6 @@ class LocalApplication:
         self.provider_auth = runtime.provider_auth
         self.mcp = mcp
         self._mcp_edit_lock = asyncio.Lock()
-        self._skill_edit_lock = asyncio.Lock()
         self.plugin_runtime = plugin_runtime
         self.plugins = plugins
         self.supervisor = supervisor or RuntimeSupervisor(runtime)
@@ -190,23 +187,11 @@ class LocalApplication:
         return self._startup_report
 
     def configuration_changes(self, configuration: ConfigurationFacade) -> LiveConfigurationService:
-        directory = configuration.skills.directory
-        source = self.runtime.skill_activations.resolver or directory
-
-        async def additional_skills() -> tuple[SkillMetadata, ...]:
-            if self.runtime.skill_activations.resolver == directory:
-                return tuple(
-                    s for s in await self.runtime.published_skills() if s.source == "plugin"
-                )
-            return await self.available_skills()
-
         return LiveConfigurationService(
             configuration,
             mcp_edit_lock=self._mcp_edit_lock,
-            skill_edit_lock=self._skill_edit_lock,
             reconcile_mcp=self.mcp.reconcile_config,
-            refresh_skills=partial(self.refresh_skills, source),
-            available_skills=additional_skills,
+            available_skills=partial(self._additional_skills, configuration),
         )
 
     def transfer_data(self, request: DataTransferRequest) -> DataTransferResult:
@@ -273,10 +258,14 @@ class LocalApplication:
         if configured_home is None:
             raise OuroError("runtime has no configured deployment home")
         ensure_home_available(configured_home)
+        activations = runtime.skill_activations
+        if activations.resolver is None:
+            activations.resolver = SkillDirectory.bind(
+                configured_home, Path.cwd(), activations.skills
+            )
         plugin_runtime, plugins = _build_local_plugin_runtime(
             configured_home,
             registries=runtime.registries,
-            skills=runtime.skill_activations.base_skills,
             session_store=runtime.store,
             usage_service=runtime.usage,
         )
@@ -410,12 +399,18 @@ class LocalApplication:
     async def refresh_mcp_server_tools(self, server_id: str) -> MCPRuntimeServerView:
         return _mcp_runtime_server_view(await self.mcp.refresh_server_tools(server_id))
 
-    async def refresh_skills(
-        self, skills: tuple[SkillMetadata, ...] | SkillCatalogResolver
-    ) -> None:
-        """Publish directory skills for subsequent catalog reads and model requests."""
-
-        await self.runtime.refresh_skills(skills)
+    async def _additional_skills(
+        self, configuration: ConfigurationFacade
+    ) -> tuple[SkillMetadata, ...]:
+        source = self.runtime.skill_activations.resolver
+        if isinstance(source, SkillDirectory) and (
+            source.home == configuration.skills.home and source.cwd == configuration.skills.cwd
+        ):
+            external = (
+                await asyncio.to_thread(source.external_entries) if source.host_entries else ()
+            )
+            return (*external, *await self.runtime.plugin_skills())
+        return await self.available_skills()
 
     async def available_skills(self) -> tuple[SkillMetadata, ...]:
         """Read current directory skills together with active plugin contributions."""
@@ -424,22 +419,10 @@ class LocalApplication:
 
     async def skill_catalog(self, configuration: ConfigurationFacade) -> SkillCatalogView:
         """Inspect configured and effective skills for a local management client."""
-        source = configuration.skills.directory
-        directory: DirectorySkillCatalog
-        if self.runtime.skill_activations.resolver == source:
-
-            def read_enabled() -> tuple[SkillMetadata, ...]:
-                nonlocal directory
-                directory = source.inspect(include_disabled=True)
-                return tuple(skill for skill in directory.catalog.skills if skill.enabled)
-
-            await self.refresh_skills(read_enabled)
-            effective = await self.runtime.published_skills()
-        else:
-            # An embedded Host may supply its own skills independently of these directories.
-            directory = await asyncio.to_thread(source.inspect, include_disabled=True)
-            effective = await self.available_skills()
-        return await asyncio.to_thread(skill_catalog_view, directory, effective)
+        extra = await self._additional_skills(configuration)
+        return await asyncio.to_thread(
+            configuration.skill_catalog, include_disabled=True, additional=extra
+        )
 
     async def close(self) -> None:
         self._closed = True
@@ -685,7 +668,6 @@ def build_local_runtime(
             else f"{model.provider_id}/{model.endpoint_id}"
         ),
         queued_input_config=resolved.queued_inputs,
-        skills=resolved.skills,
         skill_catalog_resolver=configuration.skills,
         resources=session_services.resources,
         usage_service=usage,
@@ -829,7 +811,6 @@ def _build_local_plugin_runtime(
     home: Path,
     *,
     registries: RuntimeRegistries,
-    skills: tuple[SkillMetadata, ...] = (),
     session_store: SessionStore | None,
     usage_service: UsageService | None,
 ) -> tuple[PluginRuntimeResource, PluginService]:
@@ -850,7 +831,6 @@ def _build_local_plugin_runtime(
         tool_policies=registries.tool_policies,
         credential_resolver=resolve_plugin_credential,
         builtin_plugins=LOCAL_BUILTIN_PLUGINS,
-        base_skills=skills,
         session_repository=session_store,
     )
     service = PluginService(

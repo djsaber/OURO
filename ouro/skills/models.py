@@ -83,10 +83,6 @@ def skills_by_location(skills: Iterable[SkillMetadata]) -> dict[Path, SkillMetad
     return {Path(skill.location): skill for skill in skills}
 
 
-def unique_skills(skills: Iterable[SkillMetadata]) -> tuple[SkillMetadata, ...]:
-    return tuple(skills_by_location(skills).values())
-
-
 def skill_locations(skills: Iterable[_LocatedSkill], *, relative_to: Path | None = None) -> str:
     paths = (Path(skill.location) for skill in skills)
     return ", ".join(

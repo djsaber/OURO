@@ -48,7 +48,8 @@ from ouro.core.errors import CredentialError
 from ouro.core.run_budget import RunBudgetPolicy
 from ouro.mcp import MCPServerConfig, mcp_config_to_public_dict
 from ouro.skills import SkillDiagnostic, SkillManagementResult, SkillMetadata
-from ouro.skills.context import DirectorySkillCatalog, SkillRoot
+from ouro.skills.context import SkillRoot
+from ouro.skills.manager import SkillManagementCatalog
 
 
 def configuration_change(
@@ -279,19 +280,22 @@ def skill_root_view(root: SkillRoot) -> SkillRootView:
 
 
 def skill_catalog_view(
-    directory: DirectorySkillCatalog, effective: tuple[SkillMetadata, ...] = ()
+    directory: SkillManagementCatalog, effective: tuple[SkillMetadata, ...] = ()
 ) -> SkillCatalogView:
-    entries = directory.management_entries(effective).values()
+    entries = directory.entries(effective)
     return SkillCatalogView(
         roots=[skill_root_view(root) for root in directory.roots],
         skills=[
-            skill_view(entry.package, install=entry.install, can_toggle=entry.can_toggle)
-            for entry in sorted(
-                entries, key=lambda item: (item.package.name, item.package.location)
+            skill_view(
+                skill,
+                install=directory.installed.get(Path(skill.location))
+                if skill.source != "plugin"
+                else None,
+                can_toggle=directory.can_toggle(skill),
             )
-            if isinstance(entry.package, SkillMetadata)
+            for skill in sorted(entries.values(), key=lambda item: (item.name, item.location))
         ],
-        diagnostics=[skill_diagnostic_view(item) for item in directory.catalog.diagnostics],
+        diagnostics=[skill_diagnostic_view(item) for item in directory.diagnostics],
     )
 
 

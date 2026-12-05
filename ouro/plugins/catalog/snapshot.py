@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from copy import copy
 from dataclasses import dataclass, replace
+from pathlib import Path
 from types import MappingProxyType
 
 from ouro.core.base import new_id
@@ -41,7 +41,6 @@ from ouro.plugins.providers import ProviderRegistration, ProviderRegistry
 from ouro.plugins.registry import PluginCommand, PluginCommandRegistry
 from ouro.plugins.run_drivers import RunDriverRegistry
 from ouro.skills import SkillMetadata
-from ouro.skills.models import skills_by_location, unique_skills
 from ouro.tools import Tool, ToolRegistry
 
 
@@ -96,7 +95,6 @@ class ExtensionCatalogBase:
     prompt_policies: list[PromptPolicyRegistration]
     turn_policies: list[TurnPolicyRegistration]
     tool_policies: list[ToolPolicyRegistration]
-    skills: tuple[SkillMetadata, ...]
     session_controllers: dict[str, SessionController]
 
     @classmethod
@@ -113,7 +111,6 @@ class ExtensionCatalogBase:
         prompt_policies: PromptPolicyRegistry | None = None,
         turn_policies: TurnPolicyRegistry | None = None,
         tool_policies: ToolPolicyRegistry | None,
-        skills: Sequence[SkillMetadata] = (),
         session_controllers: SessionControllerRegistry | None = None,
     ) -> ExtensionCatalogBase:
         return cls(
@@ -128,7 +125,6 @@ class ExtensionCatalogBase:
             prompt_policies=(prompt_policies or PromptPolicyRegistry()).snapshot(),
             turn_policies=(turn_policies or TurnPolicyRegistry()).snapshot(),
             tool_policies=(tool_policies or ToolPolicyRegistry()).snapshot(),
-            skills=unique_skills(skills),
             session_controllers=(session_controllers or SessionControllerRegistry()).snapshot(),
         )
 
@@ -173,17 +169,12 @@ class ExtensionCatalog:
         self.turn_policies = turn_policies
         self.tool_policies = tool_policies
         self.session_controllers = session_controllers
-        self._start_publication(skills, dict(owners))
-
-    def _start_publication(
-        self, skills: Iterable[SkillMetadata], owners: dict[str, ContributionOwnerRecord]
-    ) -> None:
         self.catalog_id = new_id("cat")
         self.generations = tuple(
             source.record.model_copy(deep=True) for source in self._generation_sources
         )
         self._skills = tuple(sorted(skills, key=lambda item: item.name))
-        self.owners = MappingProxyType(owners)
+        self.owners = MappingProxyType(dict(owners))
         self._lease_count = 0
         self._lock = threading.Lock()
 
@@ -215,27 +206,6 @@ class ExtensionCatalog:
             dependencies=self._dependencies,
             tool_groups=self._tool_groups,
         )
-
-    def with_base_skills(
-        self, previous: ExtensionCatalogBase, updated: ExtensionCatalogBase
-    ) -> ExtensionCatalog:
-        """Replace directory metadata while sharing the published executable registries."""
-        from ouro.plugins.contributions.inventory import publish_skills
-
-        skills = skills_by_location(updated.skills)
-        for generation in self._generation_sources:
-            prepared = generation.contributions
-            publish_skills(skills, prepared.owner.key, prepared.skills, generation.gate)
-        owners = dict(self.owners)
-        for skill in previous.skills:
-            owners.pop(f"ouro.host/skills/{skill.location}", None)
-        for skill in updated.skills:
-            identity = f"ouro.host/skills/{skill.location}"
-            owners[identity] = _host_owner(identity)
-        # Registries and generation bindings are frozen. Each publication owns its leases.
-        catalog = copy(self)
-        catalog._start_publication(skills.values(), owners)
-        return catalog
 
     def with_tool_groups(
         self, base: ExtensionCatalogBase, groups: Sequence[CatalogToolGroup]
@@ -528,7 +498,7 @@ def build_extension_catalog(
     tool_policies.restore(base.tool_policies)
     session_controllers = SessionControllerRegistry()
     session_controllers.restore(base.session_controllers)
-    skills = skills_by_location(base.skills)
+    skills: dict[Path, SkillMetadata] = {}
     owners = _base_owner_records(base)
     targets = CatalogProjectionTargets(
         tools=tools,
@@ -638,7 +608,6 @@ def _base_owner_records(
         identities.extend(
             f"ouro.host/{kind}/{item.plugin_id}:{item.policy_id}" for item in policies
         )
-    identities.extend(f"ouro.host/skills/{item.location}" for item in base.skills)
     return {identity: _host_owner(identity) for identity in identities}
 
 

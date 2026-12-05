@@ -62,10 +62,12 @@ async def test_local_application_discovers_skills_after_startup(tmp_path, monkey
             writer.description = "Changed by a catalog reader."
         previous = application.plugin_runtime.catalog()
         skill.write_text(
-            "---\nname: writer\ndescription: Write text.\nlicense: Example\n---\nRevised body.\n",
+            "---\nname: writer\ndescription: New description.\n---\nRevised body.\n",
             encoding="utf-8",
         )
-        assert [item.name for item in await application.available_skills()] == ["writer"]
+        view = await application.skill_catalog(build_local_configuration(tmp_path))
+        assert view.skills[0].description == "New description."
+        assert (await application.available_skills())[0].description == "New description."
         assert application.plugin_runtime.catalog() is previous
         skill.unlink()
         assert await application.available_skills() == ()
@@ -101,7 +103,7 @@ async def test_management_catalog_preserves_an_independently_bound_runtime(tmp_p
         with pytest.raises(SkillManagementError, match="another runtime directory"):
             await changes.set_skill_enabled(locations["runtime"], enabled=False)
         await changes.set_skill_enabled(locations["configured"], enabled=False)
-        assert [item.location for item in await application.runtime.published_skills()] == [
+        assert [item.location for item in await application.available_skills()] == [
             locations["runtime"]
         ]
 
@@ -139,7 +141,7 @@ async def test_live_toggle_resolves_the_current_name_or_selected_location(tmp_pa
         )
         assert result.skills[0].target == str(target.parent)
         assert configuration.skill_policy().enabled_by_location == {str(target): False}
-        assert [skill.location for skill in await app.runtime.published_skills()] == [str(visible)]
+        assert [skill.location for skill in await app.available_skills()] == [str(visible)]
 
 
 async def test_application_close_retries_failed_plugin_cleanup(tmp_path, monkeypatch):
