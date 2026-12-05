@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 from typing import Unpack
 
@@ -97,10 +98,14 @@ def show_skill_discovery_config(
             source_updates=source_updates,
         )
         if enabled is not None or source_updates
-        else facade.skill_policy()
+        else facade.skill_discovery()
     )
 
     if json_mode:
+        try:
+            config = config.model_copy(update={"installed": facade.skill_installations()})
+        except ConfigError as exc:
+            print(f"Could not list skill installations: {exc}", file=sys.stderr)
         return _print_config_section("skills", config)
 
     print(f"Host skill directory discovery: {'enabled' if config.enabled else 'disabled'}")

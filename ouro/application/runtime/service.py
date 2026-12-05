@@ -818,12 +818,16 @@ class RuntimeService:
     def skill_source(self) -> SkillCatalogResolver | tuple[SkillMetadata, ...]:
         return self._host.skill_source
 
-    async def available_skills(
-        self, *, local_source: SkillCatalogResolver | None = None
-    ) -> tuple[SkillMetadata, ...]:
-        await self._host.synchronize()
-        catalog = self._host.catalog.catalog() if self._host.catalog is not None else None
-        entries = await run_blocking(self._host.skill_entries, catalog, local_source)
+    async def published_plugin_skills(self) -> tuple[SkillMetadata, ...]:
+        extensions = self._host.catalog
+        if extensions is None:
+            return ()
+        await extensions.synchronize()
+        return extensions.catalog().skills
+
+    async def available_skills(self) -> tuple[SkillMetadata, ...]:
+        plugins = await self.published_plugin_skills()
+        entries = await run_blocking(self._host.skill_entries, plugins)
         return tuple(sorted(entries.values(), key=lambda entry: entry.name))
 
     def pending_user_inputs(self, session_id: str) -> tuple[QueuedUserInputView, ...]:
@@ -2480,7 +2484,9 @@ class RuntimeService:
     async def _prompt_for_run(self, run: RunRecord) -> PromptContext:
         personal = await self.context_preparation.personal_prompt(run)
         snapshot = self.driver_execution.snapshot_for_run(run.run_id)
-        entries = await run_blocking(self._host.skill_entries, snapshot)
+        entries = await run_blocking(
+            self._host.skill_entries, snapshot.skills if snapshot is not None else ()
+        )
         directory = render_agent_skills_prompt(tuple(entries.values()))
         agent_prompt = self.driver_execution.agent_prompt(run.run_id)
         fragments = tuple(text.strip() for text in (directory, agent_prompt) if text.strip())

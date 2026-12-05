@@ -62,6 +62,37 @@ def test_skill_source_config_can_disable_all_host_directory_discovery(tmp_path, 
     assert all(not root.enabled for root in default_skill_roots(home=tmp_path))
 
 
+def test_source_switch_preserves_install_records_even_when_unreadable(tmp_path, capsys):
+    config_path = tmp_path / "config" / "config.json"
+    config_path.parent.mkdir()
+    record = {"source": "collection", "scope": "user", "target": str(tmp_path / "skills" / "a")}
+    for installed in ({"review": record}, {"review": record, "unrelated": {}}):
+        config_path.write_text(json.dumps({"skills": {"installed": installed}}), encoding="utf-8")
+        assert (
+            main(
+                [
+                    "config",
+                    "skills",
+                    "--home",
+                    str(tmp_path),
+                    "--disable-source",
+                    "codex.user",
+                    "--json",
+                ]
+            )
+            == 0
+        )
+        output = capsys.readouterr()
+        view = json.loads(output.out)["skills"]
+        assert view["disabled_sources"] == ["codex.user"]
+        if "unrelated" in installed:
+            assert "installed" not in view and "unrelated" in output.err
+        else:
+            assert view["installed"][0]["name"] == "review"
+        saved = json.loads(config_path.read_text(encoding="utf-8"))["skills"]
+        assert saved["installed"] == installed and saved["disabled_sources"] == ["codex.user"]
+
+
 def test_skill_source_config_rejects_conflicting_updates_without_writing(tmp_path, capsys) -> None:
     code = main(
         [

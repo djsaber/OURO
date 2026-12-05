@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Callable, Collection, Mapping, Sequence
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, Self
 
@@ -162,16 +161,6 @@ class SkillInstallRecords(OuroModel):
         return bool(keys)
 
 
-class SkillConfig(SkillDiscoveryConfig, SkillInstallRecords):
-    """Complete configuration for clients that display both policy and install records."""
-
-
-@dataclass(frozen=True)
-class SkillConfigSnapshot:
-    config: SkillConfig
-    config_path: Path
-
-
 class SkillConfigManager:
     """Read Ouro-specific skill policy from the shared ``config/config.json`` file."""
 
@@ -180,9 +169,9 @@ class SkillConfigManager:
         self.root = self._file.root
         self.config_path = self._file.path
 
-    def snapshot(self) -> SkillConfigSnapshot:
-        _, skills = self._read_skills()
-        return self._snapshot_from_section(skills)
+    def discovery_and_installs(self) -> tuple[SkillDiscoveryConfig, SkillInstallRecords]:
+        _, section = self._read_skills()
+        return SkillDiscoveryConfig.from_section(section), self._install_records(section)
 
     def discovery(self) -> SkillDiscoveryConfig:
         _, section = self._read_skills()
@@ -216,27 +205,23 @@ class SkillConfigManager:
         except ValidationError as exc:
             raise ConfigError(f"invalid skill installation records: {exc}") from exc
 
-    def _snapshot_from_section(self, section: Mapping[str, Any]) -> SkillConfigSnapshot:
-        return SkillConfigSnapshot(SkillConfig.from_section(section), self.config_path)
-
     def load_raw(self) -> dict[str, Any]:
         return self._file.read()
 
     @atomic_config_update
-    def exchange_enabled(self, name: str, location: str, *, enabled: bool) -> bool:
-        """Set one directory skill's policy and return its value before the write."""
+    def set_enabled_at(self, location: str, *, name: str, enabled: bool) -> None:
+        """Save the location override relative to the package's name default."""
         raw, skills = self._read_skills()
         config = SkillDiscoveryConfig.from_section(skills)
         previous = config.set_package_enabled(name, location, enabled)
         if previous != enabled:
             skills.update(config.model_dump(mode="json", include={"enabled_by_location"}))
             self._write_skills(raw, skills)
-        return previous
 
     @atomic_config_update
     def update_discovery(
         self, *, enabled: bool | None = None, source_updates: Mapping[str, bool] | None = None
-    ) -> SkillConfigSnapshot:
+    ) -> SkillDiscoveryConfig:
         raw, skills = self._read_skills()
         policy = SkillDiscoveryConfig.from_section(skills)
         updates = dict(source_updates or {})
@@ -244,22 +229,20 @@ class SkillConfigManager:
         if unknown:
             raise ConfigError(f"unknown skill discovery source: {', '.join(unknown)}")
 
-        disabled_sources: set[str] = set(policy.disabled_sources)
-        for source_id, source_enabled in updates.items():
-            if source_enabled:
-                disabled_sources.discard(source_id)
-            else:
-                disabled_sources.add(source_id)
-
         if enabled is not None:
+            policy.enabled = enabled
             skills["enabled"] = enabled
-        if disabled_sources:
-            skills["disabled_sources"] = sorted(disabled_sources)
+        for source in SKILL_DISCOVERY_SOURCE_IDS:
+            if updates.get(source) is False:
+                policy.disabled_sources.add(source)
+            elif updates.get(source) is True:
+                policy.disabled_sources.discard(source)
+        if policy.disabled_sources:
+            skills["disabled_sources"] = sorted(policy.disabled_sources)
         else:
             skills.pop("disabled_sources", None)
-        saved = self._snapshot_from_section(skills)
         self._write_skills(raw, skills)
-        return saved
+        return policy
 
     @atomic_config_update
     def record_installs(self, records: Sequence[ManagedSkillRecord]) -> None:

@@ -86,17 +86,10 @@ class _Deployment:
 @dataclass(frozen=True)
 class SkillManagementCatalog:
     roots: list[SkillRoot]
-    local: dict[Path, SkillMetadata]
+    entries: dict[Path, SkillMetadata]
     diagnostics: list[SkillDiagnostic]
     installed: dict[Path, ManagedSkillRecord]
-
-    def entries(self, additional: Sequence[SkillMetadata] = ()) -> dict[Path, SkillMetadata]:
-        entries = dict(self.local)
-        for skill in additional:
-            path = Path(skill.location)
-            if skill.source == "plugin" or path not in entries:
-                entries[path] = skill
-        return entries
+    configurable_locations: set[Path]
 
     def toggle_error(
         self, skill: SkillMetadata | ManagedSkillRecord
@@ -104,9 +97,29 @@ class SkillManagementCatalog:
         if isinstance(skill, SkillMetadata) and skill.source == "plugin":
             return ConfigError(f"plugin skill {skill.name!r} is managed through its owning plugin")
         location = Path(skill.location)
-        if location not in self.local and location not in self.installed:
+        if location not in self.configurable_locations:
             return SkillManagementError(f"skill belongs to another runtime directory: {location}")
         return None
+
+    def toggle_target(self, selector: str, location: Path | None) -> ManagedSkillResult:
+        if location is None:
+            selected = select_skill_by_name((self.installed | self.entries).values(), selector)
+        else:
+            selected = self.entries.get(location) or self.installed.get(location)
+        if selected is None:
+            raise SkillManagementError(f"skill not found: {selector}")
+        if error := self.toggle_error(selected):
+            raise error
+        location = Path(selected.location)
+        record = self.installed.get(location)
+        return ManagedSkillResult(
+            name=selected.name,
+            source=selected.location,
+            target=location.parent,
+            scope=record.scope
+            if record
+            else ("workspace" if selected.source == "workspace" else "user"),
+        )
 
 
 class SkillManager:
@@ -126,31 +139,41 @@ class SkillManager:
         self.install_roots = native_skill_roots(self.home, self.cwd)
 
     def inspect(
-        self, *, include_disabled: bool, location: Path | None = None
+        self,
+        *,
+        include_disabled: bool,
+        location: Path | None = None,
+        additional: Sequence[SkillMetadata] = (),
     ) -> SkillManagementCatalog:
-        if location is not None:
-            roots, catalog = self.directory.inspect(
-                self.config.discovery(), include_disabled=include_disabled, location=location
-            )
-            record = self.installed_at(location.parent)
-            return SkillManagementCatalog(
-                roots,
-                skills_by_location(catalog.skills),
-                catalog.diagnostics,
-                {location: record} if record is not None else {},
-            )
-        config = self.config.snapshot().config
-        roots, catalog = self.directory.inspect(config, include_disabled=include_disabled)
-        install_roots = {root.resolve() for root in self.install_roots.values()}
-        local = skills_by_location(catalog.skills)
+        policy, records = (
+            self.config.discovery_and_installs()
+            if location is None
+            else (self.config.discovery(), None)
+        )
+        roots, catalog = self.directory.inspect(
+            policy, include_disabled=include_disabled, location=location
+        )
+        entries = skills_by_location(catalog.skills)
 
         def name_at(location: Path) -> str | None:
-            entry = local.get(location)
+            entry = entries.get(location)
             return entry.name if entry is not None else read_skill_name(location)
 
-        return SkillManagementCatalog(
-            roots, local, catalog.diagnostics, config.installs_by_location(install_roots, name_at)
-        )
+        installed = {}
+        if records is not None:
+            roots_for_install = {root.resolve() for root in self.install_roots.values()}
+            installed = records.installs_by_location(roots_for_install, name_at)
+        elif location is not None and (record := self.installed_at(location.parent)):
+            installed[location] = record
+
+        configurable = entries.keys() | installed.keys()
+        for skill in additional:
+            path = Path(skill.location)
+            if (location is None or path == location) and (
+                skill.source == "plugin" or path not in entries
+            ):
+                entries[path] = skill
+        return SkillManagementCatalog(roots, entries, catalog.diagnostics, installed, configurable)
 
     def catalog(
         self, *, include_disabled: bool = False, path: str | Path | None = None
@@ -345,25 +368,11 @@ class SkillManager:
     def set_enabled(
         self, name: str, *, enabled: bool, additional: Sequence[SkillMetadata] = ()
     ) -> SkillManagementResult:
-        catalog = self.inspect(include_disabled=True, location=selected_location(name))
-        candidates = catalog.installed | catalog.entries(additional)
-        selected = select_skill(candidates.values(), name)
-        if selected is None:
-            raise SkillManagementError(f"skill not found: {name}")
-        if error := catalog.toggle_error(selected):
-            raise error
-        location = Path(selected.location)
-        record = catalog.installed.get(location)
-        self.config.exchange_enabled(selected.name, selected.location, enabled=enabled)
-        result = ManagedSkillResult(
-            name=selected.name,
-            source=selected.location,
-            target=location.parent,
-            scope=record.scope
-            if record
-            else ("workspace" if selected.source == "workspace" else "user"),
-        )
-        return SkillManagementResult(action="enabled" if enabled else "disabled", skills=(result,))
+        location = selected_location(name)
+        catalog = self.inspect(include_disabled=True, location=location, additional=additional)
+        target = catalog.toggle_target(name, location)
+        self.config.set_enabled_at(target.location, name=target.name, enabled=enabled)
+        return SkillManagementResult(action="enabled" if enabled else "disabled", skills=(target,))
 
     def _select_skills(
         self,

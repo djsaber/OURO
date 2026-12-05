@@ -9,6 +9,7 @@ from ouro.application.configuration.views import (
     configuration_change,
     endpoint_catalog_view,
     endpoint_view,
+    managed_skill_view,
     mcp_server_view,
     permission_view,
     provider_template_view,
@@ -31,6 +32,7 @@ from ouro.application.contracts.configuration import (
     ConfigurationChange,
     ConfigurationOverview,
     LoadedSkillView,
+    ManagedSkillView,
     MCPConfigCatalogView,
     MCPConnectionCheckView,
     MCPServerConfigInput,
@@ -848,13 +850,30 @@ class ConfigurationFacade:
         *,
         change: ConfigurationChange | None = None,
     ) -> SkillPolicyView:
-        return skill_policy_view(self.skills.config.snapshot(), change=change)
+        config = self.skills.config
+        discovery, records = config.discovery_and_installs()
+        return skill_policy_view(
+            discovery,
+            config.config_path,
+            change=change,
+            installed=[managed_skill_view(record) for record in records.installed.values()],
+        )
+
+    def skill_discovery(self) -> SkillPolicyView:
+        config = self.skills.config
+        return skill_policy_view(config.discovery(), config.config_path)
+
+    def skill_installations(self) -> list[ManagedSkillView]:
+        return [
+            managed_skill_view(record)
+            for record in self.skills.config.installs().installed.values()
+        ]
 
     def skill_catalog(
         self, *, include_disabled: bool = False, additional: tuple[SkillMetadata, ...] = ()
     ) -> SkillCatalogView:
         return skill_catalog_view(
-            self.skills.inspect(include_disabled=include_disabled), additional
+            self.skills.inspect(include_disabled=include_disabled, additional=additional)
         )
 
     def skill_roots(self) -> list[SkillRootView]:
@@ -929,7 +948,9 @@ class ConfigurationFacade:
     ) -> SkillPolicyView:
         saved = self.skills.config.update_discovery(enabled=enabled, source_updates=source_updates)
         return skill_policy_view(
-            saved, change=configuration_change("skills", "discovery_updated", "next_request")
+            saved,
+            self.skills.config.config_path,
+            change=configuration_change("skills", "discovery_updated", "next_request"),
         )
 
     def _require_provider(self, provider_id: str) -> ProviderConfig:

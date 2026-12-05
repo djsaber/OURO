@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from ouro.config.skills import SkillConfig
+from ouro.config.skills import SkillDiscoveryConfig
 from ouro.core.errors import ConfigError
 from ouro.prompts import render_agent_skills_prompt
 from ouro.skills import (
@@ -335,7 +335,7 @@ def test_overlapping_source_switches_only_affect_their_own_declaration(
     tmp_path, configured_enabled, origin
 ):
     _write_skill(tmp_path / "skills" / "review", "review", "Review changes.")
-    config = SkillConfig.model_validate(
+    config = SkillDiscoveryConfig.model_validate(
         {"paths": [{"path": "skills", "enabled": configured_enabled}]}
     )
     roots = default_skill_roots(
@@ -455,7 +455,7 @@ def test_user_root_keeps_scope_when_home_is_inside_workspace(tmp_path, enabled) 
     workspace = tmp_path / "workspace"
     home = workspace / ".ouro"
     _write_skill(home / "skills" / "review", "review", "Personal review.")
-    config = SkillConfig(disabled_sources=set() if enabled else {"ouro.user"})
+    config = SkillDiscoveryConfig(disabled_sources=set() if enabled else {"ouro.user"})
 
     roots = default_skill_roots(home=home, cwd=workspace, config=config)
     catalog = skill_catalog_from_roots(roots)

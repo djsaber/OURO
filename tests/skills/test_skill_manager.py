@@ -31,7 +31,7 @@ def test_install_records_provenance_without_mutating_skill_md(tmp_path) -> None:
     assert result.skills[0].target == target.resolve()
     assert (target / "SKILL.md").read_text(encoding="utf-8") == original
     assert source.joinpath("SKILL.md").read_text(encoding="utf-8") == original
-    record = SkillConfigManager(home).snapshot().config.installed[str(target)]
+    record = SkillConfigManager(home).installs().installed[str(target)]
     assert record.source == str(source.resolve())
     assert record.target == str(target.resolve())
     assert "source" not in _frontmatter_text(target / "SKILL.md")
@@ -129,7 +129,7 @@ def test_update_reinstalls_from_recorded_source_and_remove_forgets_record(tmp_pa
 
     assert removed.action == "removed"
     assert not target.parent.exists()
-    assert not SkillConfigManager(home).snapshot().config.installed
+    assert not SkillConfigManager(home).installs().installed
 
 
 def test_same_named_packages_keep_their_sources_and_conflict_only_at_the_target(tmp_path):
@@ -170,7 +170,7 @@ def test_same_named_packages_keep_their_sources_and_conflict_only_at_the_target(
     manager.remove(str(team_doc))
     assert not team_doc.exists()
     assert personal_doc.read_text(encoding="utf-8") == original
-    assert list(manager.config.snapshot().config.installed) == [str(personal_doc.parent)]
+    assert list(manager.config.installs().installed) == [str(personal_doc.parent)]
 
 
 def test_unpublished_packages_stay_private_and_failed_writes_restore_the_target(
@@ -283,7 +283,7 @@ def test_pending_update_commits_only_to_its_selected_install(tmp_path, monkeypat
         else:
             with pytest.raises(SkillManagementError, match="installation changed"):
                 pending.result()
-    records = manager.config.snapshot().config.installed
+    records = manager.config.installs().installed
     if concurrent == "remove":
         assert not manifest.exists() and not records
     else:
@@ -354,12 +354,12 @@ def test_legacy_install_record_and_disabled_name_survive_a_second_review(tmp_pat
     manager.config.update_discovery(enabled=True)
     assert [entry.location for entry in manager.catalog().skills] == [str(target / "SKILL.md")]
     manager.set_enabled(str(target / "SKILL.md"), enabled=False)
-    assert manager.config.snapshot().config.enabled_by_location == {}
+    assert manager.config.discovery().enabled_by_location == {}
     manager.update(str(target / "SKILL.md"))
     assert not manager.catalog().skills
     assert "Updated team review." in (target / "SKILL.md").read_text(encoding="utf-8")
     manager.remove(str(target / "SKILL.md"))
-    assert (personal / "SKILL.md").exists() and not manager.config.snapshot().config.installed
+    assert (personal / "SKILL.md").exists() and not manager.config.installs().installed
 
 
 def test_remove_refuses_external_skill_even_with_force(tmp_path) -> None:
@@ -489,7 +489,7 @@ def test_forced_install_preserves_an_existing_regular_file(tmp_path):
     with pytest.raises(SkillManagementError, match="unsafe skill target"):
         manager.install(str(source), force=True)
     assert target.read_bytes() == b"Local file."
-    assert not manager.config.snapshot().config.installed
+    assert not manager.config.installs().installed
 
 
 def test_disable_and_enable_are_central_config_overrides(tmp_path) -> None:
@@ -521,16 +521,14 @@ def test_discovery_source_updates_are_sparse_and_atomic(tmp_path) -> None:
     disabled = manager.update_discovery(
         enabled=True,
         source_updates={"ouro.user": False, "codex.user": False},
-    ).config
+    )
 
     assert disabled.enabled is True
     assert disabled.disabled_sources == {"ouro.user", "codex.user"}
     raw = json.loads((tmp_path / "config" / "config.json").read_text(encoding="utf-8"))
     assert raw["skills"]["disabled_sources"] == ["codex.user", "ouro.user"]
 
-    enabled = manager.update_discovery(
-        source_updates={"ouro.user": True, "codex.user": True}
-    ).config
+    enabled = manager.update_discovery(source_updates={"ouro.user": True, "codex.user": True})
 
     assert enabled.disabled_sources == set()
     raw = json.loads((tmp_path / "config" / "config.json").read_text(encoding="utf-8"))
@@ -597,8 +595,8 @@ def test_git_install_uses_the_source_folder_name(tmp_path, subdirectory) -> None
     assert (tmp_path / "home" / "skills" / skill.name / "SKILL.md").exists()
     assert (
         SkillConfigManager(tmp_path / "home")
-        .snapshot()
-        .config.installed[str(result.skills[0].target)]
+        .installs()
+        .installed[str(result.skills[0].target)]
         .source
         == source
     )

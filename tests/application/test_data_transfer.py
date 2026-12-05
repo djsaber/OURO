@@ -864,7 +864,7 @@ def test_skill_replacement_rolls_back_files_and_preserves_policy_on_failure(tmp_
         name="first", source="original", scope="user", target=str(target / "skills" / "first")
     )
     policy.record_installs([record])
-    policy.exchange_enabled("first", record.location, enabled=False)
+    policy.set_enabled_at(record.location, name="first", enabled=False)
     before = policy.load_raw()
     original_files = {path: path.read_bytes() for path in (target / "skills").rglob("SKILL.md")}
     archive = tmp_path / "skills.zip"
@@ -883,7 +883,7 @@ def test_skill_replacement_rolls_back_files_and_preserves_policy_on_failure(tmp_
     assert policy.load_raw() == before
     assert all(path.read_bytes() == content for path, content in original_files.items())
     transfer(target, "import", "skills", archive, replace=True)
-    assert policy.snapshot().config.installed == {}
+    assert policy.installs().installed == {}
     assert policy.load_raw()["skills"]["enabled_by_location"] == {record.location: False}
     assert all("New skill" in path.read_text(encoding="utf-8") for path in original_files)
 

@@ -111,7 +111,7 @@ class LiveConfigurationService:
     ) -> SkillPolicyView:
         updates = dict(source_updates or {})
         if enabled is None and not updates:
-            return await asyncio.to_thread(self.configuration.skill_policy)
+            return await asyncio.to_thread(self.configuration.skill_discovery)
         return await run_blocking(
             self.configuration.update_skill_discovery, enabled=enabled, source_updates=updates
         )

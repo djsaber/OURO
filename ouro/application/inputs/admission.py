@@ -258,7 +258,7 @@ class InputAdmissionService:
         self, incoming: IncomingRunInput, history_epoch: int, catalog: RuntimeCapabilities | None
     ) -> QueuedInput:
         def capture() -> QueuedInput:
-            entries = self.host.skill_entries(catalog)
+            entries = self.host.skill_entries(catalog.skills if catalog is not None else ())
             skills = tuple(resolve_user_activation(entries, ref) for ref in incoming.skills)
             return incoming.materialize(history_epoch, skills=skills)
 

@@ -43,7 +43,7 @@ from ouro.config import (
 from ouro.config.endpoints import redact_sensitive_mapping
 from ouro.config.provider_headers import public_provider_headers
 from ouro.config.provider_models import resolve_provider_connection
-from ouro.config.skills import SKILL_DISCOVERY_SOURCE_IDS, ManagedSkillRecord, SkillConfigSnapshot
+from ouro.config.skills import SKILL_DISCOVERY_SOURCE_IDS, ManagedSkillRecord, SkillDiscoveryConfig
 from ouro.core.errors import CredentialError
 from ouro.core.run_budget import RunBudgetPolicy
 from ouro.mcp import MCPServerConfig, mcp_config_to_public_dict
@@ -236,11 +236,14 @@ def compaction_view(
 
 
 def skill_policy_view(
-    snapshot: SkillConfigSnapshot, *, change: ConfigurationChange | None = None
+    config: SkillDiscoveryConfig,
+    config_path: Path,
+    *,
+    change: ConfigurationChange | None = None,
+    installed: list[ManagedSkillView] | None = None,
 ) -> SkillPolicyView:
-    config = snapshot.config
     return SkillPolicyView(
-        config_path=str(snapshot.config_path),
+        config_path=str(config_path),
         enabled=config.enabled,
         disabled=sorted(config.disabled),
         enabled_by_location={
@@ -259,7 +262,7 @@ def skill_policy_view(
         paths=[item.model_dump(mode="json") for item in config.paths],
         max_depth=config.max_depth,
         max_directories=config.max_directories,
-        installed=[managed_skill_view(record) for record in config.installed.values()],
+        installed=installed,
         change=change,
     )
 
@@ -279,10 +282,7 @@ def skill_root_view(root: SkillRoot) -> SkillRootView:
     )
 
 
-def skill_catalog_view(
-    directory: SkillManagementCatalog, effective: tuple[SkillMetadata, ...] = ()
-) -> SkillCatalogView:
-    entries = directory.entries(effective)
+def skill_catalog_view(directory: SkillManagementCatalog) -> SkillCatalogView:
     return SkillCatalogView(
         roots=[skill_root_view(root) for root in directory.roots],
         skills=[
@@ -293,7 +293,9 @@ def skill_catalog_view(
                 else None,
                 can_toggle=directory.toggle_error(skill) is None,
             )
-            for skill in sorted(entries.values(), key=lambda item: (item.name, item.location))
+            for skill in sorted(
+                directory.entries.values(), key=lambda item: (item.name, item.location)
+            )
         ],
         diagnostics=[skill_diagnostic_view(item) for item in directory.diagnostics],
     )

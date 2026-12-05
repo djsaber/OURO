@@ -26,7 +26,7 @@ from ouro.core.prompt_policies import (
 )
 from ouro.core.provider import ModelMetadata, ProviderStreamEvent
 from ouro.local_application import LocalApplication
-from ouro.local_configuration import RuntimeConfigurationResolver
+from ouro.local_configuration import RuntimeConfigurationResolver, build_local_configuration
 from ouro.sessions.backends.files.store import LocalSessionStore
 from ouro.skills import SkillLoader, SkillManager
 from ouro.skills.models import skills_by_location
@@ -285,14 +285,20 @@ async def test_model_request_after_install_tool_sees_the_new_skill(tmp_path):
 
 
 async def test_embedded_host_selects_a_literal_name_and_publishes_one_entry_per_location(tmp_path):
-    folder = tmp_path / "skills" / "team"
+    folder = tmp_path / "external" / "team"
     _write_skill(folder, name="SKILL.md", body="Team instructions.")
     skill = _metadata(folder)
     previous = skill.model_copy(update={"name": "outdated"})
     provider = CapturingProvider()
     runtime = _runtime(tmp_path, provider, (previous, skill))
-    try:
+    async with LocalApplication.from_runtime(runtime, home=tmp_path) as app:
         assert await runtime.available_skills() == (skill,)
+        (listed,) = (await app.skill_catalog(build_local_configuration(tmp_path))).skills
+        assert (listed.name, listed.location, listed.can_toggle) == (
+            "SKILL.md",
+            skill.location,
+            False,
+        )
         await runtime.run("", skill_invocations=(InputSkillReference(name="SKILL.md"),))
         assert provider.system_prompts[-1].count("<name>SKILL.md</name>") == 1
         assert "outdated" not in provider.system_prompts[-1]
@@ -300,8 +306,6 @@ async def test_embedded_host_selects_a_literal_name_and_publishes_one_entry_per_
         with pytest.raises(SkillActivationError) as error:
             await runtime.run("", skill_invocations=(InputSkillReference(name=skill.location),))
         assert error.value.code == "unknown_skill"
-    finally:
-        await runtime.close()
 
 
 async def test_same_named_installs_reach_the_model_and_activate_by_location(tmp_path):
@@ -316,11 +320,12 @@ async def test_same_named_installs_reach_the_model_and_activate_by_location(tmp_
         documents[str(manifest)] = (source / folder / "SKILL.md").read_text(encoding="utf-8")
 
     provider = CapturingProvider()
-    runtime = _runtime(
-        home, provider, (), skill_catalog_resolver=RuntimeConfigurationResolver(home).skills
-    )
-    try:
-        installed = SkillManager(home).install(str(source), install_all=True)
+    runtime = _runtime(home, provider, ())
+    configuration = build_local_configuration(home)
+    team, personal = tuple(Path(path) for path in documents)
+    async with LocalApplication.from_runtime(runtime, home=home) as app:
+        management = app.configuration_changes(configuration)
+        installed = configuration.install_skills(str(source), install_all=True)
         assert len(installed.skills) == 2 and not installed.diagnostics
         await runtime.run("Review my changes")
         prompt = provider.system_prompts[-1]
@@ -331,6 +336,17 @@ async def test_same_named_installs_reach_the_model_and_activate_by_location(tmp_
             for entry in entries
         } == {("review", f"Use {Path(path).parent.name}.", path) for path in documents}
         assert "Follow team-review." not in prompt and "Follow personal-review." not in prompt
+
+        await management.set_skill_enabled(str(team), enabled=False)
+        assert {
+            item.location: item.enabled for item in (await management.skill_catalog()).skills
+        } == {str(team): False, str(personal): True}
+        await runtime.run("Review using the available instructions")
+        assert (
+            str(personal) in provider.system_prompts[-1]
+            and str(team) not in provider.system_prompts[-1]
+        )
+        await management.set_skill_enabled(str(team), enabled=True)
 
         with pytest.raises(SkillActivationError, match="ambiguous") as error:
             await runtime.run("", skill_invocations=(InputSkillReference(name="review"),))
@@ -359,27 +375,18 @@ async def test_same_named_installs_reach_the_model_and_activate_by_location(tmp_
                 input_id="chosen-reviews",
                 skill_invocations=refs[::-1],
             )
-        team, personal = tuple(Path(path) for path in documents)
         _write_skill(source / team.parent.name, name="review", body="New team instructions.")
-        manager = SkillManager(home)
-        manager.update(str(team))
+        configuration.update_skill(str(team))
         assert "New team instructions." in team.read_text(encoding="utf-8")
         assert personal.read_text(encoding="utf-8") == documents[str(personal)]
-        manager.remove(str(team))
+        configuration.remove_skill(str(team))
         with pytest.raises(SkillActivationError) as missing:
             await runtime.run("", skill_invocations=refs[:1])
         assert missing.value.code == "unknown_skill"
-    finally:
-        await runtime.close()
 
     restored_provider = CapturingProvider()
-    restored = _runtime(
-        home,
-        restored_provider,
-        (),
-        skill_catalog_resolver=RuntimeConfigurationResolver(home).skills,
-    )
-    async with restored:
+    restored = _runtime(home, restored_provider, ())
+    async with LocalApplication.from_runtime(restored, home=home):
         await restored.run("Continue.", session_id=result.session.session_id)
         history = "\n".join(message.text_content for message in restored_provider.calls[-1])
         assert all(original in history for original in documents.values())

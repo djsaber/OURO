@@ -1570,7 +1570,7 @@ class TuiController:
 
     async def skill_policy(self) -> SkillPolicyView:
         configuration = self._require_configuration()
-        return await asyncio.to_thread(configuration.skill_policy)
+        return await asyncio.to_thread(configuration.skill_discovery)
 
     @publishes_status
     async def update_skill_discovery(

@@ -84,6 +84,7 @@ from ouro.sessions.backends.sqlite.store import SQLiteSessionStore
 from ouro.sessions.portable import SessionTransferStore
 from ouro.skills import SkillMetadata
 from ouro.skills.context import SkillDirectory
+from ouro.skills.models import skills_by_location
 from ouro.tools import ToolRegistry, builtin_tools
 
 if TYPE_CHECKING:
@@ -186,13 +187,15 @@ class LocalApplication:
         return self._startup_report
 
     def configuration_changes(self, configuration: ConfigurationFacade) -> LiveConfigurationService:
-        source = self.runtime.skill_source
+        local = self.runtime.skill_source
         additional = self.runtime.available_skills
-        if isinstance(source, SkillDirectory) and (
-            source.home == configuration.skills.home and source.cwd == configuration.skills.cwd
+        if isinstance(local, SkillDirectory) and (
+            local.home == configuration.skills.home and local.cwd == configuration.skills.cwd
         ):
-            additional = partial(
-                self.runtime.available_skills, local_source=source.external_entries
+            additional = (
+                partial(self._external_skills, local)
+                if local.host_entries
+                else self.runtime.published_plugin_skills
             )
         return LiveConfigurationService(
             configuration,
@@ -200,6 +203,11 @@ class LocalApplication:
             reconcile_mcp=self.mcp.reconcile_config,
             available_skills=additional,
         )
+
+    async def _external_skills(self, directory: SkillDirectory) -> tuple[SkillMetadata, ...]:
+        plugins = await self.runtime.published_plugin_skills()
+        external = await asyncio.to_thread(directory.external_entries)
+        return (*skills_by_location(external).values(), *plugins)
 
     def transfer_data(self, request: DataTransferRequest) -> DataTransferResult:
         return self._data_transfer_service().transfer(request)

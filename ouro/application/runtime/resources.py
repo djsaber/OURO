@@ -31,7 +31,6 @@ from ouro.tools.registry import ToolRegistry
 if TYPE_CHECKING:
     from ouro.application.agents.service import AgentService
     from ouro.application.runtime.extensions import (
-        ExtensionDirectory,
         RuntimeCapabilities,
         RuntimeExtensions,
     )
@@ -50,12 +49,10 @@ class RuntimeHostBindings:
     agents: AgentService | None = None
     skill_source: tuple[SkillMetadata, ...] | SkillCatalogResolver = ()
 
-    def skill_entries(
-        self, catalog: ExtensionDirectory | None, local_source: SkillCatalogResolver | None = None
-    ) -> dict[Path, SkillMetadata]:
-        source = self.skill_source if local_source is None else local_source
+    def skill_entries(self, plugin_skills: tuple[SkillMetadata, ...]) -> dict[Path, SkillMetadata]:
+        source = self.skill_source
         local = source() if callable(source) else source
-        return skills_by_location((*local, *catalog.skills) if catalog is not None else local)
+        return skills_by_location((*local, *plugin_skills))
 
     async def synchronize(self) -> None:
         if self.catalog is not None:
