@@ -511,7 +511,6 @@ class RuntimeService:
         catalog: RuntimeExtensions | None = None,
         agent_definitions: AgentDefinitionService | None = None,
         agent_controls: AgentService | None = None,
-        skill_source: SkillCatalogResolver | None = None,
     ) -> None:
         """Bind one complete Host extension assembly before executing Runs."""
 
@@ -528,8 +527,6 @@ class RuntimeService:
         self._host.catalog = catalog
         self._host.agent_definitions = agent_definitions
         self._host.agents = agent_controls
-        if skill_source is not None:
-            self._host.skill_source = skill_source
         if agent_controls is not None:
             self.driver_execution.model_ports = replace(
                 self.driver_execution.model_ports, shared_budget_reason=agent_controls.budget_reason
@@ -825,9 +822,9 @@ class RuntimeService:
         await extensions.synchronize()
         return extensions.catalog().skills
 
-    async def available_skills(self) -> tuple[SkillMetadata, ...]:
+    async def available_skills(self, workspace: str | None = None) -> tuple[SkillMetadata, ...]:
         plugins = await self.published_plugin_skills()
-        entries = await run_blocking(self._host.skill_entries, plugins)
+        entries = await run_blocking(self._host.skill_entries, workspace, plugins)
         return tuple(sorted(entries.values(), key=lambda entry: entry.name))
 
     def pending_user_inputs(self, session_id: str) -> tuple[QueuedUserInputView, ...]:
@@ -1263,7 +1260,9 @@ class RuntimeService:
             catalog = self.driver_execution.snapshot_for_run(run.run_id)
             if incoming is not None:
                 pending_inputs = [
-                    await self.input_admission.materialize(incoming, session.history_epoch, catalog)
+                    await self.input_admission.materialize(
+                        incoming, session.history_epoch, catalog, workspace=session.workspace
+                    )
                 ]
             else:
                 pending_inputs = list(accepted)
@@ -1281,7 +1280,7 @@ class RuntimeService:
                     catalog=catalog,
                 )
             prompt_context = (
-                await self._prompt_for_run(run)
+                await self._prompt_for_run(run, session.workspace)
                 if any(item.source_history is not None for item in pending_inputs)
                 else None
             )
@@ -1663,7 +1662,7 @@ class RuntimeService:
                     abort_signal=abort_signal,
                     adapter=active_adapter,
                     strategies=self._compaction_for_run(run.run_id),
-                    prompt_context=await self._prompt_for_run(run),
+                    prompt_context=await self._prompt_for_run(run, active_session.workspace),
                 )
             except CompactionAbortedError:
                 cancelled = await self.run_lifecycle.finalize_requested_abort(
@@ -2046,7 +2045,7 @@ class RuntimeService:
         adapter: RuntimeAdapter,
         prompt: str = "",
     ) -> ContextView:
-        prompt_context = await self._prompt_for_run(run)
+        prompt_context = await self._prompt_for_run(run, session.workspace)
         units = await self._queued_input_units(session, mode="steer")
         if units:
             await self.input_admission.evaluate_policies(
@@ -2481,11 +2480,11 @@ class RuntimeService:
             final_text=final_text,
         )
 
-    async def _prompt_for_run(self, run: RunRecord) -> PromptContext:
+    async def _prompt_for_run(self, run: RunRecord, workspace: str | None) -> PromptContext:
         personal = await self.context_preparation.personal_prompt(run)
         snapshot = self.driver_execution.snapshot_for_run(run.run_id)
         entries = await run_blocking(
-            self._host.skill_entries, snapshot.skills if snapshot is not None else ()
+            self._host.skill_entries, workspace, snapshot.skills if snapshot is not None else ()
         )
         directory = render_agent_skills_prompt(tuple(entries.values()))
         agent_prompt = self.driver_execution.agent_prompt(run.run_id)

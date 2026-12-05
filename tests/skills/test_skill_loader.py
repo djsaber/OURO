@@ -246,6 +246,28 @@ def test_overlapping_roots_read_each_document_once_and_keep_the_last_source(tmp_
     assert len(reads) == len(set(reads)) == 2
 
 
+def test_only_the_selected_project_contributes_configured_workspace_paths(tmp_path, monkeypatch):
+    a, b = tmp_path / "a", tmp_path / "b"
+    for workspace in (a, b):
+        _write_skill(workspace / "team" / "review", "review", workspace.name)
+    monkeypatch.chdir(a)
+    policy = SkillDiscoveryConfig.model_validate(
+        {
+            "paths": [
+                {"path": str(a / "team"), "source": "workspace"},
+                {"path": "team", "source": "workspace"},
+            ]
+        }
+    )
+
+    def reviews(workspace):
+        roots = default_skill_roots(home=tmp_path, cwd=workspace, config=policy)
+        return [skill.description for skill in skill_catalog_from_roots(roots).skills]
+
+    assert reviews(b) == ["b"]
+    assert reviews(None) == []
+
+
 def test_central_config_controls_paths_and_disabled_skills(tmp_path, user_profile) -> None:
     home = tmp_path / "home"
     _write_skill(home / "skills" / "disabled-skill", "disabled-skill", "Disabled.")

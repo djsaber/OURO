@@ -801,7 +801,7 @@ def test_skill_queries_and_management_use_application_dtos(tmp_path) -> None:
     assert "Use echo carefully" in loaded.content
     assert disabled.change.section == "skills"
     assert disabled.change.effective_from == "next_request"
-    assert facade.skill_policy().enabled_by_location == {str(skill_dir / "SKILL.md"): False}
+    assert facade.skill_discovery().enabled_by_location == {str(skill_dir / "SKILL.md"): False}
     assert facade.skill_catalog().skills == []
     assert facade.skill_catalog(include_disabled=True).skills[0].enabled is False
     assert facade.skill("echo").skill.enabled is False

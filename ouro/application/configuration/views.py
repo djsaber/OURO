@@ -47,9 +47,8 @@ from ouro.config.skills import SKILL_DISCOVERY_SOURCE_IDS, ManagedSkillRecord, S
 from ouro.core.errors import CredentialError
 from ouro.core.run_budget import RunBudgetPolicy
 from ouro.mcp import MCPServerConfig, mcp_config_to_public_dict
-from ouro.skills import SkillDiagnostic, SkillManagementResult, SkillMetadata
+from ouro.skills import SkillCatalog, SkillDiagnostic, SkillManagementResult, SkillMetadata
 from ouro.skills.context import SkillRoot
-from ouro.skills.manager import SkillManagementCatalog
 
 
 def configuration_change(
@@ -240,7 +239,6 @@ def skill_policy_view(
     config_path: Path,
     *,
     change: ConfigurationChange | None = None,
-    installed: list[ManagedSkillView] | None = None,
 ) -> SkillPolicyView:
     return SkillPolicyView(
         config_path=str(config_path),
@@ -262,7 +260,6 @@ def skill_policy_view(
         paths=[item.model_dump(mode="json") for item in config.paths],
         max_depth=config.max_depth,
         max_directories=config.max_directories,
-        installed=installed,
         change=change,
     )
 
@@ -282,22 +279,26 @@ def skill_root_view(root: SkillRoot) -> SkillRootView:
     )
 
 
-def skill_catalog_view(directory: SkillManagementCatalog) -> SkillCatalogView:
+def skill_catalog_view(
+    roots: list[SkillRoot],
+    catalog: SkillCatalog,
+    *,
+    published: tuple[SkillMetadata, ...] = (),
+    installed: dict[Path, ManagedSkillRecord] | None = None,
+) -> SkillCatalogView:
+    installs = installed or {}
+    entries = {
+        Path(skill.location): skill_view(
+            skill, install=installs.get(Path(skill.location)), can_toggle=True
+        )
+        for skill in catalog.skills
+    }
+    for skill in published:
+        entries[Path(skill.location)] = skill_view(skill)
     return SkillCatalogView(
-        roots=[skill_root_view(root) for root in directory.roots],
-        skills=[
-            skill_view(
-                skill,
-                install=directory.installed.get(Path(skill.location))
-                if skill.source != "plugin"
-                else None,
-                can_toggle=directory.toggle_error(skill) is None,
-            )
-            for skill in sorted(
-                directory.entries.values(), key=lambda item: (item.name, item.location)
-            )
-        ],
-        diagnostics=[skill_diagnostic_view(item) for item in directory.diagnostics],
+        roots=[skill_root_view(root) for root in roots],
+        skills=sorted(entries.values(), key=lambda item: (item.name, item.location)),
+        diagnostics=[skill_diagnostic_view(item) for item in catalog.diagnostics],
     )
 
 

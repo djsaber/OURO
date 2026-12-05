@@ -77,7 +77,7 @@ class RuntimeConfigurationResolver:
     def __init__(self, root: str | Path | None = None) -> None:
         self._providers = ProviderConfigManager(root)
         self.root = self._providers.root
-        self.skills = SkillDirectory(self.root.expanduser().resolve(), Path.cwd().resolve())
+        self.skills = SkillDirectory(self.root.expanduser().resolve())
         self._prompts = PromptConfigManager(self.root)
         self.settings = RuntimeSettingsResolver(self.root)
 

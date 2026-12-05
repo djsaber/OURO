@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 
 from ouro.config.skills import (
@@ -35,42 +35,23 @@ class SkillDirectory:
     """The directory source bound to a local Host."""
 
     home: Path
-    cwd: Path
-    host_entries: tuple[SkillMetadata, ...] = ()
 
-    @classmethod
-    def bind(cls, home: Path, cwd: Path, initial: tuple[SkillMetadata, ...]) -> SkillDirectory:
-        source = cls(home, cwd, initial)
-        # A previously discovered document must not reappear if its root is later removed.
-        return replace(source, host_entries=source.external_entries())
-
-    def external_entries(self, roots: list[SkillRoot] | None = None) -> tuple[SkillMetadata, ...]:
-        if not self.host_entries:
-            return ()
-        if roots is None:
-            roots = default_skill_roots(home=self.home, cwd=self.cwd)
-        return tuple(
-            entry
-            for entry in self.host_entries
-            if not any(Path(entry.location).is_relative_to(root.path) for root in roots)
-        )
-
-    def __call__(self) -> tuple[SkillMetadata, ...]:
-        policy = SkillConfigManager(self.home).discovery()
-        roots, catalog = self.inspect(policy, include_disabled=False)
-        return (*self.external_entries(roots), *catalog.skills)
+    def __call__(self, workspace: str | None) -> tuple[SkillMetadata, ...]:
+        _, catalog = self.inspect(workspace, include_disabled=False)
+        return tuple(catalog.skills)
 
     def inspect(
-        self, policy: SkillDiscoveryConfig, *, include_disabled: bool, location: Path | None = None
+        self, workspace: str | Path | None, *, include_disabled: bool, location: Path | None = None
     ) -> tuple[list[SkillRoot], SkillCatalog]:
-        roots = default_skill_roots(home=self.home, cwd=self.cwd, config=policy)
+        policy = SkillConfigManager(self.home).discovery()
+        roots = default_skill_roots(home=self.home, cwd=workspace, config=policy)
         return roots, _scan(roots, policy, include_disabled, location)
 
 
 def discover_skill_catalog(
     *,
     home: str | Path | None = None,
-    cwd: str | Path | None = None,
+    cwd: str | Path | None = ".",
     user_home: str | Path | None = None,
     include_disabled: bool = False,
 ) -> SkillCatalog:
@@ -90,7 +71,7 @@ def discover_skill_catalog(
 def discover_available_skills(
     *,
     home: str | Path | None = None,
-    cwd: str | Path | None = None,
+    cwd: str | Path | None = ".",
     user_home: str | Path | None = None,
 ) -> list[SkillMetadata]:
     return discover_skill_catalog(home=home, cwd=cwd, user_home=user_home).skills
@@ -151,19 +132,22 @@ def _scan(
     return SkillCatalog(skills=skills, diagnostics=catalog.diagnostics)
 
 
-def native_skill_roots(home: Path, cwd: Path) -> dict[SkillInstallScope, Path]:
-    return {"workspace": cwd / ".ouro" / "skills", "user": home / "skills"}
+def native_skill_roots(home: Path, cwd: Path | None) -> dict[SkillInstallScope, Path]:
+    roots: dict[SkillInstallScope, Path] = {"user": home / "skills"}
+    if cwd is not None:
+        roots["workspace"] = cwd / ".ouro" / "skills"
+    return roots
 
 
 def default_skill_roots(
     *,
     home: str | Path | None = None,
-    cwd: str | Path | None = None,
+    cwd: str | Path | None = ".",
     user_home: str | Path | None = None,
     config: SkillDiscoveryConfig | None = None,
 ) -> list[SkillRoot]:
     ouro_home = _ouro_home(home)
-    workspace = Path(cwd).expanduser() if cwd is not None else Path.cwd()
+    workspace = Path(cwd).expanduser().resolve() if cwd is not None else None
     profile_home = (
         (Path(user_home) if user_home is not None else Path.home()).expanduser().resolve()
     )
@@ -180,24 +164,33 @@ def default_skill_roots(
     user_paths = {root.path for root in user_roots}
     user_paths.add((Path.home() / ".ouro" / "skills").resolve())
 
-    workspace_roots = [
-        _native_root(workspace / ".agents" / "skills", "workspace", "agents", config),
-        _native_root(workspace / ".claude" / "skills", "workspace", "claude", config),
-        _native_root(workspace / ".github" / "skills", "workspace", "github", config),
-        _native_root(workspace / ".codex" / "skills", "workspace", "codex", config),
-        _native_root(native["workspace"], "workspace", "ouro", config),
-    ]
+    workspace_roots = (
+        []
+        if workspace is None
+        else [
+            _native_root(workspace / ".agents" / "skills", "workspace", "agents", config),
+            _native_root(workspace / ".claude" / "skills", "workspace", "claude", config),
+            _native_root(workspace / ".github" / "skills", "workspace", "github", config),
+            _native_root(workspace / ".codex" / "skills", "workspace", "codex", config),
+            _native_root(native["workspace"], "workspace", "ouro", config),
+        ]
+    )
     # User directories retain their scope even when cwd exposes them as workspace roots.
     # This also keeps a custom OURO home from rediscovering ~/.ouro/skills.
     workspace_roots = [root for root in workspace_roots if root.path not in user_paths]
 
     for item in config.paths:
         base = workspace if item.source == "workspace" else ouro_home
+        if base is None:
+            continue
         path = Path(item.path).expanduser()
         if not path.is_absolute():
             path = base / path
+        path = path.resolve()
+        if item.source == "workspace" and not path.is_relative_to(base):
+            continue
         root = SkillRoot(
-            path.resolve(),
+            path,
             item.source,
             "configured",
             enabled=config.enabled and item.enabled,

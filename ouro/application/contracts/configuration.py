@@ -371,7 +371,6 @@ class SkillPolicyView(ApplicationDTO):
     paths: list[dict[str, str | bool]] = Field(default_factory=list)
     max_depth: int
     max_directories: int
-    installed: list[ManagedSkillView] | None = Field(default=None, exclude_if=lambda v: v is None)
     change: ConfigurationChange | None = None
 
 

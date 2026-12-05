@@ -227,7 +227,7 @@ class TuiController:
         self._selection_revision = 0
         self._session_archived = False
         self._initial_model: str | None = None
-        self._draft_workspace: str | None = None
+        self._workspace: str | None = None
         self._creating_session = False
         self._event_root_sessions: dict[str, str] = {}
         self._event_sink_registration: RuntimeEventSinkRegistration | None = None
@@ -252,9 +252,9 @@ class TuiController:
 
     @property
     def draft_workspace(self) -> str | None:
-        """Return the workspace staged for the next Session."""
+        """Return the selected Session or draft workspace."""
 
-        return self._draft_workspace
+        return self._workspace
 
     @property
     def draft_configuration(self) -> TuiDraftConfiguration:
@@ -281,7 +281,6 @@ class TuiController:
             except CallbackCancelled as exc:
                 await cast(LocalApplication, exc.result).close()
                 raise asyncio.CancelledError from None
-        read_skills = self._application.available_skills
         startup_configs = self._application.mcp.startup_configs
         if startup_configs:
             self._publish_lifecycle(
@@ -301,13 +300,13 @@ class TuiController:
         self._event_sink_registration = registration
         self._started = True
         runtime = self._application.runtime
-        self._draft_workspace = runtime.default_workspace
+        self._workspace = runtime.default_workspace
         if self._configuration is None and runtime.environment.home is not None:
             self._configuration = build_local_configuration(runtime.environment.home)
         models_task = asyncio.create_task(self.models())
         model_task = asyncio.create_task(self.default_model())
         usage_task = asyncio.create_task(self.usage_summary())
-        skills_task = asyncio.create_task(read_skills())
+        skills_task = asyncio.create_task(self._application.available_skills(self._workspace))
         tasks_task = asyncio.create_task(self.task_status())
         await asyncio.gather(
             models_task, model_task, usage_task, skills_task, tasks_task, return_exceptions=True
@@ -333,7 +332,9 @@ class TuiController:
         """Project current process-owned resources for a newly opened Host view."""
 
         models, usage, skills = await asyncio.gather(
-            self.models(), self.usage_summary(), self._services().available_skills()
+            self.models(),
+            self.usage_summary(),
+            self._services().available_skills(self._workspace),
         )
         status = await asyncio.to_thread(
             self._project_system_status, models, usage, self.mcp_servers(), skills
@@ -353,7 +354,7 @@ class TuiController:
             project_mcp_system_status(
                 project_usage_system_status(
                     TuiSystemStatus(
-                        workspace=self._draft_workspace or application.runtime.default_workspace,
+                        workspace=self._workspace,
                         model_names=tuple(
                             sorted(
                                 (model.display_name or model.model_id for model in models),
@@ -436,7 +437,7 @@ class TuiController:
 
     async def reference_files(self, paths: tuple[Path, ...]) -> tuple[InputFile, ...]:
         """Capture selected paths and their workspace without creating a Session."""
-        workspace = self._draft_workspace
+        workspace = self._workspace
         if self._session_id is not None:
             session = await asyncio.to_thread(self._services().sessions.view, self._session_id)
             workspace = session.workspace
@@ -554,7 +555,7 @@ class TuiController:
                 initial_reasoning_request=(self._reasoning_request if is_new_session else None),
                 approval_mode=self._approval_mode if is_new_session else None,
                 interaction_mode=self._interaction_mode if is_new_session else None,
-                workspace=self._draft_workspace if is_new_session else None,
+                workspace=self._workspace if is_new_session else None,
             )
 
             accepted = False
@@ -606,7 +607,7 @@ class TuiController:
                 description=skill.description,
                 location=skill.location,
             )
-            for skill in await self._services().available_skills()
+            for skill in await self._services().available_skills(self._workspace)
             if skill.user_invocation_error is None
         )
 
@@ -790,7 +791,7 @@ class TuiController:
         self._session_id = None
         self._source_history = None
         self._session_archived = False
-        self._draft_workspace = prepared.workspace
+        self._workspace = prepared.workspace
         self._initial_model = prepared.initial_model
         self._approval_mode = self._default_approval_mode
         self._interaction_mode = self._default_interaction_mode
@@ -800,11 +801,13 @@ class TuiController:
             self._interaction_mode = prepared.configuration.interaction_mode
             self._reasoning_request = prepared.configuration.reasoning
 
+    @publishes_status
     async def set_workspace(self, value: str) -> str:
         """Stage one existing directory for the next Session only."""
 
         if self._session_id is not None or self._creating_session:
             raise ValueError("Start a new conversation to choose a different workspace.")
+        revision = self._selection_revision
         normalized = value.strip()
         if not normalized:
             raise ValueError("Workspace path must not be empty")
@@ -820,7 +823,13 @@ class TuiController:
             return str(workspace)
 
         workspace = await asyncio.to_thread(resolve)
-        self._draft_workspace = workspace
+        if (
+            revision != self._selection_revision
+            or self._session_id is not None
+            or self._creating_session
+        ):
+            raise ValueError("The conversation changed before the workspace was selected.")
+        self._workspace = workspace
         return workspace
 
     async def _leaving_session_defaults(self) -> tuple[str | None, str | None]:
@@ -1569,8 +1578,7 @@ class TuiController:
         return await self._live_configuration().skill_catalog()
 
     async def skill_policy(self) -> SkillPolicyView:
-        configuration = self._require_configuration()
-        return await asyncio.to_thread(configuration.skill_discovery)
+        return await self._live_configuration().update_skill_discovery()
 
     @publishes_status
     async def update_skill_discovery(
@@ -1589,9 +1597,7 @@ class TuiController:
         self,
         draft: TuiSkillInstallConfiguration,
     ) -> SkillManagementView:
-        configuration = self._require_configuration()
-        return await asyncio.to_thread(
-            configuration.install_skills,
+        return await self._live_configuration().install_skills(
             draft.source,
             scope=draft.scope,
             selector=draft.selector,
@@ -1601,13 +1607,13 @@ class TuiController:
         )
 
     @publishes_status
-    async def set_skill_enabled(self, name: str, *, enabled: bool) -> SkillManagementView:
-        return await self._live_configuration().set_skill_enabled(name, enabled=enabled)
+    async def set_skill_enabled(self, location: str, *, enabled: bool) -> SkillManagementView:
+        return await self._live_configuration().set_skill_enabled(location, enabled=enabled)
 
     def _live_configuration(self) -> LiveConfigurationService:
         configuration = self._require_configuration()
         assert self._application is not None
-        return self._application.configuration_changes(configuration)
+        return self._application.configuration_changes(configuration, workspace=self._workspace)
 
     async def compaction_configuration(self) -> CompactionConfigView:
         configuration = self._require_configuration()
@@ -1785,7 +1791,7 @@ class TuiController:
             selector,
             argument,
             session_id=self._session_id,
-            workspace=self._draft_workspace or runtime.default_workspace,
+            workspace=self._workspace or runtime.default_workspace,
             initial_model=self._initial_model,
             reasoning_request=self._reasoning_request,
             approval_mode=self._approval_mode,
@@ -2046,6 +2052,7 @@ class TuiController:
         self._selection_revision += 1
         self._creating_session = False
         self._session_id = observation.control_session.session_id
+        self._workspace = observation.control_session.workspace
         self._source_history = source_history
         self._session_archived = observation.control_session.archived
         self._initial_model = None

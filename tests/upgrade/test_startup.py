@@ -147,9 +147,9 @@ async def test_recovery_waits_for_readers_and_keeps_surface_until_runtime_ready(
     skills = application.runtime.available_skills
     tasks = controller.task_status
 
-    async def read_skills():
+    async def read_skills(workspace):
         skills_read.set()
-        return await skills()
+        return await skills(workspace)
 
     async def read_tasks():
         tasks_read.set()

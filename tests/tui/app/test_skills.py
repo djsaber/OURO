@@ -187,7 +187,7 @@ async def test_skill_directory_sources_use_shared_menu_and_persist_toggles(tmp_p
             description="skill source update",
         )
 
-        policy = build_local_configuration(tmp_path).skill_policy()
+        policy = build_local_configuration(tmp_path).skill_discovery()
         assert policy.disabled_sources == ["ouro.user"]
         assert await app._controller.skill_invocation_options() == ()
         assert (
@@ -211,7 +211,7 @@ async def test_skill_directory_sources_use_shared_menu_and_persist_toggles(tmp_p
             description="skill discovery update",
         )
 
-        policy = build_local_configuration(tmp_path).skill_policy()
+        policy = build_local_configuration(tmp_path).skill_discovery()
         assert policy.enabled is False
         assert policy.disabled_sources == ["ouro.user"]
         assert (

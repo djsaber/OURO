@@ -9,7 +9,6 @@ from ouro.application.configuration.views import (
     configuration_change,
     endpoint_catalog_view,
     endpoint_view,
-    managed_skill_view,
     mcp_server_view,
     permission_view,
     provider_template_view,
@@ -32,7 +31,6 @@ from ouro.application.contracts.configuration import (
     ConfigurationChange,
     ConfigurationOverview,
     LoadedSkillView,
-    ManagedSkillView,
     MCPConfigCatalogView,
     MCPConnectionCheckView,
     MCPServerConfigInput,
@@ -87,7 +85,7 @@ from ouro.config.provider_models import (
     ProviderTemplateOptions,
     ProviderWriteOptions,
 )
-from ouro.config.skills import SkillInstallScope
+from ouro.config.skills import SkillConfigManager, SkillInstallScope
 from ouro.core.agents import ExecutionMode
 from ouro.core.compaction import CompactionPolicy
 from ouro.core.context import compose_system_prompt
@@ -106,7 +104,6 @@ from ouro.mcp import (
 from ouro.prompts import render_agent_skills_catalog
 from ouro.skills import (
     SkillManager,
-    SkillMetadata,
     default_skill_roots,
     load_skill_from_metadata,
 )
@@ -155,7 +152,7 @@ class ConfigurationFacade:
             run_budget=self.run_budget_config(),
             agents=self.agent_runtime_config(),
             compaction=self.compaction_config(),
-            skills=self.skill_policy(),
+            skills=self.skill_discovery(),
             mcp=self.mcp_catalog(),
         )
 
@@ -845,36 +842,14 @@ class ConfigurationFacade:
         except ValueError as exc:
             raise ConfigError(f"invalid compaction reasoning override: {exc}") from exc
 
-    def skill_policy(
-        self,
-        *,
-        change: ConfigurationChange | None = None,
-    ) -> SkillPolicyView:
-        config = self.skills.config
-        discovery, records = config.discovery_and_installs()
-        return skill_policy_view(
-            discovery,
-            config.config_path,
-            change=change,
-            installed=[managed_skill_view(record) for record in records.installed.values()],
-        )
-
     def skill_discovery(self) -> SkillPolicyView:
-        config = self.skills.config
-        return skill_policy_view(config.discovery(), config.config_path)
+        return skill_discovery_policy(self.skills.config)
 
-    def skill_installations(self) -> list[ManagedSkillView]:
-        return [
-            managed_skill_view(record)
-            for record in self.skills.config.installs().installed.values()
-        ]
-
-    def skill_catalog(
-        self, *, include_disabled: bool = False, additional: tuple[SkillMetadata, ...] = ()
-    ) -> SkillCatalogView:
-        return skill_catalog_view(
-            self.skills.inspect(include_disabled=include_disabled, additional=additional)
+    def skill_catalog(self, *, include_disabled: bool = False) -> SkillCatalogView:
+        roots, catalog = self.skills.directory.inspect(
+            self.skills.cwd, include_disabled=include_disabled
         )
+        return skill_catalog_view(roots, catalog, installed=self.skills.installations())
 
     def skill_roots(self) -> list[SkillRootView]:
         return [
@@ -933,12 +908,8 @@ class ConfigurationFacade:
     def remove_skill(self, name: str, *, force: bool = False) -> SkillManagementView:
         return skill_management_view(self.skills.remove(name, force=force))
 
-    def set_skill_enabled(
-        self, name: str, *, enabled: bool, additional: tuple[SkillMetadata, ...] = ()
-    ) -> SkillManagementView:
-        return skill_management_view(
-            self.skills.set_enabled(name, enabled=enabled, additional=additional)
-        )
+    def set_skill_enabled(self, name: str, *, enabled: bool) -> SkillManagementView:
+        return skill_management_view(self.skills.set_enabled(name, enabled=enabled))
 
     def update_skill_discovery(
         self,
@@ -946,11 +917,8 @@ class ConfigurationFacade:
         enabled: bool | None = None,
         source_updates: Mapping[str, bool] | None = None,
     ) -> SkillPolicyView:
-        saved = self.skills.config.update_discovery(enabled=enabled, source_updates=source_updates)
-        return skill_policy_view(
-            saved,
-            self.skills.config.config_path,
-            change=configuration_change("skills", "discovery_updated", "next_request"),
+        return skill_discovery_policy(
+            self.skills.config, enabled=enabled, source_updates=source_updates
         )
 
     def _require_provider(self, provider_id: str) -> ProviderConfig:
@@ -958,6 +926,22 @@ class ConfigurationFacade:
         if provider is None:
             raise ConfigError(f"provider not found: {provider_id}")
         return provider
+
+
+def skill_discovery_policy(
+    config: SkillConfigManager,
+    *,
+    enabled: bool | None = None,
+    source_updates: Mapping[str, bool] | None = None,
+) -> SkillPolicyView:
+    if enabled is None and not source_updates:
+        return skill_policy_view(config.discovery(), config.config_path)
+    saved = config.update_discovery(enabled=enabled, source_updates=source_updates)
+    return skill_policy_view(
+        saved,
+        config.config_path,
+        change=configuration_change("skills", "discovery_updated", "next_request"),
+    )
 
 
 def _provider_write_options(

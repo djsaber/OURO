@@ -39,7 +39,7 @@ async def test_configuration_compensates_failed_activation_without_a_host(
         configuration,
         mcp_edit_lock=asyncio.Lock(),
         reconcile_mcp=reconcile,
-        available_skills=AsyncMock(return_value=()),
+        published_skills=AsyncMock(return_value=()),
     )
 
     with pytest.raises(RuntimeError, match="activation failed"):
@@ -84,7 +84,7 @@ async def test_failed_mcp_activation_preserves_another_writers_save(
         configuration,
         mcp_edit_lock=asyncio.Lock(),
         reconcile_mcp=reconcile,
-        available_skills=AsyncMock(),
+        published_skills=AsyncMock(),
     )
     saving = asyncio.create_task(
         service.save_mcp_configuration(
@@ -158,7 +158,7 @@ async def test_live_mcp_edits_settle_with_their_runtime(tmp_path, monkeypatch, c
         await app.close()
 
 
-async def test_skill_catalog_keeps_the_workspace_bound_at_assembly(tmp_path, monkeypatch):
+async def test_live_skill_catalog_uses_the_selected_workspace(tmp_path, monkeypatch):
     workspace, home = tmp_path / "workspace", tmp_path / "home"
     write_echo_skill(workspace / ".agents" / "skills")
     monkeypatch.chdir(workspace)
@@ -166,10 +166,12 @@ async def test_skill_catalog_keeps_the_workspace_bound_at_assembly(tmp_path, mon
     config.set_skill_enabled("echo", enabled=False)
     async with LocalApplication.build(home) as app:
         monkeypatch.chdir(tmp_path)
-        await app.configuration_changes(config).set_skill_enabled("echo", enabled=True)
+        await app.configuration_changes(config, workspace=str(workspace)).set_skill_enabled(
+            str(workspace / ".agents" / "skills" / "echo" / "SKILL.md"), enabled=True
+        )
 
         assert [entry.name for entry in config.skill_catalog().skills] == ["echo"]
-        assert "echo" in {entry.name for entry in await app.available_skills()}
+        assert "echo" in {entry.name for entry in await app.available_skills(str(workspace))}
 
 
 @pytest.mark.parametrize("use_default", [False, True])
@@ -180,7 +182,7 @@ async def test_compaction_adapter_failure_preserves_persisted_configuration(tmp_
         configuration,
         mcp_edit_lock=asyncio.Lock(),
         reconcile_mcp=AsyncMock(),
-        available_skills=AsyncMock(return_value=()),
+        published_skills=AsyncMock(return_value=()),
     )
     model = available_model(ModelMetadata(model_id="summary", provider_id="faux"))
     models = Mock(spec=RuntimeAdapterCatalog)

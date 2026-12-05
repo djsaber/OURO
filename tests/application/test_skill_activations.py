@@ -28,7 +28,7 @@ from ouro.core.provider import ModelMetadata, ProviderStreamEvent
 from ouro.local_application import LocalApplication
 from ouro.local_configuration import RuntimeConfigurationResolver, build_local_configuration
 from ouro.sessions.backends.files.store import LocalSessionStore
-from ouro.skills import SkillLoader, SkillManager
+from ouro.skills import SkillDirectory, SkillLoader, SkillManager
 from ouro.skills.models import skills_by_location
 from ouro.tools import Tool, ToolDefinition, ToolRegistry, ToolResult
 from tests.plugins.test_plugin_system import _write_native_plugin
@@ -285,7 +285,7 @@ async def test_model_request_after_install_tool_sees_the_new_skill(tmp_path):
 
 
 async def test_embedded_host_selects_a_literal_name_and_publishes_one_entry_per_location(tmp_path):
-    folder = tmp_path / "external" / "team"
+    folder = tmp_path / "skills" / "team"
     _write_skill(folder, name="SKILL.md", body="Team instructions.")
     skill = _metadata(folder)
     previous = skill.model_copy(update={"name": "outdated"})
@@ -320,7 +320,7 @@ async def test_same_named_installs_reach_the_model_and_activate_by_location(tmp_
         documents[str(manifest)] = (source / folder / "SKILL.md").read_text(encoding="utf-8")
 
     provider = CapturingProvider()
-    runtime = _runtime(home, provider, ())
+    runtime = _runtime(home, provider, (), skill_catalog_resolver=SkillDirectory(home))
     configuration = build_local_configuration(home)
     team, personal = tuple(Path(path) for path in documents)
     async with LocalApplication.from_runtime(runtime, home=home) as app:

@@ -238,7 +238,9 @@ class InputAdmissionService:
         *,
         harness: HarnessCallSnapshot | None = None,
     ) -> QueuedInput:
-        item = await self.materialize(incoming, run.history_epoch, catalog)
+        item = await self.materialize(
+            incoming, run.history_epoch, catalog, workspace=session.workspace
+        )
         await self.evaluate_policies(
             session=session, run=run, inputs=[item], harness=harness, catalog=catalog
         )
@@ -255,16 +257,24 @@ class InputAdmissionService:
         )
 
     async def materialize(
-        self, incoming: IncomingRunInput, history_epoch: int, catalog: RuntimeCapabilities | None
+        self,
+        incoming: IncomingRunInput,
+        history_epoch: int,
+        catalog: RuntimeCapabilities | None,
+        *,
+        workspace: str | None,
     ) -> QueuedInput:
+        if not incoming.skills:
+            return incoming.materialize(history_epoch)
+
         def capture() -> QueuedInput:
-            entries = self.host.skill_entries(catalog.skills if catalog is not None else ())
+            entries = self.host.skill_entries(
+                workspace, catalog.skills if catalog is not None else ()
+            )
             skills = tuple(resolve_user_activation(entries, ref) for ref in incoming.skills)
             return incoming.materialize(history_epoch, skills=skills)
 
-        return (
-            await run_blocking(capture) if incoming.skills else incoming.materialize(history_epoch)
-        )
+        return await run_blocking(capture)
 
     async def _accept_existing(
         self, snapshot: RuntimeSessionSnapshot, active: RunRecord | None, request: UserInputRequest

@@ -25,7 +25,7 @@ from ouro.core.tools import ToolSource
 from ouro.local_application import LocalApplication
 from ouro.providers import FauxProvider
 from ouro.sessions.backends.files.store import LocalSessionStore
-from ouro.skills import SkillMetadata
+from ouro.skills import SkillDirectory, SkillMetadata
 from ouro.tools import (
     Tool,
     ToolDefinition,
@@ -151,6 +151,7 @@ def _application(
         ),
         tools=ToolRegistry(),
         skills=skills,
+        skill_catalog_resolver=None if skills else SkillDirectory(tmp_path),
         default_workspace=tmp_path,
         environment=RuntimeEnvironment.local(tmp_path),
     )

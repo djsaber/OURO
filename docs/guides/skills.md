@@ -34,7 +34,7 @@ workspace 外继续搜索。该机制只接受 `AGENTS.md`，不会把产品私�
 生命周期的 `MEMORY.md`、`SYSTEM.md`、`SKILL.md` 当作别名。Agent Context 将这些规则和运行环境信息依次追加到当前请求的系统提示词。
 
 Skills 使用标准 `SKILL.md` YAML frontmatter。用户级原生目录是 `OURO_HOME/skills`，工作区原生目录是
-`./.ouro/skills`；也可扫描 `.agents`、`.claude`、`.github`、`.copilot` 和 `.codex` 的 Skills 目录。
+`<会话工作区>/.ouro/skills`。把含有 `SKILL.md` 的包放进该目录，下次打开 `@skill` 或发送请求即可使用。OURO 也可扫描 `.agents`、`.claude`、`.github`、`.copilot` 和 `.codex` 的 Skills 目录。
 `--home` 优先于环境变量 `OURO_HOME`，默认目录为 `<user-home>/.ouro`。自定义 home 只切换 OURO 的
 用户技能目录；Codex、Claude 等仍从系统用户主目录下的各自目录发现。默认 OURO 用户目录不会因启动目录
 恰好是系统用户主目录而作为工作区来源加载。同一路径同时属于用户目录和工作区候选目录时，保留用户作用域。
@@ -56,9 +56,9 @@ TUI 的 `Actions > Skill sources` 提供相同的总开关与逐源开关，并�
 不受目录发现源开关影响。格式错误会产生明确诊断，OURO 不会猜测或修复无效 frontmatter。
 
 TUI 中按 `Ctrl+S` 或在 Actions 选择 `Manage skills` 浏览技能。列表按来源连续排列，右侧只显示来源，
-禁用技能低亮显示且仍可进入。普通技能详情展示介绍和 `SKILL.md` 完整路径。当前配置可管理的包提供启停操作，仅由独立运行目录提供的包可查看详情。
+禁用技能低亮显示且仍可进入。普通技能详情展示介绍和 `SKILL.md` 完整路径。点击同名技能时，启停操作只作用于所选的文档路径。切换或恢复会话后，列表随会话的工作区切换，用户技能和活动插件的技能继续可用。
 插件技能点击后进入所属插件页，由插件统一管理。Actions 中的 `+ skill` 打开安装页，Source 可输入本地路径或
-`github:owner/repo`，编辑时显示输入示例。
+`github:owner/repo`，选择 workspace 作用域会安装到当前会话或草稿的工作区。
 
 在 TUI 输入框首位输入 `@skill ` 选择技能：↑/↓ 移动，Space 多选，Enter 将所选技能加入输入框，Esc 取消。菜单顶部常驻技能标题，右侧以低亮度 `[x]` 显示已选数量。技能显示为独立的 `@名称` 元素，可与 `@file` 文件引用一起编辑、删除和撤销。随后输入任务并发送，所有引用随同一条输入提交。
 

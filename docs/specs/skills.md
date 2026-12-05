@@ -38,9 +38,11 @@ Python 调用方通过 `SkillManager.catalog(path=...)` 取得目录条目与加
 不作为 workspace 来源扫描。关闭用户来源或切换 OURO home 后，这些目录也不会通过工作区扫描重新进入目录。
 路径比较使用规范化绝对路径。
 
-本地配置和运行实例在装配时绑定工作区。嵌入 Host 可提供静态技能条目或按次读取的 `skill_catalog_resolver`。显式 resolver 提供当前条目。使用默认目录来源时，初始配置根内的文档始终从磁盘发现。根外的 Host 静态条目可以参与选择；若其位置随后划入配置根，后续菜单和模型请求使用目录中的文档及其启停状态。
-显式 `skills.paths` 按各自的 `source` 归入 user 或 workspace。
-两种作用域的相对路径分别以 `OURO_HOME` 和绑定的工作区为基准，绝对路径直接使用。
+模型请求和显式技能引用按所属会话的工作区发现项目技能。TUI 的技能选择、管理与项目安装使用同一工作区。新会话使用草稿选定的工作区，恢复会话使用已保存的工作区。没有工作区时只发现用户目录。离线 CLI 以执行命令的当前目录作为工作区。
+
+嵌入 Host 在构造 `RuntimeService` 时通过 `skills` 提供静态条目，或提供 `skill_catalog_resolver(workspace)` 按工作区返回条目元组。使用 OURO 目录策略的接入方传入 `skill_catalog_resolver=SkillDirectory(home)`。`LocalApplication.from_runtime` 保留接入方指定的来源，活动插件贡献在查询时按文档位置合并。接入方自行提供的条目由接入方管理。
+
+`skills.paths` 中用户路径相对于 `OURO_HOME` 解析，也可指定共享目录的绝对路径。工作区路径相对于会话工作区解析，只有位于该工作区内的配置路径才参与本次发现。
 
 固定目录来源同时记录 Host origin 与 scope，并使用 `<origin>.<scope>` 稳定 id。当前 id 为：
 
@@ -53,8 +55,7 @@ Python 调用方通过 `SkillManager.catalog(path=...)` 取得目录条目与加
 `enabled`，默认同样为 true。启停和来源变更在配置写入成功后完成。下一次目录查询、显式输入受理或模型请求读取当时的配置。
 `scan_*` 粗粒度字段无效；来源开关必须使用稳定 source id，避免一个配置同时改变多个 scope。
 
-查询或保存发现策略只解释发现字段，保留原始安装记录。`ouro config skills --json` 另行读取安装明细以填充
-`installed`。安装记录无法解析时，命令仍返回发现策略，并在标准错误中报告原因，此时 JSON 省略 `installed`。
+查询或保存发现策略只解释发现字段。`ouro config skills --json` 返回加载策略。安装来源由 `ouro skills list --all --json` 按当前目录中的技能列出，更新命令使用目标包的安装记录。
 
 插件 Skill 由启用插件的 Generation 提供，与同代的其他贡献一同发布和撤销。插件授权、依赖和发布规则见[插件系统规格](plugins.md)。
 
@@ -79,7 +80,7 @@ Extension Catalog 提供当前插件贡献。模型请求使用本轮租约中�
 - 安装、更新和移除只解析和写入安装来源记录。扫描深度等发现配置错误不会阻塞这些操作。可用性取决于现有位置开关或名称默认值，未配置时默认启用。更新包内容或展示名会保留按位置保存的禁用选择。
 - `ouro skills validate` 是目录发现的排错入口。JSON 中的 `valid` 表示选定范围至少有一个可编目包且扫描完整、没有加载错误。
 - show、update、remove 和 enable/disable 接受列出的 `SKILL.md` 路径，也接受操作范围内无歧义的技能名。update 在当前安装根已登记的目标中解释名称；remove 另外考虑这些根下可删除的原生包。发现策略与安装记录使用同一个 JSON 文件，目录发现只解释根、扫描限制和启用策略。安装记录和单包开关按本机路径比较，Windows 上等价的大小写和分隔符拼写指向同一包。单包开关取 `skills.enabled_by_location` 的位置值，未指定位置值时按 `skills.disabled` 中的名称决定默认值。
-- 实时管理按当前目录解释名称。`can_toggle` 表示包由当前配置发现，或在当前用户根、工作区根有安装记录。共享 `OURO_HOME` 的其他工作区保有各自的安装记录。仅由独立运行目录提供的包可查看详情，插件包通过所属插件管理。
+- 实时管理用选中条目的文档位置修改开关。本地目录提供的条目可以单独启停，插件技能通过所属插件管理。CLI 仅提供名称时，在本次操作的候选范围内选择。例如，普通移除只会选择已登记的包，`--force` 可以移除未登记的原生包。多个同名包中只有一个需要更改启停状态时，命令只改该包。多个候选都符合条件时，命令列出文档路径供选择。
 - `show` 按发现范围选择文档。详情中的安装信息只关联该目标。按位置查看和启停沿用目录扫描的深度、数量与来源规则，只解析匹配位置的文件头。其他目标的无效安装记录不影响这两种操作。
 
 ## Prompt 注入
@@ -132,7 +133,7 @@ Python Host 通过 `skill_invocations` 传入 `ouro.core.input_content.InputSkil
 
 技能列表按来源排序，同来源连续展示，不增加分组标题；插件贡献技能连续排列并标明所属插件。
 列表不显示启停标签，禁用技能以低亮文字展示并保持可选。普通技能详情的简介栏展示 description，空一行后展示完整源文件路径，长路径自动换行；选项栏仅提供启停操作。
-打开管理列表时，每个独立绑定的来源只读取一次。配置与运行实例共享本地目录时，一次扫描同时提供启用项和禁用项。
+打开管理列表时，一次工作区目录扫描同时提供启用项和禁用项。
 进入普通技能详情直接使用选中条目的简介和路径。插件技能进入所属插件详情。
 启停成功后，当前详情及父列表显示已保存的状态。返回列表时重新读取目录，反映其间的文件或插件变化。
 TUI 不提供技能检查操作。安装入口使用 `+ skill`，集合中的包可按名称或来源内的 `SKILL.md` 路径选择。
@@ -146,3 +147,4 @@ TUI 不提供技能检查操作。安装入口使用 `+ skill`，集合中的包
 - `tests/plugins/test_plugin_system.py`
 - `tests/application/test_data_transfer.py`
 - `tests/tui/app/test_skills.py`
+- `tests/tui/test_controller.py::test_workspace_skills_follow_drafts_selected_and_restored_sessions`

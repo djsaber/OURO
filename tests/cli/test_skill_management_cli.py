@@ -74,7 +74,34 @@ def test_skill_management_cli_lifecycle(tmp_path, monkeypatch, capsys) -> None:
     assert not (workspace / ".ouro" / "skills" / "writer").exists()
 
 
-def test_selected_document_can_be_read_and_toggled_with_unrelated_invalid_install(tmp_path, capsys):
+def test_name_only_commands_choose_among_actionable_packages(tmp_path, capsys):
+    home, collection = tmp_path / "home", tmp_path / "collection"
+    for folder in ("one", "two"):
+        _write_skill(collection / folder, "review", folder)
+
+    def run(*args):
+        assert main(["skills", *args, "--home", str(home), "--json"]) == 0
+        return json.loads(capsys.readouterr().out)
+
+    first = run("install", str(collection), "--skill", "one/SKILL.md")["skills"][0]["target"]
+    second = run("install", str(collection), "--skill", "review")["skills"][0]["target"]
+    one, two = (Path(target) / "SKILL.md" for target in (first, second))
+    assert two.parent.name == "two"
+    assert main(["skills", "disable", "review", "--home", str(home), "--json"]) == 1
+    error = json.loads(capsys.readouterr().out)["error"]
+    assert str(one) in error and str(two) in error
+    run("disable", str(one))
+    assert run("disable", "review")["skills"][0]["target"] == second
+    run("remove", str(two))
+    _write_skill(two.parent, "review", "Manually installed")
+    assert run("remove", "review")["skills"][0]["target"] == first
+    assert two.is_file() and not one.exists()
+
+
+def test_selected_document_can_be_read_and_toggled_with_unrelated_invalid_install(
+    tmp_path, capsys, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
     home = tmp_path / "home"
 
     def run(command, location):
@@ -95,7 +122,7 @@ def test_selected_document_can_be_read_and_toggled_with_unrelated_invalid_instal
 
     shown = run("show", team)["skill"]
     assert (shown["description"], shown["source"]) == ("team", "workspace")
-    assert run("disable", team)["skills"][0]["scope"] == "user"
+    assert run("disable", team)["skills"][0]["scope"] == "workspace"
     assert run("show", team)["skill"]["enabled"] is False
     assert run("show", personal)["skill"]["enabled"] is True
     run("enable", team)

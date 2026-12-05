@@ -84,7 +84,6 @@ from ouro.sessions.backends.sqlite.store import SQLiteSessionStore
 from ouro.sessions.portable import SessionTransferStore
 from ouro.skills import SkillMetadata
 from ouro.skills.context import SkillDirectory
-from ouro.skills.models import skills_by_location
 from ouro.tools import ToolRegistry, builtin_tools
 
 if TYPE_CHECKING:
@@ -186,28 +185,23 @@ class LocalApplication:
     def startup_report(self) -> ApplicationStartupReport:
         return self._startup_report
 
-    def configuration_changes(self, configuration: ConfigurationFacade) -> LiveConfigurationService:
-        local = self.runtime.skill_source
-        additional = self.runtime.available_skills
-        if isinstance(local, SkillDirectory) and (
-            local.home == configuration.skills.home and local.cwd == configuration.skills.cwd
-        ):
-            additional = (
-                partial(self._external_skills, local)
-                if local.host_entries
-                else self.runtime.published_plugin_skills
-            )
+    def configuration_changes(
+        self, configuration: ConfigurationFacade, *, workspace: str | None = None
+    ) -> LiveConfigurationService:
+        source = self.runtime.skill_source
+        directory = source if isinstance(source, SkillDirectory) else None
         return LiveConfigurationService(
             configuration,
             mcp_edit_lock=self._mcp_edit_lock,
             reconcile_mcp=self.mcp.reconcile_config,
-            available_skills=additional,
+            directory=directory,
+            workspace=workspace,
+            published_skills=(
+                self.runtime.published_plugin_skills
+                if directory is not None
+                else partial(self.runtime.available_skills, workspace)
+            ),
         )
-
-    async def _external_skills(self, directory: SkillDirectory) -> tuple[SkillMetadata, ...]:
-        plugins = await self.runtime.published_plugin_skills()
-        external = await asyncio.to_thread(directory.external_entries)
-        return (*skills_by_location(external).values(), *plugins)
 
     def transfer_data(self, request: DataTransferRequest) -> DataTransferResult:
         return self._data_transfer_service().transfer(request)
@@ -273,9 +267,6 @@ class LocalApplication:
         if configured_home is None:
             raise OuroError("runtime has no configured deployment home")
         ensure_home_available(configured_home)
-        source = runtime.skill_source
-        if not callable(source):
-            source = SkillDirectory.bind(configured_home, Path.cwd(), source)
         plugin_runtime, plugins = _build_local_plugin_runtime(
             configured_home,
             registries=runtime.registries,
@@ -303,7 +294,6 @@ class LocalApplication:
             catalog=plugin_runtime,
             agent_definitions=agent_definitions,
             agent_controls=agents,
-            skill_source=source,
         )
         plugin_runtime.bind_model_generation(
             ModelGenerationService(
@@ -413,13 +403,15 @@ class LocalApplication:
     async def refresh_mcp_server_tools(self, server_id: str) -> MCPRuntimeServerView:
         return _mcp_runtime_server_view(await self.mcp.refresh_server_tools(server_id))
 
-    async def available_skills(self) -> tuple[SkillMetadata, ...]:
+    async def available_skills(self, workspace: str | None = None) -> tuple[SkillMetadata, ...]:
         """Read current directory skills together with active plugin contributions."""
 
-        return await self.runtime.available_skills()
+        return await self.runtime.available_skills(workspace)
 
-    async def skill_catalog(self, configuration: ConfigurationFacade) -> SkillCatalogView:
-        return await self.configuration_changes(configuration).skill_catalog()
+    async def skill_catalog(
+        self, configuration: ConfigurationFacade, *, workspace: str | None = None
+    ) -> SkillCatalogView:
+        return await self.configuration_changes(configuration, workspace=workspace).skill_catalog()
 
     async def close(self) -> None:
         self._closed = True

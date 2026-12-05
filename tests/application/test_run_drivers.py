@@ -560,7 +560,7 @@ async def test_programmatic_tool_wait_preserves_driver_provenance_without_model_
     store.initialize()
     calls = []
 
-    def reject_skill_scan():
+    def reject_skill_scan(workspace):
         pytest.fail("A tool-only decision scanned the skill directory")
 
     runtime, plugins, service = host(

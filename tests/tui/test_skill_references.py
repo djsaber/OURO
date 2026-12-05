@@ -95,9 +95,9 @@ async def test_skill_menu_discovers_external_install_and_filters_without_rescann
         read_directory = SkillDirectory.__call__
         reads = []
 
-        def discover(directory):
+        def discover(directory, workspace):
             reads.append(True)
-            return read_directory(directory)
+            return read_directory(directory, workspace)
 
         monkeypatch.setattr(SkillDirectory, "__call__", discover)
         composer = app.query_one(Composer)
@@ -131,10 +131,10 @@ async def test_skill_menu_loading_keeps_composer_responsive_and_discards_closed_
         started = threading.Event()
         release = threading.Event()
 
-        def delayed_discovery(directory):
+        def delayed_discovery(directory, workspace):
             started.set()
             assert release.wait(timeout=10)
-            return read_directory(directory)
+            return read_directory(directory, workspace)
 
         monkeypatch.setattr(SkillDirectory, "__call__", delayed_discovery)
         try:

@@ -54,7 +54,7 @@ def test_discovery_and_install_management_use_independent_sources(tmp_path):
     manager.config.config_path.write_text(
         json.dumps({"skills": {"installed": {"broken": {}}}}), encoding="utf-8"
     )
-    assert [item.location for item in manager.directory()] == [str(external / "SKILL.md")]
+    assert [item.location for item in manager.catalog().skills] == [str(external / "SKILL.md")]
 
 
 def test_install_operations_only_require_valid_provenance(tmp_path):
@@ -402,7 +402,7 @@ def test_management_uses_the_same_path_for_policy_provenance_and_removal(tmp_pat
     assert listed.managed and listed.can_toggle and not listed.enabled
     assert listed == facade.skill("review").skill
     assert facade.remove_skill(str(location)).skills[0].name == "review"
-    assert not location.exists() and not facade.skill_policy().installed
+    assert not location.exists() and not facade.skills.config.installs().installed
 
 
 def test_linked_install_target_preserves_its_sibling(tmp_path):

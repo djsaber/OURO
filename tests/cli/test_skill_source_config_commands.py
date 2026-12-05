@@ -85,10 +85,7 @@ def test_source_switch_preserves_install_records_even_when_unreadable(tmp_path, 
         output = capsys.readouterr()
         view = json.loads(output.out)["skills"]
         assert view["disabled_sources"] == ["codex.user"]
-        if "unrelated" in installed:
-            assert "installed" not in view and "unrelated" in output.err
-        else:
-            assert view["installed"][0]["name"] == "review"
+        assert "installed" not in view and not output.err
         saved = json.loads(config_path.read_text(encoding="utf-8"))["skills"]
         assert saved["installed"] == installed and saved["disabled_sources"] == ["codex.user"]
 

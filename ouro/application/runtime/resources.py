@@ -37,7 +37,7 @@ if TYPE_CHECKING:
     from ouro.application.tool_calls import ToolCallCoordinator
 
 
-type SkillCatalogResolver = Callable[[], tuple[SkillMetadata, ...]]
+type SkillCatalogResolver = Callable[[str | None], tuple[SkillMetadata, ...]]
 
 
 @dataclass(slots=True)
@@ -49,9 +49,11 @@ class RuntimeHostBindings:
     agents: AgentService | None = None
     skill_source: tuple[SkillMetadata, ...] | SkillCatalogResolver = ()
 
-    def skill_entries(self, plugin_skills: tuple[SkillMetadata, ...]) -> dict[Path, SkillMetadata]:
+    def skill_entries(
+        self, workspace: str | None, plugin_skills: tuple[SkillMetadata, ...]
+    ) -> dict[Path, SkillMetadata]:
         source = self.skill_source
-        local = source() if callable(source) else source
+        local = source(workspace) if callable(source) else source
         return skills_by_location((*local, *plugin_skills))
 
     async def synchronize(self) -> None:

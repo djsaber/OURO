@@ -20,8 +20,14 @@ def resolve_user_activation(
     if request.location is not None:
         metadata = by_location.get(Path(request.location))
     else:
+        matches = [skill for skill in by_location.values() if skill.name == request.name]
+        invocable = [skill for skill in matches if skill.user_invocation_error is None]
         try:
-            metadata = select_skill_by_name(by_location.values(), request.name)
+            metadata = (
+                select_skill_by_name(invocable, request.name)
+                if invocable
+                else next(iter(matches), None)
+            )
         except SkillManagementError as exc:
             raise SkillActivationError("ambiguous_skill", request.name, str(exc)) from exc
     if metadata is None:

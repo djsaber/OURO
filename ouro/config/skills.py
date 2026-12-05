@@ -169,10 +169,6 @@ class SkillConfigManager:
         self.root = self._file.root
         self.config_path = self._file.path
 
-    def discovery_and_installs(self) -> tuple[SkillDiscoveryConfig, SkillInstallRecords]:
-        _, section = self._read_skills()
-        return SkillDiscoveryConfig.from_section(section), self._install_records(section)
-
     def discovery(self) -> SkillDiscoveryConfig:
         _, section = self._read_skills()
         return SkillDiscoveryConfig.from_section(section)

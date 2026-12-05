@@ -18,6 +18,7 @@ from ouro.core.billing import UsageFilter
 from ouro.core.compaction import CompactionRecord
 from ouro.core.errors import ConfigError
 from ouro.core.events import EventRecord
+from ouro.core.input_content import InputSkillReference
 from ouro.core.provider import ModelMetadata, ProviderStreamEvent
 from ouro.core.reasoning import ReasoningCapability, ReasoningRequest
 from ouro.core.session_controls import AttributedSessionInput, AttributedSessionInputBatch
@@ -29,7 +30,7 @@ from ouro.local_configuration import build_local_configuration
 from ouro.mcp import MCPServerConfigUpdate
 from ouro.providers import FauxProvider
 from ouro.sessions.backends.files.store import LocalSessionStore
-from ouro.skills import SkillMetadata, discover_skill_catalog
+from ouro.skills import SkillDirectory
 from ouro.skills import loader as skill_loader
 from ouro.tools import Tool, ToolDefinition, ToolRegistry, ToolResult, builtin_tools
 from ouro.tui.controller import TuiController
@@ -42,6 +43,7 @@ from ouro.tui.view_models import (
     TuiMCPServerConfiguration,
     TuiPluginInstallConfiguration,
     TuiProviderConfiguration,
+    TuiSkillInstallConfiguration,
     TuiSystemStatus,
     TuiToolExecutionConfiguration,
 )
@@ -117,6 +119,7 @@ def _reasoning_application(tmp_path: Path) -> LocalApplication:
             ),
         ),
         tools=tools,
+        skill_catalog_resolver=SkillDirectory(tmp_path),
         default_workspace=tmp_path,
         environment=RuntimeEnvironment.local(tmp_path),
     )
@@ -644,15 +647,8 @@ def _skill_prompt_application(
             ModelMetadata(model_id="skill-prompt", provider_id="faux"),
         ),
         tools=ToolRegistry(),
-        skills=(
-            *discover_skill_catalog(home=tmp_path).skills,
-            SkillMetadata(
-                name="embedded",
-                description="Host entry.",
-                location=str(tmp_path / "extra" / "SKILL.md"),
-            ),
-        ),
-        default_workspace=tmp_path,
+        skill_catalog_resolver=SkillDirectory(tmp_path),
+        default_workspace=Path.cwd(),
         environment=RuntimeEnvironment.local(tmp_path),
     )
     return LocalApplication.from_runtime(runtime)
@@ -1447,14 +1443,14 @@ async def test_controller_manages_discovered_skill_policy(tmp_path: Path) -> Non
         )
         assert skill.enabled is True
 
-        await controller.set_skill_enabled("demo", enabled=False)
+        await controller.set_skill_enabled(skill.location, enabled=False)
         disabled = next(
             item for item in (await controller.skill_catalog()).skills if item.name == "demo"
         )
         assert disabled.enabled is False
         assert await controller.skill_invocation_options() == ()
 
-        await controller.set_skill_enabled("demo", enabled=True)
+        await controller.set_skill_enabled(skill.location, enabled=True)
         assert [item.name for item in await controller.skill_invocation_options()] == ["demo"]
     finally:
         await controller.close()
@@ -1579,9 +1575,8 @@ async def test_controller_skill_catalog_tracks_live_plugin_skills(tmp_path: Path
         config_path.write_text(json.dumps(config), encoding="utf-8")
         (overlap,) = (await controller.skill_catalog()).skills
         assert overlap.source == "plugin" and not overlap.can_toggle
-        for selector in (overlap.name, overlap.location):
-            with pytest.raises(ConfigError, match="managed through its owning plugin"):
-                await controller.set_skill_enabled(selector, enabled=False)
+        with pytest.raises(ConfigError, match="managed through its owning plugin"):
+            await controller.set_skill_enabled(overlap.location, enabled=False)
 
         assert (await controller.disable_plugin(installed.plugin_id)).status == "disabled"
         (local,) = (await controller.skill_catalog()).skills
@@ -1593,50 +1588,96 @@ async def test_controller_skill_catalog_tracks_live_plugin_skills(tmp_path: Path
 
 
 @pytest.mark.asyncio
-async def test_skill_toggle_changes_subsequent_dialogue_runs_in_same_controller(
-    tmp_path: Path,
-) -> None:
-    skill_dir = tmp_path / "skills" / "demo"
-    skill_dir.mkdir(parents=True)
-    (skill_dir / "SKILL.md").write_text(
-        "---\nname: demo\ndescription: Demo skill.\n---\n\nUse the demo workflow.\n",
-        encoding="utf-8",
+async def test_workspace_skills_follow_drafts_selected_and_restored_sessions(tmp_path, monkeypatch):
+    home, a, b = (tmp_path / name for name in ("home", "a", "b"))
+
+    def write(root, name, label):
+        doc = root / "SKILL.md"
+        root.mkdir(parents=True)
+        doc.write_text(
+            f"---\nname: {name}\ndescription: {label}\n---\nFollow {label}.", encoding="utf-8"
+        )
+        return str(doc)
+
+    shared = write(home / "skills" / "shared", "shared", "Common instructions")
+    a_doc = write(a / ".agents" / "skills" / "review", "review", "Project A")
+    write(b / "incoming" / "review", "review", "Project B")
+    b_doc = str(b / ".ouro" / "skills" / "review" / "SKILL.md")
+    plugin_source = (
+        Path(__file__).resolve().parents[2] / "examples" / "plugins" / "declarative-skill"
     )
     provider = _SkillPromptCapturingProvider()
-    configuration = build_local_configuration(tmp_path)
-    controller = TuiController(
-        lambda _event: None,
-        lambda _status: None,
-        application=_skill_prompt_application(tmp_path, provider),
-        configuration=configuration,
-    )
-    await controller.start()
 
+    def controller():
+        return TuiController(
+            lambda _: None, lambda _: None, application=_skill_prompt_application(home, provider)
+        )
+
+    monkeypatch.chdir(a)
+    ui = controller()
+    await ui.start()
     try:
-        await controller.submit("first turn")
-        assert "<name>demo</name>" in provider.system_prompts[-1]
+        plugin = await ui.install_plugin(TuiPluginInstallConfiguration(source=str(plugin_source)))
+        await ui.enable_plugin(plugin.plugin_id)
+        plugin_doc = next(
+            item.location for item in (await ui.skill_catalog()).skills if item.source == "plugin"
+        )
+        common = {shared, plugin_doc}
 
-        await controller.set_skill_enabled("demo", enabled=False)
-        await controller.submit("second turn")
-        assert "<name>demo</name>" not in provider.system_prompts[-1]
-        assert "<name>embedded</name>" in provider.system_prompts[-1]
+        async def check(ui, doc, *, enabled=True):
+            catalog = await ui.skill_catalog()
+            assert {item.location: item.enabled for item in catalog.skills} == {
+                **dict.fromkeys(common, True),
+                doc: enabled,
+            }
+            assert {item.location for item in await ui.skill_invocation_options()} == (
+                common | ({doc} if enabled else set())
+            )
 
-        extra = tmp_path / "extra" / "SKILL.md"
-        extra.parent.mkdir()
-        extra.write_text("---\nname: embedded\ndescription: On disk.\n---\n", encoding="utf-8")
-        config = configuration.skills.config
-        raw = config.load_raw()
-        raw["skills"]["paths"] = [str(extra.parent)]
-        config.config_path.write_text(json.dumps(raw), encoding="utf-8")
-        await controller.set_skill_enabled(str(extra), enabled=False)
-        assert "embedded" not in [item.name for item in await controller.skill_invocation_options()]
-
-        await controller.set_skill_enabled("demo", enabled=True)
-        await controller.submit("third turn")
-        assert "<name>demo</name>" in provider.system_prompts[-1]
-        assert "<name>embedded</name>" not in provider.system_prompts[-1]
+        await check(ui, a_doc)
+        first = await ui.submit("Review A")
+        assert a_doc in provider.system_prompts[-1] and b_doc not in provider.system_prompts[-1]
+        await ui.new_session()
+        await ui.set_workspace(str(b))
+        await ui.install_skills(
+            TuiSkillInstallConfiguration(source="incoming/review", scope="workspace")
+        )
+        await check(ui, b_doc)
+        second = await ui.submit(
+            "Review B", skill_invocations=(InputSkillReference(name="review", location=b_doc),)
+        )
+        prompt = provider.system_prompts[-1]
+        assert all(path in prompt for path in (*common, b_doc)) and a_doc not in prompt
+        messages = ui._application.runtime.store.load_session(second.session.session_id).messages
+        activation = next(msg.skill_activations[0] for msg in messages if msg.skill_activations)
+        assert activation.location == b_doc and "Follow Project B." in activation.instructions
+        await ui.set_skill_enabled(b_doc, enabled=False)
+        await check(ui, b_doc, enabled=False)
+        await ui.load_session(first.session.session_id)
+        await check(ui, a_doc)
+        await ui.submit(
+            "Continue A", skill_invocations=(InputSkillReference(name="review", location=a_doc),)
+        )
+        assert a_doc in provider.system_prompts[-1] and b_doc not in provider.system_prompts[-1]
     finally:
-        await controller.close()
+        await ui.close()
+
+    monkeypatch.chdir(tmp_path)
+    ui = controller()
+    await ui.start()
+    try:
+        await ui.load_session(second.session.session_id)
+        await check(ui, b_doc, enabled=False)
+        await ui.submit("Continue B")
+        prompt = provider.system_prompts[-1]
+        assert (
+            all(path in prompt for path in common) and a_doc not in prompt and b_doc not in prompt
+        )
+        await ui.set_skill_enabled(b_doc, enabled=True)
+        await ui.submit("Review again")
+        assert b_doc in provider.system_prompts[-1] and a_doc not in provider.system_prompts[-1]
+    finally:
+        await ui.close()
 
 
 @pytest.mark.asyncio

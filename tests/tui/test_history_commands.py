@@ -19,6 +19,7 @@ from ouro.providers import FauxProvider
 from ouro.resources import LocalResourceStore
 from ouro.sessions.backends.files.store import LocalSessionStore
 from ouro.sessions.backends.sqlite.store import SQLiteSessionStore
+from ouro.skills import SkillDirectory
 from ouro.tools import ToolRegistry
 from ouro.tui.app import OuroTuiApp
 from ouro.tui.composer.drafts import TuiInputDraftStore
@@ -49,6 +50,7 @@ def application_at(tmp_path, provider=None, *, backend="files", skills=()):
         tools=ToolRegistry(),
         resources=ResourceService(store=resources, sessions=store),
         skills=skills,
+        skill_catalog_resolver=None if skills else SkillDirectory(tmp_path),
         environment=RuntimeEnvironment.local(tmp_path),
     )
     return LocalApplication.from_runtime(runtime)

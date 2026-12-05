@@ -1,6 +1,7 @@
 """Discover Agent Skills, read their documents, and manage local packages."""
 
 from ouro.skills.context import (
+    SkillDirectory,
     SkillRoot,
     available_skills_from_roots,
     default_skill_roots,
@@ -28,6 +29,7 @@ __all__ = [
     "ManagedSkillResult",
     "SkillCatalog",
     "SkillDiagnostic",
+    "SkillDirectory",
     "SkillLoader",
     "SkillManagementResult",
     "SkillManager",
