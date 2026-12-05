@@ -2,9 +2,9 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from pathlib import Path
-from typing import Any, Literal, Protocol
+from typing import Literal, Protocol
 
-from pydantic import Field
+from pydantic import ConfigDict, Field
 
 from ouro.core.base import OuroModel
 from ouro.core.errors import SkillManagementError
@@ -30,8 +30,18 @@ class SkillDiagnostic(OuroModel):
     path: str
 
 
+class PluginSkillOwner(OuroModel):
+    model_config = ConfigDict(frozen=True)
+
+    plugin_id: str
+    plugin_name: str
+    contribution_id: str
+
+
 class SkillMetadata(OuroModel):
-    """Catalog metadata parsed from a standard Agent Skills ``SKILL.md`` file."""
+    """A selectable document and its Host-provided source."""
+
+    model_config = ConfigDict(frozen=True)
 
     name: str
     description: str
@@ -39,14 +49,9 @@ class SkillMetadata(OuroModel):
     source: SkillSource = "user"
     origin: SkillOrigin = "configured"
     enabled: bool = True
-    license: str | None = None
-    compatibility: str | None = None
-    metadata: dict[str, Any] = Field(default_factory=dict)
-    allowed_tools: str | None = None
+    plugin: PluginSkillOwner | None = None
     user_invocable: bool = True
     disable_model_invocation: bool = False
-    argument_hint: str | None = None
-    extensions: dict[str, Any] = Field(default_factory=dict)
 
     @property
     def user_invocation_error(self) -> Literal["disabled_skill", "not_user_invocable"] | None:
@@ -78,8 +83,8 @@ def skills_by_location(skills: Iterable[SkillMetadata]) -> dict[Path, SkillMetad
     return {Path(skill.location): skill for skill in skills}
 
 
-def capture_skills(skills: Iterable[SkillMetadata]) -> tuple[SkillMetadata, ...]:
-    return tuple(skill.model_copy(deep=True) for skill in skills_by_location(skills).values())
+def unique_skills(skills: Iterable[SkillMetadata]) -> tuple[SkillMetadata, ...]:
+    return tuple(skills_by_location(skills).values())
 
 
 def skill_locations(skills: Iterable[_LocatedSkill], *, relative_to: Path | None = None) -> str:

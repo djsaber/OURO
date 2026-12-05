@@ -14,7 +14,8 @@ import pytest
 from ouro.config.skills import SkillConfigManager
 from ouro.core.errors import ConfigError, SkillManagementError
 from ouro.local_configuration import build_local_configuration
-from ouro.skills import SkillDocumentParser, SkillLoader, SkillManager, discover_skill_catalog
+from ouro.skills import SkillLoader, SkillManager, discover_skill_catalog
+from ouro.skills import loader as skill_loader
 
 
 def test_install_records_provenance_without_mutating_skill_md(tmp_path) -> None:
@@ -122,7 +123,13 @@ def test_same_named_packages_keep_their_sources_and_conflict_only_at_the_target(
     changed = _write_skill(team, "Team Review", "Revised team process.")
     manager.update(str(team_doc))
     assert team_doc.read_text(encoding="utf-8") == changed
-    assert {skill.name for skill in manager.catalog().skills} == {"review", "Team Review"}
+    assert [skill.location for skill in manager.catalog().skills] == [str(personal_doc)]
+    renamed = next(
+        skill
+        for skill in manager.catalog(include_disabled=True).skills
+        if skill.name == "Team Review"
+    )
+    assert not renamed.enabled and renamed.location == str(team_doc)
     manager.remove(str(team_doc))
     assert not team_doc.exists()
     assert personal_doc.read_text(encoding="utf-8") == original
@@ -257,13 +264,13 @@ def test_update_restores_missing_target_from_its_install_record(tmp_path, monkey
     target.rmdir()
     _write_skill(manager.home / "skills" / "personal-review", "review", "Personal.")
     parsed = []
-    parse = SkillDocumentParser.parse
+    parse = skill_loader.read_skill_metadata
 
-    def track(parser, location, **kwargs):
+    def track(location, **kwargs):
         parsed.append(Path(location))
-        return parse(parser, location, **kwargs)
+        return parse(location, **kwargs)
 
-    monkeypatch.setattr(SkillDocumentParser, "parse", track)
+    monkeypatch.setattr(skill_loader, "read_skill_metadata", track)
     manager.update(str(target / "SKILL.md"))
     assert (target / "SKILL.md").read_text(encoding="utf-8") == body
     assert parsed == [source / "SKILL.md"]
@@ -312,9 +319,8 @@ def test_legacy_install_record_and_disabled_name_survive_a_second_review(tmp_pat
     manager.set_enabled(str(target / "SKILL.md"), enabled=False)
     assert manager.config.snapshot().config.enabled_by_location == {}
     manager.update(str(target / "SKILL.md"))
-    assert [(item.location, item.description) for item in manager.catalog().skills] == [
-        (str(target / "SKILL.md"), "Updated team review.")
-    ]
+    assert not manager.catalog().skills
+    assert "Updated team review." in (target / "SKILL.md").read_text(encoding="utf-8")
     manager.remove(str(target / "SKILL.md"))
     assert (personal / "SKILL.md").exists() and not manager.config.snapshot().config.installed
 
@@ -389,7 +395,7 @@ def test_linked_install_target_preserves_its_sibling(tmp_path):
     assert manager.config.load_raw() == before
 
 
-def test_validating_a_linked_document_keeps_its_package_location(tmp_path):
+def test_catalog_for_a_linked_document_keeps_its_package_location(tmp_path):
     package = tmp_path / "linked"
     _write_skill(package, "review", "Team review.")
     manifest = package / "SKILL.md"
@@ -399,8 +405,8 @@ def test_validating_a_linked_document_keeps_its_package_location(tmp_path):
     except OSError:
         pytest.skip("file symlinks are unavailable")
     manager = SkillManager(tmp_path / "home", cwd=tmp_path)
-    assert manager.validate(manifest) == manager.validate(package)
-    assert manager.validate(manifest).skills[0].location == str(manifest)
+    assert manager.catalog(path=manifest) == manager.catalog(path=package)
+    assert manager.catalog(path=manifest).skills[0].location == str(manifest)
 
 
 @pytest.mark.parametrize(
@@ -417,6 +423,36 @@ def test_removing_an_unrecorded_native_package_requires_force(tmp_path, director
 
     assert removed.skills[0].scope == scope
     assert not package.exists()
+
+
+def test_remove_can_address_an_unindexable_package_but_only_an_actual_package(tmp_path):
+    manager = SkillManager(tmp_path / "home", cwd=tmp_path)
+    root = manager.home / "skills"
+    draft = root / "draft" / "SKILL.md"
+    draft.parent.mkdir(parents=True)
+    draft.write_text("Unfinished instructions.", encoding="utf-8")
+    with pytest.raises(SkillManagementError, match="no Ouro install record"):
+        manager.remove(str(draft))
+    assert manager.remove(str(draft), force=True).skills[0].name == "draft"
+    assert not draft.parent.exists()
+    folder = root / "collection"
+    folder.mkdir()
+    with pytest.raises(SkillManagementError, match="native skill not found"):
+        manager.remove(str(folder / "SKILL.md"), force=True)
+    assert folder.exists()
+
+
+def test_forced_install_preserves_an_existing_regular_file(tmp_path):
+    manager = SkillManager(tmp_path / "home", cwd=tmp_path)
+    source = tmp_path / "notes"
+    _write_skill(source, "notes", "Notes.")
+    target = manager.home / "skills" / "notes"
+    target.parent.mkdir(parents=True)
+    target.write_bytes(b"Local file.")
+    with pytest.raises(SkillManagementError, match="unsafe skill target"):
+        manager.install(str(source), force=True)
+    assert target.read_bytes() == b"Local file."
+    assert not manager.config.snapshot().config.installed
 
 
 def test_disable_and_enable_are_central_config_overrides(tmp_path) -> None:
@@ -469,7 +505,7 @@ def test_discovery_source_updates_are_sparse_and_atomic(tmp_path) -> None:
     assert (tmp_path / "config" / "config.json").read_text(encoding="utf-8") == before
 
 
-def test_validate_reports_invalid_skill_without_installing_it(tmp_path) -> None:
+def test_unindexable_skill_reports_why_install_cannot_publish_it(tmp_path) -> None:
     invalid = tmp_path / "invalid"
     invalid.mkdir()
     (invalid / "SKILL.md").write_text(
@@ -483,12 +519,13 @@ Missing description.
 
     home = tmp_path / "home"
     manager = SkillManager(home)
-    result = manager.validate(invalid)
+    result = manager.catalog(path=invalid)
 
-    assert result.valid is False
+    assert not result.skills
     assert any(item.code == "missing_description" for item in result.diagnostics)
-    with pytest.raises(SkillManagementError, match="no valid"):
+    with pytest.raises(SkillManagementError, match="frontmatter description") as error:
         manager.install(str(invalid))
+    assert str(invalid / "SKILL.md") in str(error.value)
     assert not (home / "skills" / invalid.name).exists()
 
 

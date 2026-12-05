@@ -13,8 +13,8 @@ from ouro.core.messages import (
     ModelMessage,
     SkillActivationContent,
 )
-from ouro.skills import SkillMetadata, load_skill_from_metadata
-from ouro.skills.models import capture_skills, select_skill_by_name, skills_by_location
+from ouro.skills import SkillMetadata, read_skill_document
+from ouro.skills.models import select_skill_by_name, skills_by_location, unique_skills
 
 if TYPE_CHECKING:
     from ouro.application.runtime.extensions import RuntimeExtensions
@@ -30,7 +30,7 @@ class SkillActivationService:
         skills: tuple[SkillMetadata, ...] = (),
         resolver: SkillCatalogResolver | None = None,
     ) -> None:
-        self.base_skills = capture_skills(skills)
+        self.base_skills = unique_skills(skills)
         self.resolver = resolver
         self._refresh_lock = asyncio.Lock()
 
@@ -44,7 +44,7 @@ class SkillActivationService:
             return
         async with self._refresh_lock:
             entries = await run_blocking(source) if callable(source) else source
-            captured = self.base_skills if entries == self.base_skills else capture_skills(entries)
+            captured = self.base_skills if entries == self.base_skills else unique_skills(entries)
             if extensions is not None:
                 await extensions.replace_base_skills(captured)
             self.base_skills = captured
@@ -90,7 +90,7 @@ class SkillActivationService:
             )
             raise SkillActivationError(reason, request.name, f"{detail}: {request.name}")
         try:
-            loaded = load_skill_from_metadata(metadata, include_resources=False)
+            instructions = read_skill_document(metadata)
         except (OSError, ValueError) as exc:
             raise SkillActivationError(
                 "unloadable_skill",
@@ -98,13 +98,13 @@ class SkillActivationService:
                 f"Could not load skill {request.name}: {exc}",
             ) from exc
         return SkillActivationContent(
-            name=loaded.metadata.name,
+            name=metadata.name,
             text_offset=request.text_offset,
             order=request.order,
-            source=loaded.metadata.source,
-            location=loaded.metadata.location,
-            base_directory=str(Path(loaded.metadata.location).parent),
-            instructions=loaded.content,
+            source=metadata.source,
+            location=metadata.location,
+            base_directory=str(Path(metadata.location).parent),
+            instructions=instructions,
         )
 
 

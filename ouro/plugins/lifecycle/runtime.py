@@ -100,7 +100,7 @@ from ouro.plugins.tasks import PluginTaskBinding, bind_plugin_task
 from ouro.plugins.tool_groups import PluginToolGroups, ToolGroupVersion
 from ouro.plugins.worker.instance import WorkerPluginInstance
 from ouro.sdk.plugins.v8 import StopReason
-from ouro.skills.models import SkillMetadata, capture_skills
+from ouro.skills.models import SkillMetadata, unique_skills
 from ouro.tools.registry import ToolRegistry
 
 type ReleasePluginControls = Callable[[str, tuple[SessionController, ...]], Awaitable[int]]
@@ -167,7 +167,7 @@ class PluginRuntimeResource:
         self.stop_timeout_seconds = stop_timeout_seconds
         self.builtin_plugins = builtin_plugins
         self.builtin_contracts = builtin_plugins.contracts
-        self.base_skills = capture_skills(base_skills)
+        self.base_skills = unique_skills(base_skills)
         self.session_repository = session_repository
         self._task_service: TaskServicePort | None = None
         self._model_generation: ModelGenerationPort | None = None
@@ -869,7 +869,7 @@ class PluginRuntimeResource:
                 raise RuntimeError("plugin runtime is closed")
             if skills == self.base_skills:
                 return
-            candidate_skills = capture_skills(skills)
+            candidate_skills = unique_skills(skills)
             self._ensure_catalog()
             with self._catalog_pointer_lock:
                 assert self._catalog_base is not None

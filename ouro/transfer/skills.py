@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Collection
 from pathlib import Path
 
 from pydantic import ConfigDict, ValidationError
@@ -9,10 +10,15 @@ from ouro.config.file import JsonConfigFile
 from ouro.config.skills import SkillConfigManager
 from ouro.core.base import OuroModel
 from ouro.core.errors import SkillManagementError
-from ouro.skills.loader import SkillLoader
-from ouro.skills.models import select_skill
-from ouro.skills.parser import SkillDocumentParser
-from ouro.skills.storage import is_package_link, publish_packages, skill_workspace
+from ouro.skills.loader import IGNORED_SKILL_DIRECTORIES, SkillLoader
+from ouro.skills.models import SkillMetadata, select_skill_by_name, skill_document_path
+from ouro.skills.parser import read_skill_metadata, read_skill_name
+from ouro.skills.storage import (
+    is_package_link,
+    is_package_target,
+    publish_packages,
+    skill_workspace,
+)
 from ouro.transfer.archive import (
     MAX_ARCHIVE_BYTES,
     MAX_ARCHIVE_FILES,
@@ -21,8 +27,6 @@ from ouro.transfer.archive import (
     DataTransferError,
     portable_path,
 )
-
-_SKIP_DIRECTORIES = {".git", ".hg", ".svn", "__pycache__", ".venv", "node_modules"}
 
 
 class SkillArchiveData(OuroModel):
@@ -37,45 +41,82 @@ def export_skills(home: Path, identities: tuple[str, ...]) -> DataArchive:
         return _export_skills(home, identities)
 
 
-def _export_skills(home: Path, identities: tuple[str, ...]) -> DataArchive:
-    root = home / "skills"
+def _native_documents(root: Path, selected: Collection[Path] = ()) -> list[Path]:
     if is_package_link(root):
         raise DataTransferError("native skill root cannot be a symbolic link or junction")
-    catalog = SkillLoader(root).load_catalog()
-    if any(
-        item.level == "error" or item.code in {"scan_failed", "scan_limit_reached"}
-        for item in catalog.diagnostics
-    ):
-        raise DataTransferError("fix invalid or incomplete native skill discovery before exporting")
-    selected = catalog.skills
-    if identities:
-        packages = {}
-        for selector in identities:
+    parents = {parent for path in selected for parent in path.parents}
+
+    def include(directory: Path) -> bool:
+        return (not parents or directory in parents) and not is_package_link(directory)
+
+    documents, diagnostics = SkillLoader(root).document_paths(include_directory=include)
+    if diagnostics:
+        raise DataTransferError("\n".join(f"{item.path}: {item.message}" for item in diagnostics))
+    return documents
+
+
+def skill_export_items(home: Path) -> list[tuple[Path, str]]:
+    return [
+        (path, read_skill_name(path) or path.parent.name)
+        for path in _native_documents(home / "skills")
+    ]
+
+
+def _export_directories(root: Path, identities: tuple[str, ...]) -> list[Path]:
+    paths: dict[str, Path] = {}
+    names: list[str] = []
+    for selector in identities:
+        document = skill_document_path(selector)
+        if document is None:
+            names.append(selector)
+        else:
+            paths[selector] = Path(os.path.abspath(document))
+    documents = _native_documents(root, () if names else paths.values())
+    if not identities:
+        return [document.parent for document in documents]
+    missing = set(paths.values()).difference(documents)
+    if missing:
+        raise DataTransferError(f"skill not found in the native skills directory: {min(missing)}")
+    if names:
+        catalog = []
+        for path in documents:
+            entry = read_skill_metadata(path)
+            if isinstance(entry, SkillMetadata):
+                catalog.append(entry)
+        for name in names:
             try:
-                match = select_skill(catalog.skills, selector)
+                match = select_skill_by_name(catalog, name)
             except SkillManagementError as exc:
                 raise DataTransferError(str(exc)) from exc
             if match is None:
-                raise DataTransferError(f"native skill not found: {selector}")
-            packages[match.location] = match
-        selected = list(packages.values())
-    directories = [Path(skill.location).parent for skill in selected]
+                raise DataTransferError(f"native skill not found: {name}")
+            paths[name] = Path(match.location)
+    return list(dict.fromkeys(paths[selector].parent for selector in identities))
+
+
+def _export_skills(home: Path, identities: tuple[str, ...]) -> DataArchive:
+    root = home / "skills"
+    directories = _export_directories(root, identities)
     folder_names = tuple(directory.name for directory in directories)
     if len({name.casefold() for name in folder_names}) != len(folder_names):
         raise DataTransferError("multiple packages target the same archive directory")
     files: dict[str, bytes] = {}
     executables: list[str] = []
     size = 0
+
+    def fail_read(error: OSError) -> None:
+        raise error
+
     for directory in directories:
         if not directory.resolve().is_relative_to(root.resolve()):
             raise DataTransferError("skill source escapes the native skills directory")
-        for current, dirs, names in os.walk(directory, followlinks=False):
+        for current, dirs, names in os.walk(directory, onerror=fail_read, followlinks=False):
             parent = Path(current)
+            dirs[:] = [name for name in dirs if name not in IGNORED_SKILL_DIRECTORIES]
             if is_package_link(parent) or any(
                 is_package_link(parent / name) for name in [*dirs, *names]
             ):
                 raise DataTransferError("skill export does not follow symbolic links")
-            dirs[:] = [name for name in dirs if name not in _SKIP_DIRECTORIES]
             for name in sorted(names):
                 path = parent / name
                 archive_path = f"skills/{directory.name}/{path.relative_to(directory).as_posix()}"
@@ -117,15 +158,13 @@ def import_skills(home: Path, archive: DataArchive, *, replace: bool) -> int:
             if name in data.executable_files:
                 target.chmod(target.stat().st_mode | 0o111)
         for name in names:
-            parsed = SkillDocumentParser().parse(staging / "skills" / name / "SKILL.md")
-            if parsed.skill is None:
-                raise DataTransferError(f"invalid skill document: {name}")
+            if not (staging / "skills" / name / "SKILL.md").is_file():
+                raise DataTransferError(f"missing SKILL.md in archived package: {name}")
         with JsonConfigFile(home).mutation():
             policy = SkillConfigManager(home)
-            policy.snapshot()
             for name in names:
                 target = root / name
-                if is_package_link(target) or (target.exists() and not target.is_dir()):
+                if not is_package_target(target):
                     raise DataTransferError(f"unsafe skill destination: {name}")
                 if target.exists() and not replace:
                     raise DataTransferError(f"skill exists: {name}; use --replace")

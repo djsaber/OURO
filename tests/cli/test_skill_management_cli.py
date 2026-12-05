@@ -93,7 +93,12 @@ def test_prompt_counts_only_the_packages_listed_for_the_model(tmp_path, capsys):
     assert str(user_only / "SKILL.md") not in preview["prompt"]
     (model_only / "SKILL.md").unlink()
     assert main(options) == 0
-    assert json.loads(capsys.readouterr().out) == {"status": "ok", "skill_count": 0, "prompt": ""}
+    assert json.loads(capsys.readouterr().out) == {
+        "status": "ok",
+        "scope": "directories",
+        "skill_count": 0,
+        "prompt": "",
+    }
 
 
 def test_install_cli_requires_skill_selection_for_collections(tmp_path, capsys) -> None:

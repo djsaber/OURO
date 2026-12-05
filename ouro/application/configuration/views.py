@@ -302,7 +302,9 @@ def skill_view(
     can_toggle: bool = False,
 ) -> SkillView:
     return SkillView(
-        **skill.model_dump(),
+        **skill.model_dump(exclude={"plugin"}),
+        plugin_id=skill.plugin.plugin_id if skill.plugin else None,
+        plugin_name=skill.plugin.plugin_name if skill.plugin else None,
         can_toggle=can_toggle,
         managed=install is not None,
         install=managed_skill_view(install) if install is not None else None,

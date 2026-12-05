@@ -243,14 +243,9 @@ class SkillConfigManager:
         config.forget_targets({record.target for record in records})
         for record in records:
             config.installed[record.target] = record
-            config.set_package_enabled(record.name, record.location, True)
-        skills.update(
-            config.model_dump(
-                mode="json", include={"installed", "enabled_by_location"}, exclude_none=True
-            )
-        )
+        skills.update(config.model_dump(mode="json", include={"installed"}, exclude_none=True))
         self._write_skills(raw, skills)
-        return self._snapshot_from_section(skills)
+        return SkillConfigSnapshot(config=config, config_path=self.config_path)
 
     @atomic_config_update
     def forget_installs(self, targets: tuple[str, ...]) -> SkillConfigSnapshot:

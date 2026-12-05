@@ -41,7 +41,7 @@ def test_plugin_skill_choice_links_to_its_source(owner, label) -> None:
             source="plugin",
             origin="plugin",
             enabled=True,
-            extensions={"ouro": owner},
+            **owner,
         )
     )
 
@@ -64,10 +64,10 @@ def test_skill_catalog_sorts_by_source_without_groups_or_status_labels() -> None
     choices = _skill_choices(
         [
             skill("z", "ouro"),
-            skill("plugin-b", "plugin", "plugin", extensions={"ouro": {"plugin_id": "b"}}),
+            skill("plugin-b", "plugin", "plugin", plugin_id="b"),
             skill("a", "codex"),
             skill("b", "ouro"),
-            skill("plugin-a", "plugin", "plugin", extensions={"ouro": {"plugin_id": "a"}}),
+            skill("plugin-a", "plugin", "plugin", plugin_id="a"),
         ]
     )
     assert [c.label for c in choices] == ["a", "b", "z", "plugin-a", "plugin-b"]

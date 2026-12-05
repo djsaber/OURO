@@ -21,7 +21,7 @@ from ouro.skills import (
 )
 
 
-def test_activation_prunes_ignored_resource_directories(tmp_path, monkeypatch):
+def test_skill_details_prune_ignored_resource_directories(tmp_path, monkeypatch):
     root = tmp_path / "writer"
     _write_skill(root, "writer", "Write documents.")
     (root / "references").mkdir()
@@ -68,13 +68,7 @@ x-community-field: preserved
 
     assert len(metadata) == 1
     assert metadata[0].name == "writer"
-    assert metadata[0].license == "Apache-2.0"
-    assert metadata[0].metadata == {"author": "community", "version": "1.2"}
-    assert metadata[0].allowed_tools == "Read Write"
     assert metadata[0].user_invocable is False
-    assert metadata[0].argument_hint == "[topic]"
-    assert metadata[0].extensions == {"x-community-field": "preserved"}
-    assert not hasattr(metadata[0], "content")
 
     loaded = loader.load_content("writer")
     assert loaded.content == (skill_dir / "SKILL.md").read_text(encoding="utf-8")
@@ -157,6 +151,26 @@ Community instructions.
     assert "invalid_yaml" in codes
 
 
+def test_catalog_reads_its_fields_without_constructing_author_metadata(tmp_path):
+    raw = (
+        "---\ndefaults: &index\n  name: shared\n  description: Shared notes.\n"
+        "  user-invocable: false\n<<: *index\nname: review\n"
+        "author-metadata: {date: 2026-02-30, note: !community original}\n---\nUse this.\n"
+    )
+    document = tmp_path / "SKILL.md"
+    document.write_text(raw, encoding="utf-8")
+    loader = SkillLoader(tmp_path)
+    catalog = loader.load_catalog()
+    assert not catalog.diagnostics
+    (entry,) = catalog.skills
+    assert (entry.name, entry.description, entry.user_invocable) == (
+        "review",
+        "Shared notes.",
+        False,
+    )
+    assert loader.load_content("review").content == raw
+
+
 def test_loader_requires_name_and_description(tmp_path) -> None:
     _write_raw_skill(
         tmp_path / "missing-name",
@@ -201,25 +215,35 @@ def test_loader_recurses_with_bounds_and_ignores_skill_json_as_a_manifest(tmp_pa
     assert [skill.name for skill in catalog.skills] == ["nested-skill"]
 
 
-def test_overlapping_roots_list_each_review_package_once(tmp_path) -> None:
+def test_overlapping_roots_read_each_document_once_and_keep_the_last_source(tmp_path, monkeypatch):
     user_root = tmp_path / "user"
     workspace_root = tmp_path / "workspace"
     _write_skill(user_root / "review", "review", "User review instructions.")
     _write_skill(workspace_root / "review", "review", "Workspace review instructions.")
+    reads = []
+    open_file = Path.open
+
+    def count_open(path, *args, **kwargs):
+        if path.name == "SKILL.md":
+            reads.append(path)
+        return open_file(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", count_open)
 
     catalog = skill_catalog_from_roots(
         [
             SkillRoot(user_root, "user"),
-            SkillRoot(user_root / "review", "user"),
+            SkillRoot(user_root / "review", "workspace"),
             SkillRoot(workspace_root, "workspace"),
         ]
     )
 
     assert [(skill.source, skill.description) for skill in catalog.skills] == [
-        ("user", "User review instructions."),
+        ("workspace", "User review instructions."),
         ("workspace", "Workspace review instructions."),
     ]
     assert not catalog.diagnostics
+    assert len(reads) == len(set(reads)) == 2
 
 
 def test_central_config_controls_paths_and_disabled_skills(tmp_path, user_profile) -> None:
@@ -304,6 +328,26 @@ def test_configured_skill_paths_can_be_disabled_individually(tmp_path) -> None:
         if root.origin == "configured"
     )
     assert configured.enabled is False
+
+
+@pytest.mark.parametrize(("configured_enabled", "origin"), [(False, "ouro"), (True, "configured")])
+def test_overlapping_source_switches_only_affect_their_own_declaration(
+    tmp_path, configured_enabled, origin
+):
+    _write_skill(tmp_path / "skills" / "review", "review", "Review changes.")
+    config = SkillConfig.model_validate(
+        {"paths": [{"path": "skills", "enabled": configured_enabled}]}
+    )
+    roots = default_skill_roots(
+        home=tmp_path, cwd=tmp_path / "workspace", user_home=tmp_path / "profile", config=config
+    )
+    assert [(root.origin, root.enabled) for root in roots if root.path == tmp_path / "skills"] == [
+        ("ouro", True),
+        ("configured", configured_enabled),
+    ]
+    assert [(item.name, item.origin) for item in skill_catalog_from_roots(roots).skills] == [
+        ("review", origin)
+    ]
 
 
 def test_removed_coarse_scan_fields_fail_with_migration_guidance(tmp_path) -> None:

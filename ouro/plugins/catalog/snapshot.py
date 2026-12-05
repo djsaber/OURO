@@ -41,7 +41,7 @@ from ouro.plugins.providers import ProviderRegistration, ProviderRegistry
 from ouro.plugins.registry import PluginCommand, PluginCommandRegistry
 from ouro.plugins.run_drivers import RunDriverRegistry
 from ouro.skills import SkillMetadata
-from ouro.skills.models import capture_skills, skills_by_location
+from ouro.skills.models import skills_by_location, unique_skills
 from ouro.tools import Tool, ToolRegistry
 
 
@@ -128,7 +128,7 @@ class ExtensionCatalogBase:
             prompt_policies=(prompt_policies or PromptPolicyRegistry()).snapshot(),
             turn_policies=(turn_policies or TurnPolicyRegistry()).snapshot(),
             tool_policies=(tool_policies or ToolPolicyRegistry()).snapshot(),
-            skills=capture_skills(skills),
+            skills=unique_skills(skills),
             session_controllers=(session_controllers or SessionControllerRegistry()).snapshot(),
         )
 
@@ -182,9 +182,7 @@ class ExtensionCatalog:
         self.generations = tuple(
             source.record.model_copy(deep=True) for source in self._generation_sources
         )
-        self._skills = tuple(
-            skill.model_copy(deep=True) for skill in sorted(skills, key=lambda item: item.name)
-        )
+        self._skills = tuple(sorted(skills, key=lambda item: item.name))
         self.owners = MappingProxyType(owners)
         self._lease_count = 0
         self._lock = threading.Lock()
@@ -196,7 +194,7 @@ class ExtensionCatalog:
 
     @property
     def skills(self) -> tuple[SkillMetadata, ...]:
-        return tuple(skill.model_copy(deep=True) for skill in self._skills)
+        return self._skills
 
     def acquire(
         self,

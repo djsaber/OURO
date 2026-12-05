@@ -773,7 +773,7 @@ class ConfigurationWorkflows:
             skill = skills.get(location)
             if skill is None:
                 return
-            plugin_id = _plugin_skill_owner(skill)
+            plugin_id = skill.plugin_id
             if plugin_id is not None:
                 await self._manage_plugin(plugin_id, skill_menu)
                 return
@@ -974,10 +974,7 @@ def _skill_choice(
 
 def _skill_source_label(skill: SkillView, *, theme: TuiTheme) -> str:
     if skill.source == "plugin":
-        owner = skill.extensions.get("ouro")
-        name = owner.get("plugin_name") if isinstance(owner, dict) else None
-        if not isinstance(name, str) or not name:
-            name = _plugin_skill_owner(skill)
+        name = skill.plugin_name or skill.plugin_id
         return theme.inline_separator.join((name, "plugin")) if name else "plugin"
     return theme.inline_separator.join((skill.origin, skill.source))
 
@@ -1029,13 +1026,3 @@ def _skill_management_choices(skill: SkillView) -> tuple[Choice, ...]:
             "Disable" if skill.enabled else "Enable",
         ),
     )
-
-
-def _plugin_skill_owner(skill: SkillView) -> str | None:
-    if skill.source != "plugin":
-        return None
-    ouro = skill.extensions.get("ouro")
-    if not isinstance(ouro, dict):
-        return None
-    plugin_id = ouro.get("plugin_id")
-    return plugin_id if isinstance(plugin_id, str) and plugin_id else None

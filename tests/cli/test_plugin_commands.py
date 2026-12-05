@@ -338,6 +338,7 @@ def test_plugin_cli_scaffold_and_explicit_reload_flow(tmp_path, capsys) -> None:
 
 def test_plugin_compatibility_report_categorizes_each_outcome(tmp_path, capsys) -> None:
     community = tmp_path / "pi-package"
+    (community / "examples" / "SKILL.md").mkdir(parents=True)
     (community / "skills" / "review").mkdir(parents=True)
     (community / "skills" / "review" / "SKILL.md").write_text(
         "---\nname: review\ndescription: Review work.\n---\n\nInstructions.\n",
@@ -366,5 +367,6 @@ def test_plugin_compatibility_report_categorizes_each_outcome(tmp_path, capsys) 
         "incompatible": 1,
     }
     targets = [item.get("ouro_target") for item in report["items"]]
-    assert any(target and "Run Skill Catalog" in target for target in targets)
+    skill = next(item for item in report["items"] if item["kind"] == "skill")
+    assert skill["identity"] == "skills/review" and "contributes.skills" in skill["ouro_target"]
     assert any(target and "stdio worker or MCP" in target for target in targets)

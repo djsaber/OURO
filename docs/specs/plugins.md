@@ -570,6 +570,8 @@ Goal 和 Plan 的业务模块仅依赖 SDK；builtin definition 只负责在发�
 
 ### 9.2 Identity 与冲突
 
+`builtin.*` 压缩策略 ID 由宿主保留。插件使用自己的策略 ID。
+
 Canonical identity：
 
 ```text
@@ -612,7 +614,7 @@ owner 的传递依赖。这些局部绑定不保留父 Catalog，关闭时释放
 基础 user/workspace Skill 与 Plugin Skill 在同一 Catalog 中按 `SKILL.md` 位置列出，各自保留文档中的名称和描述。
 每个插件 Skill 声明指向一份 `SKILL.md`，或恰好包含一个技能包的目录。contribution id 标识插件内的贡献，frontmatter `name` 可以与它不同，
 也可与其他包的名称相同。消费者按需从 Catalog 固定的 immutable package path 读取完整正文。
-Catalog 对外返回 Skill metadata 的副本。
+Catalog 向消费者共享只读 Skill 条目。插件条目携带插件 ID、展示名称和贡献 ID，版本与代次信息由 Catalog 的归属记录提供。文档中的作者扩展字段随原文交付，插件健康状态反映实际贡献的发布结果。
 
 ### 9.5 动态工具组
 
@@ -668,6 +670,7 @@ Session 状态视图。状态返回与 Host 接受保持分离；只读与失效
 | turn guard | turn policy | allow 或带 feedback 的同 Run continue | fail-closed |
 | lifecycle | generation start/stop | 幂等、有 deadline | 按阶段失败 |
 
+Observer 的事件名为 `runtime_event`、`context_prepared`、`tool_call_requested`、`tool_call_finished` 和 `run_finished`。
 Observer 接收 frozen、以事件名为判别字段的 typed observation，handler 返回 `None`。Application 只执行非阻塞
 enqueue，不等待回调；每个 registration 有 generation-owned、有界、FIFO mailbox 和独立 consumer。queue full、
 timeout、异常或取消只影响该 observer，不能改变模型、工具、Run 或 Session 的结果。投递为进程内 at-most-once；
@@ -1232,7 +1235,7 @@ Host 通过 Application 用例访问插件能力；插件依赖公开 SDK，不�
 
 ### Skills、MCP 与深层扩展
 
-- Plugin Skill 使用统一 Skill Catalog，disable 后只影响新 catalog；
+- 安装时检查 Skill 声明路径。启用时每个路径须能定位到一个可编目的包。必需项加载失败会报告原因并终止发布。可选项加载失败时，该代次发布其余就绪贡献并标记为 degraded。禁用后，新 Catalog 撤销该插件的技能。
 - Plugin MCP 随 generation 启停；
 - Host 按贡献清单准备执行契约、投影可调用项并管理代次资源；
 - Context Provider、Turn Policy、Continuation、Tool Policy、Command attributed input 继续满足各自来源、

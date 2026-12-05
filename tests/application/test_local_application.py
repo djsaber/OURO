@@ -4,6 +4,7 @@ import asyncio
 from datetime import UTC, datetime
 
 import pytest
+from pydantic import ValidationError
 
 from ouro.automation.local_files import LocalTaskRepository
 from ouro.automation.sqlite import SQLiteTaskRepository
@@ -57,9 +58,13 @@ async def test_local_application_discovers_skills_after_startup(tmp_path, monkey
         )
         (writer,) = await application.available_skills()
         assert writer.name == "writer"
-        writer.metadata["consumer"] = "private"
+        with pytest.raises(ValidationError, match="frozen"):
+            writer.description = "Changed by a catalog reader."
         previous = application.plugin_runtime.catalog()
-        assert previous.skills[0].metadata == {}
+        skill.write_text(
+            "---\nname: writer\ndescription: Write text.\nlicense: Example\n---\nRevised body.\n",
+            encoding="utf-8",
+        )
         assert [item.name for item in await application.available_skills()] == ["writer"]
         assert application.plugin_runtime.catalog() is previous
         skill.unlink()

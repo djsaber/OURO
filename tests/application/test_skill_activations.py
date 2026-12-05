@@ -156,6 +156,23 @@ def test_skill_activation_service_respects_selection_and_reads_current_content(
     assert missing_error.value.code == "unloadable_skill"
 
 
+def test_install_and_index_only_decode_the_header_but_explicit_activation_reads_the_body(tmp_path):
+    source = tmp_path / "source"
+    source.mkdir()
+    document = b"---\r\nname: review\r\ndescription: Review files.\r\n---\r\n\xff"
+    (source / "SKILL.md").write_bytes(document)
+    manager = SkillManager(tmp_path / "home", cwd=tmp_path)
+    (package,) = manager.install(str(source)).skills
+    assert Path(package.location).read_bytes() == document
+    catalog = manager.catalog()
+    assert not catalog.diagnostics and [skill.name for skill in catalog.skills] == ["review"]
+    with pytest.raises(SkillActivationError) as error:
+        SkillActivationService().resolve_user_activation(
+            catalog.skills, InputSkillReference(name="review")
+        )
+    assert error.value.code == "unloadable_skill"
+
+
 async def test_runtime_discovers_installed_updated_and_removed_skills_at_use_boundaries(tmp_path):
     skill_root = tmp_path / "skills"
     provider = CapturingProvider()
