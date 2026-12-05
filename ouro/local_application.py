@@ -55,7 +55,6 @@ from ouro.config.provider_models import (
 from ouro.config.providers.manager import ProviderConfigManager
 from ouro.core.adapter import RuntimeAdapter
 from ouro.core.cancellation import settle_owned_tasks
-from ouro.core.context import ContextBuilder
 from ouro.core.errors import ConfigError, OuroError
 from ouro.core.session_ports import SessionStore
 from ouro.deployment import (
@@ -187,11 +186,19 @@ class LocalApplication:
         return self._startup_report
 
     def configuration_changes(self, configuration: ConfigurationFacade) -> LiveConfigurationService:
+        source = self.runtime.skill_source
+        additional = self.runtime.available_skills
+        if isinstance(source, SkillDirectory) and (
+            source.home == configuration.skills.home and source.cwd == configuration.skills.cwd
+        ):
+            additional = partial(
+                self.runtime.available_skills, local_source=source.external_entries
+            )
         return LiveConfigurationService(
             configuration,
             mcp_edit_lock=self._mcp_edit_lock,
             reconcile_mcp=self.mcp.reconcile_config,
-            available_skills=partial(self._additional_skills, configuration),
+            available_skills=additional,
         )
 
     def transfer_data(self, request: DataTransferRequest) -> DataTransferResult:
@@ -258,11 +265,9 @@ class LocalApplication:
         if configured_home is None:
             raise OuroError("runtime has no configured deployment home")
         ensure_home_available(configured_home)
-        activations = runtime.skill_activations
-        if activations.resolver is None:
-            activations.resolver = SkillDirectory.bind(
-                configured_home, Path.cwd(), activations.skills
-            )
+        source = runtime.skill_source
+        if not callable(source):
+            source = SkillDirectory.bind(configured_home, Path.cwd(), source)
         plugin_runtime, plugins = _build_local_plugin_runtime(
             configured_home,
             registries=runtime.registries,
@@ -290,6 +295,7 @@ class LocalApplication:
             catalog=plugin_runtime,
             agent_definitions=agent_definitions,
             agent_controls=agents,
+            skill_source=source,
         )
         plugin_runtime.bind_model_generation(
             ModelGenerationService(
@@ -399,30 +405,13 @@ class LocalApplication:
     async def refresh_mcp_server_tools(self, server_id: str) -> MCPRuntimeServerView:
         return _mcp_runtime_server_view(await self.mcp.refresh_server_tools(server_id))
 
-    async def _additional_skills(
-        self, configuration: ConfigurationFacade
-    ) -> tuple[SkillMetadata, ...]:
-        source = self.runtime.skill_activations.resolver
-        if isinstance(source, SkillDirectory) and (
-            source.home == configuration.skills.home and source.cwd == configuration.skills.cwd
-        ):
-            external = (
-                await asyncio.to_thread(source.external_entries) if source.host_entries else ()
-            )
-            return (*external, *await self.runtime.plugin_skills())
-        return await self.available_skills()
-
     async def available_skills(self) -> tuple[SkillMetadata, ...]:
         """Read current directory skills together with active plugin contributions."""
 
         return await self.runtime.available_skills()
 
     async def skill_catalog(self, configuration: ConfigurationFacade) -> SkillCatalogView:
-        """Inspect configured and effective skills for a local management client."""
-        extra = await self._additional_skills(configuration)
-        return await asyncio.to_thread(
-            configuration.skill_catalog, include_disabled=True, additional=extra
-        )
+        return await self.configuration_changes(configuration).skill_catalog()
 
     async def close(self) -> None:
         self._closed = True
@@ -636,7 +625,6 @@ def build_local_runtime(
         default_overrides=provider_options,
         default_options=resolved.provider_options,
     )
-    context_builder = ContextBuilder()
     compaction_adapter, compaction_adapter_error = _configured_compaction_adapter(
         configuration,
         resolved.compaction,
@@ -649,7 +637,6 @@ def build_local_runtime(
         adapter=adapter,
         model_catalog=model_catalog,
         tools=registry,
-        context_builder=context_builder,
         system_prompt=resolved.system_prompt,
         additional_system_prompt=resolved.additional_system_prompt,
         prompt_context_resolver=partial(configuration.prompt_context, system_prompt=system_prompt),

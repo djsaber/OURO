@@ -128,30 +128,15 @@ def test_context_builder_preserves_all_messages_and_reports_hard_overflow() -> N
     assert "omitted_message_count" not in context.context_metadata
 
 
-def test_context_builder_places_skills_in_system_prompt_and_keeps_message_order() -> None:
-    context = ContextBuilder(skill_instructions="skills").build(
+def test_context_builder_combines_prompt_fragments_and_preserves_message_order() -> None:
+    context = ContextBuilder().build(
         messages=[
             MessageRecord.text(session_id="ses_1", role="user", text="hello"),
             MessageRecord.text(session_id="ses_1", role="harness", text="plugin"),
         ],
         tools=[],
         system_prompt="system",
-    )
-
-    assert context.provider_context.system_prompt == "system\n\nskills"
-    assert [message.text_content for message in context.provider_context.messages] == [
-        "hello",
-        "plugin",
-    ]
-    assert context.context_metadata["skills_injected"] is True
-
-
-def test_context_builder_appends_instruction_fragments_after_skills() -> None:
-    context = ContextBuilder(skill_instructions="skills").build(
-        messages=[MessageRecord.text(session_id="ses_1", role="user", text="hello")],
-        tools=[],
-        system_prompt="system",
-        system_prompt_fragments=["project instructions", "runtime facts"],
+        system_prompt_fragments=["skills", "project instructions", "runtime facts"],
     )
 
     assert context.provider_context.system_prompt == (
@@ -159,8 +144,8 @@ def test_context_builder_appends_instruction_fragments_after_skills() -> None:
     )
     assert [message.text_content for message in context.provider_context.messages] == [
         "hello",
+        "plugin",
     ]
-    assert context.context_metadata["system_prompt_fragment_count"] == 2
 
 
 def test_context_builder_preserves_native_system_prompt_when_no_skills_are_present() -> None:

@@ -122,14 +122,17 @@ class SkillLoader:
         return list(dict.fromkeys(found)), diagnostics
 
 
-def load_skill_catalog(loaders: Iterable[SkillLoader]) -> SkillCatalog:
+def load_skill_catalog(
+    loaders: Iterable[SkillLoader], *, location: Path | None = None
+) -> SkillCatalog:
     diagnostics: list[SkillDiagnostic] = []
     sources: dict[Path, SkillLoader] = {}
     for loader in loaders:
         documents, issues = loader.document_paths()
         diagnostics.extend(issues)
-        for location in documents:
-            sources[location] = loader
+        for path in documents:
+            if location is None or path == location:
+                sources[path] = loader
     skills = []
     for location, loader in sources.items():
         entry = read_skill_metadata(

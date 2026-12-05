@@ -62,7 +62,6 @@ async def test_personal_prompts_reach_prepared_requests_in_order(tmp_path, overr
     runtime = build_local_runtime(tmp_path, system_prompt=override)
     base = "Personal base\n\n" if override is None else f"{override}\n\n" if override else ""
     expected = base + "First\n\nSecond"
-    assert runtime.context_preparation.system_prompt == expected
     if override is None:
         assert facade.system_prompt().effective_system_prompt == expected
     async with LocalApplication.from_runtime(runtime):

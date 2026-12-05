@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from time import monotonic
 
 from ouro.application.context.preparation import ContextPreparationService, PreparedContext
+from ouro.application.context.prompts import PromptContext
 from ouro.application.context.summary import LLMSummaryCompactionStrategy
 from ouro.application.events import RuntimeEventRecorder
 from ouro.application.harness import capture_harness
@@ -132,7 +133,7 @@ class ContextCompactionService:
         abort_signal: AbortSignal,
         adapter: RuntimeAdapter | None = None,
         strategies: CompactionStrategyRegistry | None = None,
-        skill_instructions: str = "",
+        prompt_context: PromptContext | None = None,
         prompt: str = "",
     ) -> ContextView:
         config = self.config.model_copy(deep=True)
@@ -143,7 +144,7 @@ class ContextCompactionService:
             tools=tools,
             model_round=model_round,
             adapter=adapter,
-            skill_instructions=skill_instructions,
+            prompt_context=prompt_context,
             prompt=prompt,
         )
         session, active, messages = prepared.session, prepared.active, prepared.messages
@@ -163,7 +164,6 @@ class ContextCompactionService:
                     abort_signal=abort_signal,
                     adapter=active_adapter,
                     strategies=strategies,
-                    skill_instructions=skill_instructions,
                     prepared=prepared,
                     config=config,
                 )
@@ -220,7 +220,6 @@ class ContextCompactionService:
                     active=active,
                     tools=tools,
                     adapter=active_adapter,
-                    skill_instructions=skill_instructions,
                     prompt_context=prepared.prompt_context,
                 )
 
@@ -249,15 +248,15 @@ class ContextCompactionService:
         abort_signal: AbortSignal,
         adapter: RuntimeAdapter | None = None,
         strategies: CompactionStrategyRegistry | None = None,
-        skill_instructions: str = "",
         prepared: PreparedContext | None = None,
+        prompt_context: PromptContext | None = None,
         config: CompactionConfig | None = None,
     ) -> CompactionExecution:
         config = config if config is not None else self.config.model_copy(deep=True)
         active_adapter = adapter or self.preparation.adapter
         if prepared is None:
             session, active, messages, prompt_context = await self.preparation.load_prompt_history(
-                session, run
+                session, run, prompt_context
             )
             initial_view = await run_blocking(
                 self.preparation.project,
@@ -266,7 +265,6 @@ class ContextCompactionService:
                 active=active,
                 tools=tools,
                 adapter=active_adapter,
-                skill_instructions=skill_instructions,
                 prompt_context=prompt_context,
             )
         else:
@@ -401,7 +399,6 @@ class ContextCompactionService:
                 active=record,
                 tools=tools,
                 adapter=active_adapter,
-                skill_instructions=skill_instructions,
                 prompt_context=prompt_context,
             )
             after_tokens = final_view.metrics.estimated_input_tokens

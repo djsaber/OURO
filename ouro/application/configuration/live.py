@@ -4,15 +4,13 @@ import asyncio
 from collections.abc import Awaitable, Callable, Coroutine, Mapping
 
 from ouro.application.configuration.facade import ConfigurationFacade
-from ouro.application.configuration.views import (
-    mcp_server_view,
-    skill_management_view,
-)
+from ouro.application.configuration.views import mcp_server_view
 from ouro.application.contracts.configuration import (
     CompactionConfigInput,
     CompactionConfigView,
     MCPServerConfigInput,
     MCPServerConfigView,
+    SkillCatalogView,
     SkillManagementView,
     SkillPolicyView,
 )
@@ -118,6 +116,12 @@ class LiveConfigurationService:
             self.configuration.update_skill_discovery, enabled=enabled, source_updates=updates
         )
 
+    async def skill_catalog(self) -> SkillCatalogView:
+        additional = await self._available_skills()
+        return await asyncio.to_thread(
+            self.configuration.skill_catalog, include_disabled=True, additional=additional
+        )
+
     async def set_skill_enabled(
         self,
         name: str,
@@ -125,10 +129,9 @@ class LiveConfigurationService:
         enabled: bool,
     ) -> SkillManagementView:
         additional = await self._available_skills()
-        result = await run_blocking(
-            self.configuration.skills.set_enabled, name, enabled=enabled, additional=additional
+        return await run_blocking(
+            self.configuration.set_skill_enabled, name, enabled=enabled, additional=additional
         )
-        return skill_management_view(result)
 
 
 async def _finish_edit[T](edit: Coroutine[None, None, T]) -> T:

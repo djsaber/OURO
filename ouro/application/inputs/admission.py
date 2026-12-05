@@ -18,7 +18,7 @@ from ouro.application.inputs.requests import (
     PreparedUserInput,
     UserInputRequest,
 )
-from ouro.application.inputs.skills import SkillActivationService
+from ouro.application.inputs.skills import resolve_user_activation
 from ouro.application.resources import ResourceService
 from ouro.application.runs.lifecycle import maybe_active_run
 from ouro.application.session_controls import require_available_controls
@@ -71,7 +71,6 @@ class InputAdmissionService:
         queue: QueuedInputQueue,
         events: RuntimeEventRecorder,
         recovery: SessionRecoveryService,
-        skill_activations: SkillActivationService,
         refresh_configuration: Callable[[], Awaitable[None]],
         prompt_policies: PromptPolicyRegistry,
         default_workspace: str | None,
@@ -83,7 +82,6 @@ class InputAdmissionService:
         self.queued_inputs = queue
         self.event_recorder = events
         self.recovery = recovery
-        self.skill_activations = skill_activations
         self.refresh_configuration = refresh_configuration
         self.prompt_policies = prompt_policies
         self.default_workspace = default_workspace
@@ -259,16 +257,14 @@ class InputAdmissionService:
     async def materialize(
         self, incoming: IncomingRunInput, history_epoch: int, catalog: RuntimeCapabilities | None
     ) -> QueuedInput:
-        skills = (
-            await run_blocking(
-                self.skill_activations.resolve_user_activations,
-                catalog.skills if catalog else (),
-                incoming.skills,
-            )
-            if incoming.skills
-            else ()
+        def capture() -> QueuedInput:
+            entries = self.host.skill_entries(catalog)
+            skills = tuple(resolve_user_activation(entries, ref) for ref in incoming.skills)
+            return incoming.materialize(history_epoch, skills=skills)
+
+        return (
+            await run_blocking(capture) if incoming.skills else incoming.materialize(history_epoch)
         )
-        return incoming.materialize(history_epoch, skills=skills)
 
     async def _accept_existing(
         self, snapshot: RuntimeSessionSnapshot, active: RunRecord | None, request: UserInputRequest

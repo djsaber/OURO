@@ -139,12 +139,6 @@ class SkillInstallRecords(OuroModel):
             }
         return value
 
-    def install_at(
-        self, target: Path, name_at: Callable[[Path], str | None]
-    ) -> ManagedSkillRecord | None:
-        records = [record for record in self.installed.values() if Path(record.target) == target]
-        return _record_for_package(records, name_at)
-
     def installs_by_location(
         self, install_roots: Collection[Path], name_at: Callable[[Path], str | None]
     ) -> dict[Path, ManagedSkillRecord]:
@@ -197,6 +191,23 @@ class SkillConfigManager:
     def installs(self) -> SkillInstallRecords:
         _, skills = self._read_skills()
         return self._install_records(skills)
+
+    def install_at(
+        self, target: Path, name_at: Callable[[Path], str | None]
+    ) -> ManagedSkillRecord | None:
+        _, section = self._read_skills()
+        installed = section.get("installed", {})
+        if not isinstance(installed, Mapping):
+            raise ConfigError("invalid skill installation records: installed must be an object")
+        selected = {
+            key: record
+            for key, record in installed.items()
+            if isinstance(record, Mapping)
+            and isinstance(record.get("target"), str)
+            and Path(record["target"]) == target
+        }
+        records = self._install_records({"installed": selected})
+        return _record_for_package(list(records.installed.values()), name_at)
 
     @staticmethod
     def _install_records(section: Mapping[str, Any]) -> SkillInstallRecords:

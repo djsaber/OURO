@@ -12,7 +12,6 @@ from ouro.core.compaction import (
     CompactionRequest,
     CompactionStrategyRegistry,
 )
-from ouro.core.context import ContextBuilder
 from ouro.core.input_content import InputSkillReference
 from ouro.core.messages import ModelMessage
 from ouro.core.provider import ModelMetadata, ProviderStreamEvent
@@ -126,9 +125,6 @@ async def test_long_run_compacts_between_tool_rounds_and_continues(tmp_path, ski
             skills=skills,
             system_prompt="Keep the base system instructions.",
             additional_system_prompt="Keep the supplementary instructions.",
-            context_builder=ContextBuilder(
-                skill_instructions="Keep the framework skill instructions."
-            ),
             run_budget=RunBudgetPolicy(max_model_rounds=6) if pause else RunBudgetPolicy(),
             compaction_strategies=strategies,
             compaction_config=CompactionConfig(
@@ -170,7 +166,7 @@ async def test_long_run_compacts_between_tool_rounds_and_continues(tmp_path, ski
         for instruction in (
             "Keep the base system instructions.",
             "Keep the supplementary instructions.",
-            "Keep the framework skill instructions.",
+            *(f"<name>skill-{index}</name>" for index in range(skill_count)),
         ):
             assert instruction in system_prompts[-1]
             assert all(instruction in request.agent_system_prompt for request in strategy.requests)

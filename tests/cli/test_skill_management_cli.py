@@ -74,6 +74,34 @@ def test_skill_management_cli_lifecycle(tmp_path, monkeypatch, capsys) -> None:
     assert not (workspace / ".ouro" / "skills" / "writer").exists()
 
 
+def test_selected_document_can_be_read_and_toggled_with_unrelated_invalid_install(tmp_path, capsys):
+    home = tmp_path / "home"
+
+    def run(command, location):
+        assert main(["skills", command, location, "--home", str(home), "--json"]) == 0
+        return json.loads(capsys.readouterr().out)
+
+    source = tmp_path / "source" / "team"
+    _write_skill(source, "review", "team")
+    run("install", str(source))
+    _write_skill(home / "skills" / "personal", "review", "personal")
+    config = home / "config" / "config.json"
+    raw = json.loads(config.read_text(encoding="utf-8"))
+    raw["skills"]["installed"]["unrelated"] = {}
+    raw["skills"]["paths"] = [{"path": str(home / "skills"), "source": "workspace"}]
+    config.write_text(json.dumps(raw), encoding="utf-8")
+    team = str(home / "skills" / "team" / "SKILL.md")
+    personal = str(home / "skills" / "personal" / "SKILL.md")
+
+    shown = run("show", team)["skill"]
+    assert (shown["description"], shown["source"]) == ("team", "workspace")
+    assert run("disable", team)["skills"][0]["scope"] == "user"
+    assert run("show", team)["skill"]["enabled"] is False
+    assert run("show", personal)["skill"]["enabled"] is True
+    run("enable", team)
+    assert run("show", team)["skill"]["enabled"] is True
+
+
 def test_prompt_counts_only_the_packages_listed_for_the_model(tmp_path, capsys):
     user_only = tmp_path / "skills" / "team-review"
     model_only = tmp_path / "skills" / "personal-review"

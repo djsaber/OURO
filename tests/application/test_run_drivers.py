@@ -50,7 +50,14 @@ def set_driver_body(package: Path, body: str) -> None:
 
 
 def host(
-    tmp_path, store, calls, mode="approval", content="deployed", handler=None, usage_service=None
+    tmp_path,
+    store,
+    calls,
+    mode="approval",
+    content="deployed",
+    handler=None,
+    usage_service=None,
+    skill_catalog_resolver=None,
 ):
     tools = ToolRegistry()
 
@@ -92,6 +99,7 @@ def host(
         adapter=RuntimeAdapter(provider, ModelMetadata(model_id="faux", provider_id="faux")),
         tools=tools,
         usage_service=usage_service,
+        skill_catalog_resolver=skill_catalog_resolver,
     )
     runtime.bind_extensions(catalog=plugin_runtime)
     return runtime, plugin_runtime, service
@@ -551,12 +559,13 @@ async def test_programmatic_tool_wait_preserves_driver_provenance_without_model_
     )
     store.initialize()
     calls = []
-    runtime, plugins, service = host(tmp_path, store, calls)
 
     def reject_skill_scan():
         pytest.fail("A tool-only decision scanned the skill directory")
 
-    runtime.skill_activations.resolver = reject_skill_scan
+    runtime, plugins, service = host(
+        tmp_path, store, calls, skill_catalog_resolver=reject_skill_scan
+    )
     package = plugin_source(tmp_path, kind)
     set_driver_body(
         package,

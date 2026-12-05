@@ -291,7 +291,7 @@ def skill_catalog_view(
                 install=directory.installed.get(Path(skill.location))
                 if skill.source != "plugin"
                 else None,
-                can_toggle=directory.can_toggle(skill),
+                can_toggle=directory.toggle_error(skill) is None,
             )
             for skill in sorted(entries.values(), key=lambda item: (item.name, item.location))
         ],

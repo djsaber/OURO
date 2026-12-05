@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Callable, Container, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
+from functools import partial
 from typing import Protocol, cast
 
 from ouro.application.context.media import MediaContextPreparation, ModelMessagePreparer
@@ -105,8 +106,9 @@ class ContextPreparationService:
         self.providers_for_run = providers_for_run
         self.events = events
         self.context_builder = context_builder
-        self.system_prompt = system_prompt
-        self.prompt_context_resolver = prompt_context_resolver
+        self.prompt_context_resolver = prompt_context_resolver or partial(
+            PromptContext, system_prompt
+        )
         self.append_context_messages = append_context_messages
         self.media_context = MediaContextPreparation(prepare_model_messages)
         self.usage_service = usage_service
@@ -149,14 +151,16 @@ class ContextPreparationService:
         tools: list[ToolDefinition],
         model_round: int,
         adapter: RuntimeAdapter | None = None,
-        skill_instructions: str = "",
+        prompt_context: PromptContext | None = None,
         prompt: str = "",
     ) -> PreparedContext:
         providers, controllers = self.providers_for_run(run.run_id)
         system_prompts = _active_scope(providers.system_prompts, controllers)
         active_context_providers = _active_scope(providers.observations, controllers)
         session, active, messages = await run_blocking(self.load_history, session.session_id)
-        prompt_context = await self._resolve_prompt_context(session, run, system_prompts)
+        prompt_context = await self._resolve_prompt_context(
+            session, run, system_prompts, prompt_context
+        )
         active_adapter = adapter or self.adapter
         observations: list[ContextObservation] = []
         if active_context_providers is not None:
@@ -199,7 +203,6 @@ class ContextPreparationService:
             active=active,
             tools=tools,
             adapter=active_adapter,
-            skill_instructions=skill_instructions,
             prompt_context=prompt_context,
         )
 
@@ -439,25 +442,18 @@ class ContextPreparationService:
             )
 
     async def load_prompt_history(
-        self, session: SessionRecord, run: RunRecord
+        self, session: SessionRecord, run: RunRecord, personal: PromptContext | None = None
     ) -> tuple[SessionRecord, CompactionRecord | None, list[MessageRecord], PromptContext]:
         """Select manual compaction's system providers before the history read yields."""
         providers, controllers = self.providers_for_run(run.run_id)
         system_prompts = _active_scope(providers.system_prompts, controllers)
         session, active, messages = await run_blocking(self.load_history, session.session_id)
-        prompt_context = await self._resolve_prompt_context(session, run, system_prompts)
+        prompt_context = await self._resolve_prompt_context(session, run, system_prompts, personal)
         return session, active, messages, prompt_context
 
-    def local_prompt_context(self) -> PromptContext:
-        if self.prompt_context_resolver is not None:
-            return self.prompt_context_resolver()
-        return PromptContext(system_prompt=self.system_prompt)
-
-    async def _resolve_prompt_context(
-        self, session: SessionRecord, run: RunRecord, registry: SystemPromptRegistry | None
-    ) -> PromptContext:
+    async def personal_prompt(self, run: RunRecord) -> PromptContext:
         try:
-            personal = await run_blocking(self.local_prompt_context)
+            return await run_blocking(self.prompt_context_resolver)
         except ConfigError as exc:
             message = f"Cannot prepare system instructions: {exc}"
             await self.events.emit(
@@ -473,6 +469,16 @@ class ContextPreparationService:
                 },
             )
             raise ContextBlockedError(message) from exc
+
+    async def _resolve_prompt_context(
+        self,
+        session: SessionRecord,
+        run: RunRecord,
+        registry: SystemPromptRegistry | None,
+        personal: PromptContext | None = None,
+    ) -> PromptContext:
+        if personal is None:
+            personal = await self.personal_prompt(run)
         if registry is None:
             return personal
         evaluation = await registry.evaluate(session.workspace)
@@ -487,7 +493,6 @@ class ContextPreparationService:
         active: CompactionRecord | None,
         tools: list[ToolDefinition],
         adapter: RuntimeAdapter,
-        skill_instructions: str,
         prompt_context: PromptContext,
     ) -> ContextView:
         complete_messages, excluded = project_tool_exchanges(
@@ -522,7 +527,6 @@ class ContextPreparationService:
             tools=tools,
             fixed_messages=fixed_messages,
             adapter=adapter,
-            skill_instructions=skill_instructions,
             prompt_context=prompt_context,
         )
         metadata = dict(view.context_metadata)
@@ -557,7 +561,6 @@ class ContextPreparationService:
         fixed_messages: Sequence[ModelMessage] = (),
         adapter: RuntimeAdapter,
         prompt_context: PromptContext,
-        skill_instructions: str = "",
     ) -> ContextView:
         """Build history or new model messages, referencing only explicit canonical sources."""
         return self.context_builder.build(
@@ -567,7 +570,6 @@ class ContextPreparationService:
             system_prompt=prompt_context.system_prompt,
             system_prompt_fragments=prompt_context.fragments,
             fixed_messages=fixed_messages,
-            additional_skill_instructions=skill_instructions,
             budget=adapter.model.context_budget,
             supports_inline_system_messages=adapter.model.supports_inline_system_messages,
         )

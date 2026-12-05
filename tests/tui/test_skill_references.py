@@ -5,8 +5,11 @@ import threading
 
 import pytest
 
+from ouro.application.inputs.skills import resolve_user_activation
 from ouro.core.input_content import InputContent, InputFileReference, InputSkillReference
 from ouro.skills import SkillManager
+from ouro.skills.context import SkillDirectory
+from ouro.skills.models import skills_by_location
 from ouro.tui.app import OuroTuiApp
 from ouro.tui.composer.drafts import TuiInputDraftStore
 from ouro.tui.composer.input import Composer
@@ -89,14 +92,14 @@ async def test_skill_menu_discovers_external_install_and_filters_without_rescann
             encoding="utf-8",
         )
         installed = SkillManager(home).install(str(source)).skills[0].target / "SKILL.md"
-        resolver = application.runtime.skill_activations.resolver
+        read_directory = SkillDirectory.__call__
         reads = []
 
-        def discover():
+        def discover(directory):
             reads.append(True)
-            return resolver()
+            return read_directory(directory)
 
-        monkeypatch.setattr(application.runtime.skill_activations, "resolver", discover)
+        monkeypatch.setattr(SkillDirectory, "__call__", discover)
         composer = app.query_one(Composer)
         await pilot.press("@", *"skill", "enter")
         workers = [worker for worker in app.workers if worker.group == "skill-options"]
@@ -124,17 +127,16 @@ async def test_skill_menu_loading_keeps_composer_responsive_and_discards_closed_
 ):
     app = OuroTuiApp(application=application_with_skills(tmp_path))
     async with run_ready_app(app) as pilot:
-        runtime = app._controller._application.runtime
-        resolver = runtime.skill_activations.resolver
+        read_directory = SkillDirectory.__call__
         started = threading.Event()
         release = threading.Event()
 
-        def delayed_discovery():
+        def delayed_discovery(directory):
             started.set()
             assert release.wait(timeout=10)
-            return resolver()
+            return read_directory(directory)
 
-        monkeypatch.setattr(runtime.skill_activations, "resolver", delayed_discovery)
+        monkeypatch.setattr(SkillDirectory, "__call__", delayed_discovery)
         try:
             composer = app.query_one(Composer)
             composer.load_text("draft")
@@ -269,10 +271,8 @@ async def test_unqueue_restores_multiple_skills_and_files_after_an_existing_draf
         )
         composer.insert_plain_paste("task")
         original = composer.input_content
-        contributions = await runtime.plugin_skills()
-        activations = runtime.skill_activations.resolve_user_activations(
-            contributions, original.skills
-        )
+        entries = skills_by_location(await runtime.available_skills())
+        activations = tuple(resolve_user_activation(entries, ref) for ref in original.skills)
         _, queued, _ = runtime.queued_inputs.enqueue(
             session_id=session.session_id,
             item=queued_input(

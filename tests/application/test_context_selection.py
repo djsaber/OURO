@@ -84,7 +84,6 @@ async def test_projection_uses_selected_tail_without_old_prefix_or_last_request(
             active=summary,
             tools=[],
             adapter=runtime.adapter,
-            skill_instructions="",
             prompt_context=PromptContext(""),
         )
         assert view.selection == session.context_selection

@@ -1566,7 +1566,7 @@ class TuiController:
         return await asyncio.to_thread(self._application.data_transfer_items, request)
 
     async def skill_catalog(self) -> SkillCatalogView:
-        return await self._services().skill_catalog(self._require_configuration())
+        return await self._live_configuration().skill_catalog()
 
     async def skill_policy(self) -> SkillPolicyView:
         configuration = self._require_configuration()

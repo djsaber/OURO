@@ -1518,7 +1518,8 @@ async def test_controller_updates_skill_directory_sources_and_live_runtime(
 async def test_controller_skill_catalog_tracks_live_plugin_skills(tmp_path: Path) -> None:
     config_dir = tmp_path / "config"
     config_dir.mkdir()
-    (config_dir / "config.json").write_text(
+    config_path = config_dir / "config.json"
+    config_path.write_text(
         json.dumps({"skills": {"enabled": False}}),
         encoding="utf-8",
     )
@@ -1573,11 +1574,19 @@ async def test_controller_skill_catalog_tracks_live_plugin_skills(tmp_path: Path
         assert plugin_skill.plugin_name == "TUI Skill"
         assert (await controller.system_status()).skill_names == ("calendar",)
 
-        with pytest.raises(ConfigError, match="managed through its owning plugin"):
-            await controller.set_skill_enabled("calendar", enabled=False)
+        config = json.loads(config_path.read_text(encoding="utf-8"))
+        config["skills"] = {"paths": [str(Path(plugin_skill.location).parent)]}
+        config_path.write_text(json.dumps(config), encoding="utf-8")
+        (overlap,) = (await controller.skill_catalog()).skills
+        assert overlap.source == "plugin" and not overlap.can_toggle
+        for selector in (overlap.name, overlap.location):
+            with pytest.raises(ConfigError, match="managed through its owning plugin"):
+                await controller.set_skill_enabled(selector, enabled=False)
 
         assert (await controller.disable_plugin(installed.plugin_id)).status == "disabled"
-        assert "calendar" not in {skill.name for skill in (await controller.skill_catalog()).skills}
+        (local,) = (await controller.skill_catalog()).skills
+        assert local.location == plugin_skill.location and local.can_toggle
+        await controller.set_skill_enabled(local.location, enabled=False)
         assert (await controller.system_status()).skill_names == ()
     finally:
         await controller.close()

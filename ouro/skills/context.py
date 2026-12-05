@@ -61,10 +61,10 @@ class SkillDirectory:
         return (*self.external_entries(roots), *catalog.skills)
 
     def inspect(
-        self, policy: SkillDiscoveryConfig, *, include_disabled: bool
+        self, policy: SkillDiscoveryConfig, *, include_disabled: bool, location: Path | None = None
     ) -> tuple[list[SkillRoot], SkillCatalog]:
         roots = default_skill_roots(home=self.home, cwd=self.cwd, config=policy)
-        return roots, _scan(roots, policy, include_disabled)
+        return roots, _scan(roots, policy, include_disabled, location)
 
 
 def discover_skill_catalog(
@@ -121,15 +121,17 @@ def skill_catalog_from_roots(
 
 
 def _scan(
-    roots: list[SkillRoot], config: SkillDiscoveryConfig, include_disabled: bool
+    roots: list[SkillRoot],
+    config: SkillDiscoveryConfig,
+    include_disabled: bool,
+    location: Path | None = None,
 ) -> SkillCatalog:
-    # Keep the scan position of the last enabled declaration for each root.
     enabled_roots: dict[Path, SkillRoot] = {}
     for root in roots:
         if root.enabled:
             enabled_roots.pop(root.path, None)
             enabled_roots[root.path] = root
-    catalog = load_skill_catalog(
+    loaders = (
         SkillLoader(
             root.path,
             default_source=root.source,
@@ -139,6 +141,7 @@ def _scan(
         )
         for root in enabled_roots.values()
     )
+    catalog = load_skill_catalog(loaders, location=location)
     skills = []
     for entry in catalog.skills:
         if config.package_enabled(entry.name, entry.location):

@@ -19,7 +19,6 @@ from ouro.providers import FauxProvider
 from ouro.resources import LocalResourceStore
 from ouro.sessions.backends.files.store import LocalSessionStore
 from ouro.sessions.backends.sqlite.store import SQLiteSessionStore
-from ouro.skills import discover_skill_catalog
 from ouro.tools import ToolRegistry
 from ouro.tui.app import OuroTuiApp
 from ouro.tui.composer.drafts import TuiInputDraftStore
@@ -33,7 +32,7 @@ from tests.run_facts import run_events
 from tests.tui.helpers import run_ready_app, wait_for_worker_group, wait_for_workers, wait_until
 
 
-def application_at(tmp_path, provider=None, *, backend="files", skills=None):
+def application_at(tmp_path, provider=None, *, backend="files", skills=()):
     store = (
         LocalSessionStore(tmp_path)
         if backend == "files"
@@ -49,12 +48,7 @@ def application_at(tmp_path, provider=None, *, backend="files", skills=None):
         ),
         tools=ToolRegistry(),
         resources=ResourceService(store=resources, sessions=store),
-        skills=tuple(discover_skill_catalog(home=tmp_path).skills) if skills is None else skills,
-        skill_catalog_resolver=(
-            (lambda: tuple(discover_skill_catalog(home=tmp_path).skills))
-            if skills is None
-            else None
-        ),
+        skills=skills,
         environment=RuntimeEnvironment.local(tmp_path),
     )
     return LocalApplication.from_runtime(runtime)

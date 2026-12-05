@@ -12,7 +12,7 @@ from pydantic import JsonValue
 from ouro.application.agents.definitions import AgentDefinitionService
 from ouro.application.context.compaction import ContextCompactionService
 from ouro.application.context.preparation import ContextPreparationService
-from ouro.application.context.prompts import PromptContextResolver
+from ouro.application.context.prompts import PromptContext, PromptContextResolver
 from ouro.application.context.summary import LLMSummaryCompactionStrategy
 from ouro.application.contracts.base import Diagnostic
 from ouro.application.contracts.execution import HostInputReceipt
@@ -47,7 +47,6 @@ from ouro.application.inputs.requests import (
     UserInputRequest,
     queued_run,
 )
-from ouro.application.inputs.skills import SkillActivationService, SkillCatalogResolver
 from ouro.application.inputs.source_history import freeze_source_history, prepend_source_history
 from ouro.application.models.catalog import (
     FixedRuntimeAdapterCatalog,
@@ -78,6 +77,7 @@ from ouro.application.runtime.environment import RuntimeEnvironment
 from ouro.application.runtime.resources import (
     RuntimeHostBindings,
     RuntimeRegistries,
+    SkillCatalogResolver,
 )
 from ouro.application.sessions.editing import continuable_run
 from ouro.application.sessions.recovery import SessionRecoveryService
@@ -249,7 +249,6 @@ class RuntimeService:
         self._owned_auxiliary_adapters = owned_auxiliary_adapters
         self._closed = False
         self._close_task: asyncio.Task[None] | None = None
-        self.skill_activations = SkillActivationService(skills, skill_catalog_resolver)
         self.default_workspace = (
             str(Path(default_workspace).expanduser().resolve())
             if default_workspace is not None
@@ -346,7 +345,9 @@ class RuntimeService:
             usage_service=usage_service,
         )
         self.run_ownership = RunExecutionOwnership(store)
-        self._host = RuntimeHostBindings()
+        self._host = RuntimeHostBindings(
+            skill_source=skill_catalog_resolver if skill_catalog_resolver is not None else skills
+        )
         self.driver_execution = RunDriverExecution(
             host=self._host,
             runs=self.run_lifecycle,
@@ -399,7 +400,6 @@ class RuntimeService:
             queue=self.queued_inputs,
             events=self.event_recorder,
             recovery=self.session_recovery,
-            skill_activations=self.skill_activations,
             refresh_configuration=self.refresh_configuration,
             prompt_policies=self.prompt_policies,
             default_workspace=self.default_workspace,
@@ -511,6 +511,7 @@ class RuntimeService:
         catalog: RuntimeExtensions | None = None,
         agent_definitions: AgentDefinitionService | None = None,
         agent_controls: AgentService | None = None,
+        skill_source: SkillCatalogResolver | None = None,
     ) -> None:
         """Bind one complete Host extension assembly before executing Runs."""
 
@@ -527,6 +528,8 @@ class RuntimeService:
         self._host.catalog = catalog
         self._host.agent_definitions = agent_definitions
         self._host.agents = agent_controls
+        if skill_source is not None:
+            self._host.skill_source = skill_source
         if agent_controls is not None:
             self.driver_execution.model_ports = replace(
                 self.driver_execution.model_ports, shared_budget_reason=agent_controls.budget_reason
@@ -811,12 +814,17 @@ class RuntimeService:
         finally:
             lease.close()
 
-    async def plugin_skills(self) -> tuple[SkillMetadata, ...]:
-        await self._host.synchronize()
-        return self._host.catalog.catalog().skills if self._host.catalog is not None else ()
+    @property
+    def skill_source(self) -> SkillCatalogResolver | tuple[SkillMetadata, ...]:
+        return self._host.skill_source
 
-    async def available_skills(self) -> tuple[SkillMetadata, ...]:
-        return await run_blocking(self.skill_activations.available, await self.plugin_skills())
+    async def available_skills(
+        self, *, local_source: SkillCatalogResolver | None = None
+    ) -> tuple[SkillMetadata, ...]:
+        await self._host.synchronize()
+        catalog = self._host.catalog.catalog() if self._host.catalog is not None else None
+        entries = await run_blocking(self._host.skill_entries, catalog, local_source)
+        return tuple(sorted(entries.values(), key=lambda entry: entry.name))
 
     def pending_user_inputs(self, session_id: str) -> tuple[QueuedUserInputView, ...]:
         """Return direct user inputs queued for this Session."""
@@ -1268,10 +1276,10 @@ class RuntimeService:
                     inputs=pending_inputs,
                     catalog=catalog,
                 )
-            skill_instructions = (
-                await run_blocking(self._instructions_for_run, run)
+            prompt_context = (
+                await self._prompt_for_run(run)
                 if any(item.source_history is not None for item in pending_inputs)
-                else ""
+                else None
             )
             if accepted:
                 session, run, input_messages, committed_events = await run_blocking(
@@ -1280,7 +1288,7 @@ class RuntimeService:
                     run=run,
                     snapshot=locked_snapshot,
                     inputs=pending_inputs,
-                    skill_instructions=skill_instructions,
+                    prompt_context=prompt_context,
                     continuation_request=continuation_request,
                 )
             else:
@@ -1289,7 +1297,7 @@ class RuntimeService:
                     session=session,
                     run=run,
                     inputs=pending_inputs,
-                    skill_instructions=skill_instructions,
+                    prompt_context=prompt_context,
                     is_queued=False,
                 )
                 session, run, committed_events = await run_blocking(
@@ -1651,7 +1659,7 @@ class RuntimeService:
                     abort_signal=abort_signal,
                     adapter=active_adapter,
                     strategies=self._compaction_for_run(run.run_id),
-                    skill_instructions=await run_blocking(self._instructions_for_run, run),
+                    prompt_context=await self._prompt_for_run(run),
                 )
             except CompactionAbortedError:
                 cancelled = await self.run_lifecycle.finalize_requested_abort(
@@ -2034,7 +2042,7 @@ class RuntimeService:
         adapter: RuntimeAdapter,
         prompt: str = "",
     ) -> ContextView:
-        skill_instructions = await run_blocking(self._instructions_for_run, run)
+        prompt_context = await self._prompt_for_run(run)
         units = await self._queued_input_units(session, mode="steer")
         if units:
             await self.input_admission.evaluate_policies(
@@ -2049,7 +2057,7 @@ class RuntimeService:
                     run=run,
                     inputs=unit,
                     turn_id=turn_id,
-                    skill_instructions=skill_instructions,
+                    prompt_context=prompt_context,
                 )
                 await self.event_recorder.publish_committed(events)
         return await self.context_compaction.prepare(
@@ -2061,7 +2069,7 @@ class RuntimeService:
             abort_signal=abort_signal,
             adapter=adapter,
             strategies=self._compaction_for_run(run.run_id),
-            skill_instructions=skill_instructions,
+            prompt_context=prompt_context,
             prompt=prompt,
         )
 
@@ -2148,7 +2156,7 @@ class RuntimeService:
         inputs: Sequence[QueuedInput],
         is_queued: bool,
         turn_id: str | None = None,
-        skill_instructions: str,
+        prompt_context: PromptContext | None,
     ) -> tuple[list[MessageRecord], tuple[EventRecord, ...]]:
         """Project complete inputs in order, independently of their delivery boundary."""
         units = []
@@ -2165,9 +2173,10 @@ class RuntimeService:
             sequence += len(unit)
         remaining = (
             self._remaining_input_budget(
-                session, run, [m for unit in units for m in unit], skill_instructions
+                session, run, [m for unit in units for m in unit], prompt_context
             )
-            if any(item.source_history is not None for item in inputs)
+            if prompt_context is not None
+            and any(item.source_history is not None for item in inputs)
             else 0
         )
         messages: list[MessageRecord] = []
@@ -2197,7 +2206,7 @@ class RuntimeService:
         session: SessionRecord,
         run: RunRecord,
         inputs: list[MessageRecord],
-        skill_instructions: str,
+        prompt_context: PromptContext,
     ) -> int:
         """Reserve the current history, tools and all accepted questions before adding evidence."""
         _, active, history = self.context_preparation.load_history(session.session_id)
@@ -2207,8 +2216,7 @@ class RuntimeService:
             active=active,
             tools=self.driver_execution.tools_for_run(run.run_id).definitions(),
             adapter=self.session_models.adapter_for_session_id(session.session_id),
-            skill_instructions=skill_instructions,
-            prompt_context=self.context_preparation.local_prompt_context(),
+            prompt_context=prompt_context,
         )
         previous = self.sessions.effective_context_metrics(session.session_id)
         extra_fixed = (
@@ -2270,7 +2278,7 @@ class RuntimeService:
         run: RunRecord,
         snapshot: RuntimeSessionSnapshot,
         inputs: list[QueuedInput],
-        skill_instructions: str = "",
+        prompt_context: PromptContext | None = None,
         continuation_request: SessionContinuationRequest | None = None,
     ) -> tuple[SessionRecord, RunRecord, list[MessageRecord], tuple[EventRecord, ...]]:
         """Cross one selected queue batch into canonical history under one mutation."""
@@ -2284,7 +2292,7 @@ class RuntimeService:
                 run=run,
                 inputs=inputs,
                 is_queued=True,
-                skill_instructions=skill_instructions,
+                prompt_context=prompt_context,
             )
             started_session, started_run, events = self.run_lifecycle.start(
                 session=latest_session,
@@ -2303,7 +2311,7 @@ class RuntimeService:
         run: RunRecord,
         inputs: tuple[QueuedInput, ...],
         turn_id: str,
-        skill_instructions: str = "",
+        prompt_context: PromptContext | None = None,
     ) -> tuple[EventRecord, ...]:
         """Consume one complete unit and its queue identities in one durable decision."""
 
@@ -2317,7 +2325,7 @@ class RuntimeService:
                 inputs=inputs,
                 is_queued=True,
                 turn_id=turn_id,
-                skill_instructions=skill_instructions,
+                prompt_context=prompt_context,
             )
             return self.run_lifecycle.append_messages(
                 session=latest,
@@ -2469,14 +2477,14 @@ class RuntimeService:
             final_text=final_text,
         )
 
-    def _instructions_for_run(self, run: RunRecord) -> str:
+    async def _prompt_for_run(self, run: RunRecord) -> PromptContext:
+        personal = await self.context_preparation.personal_prompt(run)
         snapshot = self.driver_execution.snapshot_for_run(run.run_id)
-        entries = self.skill_activations.available(snapshot.skills if snapshot else ())
-        instructions = [render_agent_skills_prompt(entries)]
+        entries = await run_blocking(self._host.skill_entries, snapshot)
+        directory = render_agent_skills_prompt(tuple(entries.values()))
         agent_prompt = self.driver_execution.agent_prompt(run.run_id)
-        if agent_prompt:
-            instructions.append(agent_prompt)
-        return "\n\n".join(item.strip() for item in instructions if item.strip())
+        fragments = tuple(text.strip() for text in (directory, agent_prompt) if text.strip())
+        return replace(personal, fragments=(*fragments, *personal.fragments))
 
     async def _attach_extension_snapshot(self, run: RunRecord) -> RunRecord:
         await self.refresh_configuration()

@@ -9,8 +9,8 @@ from pydantic import ValidationError
 
 from ouro.application.inputs.requests import UserInputRequest
 from ouro.application.inputs.skills import (
-    SkillActivationService,
     compacted_skill_messages,
+    resolve_user_activation,
 )
 from ouro.application.runtime.service import RuntimeService
 from ouro.config.queued_inputs import QueuedInputConfig
@@ -29,6 +29,7 @@ from ouro.local_application import LocalApplication
 from ouro.local_configuration import RuntimeConfigurationResolver
 from ouro.sessions.backends.files.store import LocalSessionStore
 from ouro.skills import SkillLoader, SkillManager
+from ouro.skills.models import skills_by_location
 from ouro.tools import Tool, ToolDefinition, ToolRegistry, ToolResult
 from tests.plugins.test_plugin_system import _write_native_plugin
 from tests.run_facts import run_events
@@ -122,10 +123,9 @@ def test_skill_activation_service_respects_selection_and_reads_current_content(
     root = tmp_path / "skills" / "reviewer"
     _write_skill(root, extra_frontmatter="disable-model-invocation: true\n")
     metadata = _metadata(root)
-    service = SkillActivationService()
 
-    activation = service.resolve_user_activation(
-        (metadata,),
+    activation = resolve_user_activation(
+        skills_by_location((metadata,)),
         InputSkillReference(name="reviewer"),
     )
 
@@ -135,24 +135,32 @@ def test_skill_activation_service_respects_selection_and_reads_current_content(
 
     disabled = metadata.model_copy(update={"enabled": False})
     with pytest.raises(SkillActivationError) as disabled_error:
-        service.resolve_user_activation((disabled,), InputSkillReference(name="reviewer"))
+        resolve_user_activation(
+            skills_by_location((disabled,)), InputSkillReference(name="reviewer")
+        )
     assert disabled_error.value.code == "disabled_skill"
 
     internal = metadata.model_copy(update={"user_invocable": False})
     with pytest.raises(SkillActivationError) as internal_error:
-        service.resolve_user_activation((internal,), InputSkillReference(name="reviewer"))
+        resolve_user_activation(
+            skills_by_location((internal,)), InputSkillReference(name="reviewer")
+        )
     assert internal_error.value.code == "not_user_invocable"
 
     with pytest.raises(SkillActivationError) as unknown_error:
-        service.resolve_user_activation((), InputSkillReference(name="reviewer"))
+        resolve_user_activation({}, InputSkillReference(name="reviewer"))
     assert unknown_error.value.code == "unknown_skill"
 
     _write_skill(root, description="Changed after discovery.")
-    changed = service.resolve_user_activation((metadata,), InputSkillReference(name="reviewer"))
+    changed = resolve_user_activation(
+        skills_by_location((metadata,)), InputSkillReference(name="reviewer")
+    )
     assert "Changed after discovery." in changed.instructions
     (root / "SKILL.md").unlink()
     with pytest.raises(SkillActivationError) as missing_error:
-        service.resolve_user_activation((metadata,), InputSkillReference(name="reviewer"))
+        resolve_user_activation(
+            skills_by_location((metadata,)), InputSkillReference(name="reviewer")
+        )
     assert missing_error.value.code == "unloadable_skill"
 
 
@@ -167,8 +175,8 @@ def test_install_and_index_only_decode_the_header_but_explicit_activation_reads_
     catalog = manager.catalog()
     assert not catalog.diagnostics and [skill.name for skill in catalog.skills] == ["review"]
     with pytest.raises(SkillActivationError) as error:
-        SkillActivationService().resolve_user_activation(
-            catalog.skills, InputSkillReference(name="review")
+        resolve_user_activation(
+            skills_by_location(catalog.skills), InputSkillReference(name="review")
         )
     assert error.value.code == "unloadable_skill"
 

@@ -117,10 +117,8 @@ class ContextBuilder:
     def __init__(
         self,
         *,
-        skill_instructions: str = "",
         token_estimator: TokenEstimator | None = None,
     ) -> None:
-        self.skill_instructions = skill_instructions.strip()
         self.token_estimator = token_estimator or estimate_text_tokens
         self._message_estimates: dict[str, int] = {}
 
@@ -133,21 +131,12 @@ class ContextBuilder:
         supports_inline_system_messages: bool = False,
         system_prompt_fragments: Sequence[str] = (),
         fixed_messages: Sequence[ModelMessage] = (),
-        additional_skill_instructions: str = "",
         budget: ContextBudget | None = None,
         source_messages: Sequence[MessageRecord] = (),
     ) -> ContextView:
         """Prepare a request from registered tool definitions and canonical context."""
 
-        skill_instructions = _compose_skill_instructions(
-            self.skill_instructions,
-            additional_skill_instructions,
-        )
-        composed_prompt = compose_system_prompt(
-            system_prompt,
-            skill_instructions,
-            *system_prompt_fragments,
-        )
+        composed_prompt = compose_system_prompt(system_prompt, *system_prompt_fragments)
         model_tools = [_project_tool_definition(tool).model_dump(mode="json") for tool in tools]
         sources = {message.message_id: message for message in source_messages}
         reuse_estimates = self.token_estimator is estimate_text_tokens
@@ -198,7 +187,6 @@ class ContextBuilder:
                 budget=budget,
             ),
             context_metadata={
-                "skills_injected": bool(skill_instructions),
                 "system_prompt_fragment_count": len(system_prompt_fragments),
             },
             estimated_summary_tokens=summary_tokens,
@@ -250,11 +238,6 @@ def _project_tool_definition(tool: ToolDefinition) -> ToolDefinition:
     )
     description = f"{tool.description}\n\n{constraint}" if tool.description else constraint
     return tool.model_copy(update={"description": description})
-
-
-def _compose_skill_instructions(base: str, additional: str) -> str:
-    values = tuple(value.strip() for value in (base, additional) if value.strip())
-    return "\n\n".join(values)
 
 
 def compose_system_prompt(system_prompt: str, *fragments: str) -> str:

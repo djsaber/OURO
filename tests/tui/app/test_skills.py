@@ -289,9 +289,8 @@ async def test_runtime_only_skill_opens_details_without_a_configuration_action(t
     directory.mkdir()
     manifest = directory / "SKILL.md"
     manifest.write_text("---\nname: review\ndescription: Runtime review.\n---\n", encoding="utf-8")
-    application = _application(tmp_path / "home")
-    application.runtime.skill_activations.resolver = lambda: tuple(
-        SkillLoader(directory).load_metadata()
+    application = _application(
+        tmp_path / "home", skills=tuple(SkillLoader(directory).load_metadata())
     )
     app = OuroTuiApp(application=application)
     async with run_ready_app(app) as pilot:

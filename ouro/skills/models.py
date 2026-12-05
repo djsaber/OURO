@@ -101,11 +101,15 @@ def skill_document_path(selector: str | Path, *, relative_to: Path | None = None
     return relative_to / path if relative_to is not None else path
 
 
+def selected_location(selector: str) -> Path | None:
+    path = skill_document_path(selector)
+    return path.parent.resolve() / path.name if path is not None else None
+
+
 def select_skill[T: _LocatedSkill](skills: Iterable[T], selector: str) -> T | None:
     """Select a catalog location, or a display name when it identifies one package."""
-    path = skill_document_path(selector)
+    path = selected_location(selector)
     if path is not None:
-        path = path.parent.resolve() / path.name
         return next((skill for skill in skills if Path(skill.location) == path), None)
     return select_skill_by_name(skills, selector)
 

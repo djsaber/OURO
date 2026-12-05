@@ -108,7 +108,6 @@ from ouro.skills import (
     default_skill_roots,
     load_skill_from_metadata,
 )
-from ouro.skills.models import select_skill
 
 
 class ConfigurationFacade:
@@ -865,11 +864,10 @@ class ConfigurationFacade:
         ]
 
     def skill(self, name: str) -> LoadedSkillView:
-        directory = self.skills.inspect(include_disabled=True)
-        metadata = select_skill(directory.local.values(), name)
+        metadata = self.skills.find(name)
         if metadata is None:
             raise ConfigError(f"skill not found: {name}")
-        install = directory.installed.get(Path(metadata.location))
+        install = self.skills.installed_at(Path(metadata.location).parent)
         loaded = load_skill_from_metadata(metadata)
         return LoadedSkillView(
             skill=skill_view(metadata, install=install, can_toggle=True),
@@ -916,8 +914,12 @@ class ConfigurationFacade:
     def remove_skill(self, name: str, *, force: bool = False) -> SkillManagementView:
         return skill_management_view(self.skills.remove(name, force=force))
 
-    def set_skill_enabled(self, name: str, *, enabled: bool) -> SkillManagementView:
-        return skill_management_view(self.skills.set_enabled(name, enabled=enabled))
+    def set_skill_enabled(
+        self, name: str, *, enabled: bool, additional: tuple[SkillMetadata, ...] = ()
+    ) -> SkillManagementView:
+        return skill_management_view(
+            self.skills.set_enabled(name, enabled=enabled, additional=additional)
+        )
 
     def update_skill_discovery(
         self,

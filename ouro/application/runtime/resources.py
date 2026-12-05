@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from ouro.application.agents.definitions import AgentDefinitionService
@@ -23,13 +24,21 @@ from ouro.core.state import RunContinuationCheckpoint, RunRecord
 from ouro.core.system_prompts import SystemPromptRegistry
 from ouro.core.tool_policies import ToolPolicyRegistry
 from ouro.core.turn_policies import TurnPolicyRegistry
+from ouro.skills.models import SkillMetadata, skills_by_location
 from ouro.tools.builtin.agents import agent_control_tools
 from ouro.tools.registry import ToolRegistry
 
 if TYPE_CHECKING:
     from ouro.application.agents.service import AgentService
-    from ouro.application.runtime.extensions import RuntimeCapabilities, RuntimeExtensions
+    from ouro.application.runtime.extensions import (
+        ExtensionDirectory,
+        RuntimeCapabilities,
+        RuntimeExtensions,
+    )
     from ouro.application.tool_calls import ToolCallCoordinator
+
+
+type SkillCatalogResolver = Callable[[], tuple[SkillMetadata, ...]]
 
 
 @dataclass(slots=True)
@@ -39,6 +48,14 @@ class RuntimeHostBindings:
     catalog: RuntimeExtensions | None = None
     agent_definitions: AgentDefinitionService | None = None
     agents: AgentService | None = None
+    skill_source: tuple[SkillMetadata, ...] | SkillCatalogResolver = ()
+
+    def skill_entries(
+        self, catalog: ExtensionDirectory | None, local_source: SkillCatalogResolver | None = None
+    ) -> dict[Path, SkillMetadata]:
+        source = self.skill_source if local_source is None else local_source
+        local = source() if callable(source) else source
+        return skills_by_location((*local, *catalog.skills) if catalog is not None else local)
 
     async def synchronize(self) -> None:
         if self.catalog is not None:

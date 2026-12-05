@@ -15,7 +15,6 @@ from ouro.application.sessions.service import SessionService
 from ouro.application.usage import UsageService
 from ouro.billing import LocalUsageLedger
 from ouro.core.adapter import RuntimeAdapter
-from ouro.core.context import ContextBuilder
 from ouro.core.context_providers import (
     ContextFragment,
     ContextProviderRegistration,
@@ -650,16 +649,13 @@ async def test_runtime_appends_additional_system_prompt(tmp_path) -> None:
         store=store,
         adapter=RuntimeAdapter(provider, ModelMetadata(model_id="capture", provider_id="capture")),
         tools=_tools(),
-        context_builder=ContextBuilder(skill_instructions="Available skills."),
         system_prompt="Base system prompt.",
         additional_system_prompt="Additional system prompt.",
     )
 
     await runtime.run("hello")
 
-    assert provider.system_prompt == (
-        "Base system prompt.\n\nAdditional system prompt.\n\nAvailable skills."
-    )
+    assert provider.system_prompt == ("Base system prompt.\n\nAdditional system prompt.")
     assert provider.messages[0].role == "user"
 
 
@@ -2021,20 +2017,15 @@ async def test_context_provider_message_persistence_failure_blocks_model_request
 
 
 @pytest.mark.asyncio
-async def test_runtime_merges_context_builder_skills_before_provider_context(tmp_path) -> None:
+async def test_runtime_projects_skill_directory_before_provider_context(tmp_path) -> None:
     store = LocalSessionStore(tmp_path)
     store.initialize()
     provider = CapturingProvider()
-    skills_prompt = render_agent_skills_prompt(
-        [
-            SkillMetadata(
-                name="pdf",
-                description="Extract text from PDFs.",
-                location=str(tmp_path / "skills" / "pdf" / "SKILL.md"),
-            )
-        ]
+    skill = SkillMetadata(
+        name="pdf",
+        description="Extract text from PDFs.",
+        location=str(tmp_path / "pdf" / "SKILL.md"),
     )
-    context_builder = ContextBuilder(skill_instructions=skills_prompt)
     context_providers = ContextProviderRegistry()
     context_providers.replace_owner(
         "ctx",
@@ -2056,13 +2047,29 @@ async def test_runtime_merges_context_builder_skills_before_provider_context(tmp
         ),
         tools=_tools(),
         context_providers=context_providers,
-        context_builder=context_builder,
+        skills=(skill,),
+    )
+
+    runtime.system_prompt_providers.replace_owner(
+        "project",
+        (
+            SystemPromptRegistration(
+                plugin_id="project",
+                provider_id="project",
+                handler=lambda _: SystemPromptFragment(text="Project instructions."),
+            ),
+        ),
     )
 
     await runtime.run("Use context")
 
-    assert provider.system_prompt.startswith(DEFAULT_SYSTEM_PROMPT.strip())
-    assert "<skills_instructions>" in provider.system_prompt
+    assert provider.system_prompt == "\n\n".join(
+        (
+            DEFAULT_SYSTEM_PROMPT.rstrip(),
+            render_agent_skills_prompt((skill,)).strip(),
+            "Project instructions.",
+        )
+    )
     assert "<name>pdf</name>" in provider.system_prompt
     assert [message.text_content for message in provider.messages] == [
         "Use context",
@@ -3554,7 +3561,6 @@ async def test_runtime_projects_reasoning_into_provider_context(tmp_path) -> Non
             ModelMetadata(model_id="reasoning_tool", provider_id="reasoning_tool"),
         ),
         tools=_tools(),
-        context_builder=ContextBuilder(skill_instructions="Available skills."),
         system_prompt="System instructions.",
         default_workspace=tmp_path,
     )
@@ -3565,8 +3571,8 @@ async def test_runtime_projects_reasoning_into_provider_context(tmp_path) -> Non
     assert result.run.status == "completed"
     assert len(provider.messages) == 2
     assert provider.system_prompts == [
-        "System instructions.\n\nAvailable skills.",
-        "System instructions.\n\nAvailable skills.",
+        "System instructions.",
+        "System instructions.",
     ]
     second_call_messages = provider.messages[1]
     assistant_messages = [m for m in second_call_messages if m.role == "assistant"]

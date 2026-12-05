@@ -107,7 +107,7 @@ async def test_management_catalog_preserves_an_independently_bound_runtime(tmp_p
             locations["runtime"]
         ]
 
-        catalog = await application.skill_catalog(configuration)
+        catalog = await changes.skill_catalog()
         assert {item.location: (item.enabled, item.can_toggle) for item in catalog.skills} == {
             locations["configured"]: (False, True),
             locations["runtime"]: (True, False),
