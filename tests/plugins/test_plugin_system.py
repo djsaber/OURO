@@ -1119,21 +1119,23 @@ async def test_declarative_skill_is_projected_into_immutable_catalog(tmp_path, m
     from ouro.skills import SkillLoader
 
     loop_thread = threading.get_ident()
-    load_catalog = SkillLoader.load_catalog
+    document_paths = SkillLoader.document_paths
 
-    def load_off_loop(loader):
+    def find_off_loop(loader):
         assert threading.get_ident() != loop_thread
-        return load_catalog(loader)
+        return document_paths(loader)
 
-    monkeypatch.setattr(SkillLoader, "load_catalog", load_off_loop)
+    monkeypatch.setattr(SkillLoader, "document_paths", find_off_loop)
     source = tmp_path / "skill-plugin"
     (source / "skills" / "calendar").mkdir(parents=True)
     _write_native_plugin(
         source,
         contributes={"skills": [{"id": "calendar", "path": "./skills/calendar"}]},
     )
+    description = "x" * 1025
     (source / "skills" / "calendar" / "SKILL.md").write_text(
-        "---\nname: calendar\ndescription: Manage a calendar.\n---\n\nInstructions.\n",
+        f"---\nname: calendar\ndescription: {description}\n"
+        "allowed-tools: [Read]\n---\n\nInstructions.\n",
         encoding="utf-8",
     )
     runtime, _tools, observers, *_ = _runtime(tmp_path / "home")
@@ -1146,17 +1148,14 @@ async def test_declarative_skill_is_projected_into_immutable_catalog(tmp_path, m
     assert snapshot.observers.registered() == []
     assert [skill.name for skill in snapshot.skills] == ["calendar"]
     skill = snapshot.skills[0]
-    assert skill.description == "Manage a calendar."
+    assert skill.description == description
     assert skill.source == "plugin"
     assert skill.origin == "plugin"
     assert Path(skill.location).read_text(encoding="utf-8").endswith("Instructions.\n")
-    assert skill.extensions["ouro"] == {
+    assert skill.plugin is not None
+    assert skill.plugin.model_dump() == {
         "plugin_id": "dev.ouro.echo",
         "plugin_name": "Echo",
-        "plugin_class": "user",
-        "release_id": snapshot.generations[0].release_id,
-        "package_digest": snapshot.generations[0].package_digest,
-        "generation_id": snapshot.generations[0].generation_id,
         "contribution_id": "calendar",
     }
     activation = SkillActivationService().resolve_user_activation(
@@ -1339,11 +1338,16 @@ def create_plugin(context): return Plugin(context)
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("path", "diagnostic"),
-    [("./skills", "must resolve to exactly one skill"), ("./skills/first/notes.md", "empty")],
+    ("path", "second_header", "diagnostic"),
+    [
+        ("./skills", "description: Second.\n", "must resolve to exactly one skill"),
+        ("./skills", "", "must resolve to exactly one skill"),
+        ("./skills/first/notes.md", "description: Second.\n", "found 0"),
+        ("./skills/second", "", "frontmatter description is required"),
+    ],
 )
 async def test_plugin_skill_declaration_must_identify_one_package(
-    tmp_path, path, diagnostic
+    tmp_path, path, second_header, diagnostic
 ) -> None:
     source = tmp_path / "collection-plugin"
     skill_root = source / "skills"
@@ -1351,10 +1355,10 @@ async def test_plugin_skill_declaration_must_identify_one_package(
         source,
         contributes={"skills": [{"id": "calendar", "path": path}]},
     )
-    for folder in ("first", "second"):
+    for folder, header in (("first", "description: First.\n"), ("second", second_header)):
         (skill_root / folder).mkdir(parents=True)
         (skill_root / folder / "SKILL.md").write_text(
-            f"---\nname: calendar\ndescription: {folder}.\n---\n", encoding="utf-8"
+            f"---\nname: calendar\n{header}---\n", encoding="utf-8"
         )
     (skill_root / "first" / "notes.md").write_text("Supporting file.", encoding="utf-8")
     runtime, *_ = _runtime(tmp_path / "home")
@@ -1364,6 +1368,39 @@ async def test_plugin_skill_declaration_must_identify_one_package(
     assert (await service.enable("dev.ouro.echo")).status == "failed"
     assert any(diagnostic in item.message for item in service.diagnostics("dev.ouro.echo"))
     await runtime.close()
+
+
+@pytest.mark.parametrize("ambiguous", [False, True])
+async def test_unavailable_optional_skill_withdraws_only_that_contribution(
+    tmp_path, ambiguous
+) -> None:
+    source = tmp_path / "skill-plugin"
+    _write_native_plugin(
+        source,
+        contributes={
+            "skills": [
+                {"id": "ready", "path": "./ready"},
+                {"id": "draft", "path": "./draft", "optional": True},
+            ]
+        },
+    )
+    drafts = ("draft/one", "draft/two") if ambiguous else ("draft",)
+    for name in ("ready", *drafts):
+        package = source / name
+        package.mkdir(parents=True)
+        description = "description: Available.\n" if name != "draft" else ""
+        (package / "SKILL.md").write_text(
+            f"---\nname: {name}\n{description}---\n", encoding="utf-8"
+        )
+    runtime, *_ = _runtime(tmp_path / "home")
+    service = PluginService(runtime.store, runtime=runtime)
+    try:
+        service.install(source)
+        assert (await service.enable("dev.ouro.echo")).status == "degraded"
+        assert [skill.name for skill in runtime.catalog().skills] == ["ready"]
+        assert any("skills/draft" in item.message for item in service.diagnostics("dev.ouro.echo"))
+    finally:
+        await runtime.close()
 
 
 @pytest.mark.asyncio

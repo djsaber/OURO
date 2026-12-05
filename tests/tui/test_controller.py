@@ -30,7 +30,8 @@ from ouro.local_configuration import build_local_configuration
 from ouro.mcp import MCPServerConfigUpdate
 from ouro.providers import FauxProvider
 from ouro.sessions.backends.files.store import LocalSessionStore
-from ouro.skills import SkillDocumentParser, discover_skill_catalog
+from ouro.skills import discover_skill_catalog
+from ouro.skills import loader as skill_loader
 from ouro.tools import Tool, ToolDefinition, ToolRegistry, ToolResult, builtin_tools
 from ouro.tui.controller import TuiController
 from ouro.tui.status import project_usage_system_status
@@ -1588,8 +1589,8 @@ async def test_controller_skill_catalog_tracks_live_plugin_skills(tmp_path: Path
         plugin_skill = next(skill for skill in enabled_catalog.skills if skill.name == "calendar")
         assert plugin_skill.source == "plugin"
         assert plugin_skill.origin == "plugin"
-        assert plugin_skill.extensions["ouro"]["plugin_id"] == installed.plugin_id
-        assert plugin_skill.extensions["ouro"]["plugin_name"] == "TUI Skill"
+        assert plugin_skill.plugin_id == installed.plugin_id
+        assert plugin_skill.plugin_name == "TUI Skill"
         assert (await controller.system_status()).skill_names == ("calendar",)
 
         with pytest.raises(ConfigError, match="managed through its owning plugin"):
@@ -2431,17 +2432,17 @@ async def test_controller_configuration_reads_do_not_block_the_event_loop(
         loop = asyncio.get_running_loop()
         loop_thread = threading.get_ident()
         reads = []
-        parse = SkillDocumentParser.parse
+        parse = skill_loader.read_skill_metadata
 
-        def parse_off_loop(parser, path, **kwargs):
+        def parse_off_loop(path, **kwargs):
             assert threading.get_ident() != loop_thread
             resumed = threading.Event()
             loop.call_soon_threadsafe(resumed.set)
             assert resumed.wait(timeout=15), "The event loop was blocked during skill discovery"
             reads.append(path)
-            return parse(parser, path, **kwargs)
+            return parse(path, **kwargs)
 
-        monkeypatch.setattr(SkillDocumentParser, "parse", parse_off_loop)
+        monkeypatch.setattr(skill_loader, "read_skill_metadata", parse_off_loop)
         catalog = await controller.skill_catalog()
 
         assert reads == [manifest]

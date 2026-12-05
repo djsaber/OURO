@@ -16,6 +16,11 @@ def is_package_link(path: Path) -> bool:
     return path.is_symlink() or path.is_junction()
 
 
+def is_package_target(path: Path) -> bool:
+    """A package can be published at an absent path or an existing plain directory."""
+    return not is_package_link(path) and (not path.exists() or path.is_dir())
+
+
 def is_skill_workspace(path: Path) -> bool:
     return (
         path.name.startswith(_PREFIX)

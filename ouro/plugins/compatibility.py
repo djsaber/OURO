@@ -65,11 +65,8 @@ def inspect_community_package(source: str | Path) -> CompatibilityReport:
                 kind="skill",
                 identity=str(skill.relative_to(root).parent.as_posix()),
                 outcome="supported",
-                reason="Agent Skill resources are portable.",
-                ouro_target=(
-                    "Declare contributes.skills with this SKILL.md path; "
-                    "OURO validates and injects it through the Run Skill Catalog."
-                ),
+                reason="Found a SKILL.md document.",
+                ouro_target="Declare this SKILL.md path in contributes.skills.",
             )
         )
     if skill_paths:
@@ -196,7 +193,10 @@ def _skill_paths(root: Path) -> list[Path]:
     return sorted(
         path
         for path in root.rglob("SKILL.md")
-        if not any(part in {".git", "node_modules", "__pycache__"} for part in path.parts)
+        if path.is_file()
+        and not any(
+            part in {".git", "node_modules", "__pycache__"} for part in path.relative_to(root).parts
+        )
     )
 
 

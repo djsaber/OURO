@@ -39,7 +39,7 @@
 | 规格 | 关注点 | 主要实现 |
 |---|---|---|
 | [工具与人机协同](tools-and-interactions.md) | 工具契约、权限、批执行、审批、AskUser、AFK 与取消 | `ouro/tools`、`ouro/application/tool_calls.py` |
-| [Skills 与扩展](skills.md) | Skills、显式激活、扩展边界与来源策略 | `ouro/skills`、`ouro/application/inputs/skills.py` |
+| [Skills](skills.md) | 目录与插件来源、包管理、模型目录与显式引用 | `ouro/skills`、`ouro/application/inputs/skills.py` |
 | [MCP 客户端](mcp.md) | transport、握手、工具发现/调用、重连、诊断与关闭 | `ouro/mcp`、`ouro/tools/registry.py` |
 | [插件系统](plugins.md) | 包、安装、Catalog/generation、原生 contribution、策略与恢复 | `ouro/plugins`、`ouro/sdk/plugins/v8.py` |
 | [插件配置](plugin-configuration.md) | 通用 Schema、凭据槽、统一配置管线、Host 自动交互与修订生效 | `ouro/plugins/configuration/`、`ouro/application/plugins/configuration.py`、`ouro/application/contracts/plugin_configuration.py` |

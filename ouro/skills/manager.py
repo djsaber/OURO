@@ -27,9 +27,10 @@ from ouro.skills.models import (
     skill_document_path,
     skill_locations,
 )
-from ouro.skills.parser import SkillDocumentParser
+from ouro.skills.parser import read_skill_name
 from ouro.skills.storage import (
     is_package_link,
+    is_package_target,
     is_skill_workspace,
     publish_packages,
     skill_workspace,
@@ -60,16 +61,6 @@ class SkillManagementResult:
 
 
 @dataclass(frozen=True)
-class SkillValidationResult:
-    skills: tuple[SkillMetadata, ...]
-    diagnostics: tuple[SkillDiagnostic, ...]
-
-    @property
-    def valid(self) -> bool:
-        return bool(self.skills) and not any(item.level == "error" for item in self.diagnostics)
-
-
-@dataclass(frozen=True)
 class _ResolvedSource:
     root: Path
     source: str
@@ -97,35 +88,25 @@ class SkillManager:
         self.config = SkillConfigManager(home)
         self.home = self.config.root.expanduser().resolve()
         self.cwd = (Path(cwd) if cwd is not None else Path.cwd()).expanduser().resolve()
-        self.parser = SkillDocumentParser()
 
     @property
     def directory(self) -> SkillDirectory:
         return SkillDirectory(self.home, self.cwd)
 
-    def catalog(self, *, include_disabled: bool = False) -> SkillCatalog:
-        return discover_skill_catalog(
-            home=self.home, cwd=self.cwd, include_disabled=include_disabled
-        )
-
-    def validate(self, path: str | Path | None = None) -> SkillValidationResult:
-        if path is None:
-            catalog = self.catalog(include_disabled=True)
-        else:
+    def catalog(
+        self, *, include_disabled: bool = False, path: str | Path | None = None
+    ) -> SkillCatalog:
+        if path is not None:
             target = Path(path).expanduser().absolute()
             if target.is_file():
-                document = skill_document_path(target)
-                if document is None:
+                if skill_document_path(target) is None:
                     raise SkillManagementError(f"expected SKILL.md, got: {target}")
-                result = self.parser.parse(document)
-                skills = (result.skill.metadata,) if result.skill else ()
-                return SkillValidationResult(skills=skills, diagnostics=result.diagnostics)
+                target = target.parent
             if not target.is_dir():
                 raise SkillManagementError(f"skill path does not exist: {target}")
-            catalog = SkillLoader(target).load_catalog()
-        return SkillValidationResult(
-            skills=tuple(catalog.skills),
-            diagnostics=tuple(catalog.diagnostics),
+            return SkillLoader(target).load_catalog()
+        return discover_skill_catalog(
+            home=self.home, cwd=self.cwd, include_disabled=include_disabled
         )
 
     def install(
@@ -166,6 +147,9 @@ class SkillManager:
                 root, selector = package, None
             catalog = SkillLoader(root).load_catalog()
             candidates = catalog.skills
+            if not candidates:
+                detail = "\n".join(f"{item.path}: {item.message}" for item in catalog.diagnostics)
+                raise SkillManagementError(detail or f"no SKILL.md found in source: {source}")
             if (
                 update_target is not None
                 and root == resolved.root
@@ -219,13 +203,7 @@ class SkillManager:
                 )
 
     def update(self, name: str, *, force: bool = True) -> SkillManagementResult:
-        document = skill_document_path(name)
-        if document is None:
-            _, record = self._locate(name)
-        else:
-            target = self._checked_target(document.parent)
-            self._scope_for_target(target)
-            record = self._installed_at(target)
+        _, _, record = self._installation(name)
         if record is None:
             raise SkillManagementError(f"skill is not managed by Ouro: {name}")
         return self._install(
@@ -239,34 +217,50 @@ class SkillManager:
 
     def _installed_at(self, target: Path) -> ManagedSkillRecord | None:
         config = self.config.snapshot().config
-        return config.install_at(target, self.parser.name_at)
+        return config.install_at(target, read_skill_name)
+
+    def _installation(
+        self, selector: str
+    ) -> tuple[Path, SkillInstallScope, ManagedSkillRecord | None]:
+        document = skill_document_path(selector)
+        if document is not None:
+            target = self._checked_target(document.parent)
+            return target, self._scope_for_target(target), self._installed_at(target)
+        package, record = self._locate(selector)
+        if package is None:
+            raise SkillManagementError(f"skill is not managed by Ouro: {selector}")
+        target = self._checked_target(Path(package.location).parent)
+        return target, self._scope_for_target(target), record
 
     def remove(self, name: str, *, force: bool = False) -> SkillManagementResult:
         with JsonConfigFile(self.home).mutation():
-            selected, record = self._locate(name)
-            if selected is None:
-                raise SkillManagementError(f"skill is not managed by Ouro: {name}")
-            document = skill_document_path(name) or Path(selected.location)
-            target = self._checked_target(document.parent)
-            scope = self._scope_for_target(target)
-            if record is None and not force:
-                raise SkillManagementError(
-                    f"skill has no Ouro install record: {name}; use --force for native directories"
-                )
+            target, scope, record = self._installation(name)
+            document = target / "SKILL.md"
+            if record is None:
+                if not document.is_file():
+                    raise SkillManagementError(f"native skill not found: {document}")
+                if not force:
+                    raise SkillManagementError(
+                        f"skill has no Ouro install record: {name}; "
+                        "use --force for native directories"
+                    )
             if not target.exists():
                 self.config.forget_installs((str(target),))
                 return SkillManagementResult(action="removed")
 
+            label = name
+            if skill_document_path(name) is not None:
+                label = read_skill_name(document) or (record.name if record else target.name)
             with skill_workspace(target.parent) as work, publish_packages(work, [(target, None)]):
                 self.config.forget_installs((str(target),))
             return SkillManagementResult(
                 action="removed",
                 skills=(
                     ManagedSkillResult(
-                        name=selected.name,
+                        name=label,
                         source=record.source if record else str(target),
                         target=target,
-                        scope=record.scope if record else scope,
+                        scope=scope,
                     ),
                 ),
             )
@@ -320,8 +314,6 @@ class SkillManager:
         install_all: bool,
         source_root: Path,
     ) -> list[SkillMetadata]:
-        if not skills:
-            raise SkillManagementError("source contains no valid Agent Skills")
         if install_all:
             return list(skills)
         if selector:
@@ -468,7 +460,7 @@ class SkillManager:
 
     @staticmethod
     def _checked_target(target: Path) -> Path:
-        if is_package_link(target):
+        if not is_package_target(target):
             raise SkillManagementError(f"unsafe skill target: {target}")
         return target.resolve()
 

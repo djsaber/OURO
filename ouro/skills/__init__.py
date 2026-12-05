@@ -1,4 +1,4 @@
-"""Standard Agent Skills discovery, parsing, activation, and context injection."""
+"""Discover Agent Skills, read their documents, and manage local packages."""
 
 from ouro.skills.context import (
     SkillRoot,
@@ -8,12 +8,11 @@ from ouro.skills.context import (
     discover_skill_catalog,
     skill_catalog_from_roots,
 )
-from ouro.skills.loader import SkillLoader, load_skill_from_metadata
+from ouro.skills.loader import SkillLoader, load_skill_from_metadata, read_skill_document
 from ouro.skills.manager import (
     ManagedSkillResult,
     SkillManagementResult,
     SkillManager,
-    SkillValidationResult,
 )
 from ouro.skills.models import (
     LoadedSkill,
@@ -23,14 +22,12 @@ from ouro.skills.models import (
     SkillOrigin,
     SkillSource,
 )
-from ouro.skills.parser import SkillDocumentParser
 
 __all__ = [
     "LoadedSkill",
     "ManagedSkillResult",
     "SkillCatalog",
     "SkillDiagnostic",
-    "SkillDocumentParser",
     "SkillLoader",
     "SkillManagementResult",
     "SkillManager",
@@ -38,11 +35,11 @@ __all__ = [
     "SkillOrigin",
     "SkillRoot",
     "SkillSource",
-    "SkillValidationResult",
     "available_skills_from_roots",
     "default_skill_roots",
     "discover_available_skills",
     "discover_skill_catalog",
     "load_skill_from_metadata",
+    "read_skill_document",
     "skill_catalog_from_roots",
 ]

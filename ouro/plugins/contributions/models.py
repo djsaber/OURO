@@ -132,8 +132,8 @@ class PreparedContributionSet:
         yield from (f"{plugin}/observers/{item.observer_id}" for item in self.observers)
         yield from (f"{plugin}/commands/{item.name}" for item in self.commands)
         for skill in self.skills:
-            contribution_id = skill.extensions["ouro"]["contribution_id"]
-            yield f"{plugin}/skills/{contribution_id}"
+            assert skill.plugin is not None
+            yield f"{plugin}/skills/{skill.plugin.contribution_id}"
         yield from (f"{plugin}/mcp_servers/{name}" for name in self.mcp_server_ids)
         yield from (
             f"{plugin}/background_services/{item.service_id}" for item in self.background_services

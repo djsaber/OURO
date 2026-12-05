@@ -11,7 +11,7 @@ def add_skills_parser(subparsers: argparse._SubParsersAction) -> None:
     skills_parser = subparsers.add_parser("skills", help="Manage Agent Skills")
     skills_subparsers = skills_parser.add_subparsers(dest="skills_command", required=True)
 
-    skills_list_parser = skills_subparsers.add_parser("list", help="List available skills")
+    skills_list_parser = skills_subparsers.add_parser("list", help="List local directory skills")
     add_command_options(skills_list_parser)
     skills_list_parser.add_argument(
         "--all",
@@ -20,7 +20,7 @@ def add_skills_parser(subparsers: argparse._SubParsersAction) -> None:
         help="Include disabled skills",
     )
 
-    skills_show_parser = skills_subparsers.add_parser("show", help="Show a skill")
+    skills_show_parser = skills_subparsers.add_parser("show", help="Show a local directory skill")
     skills_show_parser.add_argument(
         "skill_name", metavar="SKILL", help="Name or listed SKILL.md path"
     )
@@ -31,13 +31,13 @@ def add_skills_parser(subparsers: argparse._SubParsersAction) -> None:
 
     skills_prompt_parser = skills_subparsers.add_parser(
         "prompt",
-        help="Preview injected skills prompt",
+        help="Preview directory skills in the prompt. The running Host adds plugin skills.",
     )
     add_command_options(skills_prompt_parser)
 
     skills_validate_parser = skills_subparsers.add_parser(
         "validate",
-        help="Validate one skill, a skill collection, or all discovered skills",
+        help="Report directory discovery results and loading errors",
     )
     skills_validate_parser.add_argument("path", nargs="?", help="SKILL.md or directory")
     add_command_options(skills_validate_parser)
@@ -62,13 +62,13 @@ def add_skills_parser(subparsers: argparse._SubParsersAction) -> None:
         "--all",
         dest="install_all",
         action="store_true",
-        help="Install every valid skill in the source",
+        help="Install every discoverable package in the source",
     )
     skills_install_parser.add_argument("--ref", help="Git branch or tag")
     skills_install_parser.add_argument(
         "--force",
         action="store_true",
-        help="Replace an existing skill atomically",
+        help="Replace the existing target directory",
     )
     skills_install_parser.add_argument("--json", action="store_true", help="Print JSON")
 
@@ -86,7 +86,7 @@ def add_skills_parser(subparsers: argparse._SubParsersAction) -> None:
         help="Remove an Ouro-managed skill",
     )
     skills_remove_parser.add_argument(
-        "skill_name", metavar="SKILL", help="Name or listed SKILL.md path"
+        "skill_name", metavar="SKILL", help="Package name or native SKILL.md path"
     )
     skills_remove_parser.add_argument("--home", metavar="HOME", help="Override OURO_HOME")
     skills_remove_parser.add_argument(

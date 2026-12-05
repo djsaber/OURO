@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -516,6 +517,8 @@ def test_skills_transfer_actual_files_without_discovery_configuration(tmp_path):
         "---\nname: review\ndescription: Review changes\n---\nReview.", encoding="utf-8"
     )
     (skill / "scripts" / "check.py").write_bytes(b"print('review')\n")
+    (skill / ".tox").mkdir()
+    (skill / ".tox" / "generated").write_bytes(b"local environment")
     JsonConfigFile(source).write({"skills": {"enabled": False}})
     archive = tmp_path / "skills.zip"
     transfer(source, "export", "skills", archive, ids=("review",))
@@ -525,9 +528,93 @@ def test_skills_transfer_actual_files_without_discovery_configuration(tmp_path):
         target / "skills" / "review" / "scripts" / "check.py"
     ).read_bytes() == b"print('review')\n"
     assert JsonConfigFile(target).read() == {}
+    assert not (target / "skills" / "review" / ".tox").exists()
     with pytest.raises(DataTransferError, match="skill exists"):
         transfer(target, "import", "skills", archive)
     transfer(target, "import", "skills", archive, replace=True)
+
+
+def test_skill_archive_preserves_unindexable_documents_and_exports_selected_packages(tmp_path):
+    source, target = tmp_path / "source", tmp_path / "target"
+    docs = {name: source / "skills" / name / "SKILL.md" for name in ("ready", "draft")}
+    contents = {
+        "ready": b"---\nname: ready\ndescription: Review changes\n---\nReview.",
+        "draft": b"Unfinished frontmatter.\r\n",
+    }
+    for name, document in docs.items():
+        document.parent.mkdir(parents=True)
+        document.write_bytes(contents[name])
+    for index, selector in enumerate(("ready", str(docs["ready"]), str(docs["draft"]))):
+        archive = tmp_path / f"selected-{index}.zip"
+        transfer(source, "export", "skills", archive, ids=(selector,))
+        folder = "draft" if selector == str(docs["draft"]) else "ready"
+        assert read_archive(archive, "skills").files == {
+            f"skills/{folder}/SKILL.md": contents[folder]
+        }
+    archive = tmp_path / "all.zip"
+    transfer(source, "export", "skills", archive)
+    transfer(target, "import", "skills", archive)
+    for name, original in contents.items():
+        assert (target / "skills" / name / "SKILL.md").read_bytes() == original
+    catalog = SkillLoader(target / "skills").load_catalog()
+    assert [skill.name for skill in catalog.skills] == ["ready"]
+    assert [item.path for item in catalog.diagnostics] == [str(target / "skills/draft/SKILL.md")]
+
+
+def test_skill_export_by_path_requires_a_native_source(tmp_path):
+    external = tmp_path / "external" / "SKILL.md"
+    external.parent.mkdir()
+    external.write_bytes(b"External document.")
+    archive = tmp_path / "export.zip"
+    with pytest.raises(DataTransferError, match="native skills directory"):
+        transfer(tmp_path / "home", "export", "skills", archive, ids=(str(external),))
+    assert not archive.exists()
+
+
+def test_skill_archive_picker_and_export_agree_on_package_boundaries(tmp_path):
+    package = tmp_path / "skills" / "review"
+    document = package / "SKILL.md"
+    example = package / "examples" / "SKILL.md"
+    example.parent.mkdir(parents=True)
+    document.write_text("Unfinished package.", encoding="utf-8")
+    example.write_text("Example document.", encoding="utf-8")
+    archive = tmp_path / "out.zip"
+    service = build_local_data_transfer_service(tmp_path)
+    request = DataTransferRequest(action="export", kind="skills", path=archive)
+
+    assert [(item.identity, item.label) for item in service.selection_items(request)] == [
+        (str(document), "review")
+    ]
+    with pytest.raises(DataTransferError, match="native skills directory"):
+        transfer(tmp_path, "export", "skills", archive, ids=(str(example),))
+    transfer(tmp_path, "export", "skills", archive, ids=(str(document),))
+    assert (
+        read_archive(archive, "skills").files["skills/review/examples/SKILL.md"]
+        == example.read_bytes()
+    )
+
+
+def test_native_archive_excludes_linked_directories(tmp_path):
+    external = tmp_path / "external"
+    external.mkdir()
+    (external / "SKILL.md").write_text("Other source.", encoding="utf-8")
+    root = tmp_path / "skills"
+    root.mkdir()
+    link = root / "linked"
+    if os.name == "nt":
+        import _winapi
+
+        _winapi.CreateJunction(str(external), str(link))
+    else:
+        link.symlink_to(external, target_is_directory=True)
+    request = DataTransferRequest(action="export", kind="skills", path=tmp_path / "out.zip")
+    service = build_local_data_transfer_service(tmp_path)
+    assert not service.selection_items(request)
+    assert service.transfer(request).count == 0
+    with pytest.raises(DataTransferError, match="native skills directory"):
+        transfer(
+            tmp_path, "export", "skills", tmp_path / "selected.zip", ids=(str(link / "SKILL.md"),)
+        )
 
 
 @pytest.mark.parametrize(

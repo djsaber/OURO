@@ -13,7 +13,8 @@ from ouro.plugins.lifecycle.candidates import PluginRuntimeCandidate
 from ouro.plugins.mcp import PluginMCPResource
 from ouro.plugins.models import PluginConfigurationRevision, PluginGenerationRecord
 from ouro.skills import SkillLoader, SkillMetadata
-from ouro.skills.models import skill_document_path
+from ouro.skills.models import PluginSkillOwner, skill_document_path
+from ouro.skills.parser import read_skill_metadata
 from ouro.tools import Tool
 
 
@@ -67,7 +68,6 @@ class PluginSkillResourceAdapter:
 
     def _prepare(self, request: GenerationResourceRequest) -> PreparedGenerationResources:
         skills: list[SkillMetadata] = []
-        degraded_reasons: list[str] = []
         for declaration in request.candidate.manifest.contributes.skills:
             declared_path = resolve_manifest_path(
                 request.package_root,
@@ -76,48 +76,27 @@ class PluginSkillResourceAdapter:
             )
             document = skill_document_path(declared_path)
             root = document.parent if document is not None and document.is_file() else declared_path
-            catalog = SkillLoader(
-                root,
-                default_source="plugin",
-                default_origin="plugin",
-            ).load_catalog()
-            if not catalog.skills:
-                if declaration.optional:
+            documents, issues = SkillLoader(root).document_paths()
+            if len(documents) == 1 and not issues:
+                entry = read_skill_metadata(documents[0], source="plugin", origin="plugin")
+                if isinstance(entry, SkillMetadata):
+                    owner = PluginSkillOwner(
+                        plugin_id=request.candidate.plugin_id,
+                        plugin_name=request.candidate.manifest.name,
+                        contribution_id=declaration.id,
+                    )
+                    skills.append(entry.model_copy(update={"plugin": owner}))
                     continue
-                detail = "; ".join(item.message for item in catalog.diagnostics)
-                suffix = f": {detail}" if detail else ""
-                raise ValueError(f"plugin skill contribution is empty: {declaration.id}{suffix}")
-            if len(catalog.skills) != 1:
+                issues.append(entry)
+            if not declaration.optional:
+                if issues:
+                    detail = "\n".join(f"{item.path}: {item.message}" for item in issues)
+                    raise ValueError(f"could not load plugin skill {declaration.id}: {detail}")
                 raise ValueError(
-                    f"plugin skill contribution must resolve to exactly one skill: {declaration.id}"
+                    f"plugin skill {declaration.id} must resolve to exactly one skill: "
+                    f"{declared_path} (found {len(documents)})"
                 )
-            skill = catalog.skills[0]
-            skills.append(
-                skill.model_copy(
-                    update={
-                        "extensions": {
-                            **skill.extensions,
-                            "ouro": {
-                                "plugin_id": request.candidate.plugin_id,
-                                "plugin_name": request.candidate.manifest.name,
-                                "plugin_class": request.candidate.plugin_class,
-                                "release_id": request.candidate.release_id,
-                                "package_digest": request.candidate.package_digest,
-                                "generation_id": request.generation.generation_id,
-                                "contribution_id": declaration.id,
-                            },
-                        }
-                    }
-                )
-            )
-            degraded_reasons.extend(
-                f"skills/{declaration.id}: {diagnostic.message}"
-                for diagnostic in catalog.diagnostics
-            )
-        return PreparedGenerationResources(
-            skills=tuple(skills),
-            degraded_reasons=tuple(degraded_reasons),
-        )
+        return PreparedGenerationResources(skills=tuple(skills))
 
 
 @dataclass(frozen=True)

@@ -838,10 +838,7 @@ class RuntimeService:
         await self._host.synchronize()
         if self._host.catalog is not None:
             return self._host.catalog.catalog().skills
-        return tuple(
-            skill.model_copy(deep=True)
-            for skill in sorted(self.skill_activations.base_skills, key=lambda item: item.name)
-        )
+        return tuple(sorted(self.skill_activations.base_skills, key=lambda item: item.name))
 
     def pending_user_inputs(self, session_id: str) -> tuple[QueuedUserInputView, ...]:
         """Return direct user inputs queued for this Session."""

@@ -32,6 +32,7 @@ def list_skills(
         print_json(
             {
                 "status": "ok",
+                "scope": "directories",
                 "roots": [_skill_root_to_dict(root) for root in catalog.roots],
                 "skills": [
                     {
@@ -51,13 +52,12 @@ def list_skills(
         return 0
 
     if not catalog.skills:
-        print("No skills found.")
+        print("No directory skills found.")
         _print_diagnostics(catalog.diagnostics)
         return 0
-    lines = ["Skills:"]
+    lines = ["Directory skills:"]
     for skill in catalog.skills:
-        source_id = "plugin" if skill.source == "plugin" else f"{skill.origin}.{skill.source}"
-        source = f"[{source_id}]"
+        source = f"[{skill.origin}.{skill.source}]"
         state = "[enabled]" if skill.enabled else "[disabled]"
         managed = "[managed]" if skill.managed else "[external]"
         location = f"[file: {skill.location}]"
@@ -94,16 +94,11 @@ def show_skill(
     skill = loaded.skill
     lines = [
         f"Skill: {skill.name}",
-        "Source: " + ("plugin" if skill.source == "plugin" else f"{skill.origin}.{skill.source}"),
+        f"Source: {skill.origin}.{skill.source}",
         f"Enabled: {'yes' if skill.enabled else 'no'}",
         f"Location: {skill.location}",
+        f"Description: {skill.description}",
     ]
-    if skill.description:
-        lines.append(f"Description: {skill.description}")
-    if skill.compatibility:
-        lines.append(f"Compatibility: {skill.compatibility}")
-    if skill.allowed_tools:
-        lines.append(f"Allowed tools: {skill.allowed_tools}")
     if loaded.resources:
         lines.append(f"Resources: {', '.join(loaded.resources)}")
     lines.extend(["", loaded.content])
@@ -154,12 +149,14 @@ def show_skills_prompt(
             {
                 "status": "ok",
                 "skill_count": prompt.skill_count,
+                "scope": "directories",
                 "prompt": prompt.prompt,
             }
         )
         return 0
 
-    print(prompt.prompt or "No skills are visible to the model.")
+    print("Directory skill prompt preview:", file=sys.stderr)
+    print(prompt.prompt or "No directory skills are visible to the model.")
     return 0
 
 
@@ -184,7 +181,7 @@ def validate_skills(
     if json_mode:
         print_json(payload)
     else:
-        print(f"Validated {len(result.skills)} skill(s): {'valid' if result.valid else 'failed'}")
+        print(f"Discovered {len(result.skills)} directory skill(s).")
         _print_diagnostics(result.diagnostics)
     return 0 if result.valid else 1
 

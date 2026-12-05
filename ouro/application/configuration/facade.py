@@ -877,9 +877,9 @@ class ConfigurationFacade:
         return SkillsPromptView(skill_count=count, prompt=prompt)
 
     def validate_skills(self, path: str | Path | None = None) -> SkillValidationView:
-        result = self.skills.validate(path)
+        result = self.skills.catalog(path=path, include_disabled=True)
         return SkillValidationView(
-            valid=result.valid,
+            valid=bool(result.skills) and not result.diagnostics,
             skills=[skill_view(item) for item in result.skills],
             diagnostics=[skill_diagnostic_view(item) for item in result.diagnostics],
         )

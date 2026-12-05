@@ -401,14 +401,10 @@ class SkillView(ApplicationDTO):
     can_toggle: bool = False
     managed: bool = False
     install: ManagedSkillView | None = None
-    license: str | None = None
-    compatibility: str | None = None
-    metadata: dict[str, Any] = Field(default_factory=dict)
-    allowed_tools: str | None = None
+    plugin_id: str | None = None
+    plugin_name: str | None = None
     user_invocable: bool = True
     disable_model_invocation: bool = False
-    argument_hint: str | None = None
-    extensions: dict[str, Any] = Field(default_factory=dict)
 
 
 class LoadedSkillView(ApplicationDTO):

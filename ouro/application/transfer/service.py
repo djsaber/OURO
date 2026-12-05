@@ -80,11 +80,11 @@ class DataTransferService:
                 if record.session_kind == "primary"
             )
         if request.kind == "skills" and request.action == "export":
-            from ouro.skills.loader import SkillLoader
+            from ouro.transfer.skills import skill_export_items
 
             return tuple(
-                DataTransferItem(identity=skill.location, label=skill.name)
-                for skill in SkillLoader(self.home / "skills").load_catalog().skills
+                DataTransferItem(identity=str(path), label=label)
+                for path, label in skill_export_items(self.home)
             )
         return ()
 
