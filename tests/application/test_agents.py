@@ -404,7 +404,6 @@ class AsyncSendAfterDeliveryProvider:
                     "arguments": {
                         "delegation_id": _delegation_id_from(messages),
                         "message": "Follow up on the result.",
-                        "mode": "follow_up",
                     },
                 },
             )
@@ -1463,7 +1462,8 @@ async def test_spawn_retry_rejects_changed_request_for_same_idempotency_key(tmp_
 
 
 @pytest.mark.asyncio
-async def test_idle_child_follow_up_reuses_session_and_creates_new_run(tmp_path) -> None:
+@pytest.mark.parametrize("mode", ["steer", "follow_up"])
+async def test_idle_child_message_reuses_session_and_creates_new_run(tmp_path, mode) -> None:
     service, supervisor, store, provider = await _services(tmp_path)
     first = await service.spawn_agent(
         SpawnAgentRequest(
@@ -1483,7 +1483,7 @@ async def test_idle_child_follow_up_reuses_session_and_creates_new_run(tmp_path)
         first.delegation_id,
         "Inspect the follow-up.",
         request_id="host/follow-up-1",
-        mode="follow_up",
+        mode=mode,
     )
     await service.wait_agents((first.delegation_id,))
 
@@ -1517,11 +1517,13 @@ async def test_idle_child_follow_up_reuses_session_and_creates_new_run(tmp_path)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("completion_boundary", ["before_session_progress", "after_run"])
+@pytest.mark.parametrize(
+    "completion_boundary", ["before_unlock", "before_session_progress", "after_run"]
+)
 async def test_idle_child_follow_up_waits_for_previous_execution_receipt(
     tmp_path, monkeypatch, completion_boundary
 ):
-    service, supervisor, store, _ = await _services(tmp_path)
+    service, supervisor, store, _ = await _services(tmp_path, bind_controls=True)
     completed, release = asyncio.Event(), asyncio.Event()
     run_prepared = supervisor.runtime.run_prepared
     completion = supervisor.runtime.run_completion
@@ -1541,7 +1543,16 @@ async def test_idle_child_follow_up_waits_for_previous_execution_receipt(
         await hold_completion()
         await advance(session_id, history_epoch)
 
-    if completion_boundary == "before_session_progress":
+    if completion_boundary == "before_unlock":
+        ownership = supervisor.runtime.run_ownership
+        unlock = ownership.release
+
+        async def hold_before_unlock(run_id, lock):
+            await hold_completion()
+            await unlock(run_id, lock)
+
+        monkeypatch.setattr(ownership, "release", hold_before_unlock)
+    elif completion_boundary == "before_session_progress":
         monkeypatch.setattr(completion, "advance_session", hold_before_session_progress)
     else:
         monkeypatch.setattr(supervisor.runtime, "run_prepared", hold_completed_run)
@@ -1559,24 +1570,16 @@ async def test_idle_child_follow_up_waits_for_previous_execution_receipt(
             )
             await completed.wait()
             await service.wait_agents((first.delegation_id,))
-            submit_prepared = supervisor.submit_prepared
-
-            async def release_predecessor_after_admission_starts(run, session_input, **options):
-                asyncio.get_running_loop().call_soon(release.set)
-                return await submit_prepared(run, session_input, **options)
-
-            monkeypatch.setattr(
-                supervisor, "submit_prepared", release_predecessor_after_admission_starts
-            )
             resumed = await service.send_agent_message(
                 first.delegation_id,
                 "Inspect again.",
                 request_id="host/follow-up",
                 mode="follow_up",
             )
-            await service.wait_agents((first.delegation_id,))
+            release.set()
+            waited = await service.wait_agents((first.delegation_id,))
             assert resumed.child_session_id == first.child_session_id
-            assert resumed.child_run_id != first.child_run_id
+            assert waited.handles[0].child_run_id != first.child_run_id
             assert len(store.load_runs(first.child_session_id)) == 2
     finally:
         release.set()

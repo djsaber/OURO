@@ -40,7 +40,7 @@ from ouro.application.contracts.execution import (
     SupervisorStartResult,
 )
 from ouro.application.events import ApplicationEventPublisher
-from ouro.application.inputs.queue import queued_host_input, validate_host_input
+from ouro.application.inputs.queue import QueuedInputQueue
 from ouro.application.runs.lifecycle import reserve_run
 from ouro.application.runs.tool_batches import load_batch_states, load_tool_batch
 from ouro.application.sessions.recovery import SessionRecoveryService
@@ -64,13 +64,13 @@ from ouro.core.errors import (
     DelegationRevisionConflictError,
     OuroError,
     PersistenceError,
+    RunStartDeferredError,
     SessionBusyError,
 )
-from ouro.core.inputs import InputRecord
+from ouro.core.events import EventRecord
 from ouro.core.model_selection import DEFAULT_MODEL
 from ouro.core.redaction import redact_text
 from ouro.core.run_budget import RunPauseReason
-from ouro.core.run_transitions import plan_run_transition
 from ouro.core.session_commits import SessionCommit, SessionCommitConflict
 from ouro.core.session_controls import DelegatedTaskInput, HostSessionInput
 from ouro.core.session_ports import RuntimeSessionSnapshot, SessionStore
@@ -97,7 +97,7 @@ class RunScheduler(Protocol):
     async def submit_prepared(
         self,
         run: RunRecord,
-        session_input: HostSessionInput | DelegatedTaskInput,
+        session_input: DelegatedTaskInput,
     ) -> RunHandle: ...
 
     async def wait(self, handle: RunHandle) -> RuntimeStatusSnapshot: ...
@@ -125,6 +125,8 @@ class RunScheduler(Protocol):
         identity: ToolCallIdentity,
         resolution: AgentWaitResolution,
     ) -> RunHandle: ...
+
+    async def schedule_session(self, session_id: str) -> None: ...
 
     async def route_host_input(
         self,
@@ -201,6 +203,7 @@ class AgentService:
         self.spawn_policy = spawn_policy or AgentSpawnPolicy()
         self.cascade_timeout_seconds = cascade_timeout_seconds
         self.recovery = AgentRecoveryService(store)
+        self._inputs = QueuedInputQueue(store)
         self._execution = AgentExecutionTasks(
             store, scheduler, events, self._settle_observed_result
         )
@@ -930,7 +933,7 @@ class AgentService:
         for delegation_id in ids:
             relation = await run_blocking(self._load_by_id, delegation_id)
             if relation.child_session_id is not None and relation.current_child_run_id is not None:
-                await self.scheduler.wait_run(
+                await self._wait_for_child_work(
                     relation.child_session_id, relation.current_child_run_id
                 )
             await self._finalize_result(delegation_id)
@@ -941,6 +944,26 @@ class AgentService:
             handles=handles,
             completed=all(self._terminal_status(item.status) for item in handles),
         )
+
+    async def _wait_for_child_work(self, child_id: str, run_id: str) -> None:
+        await self.scheduler.wait_run(child_id, run_id)
+        subscription = None
+        try:
+            while True:
+                child = await run_blocking(self.store.load_session_record, child_id)
+                if child.active_run_id is not None:
+                    await self.scheduler.wait_run(child_id, child.active_run_id)
+                elif not child.pending_input_ids:
+                    return
+                elif subscription is None:
+                    subscription = await self.scheduler.subscribe_state(child_id)
+                else:
+                    change = await subscription.get()
+                    if change.diagnostic is not None:
+                        raise OuroError(change.diagnostic.message)
+        finally:
+            if subscription is not None:
+                subscription.close()
 
     def list_agents(
         self,
@@ -997,33 +1020,14 @@ class AgentService:
         request_id: str,
         mode: Literal["steer", "follow_up"] = "steer",
         parent_session_id: str | None = None,
-    ) -> AgentHandleView:
-        if parent_session_id is not None:
-            await run_blocking(self._require_parent, delegation_id, parent_session_id)
-        if mode == "follow_up":
-            await self._finalize_result(delegation_id)
-        lock = self._result_locks.setdefault(delegation_id, asyncio.Lock())
-        async with lock:
-            return await self._send_agent_message_serialized(
-                delegation_id,
-                message,
-                request_id=request_id,
-                mode=mode,
-            )
-
-    async def _send_agent_message_serialized(
-        self,
-        delegation_id: str,
-        message: str,
-        *,
-        request_id: str,
-        mode: Literal["steer", "follow_up"],
+        wait_for_follow_up: bool = False,
     ) -> AgentHandleView:
         if not message.strip():
             raise ValueError("Agent message cannot be blank")
-        relation = await run_blocking(self._load_by_id, delegation_id)
-        if relation.child_session_id is None:
-            raise ValueError("delegation has no child Session")
+        if parent_session_id is None:
+            relation = await run_blocking(self._load_by_id, delegation_id)
+        else:
+            relation = await run_blocking(self._require_parent, delegation_id, parent_session_id)
         source_id = f"ouro.subagents/{delegation_id}/messages/{request_id}"
         session_input = HostSessionInput(
             prompt=message,
@@ -1033,171 +1037,125 @@ class AgentService:
             queue_id=f"queued_{uuid5(NAMESPACE_URL, source_id).hex}",
             semantic_tag="subagent-message",
         )
-        status = await run_blocking(self._status, relation)
-        if mode == "steer":
-            if status not in ACTIVE_RUN_STATUSES:
-                raise SessionBusyError("idle child messages must use follow_up mode")
-            await self.scheduler.route_host_input(
-                session_input,
-                session_id=relation.child_session_id,
+        if relation.child_session_id is None or relation.current_child_run_id is None:
+            raise ValueError("delegation has no child Run")
+        child_id = relation.child_session_id
+        lock = self._result_locks.setdefault(delegation_id, asyncio.Lock())
+        async with lock:
+            relation, sent_while_idle, events = await run_blocking(
+                self._accept_agent_message, relation, session_input
             )
-            return await run_blocking(self._handle, relation)
-        if relation.current_child_run_id is None:
-            raise ValueError("delegation has no child Run to resume")
-
-        relation, run = await run_blocking(
-            self._prepare_agent_follow_up, relation, session_input=session_input
-        )
-        if run.status != "queued":
-            return await run_blocking(self._handle, relation)
-        try:
-            handle = await self.scheduler.submit_prepared(run, session_input)
-        except SessionBusyError:
-            current = await run_blocking(self.store.load_session_record, run.session_id)
-            if current.active_run_id != run.run_id or not await run_blocking(
-                self.store.is_session_locked, run.session_id
-            ):
-                raise
-            return await run_blocking(self._handle, relation)
+        await self.events.publish_committed(events)
         self._execution.watch(relation)
-        self._execution.own_receipt(handle)
+        await self.scheduler.schedule_session(child_id)
+        if wait_for_follow_up and (sent_while_idle or mode == "follow_up"):
+            return (await self.wait_agents((delegation_id,))).handles[0]
         return await run_blocking(self._handle, relation)
 
-    async def prepare_history_continuation(self, run: RunRecord) -> RunRecord:
-        session = await run_blocking(self.store.load_session_record, run.session_id)
-        relation = await run_blocking(
-            self.store.find_delegation_by_child_session,
-            session.agent_root_session_id,
-            session.session_id,
-        )
-        if relation is None:
-            raise PersistenceError("Child Session has no owning Delegation")
-        lock = self._result_locks.setdefault(relation.delegation_id, asyncio.Lock())
-        async with lock:
-            relation = await run_blocking(self._load_by_id, relation.delegation_id)
-            updated, prepared = await run_blocking(
-                self._prepare_agent_follow_up, relation, continuation=run
-            )
-            self._execution.watch(updated)
-            return prepared
+    def _accept_agent_message(
+        self, relation: DelegationRecord, request: HostSessionInput
+    ) -> tuple[DelegationRecord, bool, tuple[EventRecord, ...]]:
+        assert relation.child_session_id is not None and request.queue_id is not None
+        child_id = relation.child_session_id
 
-    def _prepare_agent_follow_up(
-        self,
-        relation: DelegationRecord,
-        *,
-        continuation: RunRecord | None = None,
-        session_input: HostSessionInput | None = None,
-    ) -> tuple[DelegationRecord, RunRecord]:
-        assert relation.child_session_id is not None
-        child = self.store.load_session_record(relation.child_session_id)
-        selected_model = self._selected_model(relation.definition.model, child.current_model)
+        def reserve_if_idle(child: SessionRecord) -> RunRecord | None:
+            if relation.control_state == "closed":
+                raise SessionBusyError("closed Delegation cannot accept a message")
+            if child.active_run_id or child.pending_input_ids or relation.result is None:
+                return None
+            if self.store.is_session_locked(child_id) or not self._can_replace_result(relation):
+                return None
+            return self._child_successor(
+                relation,
+                RunRecord(
+                    session_id=child_id,
+                    history_epoch=child.history_epoch,
+                    origin="host",
+                    model=child.current_model,
+                ),
+                input_id=request.queue_id,
+            )
+
         with self.store.session_mutation(relation.root_session_id):
             relation = self.store.load_delegation(relation.root_session_id, relation.delegation_id)
-            return self._accept_agent_follow_up(
-                relation,
-                continuation=continuation,
-                session_input=session_input,
-                selected_model=selected_model,
+            receipt, events = self._inputs.accept_host(
+                child_id, request, reserve_run=reserve_if_idle
             )
+            accepted = self.store.load_input(child_id, receipt.queue_id)
+            assert accepted is not None
+            if accepted.item.prospective_run_id is not None:
+                relation = self.recovery.bind_current_child(relation)
+            return relation, accepted.item.caused_by_run_id is None, events
 
-    def _accept_agent_follow_up(
-        self,
-        relation: DelegationRecord,
-        *,
-        continuation: RunRecord | None,
-        session_input: HostSessionInput | None,
-        selected_model: str | None,
-    ) -> tuple[DelegationRecord, RunRecord]:
-        assert relation.child_session_id is not None
-        assert relation.current_child_run_id is not None
-        child = self.store.load_session_record(relation.child_session_id)
-        item = None
-        if session_input is not None:
-            assert session_input.queue_id is not None
-            item = queued_host_input(child, session_input, queue_id=session_input.queue_id)
-            accepted = self.store.load_input(child.session_id, item.queue_id)
-            if accepted is not None:
-                validate_host_input(accepted, session_input)
-                state = self.store.load_input_state(child.session_id, item.queue_id)
-                if state is None or state.status not in {"pending", "consumed"}:
-                    raise ValueError("Agent message was cancelled or withdrawn")
-                run_id = accepted.item.prospective_run_id
-                if run_id is None:
-                    raise PersistenceError("Agent follow-up input has no reserved Run identity")
-                run = self.store.load_run(child.session_id, run_id)
-                relation = self.recovery.bind_current_child(relation, child)
-                return relation, run
-        if relation.control_state == "closed" and continuation is None:
-            raise SessionBusyError("closed Delegation cannot accept a new follow-up")
-        if relation.result is not None and relation.result.delivery.status == "pending":
-            if relation.result.delivery.policy == "next_boundary":
-                raise SessionBusyError("Previous child result must be accepted before follow-up")
-            parent = self.store.load_run(relation.parent_session_id, relation.parent_run_id)
-            identity = _delegation_call_identity(relation)
-            if parent.status in ACTIVE_RUN_STATUSES and identity is not None:
-                call = self.store.load_tool_call_state(relation.parent_session_id, identity)
-                if (
-                    call is None
-                    or call.agent_wait is None
-                    or (
-                        call.agent_wait.resolution is None
-                        and call.agent_wait.child_run_id == relation.result.child_run_id
+    async def prepare_child_successor(
+        self, child: SessionRecord, run: RunRecord, *, input_id: str | None = None
+    ) -> RunRecord:
+        assert child.delegation_id is not None
+        relation = await self._finalize_result(child.delegation_id)
+        return self._child_successor(relation, run, input_id=input_id)
+
+    async def start_child_successor[T](
+        self, child: SessionRecord, run: RunRecord, start: Callable[[], T]
+    ) -> T:
+        """Bind the successor in the same root mutation as its native Run start."""
+        assert child.root_session_id is not None and child.delegation_id is not None
+        root_id, delegation_id = child.root_session_id, child.delegation_id
+
+        def commit() -> tuple[DelegationRecord, T]:
+            with self.store.session_mutation(root_id):
+                current = self.store.load_delegation(root_id, delegation_id)
+                if current.current_child_run_id != run.metadata["previous_child_run_id"]:
+                    raise SessionBusyError("Another child Run has already started")
+                if not self._can_replace_result(current):
+                    raise RunStartDeferredError(
+                        "Parent is still consuming the previous child result"
                     )
-                ):
-                    raise SessionBusyError(
-                        "Parent is still consuming this child's synchronous result"
-                    )
-        run = RunRecord(
-            run_id=continuation.run_id if continuation is not None else new_id("run"),
-            session_id=child.session_id,
-            history_epoch=child.history_epoch,
-            status="queued",
-            origin=continuation.origin if continuation is not None else "host",
-            parent_run_id=relation.parent_run_id,
-            initiator_id=f"ouro.subagents/{relation.delegation_id}",
-            trigger="continue" if continuation is not None else "subagent_follow_up",
-            model=selected_model,
-            metadata={
-                "delegation_id": relation.delegation_id,
-                "previous_child_run_id": relation.current_child_run_id,
-                **({"follow_up_input_id": item.queue_id} if item is not None else {}),
-                "root_session_id": relation.root_session_id,
-                "agent_id": relation.agent_id,
-            },
+                started = start()
+                return self.recovery.bind_current_child(current), started
+
+        updated, started = await run_blocking(commit)
+        self._execution.watch(updated)
+        return started
+
+    def _can_replace_result(self, relation: DelegationRecord) -> bool:
+        result = relation.result
+        if result is None or result.delivery.status != "pending":
+            return True
+        if result.delivery.policy == "next_boundary":
+            return False
+        identity = _delegation_call_identity(relation)
+        parent = self.store.load_run(relation.parent_session_id, relation.parent_run_id)
+        if identity is None or parent.status not in ACTIVE_RUN_STATUSES:
+            return True
+        call = self.store.load_tool_call_state(relation.parent_session_id, identity)
+        return (
+            call is not None
+            and call.agent_wait is not None
+            and (
+                call.agent_wait.resolution is not None
+                or call.agent_wait.child_run_id != result.child_run_id
+            )
         )
-        with self.store.session_mutation(child.session_id):
-            latest_child = self.store.load_session_record(child.session_id)
-            if latest_child.history_epoch != child.history_epoch:
-                raise SessionCommitConflict("Child follow-up belongs to withdrawn history")
-            if latest_child.active_run_id is not None:
-                raise SessionBusyError(
-                    f"active child messages must use steer mode: {latest_child.active_run_id}"
-                )
-            transition = plan_run_transition(
-                latest_child,
-                current_run=None,
-                next_run=run,
-            )
-            self.store.commit_session(
-                SessionCommit(
-                    before=latest_child,
-                    after=transition.session,
-                    runs=(transition.run,),
-                    inputs=(
-                        (
-                            InputRecord(
-                                session_id=child.session_id,
-                                item=item.model_copy(update={"prospective_run_id": run.run_id}),
-                            ),
-                        )
-                        if item is not None
-                        else ()
-                    ),
-                )
-            )
-            run = transition.run
-        relation = self.recovery.bind_current_child(relation, child)
-        return relation, run
+
+    @staticmethod
+    def _child_successor(
+        relation: DelegationRecord, run: RunRecord, *, input_id: str | None
+    ) -> RunRecord:
+        return run.model_copy(
+            update={
+                "parent_run_id": relation.parent_run_id,
+                "initiator_id": f"ouro.subagents/{relation.delegation_id}",
+                "trigger": "subagent_follow_up" if input_id else "continue",
+                "metadata": {
+                    **run.metadata,
+                    "delegation_id": relation.delegation_id,
+                    "previous_child_run_id": relation.current_child_run_id,
+                    **({"follow_up_input_id": input_id} if input_id else {}),
+                    "root_session_id": relation.root_session_id,
+                    "agent_id": relation.agent_id,
+                },
+            }
+        )
 
     async def close_agent(self, delegation_id: str) -> AgentHandleView:
         lock = self._result_locks.setdefault(delegation_id, asyncio.Lock())
@@ -1224,7 +1182,9 @@ class AgentService:
                     child = self.store.load_session_record(relation.child_session_id)
                 except FileNotFoundError:
                     child = None
-                if child is not None and child.active_run_id is not None:
+                if child is not None and (
+                    child.active_run_id is not None or child.pending_input_ids
+                ):
                     raise SessionBusyError("active child must be interrupted before close")
             if not self._is_terminal(relation):
                 raise SessionBusyError("active child must be interrupted before close")
@@ -1986,7 +1946,14 @@ class AgentService:
                 "target_queue_id": target_queue_id,
             },
         )
+        if updated.child_session_id is not None:
+            await self._schedule_pending_child_inputs(updated.child_session_id)
         return updated
+
+    async def _schedule_pending_child_inputs(self, child_id: str) -> None:
+        child = await run_blocking(self.store.load_session_record, child_id)
+        if child.pending_input_ids and child.active_run_id is None:
+            await self.scheduler.schedule_session(child_id)
 
     def _record_delivery_state(
         self,
@@ -2078,6 +2045,8 @@ class AgentService:
             await self._mark_waiter_delivery(
                 wait.delegation_id, child_run_id=wait.child_run_id, target_run_id=identity.run_id
             )
+        else:
+            await self._schedule_pending_child_inputs(relation.child_session_id)
 
     async def _commit_agent_wait_result(
         self,

@@ -4,6 +4,7 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -38,7 +39,7 @@ from ouro.application.inputs.queue import (
     input_message_events,
     project_pending_user_inputs,
     project_queued_user_input,
-    validate_host_input,
+    reserved_input,
 )
 from ouro.application.inputs.requests import (
     IncomingRunInput,
@@ -107,6 +108,7 @@ from ouro.core.errors import (
     ConfigError,
     PersistenceError,
     ResourceAttachmentError,
+    RunStartDeferredError,
     SessionBusyError,
 )
 from ouro.core.events import EventRecord
@@ -1250,6 +1252,15 @@ class RuntimeService:
             locked_snapshot: RuntimeSessionSnapshot, session: SessionRecord, run: RunRecord
         ) -> tuple[SessionRecord, RunRecord]:
             session = settings.apply(session)
+            child_successor = (
+                bool(accepted) and run.status != "queued" and session.session_kind == "subagent"
+            )
+            if child_successor:
+                if self._host.agents is None:
+                    raise ValueError("Child input dispatch requires the Agent service")
+                run = await self._host.agents.prepare_child_successor(
+                    session, run, input_id=accepted[0].queue_id
+                )
             if initial is not None:
                 run = await self.driver_execution.bind_start(
                     run, initial.take_snapshot(), self.run_budget
@@ -1286,7 +1297,7 @@ class RuntimeService:
                 else None
             )
             if accepted:
-                session, run, input_messages, committed_events = await run_blocking(
+                start_queued = partial(
                     self._start_queued_run,
                     session=session,
                     run=run,
@@ -1295,6 +1306,14 @@ class RuntimeService:
                     prompt_context=prompt_context,
                     continuation_request=continuation_request,
                 )
+                if child_successor:
+                    assert self._host.agents is not None
+                    started = await self._host.agents.start_child_successor(
+                        session, run, start_queued
+                    )
+                else:
+                    started = await run_blocking(start_queued)
+                session, run, input_messages, committed_events = started
             else:
                 input_messages, input_events = await run_blocking(
                     self._prepare_input_messages,
@@ -1478,12 +1497,12 @@ class RuntimeService:
                 latest_run = await run_blocking(
                     continuable_run, self.store, snapshot, allow_completed=allow_completed
                 )
+            child_successor = fresh and snapshot.session.session_kind == "subagent"
             if fresh:
-                if snapshot.session.session_kind == "subagent":
+                if child_successor:
                     if self._host.agents is None:
                         raise ValueError("Child continuation requires the Agent service")
-                    run = await self._host.agents.prepare_history_continuation(run)
-                    snapshot = await run_blocking(self.store.load_runtime_session, session_id)
+                    run = await self._host.agents.prepare_child_successor(snapshot.session, run)
                 run = await self._attach_extension_snapshot(run)
             else:
                 run = latest_run
@@ -1493,7 +1512,7 @@ class RuntimeService:
                 )
                 run = await run_blocking(continuable_run, self.store, snapshot)
             run = prepare_run_continuation(run)
-            session, run, committed_events = await run_blocking(
+            start = partial(
                 self.run_lifecycle.start,
                 session=snapshot.session,
                 run=run,
@@ -1501,6 +1520,13 @@ class RuntimeService:
                 resume=not fresh,
                 continuation_request=_continuation_request,
             )
+            if child_successor:
+                assert self._host.agents is not None
+                session, run, committed_events = await self._host.agents.start_child_successor(
+                    snapshot.session, run, start
+                )
+            else:
+                session, run, committed_events = await run_blocking(start)
             started = True
             if on_run_started is not None:
                 on_run_started(run)
@@ -1543,7 +1569,7 @@ class RuntimeService:
         reservation: RunReservation | None = None,
         on_run_started: Callable[[RunRecord], None] | None = None,
     ) -> RunResult:
-        """Execute an already durable queued Run with typed input attribution."""
+        """Start a reserved Run with its initial task input."""
 
         if run.status != "queued":
             raise ValueError("prepared run must be queued")
@@ -1553,22 +1579,18 @@ class RuntimeService:
             raise ValueError("prepared child run does not match delegated task identity")
         if session_input.driver_id is not None:
             raise ValueError("accepted work already has a Driver binding")
-        inputs: IncomingRunInput | tuple[QueuedInput, ...] = IncomingRunInput(session_input, None)
         if isinstance(session_input, HostSessionInput) and session_input.queue_id is not None:
-            accepted = await run_blocking(
-                self.store.load_input, run.session_id, session_input.queue_id
-            )
-            if accepted is None or accepted.item.prospective_run_id != run.run_id:
-                raise PersistenceError("prepared Host input does not belong to its queued Run")
-            validate_host_input(accepted, session_input)
-            inputs = (accepted.item,)
+            raise ValueError("submit identified Host inputs through the Session input queue")
         try:
-            if session_input.resource_refs or (
-                isinstance(inputs, tuple) and any(item.attachments for item in inputs)
-            ):
+            if session_input.resource_refs:
                 await self.refresh_configuration()
             await self._host.synchronize()
             snapshot = await run_blocking(self.store.load_runtime_session, run.session_id)
+            if (
+                snapshot.session.active_run_id == run.run_id
+                and await run_blocking(reserved_input, self.store, snapshot.session) is not None
+            ):
+                raise ValueError("prepared Run is already bound to an accepted input")
             if (
                 isinstance(session_input, HostSessionInput)
                 and session_input.history_epoch is not None
@@ -1580,10 +1602,12 @@ class RuntimeService:
                 or snapshot.session.delegation_id != session_input.delegation_id
             ):
                 raise ValueError("delegated task input must target its child Session")
-            if isinstance(inputs, tuple) and inputs[0].driver is not None:
-                run = run.model_copy(update={"driver": inputs[0].driver})
             return await self._start_inputs(
-                snapshot, run, inputs, reservation=reservation, on_run_started=on_run_started
+                snapshot,
+                run,
+                IncomingRunInput(session_input, None),
+                reservation=reservation,
+                on_run_started=on_run_started,
             )
         except DelegationStartRevoked as exc:
             return await self.abort_run(
@@ -1980,16 +2004,20 @@ class RuntimeService:
     ) -> RunResult | None:
         """Execute one current input unit, preserving the native consumption boundary."""
         while True:
-            pending = await self.run_start.pending_for_start(session_id, history_epoch)
-            if not pending:
+            selected = await self.run_start.pending_for_start(session_id, history_epoch)
+            if selected is None:
                 return None
+            pending, reserved = selected
             try:
                 return await self._run_queued_inputs(
                     session_id,
                     pending,
+                    reserved_run=reserved,
                     on_provider_stream_start=on_provider_stream_start,
                     on_run_started=on_run_started,
                 )
+            except RunStartDeferredError:
+                return None
             except QueuedInputSelectionChanged:
                 continue
 
@@ -2001,16 +2029,17 @@ class RuntimeService:
         on_provider_stream_start: Callable[[], None] | None = None,
         on_run_started: Callable[[RunRecord], None] | None = None,
         direct_first: bool = False,
+        reserved_run: RunRecord | None = None,
         continuation_request: SessionContinuationRequest | None = None,
     ) -> RunResult:
         if any(item.resource_refs or item.attachments for item in inputs):
             await self.refresh_configuration()
         await self._host.synchronize()
-        snapshot = await self._input_target(session_id)
         accepted = tuple(inputs)
+        snapshot = await self._input_target(session_id)
         return await self._start_inputs(
             snapshot,
-            queued_run(snapshot.session, accepted, direct_first=direct_first),
+            reserved_run or queued_run(snapshot.session, accepted, direct_first=direct_first),
             accepted,
             on_run_started=on_run_started,
             continuation_request=continuation_request,

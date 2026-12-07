@@ -161,9 +161,8 @@ async def _runtime_command(args: argparse.Namespace) -> tuple[dict[str, Any], st
                 args.message,
                 request_id=args.request_id,
                 mode=args.mode,
+                wait_for_follow_up=True,
             )
-            if args.mode == "follow_up":
-                handle = (await agents.wait_agents((handle.delegation_id,))).handles[0]
             dumped_handle = handle.model_dump(mode="json")
             return ({"agent": dumped_handle}, _agent_handle_text(dumped_handle))
         if command == "interrupt":

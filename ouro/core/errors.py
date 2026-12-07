@@ -39,6 +39,10 @@ class SessionBusyError(OuroError):
     """A session cannot accept the requested operation while another run owns it."""
 
 
+class RunStartDeferredError(SessionBusyError):
+    """Accepted work must wait for another operation to wake its Session."""
+
+
 class SessionNotFoundError(OuroError):
     """A requested canonical session does not exist."""
 

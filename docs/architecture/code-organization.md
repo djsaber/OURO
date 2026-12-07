@@ -68,7 +68,7 @@ Run 启动与转向通过同一个领域函数关联输入与消息，并在追�
 Supervisor 使用受理提交返回的回执与会话头调度 Run。重复提交从同一次存储读取取得两者。
 SessionService 从当前历史代次选择可继续的 Run 或待消费输入。Supervisor 用返回目标分配执行槽，Run 取得会话执行权后再确认身份与历史代次。
 
-`RuntimeService.run_pending_inputs` 按历史代次读取待处理工作，使用 `RunStartExecution.next_inputs` 选出本次可一并消费的输入，直接进入启动用例。启动用例通过 RunStartReader 读取运行快照和会话头，两种存储直接提供这两项读取。裸 Runtime 与 Supervisor 使用同一用例。`SessionService.input_result` 在一次一致读内将已消费的回执定位到原 Run。`run_prepared` 执行预留 Run。
+裸 Runtime 和 Supervisor 都通过 `RuntimeService.run_pending_inputs` 消费队列。`RunStartExecution` 通过 `RunStartReader` 读取运行快照和会话头，按历史代次和执行状态选择已绑定预留 Run 的队首输入，或一组可共同启动新 Run 的输入。`SessionService.input_result` 在一次一致读内将已消费的回执定位到原 Run。`run_prepared` 接收预留 Run 的初始任务输入。
 用户入口准备直接输入，队列入口选择一个可消费单元，预留入口核对 Run 和锁。`RunStartExecution` 取得会话执行权，在锁内重读、恢复并绑定模型，调用该入口的启动提交，再交给 `RunDriverExecution`。启动事务提交后，执行入口将确切的 Run 和历史代次交给本地工作。执行结束后释放锁并调度后续工作。
 `application/runs/interactions.py` 负责审批、回答和子任务交付。每个入口核对自己的交互身份，
 共用锁内读与裁决、原子提交、通知和释放后调度的顺序。

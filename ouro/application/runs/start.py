@@ -70,15 +70,25 @@ class RunStartExecution:
             compatible_units.append(unit)
         return [item for unit in compatible_units for item in unit]
 
-    async def pending_for_start(self, session_id: str, history_epoch: int) -> list[QueuedInput]:
+    async def pending_for_start(
+        self, session_id: str, history_epoch: int
+    ) -> tuple[list[QueuedInput], RunRecord | None] | None:
         snapshot = await run_blocking(self.store.load_runtime_session, session_id)
-        if (
-            snapshot.session.history_epoch != history_epoch
-            or snapshot.pending_continuation is not None
-            or maybe_active_run(snapshot.runs, history_epoch=history_epoch) is not None
+        if snapshot.session.history_epoch != history_epoch or snapshot.pending_continuation:
+            return None
+        active = maybe_active_run(snapshot.runs, history_epoch=history_epoch)
+        if active is not None and (
+            active.status != "queued" or await run_blocking(self.ownership.is_locked, session_id)
         ):
-            return []
-        return await self.next_inputs(snapshot.session)
+            return None
+        inputs = await self.next_inputs(snapshot.session)
+        if not inputs:
+            return None
+        if active is None:
+            return inputs, None
+        if inputs[0].prospective_run_id == active.run_id:
+            return inputs[:1], active
+        return None
 
     async def execute(
         self,
@@ -104,9 +114,13 @@ class RunStartExecution:
                     f"session has an unresolved terminal Run continuation: {pending.run_id}"
                 )
             active = maybe_active_run(current.runs, history_epoch=current.session.history_epoch)
-            if active is not None and (run.status != "queued" or active.run_id != run.run_id):
-                return active
-            return None
+            if (
+                active is not None
+                and active.status == run.status == "queued"
+                and active.run_id == run.run_id
+            ):
+                return None
+            return active
 
         async def busy(current: RuntimeSessionSnapshot, active: RunRecord) -> RunResult:
             if enqueue is not None:

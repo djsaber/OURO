@@ -479,7 +479,7 @@ spawn 使用分步提交，父子 Session 之间不承诺单一原子写：
 
 - SpawnAgent：按 agent_id 选择 decision-bound AgentDefinition，携带 task、显式 resource refs 和 execution mode 创建 child；sync 模式
   挂起原调用并最终返回 child result，async 模式返回派遣回执，child 结束后自动交付结果；Host 可显示为“派遣子智能体”；
-- SendAgentMessage：向 child active Run steer，或为 idle child 创建 follow-up；
+- SendAgentMessage 接收 delegation_id、message 和可选 mode（默认 steer）。子会话运行时，steer 在下一次模型请求前消费，follow_up 留到下一个 Run。子会话空闲时，两种模式都可启动新 Run。
 - InterruptAgent：中断当前 child Run；
 
 工具名称属于 builtin reserved names，user plugin 和 MCP 不能覆盖。
@@ -526,9 +526,8 @@ sync 是以下组合：
 即使 max_concurrency=1，该流程也不得死锁。waiting child 不计入 active execution permits，但仍计入 active Run 和
 root budget。
 
-底层 AgentWaitRequest 精确表达当前产品语义：一个同步 SpawnAgent 固定等待自己创建的 delegation 的一个 child_run_id。
-等待目标固定在 AgentWaitRequest.child_run_id，不能随 Delegation.current_child_run_id 的后续变化改指 follow-up。Host 的
-`wait_agents()` 可等待多个 handle，但它不是模型工具，也不进入 ToolCall 的 durable join 协议。
+同步 SpawnAgent 的等待目标固定为 AgentWaitRequest.child_run_id。Host 的 `wait_agents()` 可等待多个委派，
+每个子会话的活动 Run 结束且输入队列排空后返回。
 
 等待以持久化 child Run identity 为准，通过 `RuntimeSupervisor.wait_run` 共享会话观察，并读取目标 Run 的终态事实。审批或用户输入只结束
 一次进程内 job，不结束对 Run 的观察；父等待和子执行可以由不同终端持有。同步 waiter 同时观察父 Run 终止，
@@ -545,14 +544,12 @@ root budget。
 Call 必须具有 condition_met 的已解析等待、同一 child Run、确定 Outcome 和匹配的已发布消息；未知反馈或 interrupted 等待不构成子结果交付。
 同步结果准备复用同一份已固化的 DelegationResult 快照，资源复制和返回值构造不重新读取可变化的当前结果。
 原 Call 的首个确定 Outcome 是后续恢复的固定输入，委派 revision、关闭状态或结果交付状态变化不触发正文重建。
-follow-up 先结算前一 child Run，再检查是否可替换当前身份；该检查点读原 Call，不能覆盖尚未解析的同步等待。
-发送请求以 Delegation 与 request_id 确定 Input 身份；同一身份的不同正文被拒绝。follow-up 在 child 原生提交中一起
-接受 Input、预留 queued Run 并更新 Session 投影，Run 只引用前一 child Run 与该 Input。相同请求重试复用原 Run，
-不会重新接受正文；执行消费已接受 Input，不能以调度参数替换其内容。
+父会话发来的消息以 Delegation 和 request_id 确定输入身份，进入子会话的原生输入队列。相同请求重试复用已接受的输入，正文或模式不同则拒绝。
+子会话空闲且上一结果已可替换时，接受输入与预留后续 Run 在同一次提交中完成，回执包含该 Run 的身份。
+其余消息由会话调度器在原生消费边界处理。若需启动后续 Run，先结算上一结果，并在启动时关联原委派。
 
-root 的短 mutation 串行化后续接受与 Delegation 当前 Run 的关联，模型选择及调度在锁外进行。SQLite 使用既有原生
-事务提交这些更新；Files 先完成 child 的原生提交，再更新 root 关联。中断后的显式恢复按 child 当前执行头、前一 Run
-身份、冻结契约和固定 Input 校验关联，不扫描已知身份的历史 Run，也不重新执行 child。该分步协议不增加跨会话日志。
+root 的短 mutation 串行化后续输入接受和 Delegation 当前 Run 的关联，调度在锁外进行。SQLite 在同一事务内提交这些更新。
+Files 先提交 child，再更新 root 关联。恢复时按 child 当前执行头、前一 Run 身份、冻结契约和对应输入修复关联。
 确认送达也携带原 child Run；先前等待的迟到确认不能将后续结果标为 delivered。
 父等待中断只结算等待元信息并保留 unknown_outcome，不生成伪造的确定失败 Outcome。已建立等待的 Call 仍可接收实际
 child 结果；该观察不更新等待/Run 状态、不发布历史，也不改写已发布的未知反馈。Delegation 与原 Call 分别保留其所属事实。
@@ -602,8 +599,8 @@ job 最后一次队列排空之后到达时，Supervisor 在释放 job 槽位后
 `AgentExecutionTasks` 按 delegation/child Run 管理结果观察、关闭和有界补偿；不建立新的 worker pool。child 终止
 边界只固化结果，投递由独立任务处理。临时持久化、IO 或执行占用错误最多尝试四次，重试间隔为 0.1、0.5、2 秒；
 不重试模型或工具执行。耗尽后保留 pending/error 并发布 diagnostic，打开所属 root 或显式定向 reconcile 可重新交付。
-所有 Host 均关闭期间不承诺后台执行；恢复不会自动重放未知结果的工具。新 follow-up 不得覆盖尚未交付的异步结果，
-也不得抢先替换父 ToolCall 正在消费的同步结果。旧 Run 的观察任务不能更新新 Run 的结果交付状态。
+所有 Host 均关闭期间不承诺后台执行；恢复不会自动重放未知结果的工具。异步结果尚未交付或同步 ToolCall 仍在等待上一结果时，
+待启动的输入留在子会话队列中。交付完成或同步等待解除后继续调度。旧 Run 的观察任务不能更新新 Run 的结果交付状态。
 
 AgentService 内部使用的进程 job receipt 在对应尝试结束后释放；观察 Run 不要求长期保留旧 job handle。
 Host 输入的内部消费 job 同样释放私有 receipt，外部只持有稳定的 HostInputReceipt。
@@ -755,8 +752,7 @@ root 的交互面板处理；文本、思考和工具流通过子会话 observat
 
 ### Close
 
-Close 表示 Delegation 拒绝新的 follow-up，并释放进程内控制资源。Close 不删除 child Session、消息、Run 或结果。
-active child 必须先 interrupt 或达到 terminal/recoverable；不能以 close 伪造 completed。
+Close 表示 Delegation 拒绝新消息，并释放进程内控制资源。关闭要求 child 已结束且没有待消费输入，并保留其 Session、消息、Run 和结果。
 已接受发送请求的重试保留其身份，不能重新打开已关闭的 Delegation。显式 history continuation 仍按恢复入口的权限与
 冻结契约决定是否创建新 Run。
 
@@ -789,9 +785,7 @@ active child 必须先 interrupt 或达到 terminal/recoverable；不能以 clos
 OURO 不增加 subagent 专用 active/queued 配额。每个通过派遣策略、深度、预算和幂等校验的 SpawnAgent 都创建
 durable relation 并提交现有 RuntimeSupervisor；实际同时执行数量与排队顺序由 Supervisor 的通用
 `max_concurrency` 和 FIFO 决定。深度在创建任何 relation 前固定拒绝大于 1。工具权限、effect 和 write capability
-不参与派遣或调度；并行写冲突作为普通 ToolResult 回到各 subagent，由模型在原循环内调整。同一 Delegation 的
-结果固化、投递、中断、follow-up 和 close 继续由 application lifecycle lock 与 repository CAS 串行化，不通过
-工具 batch 的 `exclusive` 属性建立第二把调度锁。
+不参与派遣或调度；并行写冲突作为普通 ToolResult 回到各 subagent，由模型在原循环内调整。
 
 每个 subagent Run 从所属 Delegation 读取冻结的 `RunBudgetPolicy`，不在 Run metadata 再存副本。`RunModelRequests` 在模型请求的 durable
 boundary 执行本 Run 与共享预算检查；AgentService 从 parent Run 与其 Delegation 对应的每个 subagent

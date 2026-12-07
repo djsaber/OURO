@@ -131,13 +131,12 @@ class AgentRecoveryService:
             raise PersistenceError(f"Run's frozen Delegation is inconsistent: {mismatch}")
         return relation
 
-    def bind_current_child(
-        self, relation: DelegationRecord, child: SessionRecord
-    ) -> DelegationRecord:
+    def bind_current_child(self, relation: DelegationRecord) -> DelegationRecord:
         """Finish the root reference to a committed child successor, without executing it."""
         with self.store.session_mutation(relation.root_session_id):
             relation = self.store.load_delegation(relation.root_session_id, relation.delegation_id)
-            child = self.store.load_session_record(child.session_id)
+            assert relation.child_session_id is not None
+            child = self.store.load_session_record(relation.child_session_id)
             if (
                 relation.current_child_run_id is None
                 or child.last_run_id is None
@@ -155,15 +154,8 @@ class AgentRecoveryService:
                 raise PersistenceError("committed child successor does not match its Delegation")
             input_id = run.metadata.get("follow_up_input_id")
             if input_id is not None:
-                accepted = self.store.load_input(child.session_id, str(input_id))
-                if (
-                    run.trigger != "subagent_follow_up"
-                    or accepted is None
-                    or accepted.item.prospective_run_id != run.run_id
-                    or accepted.item.source != "host"
-                    or accepted.item.mode != "follow_up"
-                    or accepted.item.semantic_tag != "subagent-message"
-                    or accepted.item.history_epoch != run.history_epoch
+                if run.trigger != "subagent_follow_up" or not self._matches_successor_input(
+                    run, str(input_id)
                 ):
                     raise PersistenceError("committed child successor has no matching input")
             elif run.trigger != "continue":
@@ -178,6 +170,22 @@ class AgentRecoveryService:
                 ),
                 expected_revision=relation.revision,
             )
+
+    def _matches_successor_input(self, run: RunRecord, input_id: str) -> bool:
+        if run.status == "queued":
+            accepted = self.store.load_input(run.session_id, input_id)
+            return (
+                accepted is not None
+                and accepted.item.prospective_run_id == run.run_id
+                and accepted.item.history_epoch == run.history_epoch
+                and accepted.item.source == "host"
+                and accepted.item.semantic_tag == "subagent-message"
+            )
+        state = self.store.load_input_state(run.session_id, input_id)
+        if state is None or state.status != "consumed":
+            return False
+        message = self.store.load_message_fact(run.session_id, state.message_ids[0])
+        return message.run_id == run.run_id
 
     def _reconcile_relation(
         self,
@@ -229,7 +237,7 @@ class AgentRecoveryService:
             ]
 
         try:
-            relation = self.bind_current_child(relation, child)
+            relation = self.bind_current_child(relation)
         except PersistenceError as exc:
             return [
                 self._incompatible_runtime_diagnostic(relation, exc, session_id=child.session_id)

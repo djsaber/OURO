@@ -348,7 +348,8 @@ async def test_reused_provider_call_id_has_distinct_delegations_and_delivery_rec
 
 
 @pytest.mark.parametrize("backend", ["files", "sqlite"])
-async def test_sync_follow_up_result_is_delivered_to_parent(tmp_path, backend):
+@pytest.mark.parametrize("send_while_busy", [False, True])
+async def test_sync_follow_up_result_is_delivered_to_parent(tmp_path, backend, send_while_busy):
     app = application(tmp_path, backend, "C:/PowerShell/pwsh.exe")
     provider = ReusedCallProvider(tmp_path / "external-children.txt", delegations=1)
     app.runtime.adapter.provider = provider
@@ -363,22 +364,42 @@ async def test_sync_follow_up_result_is_delivered_to_parent(tmp_path, backend):
                 batch_id=first.parent_batch_id,
                 tool_call_id=first.parent_tool_call_id,
             )
+
+            async def send():
+                return await app.agents.send_agent_message(
+                    first.delegation_id,
+                    "Inspect again",
+                    request_id="follow-up",
+                    mode="follow_up",
+                    parent_session_id=parent.session_id,
+                )
+
+            waiter = None
+            if send_while_busy:
+                assert (await send()).child_run_id == first.current_child_run_id
+                assert (await send()).child_run_id == first.current_child_run_id
+                assert len(store.load_session_record(first.child_session_id).pending_input_ids) == 1
+                waiter = asyncio.create_task(app.agents.wait_agents((first.delegation_id,)))
             provider.release[0].set()
-            await wait_for_parent_delivery(app.supervisor, parent.session_id, identity.run_id)
-            await app.supervisor.wait_run(parent.session_id, identity.run_id)
-            outcome = store.load_tool_outcome(parent.session_id, identity, 1)
-            follow_up = await app.agents.send_agent_message(
-                first.delegation_id,
-                "Inspect again",
-                request_id="follow-up",
-                mode="follow_up",
-                parent_session_id=parent.session_id,
-            )
+            if not send_while_busy:
+                await wait_for_parent_delivery(app.supervisor, parent.session_id, identity.run_id)
+                await app.supervisor.wait_run(parent.session_id, identity.run_id)
+                assert (await send()).child_run_id != first.current_child_run_id
+            await asyncio.wait_for(provider.entered[1].wait(), 60)
+            follow_up = app.agents.read_agent(first.delegation_id).handle
             assert follow_up.child_run_id != first.current_child_run_id
             assert follow_up.parent_batch_id == identity.batch_id
-            await asyncio.wait_for(provider.entered[1].wait(), 60)
+            messages = store.load_run_messages(first.child_session_id, follow_up.child_run_id)
+            assert [m.text_content for m in messages if m.semantic_tag == "subagent-message"] == [
+                "Inspect again"
+            ]
+            outcome = store.load_tool_outcome(parent.session_id, identity, 1)
             provider.release[1].set()
-            await asyncio.wait_for(app.agents.wait_agents((first.delegation_id,)), 60)
+            waited = await asyncio.wait_for(
+                waiter or app.agents.wait_agents((first.delegation_id,)), 60
+            )
+            assert waited.completed
+            assert waited.handles[0].child_run_id == follow_up.child_run_id
             relation = store.load_delegation(parent.session_id, first.delegation_id)
             assert relation.result.child_run_id == follow_up.child_run_id
             assert relation.result.delivery.policy == "next_boundary"

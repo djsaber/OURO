@@ -16,6 +16,7 @@ from ouro.core.inputs import QueuedInput as QueuedInput
 from ouro.core.inputs import QueuedInputMode as QueuedInputMode
 from ouro.core.messages import MessageRecord, SkillActivationContent
 from ouro.core.run_drivers import RunDriverBinding
+from ouro.core.run_transitions import plan_run_transition
 from ouro.core.session_commits import SessionCommit, SessionCommitConflict, SessionCommitResult
 from ouro.core.session_controls import AttributedSessionInputBatch, HostSessionInput
 from ouro.core.session_ports import PendingInputReader, RuntimeSessionSnapshot, SessionRepository
@@ -55,6 +56,16 @@ class InputQueueChange:
             event_type="session_input_batch_queued",
             payload=payload,
         )
+
+
+def reserved_input(store: PendingInputReader, session: SessionRecord) -> QueuedInput | None:
+    """Return the queue head bound to the Session's reserved Run."""
+    if session.active_run_id is None or not session.pending_input_ids:
+        return None
+    record = store.load_input(session.session_id, session.pending_input_ids[0])
+    if record is None or record.item.prospective_run_id != session.active_run_id:
+        return None
+    return record.item
 
 
 class PendingInputs:
@@ -177,6 +188,7 @@ class QueuedInputQueue(PendingInputs):
         request: HostSessionInput,
         *,
         select_driver: Callable[[str | None], RunDriverBinding | None] | None = None,
+        reserve_run: Callable[[SessionRecord], RunRecord | None] | None = None,
     ) -> tuple[HostInputReceipt, tuple[EventRecord, ...]]:
         queue_id = request.queue_id or new_id("queued")
         with self.store.session_read(session_id):
@@ -191,8 +203,11 @@ class QueuedInputQueue(PendingInputs):
             session = self.store.load_session_record(session_id)
             if receipt := self._host_receipt(session, request, queue_id):
                 return receipt, ()
-            item = queued_host_input(session, request, queue_id=queue_id, driver=driver)
-            committed = self._commit_input(session, item)
+            item = _queued_host_input(session, request, queue_id=queue_id, driver=driver)
+            run = reserve_run(session) if reserve_run is not None else None
+            if run is not None:
+                item = item.model_copy(update={"prospective_run_id": run.run_id})
+            committed = self._commit_input(session, item, reserve_run=run)
         return (
             HostInputReceipt(session_id=session_id, queue_id=queue_id, accepted_at=item.queued_at),
             committed.events,
@@ -207,7 +222,7 @@ class QueuedInputQueue(PendingInputs):
         if record is None:
             return None
         existing = record.item
-        validate_host_input(record, request)
+        _validate_host_input(existing, request)
         state = self._state(session.session_id, existing.queue_id)
         if state.status in {"cancelled", "withdrawn"}:
             raise ValueError("Host input was already accepted and has been withdrawn or cancelled")
@@ -253,6 +268,8 @@ class QueuedInputQueue(PendingInputs):
         session: SessionRecord,
         item: QueuedInput,
         settings: InputSessionSettings | None = None,
+        *,
+        reserve_run: RunRecord | None = None,
     ) -> SessionCommitResult:
         """Publish one new input under the mutation that checked its identity."""
         staged = self.stage_batch(session, (item,))
@@ -260,10 +277,15 @@ class QueuedInputQueue(PendingInputs):
         if configured is not session and self.store.is_session_locked(session.session_id):
             assert settings is not None
             settings.apply(session, executing=True)
+        runs: tuple[RunRecord, ...] = ()
+        if reserve_run is not None:
+            transition = plan_run_transition(configured, current_run=None, next_run=reserve_run)
+            configured, runs = transition.session, (transition.run,)
         return self.store.commit_session(
             SessionCommit(
                 before=session,
                 after=configured if configured is not session else None,
+                runs=runs,
                 inputs=staged.inputs,
                 input_changes=staged.changes,
                 events=(
@@ -650,7 +672,7 @@ def queued_plugin_batch(
     )
 
 
-def queued_host_input(
+def _queued_host_input(
     session: SessionRecord,
     request: HostSessionInput,
     *,
@@ -676,9 +698,8 @@ def queued_host_input(
     )
 
 
-def validate_host_input(record: InputRecord, request: HostSessionInput) -> None:
+def _validate_host_input(existing: QueuedInput, request: HostSessionInput) -> None:
     """Keep a fixed Host input identity bound to its originally accepted request."""
-    existing = record.item
     if (
         existing.host_source_id != request.host_source_id
         or existing.source != "host"

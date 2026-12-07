@@ -54,8 +54,9 @@ def agent_control_tools(catalog: AgentCatalogSnapshot) -> tuple[Tool, ...]:
                             "enum": ["steer", "follow_up"],
                             "default": "steer",
                             "description": (
-                                "Use 'steer' only to guide an actively working subagent; "
-                                "'follow_up' continues it only after its current work has ended."
+                                "While busy, 'steer' delivers before the next model request and "
+                                "'follow_up' starts new work after the current run. "
+                                "When idle, either mode starts new work."
                             ),
                         },
                     },
@@ -73,7 +74,7 @@ def agent_control_tools(catalog: AgentCatalogSnapshot) -> tuple[Tool, ...]:
                 description=(
                     "Stop an active subagent when its work is unneeded, off track, or "
                     "unproductive. "
-                    "Prefer SendAgentMessage with mode='steer' if guidance is sufficient. "
+                    "Prefer SendAgentMessage if guidance is sufficient. "
                     "Do not interrupt idle or completed subagents. History is preserved for "
                     "later follow_up; an already-produced result may still arrive."
                 ),

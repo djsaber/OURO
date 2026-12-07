@@ -23,6 +23,7 @@ from ouro.application.contracts.execution import (
     SupervisorStartResult,
 )
 from ouro.application.contracts.sessions import SessionHistoryAnchor, SessionObservationBatch
+from ouro.application.inputs.queue import reserved_input
 from ouro.application.inputs.requests import UserInputRequest, UserInputSubmission
 from ouro.application.observations.activity import (
     apply_observed_activity,
@@ -598,7 +599,9 @@ class RuntimeSupervisor:
                 raise
             if session.history_epoch != epoch or not session.pending_input_ids:
                 return None
-            if session.active_run_id is not None:
+            if session.active_run_id is not None and not await run_blocking(
+                reserved_input, self.store, session
+            ):
                 self._pending_sessions.setdefault(session_id, epoch)
                 return None
             job = _RunJob(

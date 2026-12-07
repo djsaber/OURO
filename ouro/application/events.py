@@ -39,6 +39,8 @@ RuntimeEventObserverMatcher = Callable[[str | None, str], bool]
 
 
 class ApplicationEventPublisher(Protocol):
+    async def publish_committed(self, events: Sequence[EventRecord]) -> None: ...
+
     async def publish(
         self,
         *,

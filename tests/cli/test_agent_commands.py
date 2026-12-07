@@ -239,8 +239,6 @@ def test_agent_runtime_cli_uses_application_services_and_stable_dtos(tmp_path, c
             "send",
             delegation_id,
             "Continue once.",
-            "--mode",
-            "follow-up",
             "--request-id",
             "cli/follow-up-1",
             "--home",

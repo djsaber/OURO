@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from ouro.application.inputs.queue import reserved_input
 from ouro.application.runs.tool_batches import load_batch_states
 from ouro.application.usage import UsageService
 from ouro.core.base import utc_now
@@ -150,6 +151,11 @@ class SessionRecoveryService:
                 (run_is_live and run.run_id != owned_run_id)
                 or run.history_epoch != session.history_epoch
                 or run.status not in ACTIVE_RUN_STATUSES
+                or (
+                    run.status == "queued"
+                    and session.active_run_id == run.run_id
+                    and reserved_input(self.store, session) is not None
+                )
             ):
                 recovered_runs.append(run)
                 continue

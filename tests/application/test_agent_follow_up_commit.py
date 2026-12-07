@@ -5,7 +5,6 @@ import json
 import multiprocessing
 import os
 import sqlite3
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
 
@@ -22,7 +21,7 @@ from tests.application.test_agent_multi_host import application
 
 
 def _competing_accept(directory, backend, root_id, delegation_id, start, observations):
-    """A separate Host only accepts work; the parent later starts the one accepted Run."""
+    """Accept the input in a separate process before any Host schedules it."""
     app = application(directory, backend, "C:/PowerShell/pwsh.exe")
     relation = app.runtime.store.load_delegation(root_id, delegation_id)
     request = HostSessionInput(
@@ -38,8 +37,8 @@ def _competing_accept(directory, backend, root_id, delegation_id, start, observa
         observations.put(("error", "acceptance was not released"))
         return
     try:
-        accepted, run = app.agents._prepare_agent_follow_up(relation, session_input=request)
-        observations.put(("accepted", (accepted.current_child_run_id, run.run_id)))
+        accepted, _, _ = app.agents._accept_agent_message(relation, request)
+        observations.put(("accepted", accepted.current_child_run_id))
     except Exception as exc:
         observations.put(("error", f"{type(exc).__name__}: {exc}"))
 
@@ -68,24 +67,6 @@ async def test_follow_up_native_failure_retains_one_accepted_successor(
         store = app.runtime.store
         before = store.load_delegation(parent.session.session_id, child.delegation_id)
         options = {"request_id": "host/follow-up", "mode": "follow_up"}
-        select_model = app.agents._selected_model
-
-        def select_without_locks(*args):
-            def inspect():
-                with store.session_mutation(before.root_session_id):
-                    with store.session_mutation(child.child_session_id):
-                        return store.load_session_record(child.child_session_id)
-
-            executor = ThreadPoolExecutor(max_workers=1)
-            try:
-                assert (
-                    executor.submit(inspect).result(timeout=10).session_id == child.child_session_id
-                )
-            finally:
-                executor.shutdown(wait=False, cancel_futures=True)
-            return select_model(*args)
-
-        monkeypatch.setattr(app.agents, "_selected_model", select_without_locks)
 
         async def follow_up():
             return await app.agents.send_agent_message(
@@ -192,13 +173,15 @@ async def test_follow_up_native_failure_retains_one_accepted_successor(
 @pytest.mark.parametrize("backend", ["files", "sqlite"])
 async def test_independent_processes_accept_one_follow_up_and_start_it_once(tmp_path, backend):
     app = application(tmp_path, backend, "C:/PowerShell/pwsh.exe")
+    other = application(tmp_path, backend, "C:/PowerShell/pwsh.exe")
     provider = SteerProvider(tmp_path / "external-children.txt")
     provider.release[0].set()
     app.runtime.adapter.provider = provider
+    other.runtime.adapter.provider = provider
     context = multiprocessing.get_context("spawn")
     start, observations = context.Event(), context.Queue()
     processes = []
-    async with app:
+    async with app, other:
         parent = await app.runtime.run("Prepare a shared child")
         child = await app.agents.spawn_agent(
             SpawnAgentRequest(
@@ -231,7 +214,7 @@ async def test_independent_processes_accept_one_follow_up_and_start_it_once(tmp_
             start.set()
             accepted = [await asyncio.to_thread(observations.get, timeout=30) for _ in processes]
             assert all(kind == "accepted" for kind, _ in accepted), accepted
-            ids = {run_id for _, value in accepted for run_id in value}
+            ids = {run_id for _, run_id in accepted}
             assert len(ids) == 1
             run_id = ids.pop()
             for process in processes:
@@ -243,29 +226,25 @@ async def test_independent_processes_accept_one_follow_up_and_start_it_once(tmp_
             assert queued.pending_input_ids == ("queued_competing_followup",)
             assert len(store.load_runs(child.child_session_id)) == 2
             assert provider.effects.read_text(encoding="utf-8").splitlines() == ["child 0"]
-            request = HostSessionInput(
-                prompt="Concurrent follow-up",
-                role="user",
-                mode="follow_up",
-                semantic_tag="subagent-message",
-                host_source_id="test/competing-follow-up",
-                queue_id="queued_competing_followup",
-            )
             run = store.load_run(child.child_session_id, run_id)
             with pytest.raises(ValueError, match="already bound"):
                 await app.runtime.run_prepared(
-                    run, request.model_copy(update={"prompt": "Unaccepted replacement"})
+                    run, HostSessionInput(prompt="Unaccepted replacement", host_source_id="test")
                 )
-            handle = await app.supervisor.submit_prepared(run, request)
+            await other.supervisor.recover_session(child.child_session_id)
+            await asyncio.gather(
+                app.supervisor.schedule_session(child.child_session_id),
+                other.supervisor.schedule_session(child.child_session_id),
+            )
             await asyncio.wait_for(provider.entered[1].wait(), 60)
             provider.release[1].set()
-            assert (await app.supervisor.wait(handle)).status == "completed"
-            messages = store.load_run_messages(child.child_session_id, run_id)
-            assert sum(message.input_id == request.queue_id for message in messages) == 1
             assert (
-                store.load_input_state(child.child_session_id, request.queue_id).status
-                == "consumed"
-            )
+                await app.supervisor.wait_run(child.child_session_id, run_id)
+            ).status == "completed"
+            messages = store.load_run_messages(child.child_session_id, run_id)
+            (input_id,) = queued.pending_input_ids
+            assert sum(message.input_id == input_id for message in messages) == 1
+            assert store.load_input_state(child.child_session_id, input_id).status == "consumed"
             assert provider.effects.read_text(encoding="utf-8").splitlines() == [
                 "child 0",
                 "child 1",
