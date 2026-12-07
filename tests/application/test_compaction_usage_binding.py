@@ -117,6 +117,7 @@ async def summary_host(tmp_path, store, provider, *, configured=None, with_ledge
         run_id=run.run_id,
         strategy_id=LLMSummaryCompactionStrategy.strategy_id,
         trigger="manual",
+        target_tokens=500,
         messages=[
             MessageRecord.text(session_id=session.session_id, role=role, text=f"{role} {index}")
             for index in range(2)

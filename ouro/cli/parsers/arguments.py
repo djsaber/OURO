@@ -62,13 +62,13 @@ def parse_json_object(value: str) -> dict[str, object]:
     return parsed
 
 
-def parse_output_limit(value: str) -> int | None:
-    if value.casefold() == "none":
+def parse_output_limit(value: str, *, empty: str = "none") -> int | None:
+    if value.casefold() == empty:
         return None
     try:
         limit = int(value)
     except ValueError:
-        raise argparse.ArgumentTypeError("expected a positive integer or none") from None
+        raise argparse.ArgumentTypeError(f"expected a positive integer or {empty}") from None
     if limit < 1:
-        raise argparse.ArgumentTypeError("expected a positive integer or none")
+        raise argparse.ArgumentTypeError(f"expected a positive integer or {empty}")
     return limit

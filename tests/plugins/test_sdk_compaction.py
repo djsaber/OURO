@@ -55,6 +55,7 @@ def _request() -> CompactionRequest:
         run_id="run_sdk_compaction",
         strategy_id="plugin.summary",
         trigger="manual",
+        target_tokens=250,
         agent_system_prompt="Frozen Agent system background",
         messages=[
             MessageRecord.text(

@@ -26,6 +26,7 @@ from ouro.core.context import (
     estimate_text_tokens_from_character_counts,
     text_character_counts,
 )
+from ouro.core.context_budget import ContextBudget
 from ouro.core.errors import (
     CompactionError,
     ConfigError,
@@ -129,10 +130,9 @@ class LLMSummaryCompactionStrategy:
         routes = await run_blocking(self._adapter_routes, request.session_id)
         for route in routes:
             try:
-                adapter = _apply_compaction_model_config(route.adapter, self.model_config)
                 artifact = await self._compact_with_adapter(
                     request,
-                    adapter=adapter,
+                    adapter=route.adapter,
                     route=route.route,
                     signal=signal,
                     request_recorder=request_recorder,
@@ -220,70 +220,68 @@ class LLMSummaryCompactionStrategy:
         rolling_summary = request.previous_summary
         total_usage: dict[str, int | float] = {}
         model_outputs: list[CompactionModelOutput] = []
-        remaining_frames = compaction_frames(request.messages)
-        if not remaining_frames:
+        frames = compaction_frames(request.messages)
+        if not frames:
             raise CompactionError("summary compaction received no canonical messages")
+        frame_sizes = [
+            text_character_counts(
+                escape_semantic_envelope_delimiters(_serialize_messages(frame), _SUMMARY_INPUT_TAG)
+            )
+            for frame in frames
+        ]
+        output_limit = self.model_config.max_output_tokens
+        if output_limit is None:
+            output_limit = self._auto_output_limit(
+                adapter.model.context_window, request, frame_sizes
+            )
+        adapter = _apply_compaction_model_config(adapter, self.model_config, output_limit)
+        input_capacity = adapter.model.context_budget.input_tokens
 
         chunk_count = 0
+        start = 0
         try:
-            while remaining_frames:
-                chunk, consumed_frames = self._next_chunk(
-                    remaining_frames,
-                    adapter=adapter,
+            while start < len(frames):
+                consumed_frames = self._next_chunk_size(
+                    frame_sizes,
+                    start=start,
+                    capacity=input_capacity,
                     agent_system_prompt=request.agent_system_prompt,
                     previous_summary=rolling_summary,
                 )
-                try:
-                    result = await self._summarize_chunk(
-                        adapter=adapter,
-                        route=route,
-                        chunk_index=chunk_count + 1,
-                        attempt_index=1,
-                        input_frame_count=consumed_frames,
-                        session_id=request.session_id,
-                        run_id=request.run_id,
-                        agent_system_prompt=request.agent_system_prompt,
-                        previous_summary=rolling_summary,
-                        messages=chunk,
-                        signal=signal,
-                        request_recorder=request_recorder,
-                    )
-                except CompactionStrategyError as first_error:
-                    if not _should_retry_smaller_chunk(first_error, consumed_frames):
-                        raise
-                    model_outputs.extend(first_error.model_outputs)
-                    for output in first_error.model_outputs:
-                        total_usage = _merge_usage(total_usage, output.usage)
-                    consumed_frames = max(1, consumed_frames // 2)
-                    chunk = [
-                        message for frame in remaining_frames[:consumed_frames] for message in frame
-                    ]
+                for attempt in (1, 2):
                     try:
                         result = await self._summarize_chunk(
                             adapter=adapter,
                             route=route,
                             chunk_index=chunk_count + 1,
-                            attempt_index=2,
-                            input_frame_count=consumed_frames,
+                            attempt_index=attempt,
+                            frames=frames[start : start + consumed_frames],
                             session_id=request.session_id,
                             run_id=request.run_id,
                             agent_system_prompt=request.agent_system_prompt,
                             previous_summary=rolling_summary,
-                            messages=chunk,
                             signal=signal,
                             request_recorder=request_recorder,
                         )
-                    except Exception as retry_error:
-                        raise CompactionStrategyError(
-                            str(retry_error),
-                            model_outputs=_outputs_from_error(retry_error),
-                            terminal=True,
-                        ) from retry_error
+                        break
+                    except Exception as exc:
+                        if attempt == 2:
+                            raise CompactionStrategyError(
+                                str(exc), model_outputs=_outputs_from_error(exc), terminal=True
+                            ) from exc
+                        if not isinstance(
+                            exc, CompactionStrategyError
+                        ) or not _should_retry_smaller_chunk(exc, consumed_frames):
+                            raise
+                        model_outputs.extend(exc.model_outputs)
+                        for output in exc.model_outputs:
+                            total_usage = _merge_usage(total_usage, output.usage)
+                        consumed_frames //= 2
                 rolling_summary = result.summary
                 total_usage = _merge_usage(total_usage, result.usage)
                 model_outputs.append(result.model_output)
                 chunk_count += 1
-                remaining_frames = remaining_frames[consumed_frames:]
+                start += consumed_frames
         except Exception as exc:
             outputs = [*model_outputs, *_outputs_from_error(exc)]
             if outputs:
@@ -313,45 +311,53 @@ class LLMSummaryCompactionStrategy:
             },
         )
 
-    def _next_chunk(
+    def _auto_output_limit(
         self,
-        frames: Sequence[Sequence[MessageRecord]],
+        window: int,
+        request: CompactionRequest,
+        frame_sizes: Sequence[tuple[int, int]],
+    ) -> int:
+        first_input = self._summary_context(
+            request.agent_system_prompt, request.previous_summary, []
+        )
+        limit = min(
+            request.target_tokens,
+            window - first_input.metrics.estimated_input_tokens - _frame_tokens(frame_sizes[0]),
+        )
+        if len(frame_sizes) > 1:
+            # A split or a truncation retry carries the last summary alongside a whole frame.
+            rolling_input = self._summary_context(request.agent_system_prompt, "", [])
+            largest_frame = max(map(_frame_tokens, frame_sizes[1:]))
+            room = window - rolling_input.metrics.estimated_input_tokens - largest_frame
+            limit = min(limit, room // 2)
+        return max(1, limit)
+
+    def _next_chunk_size(
+        self,
+        frame_sizes: Sequence[tuple[int, int]],
         *,
-        adapter: RuntimeAdapter,
+        start: int,
+        capacity: int,
         agent_system_prompt: str,
         previous_summary: str | None,
-    ) -> tuple[list[MessageRecord], int]:
+    ) -> int:
         """Choose one provider-safe chunk using the latest rolling summary size."""
 
-        capacity = adapter.model.context_budget.input_tokens
-        empty_context = self._summary_context(adapter, agent_system_prompt, previous_summary, [])
+        empty_context = self._summary_context(agent_system_prompt, previous_summary, [])
         empty_payload = empty_context.provider_context.messages[-1].text_content
-        fixed_tokens = empty_context.metrics.estimated_input_tokens - estimate_text_tokens(
-            empty_payload
-        )
-        ascii_characters, non_ascii_characters = text_character_counts(empty_payload)
-        if (
-            fixed_tokens
-            + estimate_text_tokens_from_character_counts(
-                ascii_characters=ascii_characters,
-                non_ascii_characters=non_ascii_characters,
-            )
-            >= capacity
-        ):
+        empty_input_tokens = empty_context.metrics.estimated_input_tokens
+        if empty_input_tokens >= capacity:
             raise ContextOverflowError(
                 "summary instructions, Agent background and previous summary "
                 "exceed model input budget"
             )
 
-        current: list[MessageRecord] = []
-        consumed_frames = 0
-        has_serialized_messages = False
-        for frame in frames:
-            serialized_frame = escape_semantic_envelope_delimiters(
-                _serialize_messages(frame), _SUMMARY_INPUT_TAG
-            )
-            separator = "\n" if serialized_frame and has_serialized_messages else ""
-            added_ascii, added_non_ascii = text_character_counts(f"{separator}{serialized_frame}")
+        fixed_tokens = empty_input_tokens - estimate_text_tokens(empty_payload)
+        ascii_characters, non_ascii_characters = text_character_counts(empty_payload)
+        for index in range(start, len(frame_sizes)):
+            added_ascii, added_non_ascii = frame_sizes[index]
+            if index > start:
+                added_ascii += 1  # Newline between serialized frames.
             if (
                 fixed_tokens
                 + estimate_text_tokens_from_character_counts(
@@ -360,24 +366,22 @@ class LLMSummaryCompactionStrategy:
                 )
                 > capacity
             ):
-                if current:
-                    break
+                if index > start:
+                    return index - start
                 raise ContextOverflowError(
                     "a single context frame exceeds the summary input budget"
                 )
-            current.extend(frame)
             ascii_characters += added_ascii
             non_ascii_characters += added_non_ascii
-            has_serialized_messages = has_serialized_messages or bool(serialized_frame)
-            consumed_frames += 1
-        return current, consumed_frames
+        return len(frame_sizes) - start
 
     def _summary_context(
         self,
-        adapter: RuntimeAdapter,
         agent_system_prompt: str,
         previous_summary: str | None,
         messages: Sequence[MessageRecord],
+        *,
+        budget: ContextBudget | None = None,
     ) -> ContextView:
         background = (
             [
@@ -401,7 +405,7 @@ class LLMSummaryCompactionStrategy:
                 ),
             ],
             tools=[],
-            budget=adapter.model.context_budget,
+            budget=budget,
         )
 
     async def _summarize_chunk(
@@ -411,16 +415,18 @@ class LLMSummaryCompactionStrategy:
         route: str,
         chunk_index: int,
         attempt_index: int,
-        input_frame_count: int,
+        frames: Sequence[Sequence[MessageRecord]],
         session_id: str,
         run_id: str | None,
         agent_system_prompt: str,
         previous_summary: str | None,
-        messages: Sequence[MessageRecord],
         signal: AbortSignal | None,
         request_recorder: SummaryRequestRecorder | None,
     ) -> _SummaryChunkResult:
-        context = self._summary_context(adapter, agent_system_prompt, previous_summary, messages)
+        messages = [message for frame in frames for message in frame]
+        context = self._summary_context(
+            agent_system_prompt, previous_summary, messages, budget=adapter.model.context_budget
+        )
         if context.metrics.over_budget:
             raise ContextOverflowError("summary input exceeds model input budget")
         request_id = new_id("req")
@@ -505,7 +511,7 @@ class LLMSummaryCompactionStrategy:
             requested_output_tokens=adapter.model.max_output_tokens,
             estimated_input_tokens=context.metrics.estimated_input_tokens,
             input_message_count=len(messages),
-            input_frame_count=input_frame_count,
+            input_frame_count=len(frames),
             finish_reason=completion.finish_reason,
             provider_finish_reason=completion.provider_finish_reason,
             raw_text=result.text,
@@ -530,22 +536,27 @@ class LLMSummaryCompactionStrategy:
 def _apply_compaction_model_config(
     adapter: RuntimeAdapter,
     config: CompactionModelConfig,
+    output_limit: int,
 ) -> RuntimeAdapter:
     """Bind independent summary parameters to any selected route."""
 
-    updates: dict[str, object] = {"max_output_tokens": config.max_output_tokens}
+    updates: dict[str, object] = {"max_output_tokens": output_limit}
     if config.temperature is not None:
         updates["temperature"] = config.temperature
     if config.reasoning is not None:
         updates["reasoning_request"] = config.reasoning
 
     try:
-        model = type(adapter.model).model_validate(
-            adapter.model.model_copy(update=updates).model_dump()
-        )
+        model = type(adapter.model).model_validate({**adapter.model.model_dump(), **updates})
     except ValueError as exc:
         raise CompactionError(f"invalid compaction model override: {exc}") from exc
     return RuntimeAdapter(provider=adapter.provider, model=model)
+
+
+def _frame_tokens(size: tuple[int, int]) -> int:
+    return estimate_text_tokens_from_character_counts(
+        ascii_characters=size[0], non_ascii_characters=size[1]
+    )
 
 
 def _summary_markup_state(raw_text: str) -> tuple[bool, bool]:
@@ -602,7 +613,7 @@ def _summary_payload(
     messages: Sequence[MessageRecord],
 ) -> str:
     sections: list[str] = []
-    if previous_summary:
+    if previous_summary is not None:
         sections.extend(["<previous_summary>", previous_summary, "</previous_summary>", ""])
     sections.extend(["<conversation>", _serialize_messages(messages), "</conversation>"])
     return "\n".join(sections)

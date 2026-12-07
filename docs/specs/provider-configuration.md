@@ -42,7 +42,7 @@ Endpoint 的 `supports_inline_system_messages` 声明对话内系统消息能力
 
 本地 `ContextBudget` 从最终请求参数计算：空上限预留 0，有限上限等额预留，输入预算为上下文窗口减预留。Chat Completions 和 Responses 在空值时省略相应参数，不发送 JSON `null`；Messages 协议要求显式有限值，空值在编码边界报错。受信 `ProviderRequestPolicy.supports_output_limit=false` 时可省略上限的协议不发送该参数，有限配置仍用于本地预留；使用入口披露这一约束，不通过本地截流模拟请求硬上限。
 
-配置编辑只应用提交的字段：不提交上限表示保留，提交 `null` 表示清空。CLI 用 `--max-output-tokens none` 清空，TUI 的 `Max output tokens` 是可选项，空值标为 `Optional`，不显示输入占位提示。运行时覆写在构造最终模型时按字段是否提交合并；独立模型调用与摘要调用各自的上限默认 `None`，不继承端点数值。请求执行直接使用完整模型。
+端点配置编辑只应用提交的字段。省略上限保留原值，提交 `null` 清空上限。CLI 用 `--max-output-tokens none` 清空，TUI 将空值标为 `Optional`。运行时覆写在构造最终模型时按字段是否提交合并。独立模型调用的上限默认 `None`。内置摘要使用单独配置的自动上限或显式正整数。[摘要执行](context-and-compaction.md#摘要执行)
 
 思考能力、原生编码和运行时意图使用下文的统一契约；
 `request_options` 不能同时拥有 reasoning profile 已管理的顶层字段。

@@ -164,7 +164,7 @@ def show_compaction_config(
             [
                 f"Compaction model route: {route}",
                 f"Temperature: {model.temperature if model.temperature is not None else '-'}",
-                f"Max output tokens: {model.max_output_tokens or 'unlimited'}",
+                f"Max output tokens: {model.max_output_tokens or 'auto'}",
                 f"Thinking mode: {thinking_mode}",
                 f"Thinking effort: {thinking_effort or 'Endpoint default'}",
                 f"Config: {config.config_path}",

@@ -787,9 +787,13 @@ async def test_compaction_uses_shared_grouped_inline_menu_and_returns_typed_draf
         assert choices["compaction-temperature"].disabled is False
         assert choices["compaction-max-output"].disabled is False
         assert choices["compaction-max-output"].label == "Max output tokens"
-        assert choices["compaction-max-output"].trailing == "Optional"
-        assert choices["compaction-max-output"].edit_placeholder == ""
+        assert choices["compaction-max-output"].trailing == "Auto"
         assert choices["compaction-reasoning"].disabled is False
+
+        screen._refresh("compaction-max-output")
+        await pilot.press("enter", "5", "1", "2", "enter")
+        assert screen._draft().max_output_tokens == 512
+        await pilot.press("enter", "ctrl+u", "enter")
 
         screen._refresh("compaction-model")
         await pilot.press("enter")
@@ -830,4 +834,5 @@ async def test_compaction_uses_shared_grouped_inline_menu_and_returns_typed_draf
         assert len(results) == 1
         assert results[0].trigger_ratio == 0.4
         assert results[0].target_ratio == 0.2
+        assert results[0].max_output_tokens is None
         assert results[0].model_key == capable_model.key

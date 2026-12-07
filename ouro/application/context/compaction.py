@@ -337,6 +337,7 @@ class ContextCompactionService:
             run_id=run.run_id,
             strategy_id=config.strategy_id,
             trigger=trigger,
+            target_tokens=target_tokens,
             agent_system_prompt=initial_view.provider_context.system_prompt,
             previous_summary=active.summary if active else None,
             messages=plan.messages_to_compact,

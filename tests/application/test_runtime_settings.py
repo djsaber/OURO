@@ -207,7 +207,7 @@ async def test_manual_compaction_uses_current_model_route_and_parameters(tmp_pat
         result = await runtime.compact(session_id=session.session_id)
         assert result.compaction is not None
         assert primary.models[-1].temperature == 0.7
-        assert primary.models[-1].max_output_tokens is None
+        assert primary.models[-1].max_output_tokens == int((20_000 - 2048) * 0.2)
 
 
 async def test_compaction_keeps_policy_and_fallback_during_configuration_update(tmp_path):

@@ -50,14 +50,7 @@ iterator，消费者独占 FIFO；FIFO 满是唯一无损背压点。
 
 ## 压缩容量规划
 
-摘要选块必须保持 frame 原子性，并使用与 `estimate_text_tokens` 相同的精确保守估算。一次 `_next_chunk` 中：
-
-- summarization prompt 和已有摘要包络只度量一次；
-- 每个候选 frame 的模型可见文本最多序列化一次；
-- 累计字符度量必须可加，选块工作量对已检查 frame/message 数为线性复杂度；
-- 已有摘要已占满输入容量、单 frame 超预算时继续抛出原有 `ContextOverflowError`。
-
-不得通过放宽 token 预算或拆开工具交换获得更低计算成本。
+每条摘要路由只度量一次各帧转义后的 ASCII 与非 ASCII 字符数，供输出预算和选块复用。每块根据实际已有摘要计算固定输入，再累加完整帧与帧间换行，按 `estimate_text_tokens` 的规则估算。选块工作量随检查的帧数线性增长。[摘要执行](context-and-compaction.md#摘要执行)
 
 ## Runtime Event Observer
 

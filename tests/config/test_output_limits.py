@@ -4,7 +4,7 @@ import pytest
 
 from ouro.cli.main import main
 from ouro.config import ProviderRuntimeOptions
-from ouro.config.compaction import CompactionConfigManager
+from ouro.config.compaction import CompactionConfigManager, CompactionModelConfig
 from ouro.config.endpoints import endpoint_config_from_mapping, endpoint_config_to_raw
 from ouro.config.providers.runtime import merge_runtime_options
 from ouro.core.errors import ConfigError
@@ -52,6 +52,8 @@ def test_output_limit_requires_a_positive_integer(limit):
         ModelMetadata(model_id="test", provider_id="test", max_output_tokens=limit)
     with pytest.raises(ValueError):
         ProviderRuntimeOptions(max_output_tokens=limit)
+    with pytest.raises(ValueError):
+        CompactionModelConfig(max_output_tokens=limit)
 
 
 def test_endpoint_limit_can_be_cleared_without_affecting_unedited_fields(tmp_path):
@@ -96,7 +98,7 @@ def test_endpoint_limit_can_be_cleared_without_affecting_unedited_fields(tmp_pat
     assert saved.model_id == "test"
 
 
-def test_summary_route_selection_preserves_its_independent_limit_and_explicit_null_clears(tmp_path):
+def test_summary_route_selection_preserves_its_independent_limit_until_reset_to_auto(tmp_path):
     config = CompactionConfigManager(tmp_path)
     config.update_model(max_output_tokens=100)
     config.update_model(use_runtime_endpoint=True)
@@ -107,7 +109,7 @@ def test_summary_route_selection_preserves_its_independent_limit_and_explicit_nu
                 "config",
                 "compaction",
                 "--max-output-tokens",
-                "none",
+                "auto",
                 "--home",
                 str(tmp_path),
                 "--json",

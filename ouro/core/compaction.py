@@ -49,6 +49,7 @@ class CompactionRequest(OuroModel):
     run_id: str | None = None
     strategy_id: str
     trigger: CompactionTrigger
+    target_tokens: int = Field(ge=0, description="Soft target for the compacted session context")
     agent_system_prompt: str = ""
     previous_summary: str | None = None
     messages: list[MessageRecord] = Field(default_factory=list)

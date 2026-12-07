@@ -265,7 +265,7 @@ class CompactionConfigInput(ApplicationDTO):
     endpoint_id: str | None = None
     use_default_model: bool = False
     temperature: float | None = None
-    max_output_tokens: int | None = None
+    max_output_tokens: int | None = Field(default=None, ge=1, strict=True)
     reasoning: ReasoningRequest | None = None
 
 

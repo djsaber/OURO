@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from functools import partial
 
 from ouro.cli.parsers.arguments import canonical_choice, parse_output_limit
 from ouro.config.skills import SKILL_DOMAINS, SKILL_GRANULARITIES
@@ -184,7 +185,7 @@ def add_config_parser(subparsers: argparse._SubParsersAction) -> None:
   ouro config compaction --clear
 
 Summary request settings apply to every selected route.
-The output limit defaults to none and does not inherit the endpoint limit.
+The automatic summary output limit uses the compaction target and summary model window.
 --runtime-endpoint keeps summary request settings; --clear resets the route and settings.""",
     )
     compaction_parser.add_argument("--home", metavar="HOME", help="Override OURO_HOME")
@@ -207,10 +208,10 @@ The output limit defaults to none and does not inherit the endpoint limit.
     )
     compaction_parser.add_argument(
         "--max-output-tokens",
-        type=parse_output_limit,
+        type=partial(parse_output_limit, empty="auto"),
         default=argparse.SUPPRESS,
-        metavar="TOKENS|none",
-        help="Summary output limit; none means no configured limit",
+        metavar="TOKENS|auto",
+        help="Summary output limit in tokens (positive integer or auto)",
     )
     compaction_parser.add_argument(
         "--thinking-mode",

@@ -23,7 +23,9 @@ class CompactionModelConfig(OuroModel):
     endpoint_id: str | None = None
     use_default_model: bool = False
     temperature: float | None = Field(default=None, ge=0.0, le=2.0)
-    max_output_tokens: int | None = Field(default=None, ge=1, strict=True)
+    max_output_tokens: int | None = Field(
+        default=None, ge=1, strict=True, description="Leave unset for an automatic summary budget."
+    )
     reasoning: ReasoningRequest | None = None
 
     @field_validator("provider_id", "endpoint_id")

@@ -41,14 +41,14 @@ TUI 保存、CLI 命令和同一 `OURO_HOME` 下其他进程的配置写入都�
 读取或校验失败会明确阻止该次执行，不静默沿用旧配置。修复配置后可重新发起操作。
 MCP 连接、插件启停和 Agent 平台派遣上限按各自生命周期操作生效；Agent 平台派遣上限仍需重启。
 
-输出上限 `max_output_tokens` 可以省略或设为 `null`，均表示 OURO 不限制输出；正整数设置有限上限。TUI 的端点与摘要设置使用英文标签 `Max output tokens`，空值标为 `Optional`，清空输入即可恢复不限制。CLI 清空示例：
+端点和内置摘要分别配置 `Max output tokens`。端点留空时显示 `Optional`，由协议处理未设置的输出上限。摘要留空时显示 `Auto`，OURO 根据主会话的压缩目标、实际摘要模型窗口和输入材料计算正整数上限。在摘要设置中填写正整数即可指定上限，清空输入恢复自动模式。
 
 ```bash
 ouro provider endpoint update <provider_id> <endpoint_id> --max-output-tokens none
-ouro config compaction --max-output-tokens none
+ouro config compaction --max-output-tokens auto
 ```
 
-摘要上限是独立配置，默认不限制，选择当前会话模型也不会继承主请求或端点的输出数值。Messages 协议要求显式有限值，需要分别为使用它的主请求和摘要请求配置。请求与输入预算见[Provider 规格](../specs/provider-configuration.md)，摘要采用条件见[上下文与压缩](../specs/context-and-compaction.md)。
+摘要配置中的 `max_output_tokens` 缺失或为 `null` 均表示自动。使用 Messages 的普通请求需要配置端点输出上限，摘要请求会携带自动计算或显式配置的 `max_tokens`。[Provider 规格](../specs/provider-configuration.md) · [上下文与压缩](../specs/context-and-compaction.md)
 
 个性化提示词通过 `ouro config prompt` 或 TUI `Actions > Prompts` 管理。替换项最多启用一项；
 启用另一项会原子关闭原项，全部关闭时使用默认系统提示词。追加项可独立启停，按数组顺序在基础提示词之后、

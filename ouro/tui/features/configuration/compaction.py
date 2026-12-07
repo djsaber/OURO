@@ -123,7 +123,10 @@ class CompactionConfigurationScreen(EditableChoiceScreen):
         await super()._select_choice(selected)
 
     async def _save_field(self, field_id: str, value: str) -> tuple[Choice, ...] | None:
-        self._values[field_id] = value.strip()
+        value = value.strip()
+        self._values[field_id] = (
+            "" if field_id == "compaction-max-output" and value.casefold() == "auto" else value
+        )
         return self._compaction_choices()
 
     def _refresh(self, selected: str) -> None:
@@ -255,9 +258,10 @@ class CompactionConfigurationScreen(EditableChoiceScreen):
             Choice(
                 "compaction-max-output",
                 "Max output tokens",
-                trailing=self._values["compaction-max-output"] or "Optional",
+                trailing=self._values["compaction-max-output"] or "Auto",
                 group="MODEL",
                 edit_value=self._values["compaction-max-output"],
+                edit_placeholder="Leave blank for automatic sizing",
             ),
             Choice(
                 "compaction-reasoning",

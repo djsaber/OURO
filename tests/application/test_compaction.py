@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -19,14 +20,11 @@ from ouro.core.compaction import (
     CompactionStrategyError,
     CompactionStrategyRegistry,
 )
-from ouro.core.context import ContextBuilder
-from ouro.core.context_budget import ContextBudget
 from ouro.core.context_providers import ContextProviderRegistration
 from ouro.core.errors import CompactionError
 from ouro.core.messages import (
     ImageContent,
     MessageRecord,
-    ModelMessage,
     ProviderContinuationArtifact,
 )
 from ouro.core.provider import (
@@ -40,6 +38,8 @@ from ouro.core.reasoning import ReasoningCapability, ReasoningRequest
 from ouro.core.state import SessionRecord
 from ouro.core.system_prompts import SystemPromptFragment, SystemPromptRegistration
 from ouro.local_configuration import RuntimeConfigurationResolver, build_local_configuration
+from ouro.providers import AnthropicMessagesProvider
+from ouro.providers.http_transport import ProviderHTTPTransport
 from ouro.resources import LocalResourceStore
 from ouro.sessions.backends.files.store import LocalSessionStore
 from ouro.sessions.backends.sqlite.store import SQLiteSessionStore
@@ -360,6 +360,7 @@ def _summary_request() -> CompactionRequest:
         session_id="ses_route",
         strategy_id="builtin.llm_summary",
         trigger="manual",
+        target_tokens=1_500,
         agent_system_prompt="Agent instructions: use the workspace and follow its skills.",
         messages=[
             MessageRecord.text(session_id="ses_route", role="user", text="old question"),
@@ -371,9 +372,9 @@ def _summary_request() -> CompactionRequest:
 async def test_summary_receives_agent_instructions_and_role_labeled_history_as_input():
     provider = SummaryRouteProvider()
     strategy = LLMSummaryCompactionStrategy(
-        _summary_adapter(provider, provider_id="runtime", endpoint_id="chat")
+        _summary_adapter(provider, provider_id="runtime", endpoint_id="chat", context_window=2_000)
     )
-    request = _summary_request().model_copy(update={"previous_summary": "Earlier progress"})
+    request = _summary_request().model_copy(update={"previous_summary": "Earlier progress " * 160})
     request.messages[-1].reasoning_content = "A useful reasoning observation."
     request.messages[-1].provider_continuation = ProviderContinuationArtifact(
         provider_id="source",
@@ -392,8 +393,10 @@ async def test_summary_receives_agent_instructions_and_role_labeled_history_as_i
     )
     saved = request.model_dump_json()
 
-    await strategy.compact(request)
-
+    artifact = await strategy.compact(request)
+    output = artifact.model_outputs[0]
+    assert 0 < output.requested_output_tokens < request.target_tokens
+    assert output.requested_output_tokens + output.estimated_input_tokens <= 2_000
     assert provider.system_prompts == [strategy.prompt]
     assert request.agent_system_prompt not in provider.system_prompts[0]
     background, history = provider.messages[0]
@@ -456,10 +459,12 @@ async def test_summary_uses_its_own_limit_on_every_route(main_limit, summary_lim
             max_output_tokens=summary_limit,
         ),
     )
-    artifact = await strategy.compact(_summary_request())
+    request = _summary_request()
+    artifact = await strategy.compact(request)
     used = configured_provider if route == "configured" else runtime_provider
-    assert used.models[-1].max_output_tokens == summary_limit
-    assert artifact.model_outputs[-1].requested_output_tokens == summary_limit
+    expected = request.target_tokens if summary_limit is None else summary_limit
+    assert used.models[-1].max_output_tokens == expected
+    assert artifact.model_outputs[-1].requested_output_tokens == expected
     assert runtime.model.max_output_tokens == main_limit
     assert configured.model.max_output_tokens == 2048
 
@@ -482,7 +487,7 @@ async def test_closed_summary_with_length_finish_reason_is_still_rejected():
     assert raised.value.model_outputs[0].status == "failed"
 
 
-def test_summary_chunk_selection_serializes_each_message_once_and_preserves_budget(
+async def test_summary_chunk_selection_measures_each_frame_once_and_preserves_budget(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     provider = SummaryRouteProvider()
@@ -492,47 +497,17 @@ def test_summary_chunk_selection_serializes_each_message_once_and_preserves_budg
         endpoint_id="chat",
         context_window=8_000,
     )
-    strategy = LLMSummaryCompactionStrategy(adapter)
-    frames = [
-        [
-            MessageRecord.text(
-                session_id="ses_linear",
-                role="user",
-                text=f"message-{index}-" + ("x" * (index % 7 + 1)),
-            )
-        ]
+    strategy = LLMSummaryCompactionStrategy(
+        adapter, model_config=CompactionModelConfig(max_output_tokens=512)
+    )
+    messages = [
+        MessageRecord.text(
+            session_id="ses_linear", role="user", text=f"message-{index}-" + "记录" * 40
+        )
         for index in range(200)
     ]
     previous_summary = "earlier summary"
     agent_system_prompt = "Agent background. " * 1_000
-    summary_output_tokens = 512
-    adapter = adapter.with_output_limit(summary_output_tokens)
-    capacity = adapter.model.context_budget.input_tokens
-    expected: list[MessageRecord] = []
-    expected_frames = 0
-    for frame in frames:
-        candidate = [*expected, *frame]
-        view = ContextBuilder().build(
-            system_prompt=strategy.prompt,
-            messages=[
-                ModelMessage.text(
-                    role="user",
-                    text=agent_system_prompt,
-                    semantic_tag="agent-system-context",
-                ),
-                ModelMessage.text(
-                    role="user",
-                    text=compaction_module._summary_payload(previous_summary, candidate),
-                    semantic_tag="conversation-to-summarize",
-                ),
-            ],
-            tools=[],
-            budget=ContextBudget(context_window=capacity),
-        )
-        if view.metrics.over_budget:
-            break
-        expected = candidate
-        expected_frames += 1
 
     visible_calls = 0
     model_visible_message = compaction_module.model_visible_message
@@ -548,16 +523,29 @@ def test_summary_chunk_selection_serializes_each_message_once_and_preserves_budg
         count_model_visible_message,
     )
 
-    selected, consumed_frames = strategy._next_chunk(
-        frames,
-        adapter=adapter,
-        previous_summary=previous_summary,
-        agent_system_prompt=agent_system_prompt,
+    artifact = await strategy.compact(
+        _summary_request().model_copy(
+            update={
+                "messages": messages,
+                "agent_system_prompt": agent_system_prompt,
+                "previous_summary": previous_summary,
+            }
+        )
     )
-
-    assert selected == expected
-    assert consumed_frames == expected_frames
-    assert visible_calls <= sum(len(frame) for frame in frames[: expected_frames + 1])
+    assert sum(output.input_message_count for output in artifact.model_outputs) == len(messages)
+    # One serialization to measure each frame, one to send each message.
+    assert visible_calls <= 2 * len(messages)
+    first = artifact.model_outputs[0]
+    assert 0 < first.input_frame_count < len(messages)
+    budget = provider.models[0].context_budget
+    assert first.estimated_input_tokens <= budget.input_tokens
+    with_one_more = strategy._summary_context(
+        agent_system_prompt,
+        previous_summary,
+        messages[: first.input_frame_count + 1],
+        budget=budget,
+    )
+    assert with_one_more.metrics.over_budget
 
 
 @pytest.mark.asyncio
@@ -611,30 +599,85 @@ async def test_dedicated_compaction_endpoint_uses_isolated_model_parameters() ->
 
 
 @pytest.mark.asyncio
-async def test_dedicated_compaction_endpoint_uses_unlimited_output_by_default() -> None:
-    runtime_provider = SummaryRouteProvider()
-    configured_provider = SummaryRouteProvider()
-    configured_adapter = _summary_adapter(
-        configured_provider,
+@pytest.mark.parametrize(
+    ("main_limit", "target_ratio", "summary_window", "explicit_limit", "expected"),
+    [
+        (1_000, 0.2, 8_000, None, 1_000),
+        (2_000, 0.2, 8_000, None, 800),
+        (1_000, 0.1, 8_000, None, 500),
+        (1_000, 0.2, 2_000, None, None),
+        (1_000, 0.2, 2_000, 700, 700),
+    ],
+)
+async def test_auto_compaction_sends_budgeted_messages_and_continues(
+    tmp_path, main_limit, target_ratio, summary_window, explicit_limit, expected
+) -> None:
+    store = LocalSessionStore(tmp_path)
+    store.initialize()
+    main = RecordingProvider()
+    transport = AsyncMock(spec=ProviderHTTPTransport)
+    transport.post_json.return_value = {
+        "content": [{"type": "text", "text": "<summary>Earlier progress</summary>"}],
+        "stop_reason": "end_turn",
+    }
+    messages = AnthropicMessagesProvider(base_url="https://example.test", transport=transport)
+    summary_model = ModelMetadata(
         provider_id="summary",
-        endpoint_id="compact",
+        model_id="messages",
+        context_window=summary_window,
+        max_output_tokens=128,
+        supports_streaming=False,
     )
-    strategy = LLMSummaryCompactionStrategy(
-        _summary_adapter(runtime_provider, provider_id="runtime", endpoint_id="chat"),
-        configured_adapter=configured_adapter,
-        model_config=CompactionModelConfig(
-            provider_id="summary",
-            endpoint_id="compact",
+    runtime = RuntimeService(
+        store=store,
+        adapter=RuntimeAdapter(
+            main,
+            ModelMetadata(
+                provider_id=main.provider_id,
+                model_id="main",
+                context_window=6_000,
+                max_output_tokens=main_limit,
+            ),
+        ),
+        tools=ToolRegistry(),
+        system_prompt="Use the workspace.",
+        compaction_adapter=RuntimeAdapter(messages, summary_model),
+        compaction_config=CompactionConfig(
+            policy=CompactionPolicy(trigger_ratio=0.7, target_ratio=target_ratio),
+            model=CompactionModelConfig(
+                provider_id="summary", endpoint_id="compact", max_output_tokens=explicit_limit
+            ),
         ),
     )
+    async with runtime:
+        session = runtime.create_session(title="First automatic summary")
+        _append_turns(store, session.session_id, 8)
+        result = await runtime.run("Continue", session_id=session.session_id)
+    assert result.run.status == "completed"
+    record = store.load_active_compaction(session.session_id)
+    assert record is not None and record.metadata["model_route"] == "configured"
+    assert "Earlier progress" in main.calls[0][0].text_content
+    assert main.calls[0][-1].text_content == "Continue"
 
-    await strategy.compact(_summary_request())
-
-    assert runtime_provider.models == []
-    assert configured_provider.models[0] == configured_adapter.with_output_limit(None).model
-    assert configured_provider.models[0].reasoning_request == ReasoningRequest(
-        mode="enabled", effort="low"
-    )
+    outputs = [
+        event.payload
+        for event in recorded_events(session.session_id)
+        if event.event_type == "compaction_model_output"
+    ]
+    if summary_window == 2_000:
+        assert len(outputs) > 1
+    else:
+        assert len(outputs) == 1
+    for output, sent in zip(outputs, transport.post_json.await_args_list, strict=True):
+        limit = sent.kwargs["payload"]["max_tokens"]
+        assert (
+            limit == output["requested_output_tokens"] == record.metadata["model_max_output_tokens"]
+        )
+        assert limit + output["estimated_input_tokens"] <= summary_window
+        if expected is None:
+            assert 0 < limit < (6_000 - main_limit) * target_ratio
+        else:
+            assert limit == expected
 
 
 @pytest.mark.asyncio
@@ -669,7 +712,7 @@ async def test_runtime_compaction_reuses_route_without_inheriting_output_limit()
     artifact = await strategy.compact(_summary_request())
 
     assert provider.models[0].temperature == 0.8
-    assert provider.models[0].max_output_tokens is None
+    assert provider.models[0].max_output_tokens == _summary_request().target_tokens
     assert provider.models[0].reasoning_request == ReasoningRequest(mode="enabled", effort="low")
     assert artifact.metadata["model_reasoning"] == {
         "mode": "enabled",
@@ -742,8 +785,8 @@ async def test_unclosed_length_summary_retries_once_with_half_the_frames() -> No
         def __init__(self) -> None:
             super().__init__()
             self.responses = [
-                ("<analysis>long</analysis><summary>truncated", "length", 1024),
-                ("<summary>first frame</summary>", "stop", 10),
+                ("<analysis>long</analysis><summary>truncated", "length", None),
+                ("<summary>" + "字" * 900 + "</summary>", "stop", 907),
                 ("<summary>complete rolling summary</summary>", "stop", 10),
             ]
 
@@ -758,13 +801,15 @@ async def test_unclosed_length_summary_retries_once_with_half_the_frames() -> No
             yield ProviderStreamEvent(type="text_delta", text=text)
             yield ProviderStreamEvent(
                 type="done",
-                usage=Usage(input_tokens=10, output_tokens=output_tokens),
+                usage=Usage(
+                    input_tokens=10, output_tokens=output_tokens or model.max_output_tokens
+                ),
                 completion=ProviderCompletion(finish_reason=finish_reason),
             )
 
     provider = BinaryBackoffProvider()
     strategy = LLMSummaryCompactionStrategy(
-        _summary_adapter(provider, provider_id="runtime", endpoint_id="chat")
+        _summary_adapter(provider, provider_id="runtime", endpoint_id="chat", context_window=2_400)
     )
     request = _summary_request().model_copy(
         update={
@@ -798,10 +843,17 @@ async def test_unclosed_length_summary_retries_once_with_half_the_frames() -> No
     first = artifact.model_outputs[0]
     assert first.finish_reason == "length"
     assert "<summary>" in first.raw_text and "</summary>" not in first.raw_text
-    assert first.requested_output_tokens is None
+    assert first.estimated_input_tokens + request.target_tokens <= 2_400
+    rolling = artifact.model_outputs[-1]
+    assert rolling.estimated_input_tokens + request.target_tokens > 2_400
+    assert rolling.estimated_input_tokens + first.requested_output_tokens <= 2_400
+    assert all(
+        output.requested_output_tokens == first.requested_output_tokens
+        for output in artifact.model_outputs
+    )
     assert first.estimated_input_tokens > 0
     assert artifact.usage["input_tokens"] == 30
-    assert artifact.usage["output_tokens"] == 1044
+    assert artifact.usage["output_tokens"] == first.requested_output_tokens + 907 + 10
     assert artifact.metadata["model_request_count"] == 3
 
 

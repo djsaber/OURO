@@ -107,6 +107,7 @@ def test_config_compaction_accepts_output_limit_for_runtime_route(
 
     assert code == 0
     assert not captured.err
+    assert "Max output tokens: 4096" in captured.out
 
 
 def test_config_compaction_rejects_partial_endpoint(tmp_path, capsys) -> None:
@@ -148,7 +149,7 @@ def test_config_compaction_displays_default_reasoning(tmp_path, capsys) -> None:
     captured = capsys.readouterr()
 
     assert code == 0
-    assert "Max output tokens: unlimited" in captured.out
+    assert "Max output tokens: auto" in captured.out
     assert "Thinking mode: Endpoint default" in captured.out
     assert "Thinking effort: Endpoint default" in captured.out
 
