@@ -8,13 +8,11 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from ouro.core.callbacks import run_blocking
-from ouro.plugins.installation.paths import resolve_manifest_path
+from ouro.core.plugin_contracts import PluginSkillPackage
+from ouro.plugins.installation.paths import skill_package_directory, skill_package_folder
 from ouro.plugins.lifecycle.candidates import PluginRuntimeCandidate
 from ouro.plugins.mcp import PluginMCPResource
 from ouro.plugins.models import PluginConfigurationRevision, PluginGenerationRecord
-from ouro.skills import SkillLoader, SkillMetadata
-from ouro.skills.models import PluginSkillOwner, skill_document_path
-from ouro.skills.parser import read_skill_metadata
 from ouro.tools import Tool
 
 
@@ -30,7 +28,7 @@ class GenerationResourceRequest:
 
 @dataclass(frozen=True)
 class PreparedGenerationResources:
-    skills: tuple[SkillMetadata, ...] = ()
+    skills: tuple[PluginSkillPackage, ...] = ()
     discovered_tools: tuple[Tool, ...] = ()
     degraded_reasons: tuple[str, ...] = ()
     mcp_server_ids: tuple[str, ...] = ()
@@ -67,36 +65,20 @@ class PluginSkillResourceAdapter:
         return await run_blocking(self._prepare, request)
 
     def _prepare(self, request: GenerationResourceRequest) -> PreparedGenerationResources:
-        skills: list[SkillMetadata] = []
-        for declaration in request.candidate.manifest.contributes.skills:
-            declared_path = resolve_manifest_path(
-                request.package_root,
-                declaration.path,
-                allow_directory=True,
-            )
-            document = skill_document_path(declared_path)
-            root = document.parent if document is not None and document.is_file() else declared_path
-            documents, issues = SkillLoader(root).document_paths()
-            if len(documents) == 1 and not issues:
-                entry = read_skill_metadata(documents[0], source="plugin", origin="plugin")
-                if isinstance(entry, SkillMetadata):
-                    owner = PluginSkillOwner(
-                        plugin_id=request.candidate.plugin_id,
-                        plugin_name=request.candidate.manifest.name,
-                        contribution_id=declaration.id,
-                    )
-                    skills.append(entry.model_copy(update={"plugin": owner}))
-                    continue
-                issues.append(entry)
-            if not declaration.optional:
-                if issues:
-                    detail = "\n".join(f"{item.path}: {item.message}" for item in issues)
-                    raise ValueError(f"could not load plugin skill {declaration.id}: {detail}")
-                raise ValueError(
-                    f"plugin skill {declaration.id} must resolve to exactly one skill: "
-                    f"{declared_path} (found {len(documents)})"
+        candidate = request.candidate
+        packages = []
+        for declaration in candidate.manifest.contributes.skills:
+            directory = skill_package_directory(request.package_root, declaration.path)
+            packages.append(
+                PluginSkillPackage(
+                    plugin_id=candidate.plugin_id,
+                    plugin_name=candidate.manifest.name,
+                    contribution_id=declaration.id,
+                    directory=directory,
+                    folder=skill_package_folder(candidate.plugin_id, declaration.path),
                 )
-        return PreparedGenerationResources(skills=tuple(skills))
+            )
+        return PreparedGenerationResources(skills=tuple(packages))
 
 
 @dataclass(frozen=True)

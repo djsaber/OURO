@@ -10,6 +10,7 @@ from ouro.core.cancellation import AbortSignal
 from ouro.core.compaction import CompactionArtifact, CompactionRequest, CompactionStrategy
 from ouro.core.continuations import ContinuationPolicyRegistration
 from ouro.core.observers import ObserverRegistration
+from ouro.core.plugin_contracts import PluginSkillPackage
 from ouro.core.prompt_policies import PromptPolicyRegistration
 from ouro.core.request_providers import RequestProviderRegistration
 from ouro.core.run_drivers import RunDriverRegistration
@@ -28,7 +29,6 @@ from ouro.plugins.manifest import (
 )
 from ouro.plugins.providers import ProviderRegistration
 from ouro.plugins.registry import PluginCommand, PluginCommandArgument
-from ouro.skills.models import SkillMetadata
 from ouro.tools.base import Tool
 
 
@@ -37,7 +37,7 @@ class PreparationContext:
     manifest: PluginManifest
     contributions: PluginContributions
     owner: ContributionOwner
-    resource_skills: tuple[SkillMetadata, ...]
+    resource_skills: tuple[PluginSkillPackage, ...]
     discovered_tools: tuple[Tool, ...]
 
 

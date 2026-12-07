@@ -40,6 +40,18 @@ async def test_historical_startup_upgrades_and_opens_homepage_in_one_host(histor
         assert list((historical_home / ".upgrade/receipts").glob("*.json"))
 
 
+async def test_tui_upgrades_legacy_skill_preferences_on_startup(tmp_path):
+    config = tmp_path / "config/config.json"
+    config.parent.mkdir()
+    config.write_text('{"skills":{"disabled_sources":["ouro.user"]}}', encoding="utf-8")
+    app = OuroTuiApp(home=tmp_path)
+    async with run_ready_app(app, size=(100, 32)):
+        assert app._controller._started
+        policy = await app._controller.skill_policy()
+        assert policy.domains["ouro"] is False
+    assert list((tmp_path / ".upgrade/receipts").glob("*.json"))
+
+
 @pytest.mark.parametrize("resume", [False, True])
 async def test_startup_defers_request_content_until_explicit_full_read(
     historical_home: Path, resume: bool

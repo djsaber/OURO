@@ -2,6 +2,7 @@
 
 | 归档日期 | 记录 |
 |---|---|
+| 2026-12-07 | [Skill 系统重构](2026-12-07-skill-system-refactor.md) |
 | 2026-12-05 | [技能单包选择、来源装配与请求提示重构](2026-12-05-skill-boundaries.md) |
 | 2026-12-05 | [技能请求绑定与安装管理重构](2026-12-05-skill-request-binding.md) |
 | 2026-12-05 | [Skills 模块重构与验收](2026-12-05-skills-refactoring.md) |

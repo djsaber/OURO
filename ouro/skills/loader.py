@@ -1,19 +1,21 @@
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+import stat
+from collections.abc import Iterable
 from pathlib import Path
 
+from ouro.core.input_content import SkillPackageId
 from ouro.skills.models import (
     LoadedSkill,
     SkillCatalog,
     SkillDiagnostic,
     SkillMetadata,
     SkillOrigin,
+    SkillPackage,
     SkillSource,
-    select_skill,
+    directory_scope,
 )
 from ouro.skills.parser import read_skill_metadata
-from ouro.skills.storage import is_skill_workspace
 
 IGNORED_SKILL_DIRECTORIES = frozenset(
     {
@@ -37,14 +39,12 @@ class SkillLoader:
         *,
         default_source: SkillSource = "user",
         default_origin: SkillOrigin = "configured",
-        max_depth: int = 6,
-        max_directories: int = 2000,
+        scope: str | None = None,
     ) -> None:
         self.root = Path(root).expanduser().resolve()
         self.default_source = default_source
         self.default_origin = default_origin
-        self.max_depth = max(0, max_depth)
-        self.max_directories = max(1, max_directories)
+        self.scope = scope or directory_scope(self.root, default_source, default_origin)
 
     def load_catalog(self) -> SkillCatalog:
         return load_skill_catalog((self,))
@@ -52,91 +52,106 @@ class SkillLoader:
     def load_metadata(self) -> list[SkillMetadata]:
         return self.load_catalog().skills
 
-    def load_content(self, skill_name: str) -> LoadedSkill:
-        metadata = select_skill(self.load_metadata(), skill_name)
-        if metadata is None:
-            raise KeyError(f"unknown skill: {skill_name}")
-        return load_skill_from_metadata(metadata)
-
-    def document_paths(
-        self, *, include_directory: Callable[[Path], bool] | None = None
-    ) -> tuple[list[Path], list[SkillDiagnostic]]:
-        if not self.root.is_dir():
+    def document_paths(self) -> tuple[list[Path], list[SkillDiagnostic]]:
+        try:
+            children = list(self.root.iterdir())
+        except FileNotFoundError:
             return [], []
-        if any(is_skill_workspace(path) for path in (self.root, *self.root.parents)):
-            return [], []
-        direct = self.root / "SKILL.md"
-        if direct.is_file():
-            return [direct], []
-
-        found: list[Path] = []
-        diagnostics: list[SkillDiagnostic] = []
-        stack: list[tuple[Path, int]] = [(self.root, 0)]
-        visited: set[Path] = set()
-        while stack:
-            directory, depth = stack.pop()
-            try:
-                canonical = directory.resolve()
-            except OSError:
-                canonical = directory
-            if canonical in visited:
-                continue
-            visited.add(canonical)
-            if len(visited) > self.max_directories:
-                diagnostics.append(
-                    SkillDiagnostic(
-                        code="scan_limit_reached",
-                        message=f"stopped after scanning {self.max_directories} directories",
-                        path=str(self.root),
-                    )
+        except OSError as exc:
+            return [], [
+                SkillDiagnostic(
+                    scope=self.scope, code="scan_failed", message=str(exc), path=str(self.root)
                 )
-                break
+            ]
+        found = []
+        issues = []
+        for child in sorted(children, key=lambda item: item.name):
+            if not child.info.is_dir():
+                continue
+            document = child / "SKILL.md"
             try:
-                children = sorted(directory.iterdir(), key=lambda item: item.name.casefold())
+                if not stat.S_ISREG(document.stat().st_mode):
+                    raise OSError("SKILL.md must be a regular file")
+            except FileNotFoundError, NotADirectoryError:
+                continue
             except OSError as exc:
-                diagnostics.append(
+                issues.append(
                     SkillDiagnostic(
-                        code="scan_failed",
+                        scope=self.scope,
+                        folder=SkillPackageId(scope=self.scope, folder=child.name).folder,
+                        code="read_failed",
                         message=str(exc),
-                        path=str(directory),
+                        path=str(document),
                     )
                 )
                 continue
-            if is_skill_workspace(directory):
-                continue
-            next_directories: list[Path] = []
-            for child in children:
-                if (
-                    child.name in IGNORED_SKILL_DIRECTORIES
-                    or not child.info.is_dir()
-                    or (include_directory is not None and not include_directory(child))
-                    or is_skill_workspace(child)
-                ):
-                    continue
-                manifest = child / "SKILL.md"
-                if manifest.is_file():
-                    found.append(child.resolve() / manifest.name)
-                elif depth < self.max_depth:
-                    next_directories.append(child)
-            stack.extend((child, depth + 1) for child in reversed(next_directories))
-        return list(dict.fromkeys(found)), diagnostics
+            found.append(document)
+        return found, issues
 
 
 def load_skill_catalog(
-    loaders: Iterable[SkillLoader], *, location: Path | None = None
+    loaders: Iterable[SkillLoader],
+    *,
+    packages: Iterable[SkillPackage] = (),
+    location: Path | None = None,
+    folder: str | None = None,
 ) -> SkillCatalog:
     diagnostics: list[SkillDiagnostic] = []
-    sources: dict[Path, SkillLoader] = {}
+    declared = list(packages)
     for loader in loaders:
         documents, issues = loader.document_paths()
-        diagnostics.extend(issues)
-        for path in documents:
-            if location is None or path == location:
-                sources[path] = loader
+        diagnostics.extend(
+            issue
+            for issue in issues
+            if (
+                location is None
+                or location in (loader.root, Path(issue.path))
+                or (issue.code == "scan_failed" and location.parent.parent == loader.root)
+            )
+            and (folder is None or issue.code == "scan_failed" or issue.folder == folder)
+        )
+        declared.extend(
+            SkillPackage(path.parent, loader.scope, loader.default_source, loader.default_origin)
+            for path in documents
+        )
+    candidates: dict[SkillPackageId, dict[Path, SkillPackage]] = {}
+    for package in declared:
+        directory = package.directory.absolute()
+        identity = SkillPackageId(scope=package.scope, folder=package.folder or directory.name)
+        candidates.setdefault(identity, {}).setdefault(directory / "SKILL.md", package)
     skills = []
-    for location, loader in sources.items():
+    for identity, declarations in candidates.items():
+        if folder is not None and identity.folder != folder:
+            continue
+        if (
+            location is not None
+            and location not in declarations
+            and all(path.parent.parent != location for path in declarations)
+        ):
+            continue
+        if len(declarations) > 1:
+            paths = sorted(map(str, declarations))
+            diagnostics.append(
+                SkillDiagnostic(
+                    level="error",
+                    code="conflicting_package",
+                    scope=identity.scope,
+                    folder=identity.folder,
+                    path=paths[0],
+                    message=(
+                        f"{identity.scope}/{identity.folder} has conflicting locations: "
+                        + ", ".join(paths)
+                    ),
+                )
+            )
+            continue
+        path, package = next(iter(declarations.items()))
         entry = read_skill_metadata(
-            location, source=loader.default_source, origin=loader.default_origin
+            path,
+            source=package.source,
+            origin=package.origin,
+            identity=identity,
+            plugin=package.plugin,
         )
         if isinstance(entry, SkillDiagnostic):
             diagnostics.append(entry)
@@ -149,6 +164,17 @@ def load_skill_catalog(
 
 def read_skill_document(metadata: SkillMetadata) -> str:
     return Path(metadata.location).read_text(encoding="utf-8-sig")
+
+
+def read_skill_activation(metadata: SkillMetadata) -> tuple[str, str]:
+    """Read the name and instructions from one version of the selected document."""
+    document = read_skill_document(metadata)
+    entry = read_skill_metadata(
+        Path(metadata.location), identity=metadata.identity, document=document
+    )
+    if isinstance(entry, SkillDiagnostic):
+        raise ValueError(f"{entry.path}: {entry.message}")
+    return entry.name, document
 
 
 def load_skill_from_metadata(metadata: SkillMetadata) -> LoadedSkill:

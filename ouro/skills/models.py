@@ -1,29 +1,51 @@
 from __future__ import annotations
 
-from collections.abc import Iterable
+import os
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import Literal
 
 from pydantic import ConfigDict, Field
 
 from ouro.core.base import OuroModel
-from ouro.core.errors import SkillManagementError
+from ouro.core.input_content import SkillPackageId
 
 SkillSource = Literal["user", "workspace", "plugin"]
 SkillOrigin = Literal[
     "ouro",
     "agents",
     "claude",
-    "copilot",
     "codex",
-    "github",
     "configured",
     "plugin",
 ]
 DiagnosticLevel = Literal["warning", "error"]
 
 
+def directory_scope(
+    root: Path, source: SkillSource, origin: SkillOrigin, workspace: Path | None = None
+) -> str:
+    parts = [f"{origin}.{source}"]
+    paths = []
+    if source == "workspace" and workspace is not None:
+        paths.append(workspace)
+    if origin == "configured":
+        paths.append(root)
+    for path in paths:
+        parts.append(Path(os.path.normcase(str(path.absolute()))).as_uri())
+    return "@".join(parts)
+
+
+def package_identity(document: Path, scope: str | None = None) -> SkillPackageId:
+    return SkillPackageId(
+        scope=scope or directory_scope(document.parent.parent.resolve(), "user", "configured"),
+        folder=document.parent.name,
+    )
+
+
 class SkillDiagnostic(OuroModel):
+    scope: str
+    folder: str | None = None
     level: DiagnosticLevel = "warning"
     code: str
     message: str
@@ -35,7 +57,16 @@ class PluginSkillOwner(OuroModel):
 
     plugin_id: str
     plugin_name: str
-    contribution_id: str
+
+
+@dataclass(frozen=True)
+class SkillPackage:
+    directory: Path
+    scope: str
+    source: SkillSource = "user"
+    origin: SkillOrigin = "configured"
+    plugin: PluginSkillOwner | None = None
+    folder: str | None = None
 
 
 class SkillMetadata(OuroModel):
@@ -50,14 +81,9 @@ class SkillMetadata(OuroModel):
     origin: SkillOrigin = "configured"
     enabled: bool = True
     plugin: PluginSkillOwner | None = None
-    user_invocable: bool = True
-    disable_model_invocation: bool = False
-
-    @property
-    def user_invocation_error(self) -> Literal["disabled_skill", "not_user_invocable"] | None:
-        if not self.enabled:
-            return "disabled_skill"
-        return None if self.user_invocable else "not_user_invocable"
+    identity: SkillPackageId = Field(
+        default_factory=lambda data: package_identity(Path(data["location"]))
+    )
 
 
 class LoadedSkill(OuroModel):
@@ -71,54 +97,22 @@ class SkillCatalog(OuroModel):
     diagnostics: list[SkillDiagnostic] = Field(default_factory=list)
 
 
-class _LocatedSkill(Protocol):
-    @property
-    def name(self) -> str: ...
-
-    @property
-    def location(self) -> str: ...
-
-
-def skills_by_location(skills: Iterable[SkillMetadata]) -> dict[Path, SkillMetadata]:
-    return {Path(skill.location): skill for skill in skills}
-
-
-def skill_locations(skills: Iterable[_LocatedSkill], *, relative_to: Path | None = None) -> str:
-    paths = (Path(skill.location) for skill in skills)
-    return ", ".join(
-        path.relative_to(relative_to).as_posix()
-        if relative_to is not None and path.is_relative_to(relative_to)
-        else str(path)
-        for path in paths
-    )
-
-
-def skill_document_path(selector: str | Path, *, relative_to: Path | None = None) -> Path | None:
+def skill_document_path(selector: str | Path) -> Path | None:
     path = Path(selector)
     if not path.match("SKILL.md"):
         return None
-    path = path.expanduser().with_name("SKILL.md")
-    return relative_to / path if relative_to is not None else path
+    return path.expanduser().with_name("SKILL.md")
+
+
+def resolve_package_directory(directory: Path) -> Path:
+    """Normalize the parent while retaining the registered folder, including a directory link."""
+    directory = directory.expanduser().absolute()
+    parent = directory.parent.resolve()
+    return parent.parent if directory.name == ".." else parent / directory.name
 
 
 def selected_location(selector: str) -> Path | None:
     path = skill_document_path(selector)
-    return path.parent.resolve() / path.name if path is not None else None
-
-
-def select_skill[T: _LocatedSkill](skills: Iterable[T], selector: str) -> T | None:
-    """Select a catalog location, or a display name when it identifies one package."""
-    path = selected_location(selector)
-    if path is not None:
-        return next((skill for skill in skills if Path(skill.location) == path), None)
-    return select_skill_by_name(skills, selector)
-
-
-def select_skill_by_name[T: _LocatedSkill](
-    skills: Iterable[T], name: str, *, relative_to: Path | None = None
-) -> T | None:
-    matches = [skill for skill in skills if skill.name == name]
-    if len(matches) > 1:
-        locations = skill_locations(matches, relative_to=relative_to)
-        raise SkillManagementError(f"ambiguous skill {name!r}; choose a SKILL.md: {locations}")
-    return matches[0] if matches else None
+    if path is None:
+        return None
+    return resolve_package_directory(path.parent) / path.name

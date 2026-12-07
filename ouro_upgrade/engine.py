@@ -20,6 +20,7 @@ from ouro_upgrade import sessions as session_upgrade
 from ouro_upgrade.errors import UpgradeError, require
 from ouro_upgrade.json_codec import loads
 from ouro_upgrade.progress import ProgressCallback
+from ouro_upgrade.skills import skills as upgrade_skill_preferences
 from ouro_upgrade.units import UpgradeUnit, UpgradeUnits
 from ouro_upgrade.workspace import Workspace
 
@@ -86,6 +87,10 @@ def upgrade(
                     partial(converter, work),
                     remove=partial(work.stage, path, None),
                 )
+            skill_report = units.run(
+                UpgradeUnit("configuration", "config/config.json"),
+                partial(upgrade_skill_preferences, work, sessions),
+            )
             work.progress("sessions")
             if sessions == "files":
                 units.run(
@@ -145,11 +150,13 @@ def upgrade(
                     "unselected session/task backends",
                     "trash and maintenance backups",
                     "configuration other than config/providers.json, config/agents.json "
-                    "and config/tui.json",
+                    "and config/tui.json, and the skills section of config/config.json",
                     "credentials, plugin packages, audit and plugin-private data",
                 ],
                 **units.report(),
             }
+            if skill_report is not None:
+                report["skill_preferences"] = skill_report
             if units.failures:
                 report["status"] = "partial"
             if work.changes and not check:

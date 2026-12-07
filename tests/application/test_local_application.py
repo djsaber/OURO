@@ -66,7 +66,9 @@ async def test_local_application_discovers_skills_after_startup(tmp_path, monkey
             "---\nname: writer\ndescription: New description.\n---\nRevised body.\n",
             encoding="utf-8",
         )
-        view = await application.skill_catalog(build_local_configuration(tmp_path))
+        view = await application.configuration_changes(
+            build_local_configuration(tmp_path)
+        ).skill_catalog()
         assert view.skills[0].description == "New description."
         assert (await application.available_skills())[0].description == "New description."
         assert application.plugin_runtime.catalog() is previous
@@ -99,8 +101,8 @@ async def test_selected_document_toggle_survives_rename_and_damaged_provenance(t
         )
         write(team, "team")
         write(personal, "review")
-        await changes.set_skill_enabled(original.location, enabled=False)
-        assert configuration.skill_discovery().enabled_by_location == {str(team): False}
+        await changes.set_skill_enabled(original.identity, enabled=False)
+        assert configuration.skills.policy().disabled_packages == [original.identity]
         assert [skill.location for skill in await app.available_skills()] == [str(personal)]
         assert config.load_raw()["skills"]["installed"] == raw["skills"]["installed"]
 

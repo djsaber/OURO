@@ -16,6 +16,7 @@ from ouro.plugins.installation.paths import (
     _assert_plain_path,
     is_plugin_cache_path,
     resolve_manifest_path,
+    skill_package_directory,
 )
 from ouro.plugins.manifest import PLUGIN_API_VERSION, WORKER_PROTOCOL_VERSION, PluginManifest
 from ouro.plugins.models import PluginConfigurationRevision, create_configuration_revision
@@ -102,7 +103,7 @@ def validate_manifest_resources(
     if manifest.icon is not None:
         resolve_manifest_path(root, manifest.icon, allow_directory=False)
     for skill in manifest.contributes.skills:
-        resolve_manifest_path(root, skill.path, allow_directory=True)
+        skill_package_directory(root, skill.path)
     if manifest.contributes.mcp_servers:
         from ouro.plugins.mcp import validate_plugin_mcp_descriptors
 

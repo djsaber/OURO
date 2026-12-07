@@ -56,7 +56,9 @@ def dispatch(args: argparse.Namespace) -> int:
 
         return run_plugin_command(args)
     if args.command == "skills":
-        return _skills_command(args)
+        from ouro.cli.skills import run_skill_command
+
+        return run_skill_command(args)
     if args.command == "usage":
         return _usage_command(args)
     if args.command == "data":
@@ -216,9 +218,11 @@ def _config_command(args: argparse.Namespace) -> int:
 
     if args.config_command == "skills":
         return commands.show_skill_discovery_config(
-            enabled=args.discovery_enabled,
-            enable_sources=args.enable_source,
-            disable_sources=args.disable_source,
+            workspace=args.workspace,
+            enable_domains=args.enable_domain,
+            disable_domains=args.disable_domain,
+            enable_granularities=args.enable_granularity,
+            disable_granularities=args.disable_granularity,
             **common,
         )
 
@@ -441,44 +445,6 @@ def _provider_endpoint_command(args: argparse.Namespace) -> int:
     if args.endpoint_command == "remove":
         return commands.remove_provider_endpoint(args.provider_id, args.endpoint_id, **common)
     raise AssertionError(f"unknown provider endpoint command: {args.endpoint_command}")
-
-
-def _skills_command(args: argparse.Namespace) -> int:
-    from ouro.cli import skills as commands
-
-    common = _output_options(args)
-    if args.skills_command == "list":
-        return commands.list_skills(
-            **common,
-            include_disabled=args.skills_all,
-        )
-    if args.skills_command == "show":
-        return commands.show_skill(args.skill_name, **common)
-    if args.skills_command == "roots":
-        return commands.show_skill_roots(**common)
-    if args.skills_command == "prompt":
-        return commands.show_skills_prompt(**common)
-    if args.skills_command == "validate":
-        return commands.validate_skills(args.path, **common)
-    if args.skills_command == "install":
-        return commands.install_skills(
-            args.source,
-            scope=args.scope,
-            selector=args.skill_selector,
-            install_all=args.install_all,
-            force=args.force,
-            ref=args.ref,
-            **common,
-        )
-    if args.skills_command == "update":
-        return commands.update_skill(args.skill_name, **common)
-    if args.skills_command == "remove":
-        return commands.remove_skill(args.skill_name, force=args.force, **common)
-    if args.skills_command in {"enable", "disable"}:
-        return commands.set_skill_enabled(
-            args.skill_name, enabled=args.skills_command == "enable", **common
-        )
-    raise AssertionError(f"unknown skills command: {args.skills_command}")
 
 
 def _usage_command(args: argparse.Namespace) -> int:

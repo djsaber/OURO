@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 
 from ouro.cli.parsers.arguments import canonical_choice, parse_output_limit
-from ouro.config.skills import SKILL_DISCOVERY_SOURCE_IDS
+from ouro.config.skills import SKILL_DOMAINS, SKILL_GRANULARITIES
 
 
 def add_config_parser(subparsers: argparse._SubParsersAction) -> None:
@@ -58,29 +58,21 @@ def add_config_parser(subparsers: argparse._SubParsersAction) -> None:
         "skills",
         help="Inspect or update Host skill directory discovery",
     )
+    skills_parser.add_argument(
+        "--workspace", default=".", metavar="PATH", help="Workspace for skill sources"
+    )
     skills_parser.add_argument("--home", metavar="HOME", help="Override OURO_HOME")
-    skills_parser.add_argument(
-        "--discovery-enabled",
-        action=argparse.BooleanOptionalAction,
-        default=None,
-        help="Enable or disable all Host directory skill discovery",
-    )
-    skills_parser.add_argument(
-        "--enable-source",
-        action="append",
-        choices=SKILL_DISCOVERY_SOURCE_IDS,
-        default=None,
-        metavar="SOURCE",
-        help="Enable one scoped Host directory source (repeatable)",
-    )
-    skills_parser.add_argument(
-        "--disable-source",
-        action="append",
-        choices=SKILL_DISCOVERY_SOURCE_IDS,
-        default=None,
-        metavar="SOURCE",
-        help="Disable one scoped Host directory source (repeatable)",
-    )
+    for action in ("enable", "disable"):
+        for group, choices in (
+            ("domain", SKILL_DOMAINS),
+            ("granularity", SKILL_GRANULARITIES),
+        ):
+            skills_parser.add_argument(
+                f"--{action}-{group}",
+                action="append",
+                choices=choices,
+                help=f"{action.title()} a skill loading {group} across all workspaces (repeatable)",
+            )
     skills_parser.add_argument("--json", action="store_true", help="Print JSON")
 
     tool_execution_parser = config_subparsers.add_parser(

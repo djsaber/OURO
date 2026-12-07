@@ -130,6 +130,8 @@ reasoning.profile.text_field 移至端点的 reasoning_text_field；仅声明文
 不推断摘要能力、不刷新认证。模板绑定保留来源、修订号及端点身份映射。
 模板文件由模板加载流程管理，不参与离线事务。
 
+`config/config.json` 中的旧 Skill 偏好通过同一备份与发布事务转换。`skill_preferences` 报告包含共享加载开关的转换（包括旧版 Agents、Codex 和 Claude 扫描开关）、包偏好匹配用到的工作区、未匹配的位置和名称，以及发现诊断。转换只写 `skills` 节；隔离模式会保留转换失败的共享配置文件。身份和继承规则见[Skills 规格](skills.md#skills-发现)。
+
 ## 失败与恢复
 
 严格模式在任一转换失败时停止发布。隔离模式保留失败数据，其他独立单元可以发布。

@@ -1,316 +1,165 @@
 from __future__ import annotations
 
+import argparse
+import asyncio
 import sys
 from collections.abc import Callable, Sequence
+from contextlib import redirect_stdout
 from pathlib import Path
 
-from ouro.application.contracts.configuration import (
-    LoadedSkillView,
-    SkillDiagnosticView,
-    SkillManagementView,
-    SkillRootView,
-    SkillView,
-)
+from ouro.application.configuration.skills import SkillManagement
+from ouro.application.contracts.configuration import SkillDiagnosticView
 from ouro.cli.output import print_json
-from ouro.config.skills import SkillInstallScope
+from ouro.core.callbacks import run_blocking
 from ouro.core.errors import OuroError
+from ouro.core.input_content import SkillPackageId
 from ouro.local_configuration import build_local_configuration
 
 
-def list_skills(
-    *,
-    home: str | Path | None = None,
-    json_mode: bool = False,
-    include_disabled: bool = False,
-) -> int:
+def _with_skill_management[T](
+    home: str | Path | None,
+    workspace: str | Path,
+    scope: str | None,
+    operation: Callable[[SkillManagement], T],
+) -> T:
+    cwd = Path(workspace).expanduser().resolve()
+    if scope is None or not scope.startswith("plugin:"):
+        return operation(build_local_configuration(home, workspace=cwd).skills)
+
+    from ouro.local_application import open_local_plugin_skills
+
+    async def query() -> T:
+        async with open_local_plugin_skills(home, cwd) as management:
+            return await run_blocking(operation, management)
+
+    # Keep plugin startup output separate from the command result (including JSON).
+    with redirect_stdout(sys.stderr):
+        return asyncio.run(query())
+
+
+def run_skill_command(args: argparse.Namespace) -> int:
+    scope = args.scope
+
+    def query[T](operation: Callable[[SkillManagement], T]) -> T:
+        return _with_skill_management(args.home, args.workspace, scope, operation)
+
     try:
-        catalog = build_local_configuration(home).skill_catalog(include_disabled=include_disabled)
-    except OuroError as exc:
-        _print_skill_error(str(exc), json_mode=json_mode)
-        return 1
-    if json_mode:
-        print_json(
-            {
-                "status": "ok",
-                "scope": "directories",
-                "roots": [_skill_root_to_dict(root) for root in catalog.roots],
-                "skills": [
+        if args.skills_command == "list":
+            catalog = query(
+                lambda m: m.catalog(scope=scope, include_disabled=not args.enabled_only)
+            )
+            if args.json:
+                print_json(
                     {
-                        **_skill_metadata_to_dict(skill),
-                        "managed": skill.managed,
-                        "install": (
-                            skill.install.model_dump(mode="json", exclude={"name"})
-                            if skill.install is not None
-                            else None
-                        ),
+                        "status": "ok",
+                        "scope": scope or "directories",
+                        **catalog.model_dump(mode="json"),
                     }
-                    for skill in catalog.skills
-                ],
-                "diagnostics": [item.model_dump(mode="json") for item in catalog.diagnostics],
-            }
-        )
+                )
+            else:
+                if not catalog.skills:
+                    print("No skills found.")
+                for skill in catalog.skills:
+                    state = "enabled" if skill.enabled else "disabled"
+                    print(
+                        f"- [{skill.identity.scope}] {skill.identity.folder} ({state}) "
+                        f"{skill.name} — {skill.location}"
+                    )
+                _print_diagnostics(catalog.diagnostics)
+            return 0
+        if args.skills_command == "roots":
+            roots = query(lambda m: m.roots(scope))
+            if args.json:
+                print_json(
+                    {"status": "ok", "roots": [root.model_dump(mode="json") for root in roots]}
+                )
+            else:
+                for root in roots:
+                    state = "enabled" if root.enabled else "disabled"
+                    exists = "exists" if root.exists else "missing"
+                    print(f"- {root.scope}: {root.path} ({state}, {exists})")
+            return 0
+        if args.skills_command == "validate":
+            result = query(lambda m: m.validate(args.path, scope=scope))
+            if args.json:
+                print_json(
+                    {"status": "ok" if result.valid else "failed", **result.model_dump(mode="json")}
+                )
+            else:
+                print(f"Discovered {len(result.skills)} skill(s).")
+                _print_diagnostics(result.diagnostics)
+            return 0 if result.valid else 1
+        if args.skills_command == "prompt":
+            preview = query(lambda m: m.prompt(scope))
+            if args.json:
+                print_json(
+                    {
+                        "status": "ok",
+                        "scope": scope or "directories",
+                        **preview.model_dump(mode="json"),
+                    }
+                )
+            else:
+                print(preview.prompt or "No skills are visible to the model.")
+            return 0
+
+        identity = SkillPackageId(scope=scope or "ouro.user", folder=args.skill_name)
+        if args.skills_command == "show":
+            loaded = query(lambda m: m.show(identity))
+            skill = loaded.skill
+            if args.json:
+                print_json(
+                    {
+                        "status": "ok",
+                        "skill": {
+                            **skill.model_dump(mode="json"),
+                            "content": loaded.content,
+                            "resources": loaded.resources,
+                        },
+                    }
+                )
+            else:
+                print(
+                    f"Skill: {skill.name}\nPackage: {identity.folder}\nSource: {identity.scope}\n"
+                    f"Enabled: {'yes' if skill.enabled else 'no'}\nLocation: {skill.location}\n"
+                    f"Description: {skill.description}"
+                )
+                if loaded.resources:
+                    print(f"Resources: {', '.join(loaded.resources)}")
+                print(f"\n{loaded.content}")
+            return 0
+        enabled = args.skills_command == "enable"
+        toggle = query(lambda m: m.set_enabled(identity, enabled=enabled))
+        skill = toggle.skill
+        if args.json:
+            print_json(
+                {
+                    "status": "ok",
+                    "action": toggle.change.action,
+                    "skills": [
+                        {
+                            **skill.model_dump(mode="json"),
+                            "scope": identity.scope,
+                            "target": str(Path(skill.location).parent),
+                        }
+                    ],
+                    "diagnostics": [],
+                }
+            )
+        else:
+            print(
+                f"Skill {toggle.change.action}: {identity.scope}/{identity.folder} "
+                f"-> {skill.location}"
+            )
         return 0
-
-    if not catalog.skills:
-        print("No directory skills found.")
-        _print_diagnostics(catalog.diagnostics)
-        return 0
-    lines = ["Directory skills:"]
-    for skill in catalog.skills:
-        source = f"[{skill.origin}.{skill.source}]"
-        state = "[enabled]" if skill.enabled else "[disabled]"
-        managed = "[managed]" if skill.managed else "[external]"
-        location = f"[file: {skill.location}]"
-        lines.append(f"- {source} {state} {managed} {skill.name} {location}")
-    print("\n".join(lines))
-    _print_diagnostics(catalog.diagnostics)
-    return 0
-
-
-def show_skill(
-    name: str,
-    *,
-    home: str | Path | None = None,
-    json_mode: bool = False,
-) -> int:
-    try:
-        loaded = build_local_configuration(home).skill(name)
-    except OuroError as exc:
-        _print_skill_error(str(exc), json_mode=json_mode)
+    except (OuroError, OSError, ValueError) as exc:
+        if args.json:
+            print_json({"status": "failed", "error": str(exc)})
+        else:
+            print(f"Error: {exc}", file=sys.stderr)
         return 1
-    except (OSError, ValueError) as exc:
-        _print_skill_error(f"failed to load skill content: {exc}", json_mode=json_mode)
-        return 1
-
-    if json_mode:
-        print_json(
-            {
-                "status": "ok",
-                "skill": _loaded_skill_to_dict(loaded),
-            }
-        )
-        return 0
-
-    skill = loaded.skill
-    lines = [
-        f"Skill: {skill.name}",
-        f"Source: {skill.origin}.{skill.source}",
-        f"Enabled: {'yes' if skill.enabled else 'no'}",
-        f"Location: {skill.location}",
-        f"Description: {skill.description}",
-    ]
-    if loaded.resources:
-        lines.append(f"Resources: {', '.join(loaded.resources)}")
-    lines.extend(["", loaded.content])
-    print("\n".join(lines))
-    return 0
-
-
-def show_skill_roots(
-    *,
-    home: str | Path | None = None,
-    json_mode: bool = False,
-) -> int:
-    try:
-        roots = build_local_configuration(home).skill_roots()
-    except OuroError as exc:
-        _print_skill_error(str(exc), json_mode=json_mode)
-        return 1
-    if json_mode:
-        print_json(
-            {
-                "status": "ok",
-                "roots": [_skill_root_to_dict(root) for root in roots],
-            }
-        )
-        return 0
-
-    lines = ["Skill roots:"]
-    for root in roots:
-        exists = "exists" if root.exists else "missing"
-        enabled = "enabled" if root.enabled else "disabled"
-        lines.append(f"- {root.source_id}: {root.path} ({enabled}, {exists})")
-    print("\n".join(lines))
-    return 0
-
-
-def show_skills_prompt(
-    *,
-    home: str | Path | None = None,
-    json_mode: bool = False,
-) -> int:
-    try:
-        prompt = build_local_configuration(home).skills_prompt()
-    except OuroError as exc:
-        _print_skill_error(str(exc), json_mode=json_mode)
-        return 1
-    if json_mode:
-        print_json(
-            {
-                "status": "ok",
-                "skill_count": prompt.skill_count,
-                "scope": "directories",
-                "prompt": prompt.prompt,
-            }
-        )
-        return 0
-
-    print("Directory skill prompt preview:", file=sys.stderr)
-    print(prompt.prompt or "No directory skills are visible to the model.")
-    return 0
-
-
-def validate_skills(
-    path: str | Path | None = None,
-    *,
-    home: str | Path | None = None,
-    json_mode: bool = False,
-) -> int:
-    try:
-        result = build_local_configuration(home).validate_skills(path)
-    except OuroError as exc:
-        _print_skill_error(str(exc), json_mode=json_mode)
-        return 1
-
-    payload = {
-        "status": "ok" if result.valid else "failed",
-        "valid": result.valid,
-        "skills": [_skill_metadata_to_dict(skill) for skill in result.skills],
-        "diagnostics": [item.model_dump(mode="json") for item in result.diagnostics],
-    }
-    if json_mode:
-        print_json(payload)
-    else:
-        print(f"Discovered {len(result.skills)} directory skill(s).")
-        _print_diagnostics(result.diagnostics)
-    return 0 if result.valid else 1
-
-
-def install_skills(
-    source: str,
-    *,
-    home: str | Path | None = None,
-    scope: SkillInstallScope = "user",
-    selector: str | None = None,
-    install_all: bool = False,
-    force: bool = False,
-    ref: str | None = None,
-    json_mode: bool = False,
-) -> int:
-    return _run_management(
-        lambda: build_local_configuration(home).install_skills(
-            source,
-            scope=scope,
-            selector=selector,
-            install_all=install_all,
-            force=force,
-            ref=ref,
-        ),
-        json_mode=json_mode,
-    )
-
-
-def update_skill(
-    name: str,
-    *,
-    home: str | Path | None = None,
-    json_mode: bool = False,
-) -> int:
-    return _run_management(
-        lambda: build_local_configuration(home).update_skill(name),
-        json_mode=json_mode,
-    )
-
-
-def remove_skill(
-    name: str,
-    *,
-    home: str | Path | None = None,
-    force: bool = False,
-    json_mode: bool = False,
-) -> int:
-    return _run_management(
-        lambda: build_local_configuration(home).remove_skill(name, force=force),
-        json_mode=json_mode,
-    )
-
-
-def set_skill_enabled(
-    name: str,
-    *,
-    enabled: bool,
-    home: str | Path | None = None,
-    json_mode: bool = False,
-) -> int:
-    return _run_management(
-        lambda: build_local_configuration(home).set_skill_enabled(name, enabled=enabled),
-        json_mode=json_mode,
-    )
-
-
-def _skill_metadata_to_dict(skill: SkillView) -> dict[str, object]:
-    return skill.model_dump(mode="json", exclude={"managed", "install"})
-
-
-def _loaded_skill_to_dict(loaded: LoadedSkillView) -> dict[str, object]:
-    return {
-        **_skill_metadata_to_dict(loaded.skill),
-        "content": loaded.content,
-    }
-
-
-def _skill_root_to_dict(root: SkillRootView) -> dict[str, str | bool]:
-    return {
-        "path": root.path,
-        "source": root.source,
-        "source_id": root.source_id,
-        "origin": root.origin,
-        "enabled": root.enabled,
-        "exists": root.exists,
-    }
-
-
-def _print_skill_error(message: str, *, json_mode: bool) -> None:
-    if json_mode:
-        print_json({"status": "failed", "error": message})
-    else:
-        print(f"Error: {message}", file=sys.stderr)
 
 
 def _print_diagnostics(diagnostics: Sequence[SkillDiagnosticView]) -> None:
     for item in diagnostics:
-        print(
-            f"{item.level.title()}: [{item.code}] {item.message} ({item.path})",
-            file=sys.stderr,
-        )
-
-
-def _run_management(
-    operation: Callable[[], SkillManagementView],
-    *,
-    json_mode: bool,
-) -> int:
-    try:
-        result = operation()
-    except (OuroError, OSError, ValueError) as exc:
-        _print_skill_error(str(exc), json_mode=json_mode)
-        return 1
-    if json_mode:
-        print_json(_management_result_to_dict(result))
-    else:
-        if result.skills:
-            for skill in result.skills:
-                print(f"Skill {result.action}: {skill.name} -> {skill.target}")
-        else:
-            print(f"Skill {result.action}.")
-        _print_diagnostics(result.diagnostics)
-    return 0
-
-
-def _management_result_to_dict(result: SkillManagementView) -> dict[str, object]:
-    return {
-        "status": "ok",
-        "action": result.action,
-        "skills": [skill.model_dump(mode="json") for skill in result.skills],
-        "diagnostics": [item.model_dump(mode="json") for item in result.diagnostics],
-    }
+        print(f"{item.level.title()}: [{item.scope}] {item.message} ({item.path})", file=sys.stderr)

@@ -1,24 +1,19 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Collection
+import shutil
+from collections.abc import Collection, Generator, Iterable
+from contextlib import contextmanager
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from pydantic import ConfigDict, ValidationError
 
 from ouro.config.file import JsonConfigFile
-from ouro.config.skills import SkillConfigManager
 from ouro.core.base import OuroModel
-from ouro.core.errors import SkillManagementError
-from ouro.skills.loader import IGNORED_SKILL_DIRECTORIES, SkillLoader
-from ouro.skills.models import SkillMetadata, select_skill_by_name, skill_document_path
+from ouro.skills.loader import IGNORED_SKILL_DIRECTORIES
+from ouro.skills.models import SkillMetadata, skill_document_path
 from ouro.skills.parser import read_skill_metadata, read_skill_name
-from ouro.skills.storage import (
-    is_package_link,
-    is_package_target,
-    publish_packages,
-    skill_workspace,
-)
 from ouro.transfer.archive import (
     MAX_ARCHIVE_BYTES,
     MAX_ARCHIVE_FILES,
@@ -27,6 +22,73 @@ from ouro.transfer.archive import (
     DataTransferError,
     portable_path,
 )
+
+_PREFIX = ".ouro-skill-"
+_OWNER = ".ouro-skill-transaction"
+
+
+def is_package_link(path: Path) -> bool:
+    return path.is_symlink() or path.is_junction()
+
+
+def is_package_target(path: Path) -> bool:
+    """A package can be published at an absent path or an existing plain directory."""
+    return not is_package_link(path) and (not path.exists() or path.is_dir())
+
+
+def is_skill_workspace(path: Path) -> bool:
+    return (
+        path.name.startswith(_PREFIX)
+        and (path / _OWNER).is_file()
+        and not (path / "SKILL.md").is_file()
+    )
+
+
+@contextmanager
+def skill_workspace(root: Path) -> Generator[Path]:
+    root.mkdir(parents=True, exist_ok=True)
+    temporary = TemporaryDirectory(prefix=_PREFIX, dir=root, delete=False)
+    container = Path(temporary.name)
+    work = container / "packages"
+    retain = False
+    try:
+        (container / _OWNER).touch()
+        work.mkdir()
+        yield work
+    except BaseException as exc:
+        backups = work / "backups"
+        retain = backups.is_dir() and any(backups.iterdir())
+        if retain:
+            raise DataTransferError(
+                f"skill rollback failed; original backups retained at {work}"
+            ) from exc
+        raise
+    finally:
+        if not retain:
+            if work.is_dir():
+                shutil.rmtree(work)
+            temporary.cleanup()
+
+
+def publish_packages(work: Path, replacements: Iterable[tuple[Path, Path]]) -> None:
+    """Publish a batch of staged directories, restoring originals if a rename fails."""
+    backups: list[tuple[Path, Path]] = []
+    placed: list[tuple[Path, Path]] = []
+    try:
+        for target, staged in replacements:
+            if target.exists():
+                backup = work / "backups" / target.name
+                backup.parent.mkdir(exist_ok=True)
+                target.rename(backup)
+                backups.append((target, backup))
+            staged.rename(target)
+            placed.append((target, staged))
+    except BaseException:
+        for target, staged in reversed(placed):
+            target.rename(staged)
+        for target, backup in reversed(backups):
+            backup.rename(target)
+        raise
 
 
 class SkillArchiveData(OuroModel):
@@ -49,10 +111,33 @@ def _native_documents(root: Path, selected: Collection[Path] = ()) -> list[Path]
     def include(directory: Path) -> bool:
         return (not parents or directory in parents) and not is_package_link(directory)
 
-    documents, diagnostics = SkillLoader(root).document_paths(include_directory=include)
-    if diagnostics:
-        raise DataTransferError("\n".join(f"{item.path}: {item.message}" for item in diagnostics))
-    return documents
+    if not root.is_dir() or is_skill_workspace(root):
+        return []
+    if (root / "SKILL.md").is_file():
+        return [root / "SKILL.md"]
+    # Existing archives also cover nested packages and stop at each package boundary.
+    documents = []
+    pending = [(root, 0)]
+    scanned = 0
+    while pending:
+        directory, depth = pending.pop()
+        scanned += 1
+        if scanned > 2000:
+            raise DataTransferError(f"{root}: stopped after scanning 2000 directories")
+        for child in sorted(directory.iterdir()):
+            if (
+                not child.info.is_dir()
+                or child.name in IGNORED_SKILL_DIRECTORIES
+                or not include(child)
+                or is_skill_workspace(child)
+            ):
+                continue
+            document = child / "SKILL.md"
+            if document.is_file():
+                documents.append(document)
+            elif depth < 6:
+                pending.append((child, depth + 1))
+    return sorted(documents)
 
 
 def skill_export_items(home: Path) -> list[tuple[Path, str]]:
@@ -84,13 +169,13 @@ def _export_directories(root: Path, identities: tuple[str, ...]) -> list[Path]:
             if isinstance(entry, SkillMetadata):
                 catalog.append(entry)
         for name in names:
-            try:
-                match = select_skill_by_name(catalog, name)
-            except SkillManagementError as exc:
-                raise DataTransferError(str(exc)) from exc
-            if match is None:
+            matches = [entry for entry in catalog if entry.name == name]
+            if len(matches) > 1:
+                locations = ", ".join(entry.location for entry in matches)
+                raise DataTransferError(f"ambiguous skill {name!r}; choose a SKILL.md: {locations}")
+            if not matches:
                 raise DataTransferError(f"native skill not found: {name}")
-            paths[name] = Path(match.location)
+            paths[name] = Path(matches[0].location)
     return list(dict.fromkeys(paths[selector].parent for selector in identities))
 
 
@@ -147,7 +232,7 @@ def import_skills(home: Path, archive: DataArchive, *, replace: bool) -> int:
     root = home / "skills"
     if is_package_link(root):
         raise DataTransferError("native skill root cannot be a symbolic link or junction")
-    with skill_workspace(root, rollback_error=DataTransferError) as staging:
+    with skill_workspace(root) as staging:
         for name, content in archive.files.items():
             parts = portable_path(name).parts
             if len(parts) < 3 or parts[0] != "skills" or parts[1] not in names:
@@ -161,15 +246,11 @@ def import_skills(home: Path, archive: DataArchive, *, replace: bool) -> int:
             if not (staging / "skills" / name / "SKILL.md").is_file():
                 raise DataTransferError(f"missing SKILL.md in archived package: {name}")
         with JsonConfigFile(home).mutation():
-            policy = SkillConfigManager(home)
             for name in names:
                 target = root / name
                 if not is_package_target(target):
                     raise DataTransferError(f"unsafe skill destination: {name}")
                 if target.exists() and not replace:
                     raise DataTransferError(f"skill exists: {name}; use --replace")
-            with publish_packages(
-                staging, ((root / name, staging / "skills" / name) for name in names)
-            ):
-                policy.forget_installs(tuple(str(root / name) for name in names))
+            publish_packages(staging, ((root / name, staging / "skills" / name) for name in names))
     return len(names)

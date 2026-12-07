@@ -4,7 +4,7 @@ import asyncio
 import json
 import logging
 import sys
-from collections import Counter, OrderedDict
+from collections import OrderedDict
 from collections.abc import Callable, Coroutine, Sequence
 from contextlib import ExitStack, aclosing
 from dataclasses import dataclass, field, replace
@@ -650,8 +650,6 @@ class OuroTuiApp(App[int]):
             await self._configuration.configure_mcp(menu=menu)
         elif action_id == "skills.list":
             await self._configuration.choose_skills(menu=menu)
-        elif action_id == "skills.install":
-            await self._configuration.install_skill(menu=menu)
         elif action_id == "skills.sources":
             await self._configuration.configure_skill_sources(menu=menu)
         elif action_id == "queued_inputs.delivery":
@@ -1346,7 +1344,7 @@ class OuroTuiApp(App[int]):
         await self.query_one(ConversationView).show_welcome()
         if not self._surface_available():
             return
-        self._restore_input_draft(self._controller.session_id)
+        await self._restore_input_draft(self._controller.session_id)
         if refresh_status:
             self.call_after_refresh(self._start_welcome_status_refresh)
 
@@ -1699,26 +1697,16 @@ class OuroTuiApp(App[int]):
         try:
             skills = await self._controller.skill_invocation_options()
         except Exception as exc:  # noqa: BLE001 - report discovery failures at the UI boundary.
-            if picker is self._skill_picker and revision == self._controller.selection_revision:
+            if picker is self._skill_picker:
                 self._close_attachment_menu()
-                self._notify_error("Could not list skills", exc)
+                if revision == self._controller.selection_revision:
+                    self._notify_error("Could not list skills", exc)
             return
-        if picker is self._skill_picker and revision == self._controller.selection_revision:
-            existing = {item.identity for item in self.query_one(Composer).draft_content.skills}
-            names = Counter(skill.name for skill in skills)
-            picker.options = tuple(
-                TuiCommandArgument(
-                    skill.location,
-                    f"{skill.description}  {skill.location}"
-                    if names[skill.name] > 1
-                    else skill.description,
-                    label=skill.name,
-                )
-                for skill in skills
-                if Path(skill.location) not in existing
-                and (names[skill.name] > 1 or skill.name not in existing)
-            )
-            picker.loading = False
+        if picker is self._skill_picker and revision != self._controller.selection_revision:
+            self._close_attachment_menu()
+            return
+        if picker is self._skill_picker:
+            picker.load(skills, self.query_one(Composer).draft_content.skills)
             self._show_attachment_menu()
 
     def _show_attachment_menu(self) -> None:
@@ -1746,8 +1734,7 @@ class OuroTuiApp(App[int]):
         if name == "@skill":
             self._attachment_picker = None
             if self._skill_picker is None:
-                self._skill_picker = SkillPicker(())
-                self._skill_picker.loading = True
+                self._skill_picker = SkillPicker()
                 self._load_skill_options(self._skill_picker)
             if self._skill_picker.loading:
                 return
@@ -2769,7 +2756,7 @@ class OuroTuiApp(App[int]):
         )
         composer.focus()
 
-    def _restore_input_draft(self, session_id: str | None, *, retain: bool = False) -> None:
+    async def _restore_input_draft(self, session_id: str | None, *, retain: bool = False) -> None:
         self._close_attachment_menu()
         self.query_one(Composer).bind_history(session_id)
         command = self._interrupted_commands.pop(session_id, None) if session_id else None
@@ -2786,11 +2773,35 @@ class OuroTuiApp(App[int]):
                 self._set_input_drafts(
                     self._input_drafts.remember_composer(session_id, InputContent(), None)
                 )
-        self.query_one(Composer).load_input(
-            draft, context_element=self._input_drafts.context_for(session_id)
-        )
-        if command is not None:
-            self.query_one(Composer).load_command(command, draft=draft.text)
+        context = self._input_drafts.context_for(session_id)
+        composer = self.query_one(Composer)
+
+        def display(content: InputContent) -> None:
+            composer.load_input(content, context_element=context)
+            if command is not None:
+                composer.load_command(command, draft=content.text)
+
+        display(draft)
+        if all(ref.package is not None for ref in draft.skills):
+            return
+        revision = self._controller.selection_revision
+        try:
+            bound, problems = await self._controller.bind_legacy_skill_draft(draft)
+        except Exception as exc:  # noqa: BLE001 - preserve the draft if discovery fails.
+            bound, problems = draft, [str(exc)]
+        if (
+            revision != self._controller.selection_revision
+            or composer.draft_content != draft
+            or composer.attachment_menu_open
+        ):
+            return
+        if bound != draft:
+            self._remember_composer(session_id, bound, context)
+            display(bound)
+        if problems:
+            self.notify(
+                "\n".join(problems), title="Skill references", severity="warning", markup=False
+            )
 
     def _remember_composer(
         self, session_id: str | None, content: InputContent, context: ContextElement | None
@@ -4087,7 +4098,7 @@ class OuroTuiApp(App[int]):
                             self._visible_agent is not None
                             and self._visible_agent.root_session_id == session.session_id
                         )
-                        self._restore_input_draft(
+                        await self._restore_input_draft(
                             session.session_id, retain=side_switch or returning_to_owner
                         )
                     elif (
@@ -4095,7 +4106,7 @@ class OuroTuiApp(App[int]):
                         and visible_session_id != session.session_id
                         and selection is not None
                     ):
-                        self._restore_input_draft(session.session_id, retain=side_switch)
+                        await self._restore_input_draft(session.session_id, retain=side_switch)
                     self._visible_is_side = session.context_source_session_id is not None
                     self._visible_read_only = read_only
                     self._session_status_harness_version = session.harness_version

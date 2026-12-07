@@ -259,7 +259,7 @@ composer 支持多行编辑、历史、命令补全和运行中排队：
 插件目录读取失败时，内置命令仍可用。无法判定的斜杠输入留在编辑器中，界面提示命令列表不可用。问答和计划面板直接接收自由文本，包括以斜杠开头的回答。
 Enter 与 Ctrl+G 提交同一份完整输入，仅指定不同交付模式；正文、技能引用、文件引用和上传附件均可混排或单独提交。
 `Composer.Submitted` 分别携带 `InputContent`、交付模式和按键时的上下文元素。元素编辑器按范围处理光标、删除和撤销，历史消息选择由会话草稿解释。`TuiInputDrafts.begin_submission` 将正文、
-文件和技能位置与目标会话、稳定输入 ID、编辑目标一同记入待提交草稿。App 在提交前等待草稿写入完成。
+文件引用、技能包的 scope 与文件夹名、各元素在正文中的位置和顺序，与目标会话、稳定输入 ID、编辑目标一同记入待提交草稿。App 在提交前等待草稿写入完成。
 `TuiController.submit_pending` 将正文、技能引用、附件、编辑目标和稳定身份一同交给 `UserInputRequest`。
 `RuntimeSupervisor.submit_user_input` 的受理回调触发草稿清理和会话观察，执行结果单独等待。
 排队输入使用 Application 的 durable queue、消费模式和去重语义。

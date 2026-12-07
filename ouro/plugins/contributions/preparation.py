@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Any
 
+from ouro.core.plugin_contracts import PluginSkillPackage
 from ouro.plugins.contributions.models import (
     ContributionOwner,
     PluginContributions,
@@ -13,7 +14,6 @@ from ouro.plugins.contributions.models import (
 from ouro.plugins.contributions.preparation_rules import PreparationContext
 from ouro.plugins.lifecycle.candidates import PluginRuntimeCandidate
 from ouro.plugins.models import PluginGenerationRecord
-from ouro.skills.models import SkillMetadata
 from ouro.tools.base import Tool
 
 
@@ -22,7 +22,7 @@ def prepare_contributions(
     generation: PluginGenerationRecord,
     contributions: PluginContributions,
     *,
-    resource_skills: tuple[SkillMetadata, ...] = (),
+    resource_skills: tuple[PluginSkillPackage, ...] = (),
     discovered_tools: tuple[Tool, ...] = (),
     mcp_server_ids: tuple[str, ...] = (),
 ) -> PreparedContributionSet:

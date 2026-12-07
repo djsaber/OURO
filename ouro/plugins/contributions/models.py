@@ -11,6 +11,7 @@ from ouro.core.compaction import CompactionStrategy
 from ouro.core.context_providers import ContextProviderRegistration
 from ouro.core.continuations import ContinuationPolicyRegistration
 from ouro.core.observers import ObserverRegistration
+from ouro.core.plugin_contracts import PluginSkillPackage
 from ouro.core.prompt_policies import PromptPolicyRegistration
 from ouro.core.run_drivers import RunDriverRegistration
 from ouro.core.session_controller_registry import SessionController
@@ -20,7 +21,6 @@ from ouro.core.turn_policies import TurnPolicyRegistration
 from ouro.plugins.models import PluginClass
 from ouro.plugins.providers import ProviderRegistration
 from ouro.plugins.registry import PluginCommand
-from ouro.skills import SkillMetadata
 from ouro.tools import Tool
 
 if TYPE_CHECKING:
@@ -111,7 +111,7 @@ class PreparedContributionSet:
     commands: tuple[PluginCommand, ...] = ()
     compaction_strategies: tuple[CompactionStrategy, ...] = ()
     background_services: tuple[PreparedBackgroundService, ...] = ()
-    skills: tuple[SkillMetadata, ...] = ()
+    skills: tuple[PluginSkillPackage, ...] = ()
     providers: tuple[ProviderRegistration, ...] = ()
     run_drivers: tuple[RunDriverRegistration, ...] = ()
     continuation_policies: tuple[ContinuationPolicyRegistration, ...] = ()
@@ -132,8 +132,7 @@ class PreparedContributionSet:
         yield from (f"{plugin}/observers/{item.observer_id}" for item in self.observers)
         yield from (f"{plugin}/commands/{item.name}" for item in self.commands)
         for skill in self.skills:
-            assert skill.plugin is not None
-            yield f"{plugin}/skills/{skill.plugin.contribution_id}"
+            yield f"{plugin}/skills/{skill.contribution_id}"
         yield from (f"{plugin}/mcp_servers/{name}" for name in self.mcp_server_ids)
         yield from (
             f"{plugin}/background_services/{item.service_id}" for item in self.background_services

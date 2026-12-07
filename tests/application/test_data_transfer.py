@@ -15,7 +15,7 @@ from ouro.config.file import JsonConfigFile
 from ouro.config.prompts import PromptConfigManager, PromptDraft
 from ouro.config.providers.manager import ProviderConfigManager
 from ouro.config.providers.template_store import ProviderTemplateStore
-from ouro.config.skills import ManagedSkillRecord, SkillConfigManager
+from ouro.config.skills import SkillConfigManager
 from ouro.core.agents import AgentDefinition, DelegationRecord
 from ouro.core.base import utc_now
 from ouro.core.context import ContextBuilder
@@ -23,7 +23,7 @@ from ouro.core.context_selection import MessageBoundary
 from ouro.core.context_snapshots import ContextSnapshotRecord
 from ouro.core.errors import ConfigError, PersistenceError, SessionBusyError
 from ouro.core.harness import HarnessState
-from ouro.core.input_content import InputFileReference
+from ouro.core.input_content import InputFileReference, SkillPackageId
 from ouro.core.messages import MessageRecord
 from ouro.core.provider import ModelMetadata, Usage
 from ouro.core.session_commits import SessionCommit, SessionCommitStep
@@ -561,6 +561,20 @@ def test_skill_archive_preserves_unindexable_documents_and_exports_selected_pack
     assert [item.path for item in catalog.diagnostics] == [str(target / "skills/draft/SKILL.md")]
 
 
+def test_archive_recovers_nested_legacy_packages_outside_runtime_discovery(tmp_path):
+    source, target = tmp_path / "source", tmp_path / "target"
+    package = source / "skills" / "old-collection" / "review"
+    package.mkdir(parents=True)
+    body = b"---\nname: review\ndescription: Review notes\n---\n"
+    (package / "SKILL.md").write_bytes(body)
+    assert not SkillLoader(source / "skills").load_metadata()
+    archive = tmp_path / "legacy.zip"
+    transfer(source, "export", "skills", archive)
+    transfer(target, "import", "skills", archive)
+    assert (target / "skills" / "review" / "SKILL.md").read_bytes() == body
+    assert [s.name for s in SkillLoader(target / "skills").load_metadata()] == ["review"]
+
+
 def test_skill_export_by_path_requires_a_native_source(tmp_path):
     external = tmp_path / "external" / "SKILL.md"
     external.parent.mkdir()
@@ -860,11 +874,7 @@ def test_skill_replacement_rolls_back_files_and_preserves_policy_on_failure(tmp_
                 f"---\nname: {name}\ndescription: Test skill\n---\n{body}", encoding="utf-8"
             )
     policy = SkillConfigManager(target)
-    record = ManagedSkillRecord(
-        name="first", source="original", scope="user", target=str(target / "skills" / "first")
-    )
-    policy.record_installs([record])
-    policy.set_enabled_at(record.location, name="first", enabled=False)
+    policy.set_package_enabled(SkillPackageId(scope="ouro.user", folder="first"), enabled=False)
     before = policy.load_raw()
     original_files = {path: path.read_bytes() for path in (target / "skills").rglob("SKILL.md")}
     archive = tmp_path / "skills.zip"
@@ -883,8 +893,7 @@ def test_skill_replacement_rolls_back_files_and_preserves_policy_on_failure(tmp_
     assert policy.load_raw() == before
     assert all(path.read_bytes() == content for path, content in original_files.items())
     transfer(target, "import", "skills", archive, replace=True)
-    assert policy.installs().installed == {}
-    assert policy.load_raw()["skills"]["enabled_by_location"] == {record.location: False}
+    assert policy.load_raw() == before
     assert all("New skill" in path.read_text(encoding="utf-8") for path in original_files)
 
 
@@ -921,15 +930,13 @@ def test_skill_rollback_failure_keeps_original_backup(tmp_path, monkeypatch):
     rename = Path.rename
 
     def fail_restore(path, destination):
+        if destination == target / "skills" / "review" and path.parent.name != "backups":
+            raise OSError("injected publication failure")
         if path.parent.name == "backups":
             raise OSError("injected restore failure")
         return rename(path, destination)
 
-    def fail_policy_write(*_args):
-        raise OSError("injected policy write failure")
-
     monkeypatch.setattr(Path, "rename", fail_restore)
-    monkeypatch.setattr(SkillConfigManager, "forget_installs", fail_policy_write)
     with pytest.raises(DataTransferError, match="original backups retained") as error:
         transfer(target, "import", "skills", archive, replace=True)
     backup_directory = Path(str(error.value).split("original backups retained at ")[1])

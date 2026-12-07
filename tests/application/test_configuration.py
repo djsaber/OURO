@@ -10,6 +10,7 @@ from ouro.application.contracts.configuration import CompactionConfigInput, Cred
 from ouro.config import openai_chat_completions_effort_reasoning
 from ouro.config.prompts import PromptDraft
 from ouro.core.errors import ConfigError
+from ouro.core.input_content import SkillPackageId
 from ouro.core.reasoning import ReasoningRequest
 from ouro.local_application import LocalApplication
 from ouro.local_configuration import build_local_configuration
@@ -790,9 +791,10 @@ def test_skill_queries_and_management_use_application_dtos(tmp_path) -> None:
     )
     facade = build_local_configuration(tmp_path)
 
-    catalog = facade.skill_catalog()
-    loaded = facade.skill("echo")
-    disabled = facade.set_skill_enabled("echo", enabled=False)
+    identity = SkillPackageId(scope="ouro.user", folder="echo")
+    catalog = facade.skills.catalog()
+    loaded = facade.skills.show(identity)
+    disabled = facade.skills.set_enabled(identity, enabled=False)
 
     assert [skill.name for skill in catalog.skills] == ["echo"]
     assert catalog.skills[0].origin == "ouro"
@@ -801,24 +803,23 @@ def test_skill_queries_and_management_use_application_dtos(tmp_path) -> None:
     assert "Use echo carefully" in loaded.content
     assert disabled.change.section == "skills"
     assert disabled.change.effective_from == "next_request"
-    assert facade.skill_discovery().enabled_by_location == {str(skill_dir / "SKILL.md"): False}
-    assert facade.skill_catalog().skills == []
-    assert facade.skill_catalog(include_disabled=True).skills[0].enabled is False
-    assert facade.skill("echo").skill.enabled is False
+    assert facade.skills.policy().disabled_packages == [loaded.skill.identity]
+    assert facade.skills.catalog().skills == []
+    assert facade.skills.catalog(include_disabled=True).skills[0].enabled is False
+    assert facade.skills.show(identity).skill.enabled is False
 
 
 def test_skill_discovery_policy_updates_application_view(tmp_path) -> None:
     facade = build_local_configuration(tmp_path)
 
-    policy = facade.update_skill_discovery(
-        source_updates={"ouro.user": False, "claude.workspace": False}
-    )
+    policy = facade.skills.policy(domains={"ouro": False}, granularities={"project": False})
 
     assert policy.change is not None
     assert policy.change.effective_from == "next_request"
-    assert policy.disabled_sources == ["claude.workspace", "ouro.user"]
-    states = {source.source_id: source.enabled for source in policy.sources}
+    assert policy.domains["ouro"] is False
+    assert policy.granularities["project"] is False
+    states = {source.source_id.split("@")[0]: source.enabled for source in policy.sources}
     assert states["ouro.user"] is False
-    assert states["ouro.workspace"] is True
+    assert states["ouro.workspace"] is False
     assert states["claude.user"] is True
     assert states["claude.workspace"] is False

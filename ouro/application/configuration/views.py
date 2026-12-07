@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Iterable
 from pathlib import Path
 
 from ouro.application.contracts.configuration import (
@@ -9,8 +10,6 @@ from ouro.application.contracts.configuration import (
     ConfigurationEffectiveFrom,
     ConfigurationSection,
     CredentialStatus,
-    ManagedSkillResultView,
-    ManagedSkillView,
     MCPServerConfigView,
     PermissionConfigView,
     ProviderEndpointCatalogView,
@@ -21,10 +20,10 @@ from ouro.application.contracts.configuration import (
     RunBudgetConfigView,
     SkillCatalogView,
     SkillDiagnosticView,
-    SkillManagementView,
+    SkillLoadingView,
     SkillPolicyView,
     SkillRootView,
-    SkillSourcePolicyView,
+    SkillToggleView,
     SkillView,
     ToolExecutionConfigView,
 )
@@ -43,11 +42,11 @@ from ouro.config import (
 from ouro.config.endpoints import redact_sensitive_mapping
 from ouro.config.provider_headers import public_provider_headers
 from ouro.config.provider_models import resolve_provider_connection
-from ouro.config.skills import SKILL_DISCOVERY_SOURCE_IDS, ManagedSkillRecord, SkillDiscoveryConfig
+from ouro.config.skills import SKILL_DOMAINS, SKILL_GRANULARITIES, SkillDiscoveryConfig
 from ouro.core.errors import CredentialError
 from ouro.core.run_budget import RunBudgetPolicy
 from ouro.mcp import MCPServerConfig, mcp_config_to_public_dict
-from ouro.skills import SkillCatalog, SkillDiagnostic, SkillManagementResult, SkillMetadata
+from ouro.skills import SkillCatalog, SkillDiagnostic, SkillMetadata
 from ouro.skills.context import SkillRoot
 
 
@@ -234,87 +233,68 @@ def compaction_view(
     )
 
 
+def skill_loading_view(config: SkillDiscoveryConfig) -> SkillLoadingView:
+    return SkillLoadingView(
+        domains={key: key not in config.disabled_domains for key in SKILL_DOMAINS},
+        granularities={
+            key: key not in config.disabled_granularities for key in SKILL_GRANULARITIES
+        },
+    )
+
+
 def skill_policy_view(
     config: SkillDiscoveryConfig,
     config_path: Path,
+    roots: list[SkillRoot],
+    diagnostics: list[SkillDiagnostic],
     *,
     change: ConfigurationChange | None = None,
 ) -> SkillPolicyView:
     return SkillPolicyView(
         config_path=str(config_path),
-        enabled=config.enabled,
-        disabled=sorted(config.disabled),
-        enabled_by_location={
-            str(path): enabled for path, enabled in config.enabled_by_location.items()
-        },
-        disabled_sources=sorted(config.disabled_sources),
-        sources=[
-            SkillSourcePolicyView(
-                source_id=source_id,
-                origin=source_id.rsplit(".", 1)[0],
-                scope="user" if source_id.endswith(".user") else "workspace",
-                enabled=source_id not in config.disabled_sources,
-            )
-            for source_id in SKILL_DISCOVERY_SOURCE_IDS
-        ],
+        disabled_packages=sorted(
+            config.disabled_packages, key=lambda item: (item.scope, item.folder)
+        ),
+        **skill_loading_view(config).model_dump(),
+        sources=skill_root_views(roots),
+        diagnostics=[skill_diagnostic_view(issue) for issue in diagnostics],
         paths=[item.model_dump(mode="json") for item in config.paths],
-        max_depth=config.max_depth,
-        max_directories=config.max_directories,
         change=change,
     )
 
 
-def managed_skill_view(record: ManagedSkillRecord) -> ManagedSkillView:
-    return ManagedSkillView(**record.model_dump())
-
-
-def skill_root_view(root: SkillRoot) -> SkillRootView:
-    return SkillRootView(
-        path=str(root.path),
-        source=root.source,
-        source_id=root.source_id,
-        origin=root.origin,
-        enabled=root.enabled,
-        exists=root.path.exists(),
-    )
+def skill_root_views(roots: Iterable[SkillRoot]) -> list[SkillRootView]:
+    locations = {(root.scope, root.path): root for root in roots}
+    return [
+        SkillRootView(
+            path=str(root.path),
+            source=root.source,
+            source_id=root.source_id,
+            scope=root.scope,
+            origin=root.origin,
+            enabled=root.enabled,
+            exists=root.path.exists(),
+        )
+        for root in locations.values()
+    ]
 
 
 def skill_catalog_view(
     roots: list[SkillRoot],
     catalog: SkillCatalog,
-    *,
-    published: tuple[SkillMetadata, ...] = (),
-    installed: dict[Path, ManagedSkillRecord] | None = None,
 ) -> SkillCatalogView:
-    installs = installed or {}
-    entries = {
-        Path(skill.location): skill_view(
-            skill, install=installs.get(Path(skill.location)), can_toggle=True
-        )
-        for skill in catalog.skills
-    }
-    for skill in published:
-        entries[Path(skill.location)] = skill_view(skill)
     return SkillCatalogView(
-        roots=[skill_root_view(root) for root in roots],
-        skills=sorted(entries.values(), key=lambda item: (item.name, item.location)),
+        roots=skill_root_views(roots),
+        skills=[skill_view(skill) for skill in catalog.skills],
         diagnostics=[skill_diagnostic_view(item) for item in catalog.diagnostics],
     )
 
 
-def skill_view(
-    skill: SkillMetadata,
-    *,
-    install: ManagedSkillRecord | None = None,
-    can_toggle: bool = False,
-) -> SkillView:
+def skill_view(skill: SkillMetadata) -> SkillView:
     return SkillView(
         **skill.model_dump(exclude={"plugin"}),
         plugin_id=skill.plugin.plugin_id if skill.plugin else None,
         plugin_name=skill.plugin.plugin_name if skill.plugin else None,
-        can_toggle=can_toggle,
-        managed=install is not None,
-        install=managed_skill_view(install) if install is not None else None,
     )
 
 
@@ -322,18 +302,10 @@ def skill_diagnostic_view(item: SkillDiagnostic) -> SkillDiagnosticView:
     return SkillDiagnosticView.model_validate(item.model_dump())
 
 
-def skill_management_view(result: SkillManagementResult) -> SkillManagementView:
-    return SkillManagementView(
-        action=result.action,
-        skills=[
-            ManagedSkillResultView(
-                name=item.name,
-                target=str(item.target),
-                source=item.source,
-                scope=item.scope,
-            )
-            for item in result.skills
-        ],
-        diagnostics=[skill_diagnostic_view(item) for item in result.diagnostics],
-        change=configuration_change("skills", result.action, "next_request"),
+def skill_toggle_view(skill: SkillMetadata) -> SkillToggleView:
+    return SkillToggleView(
+        skill=skill_view(skill),
+        change=configuration_change(
+            "skills", "enabled" if skill.enabled else "disabled", "next_request"
+        ),
     )

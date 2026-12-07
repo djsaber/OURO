@@ -67,10 +67,7 @@ Agent Context 的 `AGENTS.md` 指令与运行环境信息属于系统提示词�
 最新压缩结果以 `role=harness, semantic_tag=conversation-summary` 作为所选历史的第一条消息，角色按端点能力投影。
 再次压缩只替换这一结果，不累计追加旧摘要。canonical history 保留原始消息，投影使用最新结果及未覆盖尾部。
 
-显式用户技能激活正文保存在 canonical 输入中。压缩记录通过 `retained_skill_message_ids` 保存需要随上下文提供的
-已覆盖技能来源。请求准备层按这些引用恢复用户技能正文，仍在尾部的激活只呈现一次。
-正文从已接受的激活块重建，不重新读取文件、不提升角色、不追加 canonical 消息，并计入预算与请求快照。
-这部分背景固定到下一次压缩，不随当前执行 Run 切换而移除，也不依赖运行实例的内存状态。
+显式技能指令随用户消息进入普通历史。压缩策略可读取覆盖范围内的原文，后续模型请求使用摘要及其后的消息。原始会话记录和已保存的请求快照可按原样查看。
 
 压缩激活后的第一次 Agent 请求使用重构后的上下文。此后直到下次压缩，摘要覆盖投影保持已有前缀不变，
 只在保留尾部之后追加新消息；关闭运行实例后恢复也从相同持久化记录重建。显式提示词、技能目录或消息编辑
@@ -253,7 +250,6 @@ Run；Run 是执行归属，不是压缩边界。摘要覆盖不删除或改写 
 - trigger；
 - summary；
 - `covered_message_count` 与 `covered_end_message_id`，标识 canonical 覆盖前缀的长度和终点；
-- `retained_skill_message_ids`，标识被压缩后仍需提供技能内容的固定来源消息；
 - `history_boundary_message_id`，标识摘要在历史展示中的位置；
 - usage、model route 和 metadata。
 

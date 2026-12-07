@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass, field
-from pathlib import Path
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
 from ouro.application.agents.definitions import AgentDefinitionService
@@ -17,6 +16,7 @@ from ouro.core.compaction import CompactionStrategyRegistry
 from ouro.core.context_providers import ContextProviderRegistry, RequestProviders
 from ouro.core.continuations import RunContinuationRegistry
 from ouro.core.observers import ObserverRegistry
+from ouro.core.plugin_contracts import PluginSkillPackage
 from ouro.core.prompt_policies import PromptPolicyRegistry
 from ouro.core.run_budget import RunBudgetPolicy
 from ouro.core.session_controls import SessionControlState
@@ -24,7 +24,8 @@ from ouro.core.state import RunContinuationCheckpoint, RunRecord
 from ouro.core.system_prompts import SystemPromptRegistry
 from ouro.core.tool_policies import ToolPolicyRegistry
 from ouro.core.turn_policies import TurnPolicyRegistry
-from ouro.skills.models import SkillMetadata, skills_by_location
+from ouro.skills import SkillCatalog, SkillDirectory, SkillPackage, SkillRoot
+from ouro.skills.models import PluginSkillOwner
 from ouro.tools.builtin.agents import agent_control_tools
 from ouro.tools.registry import ToolRegistry
 
@@ -37,9 +38,6 @@ if TYPE_CHECKING:
     from ouro.application.tool_calls import ToolCallCoordinator
 
 
-type SkillCatalogResolver = Callable[[str | None], tuple[SkillMetadata, ...]]
-
-
 @dataclass(slots=True)
 class RuntimeHostBindings:
     """Local services supplied once during Host assembly."""
@@ -47,14 +45,40 @@ class RuntimeHostBindings:
     catalog: RuntimeExtensions | None = None
     agent_definitions: AgentDefinitionService | None = None
     agents: AgentService | None = None
-    skill_source: tuple[SkillMetadata, ...] | SkillCatalogResolver = ()
+    skill_directory: SkillDirectory = SkillDirectory(None, include_defaults=False)
+    include_plugin_skills: bool = True
 
-    def skill_entries(
-        self, workspace: str | None, plugin_skills: tuple[SkillMetadata, ...]
-    ) -> dict[Path, SkillMetadata]:
-        source = self.skill_source
-        local = source(workspace) if callable(source) else source
-        return skills_by_location((*local, *plugin_skills))
+    def bound_skill_directory(
+        self, plugin_skills: tuple[PluginSkillPackage, ...]
+    ) -> SkillDirectory:
+        if not plugin_skills or not self.include_plugin_skills:
+            return self.skill_directory
+        packages = tuple(
+            SkillPackage(
+                directory=skill.directory,
+                folder=skill.folder,
+                scope=f"plugin:{skill.plugin_id}",
+                source="plugin",
+                origin="plugin",
+                plugin=PluginSkillOwner(
+                    plugin_id=skill.plugin_id,
+                    plugin_name=skill.plugin_name,
+                ),
+            )
+            for skill in plugin_skills
+        )
+        return replace(self.skill_directory, packages=(*self.skill_directory.packages, *packages))
+
+    def skill_catalog(
+        self,
+        workspace: str | None,
+        plugin_skills: tuple[PluginSkillPackage, ...],
+        *,
+        include_disabled: bool = False,
+    ) -> tuple[list[SkillRoot], SkillCatalog]:
+        return self.bound_skill_directory(plugin_skills).inspect(
+            workspace, include_disabled=include_disabled
+        )
 
     async def synchronize(self) -> None:
         if self.catalog is not None:

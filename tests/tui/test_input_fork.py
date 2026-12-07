@@ -9,6 +9,7 @@ from ouro.core.input_content import (
     InputContent,
     InputFileReference,
     InputSkillReference,
+    SkillPackageId,
 )
 from ouro.tui.app import OuroTuiApp
 from ouro.tui.composer.input import Composer
@@ -52,7 +53,9 @@ async def test_fork_and_edit_restore_complete_input_without_reupload(
         attachments=tuple(files),
         skills=(
             InputSkillReference(
-                name="reviewer", location=str(skill), text_offset=8 if kind == "mixed" else 0
+                name="reviewer",
+                package=SkillPackageId(scope="ouro.user", folder="reviewer"),
+                text_offset=8 if kind == "mixed" else 0,
             ),
         )
         if kind in {"mixed", "skill_only"}

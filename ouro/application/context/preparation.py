@@ -11,7 +11,6 @@ from ouro.application.context.prompts import PromptContext, PromptContextResolve
 from ouro.application.events import RuntimeEventRecorder
 from ouro.application.harness import capture_harness
 from ouro.application.inputs.files import PreparedFileInputs
-from ouro.application.inputs.skills import compacted_skill_messages
 from ouro.application.usage import UsageService
 from ouro.core.adapter import RuntimeAdapter
 from ouro.core.base import new_id, utc_now
@@ -498,16 +497,6 @@ class ContextPreparationService:
         complete_messages, excluded = project_tool_exchanges(
             project_compacted_messages(messages, active)
         )
-        fixed_messages = (
-            compacted_skill_messages(
-                [
-                    self.store.load_message(session.session_id, identity)
-                    for identity in active.retained_skill_message_ids
-                ]
-            )
-            if active is not None
-            else []
-        )
         complete_messages = [
             message.model_copy(update={"provider_continuation": None})
             if (artifact := message.provider_continuation) is not None
@@ -525,7 +514,6 @@ class ContextPreparationService:
             messages=effective_messages,
             source_messages=messages,
             tools=tools,
-            fixed_messages=fixed_messages,
             adapter=adapter,
             prompt_context=prompt_context,
         )
@@ -558,7 +546,6 @@ class ContextPreparationService:
         messages: Sequence[MessageRecord | ModelMessage],
         source_messages: Sequence[MessageRecord] = (),
         tools: list[ToolDefinition],
-        fixed_messages: Sequence[ModelMessage] = (),
         adapter: RuntimeAdapter,
         prompt_context: PromptContext,
     ) -> ContextView:
@@ -569,7 +556,6 @@ class ContextPreparationService:
             tools=tools,
             system_prompt=prompt_context.system_prompt,
             system_prompt_fragments=prompt_context.fragments,
-            fixed_messages=fixed_messages,
             budget=adapter.model.context_budget,
             supports_inline_system_messages=adapter.model.supports_inline_system_messages,
         )

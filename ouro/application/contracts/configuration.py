@@ -15,6 +15,7 @@ from ouro.config.provider_models import (
 )
 from ouro.config.reasoning import EndpointReasoningConfig
 from ouro.core.agents import AgentSpawnPolicy
+from ouro.core.input_content import SkillPackageId
 from ouro.core.provider import ProviderRetryPolicy
 from ouro.core.reasoning import ReasoningRequest
 from ouro.core.tool_batches import ToolExecutionMode
@@ -45,7 +46,6 @@ MCPConnectionStatus = Literal[
     "disabled",
 ]
 MCPTransportInput = Literal["stdio", "http", "sse"]
-SkillInstallScopeInput = Literal["user", "workspace"]
 
 
 class ProviderEditOptions(ProviderConnectionOptions, total=False):
@@ -345,36 +345,8 @@ class MCPConnectionCheckView(ApplicationDTO):
     diagnostics: tuple[Diagnostic, ...] = ()
 
 
-class ManagedSkillView(ApplicationDTO):
-    name: str
-    source: str
-    scope: Literal["user", "workspace"]
-    target: str
-    selector: str | None = None
-    ref: str | None = None
-
-
-class SkillSourcePolicyView(ApplicationDTO):
-    source_id: str
-    origin: str
-    scope: Literal["user", "workspace"]
-    enabled: bool
-
-
-class SkillPolicyView(ApplicationDTO):
-    config_path: str
-    enabled: bool
-    disabled: list[str] = Field(default_factory=list)
-    enabled_by_location: dict[str, bool] = Field(default_factory=dict)
-    disabled_sources: list[str] = Field(default_factory=list)
-    sources: list[SkillSourcePolicyView] = Field(default_factory=list)
-    paths: list[dict[str, str | bool]] = Field(default_factory=list)
-    max_depth: int
-    max_directories: int
-    change: ConfigurationChange | None = None
-
-
 class SkillRootView(ApplicationDTO):
+    scope: str
     path: str
     source: Literal["user", "workspace", "plugin"]
     source_id: str
@@ -384,10 +356,25 @@ class SkillRootView(ApplicationDTO):
 
 
 class SkillDiagnosticView(ApplicationDTO):
+    scope: str
     level: Literal["warning", "error"]
     code: str
     message: str
     path: str
+
+
+class SkillLoadingView(ApplicationDTO):
+    domains: dict[str, bool]
+    granularities: dict[str, bool]
+
+
+class SkillPolicyView(SkillLoadingView):
+    config_path: str
+    disabled_packages: list[SkillPackageId] = Field(default_factory=list)
+    sources: list[SkillRootView] = Field(default_factory=list)
+    diagnostics: list[SkillDiagnosticView] = Field(default_factory=list)
+    paths: list[dict[str, str | bool]] = Field(default_factory=list)
+    change: ConfigurationChange | None = None
 
 
 class SkillView(ApplicationDTO):
@@ -397,13 +384,9 @@ class SkillView(ApplicationDTO):
     source: Literal["user", "workspace", "plugin"]
     origin: str
     enabled: bool
-    can_toggle: bool = False
-    managed: bool = False
-    install: ManagedSkillView | None = None
     plugin_id: str | None = None
     plugin_name: str | None = None
-    user_invocable: bool = True
-    disable_model_invocation: bool = False
+    identity: SkillPackageId
 
 
 class LoadedSkillView(ApplicationDTO):
@@ -424,17 +407,8 @@ class SkillValidationView(ApplicationDTO):
     diagnostics: list[SkillDiagnosticView] = Field(default_factory=list)
 
 
-class ManagedSkillResultView(ApplicationDTO):
-    name: str
-    target: str
-    source: str
-    scope: Literal["user", "workspace"]
-
-
-class SkillManagementView(ApplicationDTO):
-    action: str
-    skills: list[ManagedSkillResultView] = Field(default_factory=list)
-    diagnostics: list[SkillDiagnosticView] = Field(default_factory=list)
+class SkillToggleView(ApplicationDTO):
+    skill: SkillView
     change: ConfigurationChange
 
 

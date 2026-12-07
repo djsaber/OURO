@@ -270,7 +270,6 @@ async def test_plugin_catalog_wait_has_feedback_and_respects_menu_close(
         ("Subagent permissions", "SUBAGENT PERMISSIONS"),
         ("+ subagent", "CREATE SUBAGENT"),
         ("+ mcp", "ADD MCP"),
-        ("+ skill", "INSTALL SKILL"),
     ],
 )
 async def test_child_return_preserves_parent_menu_state(

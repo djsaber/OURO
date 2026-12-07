@@ -10,6 +10,7 @@ from ouro.core.compaction import CompactionStrategyRegistry
 from ouro.core.context_providers import RequestProviders
 from ouro.core.continuations import RunContinuationRegistry
 from ouro.core.observers import Observation, ObserverRegistry
+from ouro.core.plugin_contracts import PluginSkillPackage
 from ouro.core.prompt_policies import PromptPolicyRegistry
 from ouro.core.run_drivers import RunDriverBinding, RunDriverContext, RunDriverRegistration
 from ouro.core.session_controller_registry import SessionControllerRegistry
@@ -17,7 +18,6 @@ from ouro.core.session_controls import SessionControlState
 from ouro.core.state import RunContinuationControllerRef
 from ouro.core.tool_policies import ToolPolicyRegistry
 from ouro.core.turn_policies import TurnPolicyRegistry
-from ouro.skills import SkillMetadata
 from ouro.tools import ToolRegistry
 
 
@@ -30,7 +30,7 @@ class ContributionLease[T](Protocol):
 
 class ExtensionDirectory(Protocol):
     @property
-    def skills(self) -> tuple[SkillMetadata, ...]: ...
+    def skills(self) -> tuple[PluginSkillPackage, ...]: ...
 
 
 class RuntimeCapabilities(ExtensionDirectory, Protocol):

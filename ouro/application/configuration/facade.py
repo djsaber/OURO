@@ -1,9 +1,8 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
-from pathlib import Path
 from typing import Unpack
 
+from ouro.application.configuration.skills import SkillManagement
 from ouro.application.configuration.views import (
     compaction_view,
     configuration_change,
@@ -15,12 +14,6 @@ from ouro.application.configuration.views import (
     provider_view,
     queued_input_view,
     run_budget_view,
-    skill_catalog_view,
-    skill_diagnostic_view,
-    skill_management_view,
-    skill_policy_view,
-    skill_root_view,
-    skill_view,
     tool_execution_view,
 )
 from ouro.application.contracts.base import Diagnostic
@@ -30,7 +23,6 @@ from ouro.application.contracts.configuration import (
     CompactionConfigView,
     ConfigurationChange,
     ConfigurationOverview,
-    LoadedSkillView,
     MCPConfigCatalogView,
     MCPConnectionCheckView,
     MCPServerConfigInput,
@@ -46,12 +38,6 @@ from ouro.application.contracts.configuration import (
     ProviderView,
     QueuedInputConfigView,
     RunBudgetConfigView,
-    SkillCatalogView,
-    SkillManagementView,
-    SkillPolicyView,
-    SkillRootView,
-    SkillsPromptView,
-    SkillValidationView,
     SystemPromptConfigView,
     ToolExecutionConfigView,
 )
@@ -85,7 +71,6 @@ from ouro.config.provider_models import (
     ProviderTemplateOptions,
     ProviderWriteOptions,
 )
-from ouro.config.skills import SkillConfigManager, SkillInstallScope
 from ouro.core.agents import ExecutionMode
 from ouro.core.compaction import CompactionPolicy
 from ouro.core.context import compose_system_prompt
@@ -100,12 +85,6 @@ from ouro.mcp import (
     MCPConfigStore,
     MCPServerConfigUpdate,
     check_mcp_server_connection,
-)
-from ouro.prompts import render_agent_skills_catalog
-from ouro.skills import (
-    SkillManager,
-    default_skill_roots,
-    load_skill_from_metadata,
 )
 
 
@@ -125,7 +104,7 @@ class ConfigurationFacade:
         agents: AgentDefinitionsConfigManager,
         compaction: CompactionConfigManager,
         mcp: MCPConfigStore,
-        skills: SkillManager,
+        skills: SkillManagement,
     ) -> None:
         self.provider_templates = provider_templates
         self.providers = providers
@@ -152,7 +131,7 @@ class ConfigurationFacade:
             run_budget=self.run_budget_config(),
             agents=self.agent_runtime_config(),
             compaction=self.compaction_config(),
-            skills=self.skill_discovery(),
+            skills=self.skills.policy(diagnostics=False),
             mcp=self.mcp_catalog(),
         )
 
@@ -842,106 +821,11 @@ class ConfigurationFacade:
         except ValueError as exc:
             raise ConfigError(f"invalid compaction reasoning override: {exc}") from exc
 
-    def skill_discovery(self) -> SkillPolicyView:
-        return skill_discovery_policy(self.skills.config)
-
-    def skill_catalog(self, *, include_disabled: bool = False) -> SkillCatalogView:
-        roots, catalog = self.skills.directory.inspect(
-            self.skills.cwd, include_disabled=include_disabled
-        )
-        return skill_catalog_view(roots, catalog, installed=self.skills.installations())
-
-    def skill_roots(self) -> list[SkillRootView]:
-        return [
-            skill_root_view(root)
-            for root in default_skill_roots(home=self.skills.home, cwd=self.skills.cwd)
-        ]
-
-    def skill(self, name: str) -> LoadedSkillView:
-        metadata = self.skills.find(name)
-        if metadata is None:
-            raise ConfigError(f"skill not found: {name}")
-        install = self.skills.installed_at(Path(metadata.location).parent)
-        loaded = load_skill_from_metadata(metadata)
-        return LoadedSkillView(
-            skill=skill_view(metadata, install=install, can_toggle=True),
-            content=loaded.content,
-            resources=loaded.resources,
-        )
-
-    def skills_prompt(self) -> SkillsPromptView:
-        prompt, count = render_agent_skills_catalog(self.skills.catalog().skills)
-        return SkillsPromptView(skill_count=count, prompt=prompt)
-
-    def validate_skills(self, path: str | Path | None = None) -> SkillValidationView:
-        result = self.skills.catalog(path=path, include_disabled=True)
-        return SkillValidationView(
-            valid=bool(result.skills) and not result.diagnostics,
-            skills=[skill_view(item) for item in result.skills],
-            diagnostics=[skill_diagnostic_view(item) for item in result.diagnostics],
-        )
-
-    def install_skills(
-        self,
-        source: str,
-        *,
-        scope: SkillInstallScope = "user",
-        selector: str | None = None,
-        install_all: bool = False,
-        force: bool = False,
-        ref: str | None = None,
-    ) -> SkillManagementView:
-        return skill_management_view(
-            self.skills.install(
-                source,
-                scope=scope,
-                selector=selector,
-                install_all=install_all,
-                force=force,
-                ref=ref,
-            )
-        )
-
-    def update_skill(self, name: str) -> SkillManagementView:
-        return skill_management_view(self.skills.update(name))
-
-    def remove_skill(self, name: str, *, force: bool = False) -> SkillManagementView:
-        return skill_management_view(self.skills.remove(name, force=force))
-
-    def set_skill_enabled(self, name: str, *, enabled: bool) -> SkillManagementView:
-        return skill_management_view(self.skills.set_enabled(name, enabled=enabled))
-
-    def update_skill_discovery(
-        self,
-        *,
-        enabled: bool | None = None,
-        source_updates: Mapping[str, bool] | None = None,
-    ) -> SkillPolicyView:
-        return skill_discovery_policy(
-            self.skills.config, enabled=enabled, source_updates=source_updates
-        )
-
     def _require_provider(self, provider_id: str) -> ProviderConfig:
         provider = self.providers.get_provider(provider_id, include_builtin=False)
         if provider is None:
             raise ConfigError(f"provider not found: {provider_id}")
         return provider
-
-
-def skill_discovery_policy(
-    config: SkillConfigManager,
-    *,
-    enabled: bool | None = None,
-    source_updates: Mapping[str, bool] | None = None,
-) -> SkillPolicyView:
-    if enabled is None and not source_updates:
-        return skill_policy_view(config.discovery(), config.config_path)
-    saved = config.update_discovery(enabled=enabled, source_updates=source_updates)
-    return skill_policy_view(
-        saved,
-        config.config_path,
-        change=configuration_change("skills", "discovery_updated", "next_request"),
-    )
 
 
 def _provider_write_options(

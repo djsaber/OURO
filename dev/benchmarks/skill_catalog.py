@@ -12,9 +12,8 @@ from time import perf_counter
 from unittest.mock import patch
 
 from ouro.application.runtime.service import RuntimeService
-from ouro.config.file import JsonConfigFile
 from ouro.core.adapter import RuntimeAdapter
-from ouro.core.input_content import InputSkillReference
+from ouro.core.input_content import InputSkillReference, SkillPackageId
 from ouro.core.provider import ModelMetadata
 from ouro.local_application import LocalApplication
 from ouro.local_configuration import build_local_configuration
@@ -37,7 +36,7 @@ async def measure(root: Path, packages: int, plugin: bool, repeat: int) -> dict:
     native = home / "skills"
     refs = []
     for index in range(packages):
-        folder = native / f"skill-{index}" if index < 2 else native / "group" / f"skill-{index}"
+        folder = native / f"skill-{index}"
         folder.mkdir(parents=True)
         doc = folder / "SKILL.md"
         name = "review" if index < 2 else folder.name
@@ -46,9 +45,13 @@ async def measure(root: Path, packages: int, plugin: bool, repeat: int) -> dict:
             f"---\nname: {name}\ndescription: {folder.name}\n---\n{body}", encoding="utf-8"
         )
         if index < 2:
-            refs.append(InputSkillReference(name=name, location=str(doc), order=index))
-    if packages > 2:
-        JsonConfigFile(home).write({"skills": {"paths": [{"path": str(native / "group")}]}})
+            refs.append(
+                InputSkillReference(
+                    name=name,
+                    package=SkillPackageId(scope="ouro.user", folder=doc.parent.name),
+                    order=index,
+                )
+            )
     configuration = build_local_configuration(home)
     provider = TimedProvider()
     store = LocalSessionStore(home / "sessions")
@@ -57,7 +60,7 @@ async def measure(root: Path, packages: int, plugin: bool, repeat: int) -> dict:
         store=store,
         adapter=RuntimeAdapter(provider, ModelMetadata(model_id="faux", provider_id="faux")),
         tools=ToolRegistry(),
-        skill_catalog_resolver=configuration.skills.directory,
+        skill_directory=configuration.skills.directory,
     )
     samples: dict[str, list[float]] = {
         "management": [],
@@ -68,9 +71,10 @@ async def measure(root: Path, packages: int, plugin: bool, repeat: int) -> dict:
         app.plugins.install(EXAMPLE)
         if plugin:
             await app.plugins.enable("dev.ouro.examples.declarative_skill")
+        management = app.configuration_changes(configuration)
         for _ in range(repeat + 1):
             started = perf_counter()
-            catalog = await app.skill_catalog(configuration)
+            catalog = await management.skill_catalog()
             samples["management"].append((perf_counter() - started) * 1000)
             assert len(catalog.skills) == packages + int(plugin)
             started = perf_counter()

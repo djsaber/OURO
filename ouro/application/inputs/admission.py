@@ -268,10 +268,16 @@ class InputAdmissionService:
             return incoming.materialize(history_epoch)
 
         def capture() -> QueuedInput:
-            entries = self.host.skill_entries(
-                workspace, catalog.skills if catalog is not None else ()
+            roots, skills_catalog = self.host.skill_catalog(
+                workspace, catalog.skills if catalog is not None else (), include_disabled=True
             )
-            skills = tuple(resolve_user_activation(entries, ref) for ref in incoming.skills)
+            disabled_scopes = {root.scope for root in roots if not root.enabled} - {
+                root.scope for root in roots if root.enabled
+            }
+            skills = tuple(
+                resolve_user_activation(skills_catalog, ref, disabled_scopes=disabled_scopes)
+                for ref in incoming.skills
+            )
             return incoming.materialize(history_epoch, skills=skills)
 
         return await run_blocking(capture)

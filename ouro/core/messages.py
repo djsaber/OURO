@@ -9,7 +9,7 @@ from ouro.core.base import Metadata, MetadataField, OuroModel, VersionedOuroMode
 from ouro.core.content import ImageContent as ImageContent
 from ouro.core.content import MediaContent, media_reference, media_resource_ids
 from ouro.core.content import TextContent as TextContent
-from ouro.core.input_content import InputContent, InputFile, InputSkillReference
+from ouro.core.input_content import InputContent, InputFile, InputSkillReference, SkillPackageId
 from ouro.core.message_roles import MessageRole, RunMessageKind, run_message_kind
 from ouro.core.message_semantics import (
     MessageSemantics,
@@ -28,6 +28,8 @@ class SkillActivationContent(OuroModel):
     """Durable user-selected skill instructions before Provider projection."""
 
     type: Literal["skill_activation"] = "skill_activation"
+    package: SkillPackageId | None = None
+    original_selection: InputSkillReference | None = None
     name: str = Field(min_length=1)
     text_offset: int = Field(default=0, ge=0)
     order: int = Field(default=0, ge=0)
@@ -45,7 +47,11 @@ class SkillActivationContent(OuroModel):
 
     def reference(self) -> InputSkillReference:
         return InputSkillReference(
-            name=self.name, location=self.location, text_offset=self.text_offset, order=self.order
+            name=self.original_selection.name if self.original_selection else self.name,
+            package=self.package,
+            location=self.location if self.package is None else None,
+            text_offset=self.text_offset,
+            order=self.order,
         )
 
     def render(self) -> str:

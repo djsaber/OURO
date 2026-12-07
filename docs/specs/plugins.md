@@ -594,7 +594,7 @@ Canonical identity：
 - 目录贡献随不可变 Catalog 发布。运行中的决策或回调通过租约持有其代次。Session Controller 的激活状态由 Session 持久化。
 - Background Service 由生命周期管理器在声明的 host/home 作用域内交接，旧服务停止成功后才启动替代代次。
 
-Skill 准备阶段收集已加载的技能并报告缺失的可选声明，构建目录时按文档位置合并条目。Skill 和 MCP 资源只为成功加载的技能和已连接的服务生成契约。可选资源失败时，宿主记录降级状态。
+Skill 准备阶段核对清单路径和链接边界，发布包目录声明。技能编目单独报告文档问题。MCP 资源根据已连接的服务生成契约，可选 MCP 资源失败时记录降级状态。
 
 ### 9.4 ExtensionCatalog
 
@@ -611,10 +611,7 @@ Background Service 由 activation owner 管理，不是 Catalog callback。Catal
 目标 Session 已激活的控制器及各 owner 的传递依赖；Observer mailbox 只保留实际匹配的 registration 及其
 owner 的传递依赖。这些局部绑定不保留父 Catalog，关闭时释放各自的租约。
 
-Catalog 的技能条目与 owner 索引记录已发布的插件贡献。本地 user/workspace 技能由 Host 在请求时读取。本地文档变化沿用当前插件 Catalog ID。
-每个插件 Skill 声明指向一份 `SKILL.md`，或恰好包含一个技能包的目录。contribution id 标识插件内的贡献，frontmatter `name` 可以与它不同，
-也可与其他包的名称相同。消费者按需从 Catalog 固定的 immutable package path 读取完整正文。
-Catalog 向消费者共享只读 Skill 条目。插件条目携带插件 ID、展示名称和贡献 ID，版本与代次信息由 Catalog 的归属记录提供。文档中的作者扩展字段随原文交付，插件健康状态反映实际贡献的发布结果。
+Catalog 保存插件声明的包目录及贡献 ID。每个声明指向包目录或其 `SKILL.md`。Host 按工作区和当前插件快照绑定来源，技能系统从每个包目录下的 `SKILL.md` 读取名称与描述。文档改动在下一次编目时可见。
 
 ### 9.5 动态工具组
 
@@ -1235,7 +1232,7 @@ Host 通过 Application 用例访问插件能力；插件依赖公开 SDK，不�
 
 ### Skills、MCP 与深层扩展
 
-- 安装时检查 Skill 声明路径。启用时每个路径须能定位到一个可编目的包。必需项加载失败会报告原因并终止发布。可选项加载失败时，该代次发布其余就绪贡献并标记为 degraded。禁用后，新 Catalog 撤销该插件的技能。
+- 安装与启用时检查 Skill 声明的路径归属。文档缺失、不可读或无效时，技能管理页列出问题，同一插件的其余贡献继续可用。停用插件后，新 Catalog 撤销其全部声明。
 - Plugin MCP 随 generation 启停；
 - Host 按贡献清单准备执行契约、投影可调用项并管理代次资源；
 - Context Provider、Turn Policy、Continuation、Tool Policy、Command attributed input 继续满足各自来源、

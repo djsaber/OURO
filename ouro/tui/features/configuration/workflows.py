@@ -7,7 +7,11 @@ from functools import partial
 from typing import cast
 
 from ouro.application.contracts.agents import AgentDefinitionCatalogView, AgentDefinitionView
-from ouro.application.contracts.configuration import MCPServerConfigView, SkillPolicyView, SkillView
+from ouro.application.contracts.configuration import (
+    MCPServerConfigView,
+    SkillLoadingView,
+    SkillView,
+)
 from ouro.config import QueuedInputConsumptionMode
 from ouro.core.tools import PermissionMode
 from ouro.tui.features.providers.model_menus import model_selection_label
@@ -23,7 +27,6 @@ from ouro.tui.view_models import (
     TuiAgentRuntimeConfiguration,
     TuiCompactionConfiguration,
     TuiMCPServerConfiguration,
-    TuiSkillInstallConfiguration,
     TuiToolConfiguration,
     TuiToolExecutionConfiguration,
 )
@@ -65,7 +68,6 @@ SYSTEM_SETTING_ACTIONS = (
     SystemSettingAction("mcp.add", "+ mcp", "MCPs"),
     SystemSettingAction("skills.sources", "Skill sources", "Skills"),
     SystemSettingAction("skills.list", "Manage skills", "Skills"),
-    SystemSettingAction("skills.install", "+ skill", "Skills"),
 )
 
 _QUEUED_INPUT_CONSUMPTION_LABELS: dict[QueuedInputConsumptionMode, str] = {
@@ -694,6 +696,8 @@ class ConfigurationWorkflows:
         *,
         menu: ChoiceScreen,
     ) -> None:
+        selection = self._ui.controller().selection_revision
+        revision = menu.page_revision
         try:
             policy = await self._ui.controller().skill_policy()
         except Exception as exc:  # noqa: BLE001 - configuration errors are user-visible.
@@ -707,30 +711,37 @@ class ConfigurationWorkflows:
             except Exception as exc:  # noqa: BLE001 - configuration errors are user-visible.
                 self._ui.notify_error(exc, title="Could not load skill sources")
                 return None
-            return _skill_source_choices(policy)
-
-        async def toggle_source(source_id: str) -> tuple[Choice, ...] | None:
-            nonlocal policy
-            try:
-                if source_id == "discovery":
-                    policy = await self._ui.controller().update_skill_discovery(
-                        enabled=not policy.enabled
-                    )
-                else:
-                    source = next(
-                        (item for item in policy.sources if item.source_id == source_id),
-                        None,
-                    )
-                    if source is None:
-                        return None
-                    policy = await self._ui.controller().update_skill_discovery(
-                        source_updates={source_id: not source.enabled}
-                    )
-            except Exception as exc:  # noqa: BLE001 - configuration errors are user-visible.
-                self._ui.notify_error(exc, title="Could not save skill sources")
+            if selection != self._ui.controller().selection_revision:
                 return None
             return _skill_source_choices(policy)
 
+        async def select(key: str) -> tuple[Choice, ...] | None:
+            nonlocal policy
+            if selection != self._ui.controller().selection_revision:
+                return None
+            group, _, value = key.partition(":")
+            try:
+                if group == "domain":
+                    policy = await self._ui.controller().update_skill_discovery(
+                        domains={value: not policy.domains[value]}
+                    )
+                elif group == "granularity":
+                    policy = await self._ui.controller().update_skill_discovery(
+                        granularities={value: not policy.granularities[value]}
+                    )
+            except Exception as exc:  # noqa: BLE001
+                self._ui.notify_error(exc, title="Could not save skill loading settings")
+                return None
+            if selection == self._ui.controller().selection_revision:
+                return _skill_source_choices(policy)
+            return None
+
+        if (
+            not menu.is_attached
+            or menu.page_revision != revision
+            or selection != self._ui.controller().selection_revision
+        ):
+            return
         choices = _skill_source_choices(policy)
         hint = self._ui.theme().inline_separator.join(
             (
@@ -744,7 +755,7 @@ class ConfigurationWorkflows:
             title="SKILL SOURCES",
             placeholder=None,
             choices=choices,
-            on_select=toggle_source,
+            on_select=select,
             on_refresh=refresh_sources,
             interaction_hint=hint,
         )
@@ -756,42 +767,67 @@ class ConfigurationWorkflows:
         switch: bool = False,
     ) -> None:
         revision = menu.page_revision if menu is not None else None
+        selection = self._ui.controller().selection_revision
         skills: dict[str, SkillView] = {}
+        issues: tuple[Choice, ...] = ()
+
+        def choices() -> tuple[Choice, ...]:
+            return (
+                *_skill_choices(skills.values(), theme=self._ui.theme()),
+                *issues,
+            )
 
         async def refresh_skills() -> tuple[Choice, ...] | None:
-            nonlocal skills
+            nonlocal skills, issues
             try:
                 with self._ui.loading(None):
-                    refreshed = await self._ui.controller().skill_catalog()
+                    controller = self._ui.controller()
+                    refreshed = await controller.skill_catalog()
             except Exception as exc:  # noqa: BLE001
                 self._ui.notify_error(exc, title="Could not load skills")
                 return None
-            skills = {skill.location: skill for skill in refreshed.skills}
-            return _skill_choices(skills.values(), theme=self._ui.theme())
+            if selection != self._ui.controller().selection_revision:
+                return None
+            skills = {skill.identity.model_dump_json(): skill for skill in refreshed.skills}
+            issues = tuple(
+                Choice(
+                    f"issue:{i}",
+                    issue.path,
+                    description=f"{issue.scope} · {issue.message}",
+                    disabled=True,
+                )
+                for i, issue in enumerate(refreshed.diagnostics)
+            )
+            return choices()
 
-        async def select_skill(location: str) -> None:
-            skill = skills.get(location)
+        async def select_skill(key: str) -> tuple[Choice, ...] | None:
+            if selection != self._ui.controller().selection_revision:
+                return None
+            skill = skills.get(key)
             if skill is None:
-                return
-            plugin_id = skill.plugin_id
-            if plugin_id is not None:
-                await self._manage_plugin(plugin_id, skill_menu)
-                return
+                return None
 
             async def toggle(selected: str) -> tuple[Choice, ...] | None:
                 revision = skill_menu.page_revision
+                if selection != self._ui.controller().selection_revision:
+                    return None
                 enabled = selected == "enable"
                 try:
-                    await self._ui.controller().set_skill_enabled(location, enabled=enabled)
+                    await self._ui.controller().set_skill_enabled(skill.identity, enabled=enabled)
                 except Exception as exc:  # noqa: BLE001
                     self._ui.notify_error(exc, title="Could not change the skill status")
                     return None
-                if not skill_menu.is_attached or skill_menu.page_revision != revision:
+                if (
+                    not skill_menu.is_attached
+                    or skill_menu.page_revision != revision
+                    or selection != self._ui.controller().selection_revision
+                ):
                     return None
                 updated = skill.model_copy(update={"enabled": enabled})
-                skills[location] = updated
+                skills[key] = updated
                 skill_menu.update_parent_choices(
-                    _skill_choices(skills.values(), theme=self._ui.theme()), initial_value=location
+                    choices(),
+                    initial_value=key,
                 )
                 return _skill_management_choices(updated)
 
@@ -803,8 +839,10 @@ class ConfigurationWorkflows:
                 on_select=toggle,
             )
 
-        choices = await refresh_skills()
-        if choices is None:
+            return None
+
+        initial_choices = await refresh_skills()
+        if initial_choices is None:
             return
         if menu is not None and (not menu.is_attached or menu.page_revision != revision):
             return
@@ -815,28 +853,9 @@ class ConfigurationWorkflows:
             navigation_id="skills",
             title="SKILLS",
             placeholder="Filter skills…",
-            choices=choices,
+            choices=initial_choices,
             on_select=select_skill,
             on_refresh=refresh_skills,
-        )
-
-    async def install_skill(self, *, menu: ChoiceScreen) -> None:
-        from ouro.tui.features.configuration.skills import SkillInstallScreen
-
-        screen = SkillInstallScreen()
-        draft = await menu.open_child(screen)
-        if draft is None:
-            return
-        skill_draft = cast(TuiSkillInstallConfiguration, draft)
-        try:
-            with self._ui.loading(None):
-                result = await self._ui.controller().install_skills(skill_draft)
-        except Exception as exc:  # noqa: BLE001
-            self._ui.notify_error(exc, title="Could not install skills")
-            return
-        names = ", ".join(item.name for item in result.skills)
-        self._ui.notify(
-            f"Installed skills: {names}" if names else "No skills were installed.", markup=False
         )
 
 
@@ -964,11 +983,14 @@ def _skill_choice(
     show_location: bool = False,
 ) -> Choice:
     return Choice(
-        skill.location,
-        skill.name,
+        skill.identity.model_dump_json(),
+        f"{skill.name} ({skill.identity.folder})"
+        if show_location and skill.identity.folder != skill.name
+        else skill.name,
         description=skill.location if show_location else "",
-        trailing=_skill_source_label(skill, theme=theme),
+        trailing=skill.identity.scope if show_location else _skill_source_label(skill, theme=theme),
         enabled_state=skill.enabled,
+        trailing_badge="" if skill.enabled else "Disabled",
     )
 
 
@@ -996,30 +1018,32 @@ def _skill_choices(
     )
 
 
-def _skill_source_choices(policy: SkillPolicyView) -> tuple[Choice, ...]:
+def _skill_source_choices(policy: SkillLoadingView) -> tuple[Choice, ...]:
+    labels = {"agents": "Agents", "ouro": "OURO", "codex": "Codex", "claude": "Claude Code"}
     choices = [
         Choice(
-            "discovery",
-            "Discover skills in folders",
-            enabled_state=policy.enabled,
-            group="GENERAL",
+            f"domain:{key}",
+            labels[key],
+            trailing="On" if enabled else "Off",
+            enabled_state=enabled,
+            group="DOMAINS",
         )
+        for key, enabled in policy.domains.items()
     ]
     choices.extend(
         Choice(
-            source.source_id,
-            source.origin,
-            enabled_state=source.enabled,
-            group=source.scope.upper(),
+            f"granularity:{key}",
+            key.title(),
+            trailing="On" if enabled else "Off",
+            enabled_state=enabled,
+            group="GRANULARITY",
         )
-        for source in policy.sources
+        for key, enabled in policy.granularities.items()
     )
     return tuple(choices)
 
 
 def _skill_management_choices(skill: SkillView) -> tuple[Choice, ...]:
-    if not skill.can_toggle:
-        return ()
     return (
         Choice(
             "disable" if skill.enabled else "enable",

@@ -18,7 +18,7 @@ uv run --frozen python dev/benchmarks/tool_call_pipeline.py --repeat 9 --sizes 4
 
 ## 技能目录与显式选择
 
-`uv run --frozen python -m dev.benchmarks.skill_catalog --packages 18 --plugin --repeat 30` 使用文件会话后端和离线 Provider。每个样本打开管理列表，在新会话发送普通请求，再在同一会话按位置提交两份同名技能。请求计时止于 Provider 收到调用。可选 2 包或 18 包，18 包场景包含重叠来源和 16 KiB 正文。[分阶段实测](../../docs/plans/archive/2026-12-05-skills-refactoring.md)
+`uv run --frozen python -m dev.benchmarks.skill_catalog --packages 18 --plugin --repeat 30` 使用文件会话后端和离线 Provider。每个样本打开管理列表，在新会话发送普通请求，再在同一会话按来源 scope 和包文件夹名提交两份同名技能。请求计时止于 Provider 收到调用。可选 2 包或 18 包，18 包场景包含重叠来源和 16 KiB 正文。[分阶段实测](../../docs/plans/archive/2026-12-05-skills-refactoring.md)
 
 ## 长 Run、慢查询与取消
 

@@ -9,7 +9,7 @@ from typing import Literal, cast, get_args
 from pydantic import Field
 
 from ouro.application.contracts.base import ApplicationStartupReport
-from ouro.application.contracts.configuration import MCPTransportInput, SkillInstallScopeInput
+from ouro.application.contracts.configuration import MCPTransportInput
 from ouro.application.contracts.models import AvailableModel, ModelReasoningState
 from ouro.application.contracts.plugins import PluginCommandExecutionView
 from ouro.application.contracts.sessions import (
@@ -231,27 +231,10 @@ class TuiMCPServerConfiguration:
 
 
 @dataclass(frozen=True)
-class TuiSkillInstallConfiguration:
-    source: str
-    scope: SkillInstallScopeInput
-    selector: str | None = None
-    install_all: bool = False
-    force: bool = False
-    ref: str | None = None
-
-
-@dataclass(frozen=True)
 class TuiPluginInstallConfiguration:
     source: str
     ref: str | None = None
     subdirectory: str | None = None
-
-
-@dataclass(frozen=True)
-class TuiSkillInvocationOption:
-    name: str
-    description: str
-    location: str
 
 
 @dataclass(frozen=True)

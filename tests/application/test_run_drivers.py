@@ -57,7 +57,6 @@ def host(
     content="deployed",
     handler=None,
     usage_service=None,
-    skill_catalog_resolver=None,
 ):
     tools = ToolRegistry()
 
@@ -99,7 +98,6 @@ def host(
         adapter=RuntimeAdapter(provider, ModelMetadata(model_id="faux", provider_id="faux")),
         tools=tools,
         usage_service=usage_service,
-        skill_catalog_resolver=skill_catalog_resolver,
     )
     runtime.bind_extensions(catalog=plugin_runtime)
     return runtime, plugin_runtime, service
@@ -549,10 +547,11 @@ async def test_driver_can_change_unavailable_tool_selection_before_generation(tm
 @pytest.mark.parametrize("store_type", [LocalSessionStore, SQLiteSessionStore])
 @pytest.mark.parametrize("kind", ["python-inprocess", "worker"])
 async def test_programmatic_tool_wait_preserves_driver_provenance_without_model_calls(
-    tmp_path, store_type, kind
+    tmp_path, store_type, kind, monkeypatch
 ):
     from ouro.core.context import ContextBuilder
     from ouro.core.message_frames import project_tool_exchanges
+    from ouro.skills import SkillDirectory
 
     store = store_type(
         tmp_path / "sessions.sqlite3" if store_type is SQLiteSessionStore else tmp_path / "sessions"
@@ -560,12 +559,11 @@ async def test_programmatic_tool_wait_preserves_driver_provenance_without_model_
     store.initialize()
     calls = []
 
-    def reject_skill_scan(workspace):
+    def reject_skill_scan(*args, **kwargs):
         pytest.fail("A tool-only decision scanned the skill directory")
 
-    runtime, plugins, service = host(
-        tmp_path, store, calls, skill_catalog_resolver=reject_skill_scan
-    )
+    monkeypatch.setattr(SkillDirectory, "inspect", reject_skill_scan)
+    runtime, plugins, service = host(tmp_path, store, calls)
     package = plugin_source(tmp_path, kind)
     set_driver_body(
         package,

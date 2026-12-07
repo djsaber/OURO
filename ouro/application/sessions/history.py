@@ -243,11 +243,6 @@ def copy_branch_context(
                     "previous_compaction_id": copied[-1].compaction_id if copied else None,
                     "covered_message_count": endpoint.sequence,
                     "covered_end_message_id": endpoint.message_id,
-                    "retained_skill_message_ids": tuple(
-                        message_id_map[identity]
-                        for identity in compaction.retained_skill_message_ids
-                        if identity in message_id_map
-                    ),
                     "history_boundary_message_id": boundary.message_id,
                     "context_metrics_after": compaction.context_metrics_after
                     if boundary.sequence == placement.sequence

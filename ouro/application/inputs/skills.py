@@ -1,76 +1,107 @@
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Set
 from pathlib import Path
 
-from ouro.core.errors import SkillActivationError, SkillManagementError
-from ouro.core.input_content import InputSkillReference
-from ouro.core.messages import (
-    MessageRecord,
-    ModelMessage,
-    SkillActivationContent,
-)
-from ouro.skills import SkillMetadata, read_skill_document
-from ouro.skills.models import select_skill_by_name
+from ouro.core.errors import SkillActivationError
+from ouro.core.input_content import InputContent, InputSkillReference
+from ouro.core.messages import SkillActivationContent
+from ouro.skills import SkillCatalog, SkillDirectory, SkillMetadata, read_skill_activation
+
+
+def _selected_skill(
+    catalog: SkillCatalog, request: InputSkillReference, *, disabled_scopes: Set[str] = frozenset()
+) -> SkillMetadata:
+    package = request.package
+    if package is not None:
+        target = f"{package.scope}/{package.folder}"
+        matches = [entry for entry in catalog.skills if entry.identity == package]
+    elif request.location is not None:
+        target = request.location
+        # Older Hosts stored the resolved package directory, including for directory links.
+        path = Path(target)
+        matches = [
+            entry
+            for entry in catalog.skills
+            if (document := Path(entry.location)) == path
+            or (document.name == path.name and document.parent.resolve() / document.name == path)
+        ]
+    else:
+        target = request.name
+        matches = [entry for entry in catalog.skills if entry.name == target]
+
+    if package is None and request.location is None:
+        matches = [entry for entry in matches if entry.enabled] or matches
+    if len(matches) > 1:
+        sources = ", ".join(f"{entry.identity.scope}/{entry.identity.folder}" for entry in matches)
+        raise SkillActivationError(
+            "ambiguous_skill", request.name, f"ambiguous skill {target}: {sources}"
+        )
+    if not matches:
+        for issue in catalog.diagnostics:
+            if package is not None:
+                relevant = issue.scope == package.scope and issue.folder in (None, package.folder)
+            else:
+                relevant = request.location is not None and Path(issue.path) == Path(
+                    request.location
+                )
+            if relevant:
+                raise SkillActivationError(
+                    "ambiguous_skill"
+                    if issue.code == "conflicting_package"
+                    else "unloadable_skill",
+                    request.name,
+                    f"{target}: {issue.message} ({issue.path})",
+                )
+        if package is not None and package.scope in disabled_scopes:
+            raise SkillActivationError(
+                "disabled_skill", request.name, f"Skill source is disabled: {target}"
+            )
+        raise SkillActivationError("unknown_skill", request.name, f"Unknown skill: {target}")
+    metadata = matches[0]
+    if not metadata.enabled:
+        raise SkillActivationError("disabled_skill", request.name, f"Skill is disabled: {target}")
+    return metadata
+
+
+def bind_legacy_skill_references(
+    directory: SkillDirectory, workspace: str | None, draft: InputContent
+) -> tuple[InputContent, list[str]]:
+    _, catalog = directory.inspect(workspace, include_disabled=True)
+    references = []
+    problems = []
+    for ref in draft.skills:
+        if ref.package is None:
+            try:
+                entry = _selected_skill(catalog, ref)
+            except SkillActivationError as exc:
+                problems.append(str(exc))
+            else:
+                ref = ref.model_copy(update={"package": entry.identity, "location": None})
+        references.append(ref)
+    return draft.model_copy(update={"skills": tuple(references)}), problems
 
 
 def resolve_user_activation(
-    by_location: Mapping[Path, SkillMetadata], request: InputSkillReference
+    catalog: SkillCatalog, request: InputSkillReference, *, disabled_scopes: Set[str] = frozenset()
 ) -> SkillActivationContent:
-    if request.location is not None:
-        metadata = by_location.get(Path(request.location))
-    else:
-        matches = [skill for skill in by_location.values() if skill.name == request.name]
-        invocable = [skill for skill in matches if skill.user_invocation_error is None]
-        try:
-            metadata = (
-                select_skill_by_name(invocable, request.name)
-                if invocable
-                else next(iter(matches), None)
-            )
-        except SkillManagementError as exc:
-            raise SkillActivationError("ambiguous_skill", request.name, str(exc)) from exc
-    if metadata is None:
-        raise SkillActivationError(
-            "unknown_skill",
-            request.name,
-            f"Unknown skill: {request.location or request.name}",
-        )
-    reason = metadata.user_invocation_error
-    if reason is not None:
-        detail = (
-            "Skill is disabled"
-            if reason == "disabled_skill"
-            else "Skill does not allow explicit user invocation"
-        )
-        raise SkillActivationError(reason, request.name, f"{detail}: {request.name}")
+    metadata = _selected_skill(catalog, request, disabled_scopes=disabled_scopes)
     try:
-        instructions = read_skill_document(metadata)
+        name, instructions = read_skill_activation(metadata)
+        return SkillActivationContent(
+            name=name,
+            original_selection=request if request.package is None or request.name != name else None,
+            package=metadata.identity,
+            text_offset=request.text_offset,
+            order=request.order,
+            source=metadata.source,
+            location=metadata.location,
+            base_directory=str(Path(metadata.location).parent),
+            instructions=instructions,
+        )
     except (OSError, ValueError) as exc:
         raise SkillActivationError(
             "unloadable_skill",
             request.name,
-            f"Could not load skill {request.name}: {exc}",
+            f"Could not load skill {metadata.identity.scope}/{metadata.identity.folder}: {exc}",
         ) from exc
-    return SkillActivationContent(
-        name=metadata.name,
-        text_offset=request.text_offset,
-        order=request.order,
-        source=metadata.source,
-        location=metadata.location,
-        base_directory=str(Path(metadata.location).parent),
-        instructions=instructions,
-    )
-
-
-def compacted_skill_messages(
-    messages: Sequence[MessageRecord],
-) -> list[ModelMessage]:
-    """Render the skill sources fixed by summary activation, without scanning history."""
-    return [
-        ModelMessage.text(
-            role="user",
-            text="".join(skill.render() for skill in message.skill_activations),
-        )
-        for message in messages
-    ]

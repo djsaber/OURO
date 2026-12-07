@@ -3,7 +3,6 @@ from __future__ import annotations
 from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from itertools import islice
-from pathlib import Path
 
 from ouro.application.contracts.execution import HostInputReceipt
 from ouro.application.contracts.sessions import QueuedUserInputView as QueuedUserInputView
@@ -572,16 +571,19 @@ def same_skill_selections(
     accepted: Sequence[SkillActivationContent],
     proposed: Sequence[InputSkillReference | SkillActivationContent],
 ) -> bool:
-    return len(accepted) == len(proposed) and all(
-        saved.text_offset == ref.text_offset
-        and saved.order == ref.order
-        and (
-            Path(saved.location) == Path(ref.location)
-            if ref.location is not None
-            else saved.name == ref.name
-        )
-        for saved, ref in zip(accepted, proposed, strict=True)
-    )
+    if len(accepted) != len(proposed):
+        return False
+    for saved, ref in zip(accepted, proposed, strict=True):
+        if isinstance(ref, SkillActivationContent):
+            ref = ref.original_selection or ref.reference()
+        # Older receipts recorded the resolved document, without the submitted selector.
+        if saved.package is None and ref.package is None and ref.location is None:
+            same_target = saved.name == ref.name
+        else:
+            same_target = (saved.original_selection or saved.reference()).identity == ref.identity
+        if not same_target or (saved.text_offset, saved.order) != (ref.text_offset, ref.order):
+            return False
+    return True
 
 
 def same_input_submission(accepted: InputRecord, proposed: InputRecord) -> bool:

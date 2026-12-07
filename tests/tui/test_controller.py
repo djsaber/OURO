@@ -43,7 +43,6 @@ from ouro.tui.view_models import (
     TuiMCPServerConfiguration,
     TuiPluginInstallConfiguration,
     TuiProviderConfiguration,
-    TuiSkillInstallConfiguration,
     TuiSystemStatus,
     TuiToolExecutionConfiguration,
 )
@@ -119,7 +118,7 @@ def _reasoning_application(tmp_path: Path) -> LocalApplication:
             ),
         ),
         tools=tools,
-        skill_catalog_resolver=SkillDirectory(tmp_path),
+        skill_directory=SkillDirectory(tmp_path),
         default_workspace=tmp_path,
         environment=RuntimeEnvironment.local(tmp_path),
     )
@@ -647,7 +646,7 @@ def _skill_prompt_application(
             ModelMetadata(model_id="skill-prompt", provider_id="faux"),
         ),
         tools=ToolRegistry(),
-        skill_catalog_resolver=SkillDirectory(tmp_path),
+        skill_directory=SkillDirectory(tmp_path),
         default_workspace=Path.cwd(),
         environment=RuntimeEnvironment.local(tmp_path),
     )
@@ -1443,14 +1442,14 @@ async def test_controller_manages_discovered_skill_policy(tmp_path: Path) -> Non
         )
         assert skill.enabled is True
 
-        await controller.set_skill_enabled(skill.location, enabled=False)
+        await controller.set_skill_enabled(skill.identity, enabled=False)
         disabled = next(
             item for item in (await controller.skill_catalog()).skills if item.name == "demo"
         )
         assert disabled.enabled is False
         assert await controller.skill_invocation_options() == ()
 
-        await controller.set_skill_enabled(skill.location, enabled=True)
+        await controller.set_skill_enabled(skill.identity, enabled=True)
         assert [item.name for item in await controller.skill_invocation_options()] == ["demo"]
     finally:
         await controller.close()
@@ -1483,25 +1482,13 @@ async def test_controller_updates_skill_directory_sources_and_live_runtime(
 
     try:
         default_policy = await controller.skill_policy()
-        assert default_policy.enabled is True
-        assert all(source.enabled for source in default_policy.sources)
+        assert all(default_policy.domains.values()) and all(default_policy.granularities.values())
 
-        disabled_codex = await controller.update_skill_discovery(
-            source_updates={"codex.user": False}
-        )
-        assert disabled_codex.disabled_sources == ["codex.user"]
+        disabled_codex = await controller.update_skill_discovery(domains={"codex": False})
+        assert disabled_codex.domains["codex"] is False
         assert [item.name for item in await controller.skill_invocation_options()] == ["ouro-skill"]
 
-        discovery_off = await controller.update_skill_discovery(enabled=False)
-        assert discovery_off.enabled is False
-        assert await controller.skill_invocation_options() == ()
-
-        discovery_on = await controller.update_skill_discovery(enabled=True)
-        assert discovery_on.enabled is True
-        assert discovery_on.disabled_sources == ["codex.user"]
-        assert [item.name for item in await controller.skill_invocation_options()] == ["ouro-skill"]
-
-        await controller.update_skill_discovery(source_updates={"codex.user": True})
+        await controller.update_skill_discovery(domains={"codex": True})
         assert [item.name for item in await controller.skill_invocation_options()] == [
             "codex-skill",
             "ouro-skill",
@@ -1516,7 +1503,7 @@ async def test_controller_skill_catalog_tracks_live_plugin_skills(tmp_path: Path
     config_dir.mkdir()
     config_path = config_dir / "config.json"
     config_path.write_text(
-        json.dumps({"skills": {"enabled": False}}),
+        json.dumps({"skills": {"disabled_granularities": ["global"]}}),
         encoding="utf-8",
     )
     source = tmp_path / "skill-plugin"
@@ -1571,24 +1558,33 @@ async def test_controller_skill_catalog_tracks_live_plugin_skills(tmp_path: Path
         assert (await controller.system_status()).skill_names == ("calendar",)
 
         config = json.loads(config_path.read_text(encoding="utf-8"))
-        config["skills"] = {"paths": [str(Path(plugin_skill.location).parent)]}
+        config["skills"] = {"paths": [str(Path(plugin_skill.location).parent.parent)]}
         config_path.write_text(json.dumps(config), encoding="utf-8")
-        (overlap,) = (await controller.skill_catalog()).skills
-        assert overlap.source == "plugin" and not overlap.can_toggle
-        with pytest.raises(ConfigError, match="managed through its owning plugin"):
-            await controller.set_skill_enabled(overlap.location, enabled=False)
+        overlap = (await controller.skill_catalog()).skills
+        assert len(overlap) == 2 and {item.location for item in overlap} == {plugin_skill.location}
+        assert len({item.identity for item in overlap}) == 2
+        await controller.set_skill_enabled(plugin_skill.identity, enabled=False)
+        assert [
+            (item.source, item.enabled)
+            for item in (await controller.skill_catalog()).skills
+            if item.identity != plugin_skill.identity
+        ] == [("user", True)]
 
         assert (await controller.disable_plugin(installed.plugin_id)).status == "disabled"
         (local,) = (await controller.skill_catalog()).skills
-        assert local.location == plugin_skill.location and local.can_toggle
-        await controller.set_skill_enabled(local.location, enabled=False)
+        assert local.location == plugin_skill.location
+        await controller.set_skill_enabled(local.identity, enabled=False)
         assert (await controller.system_status()).skill_names == ()
     finally:
         await controller.close()
 
 
 @pytest.mark.asyncio
-async def test_workspace_skills_follow_drafts_selected_and_restored_sessions(tmp_path, monkeypatch):
+async def test_workspace_skills_follow_drafts_selected_and_restored_sessions(
+    tmp_path, monkeypatch, capsys
+):
+    from ouro.cli.main import main
+
     home, a, b = (tmp_path / name for name in ("home", "a", "b"))
 
     def write(root, name, label):
@@ -1599,19 +1595,19 @@ async def test_workspace_skills_follow_drafts_selected_and_restored_sessions(tmp
         )
         return str(doc)
 
-    shared = write(home / "skills" / "shared", "shared", "Common instructions")
     a_doc = write(a / ".agents" / "skills" / "review", "review", "Project A")
-    write(b / "incoming" / "review", "review", "Project B")
+    b.mkdir()
     b_doc = str(b / ".ouro" / "skills" / "review" / "SKILL.md")
     plugin_source = (
         Path(__file__).resolve().parents[2] / "examples" / "plugins" / "declarative-skill"
     )
     provider = _SkillPromptCapturingProvider()
 
-    def controller():
-        return TuiController(
-            lambda _: None, lambda _: None, application=_skill_prompt_application(home, provider)
-        )
+    def controller(*, unbound=False):
+        application = _skill_prompt_application(home, provider)
+        if unbound:
+            application.runtime.default_workspace = None
+        return TuiController(lambda _: None, lambda _: None, application=application)
 
     monkeypatch.chdir(a)
     ui = controller()
@@ -1619,13 +1615,37 @@ async def test_workspace_skills_follow_drafts_selected_and_restored_sessions(tmp
     try:
         plugin = await ui.install_plugin(TuiPluginInstallConfiguration(source=str(plugin_source)))
         await ui.enable_plugin(plugin.plugin_id)
-        plugin_doc = next(
-            item.location for item in (await ui.skill_catalog()).skills if item.source == "plugin"
-        )
+        initial = await ui.skill_catalog()
+        user_root = next(Path(root.path) for root in initial.roots if root.scope == "ouro.user")
+        assert user_root == home / "skills"
+        shared = write(user_root / "shared", "shared", "Common instructions")
+        plugin_doc = next(item.location for item in initial.skills if item.source == "plugin")
         common = {shared, plugin_doc}
 
         async def check(ui, doc, *, enabled=True):
             catalog = await ui.skill_catalog()
+            workspace = a if doc == a_doc else b
+            assert (
+                main(
+                    [
+                        "skills",
+                        "roots",
+                        "--workspace",
+                        str(workspace),
+                        "--home",
+                        str(home),
+                        "--json",
+                    ]
+                )
+                == 0
+            )
+            cli_roots = json.loads(capsys.readouterr().out)["roots"]
+            assert {r.scope: r.path for r in catalog.roots if r.source != "plugin"} == {
+                r["scope"]: r["path"] for r in cli_roots
+            }
+            assert next(
+                r for r in catalog.roots if r.scope.startswith("ouro.workspace@")
+            ).path == str(workspace / ".ouro/skills")
             assert {item.location: item.enabled for item in catalog.skills} == {
                 **dict.fromkeys(common, True),
                 doc: enabled,
@@ -1637,11 +1657,39 @@ async def test_workspace_skills_follow_drafts_selected_and_restored_sessions(tmp
         await check(ui, a_doc)
         first = await ui.submit("Review A")
         assert a_doc in provider.system_prompts[-1] and b_doc not in provider.system_prompts[-1]
+        assert (
+            main(
+                [
+                    "config",
+                    "skills",
+                    "--home",
+                    str(home),
+                    "--disable-domain",
+                    "agents",
+                    "--disable-granularity",
+                    "project",
+                    "--json",
+                ]
+            )
+            == 0
+        )
+        capsys.readouterr()
+        assert {s.location for s in await ui.skill_invocation_options()} == common
+        await ui.submit("Check updated loading settings")
+        assert a_doc not in provider.system_prompts[-1]
         await ui.new_session()
         await ui.set_workspace(str(b))
-        await ui.install_skills(
-            TuiSkillInstallConfiguration(source="incoming/review", scope="workspace")
+        project_root = next(
+            Path(root.path)
+            for root in (await ui.skill_catalog()).roots
+            if root.scope.startswith("ouro.workspace@")
         )
+        assert write(project_root / "review", "review", "Project B") == b_doc
+        assert {s.location for s in await ui.skill_invocation_options()} == common
+        assert not next(
+            r for r in (await ui.skill_catalog()).roots if r.path == str(project_root)
+        ).enabled
+        await ui.update_skill_discovery(granularities={"project": True})
         await check(ui, b_doc)
         second = await ui.submit(
             "Review B", skill_invocations=(InputSkillReference(name="review", location=b_doc),)
@@ -1651,9 +1699,33 @@ async def test_workspace_skills_follow_drafts_selected_and_restored_sessions(tmp
         messages = ui._application.runtime.store.load_session(second.session.session_id).messages
         activation = next(msg.skill_activations[0] for msg in messages if msg.skill_activations)
         assert activation.location == b_doc and "Follow Project B." in activation.instructions
-        await ui.set_skill_enabled(b_doc, enabled=False)
+        b_identity = next(
+            s.identity for s in (await ui.skill_catalog()).skills if s.location == b_doc
+        )
+        assert (
+            main(
+                [
+                    "skills",
+                    "disable",
+                    b_identity.folder,
+                    "--scope",
+                    b_identity.scope,
+                    "--home",
+                    str(home),
+                    "--workspace",
+                    str(b),
+                    "--json",
+                ]
+            )
+            == 0
+        )
+        capsys.readouterr()
+        await ui.update_skill_discovery(granularities={"project": False})
+        await ui.update_skill_discovery(granularities={"project": True})
         await check(ui, b_doc, enabled=False)
         await ui.load_session(first.session.session_id)
+        assert {s.location for s in await ui.skill_invocation_options()} == common
+        await ui.update_skill_discovery(domains={"agents": True})
         await check(ui, a_doc)
         await ui.submit(
             "Continue A", skill_invocations=(InputSkillReference(name="review", location=a_doc),)
@@ -1663,9 +1735,13 @@ async def test_workspace_skills_follow_drafts_selected_and_restored_sessions(tmp
         await ui.close()
 
     monkeypatch.chdir(tmp_path)
-    ui = controller()
+    write(tmp_path / ".ouro" / "skills" / "cwd-only", "cwd-only", "Process workspace")
+    ui = controller(unbound=True)
     await ui.start()
     try:
+        assert all(root.source != "workspace" for root in (await ui.skill_catalog()).roots)
+        assert {s.location for s in (await ui.skill_catalog()).skills} == common
+        assert {s.location for s in await ui.skill_invocation_options()} == common
         await ui.load_session(second.session.session_id)
         await check(ui, b_doc, enabled=False)
         await ui.submit("Continue B")
@@ -1673,7 +1749,25 @@ async def test_workspace_skills_follow_drafts_selected_and_restored_sessions(tmp
         assert (
             all(path in prompt for path in common) and a_doc not in prompt and b_doc not in prompt
         )
-        await ui.set_skill_enabled(b_doc, enabled=True)
+        await ui.set_skill_enabled(b_identity, enabled=True)
+        assert (
+            main(
+                [
+                    "skills",
+                    "list",
+                    "--scope",
+                    b_identity.scope,
+                    "--workspace",
+                    str(b),
+                    "--home",
+                    str(home),
+                    "--json",
+                ]
+            )
+            == 0
+        )
+        (shown,) = json.loads(capsys.readouterr().out)["skills"]
+        assert shown["location"] == b_doc and shown["enabled"]
         await ui.submit("Review again")
         assert b_doc in provider.system_prompts[-1] and a_doc not in provider.system_prompts[-1]
     finally:

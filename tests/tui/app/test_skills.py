@@ -1,21 +1,24 @@
 from __future__ import annotations
 
 import asyncio
+import json
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 
 import pytest
 from textual.widgets import Input, OptionList, Static
 
 from ouro.application.contracts.configuration import SkillCatalogView, SkillView
+from ouro.cli.main import main
 from ouro.local_configuration import build_local_configuration
+from ouro.providers.faux import FauxProvider
 from ouro.skills import SkillLoader
 from ouro.tui.app import OuroTuiApp
 from ouro.tui.composer.input import Composer
 from ouro.tui.composer.popup import CommandPopup
-from ouro.tui.features.configuration.skills import SkillInstallScreen
 from ouro.tui.features.configuration.workflows import _skill_choice, _skill_choices
 from ouro.tui.menus.choice import ChoiceScreen
-from ouro.tui.menus.editable import EditableChoiceScreen
 from ouro.tui.view_models import TuiPluginInstallConfiguration
 from tests.tui.app.support import _application, _write_skill_plugin
 from tests.tui.helpers import choose_menu, run_ready_app, wait_for_events
@@ -35,6 +38,7 @@ from tests.tui.helpers import wait_until as _wait_until
 def test_plugin_skill_choice_links_to_its_source(owner, label) -> None:
     choice = _skill_choice(
         SkillView(
+            identity={"scope": "plugin:calendar", "folder": "calendar"},
             name="calendar",
             description="Manage calendars.",
             location="C:/plugins/calendar/SKILL.md",
@@ -52,6 +56,7 @@ def test_plugin_skill_choice_links_to_its_source(owner, label) -> None:
 def test_skill_catalog_sorts_by_source_without_groups_or_status_labels() -> None:
     def skill(name: str, origin: str, source: str = "user", **kwargs) -> SkillView:
         return SkillView(
+            identity={"scope": origin, "folder": name},
             name=name,
             description="",
             location=f"/{name}/SKILL.md",
@@ -117,113 +122,98 @@ async def test_skill_actions_open_skill_catalog(
 
 
 @pytest.mark.asyncio
-async def test_skill_directory_sources_use_shared_menu_and_persist_toggles(tmp_path: Path) -> None:
-    skill_dir = tmp_path / "skills" / "demo"
-    skill_dir.mkdir(parents=True)
-    (skill_dir / "SKILL.md").write_text(
-        "---\nname: demo\ndescription: Demo skill.\n---\n",
-        encoding="utf-8",
-    )
-    app = OuroTuiApp(home=tmp_path, application=_application(tmp_path))
+async def test_skill_sources_has_only_loading_switches_and_preserves_package_preferences(
+    tmp_path, monkeypatch
+):
+    docs = {}
+    for name, root in (("demo", tmp_path), ("muted", tmp_path), ("project", tmp_path / ".agents")):
+        doc = root / "skills" / name / "SKILL.md"
+        doc.parent.mkdir(parents=True)
+        doc.write_text(f"---\nname: {name}\ndescription: {name} skill.\n---\n", encoding="utf-8")
+        docs[name] = str(doc)
+    broken = tmp_path / "skills/broken/SKILL.md"
+    broken.parent.mkdir()
+    broken.write_text("missing frontmatter", encoding="utf-8")
+    management = build_local_configuration(tmp_path).skills
+    muted = next(s for s in management.catalog().skills if s.name == "muted")
+    management.set_enabled(muted.identity, enabled=False)
 
+    prompts = []
+    stream = FauxProvider.stream
+
+    async def capture(provider, **request):
+        prompts.append(request["system_prompt"])
+        async for event in stream(provider, **request):
+            yield event
+
+    monkeypatch.setattr(FauxProvider, "stream", capture)
+    app = OuroTuiApp(home=tmp_path, application=_application(tmp_path))
     async with run_ready_app(app, size=(100, 34)) as pilot:
-        await pilot.pause()
+        controller = app._controller
+        await controller.set_workspace(str(tmp_path))
+
+        async def check_visibility(*names):
+            visible = {docs[name] for name in names}
+            assert {s.location for s in await controller.skill_invocation_options()} == visible
+            requests = len(prompts)
+            await controller.submit("List available skills")
+            assert len(prompts) > requests
+            assert {doc for doc in docs.values() if doc in prompts[-1]} == visible
+
+        await check_visibility("demo", "project")
         await pilot.press("ctrl+p")
         await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
-        action_screen = app.screen
-        action_screen.query_one("#choice-filter", Input).value = "Skill sources"
-        await pilot.pause()
-        await pilot.press("enter")
-        await _wait_for_screen(app, ChoiceScreen, title="SKILL SOURCES")
-
-        assert app.screen is action_screen
-        assert [choice.value for choice in action_screen._choices] == [
-            "discovery",
-            "agents.user",
-            "claude.user",
-            "copilot.user",
-            "codex.user",
-            "ouro.user",
-            "agents.workspace",
-            "claude.workspace",
-            "github.workspace",
-            "codex.workspace",
-            "ouro.workspace",
+        menu = app.screen
+        await choose_menu(pilot, "Skill sources", title="SKILL SOURCES")
+        assert app.screen is menu
+        assert [(c.label, c.group) for c in menu._choices] == [
+            ("Agents", "DOMAINS"),
+            ("OURO", "DOMAINS"),
+            ("Codex", "DOMAINS"),
+            ("Claude Code", "DOMAINS"),
+            ("Global", "GRANULARITY"),
+            ("Project", "GRANULARITY"),
         ]
-        assert [choice.group for choice in action_screen._choices] == [
-            "GENERAL",
-            *("USER",) * 5,
-            *("WORKSPACE",) * 5,
-        ]
-        assert [choice.label for choice in action_screen._choices[1:]] == [
-            "agents",
-            "claude",
-            "copilot",
-            "codex",
-            "ouro",
-            "agents",
-            "claude",
-            "github",
-            "codex",
-            "ouro",
-        ]
-        assert all(choice.enabled_state is True for choice in action_screen._choices)
-        assert "plugin" not in {choice.value for choice in action_screen._choices}
+        assert all(choice.enabled_state for choice in menu._choices)
+        assert not menu.query_one("#choice-filter", Input).display
 
-        assert not action_screen.query_one("#choice-filter", Input).display
-        assert "Enter toggle" in action_screen.query_one("#choice-hint", Static).render().plain
-        options = action_screen.query_one(OptionList)
-        options.highlighted = options.get_option_index("ouro.user")
-        await pilot.pause()
-        await pilot.press("enter")
-        await _wait_until(
-            lambda: (
-                next(
-                    choice for choice in action_screen._choices if choice.value == "ouro.user"
-                ).enabled_state
-                is False
-            ),
-            pilot,
-            description="skill source update",
-        )
+        async def toggle(key, enabled):
+            options = menu.query_one(OptionList)
+            options.highlighted = options.get_option_index(key)
+            await pilot.pause()
+            await pilot.press("enter")
+            await _wait_until(
+                lambda: any(c.value == key and c.enabled_state is enabled for c in menu._choices),
+                pilot,
+                description=f"set {key} to {enabled}",
+            )
 
-        policy = build_local_configuration(tmp_path).skill_discovery()
-        assert policy.disabled_sources == ["ouro.user"]
-        assert await app._controller.skill_invocation_options() == ()
+        await toggle("domain:ouro", False)
+        await check_visibility("project")
+        await toggle("granularity:global", False)
+        await toggle("domain:ouro", True)
+        await check_visibility("project")
+        await toggle("granularity:global", True)
+        await check_visibility("demo", "project")
+        assert management.config.discovery().disabled_packages == {muted.identity}
+        await pilot.press("escape", "escape", "ctrl+s")
+        await _wait_for_screen(app, ChoiceScreen, title="SKILLS")
         assert (
-            next(
-                choice for choice in action_screen._choices if choice.value == "ouro.user"
-            ).enabled_state
-            is False
+            next(c for c in app.screen._choices if c.label == "muted").trailing_badge == "Disabled"
         )
-
-        options.highlighted = options.get_option_index("discovery")
-        await pilot.pause()
-        await pilot.press("enter")
+        assert next(c for c in app.screen._choices if c.label == str(broken)).disabled
+        await pilot.press("escape", "@", *"skill", "enter")
         await _wait_until(
-            lambda: (
-                next(
-                    choice for choice in action_screen._choices if choice.value == "discovery"
-                ).enabled_state
-                is False
-            ),
-            pilot,
-            description="skill discovery update",
+            lambda: bool(app._skill_picker.options), pilot, description="@skill options"
         )
-
-        policy = build_local_configuration(tmp_path).skill_discovery()
-        assert policy.enabled is False
-        assert policy.disabled_sources == ["ouro.user"]
-        assert (
-            next(
-                choice for choice in action_screen._choices if choice.value == "discovery"
-            ).enabled_state
-            is False
-        )
+        assert {s.location for s in app._skill_picker.options.values()} == {
+            docs["demo"],
+            docs["project"],
+        }
 
 
 @pytest.mark.asyncio
-async def test_skill_menu_opens_live_plugin_details(
+async def test_skill_menu_toggles_plugin_package(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     source = tmp_path / "skill-plugin"
@@ -241,12 +231,12 @@ async def test_skill_menu_opens_live_plugin_details(
         load_catalog = app._controller.skill_catalog
         reads = 0
 
-        async def held_catalog() -> SkillCatalogView:
+        async def held_catalog(scope=None) -> SkillCatalogView:
             nonlocal reads
             reads += 1
             catalog_started.set()
             await release_catalog.wait()
-            return await load_catalog()
+            return await load_catalog(scope)
 
         monkeypatch.setattr(app._controller, "skill_catalog", held_catalog)
         await pilot.press("ctrl+p")
@@ -266,31 +256,30 @@ async def test_skill_menu_opens_live_plugin_details(
         assert app.screen._choices[0].disabled is False
         assert app.screen._choices[0].trailing == "TUI Skill • plugin"
         await pilot.press("enter")
-        await _wait_for_screen(app, ChoiceScreen, title="PLUGIN • TUI Skill")
+        await _wait_for_screen(app, ChoiceScreen, title="SKILL • calendar")
         assert reads == 1
-        assert any(c.value == "contribution:skills:calendar" for c in app.screen._choices)
         await choose_menu(pilot, "Disable")
         await _wait_until(
             lambda: any(c.value == "enable" for c in app.screen._choices),
             pilot,
-            description="plugin disabled from skills",
+            description="plugin package disabled",
         )
         await pilot.press("escape")
         await _wait_for_screen(app, ChoiceScreen, title="SKILLS")
         await _wait_until(
-            lambda: not any(c.label == "calendar" for c in app.screen._choices),
+            lambda: any(c.label == "calendar" and not c.enabled_state for c in app.screen._choices),
             pilot,
-            description="plugin contributions removed from skill catalog",
+            description="disabled package remains manageable",
         )
 
 
-async def test_runtime_only_skill_opens_details_without_a_configuration_action(tmp_path):
+async def test_embedded_skill_can_be_disabled_from_its_details(tmp_path):
     directory = tmp_path / "external"
     directory.mkdir()
     manifest = directory / "SKILL.md"
     manifest.write_text("---\nname: review\ndescription: Runtime review.\n---\n", encoding="utf-8")
     application = _application(
-        tmp_path / "home", skills=tuple(SkillLoader(directory).load_metadata())
+        tmp_path / "home", skills=tuple(SkillLoader(directory.parent).load_metadata())
     )
     app = OuroTuiApp(application=application)
     async with run_ready_app(app) as pilot:
@@ -298,7 +287,13 @@ async def test_runtime_only_skill_opens_details_without_a_configuration_action(t
         await _wait_for_screen(app, ChoiceScreen, title="SKILLS")
         await choose_menu(pilot, "review", title="SKILL • review")
         assert str(manifest) in app.screen.query_one("#choice-description", Static).render().plain
-        assert not app.screen._choices
+        await choose_menu(pilot, "Disable")
+        await _wait_until(
+            lambda: any(c.value == "enable" for c in app.screen._choices),
+            pilot,
+            description="embedded package disabled",
+        )
+        assert not await app._controller.skill_invocation_options()
 
 
 @pytest.mark.asyncio
@@ -320,7 +315,11 @@ async def test_skill_disable_action_is_owned_by_skill_submenu(tmp_path: Path) ->
         await pilot.press("ctrl+s")
         await _wait_for_screen(app, ChoiceScreen, title="SKILLS")
         options = app.screen.query_one("#choice-list", OptionList)
-        options.highlighted = options.get_option_index(str(skill_dir / "SKILL.md"))
+        assert {c.label for c in app.screen._choices} == {"demo", "demo (another-demo)"}
+        target = next(
+            c for c in app.screen._choices if c.description == str(skill_dir / "SKILL.md")
+        )
+        options.highlighted = options.get_option_index(target.value)
         await pilot.press("enter")
         await _wait_for_screen(app, ChoiceScreen, title="SKILL • demo")
 
@@ -347,15 +346,19 @@ async def test_skill_disable_action_is_owned_by_skill_submenu(tmp_path: Path) ->
         await pilot.press("escape")
         await pilot.pause()
         assert (
-            next(
-                choice
-                for choice in app.screen._choices
-                if choice.value == str(skill_dir / "SKILL.md")
-            ).trailing
-            == "ouro • user"
+            next(choice for choice in app.screen._choices if choice.value == target.value).trailing
+            == "ouro.user"
         )
-        disabled = next(c for c in app.screen._choices if c.value == str(skill_dir / "SKILL.md"))
-        assert not disabled.disabled
+        disabled = next(c for c in app.screen._choices if c.value == target.value)
+        assert disabled.trailing_badge == "Disabled" and not disabled.disabled
+        with redirect_stdout(StringIO()) as output:
+            assert main(["skills", "list", "--home", str(tmp_path), "--json"]) == 0
+        assert {
+            s["identity"]["folder"]: s["enabled"] for s in json.loads(output.getvalue())["skills"]
+        } == {
+            "demo": False,
+            "another-demo": True,
+        }
         await pilot.press("enter")
         await _wait_for_screen(app, ChoiceScreen, title="SKILL • demo")
         await choose_menu(pilot, "Enable")
@@ -373,54 +376,30 @@ async def test_skill_disable_action_is_owned_by_skill_submenu(tmp_path: Path) ->
         await pilot.press("escape")
         await pilot.pause()
         assert (
-            next(
-                choice
-                for choice in app.screen._choices
-                if choice.value == str(skill_dir / "SKILL.md")
-            ).trailing
-            == "ouro • user"
+            next(choice for choice in app.screen._choices if choice.value == target.value).trailing
+            == "ouro.user"
         )
         await pilot.press("escape")
 
-
-@pytest.mark.asyncio
-async def test_skill_install_uses_shared_grouped_inline_menu(tmp_path: Path) -> None:
-    app = OuroTuiApp(application=_application(tmp_path))
-    results = []
-
-    async with run_ready_app(app, size=(80, 24)) as pilot:
-        await pilot.pause()
-        screen = SkillInstallScreen()
-        app.push_screen(screen, callback=results.append)
-        await pilot.pause()
-
-        assert isinstance(screen, EditableChoiceScreen)
-        assert [choice.group for choice in screen._choices] == [
-            *("OPTIONS",) * 6,
-            "ACTIONS",
+        # A CLI change is picked up by the next management query and the actual composer menu.
+        with redirect_stdout(StringIO()) as output:
+            assert (
+                main(["skills", "disable", "another-demo", "--home", str(tmp_path), "--json"]) == 0
+            )
+        assert json.loads(output.getvalue())["skills"][0]["enabled"] is False
+        await pilot.press("ctrl+s")
+        await _wait_for_screen(app, ChoiceScreen, title="SKILLS")
+        assert {c.description: c.trailing_badge for c in app.screen._choices} == {
+            str(peer): "Disabled",
+            str(skill_dir / "SKILL.md"): "",
+        }
+        await pilot.press("escape", "@", *"skill", "enter")
+        await _wait_until(
+            lambda: bool(app._skill_picker.options), pilot, description="@skill options"
+        )
+        assert [s.location for s in app._skill_picker.options.values()] == [
+            str(skill_dir / "SKILL.md")
         ]
-        install = next(choice for choice in screen._choices if choice.value == "skill-install")
-        assert install.disabled is True
-        assert install.trailing == "Source is required"
-
-        screen._refresh("skill-source")
-        await pilot.press("enter")
-        await pilot.pause()
-        assert screen._editor_placeholder() == "Local path or github:owner/repo"
-        await pilot.press("escape")
-
-        screen._values["skill-source"] = "github:openai/example"
-        screen._refresh("skill-scope")
-        await pilot.press("enter")
-        await pilot.pause()
-        assert screen._values["skill-scope"] == "workspace"
-
-        screen._refresh("skill-install")
-        await pilot.press("enter")
-        await pilot.pause()
-        assert len(results) == 1
-        assert results[0].source == "github:openai/example"
-        assert results[0].scope == "workspace"
 
 
 @pytest.mark.asyncio
@@ -459,8 +438,10 @@ Review the requested code carefully.
         assert popup.argument_command is not None
         assert popup.argument_command.name == "@skill"
         assert popup.selected_argument is not None
-        assert [item.value for item in app._skill_picker.options] == [str(skill_root / "SKILL.md")]
-        assert popup.selected_argument.value == str(skill_root / "SKILL.md")
+        assert {item.location for item in app._skill_picker.options.values()} == {
+            str(skill_root / "SKILL.md"),
+            str(model_only),
+        }
 
         await pilot.press("enter")
         await pilot.pause()

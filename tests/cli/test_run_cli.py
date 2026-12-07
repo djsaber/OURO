@@ -642,7 +642,18 @@ def test_skills_commands_list_show_roots_and_prompt(
     assert [skill["name"] for skill in list_payload["skills"]] == ["pdf", "xlsx"]
     assert {root["source"] for root in list_payload["roots"]} == {"user", "workspace"}
 
-    show_code = main(["skills", "show", "xlsx", "--home", str(home), "--json"])
+    show_code = main(
+        [
+            "skills",
+            "show",
+            "xlsx",
+            "--scope",
+            next(s["identity"]["scope"] for s in list_payload["skills"] if s["name"] == "xlsx"),
+            "--home",
+            str(home),
+            "--json",
+        ]
+    )
     show_payload = json.loads(capsys.readouterr().out)
 
     assert show_code == 0
@@ -672,7 +683,7 @@ def test_skills_show_reports_missing_skill(tmp_path, capsys) -> None:
 
     assert code == 1
     assert payload["status"] == "failed"
-    assert payload["error"] == "skill not found: missing"
+    assert payload["error"] == "skill not found: ouro.user/missing"
 
 
 def test_run_json_reports_provider_config_error(tmp_path, capsys) -> None:

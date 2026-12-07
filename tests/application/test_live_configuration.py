@@ -39,7 +39,7 @@ async def test_configuration_compensates_failed_activation_without_a_host(
         configuration,
         mcp_edit_lock=asyncio.Lock(),
         reconcile_mcp=reconcile,
-        published_skills=AsyncMock(return_value=()),
+        skill_management=AsyncMock(return_value=()),
     )
 
     with pytest.raises(RuntimeError, match="activation failed"):
@@ -84,7 +84,7 @@ async def test_failed_mcp_activation_preserves_another_writers_save(
         configuration,
         mcp_edit_lock=asyncio.Lock(),
         reconcile_mcp=reconcile,
-        published_skills=AsyncMock(),
+        skill_management=AsyncMock(),
     )
     saving = asyncio.create_task(
         service.save_mcp_configuration(
@@ -158,19 +158,45 @@ async def test_live_mcp_edits_settle_with_their_runtime(tmp_path, monkeypatch, c
         await app.close()
 
 
+async def test_skill_source_settings_do_not_enumerate_packages_or_activate_plugins(
+    tmp_path, monkeypatch
+):
+    from ouro.skills import SkillLoader
+
+    write_echo_skill(tmp_path / "skills")
+    config = build_local_configuration(tmp_path)
+    async with LocalApplication.build(tmp_path) as app:
+        changes = app.configuration_changes(config)
+        with monkeypatch.context() as patch:
+            patch.setattr(
+                SkillLoader, "document_paths", Mock(side_effect=AssertionError("unexpected scan"))
+            )
+            patch.setattr(
+                type(app.runtime._host.catalog),
+                "synchronize",
+                AsyncMock(side_effect=AssertionError("unexpected plugin activation")),
+            )
+            assert (await changes.update_skill_discovery()).domains["ouro"]
+            assert not (await changes.update_skill_discovery(domains={"ouro": False})).domains[
+                "ouro"
+            ]
+        assert not await app.available_skills()
+
+
 async def test_live_skill_catalog_uses_the_selected_workspace(tmp_path, monkeypatch):
     workspace, home = tmp_path / "workspace", tmp_path / "home"
     write_echo_skill(workspace / ".agents" / "skills")
     monkeypatch.chdir(workspace)
     config = build_local_configuration(home)
-    config.set_skill_enabled("echo", enabled=False)
+    identity = config.skills.catalog().skills[0].identity
+    config.skills.set_enabled(identity, enabled=False)
     async with LocalApplication.build(home) as app:
         monkeypatch.chdir(tmp_path)
         await app.configuration_changes(config, workspace=str(workspace)).set_skill_enabled(
-            str(workspace / ".agents" / "skills" / "echo" / "SKILL.md"), enabled=True
+            identity, enabled=True
         )
 
-        assert [entry.name for entry in config.skill_catalog().skills] == ["echo"]
+        assert [entry.name for entry in config.skills.catalog().skills] == ["echo"]
         assert "echo" in {entry.name for entry in await app.available_skills(str(workspace))}
 
 
@@ -182,7 +208,7 @@ async def test_compaction_adapter_failure_preserves_persisted_configuration(tmp_
         configuration,
         mcp_edit_lock=asyncio.Lock(),
         reconcile_mcp=AsyncMock(),
-        published_skills=AsyncMock(return_value=()),
+        skill_management=AsyncMock(return_value=()),
     )
     model = available_model(ModelMetadata(model_id="summary", provider_id="faux"))
     models = Mock(spec=RuntimeAdapterCatalog)

@@ -3,9 +3,9 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import partial
-from pathlib import Path
 from typing import Any, Protocol
 
+from ouro.core.plugin_contracts import PluginSkillPackage
 from ouro.plugins.catalog import bindings
 from ouro.plugins.catalog.gates import GenerationGate
 from ouro.plugins.contributions import preparation_rules as prepare
@@ -34,7 +34,6 @@ from ouro.plugins.manifest import PluginCapability
 from ouro.plugins.providers import adapt_provider
 from ouro.plugins.run_drivers import adapt_run_driver
 from ouro.plugins.worker import adapters as worker_adapters
-from ouro.skills.models import SkillMetadata, skills_by_location
 
 
 class _Registry[T](Protocol):
@@ -56,12 +55,12 @@ def register[T](bind: Callable[[T, GenerationGate], T]) -> Projection[_Registry[
 
 
 def publish_skills(
-    target: dict[Path, SkillMetadata],
+    target: list[PluginSkillPackage],
     owner: str,
-    items: tuple[SkillMetadata, ...],
+    items: tuple[PluginSkillPackage, ...],
     gate: GenerationGate,
 ) -> None:
-    target.update(skills_by_location(items))
+    target.extend(items)
 
 
 class SDKContributionAdapter(Protocol):

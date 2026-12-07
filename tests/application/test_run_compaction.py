@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from ouro.application.runtime.service import RuntimeService
@@ -20,9 +22,11 @@ from ouro.providers.anthropic_messages.codec import messages_to_anthropic_messag
 from ouro.providers.openai_chat_completions.codec import messages_to_chat_completions
 from ouro.providers.openai_responses.codec import responses_input
 from ouro.sessions.backends.files.store import LocalSessionStore
-from ouro.skills import SkillLoader
+from ouro.sessions.backends.sqlite.store import SQLiteSessionStore
+from ouro.skills import SkillDirectory
 from ouro.tools import Tool, ToolDefinition, ToolRegistry, ToolResult
 from tests.event_capture import recorded_events
+from tests.session_storage import session_connection
 
 
 class ToolLoopProvider:
@@ -63,9 +67,19 @@ class RecordingSummary:
         return CompactionArtifact(summary=f"Progress summary {len(self.requests)}")
 
 
-@pytest.mark.parametrize("skill_count", [0, 2])
-@pytest.mark.parametrize("restart", [False, True])
-async def test_long_run_compacts_between_tool_rounds_and_continues(tmp_path, skill_count, restart):
+@pytest.mark.parametrize(
+    ("skill_count", "restart", "store_type"),
+    [
+        (0, False, LocalSessionStore),
+        (0, True, LocalSessionStore),
+        (2, False, LocalSessionStore),
+        (2, True, LocalSessionStore),
+        (2, True, SQLiteSessionStore),
+    ],
+)
+async def test_long_run_compacts_between_tool_rounds_and_continues(
+    tmp_path, skill_count, restart, store_type
+):
     skill_documents = []
     for index in range(skill_count):
         root = tmp_path / "skills" / f"skill-{index}"
@@ -77,7 +91,6 @@ async def test_long_run_compacts_between_tool_rounds_and_continues(tmp_path, ski
             encoding="utf-8",
         )
         skill_documents.append(document)
-    skills = SkillLoader(tmp_path / "skills").load_metadata() if skill_count else ()
     providers = []
     strategy = RecordingSummary()
     strategies = CompactionStrategyRegistry()
@@ -104,14 +117,15 @@ async def test_long_run_compacts_between_tool_rounds_and_continues(tmp_path, ski
             handler=read_chunk,
         )
     )
-    store = LocalSessionStore(tmp_path / "sessions")
+    database = tmp_path / ("sessions" if store_type is LocalSessionStore else "sessions.db")
+    store = store_type(database)
     store.initialize()
 
     def create_runtime(*, pause=False):
         provider = ToolLoopProvider(rounds=10)
         providers.append(provider)
         return RuntimeService(
-            store=LocalSessionStore(tmp_path / "sessions"),
+            store=store_type(database),
             adapter=RuntimeAdapter(
                 provider,
                 ModelMetadata(
@@ -122,7 +136,7 @@ async def test_long_run_compacts_between_tool_rounds_and_continues(tmp_path, ski
                 ),
             ),
             tools=tools,
-            skills=skills,
+            skill_directory=SkillDirectory(tmp_path),
             system_prompt="Keep the base system instructions.",
             additional_system_prompt="Keep the supplementary instructions.",
             run_budget=RunBudgetPolicy(max_model_rounds=6) if pause else RunBudgetPolicy(),
@@ -147,6 +161,19 @@ async def test_long_run_compacts_between_tool_rounds_and_continues(tmp_path, ski
             assert strategy.requests
             run_id = result.run.run_id
             await runtime.close()
+            if skill_documents:
+                saved = store.load_active_compaction(result.session.session_id)
+                assert "retained_skill_message_ids" not in saved.model_dump()
+                first_input = strategy.requests[0].messages[0]
+                assert first_input.skill_activations
+                legacy = saved.model_dump(mode="json") | {
+                    "retained_skill_message_ids": [first_input.message_id]
+                }
+                with session_connection(store, result.session.session_id) as db:
+                    db.execute(
+                        "UPDATE compactions SET payload = ? WHERE compaction_id = ?",
+                        (json.dumps(legacy), saved.compaction_id),
+                    )
             store.save_run(
                 result.run.model_copy(
                     update={"metadata": {**result.run.metadata, "run_budget": {}}}
@@ -162,13 +189,16 @@ async def test_long_run_compacts_between_tool_rounds_and_continues(tmp_path, ski
         assert result.final_text == "finished"
         assert executed == [f"read_{index}" for index in range(1, 11)]
         assert len(calls) == 11
-        assert len(set(system_prompts)) == 1
+        for index in range(skill_count):
+            name = f"<name>skill-{index}</name>"
+            assert name in system_prompts[0]
+            assert all(name not in prompt for prompt in system_prompts[1:])
+            assert all(name not in request.agent_system_prompt for request in strategy.requests)
         for instruction in (
             "Keep the base system instructions.",
             "Keep the supplementary instructions.",
-            *(f"<name>skill-{index}</name>" for index in range(skill_count)),
         ):
-            assert instruction in system_prompts[-1]
+            assert all(instruction in prompt for prompt in system_prompts)
             assert all(instruction in request.agent_system_prompt for request in strategy.requests)
             assert all(
                 instruction not in message.text_content
@@ -205,7 +235,12 @@ async def test_long_run_compacts_between_tool_rounds_and_continues(tmp_path, ski
         for messages in calls:
             for index in range(skill_count):
                 instructions = f"Keep the exact active instruction {index}."
-                assert sum(message.text_content.count(instructions) for message in messages) == 1
+                summarized = any(
+                    m.text_content.startswith("<conversation-summary>") for m in messages
+                )
+                assert sum(m.text_content.count(instructions) for m in messages) == int(
+                    not summarized
+                )
                 assert all(
                     message.role == "user"
                     for message in messages
@@ -236,6 +271,7 @@ async def test_long_run_compacts_between_tool_rounds_and_continues(tmp_path, ski
         await runtime.run("A separate task", session_id=result.session.session_id)
         calls.extend(providers[-1].calls)
         system_prompts.extend(providers[-1].system_prompts)
+        assert len(set(system_prompts[1:] if skill_count else system_prompts)) == 1
         _assert_compaction_prefixes(calls, system_prompts)
     finally:
         await runtime.close()
@@ -271,10 +307,7 @@ def _assert_compaction_prefixes(calls, system_prompts):
         for system, _ in views:
             assert system == system_prompt
         if previous is not None and summary == previous_summary:
-            for (old_system, old_messages), (system, new_messages) in zip(
-                previous, views, strict=True
-            ):
-                assert system == old_system
+            for (_, old_messages), (_, new_messages) in zip(previous, views, strict=True):
                 assert new_messages[: len(old_messages)] == old_messages
         previous = views
         previous_summary = summary

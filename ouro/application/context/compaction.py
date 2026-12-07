@@ -358,13 +358,6 @@ class ContextCompactionService:
                 raise CompactionError("compaction strategy returned an empty summary")
             newly_covered = len(plan.messages_to_compact)
             covered_end = covered_count + newly_covered
-            skill_sources = []
-            if active is not None:
-                for identity in active.retained_skill_message_ids:
-                    skill_sources.append(
-                        await run_blocking(self.store.load_message, session.session_id, identity)
-                    )
-            skill_sources.extend(messages[:newly_covered])
             record = CompactionRecord(
                 compaction_id=compaction_id,
                 session_id=session.session_id,
@@ -375,13 +368,6 @@ class ContextCompactionService:
                 summary=summary,
                 covered_message_count=covered_end,
                 covered_end_message_id=messages[newly_covered - 1].message_id,
-                retained_skill_message_ids=tuple(
-                    message.message_id
-                    for message in skill_sources
-                    if message.run_id is not None
-                    and message.run_id == messages[-1].run_id
-                    and message.skill_activations
-                ),
                 history_boundary_message_id=messages[-1].message_id,
                 model_provider=str(artifact.metadata.get("model_provider") or "") or None,
                 model_endpoint_id=(str(artifact.metadata.get("model_endpoint_id") or "") or None),

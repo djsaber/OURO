@@ -24,6 +24,7 @@
 
 ## 架构与契约
 
+- [Skill 系统设计](design/skill-system.md)说明用户如何管理技能包，以及模型和显式引用何时读取技能。
 - [架构总览](architecture/README.md)：包职责、调用链、状态与资源所有权。
 - [代码组织与扩展边界](architecture/code-organization.md)：应用能力、Host、协议和插件宿主的模块归属。
 - [会话连续性与动态环境](architecture/session-continuity.md)：可信事实、当前能力、局部操作承诺与环境生效边界。

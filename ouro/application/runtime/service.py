@@ -77,7 +77,6 @@ from ouro.application.runtime.environment import RuntimeEnvironment
 from ouro.application.runtime.resources import (
     RuntimeHostBindings,
     RuntimeRegistries,
-    SkillCatalogResolver,
 )
 from ouro.application.sessions.editing import continuable_run
 from ouro.application.sessions.recovery import SessionRecoveryService
@@ -164,7 +163,7 @@ from ouro.core.turn_policies import (
     TurnPolicyRegistry,
 )
 from ouro.prompts import DEFAULT_SYSTEM_PROMPT, render_agent_skills_prompt
-from ouro.skills import SkillMetadata
+from ouro.skills import SkillDirectory, SkillMetadata
 from ouro.tools import ToolRegistry
 
 if TYPE_CHECKING:
@@ -214,8 +213,7 @@ class RuntimeService:
         tool_policies: ToolPolicyRegistry | None = None,
         turn_policies: TurnPolicyRegistry | None = None,
         queued_input_config: QueuedInputConfig | None = None,
-        skills: tuple[SkillMetadata, ...] = (),
-        skill_catalog_resolver: SkillCatalogResolver | None = None,
+        skill_directory: SkillDirectory | None = None,
         resources: ResourceService | None = None,
         usage_service: UsageService | None = None,
         default_workspace: str | Path | None = None,
@@ -346,7 +344,9 @@ class RuntimeService:
         )
         self.run_ownership = RunExecutionOwnership(store)
         self._host = RuntimeHostBindings(
-            skill_source=skill_catalog_resolver if skill_catalog_resolver is not None else skills
+            skill_directory=skill_directory
+            or SkillDirectory(self.environment.home, include_defaults=False),
+            include_plugin_skills=skill_directory is None or skill_directory.include_defaults,
         )
         self.driver_execution = RunDriverExecution(
             host=self._host,
@@ -511,6 +511,7 @@ class RuntimeService:
         catalog: RuntimeExtensions | None = None,
         agent_definitions: AgentDefinitionService | None = None,
         agent_controls: AgentService | None = None,
+        home: Path | None = None,
     ) -> None:
         """Bind one complete Host extension assembly before executing Runs."""
 
@@ -524,6 +525,8 @@ class RuntimeService:
             raise ValueError("runtime extension binding cannot be empty")
         if agent_controls is not None and agent_definitions is None:
             raise ValueError("Agent controls require the matching AgentDefinition service")
+        if self._host.skill_directory.home is None and home is not None:
+            self._host.skill_directory = replace(self._host.skill_directory, home=home)
         self._host.catalog = catalog
         self._host.agent_definitions = agent_definitions
         self._host.agents = agent_controls
@@ -811,21 +814,19 @@ class RuntimeService:
         finally:
             lease.close()
 
-    @property
-    def skill_source(self) -> SkillCatalogResolver | tuple[SkillMetadata, ...]:
-        return self._host.skill_source
-
-    async def published_plugin_skills(self) -> tuple[SkillMetadata, ...]:
+    async def current_skill_directory(self, *, include_plugins: bool = True) -> SkillDirectory:
         extensions = self._host.catalog
-        if extensions is None:
-            return ()
-        await extensions.synchronize()
-        return extensions.catalog().skills
+        if include_plugins and extensions is not None and self._host.include_plugin_skills:
+            await extensions.synchronize()
+            packages = extensions.catalog().skills
+        else:
+            packages = ()
+        return self._host.bound_skill_directory(packages)
 
     async def available_skills(self, workspace: str | None = None) -> tuple[SkillMetadata, ...]:
-        plugins = await self.published_plugin_skills()
-        entries = await run_blocking(self._host.skill_entries, workspace, plugins)
-        return tuple(sorted(entries.values(), key=lambda entry: entry.name))
+        directory = await self.current_skill_directory()
+        _, catalog = await run_blocking(directory.inspect, workspace, include_disabled=False)
+        return tuple(catalog.skills)
 
     def pending_user_inputs(self, session_id: str) -> tuple[QueuedUserInputView, ...]:
         """Return direct user inputs queued for this Session."""
@@ -2483,10 +2484,10 @@ class RuntimeService:
     async def _prompt_for_run(self, run: RunRecord, workspace: str | None) -> PromptContext:
         personal = await self.context_preparation.personal_prompt(run)
         snapshot = self.driver_execution.snapshot_for_run(run.run_id)
-        entries = await run_blocking(
-            self._host.skill_entries, workspace, snapshot.skills if snapshot is not None else ()
+        _, catalog = await run_blocking(
+            self._host.skill_catalog, workspace, snapshot.skills if snapshot is not None else ()
         )
-        directory = render_agent_skills_prompt(tuple(entries.values()))
+        directory = render_agent_skills_prompt(catalog.skills)
         agent_prompt = self.driver_execution.agent_prompt(run.run_id)
         fragments = tuple(text.strip() for text in (directory, agent_prompt) if text.strip())
         return replace(personal, fragments=(*fragments, *personal.fragments))

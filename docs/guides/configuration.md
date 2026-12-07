@@ -118,20 +118,12 @@ TUI 复用分组列表及多行编辑器，支持 Ctrl+Enter 换行、编辑、�
     "max_elapsed_seconds": 1800
   },
   "skills": {
-    "enabled": true,
-    "disabled": [
-      "unsafe-community-skill"
+    "disabled_packages": [
+      {"scope": "ouro.user", "folder": "unsafe-community-skill"}
     ],
-    "disabled_sources": [
-      "claude.user"
-    ],
-    "paths": [
-      {
-        "path": "shared-skills",
-        "source": "user",
-        "enabled": true
-      }
-    ]
+    "disabled_domains": ["claude"],
+    "disabled_granularities": ["project"],
+    "paths": [{"path": "shared-skills", "source": "user"}]
   }
 }
 ```

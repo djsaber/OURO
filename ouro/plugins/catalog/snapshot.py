@@ -5,7 +5,6 @@ from __future__ import annotations
 import threading
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from pathlib import Path
 from types import MappingProxyType
 
 from ouro.core.base import new_id
@@ -17,6 +16,7 @@ from ouro.core.context_providers import (
 )
 from ouro.core.continuations import ContinuationPolicyRegistration, RunContinuationRegistry
 from ouro.core.observers import Observation, ObserverRegistration, ObserverRegistry
+from ouro.core.plugin_contracts import PluginSkillPackage
 from ouro.core.prompt_policies import PromptPolicyRegistration, PromptPolicyRegistry
 from ouro.core.run_drivers import RunDriverBinding, RunDriverRegistration
 from ouro.core.session_controller_registry import SessionController, SessionControllerRegistry
@@ -40,7 +40,6 @@ from ouro.plugins.models import PluginClass, PluginGenerationRecord
 from ouro.plugins.providers import ProviderRegistration, ProviderRegistry
 from ouro.plugins.registry import PluginCommand, PluginCommandRegistry
 from ouro.plugins.run_drivers import RunDriverRegistry
-from ouro.skills import SkillMetadata
 from ouro.tools import Tool, ToolRegistry
 
 
@@ -147,7 +146,7 @@ class ExtensionCatalog:
         prompt_policies: PromptPolicyRegistry,
         turn_policies: TurnPolicyRegistry,
         tool_policies: ToolPolicyRegistry,
-        skills: Iterable[SkillMetadata],
+        skills: Iterable[PluginSkillPackage],
         session_controllers: SessionControllerRegistry,
         owners: Mapping[str, ContributionOwnerRecord],
         dependencies: Mapping[str, tuple[str, ...]] | None = None,
@@ -173,7 +172,7 @@ class ExtensionCatalog:
         self.generations = tuple(
             source.record.model_copy(deep=True) for source in self._generation_sources
         )
-        self._skills = tuple(sorted(skills, key=lambda item: item.name))
+        self._skills = tuple(skills)
         self.owners = MappingProxyType(dict(owners))
         self._lease_count = 0
         self._lock = threading.Lock()
@@ -184,7 +183,7 @@ class ExtensionCatalog:
             return self._lease_count
 
     @property
-    def skills(self) -> tuple[SkillMetadata, ...]:
+    def skills(self) -> tuple[PluginSkillPackage, ...]:
         return self._skills
 
     def acquire(
@@ -438,7 +437,7 @@ class ExtensionCatalogLease:
         return self.catalog.tool_policies
 
     @property
-    def skills(self) -> tuple[SkillMetadata, ...]:
+    def skills(self) -> tuple[PluginSkillPackage, ...]:
         return self.catalog.skills
 
     @property
@@ -498,7 +497,7 @@ def build_extension_catalog(
     tool_policies.restore(base.tool_policies)
     session_controllers = SessionControllerRegistry()
     session_controllers.restore(base.session_controllers)
-    skills: dict[Path, SkillMetadata] = {}
+    skills: list[PluginSkillPackage] = []
     owners = _base_owner_records(base)
     targets = CatalogProjectionTargets(
         tools=tools,
@@ -576,7 +575,7 @@ def build_extension_catalog(
         turn_policies=turn_policies,
         tool_policies=tool_policies,
         session_controllers=session_controllers,
-        skills=skills.values(),
+        skills=skills,
         owners=owners,
         dependencies=dependencies,
         tool_groups=tool_groups,

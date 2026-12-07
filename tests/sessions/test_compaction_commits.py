@@ -82,7 +82,7 @@ def test_snapshot_materializes_canonical_positions_for_later_summary(store):
 
 
 @pytest.mark.parametrize(
-    "invalid", ["position", "missing", "skill", "foreign", "predecessor", "duplicate", "active"]
+    "invalid", ["position", "missing", "foreign", "predecessor", "duplicate", "active"]
 )
 def test_snapshot_rejects_invalid_summary_dependencies_before_publication(store, invalid):
     session = SessionRecord()
@@ -94,7 +94,6 @@ def test_snapshot_rejects_invalid_summary_dependencies_before_publication(store,
     updates = {
         "position": {"covered_message_count": 1},
         "missing": {"covered_end_message_id": "msg_missing"},
-        "skill": {"retained_skill_message_ids": (messages[-1].message_id,)},
         "foreign": {"session_id": "ses_foreign"},
         "predecessor": {"previous_compaction_id": "cmp_missing"},
     }.get(invalid, {})
@@ -171,14 +170,13 @@ async def test_activation_checks_only_its_captured_dependencies(store, change):
         await runtime.close()
 
 
-@pytest.mark.parametrize("invalid", ["position", "missing", "skill_outside_coverage"])
+@pytest.mark.parametrize("invalid", ["position", "missing"])
 def test_activation_rejects_invalid_fixed_references(store, invalid):
     session, messages = history(store)
     candidate = summary(session, messages)
     updates = {
         "position": {"covered_message_count": 1},
         "missing": {"covered_end_message_id": "msg_missing"},
-        "skill_outside_coverage": {"retained_skill_message_ids": (messages[-1].message_id,)},
     }[invalid]
     with pytest.raises(SessionCommitConflict):
         commit_summary(store, candidate.model_copy(update=updates))

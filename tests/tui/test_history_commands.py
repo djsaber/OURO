@@ -1,4 +1,5 @@
 import asyncio
+from pathlib import Path
 
 import pytest
 from textual.worker import WorkerCancelled
@@ -10,7 +11,7 @@ from ouro.core.adapter import RuntimeAdapter
 from ouro.core.errors import PersistenceError
 from ouro.core.events import EventRecord
 from ouro.core.input_content import InputAttachment, InputContent, InputSkillReference
-from ouro.core.messages import MessageRecord, SkillActivationContent
+from ouro.core.messages import MessageRecord
 from ouro.core.provider import ModelMetadata, ProviderStreamEvent
 from ouro.core.session_commits import SessionCommit, SessionCommitStep
 from ouro.core.state import RunRecord, SessionRecord
@@ -19,7 +20,7 @@ from ouro.providers import FauxProvider
 from ouro.resources import LocalResourceStore
 from ouro.sessions.backends.files.store import LocalSessionStore
 from ouro.sessions.backends.sqlite.store import SQLiteSessionStore
-from ouro.skills import SkillDirectory
+from ouro.skills import SkillDirectory, SkillPackage
 from ouro.tools import ToolRegistry
 from ouro.tui.app import OuroTuiApp
 from ouro.tui.composer.drafts import TuiInputDraftStore
@@ -33,7 +34,7 @@ from tests.run_facts import run_events
 from tests.tui.helpers import run_ready_app, wait_for_worker_group, wait_for_workers, wait_until
 
 
-def application_at(tmp_path, provider=None, *, backend="files", skills=()):
+def application_at(tmp_path, provider=None, *, backend="files", skills=(), prompt_policies=None):
     store = (
         LocalSessionStore(tmp_path)
         if backend == "files"
@@ -48,9 +49,13 @@ def application_at(tmp_path, provider=None, *, backend="files", skills=()):
             provider or FauxProvider(), ModelMetadata(model_id="faux", provider_id="faux")
         ),
         tools=ToolRegistry(),
+        prompt_policies=prompt_policies,
         resources=ResourceService(store=resources, sessions=store),
-        skills=skills,
-        skill_catalog_resolver=None if skills else SkillDirectory(tmp_path),
+        skill_directory=SkillDirectory(
+            tmp_path,
+            include_defaults=not skills,
+            packages=tuple(SkillPackage(Path(s.location).parent, s.identity.scope) for s in skills),
+        ),
         environment=RuntimeEnvironment.local(tmp_path),
     )
     return LocalApplication.from_runtime(runtime)
@@ -98,7 +103,11 @@ async def test_edit_skill_and_attachment_survive_navigation_restart_and_submissi
     async with run_ready_app(restarted, size=(100, 32)) as pilot:
         composer = restarted.query_one(Composer)
         assert composer.input_text == "edited" and "Edit Message" in composer.text
-        assert [item.name for item in composer.input_content.skills] == ["demo"]
+        (reference,) = composer.input_content.skills
+        assert (reference.package.scope, reference.package.folder) == ("ouro.user", "demo")
+        skill.write_text(
+            "---\nname: renamed\ndescription: Demo.\n---\nRevised for edit.", encoding="utf-8"
+        )
         await pilot.press("enter")
         async with asyncio.timeout(10):
             workers = tuple(w for w in restarted.workers if w.group == "run")
@@ -111,10 +120,10 @@ async def test_edit_skill_and_attachment_survive_navigation_restart_and_submissi
         assert next(
             message for message in messages if message.semantic_tag == "attachments"
         ).resource_refs == [resource.resource_id]
-        assert any(
-            isinstance(block, SkillActivationContent) and block.name == "demo"
-            for block in user.content
-        )
+        (activation,) = user.skill_activations
+        assert activation.name == "renamed"
+        assert activation.reference().name == "demo"
+        assert activation.instructions == skill.read_text(encoding="utf-8")
         assert user.run_id != original.run.run_id
 
 

@@ -1,6 +1,7 @@
 import asyncio
 import sys
 from dataclasses import replace
+from pathlib import Path
 from threading import Event, get_ident
 
 import pytest
@@ -68,7 +69,7 @@ from ouro.providers import FauxProvider
 from ouro.resources import LocalResourceStore
 from ouro.sessions.backends.files.store import LocalSessionStore
 from ouro.sessions.backends.sqlite.store import SQLiteSessionStore
-from ouro.skills import SkillMetadata
+from ouro.skills import SkillDirectory, SkillMetadata
 from ouro.tools import (
     Tool,
     ToolDefinition,
@@ -2024,7 +2025,12 @@ async def test_runtime_projects_skill_directory_before_provider_context(tmp_path
     skill = SkillMetadata(
         name="pdf",
         description="Extract text from PDFs.",
-        location=str(tmp_path / "pdf" / "SKILL.md"),
+        location=str(tmp_path / "skills" / "pdf" / "SKILL.md"),
+    )
+    document = Path(skill.location)
+    document.parent.mkdir(parents=True)
+    document.write_text(
+        "---\nname: pdf\ndescription: Extract text from PDFs.\n---\n", encoding="utf-8"
     )
     context_providers = ContextProviderRegistry()
     context_providers.replace_owner(
@@ -2047,7 +2053,7 @@ async def test_runtime_projects_skill_directory_before_provider_context(tmp_path
         ),
         tools=_tools(),
         context_providers=context_providers,
-        skills=(skill,),
+        skill_directory=SkillDirectory(tmp_path),
     )
 
     runtime.system_prompt_providers.replace_owner(

@@ -2,39 +2,68 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
+from collections import Counter
+from collections.abc import Sequence
+from pathlib import Path
 
 from ouro.core.input_content import InputSkillReference
+from ouro.skills import SkillMetadata
 from ouro.tui.commands import TuiCommandArgument
 from ouro.tui.theme import TuiTheme
 
 
 class SkillPicker:
-    def __init__(self, options: tuple[TuiCommandArgument, ...]) -> None:
-        self.options = options
-        self.selected: dict[str, TuiCommandArgument] = {}
+    def __init__(self) -> None:
+        self.options: dict[str, SkillMetadata] = {}
+        self.selected: dict[str, None] = {}
+        self.loading = True
+        self._duplicate_names: set[str] = set()
+
+    def load(
+        self, skills: Sequence[SkillMetadata], existing: Sequence[InputSkillReference]
+    ) -> None:
+        selected = {ref.identity for ref in existing}
+        names = Counter(skill.name for skill in skills)
+        paths = Counter(Path(skill.location) for skill in skills)
+        self._duplicate_names = {name for name, count in names.items() if count > 1}
+        self.options = {
+            skill.identity.model_dump_json(): skill
+            for skill in skills
+            if skill.identity not in selected
+            and not (names[skill.name] == 1 and skill.name in selected)
+            and not (paths[Path(skill.location)] == 1 and Path(skill.location) in selected)
+        }
         self.loading = False
 
     def toggle(self, item: TuiCommandArgument) -> None:
         if item.value in self.selected:
             del self.selected[item.value]
         else:
-            self.selected[item.value] = item
+            self.selected[item.value] = None
 
     def skills_for(self, current: TuiCommandArgument | None) -> tuple[InputSkillReference, ...]:
-        items = tuple(self.selected.values()) or ((current,) if current else ())
+        keys = tuple(self.selected) or ((current.value,) if current else ())
+        chosen = (self.options[key] for key in keys)
         return tuple(
-            InputSkillReference(name=item.display_label, location=item.value) for item in items
+            InputSkillReference(name=skill.name, package=skill.identity) for skill in chosen
         )
 
     def arguments(self, query: str, theme: TuiTheme) -> tuple[TuiCommandArgument, ...]:
         needle = query.casefold().strip()
         return tuple(
-            replace(
-                item,
-                checked=item.value in self.selected,
-                accent=theme.accent if item.value in self.selected else None,
+            TuiCommandArgument(
+                key,
+                f"{skill.identity.folder} · {skill.identity.scope}  "
+                f"{skill.description}  {skill.location}"
+                if skill.name in self._duplicate_names
+                else skill.description,
+                label=skill.name,
+                checked=key in self.selected,
+                accent=theme.accent if key in self.selected else None,
             )
-            for item in self.options
-            if needle in item.display_label.casefold() or needle in item.value.casefold()
+            for key, skill in self.options.items()
+            if needle in skill.name.casefold()
+            or needle in skill.location.casefold()
+            or needle in skill.identity.scope.casefold()
+            or needle in skill.identity.folder.casefold()
         )

@@ -38,8 +38,8 @@ from ouro.application.contracts.configuration import (
     ProviderView,
     QueuedInputConfigView,
     SkillCatalogView,
-    SkillManagementView,
-    SkillPolicyView,
+    SkillLoadingView,
+    SkillToggleView,
     SystemPromptConfigView,
     ToolExecutionConfigView,
 )
@@ -71,6 +71,7 @@ from ouro.application.contracts.sessions import (
 from ouro.application.contracts.tool_activity import PendingInteraction
 from ouro.application.events import RuntimeEventSinkRegistration
 from ouro.application.inputs.requests import UserInputRequest, UserMessageEdit
+from ouro.application.inputs.skills import bind_legacy_skill_references
 from ouro.application.plugins.commands import consume_plugin_command, submit_plugin_command
 from ouro.application.provider_auth.service import ProviderAuthService
 from ouro.application.runtime.service import RuntimeService
@@ -92,9 +93,11 @@ from ouro.core.errors import ConfigError, PersistenceError, SessionNotFoundError
 from ouro.core.events import EventRecord
 from ouro.core.input_content import (
     InputAttachment,
+    InputContent,
     InputFile,
     InputFileReference,
     InputSkillReference,
+    SkillPackageId,
 )
 from ouro.core.inputs import SourceHistory
 from ouro.core.interactions import SessionInteractionMode
@@ -138,8 +141,6 @@ from ouro.tui.view_models import (
     TuiProviderConfiguration,
     TuiSessionControlStatus,
     TuiSessionObservation,
-    TuiSkillInstallConfiguration,
-    TuiSkillInvocationOption,
     TuiSystemStatus,
     TuiToolConfiguration,
     TuiToolExecutionConfiguration,
@@ -598,18 +599,13 @@ class TuiController:
             if is_new_session and revision == self._selection_revision:
                 self._creating_session = False
 
-    async def skill_invocation_options(self) -> tuple[TuiSkillInvocationOption, ...]:
-        """Project currently invocable Runtime skills for the inline command menu."""
+    async def skill_invocation_options(self) -> tuple[SkillMetadata, ...]:
+        return await self._services().available_skills(self._workspace)
 
-        return tuple(
-            TuiSkillInvocationOption(
-                name=skill.name,
-                description=skill.description,
-                location=skill.location,
-            )
-            for skill in await self._services().available_skills(self._workspace)
-            if skill.user_invocation_error is None
-        )
+    async def bind_legacy_skill_draft(self, draft: InputContent) -> tuple[InputContent, list[str]]:
+        workspace = self._workspace
+        directory = await self._services().runtime.current_skill_directory()
+        return await run_blocking(bind_legacy_skill_references, directory, workspace, draft)
 
     async def continue_session(self, session_id: str) -> RunResult:
         assert self._application is not None
@@ -829,7 +825,9 @@ class TuiController:
             or self._creating_session
         ):
             raise ValueError("The conversation changed before the workspace was selected.")
-        self._workspace = workspace
+        if self._workspace != workspace:
+            self._selection_revision += 1
+            self._workspace = workspace
         return workspace
 
     async def _leaving_session_defaults(self) -> tuple[str | None, str | None]:
@@ -1574,41 +1572,29 @@ class TuiController:
         assert self._application is not None
         return await asyncio.to_thread(self._application.data_transfer_items, request)
 
-    async def skill_catalog(self) -> SkillCatalogView:
-        return await self._live_configuration().skill_catalog()
+    async def skill_catalog(self, scope: str | None = None) -> SkillCatalogView:
+        return await self._live_configuration().skill_catalog(scope)
 
-    async def skill_policy(self) -> SkillPolicyView:
+    async def skill_policy(self) -> SkillLoadingView:
         return await self._live_configuration().update_skill_discovery()
 
     @publishes_status
     async def update_skill_discovery(
         self,
         *,
-        enabled: bool | None = None,
-        source_updates: Mapping[str, bool] | None = None,
-    ) -> SkillPolicyView:
+        domains: Mapping[str, bool] | None = None,
+        granularities: Mapping[str, bool] | None = None,
+    ) -> SkillLoadingView:
         return await self._live_configuration().update_skill_discovery(
-            enabled=enabled,
-            source_updates=source_updates,
+            domains=domains,
+            granularities=granularities,
         )
 
     @publishes_status
-    async def install_skills(
-        self,
-        draft: TuiSkillInstallConfiguration,
-    ) -> SkillManagementView:
-        return await self._live_configuration().install_skills(
-            draft.source,
-            scope=draft.scope,
-            selector=draft.selector,
-            install_all=draft.install_all,
-            force=draft.force,
-            ref=draft.ref,
-        )
-
-    @publishes_status
-    async def set_skill_enabled(self, location: str, *, enabled: bool) -> SkillManagementView:
-        return await self._live_configuration().set_skill_enabled(location, enabled=enabled)
+    async def set_skill_enabled(
+        self, selector: SkillPackageId, *, enabled: bool
+    ) -> SkillToggleView:
+        return await self._live_configuration().set_skill_enabled(selector, enabled=enabled)
 
     def _live_configuration(self) -> LiveConfigurationService:
         configuration = self._require_configuration()

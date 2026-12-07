@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Annotated, Literal, Self
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import ConfigDict, Field, field_validator, model_validator
 
 from ouro.core.base import OuroModel
 
@@ -58,12 +59,30 @@ class InputFileReference(InputFileItem):
 InputFile = Annotated[InputAttachment | InputFileReference, Field(discriminator="kind")]
 
 
+class SkillPackageId(OuroModel):
+    """The owning source and the package directory's name."""
+
+    model_config = ConfigDict(frozen=True)
+    scope: str = Field(min_length=1)
+    folder: str = Field(min_length=1)
+
+    @field_validator("folder")
+    @classmethod
+    def directory_name(cls, value: str) -> str:
+        if value in (".", "..") or Path(value).name != value:
+            raise ValueError("expected a package folder name")
+        return os.path.normcase(value)
+
+
 class InputSkillReference(InputElement):
     name: str = Field(min_length=1)
+    package: SkillPackageId | None = None
     location: str | None = Field(default=None, min_length=1)
 
     @property
-    def identity(self) -> Path | str:
+    def identity(self) -> SkillPackageId | Path | str:
+        if self.package is not None:
+            return self.package
         return Path(self.location) if self.location is not None else self.name
 
     @property

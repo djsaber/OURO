@@ -7,6 +7,7 @@ from pathlib import Path
 from threading import Lock
 
 from ouro.application.configuration.facade import ConfigurationFacade
+from ouro.application.configuration.skills import SkillManagement
 from ouro.application.context.prompts import PromptContext
 from ouro.application.contracts.models import AvailableModel
 from ouro.application.models.catalog import available_model, close_runtime_adapters, model_route_key
@@ -29,19 +30,21 @@ from ouro.config import (
     ToolExecutionConfigManager,
 )
 from ouro.config.runtime import RuntimeSettingsResolver
+from ouro.config.skills import SkillConfigManager
 from ouro.core.adapter import RuntimeAdapter
 from ouro.core.context import compose_system_prompt
 from ouro.core.errors import ConfigError
 from ouro.core.run_budget import RunBudgetPolicy
 from ouro.core.tools import PermissionMode
 from ouro.mcp import MCPConfigStore
-from ouro.skills import SkillManager
 from ouro.skills.context import SkillDirectory
 
 AdapterBuilder = Callable[[ProviderRuntimeOptions], RuntimeAdapter]
 
 
-def build_local_configuration(root: str | Path | None = None) -> ConfigurationFacade:
+def build_local_configuration(
+    root: str | Path | None = None, *, workspace: str | Path | None = "."
+) -> ConfigurationFacade:
     """Assemble local configuration use cases without starting an execution runtime."""
     return ConfigurationFacade(
         provider_templates=ProviderTemplateStore(root),
@@ -54,7 +57,10 @@ def build_local_configuration(root: str | Path | None = None) -> ConfigurationFa
         agents=AgentDefinitionsConfigManager(root),
         compaction=CompactionConfigManager(root),
         mcp=MCPConfigStore(root),
-        skills=SkillManager(root),
+        skills=SkillManagement(
+            SkillDirectory(SkillConfigManager(root).root.resolve()),
+            Path(workspace).expanduser().resolve() if workspace is not None else None,
+        ),
     )
 
 

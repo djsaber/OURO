@@ -12,15 +12,16 @@ from ouro.application.agents.definitions import AgentDefinitionService
 from ouro.application.agents.service import AgentService
 from ouro.application.configuration.facade import ConfigurationFacade
 from ouro.application.configuration.live import LiveConfigurationService
+from ouro.application.configuration.skills import SkillManagement
 from ouro.application.contracts.base import ApplicationStartupReport, Diagnostic
-from ouro.application.contracts.configuration import MCPRuntimeServerView, SkillCatalogView
+from ouro.application.contracts.configuration import MCPRuntimeServerView
 from ouro.application.events import RuntimeEventSink
 from ouro.application.models.generation import ModelGenerationService
 from ouro.application.plugins.service import PluginService
 from ouro.application.provider_auth.service import ProviderAuthService
 from ouro.application.resources import ResourceService
 from ouro.application.runtime.environment import RuntimeEnvironment
-from ouro.application.runtime.resources import RuntimeRegistries
+from ouro.application.runtime.resources import RuntimeHostBindings, RuntimeRegistries
 from ouro.application.runtime.service import RuntimeService
 from ouro.application.sessions.service import SessionService
 from ouro.application.supervisor import RuntimeSupervisor
@@ -82,8 +83,7 @@ from ouro.resources import LocalResourceStore
 from ouro.sessions.backends.files.store import LocalSessionStore
 from ouro.sessions.backends.sqlite.store import SQLiteSessionStore
 from ouro.sessions.portable import SessionTransferStore
-from ouro.skills import SkillMetadata
-from ouro.skills.context import SkillDirectory
+from ouro.skills import SkillDirectory, SkillMetadata
 from ouro.tools import ToolRegistry, builtin_tools
 
 if TYPE_CHECKING:
@@ -188,19 +188,15 @@ class LocalApplication:
     def configuration_changes(
         self, configuration: ConfigurationFacade, *, workspace: str | None = None
     ) -> LiveConfigurationService:
-        source = self.runtime.skill_source
-        directory = source if isinstance(source, SkillDirectory) else None
+        async def skills(include_plugins: bool) -> SkillManagement:
+            directory = await self.runtime.current_skill_directory(include_plugins=include_plugins)
+            return SkillManagement(directory, workspace)
+
         return LiveConfigurationService(
             configuration,
             mcp_edit_lock=self._mcp_edit_lock,
             reconcile_mcp=self.mcp.reconcile_config,
-            directory=directory,
-            workspace=workspace,
-            published_skills=(
-                self.runtime.published_plugin_skills
-                if directory is not None
-                else partial(self.runtime.available_skills, workspace)
-            ),
+            skill_management=skills,
         )
 
     def transfer_data(self, request: DataTransferRequest) -> DataTransferResult:
@@ -292,6 +288,7 @@ class LocalApplication:
         )
         runtime.bind_extensions(
             catalog=plugin_runtime,
+            home=configured_home,
             agent_definitions=agent_definitions,
             agent_controls=agents,
         )
@@ -408,11 +405,6 @@ class LocalApplication:
 
         return await self.runtime.available_skills(workspace)
 
-    async def skill_catalog(
-        self, configuration: ConfigurationFacade, *, workspace: str | None = None
-    ) -> SkillCatalogView:
-        return await self.configuration_changes(configuration, workspace=workspace).skill_catalog()
-
     async def close(self) -> None:
         self._closed = True
         if self._close_task is not None and self._close_task.done():
@@ -520,6 +512,20 @@ async def open_local_plugins(
             await models.close()
         finally:
             await credentials.close()
+
+
+@asynccontextmanager
+async def open_local_plugin_skills(
+    home: str | Path | None,
+    workspace: Path,
+) -> AsyncGenerator[SkillManagement]:
+    root = resolve_local_home(home)
+    async with open_local_plugins(root) as service:
+        assert service.runtime is not None
+        host = RuntimeHostBindings(skill_directory=SkillDirectory(root))
+        yield SkillManagement(
+            host.bound_skill_directory(service.runtime.catalog().skills), workspace
+        )
 
 
 @asynccontextmanager
@@ -655,7 +661,7 @@ def build_local_runtime(
             else f"{model.provider_id}/{model.endpoint_id}"
         ),
         queued_input_config=resolved.queued_inputs,
-        skill_catalog_resolver=configuration.skills,
+        skill_directory=configuration.skills,
         resources=session_services.resources,
         usage_service=usage,
         default_workspace=Path.cwd(),

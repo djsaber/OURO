@@ -74,44 +74,39 @@ def show_permissions_config(
 def show_skill_discovery_config(
     *,
     home: str | Path | None = None,
-    enabled: bool | None = None,
-    enable_sources: list[str] | None = None,
-    disable_sources: list[str] | None = None,
+    workspace: str | Path = ".",
+    enable_domains: list[str] | None = None,
+    disable_domains: list[str] | None = None,
+    enable_granularities: list[str] | None = None,
+    disable_granularities: list[str] | None = None,
     json_mode: bool = False,
 ) -> int:
-    enabled_sources = set(enable_sources or ())
-    disabled_sources = set(disable_sources or ())
-    conflicts = sorted(enabled_sources & disabled_sources)
-    if conflicts:
-        raise ConfigError(
-            "skill sources cannot be enabled and disabled together: " + ", ".join(conflicts)
-        )
-    source_updates = {
-        **{source_id: True for source_id in enabled_sources},
-        **{source_id: False for source_id in disabled_sources},
-    }
-    facade = build_local_configuration(home)
-    config = (
-        facade.update_skill_discovery(
-            enabled=enabled,
-            source_updates=source_updates,
-        )
-        if enabled is not None or source_updates
-        else facade.skill_discovery()
+    def updates(on: list[str] | None, off: list[str] | None) -> dict[str, bool]:
+        enabled, disabled = set(on or ()), set(off or ())
+        conflicts = enabled & disabled
+        if conflicts:
+            raise ConfigError(
+                "skill switches cannot be enabled and disabled together: "
+                + ", ".join(sorted(conflicts))
+            )
+        return {**dict.fromkeys(enabled, True), **dict.fromkeys(disabled, False)}
+
+    config = build_local_configuration(home, workspace=workspace).skills.policy(
+        domains=updates(enable_domains, disable_domains),
+        granularities=updates(enable_granularities, disable_granularities),
     )
 
     if json_mode:
         return _print_config_section("skills", config)
 
-    print(f"Host skill directory discovery: {'enabled' if config.enabled else 'disabled'}")
+    for group, switches in (("Domains", config.domains), ("Granularity", config.granularities)):
+        print(f"{group}: " + ", ".join(f"{k}={'on' if v else 'off'}" for k, v in switches.items()))
+    print("Skill directory sources:")
     for source in config.sources:
         state = "enabled" if source.enabled else "disabled"
-        print(f"- {source.source_id}: {state}")
-    if config.paths:
-        print("Configured skill paths:")
-        for path in config.paths:
-            state = "enabled" if path.get("enabled", True) else "disabled"
-            print(f"- {path['source']}: {path['path']} ({state})")
+        print(f"- {source.scope}: {source.path} ({state})")
+    for issue in config.diagnostics:
+        print(f"[{issue.scope}] {issue.path}: {issue.message}")
     print(f"Config: {config.config_path}")
     return 0
 

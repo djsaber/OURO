@@ -11,13 +11,12 @@ from ouro.config.skills import SkillDiscoveryConfig
 from ouro.core.errors import ConfigError
 from ouro.prompts import render_agent_skills_prompt
 from ouro.skills import (
+    SkillDirectory,
     SkillLoader,
     SkillRoot,
+    catalog_from_sources,
     default_skill_roots,
-    discover_available_skills,
-    discover_skill_catalog,
     load_skill_from_metadata,
-    skill_catalog_from_roots,
 )
 
 
@@ -29,8 +28,8 @@ def test_skill_details_prune_ignored_resource_directories(tmp_path, monkeypatch)
     for name in (".git", ".venv", "node_modules"):
         (root / name / "deep").mkdir(parents=True)
         (root / name / "deep" / "ignored.txt").write_text("ignored", encoding="utf-8")
-    loader = SkillLoader(root)
-    loader.load_metadata()
+    loader = SkillLoader(root.parent)
+    (entry,) = loader.load_metadata()
     original_scandir = os.scandir
 
     def scandir(path):
@@ -38,7 +37,7 @@ def test_skill_details_prune_ignored_resource_directories(tmp_path, monkeypatch)
         return original_scandir(path)
 
     monkeypatch.setattr(os, "scandir", scandir)
-    assert loader.load_content("writer").resources == ["references/style.txt"]
+    assert load_skill_from_metadata(entry).resources == ["references/style.txt"]
 
 
 def test_loader_uses_skill_md_as_the_manifest_and_loads_document_on_activation(tmp_path) -> None:
@@ -68,9 +67,9 @@ x-community-field: preserved
 
     assert len(metadata) == 1
     assert metadata[0].name == "writer"
-    assert metadata[0].user_invocable is False
+    assert metadata[0].identity.folder == skill_dir.name
 
-    loaded = loader.load_content("writer")
+    loaded = load_skill_from_metadata(metadata[0])
     assert loaded.content == (skill_dir / "SKILL.md").read_text(encoding="utf-8")
     assert loaded.resources == ["references/STYLE.md"]
 
@@ -79,26 +78,13 @@ x-community-field: preserved
 def test_selected_skill_reads_current_document_without_content_checks(tmp_path, content):
     root = tmp_path / "writer"
     _write_skill(root, "writer", "Write documents.")
-    metadata = SkillLoader(root).load_metadata()[0]
+    metadata = SkillLoader(root.parent).load_metadata()[0]
     (root / "SKILL.md").write_text(content, encoding="utf-8")
 
     loaded = load_skill_from_metadata(metadata)
 
     assert loaded.content == content
     assert loaded.metadata == metadata
-
-
-def test_loader_resolves_names_from_current_directory(tmp_path):
-    loader = SkillLoader(tmp_path)
-    root = tmp_path / "writer"
-    _write_skill(root, "writer", "Write documents.")
-    loader.load_metadata()
-    (root / "SKILL.md").unlink()
-    _write_skill(tmp_path / "reviewer", "reviewer", "Review documents.")
-
-    assert loader.load_content("reviewer").metadata.name == "reviewer"
-    with pytest.raises(KeyError, match="unknown skill: writer"):
-        loader.load_content("writer")
 
 
 def test_catalog_stops_reading_after_frontmatter(tmp_path, monkeypatch):
@@ -157,18 +143,15 @@ def test_catalog_reads_its_fields_without_constructing_author_metadata(tmp_path)
         "  user-invocable: false\n<<: *index\nname: review\n"
         "author-metadata: {date: 2026-02-30, note: !community original}\n---\nUse this.\n"
     )
-    document = tmp_path / "SKILL.md"
+    document = tmp_path / "notes" / "SKILL.md"
+    document.parent.mkdir()
     document.write_text(raw, encoding="utf-8")
     loader = SkillLoader(tmp_path)
     catalog = loader.load_catalog()
     assert not catalog.diagnostics
     (entry,) = catalog.skills
-    assert (entry.name, entry.description, entry.user_invocable) == (
-        "review",
-        "Shared notes.",
-        False,
-    )
-    assert loader.load_content("review").content == raw
+    assert (entry.name, entry.description) == ("review", "Shared notes.")
+    assert load_skill_from_metadata(entry).content == raw
 
 
 def test_loader_requires_name_and_description(tmp_path) -> None:
@@ -198,7 +181,7 @@ Instructions.
     }
 
 
-def test_loader_recurses_with_bounds_and_ignores_skill_json_as_a_manifest(tmp_path) -> None:
+def test_loader_only_discovers_direct_children_with_a_manifest(tmp_path) -> None:
     nested = tmp_path / "pack" / "nested-skill"
     _write_skill(nested, "nested-skill", "Use for nested tasks.")
     nonstandard = tmp_path / "nonstandard-manifest"
@@ -212,10 +195,11 @@ def test_loader_recurses_with_bounds_and_ignores_skill_json_as_a_manifest(tmp_pa
 
     catalog = SkillLoader(tmp_path).load_catalog()
 
-    assert [skill.name for skill in catalog.skills] == ["nested-skill"]
+    assert catalog.skills == []
+    assert not catalog.diagnostics
 
 
-def test_overlapping_roots_read_each_document_once_and_keep_the_last_source(tmp_path, monkeypatch):
+def test_package_is_owned_by_its_direct_parent_root(tmp_path, monkeypatch):
     user_root = tmp_path / "user"
     workspace_root = tmp_path / "workspace"
     _write_skill(user_root / "review", "review", "User review instructions.")
@@ -230,7 +214,7 @@ def test_overlapping_roots_read_each_document_once_and_keep_the_last_source(tmp_
 
     monkeypatch.setattr(Path, "open", count_open)
 
-    catalog = skill_catalog_from_roots(
+    catalog = catalog_from_sources(
         [
             SkillRoot(user_root, "user"),
             SkillRoot(user_root / "review", "workspace"),
@@ -239,7 +223,7 @@ def test_overlapping_roots_read_each_document_once_and_keep_the_last_source(tmp_
     )
 
     assert [(skill.source, skill.description) for skill in catalog.skills] == [
-        ("workspace", "User review instructions."),
+        ("user", "User review instructions."),
         ("workspace", "Workspace review instructions."),
     ]
     assert not catalog.diagnostics
@@ -262,7 +246,7 @@ def test_only_the_selected_project_contributes_configured_workspace_paths(tmp_pa
 
     def reviews(workspace):
         roots = default_skill_roots(home=tmp_path, cwd=workspace, config=policy)
-        return [skill.description for skill in skill_catalog_from_roots(roots).skills]
+        return [skill.description for skill in catalog_from_sources(roots).skills]
 
     assert reviews(b) == ["b"]
     assert reviews(None) == []
@@ -280,15 +264,15 @@ def test_central_config_controls_paths_and_disabled_skills(tmp_path, user_profil
             {
                 "skills": {
                     "paths": ["shared-skills", {"path": "extra", "source": "workspace"}],
-                    "disabled": ["disabled-skill"],
-                    "disabled_sources": ["claude.user", "claude.workspace"],
+                    "disabled_packages": [{"scope": "ouro.user", "folder": "disabled-skill"}],
+                    "disabled_domains": ["claude"],
                 }
             }
         ),
         encoding="utf-8",
     )
 
-    skills = discover_available_skills(home=home, cwd="~/workspace")
+    skills = SkillDirectory(home).inspect("~/workspace", include_disabled=False)[1].skills
 
     assert [(skill.name, skill.source) for skill in skills] == [
         ("local", "workspace"),
@@ -312,11 +296,13 @@ def test_scoped_sources_distinguish_ouro_from_other_hosts(tmp_path, user_profile
     config_dir = home / "config"
     config_dir.mkdir(parents=True)
     (config_dir / "config.json").write_text(
-        json.dumps({"skills": {"disabled_sources": ["ouro.user", "codex.workspace"]}}),
+        json.dumps(
+            {"skills": {"disabled_domains": ["ouro"], "disabled_granularities": ["project"]}}
+        ),
         encoding="utf-8",
     )
 
-    catalog = discover_skill_catalog(home=home, cwd=workspace)
+    catalog = SkillDirectory(home).inspect(workspace, include_disabled=False)[1]
     roots = default_skill_roots(home=home, cwd=workspace)
 
     assert [(skill.name, skill.origin, skill.source) for skill in catalog.skills] == [
@@ -324,12 +310,12 @@ def test_scoped_sources_distinguish_ouro_from_other_hosts(tmp_path, user_profile
     ]
     states = {root.source_id: root.enabled for root in roots}
     assert states["ouro.user"] is False
-    assert states["ouro.workspace"] is True
+    assert states["ouro.workspace"] is False
     assert states["codex.user"] is True
     assert states["codex.workspace"] is False
 
 
-def test_configured_skill_paths_can_be_disabled_individually(tmp_path) -> None:
+def test_configured_skill_paths_follow_ouro_domain(tmp_path) -> None:
     home = tmp_path / "home"
     workspace = tmp_path / "workspace"
     workspace.mkdir()
@@ -338,12 +324,17 @@ def test_configured_skill_paths_can_be_disabled_individually(tmp_path) -> None:
     config_dir.mkdir(parents=True)
     (config_dir / "config.json").write_text(
         json.dumps(
-            {"skills": {"paths": [{"path": "shared-skills", "source": "user", "enabled": False}]}}
+            {
+                "skills": {
+                    "paths": ["shared-skills"],
+                    "disabled_domains": ["ouro"],
+                }
+            }
         ),
         encoding="utf-8",
     )
 
-    assert discover_skill_catalog(home=home, cwd=workspace).skills == []
+    assert SkillDirectory(home).inspect(workspace, include_disabled=False)[1].skills == []
     configured = next(
         root
         for root in default_skill_roots(home=home, cwd=workspace)
@@ -352,24 +343,21 @@ def test_configured_skill_paths_can_be_disabled_individually(tmp_path) -> None:
     assert configured.enabled is False
 
 
-@pytest.mark.parametrize(("configured_enabled", "origin"), [(False, "ouro"), (True, "configured")])
-def test_overlapping_source_switches_only_affect_their_own_declaration(
-    tmp_path, configured_enabled, origin
-):
+@pytest.mark.parametrize("enabled", [False, True])
+def test_duplicate_configured_root_cannot_reopen_a_native_root(tmp_path, enabled):
     _write_skill(tmp_path / "skills" / "review", "review", "Review changes.")
     config = SkillDiscoveryConfig.model_validate(
-        {"paths": [{"path": "skills", "enabled": configured_enabled}]}
+        {"paths": [{"path": "skills"}], "disabled_granularities": [] if enabled else ["global"]}
     )
     roots = default_skill_roots(
         home=tmp_path, cwd=tmp_path / "workspace", user_home=tmp_path / "profile", config=config
     )
     assert [(root.origin, root.enabled) for root in roots if root.path == tmp_path / "skills"] == [
-        ("ouro", True),
-        ("configured", configured_enabled),
+        ("ouro", enabled)
     ]
-    assert [(item.name, item.origin) for item in skill_catalog_from_roots(roots).skills] == [
-        ("review", origin)
-    ]
+    assert [item.origin for item in catalog_from_sources(roots).skills] == (
+        ["ouro"] if enabled else []
+    )
 
 
 def test_removed_coarse_scan_fields_fail_with_migration_guidance(tmp_path) -> None:
@@ -380,8 +368,8 @@ def test_removed_coarse_scan_fields_fail_with_migration_guidance(tmp_path) -> No
         encoding="utf-8",
     )
 
-    with pytest.raises(ConfigError, match="use disabled_sources"):
-        discover_skill_catalog(home=tmp_path)
+    with pytest.raises(ConfigError, match="ouro-upgrade"):
+        SkillDirectory(tmp_path).inspect(".", include_disabled=False)
 
 
 def test_discovery_scans_cross_client_locations_and_renders_standard_catalog(
@@ -398,13 +386,13 @@ def test_discovery_scans_cross_client_locations_and_renders_standard_catalog(
         "Process spreadsheets.",
     )
     _write_skill(
-        workspace / ".github" / "skills" / "manual-only",
+        workspace / ".codex" / "skills" / "manual-only",
         "manual-only",
         "Only use when explicitly requested.",
         extra="disable-model-invocation: true",
     )
 
-    catalog = discover_skill_catalog(home=home, cwd=workspace)
+    catalog = SkillDirectory(home).inspect(workspace, include_disabled=False)[1]
     prompt = render_agent_skills_prompt(catalog.skills)
 
     assert [skill.name for skill in catalog.skills] == ["manual-only", "pdf", "xlsx"]
@@ -413,7 +401,35 @@ def test_discovery_scans_cross_client_locations_and_renders_standard_catalog(
     assert f"<location>{user_profile / '.agents/skills/pdf/SKILL.md'}</location>" in prompt
     assert "<name>xlsx</name>" in prompt
     assert f"<location>{workspace / '.claude/skills/xlsx/SKILL.md'}</location>" in prompt
-    assert "manual-only" not in prompt
+    assert "<name>manual-only</name>" in prompt
+
+
+def test_domains_and_granularities_gate_exactly_their_packages(tmp_path):
+    from itertools import product
+
+    domains = ("agents", "ouro", "codex", "claude")
+    levels = ("global", "project")
+    home, profile, project = (tmp_path / name for name in ("home", "profile", "project"))
+    for domain in domains:
+        for level in levels:
+            root = (profile if level == "global" else project) / f".{domain}"
+            if domain == "ouro" and level == "global":
+                root = home
+            name = f"{domain}-{level}"
+            _write_skill(root / "skills" / name, name, name)
+
+    for states in product((False, True), repeat=6):
+        switches = dict(zip((*domains, *levels), states, strict=True))
+        config = SkillDiscoveryConfig.model_validate(
+            {
+                "disabled_domains": [d for d in domains if not switches[d]],
+                "disabled_granularities": [g for g in levels if not switches[g]],
+            }
+        )
+        roots = default_skill_roots(home=home, cwd=project, user_home=profile, config=config)
+        assert {s.name for s in catalog_from_sources(roots).skills} == {
+            f"{d}-{g}" for d in domains for g in levels if switches[d] and switches[g]
+        }
 
 
 def test_default_roots_include_native_and_community_conventions(tmp_path) -> None:
@@ -428,22 +444,20 @@ def test_default_roots_include_native_and_community_conventions(tmp_path) -> Non
     assert (home / "skills").resolve() in paths
     assert (profile / ".agents" / "skills").resolve() in paths
     assert (profile / ".claude" / "skills").resolve() in paths
-    assert (profile / ".copilot" / "skills").resolve() in paths
+    assert (profile / ".copilot" / "skills").resolve() not in paths
     assert (profile / ".codex" / "skills").resolve() in paths
     assert (workspace / ".agents" / "skills").resolve() in paths
     assert (workspace / ".claude" / "skills").resolve() in paths
-    assert (workspace / ".github" / "skills").resolve() in paths
+    assert (workspace / ".github" / "skills").resolve() not in paths
     assert (workspace / ".codex" / "skills").resolve() in paths
     assert (workspace / ".ouro" / "skills").resolve() in paths
     assert {root.source_id for root in roots} == {
         "agents.user",
         "claude.user",
-        "copilot.user",
         "codex.user",
         "ouro.user",
         "agents.workspace",
         "claude.workspace",
-        "github.workspace",
         "codex.workspace",
         "ouro.workspace",
     }
@@ -466,7 +480,7 @@ def test_ouro_home_env_preserves_other_hosts_user_roots(
         "ouro": (home / "skills").resolve(),
         **{
             origin: (user_profile / f".{origin}" / "skills").resolve()
-            for origin in ("agents", "claude", "copilot", "codex")
+            for origin in ("agents", "claude", "codex")
         },
     }
     assert roots == default_skill_roots(home=home, cwd=workspace)
@@ -477,10 +491,10 @@ def test_user_root_keeps_scope_when_home_is_inside_workspace(tmp_path, enabled) 
     workspace = tmp_path / "workspace"
     home = workspace / ".ouro"
     _write_skill(home / "skills" / "review", "review", "Personal review.")
-    config = SkillDiscoveryConfig(disabled_sources=set() if enabled else {"ouro.user"})
+    config = SkillDiscoveryConfig(disabled_granularities=set() if enabled else {"global"})
 
     roots = default_skill_roots(home=home, cwd=workspace, config=config)
-    catalog = skill_catalog_from_roots(roots)
+    catalog = catalog_from_sources(roots)
 
     root = next(root for root in roots if root.path == (home / "skills").resolve())
     assert root.source_id == "ouro.user"
@@ -488,6 +502,36 @@ def test_user_root_keeps_scope_when_home_is_inside_workspace(tmp_path, enabled) 
     assert [(skill.name, skill.source) for skill in catalog.skills] == (
         [("review", "user")] if enabled else []
     )
+
+
+def test_identity_conflict_is_reported_and_repeated_declaration_is_read_once(tmp_path):
+    from ouro.skills.loader import load_skill_catalog
+
+    one, two = tmp_path / "one", tmp_path / "two"
+    for root in (one, two):
+        _write_skill(root / "review", "review", "Notes.")
+    _write_skill(one / "other", "review", "Independent.")
+    first = SkillLoader(one, scope="test.user")
+    second = SkillLoader(two, scope="test.user")
+    catalog = load_skill_catalog([first, second, first])
+    assert [item.identity.folder for item in catalog.skills] == ["other"]
+    (issue,) = catalog.diagnostics
+    assert issue.code == "conflicting_package"
+    assert all(str(root / "review" / "SKILL.md") in issue.message for root in (one, two))
+
+
+def test_bad_direct_package_recovers_on_next_scan_without_enumerating_resources(tmp_path):
+    _write_skill(tmp_path / "valid", "same", "Valid.")
+    _write_skill(tmp_path / "broken", "same", "")
+    _write_skill(tmp_path / "valid/examples/nested", "nested", "Resource only.")
+    loader = SkillLoader(tmp_path)
+    catalog = loader.load_catalog()
+    assert [item.identity.folder for item in catalog.skills] == ["valid"]
+    assert [(item.code, item.path) for item in catalog.diagnostics] == [
+        ("missing_description", str(tmp_path / "broken/SKILL.md"))
+    ]
+    _write_skill(tmp_path / "broken", "same", "Repaired.")
+    assert {item.identity.folder for item in loader.load_metadata()} == {"valid", "broken"}
 
 
 def _write_skill(
@@ -511,5 +555,5 @@ description: {description}
 
 
 def _write_raw_skill(root, content: str) -> None:
-    root.mkdir(parents=True)
+    root.mkdir(parents=True, exist_ok=True)
     (root / "SKILL.md").write_text(content, encoding="utf-8")

@@ -1387,7 +1387,7 @@ async def test_plugin_skill_prompt_is_resolved_from_each_run_catalog(tmp_path) -
             ModelMetadata(model_id="skills", provider_id="faux"),
         ),
         tools=ToolRegistry(),
-        skill_catalog_resolver=RuntimeConfigurationResolver(home).skills,
+        skill_directory=RuntimeConfigurationResolver(home).skills,
         environment=RuntimeEnvironment(home=home),
     )
     application = LocalApplication.from_runtime(runtime, home=home)

@@ -131,7 +131,6 @@ class CompactionRecord(VersionedOuroModel):
     summary: str
     covered_message_count: int = Field(ge=1)
     covered_end_message_id: str = Field(min_length=1)
-    retained_skill_message_ids: tuple[str, ...] = ()
     history_boundary_message_id: str = Field(min_length=1)
     created_at: datetime = Field(default_factory=utc_now)
     duration_seconds: float | None = Field(default=None, ge=0.0)
@@ -153,15 +152,7 @@ class CompactionRecord(VersionedOuroModel):
 
     @property
     def referenced_message_ids(self) -> tuple[str, ...]:
-        return tuple(
-            dict.fromkeys(
-                (
-                    self.covered_end_message_id,
-                    self.history_boundary_message_id,
-                    *self.retained_skill_message_ids,
-                )
-            )
-        )
+        return tuple(dict.fromkeys((self.covered_end_message_id, self.history_boundary_message_id)))
 
 
 def validate_compaction_sources(
@@ -183,13 +174,6 @@ def validate_compaction_sources(
         or not endpoint.sequence <= placement.sequence <= message_count
     ):
         raise CompactionStateError("compaction boundary does not match canonical history")
-    if any(
-        (source := sources.get(identity)) is None
-        or source.session_id != session_id
-        or not 1 <= source.sequence <= endpoint.sequence
-        for identity in record.retained_skill_message_ids
-    ):
-        raise CompactionStateError("compaction skill reference is outside its coverage")
 
 
 def validate_compaction_snapshot(
