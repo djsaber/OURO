@@ -373,6 +373,8 @@ class TuiTheme:
 def _rich_theme(theme: TuiTheme) -> RichTheme:
     return RichTheme(
         {
+            "ouro.accent": Style(color=theme.accent),
+            "ouro.failure": Style(color=theme.failure),
             "markdown.paragraph": Style(color=theme.text_emphasis),
             "markdown.text": Style(color=theme.text_emphasis),
             "markdown.em": Style(italic=True),

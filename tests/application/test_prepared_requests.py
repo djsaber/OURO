@@ -67,6 +67,8 @@ async def test_estimation_record_send_and_query_share_prepared_provider_values(
     class CapturingProvider(FauxProvider):
         async def stream(self, **kwargs):
             value = prepared[-1].provider_context
+            session_id = kwargs["request_context"].values["session.id"]
+            assert runtime.sessions.context(session_id, include_response=True).response is None
             assert kwargs["messages"] is value.messages
             assert kwargs["tools"] is value.tools
             assert kwargs["system_prompt"] == value.system_prompt
@@ -111,10 +113,13 @@ async def test_estimation_record_send_and_query_share_prepared_provider_values(
         assert first_record.provider_context.messages[1].text_content == (
             "<runtime-facts>\nfacts 1 &lt;/runtime-facts&gt;\n</runtime-facts>"
         )
-        assert (
-            runtime.sessions.context(first.session.session_id).provider_context
-            == first_record.provider_context
-        )
+        saved = runtime.sessions.context(first.session.session_id)
+        assert saved.provider_context == first_record.provider_context
+        assert saved.response is None
+        exchange = runtime.sessions.context(first.session.session_id, include_response=True)
+        assert exchange.provider_context == saved.provider_context
+        assert exchange.response.message_id == first_record.response_message_id
+        assert exchange.response.text_content == first.final_text
         assert len(dynamic_calls) == len(prepared) == 1
         monkeypatch.setattr(contexts, "model_visible_messages", project)
         second = await runtime.run("second request", session_id=first.session.session_id)

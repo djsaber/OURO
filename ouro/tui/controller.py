@@ -115,6 +115,8 @@ from ouro.deployment import SessionBackend, TaskBackend
 from ouro.local_application import LocalApplication
 from ouro.local_configuration import build_local_configuration
 from ouro.skills import SkillMetadata
+from ouro.tui.context_preview import format_context_preview
+from ouro.tui.conversation.history_models import TranscriptEntry
 from ouro.tui.status import (
     project_mcp_system_status,
     project_plugin_system_status,
@@ -1991,6 +1993,14 @@ class TuiController:
         )
         await self._unarchive_current_session_after_update()
         return await asyncio.to_thread(services.models.session_reasoning, session_id)
+
+    async def session_context_preview(self, session_id: str) -> TranscriptEntry:
+        sessions = self._services().sessions
+
+        def read_preview() -> TranscriptEntry:
+            return format_context_preview(sessions.context(session_id, include_response=True))
+
+        return await asyncio.to_thread(read_preview)
 
     async def session_summaries(self, session_id: str) -> tuple[SessionSummary, ...]:
         """Query summary history without changing the controlled Session."""

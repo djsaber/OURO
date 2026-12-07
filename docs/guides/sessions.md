@@ -84,7 +84,8 @@ Enter 进入目录或引用文件，Space 多选文件，`..` 返回上一级，
 TUI 使用无参数命令 `/summary` 仅显示当前可见会话最新一次摘要，命令输出和提示不展示会话 ID。查询不会调用模型或改变会话状态。
 
 `session context [--content]` 读取最近一次真实 Provider 请求的指标或完整 system prompt、messages 和 tools；
-TUI 可从 Actions 查看相同的上下文快照。
+在 TUI 中输入 `/context` 可查看当前会话最近一次请求及其已完成的助手回复，也可用 `/context <session_id>` 指定会话。
+预览保留完整系统提示词，按请求顺序列出消息，然后在 `[MESSAGES]` 末尾显示本次回复。多模态内容以 `[image]` 标记。每批工具紧跟在对应的助手消息下方，独占一个 `- Tool: ` 行，失败的工具以失败色标出。工具列表显示名称和描述。超宽行以 `...` 收尾，右键点击预览可复制完整文本。
 
 批准模式是会话状态，不是工具配置：对于默认 `permission_control="host"` 的工具，`inherit` 沿用工具定义和
 `config permissions` 的结果，`auto` 自动执行，`approval` 要求审批，`deny` 拒绝调用（`AskUser` 在可执行时

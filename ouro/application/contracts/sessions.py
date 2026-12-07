@@ -255,6 +255,7 @@ class SessionContextStatus(ApplicationDTO):
 class SessionContextSnapshot(ApplicationDTO):
     status: SessionContextStatus
     provider_context: ProviderContext
+    response: MessageRecord | None = None
 
 
 class SessionExport(ApplicationDTO):

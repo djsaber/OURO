@@ -2364,7 +2364,7 @@ class OuroTuiApp(App[int]):
         if self._model_arguments_loading(composer):
             return
         selected = popup.selected_command
-        if selected is not None and selected.takes_arguments:
+        if selected is not None and selected.takes_arguments and selected.name != "/context":
             self._edit_command(f"{selected.name} ", draft=message.draft)
             return
         argument_command = popup.argument_command
@@ -2943,6 +2943,16 @@ class OuroTuiApp(App[int]):
         elif command.name == "/compact":
             if not argument:
                 self._compact_session()
+        elif command.name == "/context":
+            session_id = argument or self._visible_session_id()
+            if session_id is None:
+                self.notify(
+                    "Open a conversation or enter /context <session_id>.", severity="warning"
+                )
+            elif len(session_id.split()) != 1:
+                self.notify("Use /context with at most one session ID.", severity="warning")
+            else:
+                self._show_session_context(session_id, self._view_revision)
         elif command.name == "/summary":
             if argument:
                 self.notify(
@@ -3219,6 +3229,20 @@ class OuroTuiApp(App[int]):
         finally:
             if creating_projection and revision == self._controller.selection_revision:
                 self._sync_input_state(self._interaction, focus=True)
+
+    @work(exclusive=True, group="session-context")
+    async def _show_session_context(self, session_id: str, view_revision: int) -> None:
+        try:
+            output = await self._controller.session_context_preview(session_id)
+        except Exception as exc:  # noqa: BLE001 - query failures are user-visible.
+            _LOG.warning("Could not load session context: %s", exc)
+            if self._surface_available() and self._view_revision == view_revision:
+                self.notify("Could not load model context for that conversation.", severity="error")
+            return
+        async with self._session_surface_lock:
+            if not self._surface_available() or self._view_revision != view_revision:
+                return
+            await self.query_one(ConversationView).add_command_output(output)
 
     @work(exclusive=True, group="session-summary")
     async def _show_session_summaries(self) -> None:

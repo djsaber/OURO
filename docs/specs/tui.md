@@ -302,6 +302,7 @@ Application 提供待处理输入及其正在等待的活动 Run，TUI 据此区
 | `/thinking [...]`、`/reasoning` | 会话思考意图 |
 | `/thoughts [expand\|collapse]` | reasoning 显示偏好 |
 | `/compact` | 手动上下文压缩 |
+| `/context [session_id]` | 查看指定会话最近一次普通模型请求的实际输入和已完成的助手回复，默认当前可见会话 |
 | `/summary` | 显示当前可见会话最新一次压缩摘要 |
 | `@skill` | 内联多选技能引用，作为独立元素加入草稿 |
 | `@file` | 内联多选原路径文件引用 |
@@ -312,6 +313,12 @@ Application 提供待处理输入及其正在等待的活动 Run，TUI 据此区
 | `/abort` | 中止 active Run |
 | `/help` | 快捷键与命令帮助 |
 | `/quit`、`/exit` | 退出 |
+
+`/context` 调用 `sessions.context(session_id, include_response=True)`，以纯文本块展示 `[SYSTEM]`、`[MESSAGES]` 和 `[TOOLS]`。
+三个区块标题和 `User:` 标签使用用户消息左边框的主题色。系统提示词保留请求中的拼接顺序和换行，消息按请求顺序展示，多模态内容显示为 `[image]`。
+消息行使用 `- Role: ` 前缀。`Assistant` 行显示助手正文，正文可以为空。同次调用的工具名按顺序列在下一行，例如 `- Tool: [Read] [Read]`。工具结果按调用 ID 合并到对应标记，失败标记使用失败色，成功标记沿用正文颜色。
+预览保留各区块的逻辑行。超出可用宽度的行在末尾显示 `...`，调整终端宽度后重新显示。右键点击预览可复制完整预览文本。
+该请求的完整助手回复提交后，预览将其追加到 `[MESSAGES]` 末尾。工具清单只显示名称与描述。查询其他会话时保持当前视图。
 
 `/summary` 通过 Application 查询持久化摘要，仅显示持久化顺序中的最后一条，保留完整正文；最新结果与当前生效状态独立。
 结果沿用命令输出的低亮消息容器，空结果沿用单行 notice。

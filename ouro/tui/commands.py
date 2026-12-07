@@ -184,6 +184,13 @@ TUI_COMMANDS: tuple[TuiCommand, ...] = (
         ),
     ),
     TuiCommand(
+        "/context",
+        "Model context",
+        "Show the latest model request and its completed reply",
+        "[session_id]",
+        freeform_arguments=True,
+    ),
+    TuiCommand(
         "/compact",
         "Compact context",
         "Compress older conversation history to free up space",

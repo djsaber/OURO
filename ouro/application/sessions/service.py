@@ -406,14 +406,24 @@ class SessionService:
             for item in compactions
         )
 
-    def context(self, session_id: str) -> SessionContextSnapshot | None:
-        self._load_session_record(session_id)
-        record = self._store.load_latest_context(session_id)
-        if record is None:
-            return None
+    def context(
+        self, session_id: str, *, include_response: bool = False
+    ) -> SessionContextSnapshot | None:
+        """Read the latest request input and, when requested, its completed assistant reply."""
+        with self._store.session_read(session_id):
+            self._load_session_record(session_id)
+            record = self._store.load_latest_context(session_id)
+            if record is None:
+                return None
+            response = None
+            if include_response and record.response_message_id is not None:
+                message = self._store.load_message(session_id, record.response_message_id)
+                if not message.metadata.get("incomplete"):
+                    response = message
         return SessionContextSnapshot(
             status=self.project_context_status(record),
             provider_context=record.provider_context,
+            response=response,
         )
 
     def set_context_selection(

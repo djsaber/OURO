@@ -619,15 +619,15 @@ class ConversationView(RangeSelectionOnly, VerticalScroll):
             if agent is not None:
                 row.apply_agent(agent)
 
-    async def add_command_output(self, output: str) -> None:
+    async def add_command_output(self, output: str | TranscriptEntry) -> None:
         """Present a command result as a single line or a multiline message frame."""
         await self._dismiss_welcome()
         await self.finish_assistant()
-        self._history.append(
-            TranscriptEntry(
+        if isinstance(output, str):
+            output = TranscriptEntry(
                 kind="notice" if len(output.splitlines()) <= 1 else "command", text=output
             )
-        )
+        self._history.append(output)
 
     async def add_compaction(
         self,

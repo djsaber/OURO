@@ -1305,6 +1305,8 @@ async def test_runtime_persists_partial_assistant_when_provider_stream_raises(
     assert [message.role for message in snapshot.messages] == ["user", "assistant"]
     assert snapshot.messages[-1].text_content == "partial"
     assert snapshot.messages[-1].metadata["incomplete"] is True
+    context = runtime.sessions.context(result.session.session_id, include_response=True)
+    assert context.response is None
     assert snapshot.messages[-1].run_id == result.run.run_id
     assert snapshot.messages[-1].turn_id is not None
     assert snapshot.session.message_count == 2

@@ -9,7 +9,7 @@ from typing import Literal, Protocol
 
 from rich.segment import Segment
 from rich.style import Style
-from rich.text import Text
+from rich.text import Span, Text
 from textual.strip import Strip
 
 from ouro.application.contracts.agents import AgentTreeNode
@@ -70,6 +70,8 @@ class TranscriptEntry:
     direct_user_input: bool = field(default=False, compare=False)
     reference_start: int | None = None
     message_source: MessageSource | None = None
+    text_spans: tuple[Span, ...] = ()
+    truncate_lines: bool = False
 
 
 _PieceTag = Literal["body", "user", "reasoning"]

@@ -12,7 +12,7 @@ from rich.console import Console, ConsoleOptions, RenderableType, RenderResult
 from rich.padding import Padding
 from rich.segment import Segment
 from rich.style import Style
-from rich.text import Text
+from rich.text import Span, Text
 from textual.events import Resize
 from textual.geometry import Size
 from textual.selection import Selection
@@ -95,6 +95,8 @@ class _MessageContent:
     lowlight: bool = False
     reference_start: int | None = None
     source_label: str | None = None
+    text_spans: tuple[Span, ...] = ()
+    truncate_lines: bool = False
 
     def __rich_console__(
         self,
@@ -113,9 +115,22 @@ class _MessageContent:
             self.text if self.reference_start is None else self.text[: self.reference_start],
             style=self.theme.text_lowlight if self.lowlight else self.theme.text_emphasis,
         )
+        content.spans.extend(self.text_spans)
         if self.reference_start is not None:
             content.append(self.text[self.reference_start :], style=self.theme.accent)
-        lines = console.render_lines(content, content_options, pad=False)
+        if self.truncate_lines:
+            content.expand_tabs(console.tab_size)
+            style = console.get_style(content.style)
+            segments = Segment.apply_style(content.render(console), style)
+            lines = []
+            suffix = "..."[:content_width]
+            for line in Segment.split_lines(segments):
+                if Segment.get_line_length(line) > content_width:
+                    line = Segment.adjust_line_length(line, content_width - len(suffix), pad=False)
+                    line.append(Segment(suffix, style))
+                lines.append(line)
+        else:
+            lines = console.render_lines(content, content_options, pad=False)
         if self.created_at is not None:
             label = _format_user_message_timestamp(
                 self.created_at, separator=self.theme.inline_separator
@@ -597,6 +612,8 @@ def _entry_renderables(
                         lowlight=entry.kind in {"harness", "command"},
                         reference_start=entry.reference_start,
                         source_label=entry.message_source.label if entry.message_source else None,
+                        text_spans=entry.text_spans,
+                        truncate_lines=entry.truncate_lines,
                     ),
                     (1, 0),
                 ),
