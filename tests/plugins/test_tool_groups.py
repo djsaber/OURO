@@ -230,7 +230,7 @@ async def test_rebase_keeps_original_group_and_retired_unleased_catalog_cannot_r
             assert (
                 await ToolExecutor(current.tools).execute(invocation(current))
             ).result.content == "two:term"
-        rebased = old_catalog.rebase(runtime._catalog_base)
+        rebased = old_catalog.rebase(runtime._capture_catalog_base())
         with rebased.acquire() as old:
             assert (
                 await ToolExecutor(old.tools).execute(invocation(old))

@@ -123,9 +123,10 @@ class ExtensionCatalogBase:
         tool_policies: ToolPolicyRegistry | None,
         session_controllers: SessionControllerRegistry | None = None,
     ) -> ExtensionCatalogBase:
+        revision, tool_snapshot = tools.snapshot_with_revision()
         return cls(
-            tools=tools.snapshot(),
-            tool_registry_revision=tools.revision,
+            tools=tool_snapshot,
+            tool_registry_revision=revision,
             observers=observers.snapshot(),
             context_providers=(context_providers or ContextProviderRegistry()).snapshot(),
             system_prompt_providers=(system_prompt_providers or SystemPromptRegistry()).snapshot(),

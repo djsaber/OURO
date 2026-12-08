@@ -598,7 +598,7 @@ Skill 准备阶段核对清单路径和链接边界，发布包目录声明。�
 
 ### 9.4 ExtensionCatalog
 
-不可变的 Catalog 包含宿主基线、已激活插件的贡献及其归属信息。
+Catalog 的成员及其归属在发布时固定，包括宿主提供的能力和已激活插件的贡献。Host 将目录与构造它的宿主基线一起发布。
 Background Service 由 activation owner 管理，不是 Catalog callback。Catalog 构建必须：
 
 1. 从 current catalog 和候选 generation 形成候选集合；
@@ -606,6 +606,10 @@ Background Service 由 activation owner 管理，不是 Catalog callback。Catal
 3. 不执行插件代码或外部 I/O；
 4. 成功后原子替换 current catalog pointer；
 5. 模型决策保留完整 Catalog lease，相关响应及调用收尾后释放；局部消费者仅保留所用贡献及其 owner 依赖。
+
+读取目录或取得租约时，Host 核对该目录的来源修订与宿主工具注册表的当前修订。修订不同时，
+Host 将目录中已发布的插件代次和工具组投影到当前宿主基线。MCP 刷新与独立插件启用均完成后，
+首个新决策可见两项工具变化，已取得的租约继续持有原视图。
 
 管理查询通过 `catalog()` 读取不可变目录，不取得执行租约。命令绑定包含目标命令、所属插件的控制器、
 目标 Session 已激活的控制器及各 owner 的传递依赖；Observer mailbox 只保留实际匹配的 registration 及其
@@ -620,7 +624,7 @@ Catalog 保存插件声明的包目录及贡献 ID。每个声明指向包目录
 未声明组的插件不持有发布端口。工具名称在整个 Catalog 中唯一，静态工具和其他组的工具不能被隐式覆盖。
 
 `ContributionSet.tool_groups` 提交候选初始组；active generation 通过 `PluginContext.tool_groups.publish()`
-发布 `ToolGroupContribution(id, revision, tools)`。发布构造并校验完整候选 Catalog 后一次替换目录。
+发布 `ToolGroupContribution(id, revision, tools)`。Host 构造并校验完整候选 Catalog，在同一指针锁内安装目录并提交端点版本。
 失败保留原组，空组撤去该组全部工具。只读、已结束调用及非当前 generation 不能发布；生命周期变更占用期间立即
 拒绝发布，避免正在停止的回调等待自身退出。发布不增加持久化状态或后台刷新循环。
 
@@ -986,10 +990,11 @@ Host 冷启动使用一次共享状态快照规划所有期望启用插件，按
 重新投影，健康实例不重复构建。状态在构建期间发生变化则禁止发布旧候选，清理后由下一同步边界处理新状态。
 显式启用、更新和重启仍要求对应变更事务完整成功，不将启动的独立失败隔离改成部分提交配置。
 
-当前单进程 Host 使用一个 runtime mutation lock 串行化候选提交，不建立容易死锁的 per-plugin 多锁图；插件代码、
-I/O 和 start/stop 均不进入 catalog pointer lock。Background Service 的声明与 owner 在候选期完成准备，但实际
+Background Service 的声明与 owner 在候选期完成准备，但实际
 `start` 延迟到发布后，并严格等待旧代 `stop` 成功完成；旧服务停止失败时保留其归属，新代降级且不启动替代服务。
 Generation lease 可以继续服务已绑定的模型响应及调用；Background Service 由实际启动它的 generation 拥有，成功停止后才能交给新代。
+
+生命周期发布在目录生效后通知已绑定的任务服务。MCP 刷新和按需重建目录不触发该通知。
 
 生命周期回调在已提交 Catalog 上接纳，其嵌套模型请求直接从该 Catalog 绑定所选 Provider 及必要依赖，
 不再次等待本次生命周期的状态同步，也不持有全目录租约。Host 和 home 服务的启动及交接遵循相同规则。
@@ -1164,9 +1169,8 @@ correlation id，并经过敏感值脱敏。每个 generation 的 diagnostic 必
 并发规则：
 
 - install/update/remove/state mutation 使用跨进程文件锁；
-- 同一 plugin id 的 activation mutation 串行；
-- 多插件 activation plan 按稳定 plugin id 顺序获取受影响 owner lock；
-- catalog swap 只保护不可变 pointer 交换；
+- 同一 Host 用一把生命周期写锁串行化插件激活、停用及动态工具组发布。向持久状态提交启用意图时，按 plugin id 顺序取得新启用插件的数据访问锁。
+- 目录指针锁保护发布值的读取与替换、按需重建和租约取得。
 - 插件 import、start、stop 和 I/O 不在 catalog lock 内；
 - callback 有类型相关 timeout、cancel 和 output limit；
 - 每个 Observer registration 使用独立有界 mailbox；业务路径只做非阻塞 enqueue，关闭时有 deadline 且 lease

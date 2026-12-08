@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
+from threading import Lock
 
 from ouro.core.agents import AGENT_CONTROL_TOOL_NAMES
 from ouro.tools.base import Tool, ToolDefinition
@@ -12,6 +13,7 @@ class ToolRegistry:
         self._tools: dict[str, Tool] = {}
         self._owners: dict[str, str] = {}
         self._revision = 0
+        self._snapshot_lock = Lock()
         self._frozen = False
         self._active_controller_ids: Callable[[], set[str]] | None = None
 
@@ -53,9 +55,7 @@ class ToolRegistry:
             if name in updated:
                 raise ValueError(f"tool already registered: {name}")
             updated[name] = tool
-        self._tools = updated
-        self._owners = owners
-        self._revision += 1
+        self._publish(updated, owners)
 
     def replace_owner(self, owner: str, tools: Iterable[Tool]) -> None:
         """Atomically replace every tool owned by one extension generation."""
@@ -80,20 +80,27 @@ class ToolRegistry:
                 raise ValueError(f"tool already registered: {name} (owner: {conflict})")
             updated[name] = tool
             owners[name] = owner
-        self._tools = updated
-        self._owners = owners
-        self._revision += 1
+        self._publish(updated, owners)
 
     def unregister_owner(self, owner: str) -> None:
         self.replace_owner(owner, ())
 
     def snapshot(self) -> tuple[dict[str, Tool], dict[str, str]]:
-        return dict(self._tools), dict(self._owners)
+        return self.snapshot_with_revision()[1]
+
+    def snapshot_with_revision(self) -> tuple[int, tuple[dict[str, Tool], dict[str, str]]]:
+        with self._snapshot_lock:
+            return self._revision, (dict(self._tools), dict(self._owners))
 
     def restore(self, snapshot: tuple[dict[str, Tool], dict[str, str]]) -> None:
         self._require_mutable()
-        self._tools, self._owners = dict(snapshot[0]), dict(snapshot[1])
-        self._revision += 1
+        self._publish(dict(snapshot[0]), dict(snapshot[1]))
+
+    def _publish(self, tools: dict[str, Tool], owners: dict[str, str]) -> None:
+        with self._snapshot_lock:
+            self._tools = tools
+            self._owners = owners
+            self._revision += 1
 
     def unregister(self, names: Iterable[str]) -> None:
         self.replace(names, ())

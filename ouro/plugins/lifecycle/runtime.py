@@ -121,6 +121,12 @@ class _LifecycleAdmission:
     catalog: ExtensionCatalog | None
 
 
+@dataclass(frozen=True, slots=True)
+class _CatalogPublication:
+    base: ExtensionCatalogBase
+    view: ExtensionCatalog
+
+
 @dataclass(frozen=True)
 class _ControlRelease:
     package_digest: str | None
@@ -175,8 +181,7 @@ class PluginRuntimeResource:
         self._diagnostics: list[PluginDiagnostic] = []
         self._mutation_lock = asyncio.Lock()
         self._catalog_pointer_lock = threading.Lock()
-        self._catalog_base: ExtensionCatalogBase | None = None
-        self._current_catalog: ExtensionCatalog | None = None
+        self._current_catalog: _CatalogPublication | None = None
         self._retirement_tasks: set[asyncio.Task[None]] = set()
         self._control_releases: dict[str, _ControlRelease] = {}
         self._started = False
@@ -707,17 +712,16 @@ class PluginRuntimeResource:
     def snapshot(self) -> ExtensionCatalogLease:
         if self._closed:
             raise RuntimeError("plugin runtime is closed")
-        self._ensure_catalog()
         with self._catalog_pointer_lock:
-            assert self._current_catalog is not None
-            return self._current_catalog.acquire()
+            return self._catalog_locked().view.acquire()
 
     def catalog(self) -> ExtensionCatalog:
         """Read the current directory; execution must acquire its own binding."""
 
         if self._closed:
             raise RuntimeError("plugin runtime is closed")
-        return self._ensure_catalog()
+        with self._catalog_pointer_lock:
+            return self._catalog_locked().view
 
     @asynccontextmanager
     async def bind_driver(
@@ -942,7 +946,7 @@ class PluginRuntimeResource:
 
     async def _close(self) -> None:
         async with self._mutation_lock:
-            catalog = self._ensure_catalog()
+            catalog = self._ensure_catalog().view
             generations = [
                 *(self._active[record.plugin_id] for record in catalog.generations),
                 *self._retired.values(),
@@ -1355,24 +1359,20 @@ class PluginRuntimeResource:
             suggested_action="Repair or retry the blocked dependency.",
         )
 
-    def _ensure_catalog(self) -> ExtensionCatalog:
+    def _ensure_catalog(self) -> _CatalogPublication:
         with self._catalog_pointer_lock:
-            current = self._current_catalog
-            if (
-                current is not None
-                and self._catalog_base is not None
-                and self._catalog_base.tool_registry_revision == self.tools.revision
-            ):
-                return current
-            catalog_base = self._capture_catalog_base()
-            catalog = (
-                build_extension_catalog(catalog_base, ())
-                if current is None
-                else current.rebase(catalog_base)
+            return self._catalog_locked()
+
+    def _catalog_locked(self) -> _CatalogPublication:
+        current = self._current_catalog
+        if current is None or current.base.tool_registry_revision != self.tools.revision:
+            base = self._capture_catalog_base()
+            view = (
+                build_extension_catalog(base, ()) if current is None else current.view.rebase(base)
             )
-            self._catalog_base = catalog_base
-            self._current_catalog = catalog
-            return catalog
+            current = _CatalogPublication(base, view)
+            self._current_catalog = current
+        return current
 
     def _capture_catalog_base(self) -> ExtensionCatalogBase:
         return ExtensionCatalogBase.capture(
@@ -1394,9 +1394,8 @@ class PluginRuntimeResource:
         *,
         state: PluginStateDocument | None = None,
         graph: PluginLockGraph | None = None,
-    ) -> ExtensionCatalog:
-        self._ensure_catalog()
-        assert self._catalog_base is not None
+    ) -> _CatalogPublication:
+        base = self._ensure_catalog().base
         if not generations:
             ordered_ids: tuple[str, ...] = ()
         elif graph is not None:
@@ -1410,8 +1409,8 @@ class PluginRuntimeResource:
                 raise PluginDependencyError(
                     "active plugin generations do not match the resolved dependency graph"
                 )
-        return build_extension_catalog(
-            self._catalog_base,
+        view = build_extension_catalog(
+            base,
             tuple(generations[plugin_id] for plugin_id in ordered_ids),
             tool_groups=tuple(
                 group
@@ -1426,6 +1425,8 @@ class PluginRuntimeResource:
                 for plugin_id, generation in generations.items()
             },
         )
+
+        return _CatalogPublication(base, view)
 
     async def _publish_tool_group(
         self,
@@ -1455,13 +1456,12 @@ class PluginRuntimeResource:
             if version is not None:
                 groups.append(version)
             current = self._ensure_catalog()
-            assert self._catalog_base is not None
-            catalog = current.with_tool_groups(self._catalog_base, groups)
+            view = current.view.with_tool_groups(current.base, groups)
             with self._catalog_pointer_lock:
-                self._current_catalog = catalog
+                self._current_catalog = _CatalogPublication(current.base, view)
                 endpoint.commit(group_id, version)
 
-    def _publish_catalog(self, catalog: ExtensionCatalog) -> None:
+    def _publish_catalog(self, catalog: _CatalogPublication) -> None:
         with self._catalog_pointer_lock:
             self._current_catalog = catalog
         if self._task_service is not None:

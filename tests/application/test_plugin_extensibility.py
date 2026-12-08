@@ -3,7 +3,9 @@ from __future__ import annotations
 import asyncio
 import json
 import shutil
+import threading
 from collections.abc import Iterable
+from unittest.mock import Mock
 
 import pytest
 
@@ -25,6 +27,8 @@ from ouro.core.tool_policies import (
 from ouro.core.tools import ToolInvocation
 from ouro.local_application import LocalApplication
 from ouro.local_configuration import RuntimeConfigurationResolver
+from ouro.mcp.manager import MCPManager
+from ouro.mcp.runtime import MCPRuntimeResource
 from ouro.plugins.catalog.snapshot import ExtensionCatalogLease
 from ouro.plugins.inprocess.contributions import adapt_sdk_contributions
 from ouro.plugins.models import PluginGenerationRecord
@@ -41,8 +45,10 @@ from ouro.tools import (
 )
 from ouro.tools.builtin.shell import detect_command_shell
 from tests.application.helpers import wait_for_input_settlement
+from tests.application.test_prepared_inputs import application_at
 from tests.concurrency import wait_until
 from tests.event_capture import recorded_events
+from tests.mcp.test_manager import FakeFactory, FakeSession, _config, _remote_tool
 from tests.run_facts import run_tool_results
 
 
@@ -837,6 +843,58 @@ async def test_execution_boundary_can_park_for_a_new_durable_approval(tmp_path) 
     assert evaluations == 3
     assert executed == ["call_approval_boundary"]
     await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_model_sees_refreshed_mcp_tools_after_plugin_publication(tmp_path, monkeypatch):
+    plugin_id = "dev.ouro.catalog"
+    app = application_at(tmp_path / "home")
+    source = tmp_path / "plugin"
+    _write_catalog_plugin(source)
+    app.plugins.install(source)
+    remote = FakeSession(tools=[_remote_tool("old")])
+    manager = MCPManager(registry=app.runtime.tools, client_factory=FakeFactory(remote))
+    manager.configure(_config())
+    app.mcp = MCPRuntimeResource(manager)
+    async with app:
+        await app.mcp.start_server("fs")
+        plugins = app.plugin_runtime
+        commit = plugins.store.commit_candidate_state
+        ready, release = asyncio.Event(), threading.Event()
+        loop = asyncio.get_running_loop()
+
+        def commit_candidate(expected, candidate):
+            if expected.require_plugin(plugin_id).activation.desired_enabled:
+                loop.call_soon_threadsafe(ready.set)
+                assert release.wait(30)
+            return commit(expected, candidate)
+
+        monkeypatch.setattr(plugins.store, "commit_candidate_state", commit_candidate)
+        notify = Mock(wraps=app.tasks.notify_plugin_change)
+        monkeypatch.setattr(app.tasks, "notify_plugin_change", notify)
+        provider = app.runtime.adapter.provider
+        stream = Mock(wraps=provider.stream)
+        monkeypatch.setattr(provider, "stream", stream)
+        names = {"fs__old", "fs__new", "catalog__generation"}
+        with plugins.snapshot() as old:
+            enable = asyncio.create_task(app.plugins.enable(plugin_id))
+            try:
+                await asyncio.wait_for(ready.wait(), 30)
+                remote.tools = [_remote_tool("new")]
+                await app.mcp.refresh_server_tools("fs")
+                assert names.intersection(plugins.catalog().tools.names()) == {"fs__new"}
+                notify.assert_not_called()
+            finally:
+                release.set()
+                activated = await enable
+            assert activated.status == "active"
+            notify.assert_called_once()
+            result = await app.runtime.run("List current tools")
+            assert result.run.status == "completed"
+            assert names.intersection(old.tools.names()) == {"fs__old"}
+            visible = {tool["name"] for tool in stream.call_args_list[0].kwargs["tools"]}
+            assert names & visible == {"fs__new", "catalog__generation"}
+            notify.assert_called_once()
 
 
 @pytest.mark.asyncio
