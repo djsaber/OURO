@@ -2,9 +2,12 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Sequence
+from contextlib import AbstractContextManager, nullcontext
 from copy import copy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
+from ouro.application.context.preparation import project_model_history
+from ouro.application.inputs.files import PreparedFileInputs, prepare_inline_messages
 from ouro.application.usage import SummaryRequestRecorder
 from ouro.config.compaction import CompactionModelConfig
 from ouro.core.adapter import RuntimeAdapter
@@ -19,34 +22,41 @@ from ouro.core.compaction import (
     CompactionStrategyError,
     compaction_frames,
 )
-from ouro.core.context import (
-    ContextBuilder,
-    ContextView,
-    estimate_text_tokens,
-    estimate_text_tokens_from_character_counts,
-    text_character_counts,
-)
-from ouro.core.context_budget import ContextBudget
+from ouro.core.context import ContextBuilder, ContextView, estimate_message_tokens
+from ouro.core.context_selection import ContextSelection
 from ouro.core.errors import (
     CompactionError,
     ConfigError,
     ContextOverflowError,
 )
-from ouro.core.message_semantics import (
-    escape_semantic_envelope_delimiters,
+from ouro.core.messages import (
+    MessageRecord,
+    ModelMessage,
+    model_visible_messages,
 )
-from ouro.core.messages import MessageRecord, ModelMessage, model_visible_message
 from ouro.core.model_execution import ModelExecutionEvent, execute_model_request
 from ouro.core.provider import (
+    ModelMetadata,
     ProviderCompletion,
     ProviderStreamEvent,
     Usage,
 )
 from ouro.core.request_context import ProviderRequestContext
+from ouro.core.tools import ToolDefinition
 from ouro.prompts import SUMMARIZATION_PROMPT
 
 _SUMMARY_PATTERN = re.compile(r"<summary>\s*(.*?)\s*</summary>", re.DOTALL)
-_SUMMARY_INPUT_TAG = "conversation-to-summarize"
+
+
+PrepareSummaryFiles = Callable[
+    [list[MessageRecord], ModelMetadata],
+    AbstractContextManager[tuple[PreparedFileInputs, ContextSelection]],
+]
+
+
+def _inline_files(messages: list[MessageRecord], model: ModelMetadata):
+    files = prepare_inline_messages(messages, input_modalities=model.input_modalities)
+    return nullcontext((files, ContextSelection()))
 
 
 @dataclass(frozen=True)
@@ -67,7 +77,7 @@ class LLMSummaryCompactionStrategy:
 
     strategy_id = "builtin.llm_summary"
     version = "1"
-    prompt_version = "4"
+    prompt_version = "5"
 
     def __init__(
         self,
@@ -91,12 +101,20 @@ class LLMSummaryCompactionStrategy:
         self.prepare_requests = prepare_requests
         self.prompt = prompt
 
-    def with_model_config(self, config: CompactionModelConfig) -> LLMSummaryCompactionStrategy:
-        """Bind one summary operation without changing the shared strategy."""
-        if config == self.model_config:
-            return self
+        self.tools: list[ToolDefinition] = []
+        self.prepare_files: PrepareSummaryFiles = _inline_files
+
+    def for_request(
+        self,
+        config: CompactionModelConfig,
+        tools: list[ToolDefinition],
+        prepare_files: PrepareSummaryFiles,
+    ) -> LLMSummaryCompactionStrategy:
+        """Bind the session's request inputs without changing the registered strategy."""
         strategy = copy(self)
         strategy.model_config = config
+        strategy.tools = tools
+        strategy.prepare_files = prepare_files
         if (config.provider_id, config.endpoint_id, config.use_default_model) != (
             self.model_config.provider_id,
             self.model_config.endpoint_id,
@@ -220,33 +238,25 @@ class LLMSummaryCompactionStrategy:
         rolling_summary = request.previous_summary
         total_usage: dict[str, int | float] = {}
         model_outputs: list[CompactionModelOutput] = []
-        frames = compaction_frames(request.messages)
-        if not frames:
+        source_frames = compaction_frames(request.messages)
+        if not source_frames:
             raise CompactionError("summary compaction received no canonical messages")
-        frame_sizes = [
-            text_character_counts(
-                escape_semantic_envelope_delimiters(_serialize_messages(frame), _SUMMARY_INPUT_TAG)
-            )
-            for frame in frames
-        ]
+        frames = await run_blocking(self._project_frames, source_frames, adapter.model)
+        frame_sizes = [sum(map(estimate_message_tokens, frame)) for frame in frames]
         output_limit = self.model_config.max_output_tokens
         if output_limit is None:
-            output_limit = self._auto_output_limit(
-                adapter.model.context_window, request, frame_sizes
-            )
+            output_limit = self._auto_output_limit(adapter.model, request, frame_sizes)
         adapter = _apply_compaction_model_config(adapter, self.model_config, output_limit)
-        input_capacity = adapter.model.context_budget.input_tokens
 
         chunk_count = 0
         start = 0
         try:
             while start < len(frames):
-                consumed_frames = self._next_chunk_size(
-                    frame_sizes,
-                    start=start,
-                    capacity=input_capacity,
-                    agent_system_prompt=request.agent_system_prompt,
-                    previous_summary=rolling_summary,
+                overhead = self._summary_context(
+                    request.agent_system_prompt, rolling_summary, [], adapter.model
+                ).metrics.estimated_input_tokens
+                consumed_frames = _next_chunk_size(
+                    frame_sizes, start, adapter.model.context_budget.input_tokens - overhead
                 )
                 for attempt in (1, 2):
                     try:
@@ -256,6 +266,9 @@ class LLMSummaryCompactionStrategy:
                             chunk_index=chunk_count + 1,
                             attempt_index=attempt,
                             frames=frames[start : start + consumed_frames],
+                            input_message_count=sum(
+                                map(len, source_frames[start : start + consumed_frames])
+                            ),
                             session_id=request.session_id,
                             run_id=request.run_id,
                             agent_system_prompt=request.agent_system_prompt,
@@ -311,101 +324,70 @@ class LLMSummaryCompactionStrategy:
             },
         )
 
+    def _project_frames(
+        self, frames: Sequence[Sequence[MessageRecord]], model: ModelMetadata
+    ) -> list[list[ModelMessage]]:
+        history = [project_model_history(frame, model)[0] for frame in frames]
+        messages = [message for frame in history for message in frame]
+        # Resolve file previews across the prefix once, sharing their budget and occurrence order.
+        with self.prepare_files(messages, model) as (files, selection):
+            elided = selection.elided_ids(messages)
+            projected = []
+            start = 0
+            for frame in history:
+                end = start + len(frame)
+                group = replace(files, messages=files.messages[start:end])
+                projected.append(
+                    [
+                        visible
+                        for message in group.request_messages(elided)
+                        for visible in model_visible_messages(
+                            message,
+                            supports_inline_system_messages=model.supports_inline_system_messages,
+                        )
+                    ]
+                )
+                start = end
+        return projected
+
     def _auto_output_limit(
-        self,
-        window: int,
-        request: CompactionRequest,
-        frame_sizes: Sequence[tuple[int, int]],
+        self, model: ModelMetadata, request: CompactionRequest, frame_sizes: Sequence[int]
     ) -> int:
         first_input = self._summary_context(
-            request.agent_system_prompt, request.previous_summary, []
-        )
-        limit = min(
-            request.target_tokens,
-            window - first_input.metrics.estimated_input_tokens - _frame_tokens(frame_sizes[0]),
-        )
+            request.agent_system_prompt, request.previous_summary, [], model
+        ).metrics.estimated_input_tokens
+        limit = min(request.target_tokens, model.context_window - first_input - frame_sizes[0])
         if len(frame_sizes) > 1:
             # A split or a truncation retry carries the last summary alongside a whole frame.
-            rolling_input = self._summary_context(request.agent_system_prompt, "", [])
-            largest_frame = max(map(_frame_tokens, frame_sizes[1:]))
-            room = window - rolling_input.metrics.estimated_input_tokens - largest_frame
+            rolling_input = self._summary_context(request.agent_system_prompt, "", [], model)
+            room = (
+                model.context_window
+                - rolling_input.metrics.estimated_input_tokens
+                - max(frame_sizes[1:])
+            )
             limit = min(limit, room // 2)
         return max(1, limit)
-
-    def _next_chunk_size(
-        self,
-        frame_sizes: Sequence[tuple[int, int]],
-        *,
-        start: int,
-        capacity: int,
-        agent_system_prompt: str,
-        previous_summary: str | None,
-    ) -> int:
-        """Choose one provider-safe chunk using the latest rolling summary size."""
-
-        empty_context = self._summary_context(agent_system_prompt, previous_summary, [])
-        empty_payload = empty_context.provider_context.messages[-1].text_content
-        empty_input_tokens = empty_context.metrics.estimated_input_tokens
-        if empty_input_tokens >= capacity:
-            raise ContextOverflowError(
-                "summary instructions, Agent background and previous summary "
-                "exceed model input budget"
-            )
-
-        fixed_tokens = empty_input_tokens - estimate_text_tokens(empty_payload)
-        ascii_characters, non_ascii_characters = text_character_counts(empty_payload)
-        for index in range(start, len(frame_sizes)):
-            added_ascii, added_non_ascii = frame_sizes[index]
-            if index > start:
-                added_ascii += 1  # Newline between serialized frames.
-            if (
-                fixed_tokens
-                + estimate_text_tokens_from_character_counts(
-                    ascii_characters=ascii_characters + added_ascii,
-                    non_ascii_characters=non_ascii_characters + added_non_ascii,
-                )
-                > capacity
-            ):
-                if index > start:
-                    return index - start
-                raise ContextOverflowError(
-                    "a single context frame exceeds the summary input budget"
-                )
-            ascii_characters += added_ascii
-            non_ascii_characters += added_non_ascii
-        return len(frame_sizes) - start
 
     def _summary_context(
         self,
         agent_system_prompt: str,
         previous_summary: str | None,
-        messages: Sequence[MessageRecord],
-        *,
-        budget: ContextBudget | None = None,
+        messages: Sequence[ModelMessage],
+        model: ModelMetadata,
     ) -> ContextView:
-        background = (
-            [
+        history = []
+        if previous_summary is not None:
+            history.append(
                 ModelMessage.text(
-                    role="user",
-                    text=agent_system_prompt,
-                    semantic_tag="agent-system-context",
+                    role="harness", semantic_tag="conversation-summary", text=previous_summary
                 )
-            ]
-            if agent_system_prompt
-            else []
-        )
+            )
         return ContextBuilder().build(
-            system_prompt=self.prompt,
-            messages=[
-                *background,
-                ModelMessage.text(
-                    role="user",
-                    text=_summary_payload(previous_summary, messages),
-                    semantic_tag=_SUMMARY_INPUT_TAG,
-                ),
-            ],
-            tools=[],
-            budget=budget,
+            system_prompt=agent_system_prompt,
+            messages=[*history, *messages, ModelMessage.text(role="user", text=self.prompt)],
+            tools=self.tools,
+            supports_inline_system_messages=model.supports_inline_system_messages,
+            budget=model.context_budget,
         )
 
     async def _summarize_chunk(
@@ -415,7 +397,8 @@ class LLMSummaryCompactionStrategy:
         route: str,
         chunk_index: int,
         attempt_index: int,
-        frames: Sequence[Sequence[MessageRecord]],
+        frames: Sequence[Sequence[ModelMessage]],
+        input_message_count: int,
         session_id: str,
         run_id: str | None,
         agent_system_prompt: str,
@@ -425,7 +408,7 @@ class LLMSummaryCompactionStrategy:
     ) -> _SummaryChunkResult:
         messages = [message for frame in frames for message in frame]
         context = self._summary_context(
-            agent_system_prompt, previous_summary, messages, budget=adapter.model.context_budget
+            agent_system_prompt, previous_summary, messages, adapter.model
         )
         if context.metrics.over_budget:
             raise ContextOverflowError("summary input exceeds model input budget")
@@ -510,7 +493,7 @@ class LLMSummaryCompactionStrategy:
             status="failed" if error is not None else "completed",
             requested_output_tokens=adapter.model.max_output_tokens,
             estimated_input_tokens=context.metrics.estimated_input_tokens,
-            input_message_count=len(messages),
+            input_message_count=input_message_count,
             input_frame_count=len(frames),
             finish_reason=completion.finish_reason,
             provider_finish_reason=completion.provider_finish_reason,
@@ -553,10 +536,16 @@ def _apply_compaction_model_config(
     return RuntimeAdapter(provider=adapter.provider, model=model)
 
 
-def _frame_tokens(size: tuple[int, int]) -> int:
-    return estimate_text_tokens_from_character_counts(
-        ascii_characters=size[0], non_ascii_characters=size[1]
-    )
+def _next_chunk_size(frame_sizes: Sequence[int], start: int, remaining: int) -> int:
+    for index in range(start, len(frame_sizes)):
+        remaining -= frame_sizes[index]
+        if remaining < 0:
+            if index == start:
+                raise ContextOverflowError(
+                    "a single context frame exceeds the summary input budget"
+                )
+            return index - start
+    return len(frame_sizes) - start
 
 
 def _summary_markup_state(raw_text: str) -> tuple[bool, bool]:
@@ -581,42 +570,6 @@ def _outputs_from_error(exc: Exception) -> tuple[CompactionModelOutput, ...]:
     if isinstance(exc, CompactionStrategyError):
         return exc.model_outputs
     return ()
-
-
-def _serialize_messages(messages: Sequence[MessageRecord]) -> str:
-    parts: list[str] = []
-    for message in messages:
-        label = {
-            "system": "System",
-            "harness": "Harness",
-            "user": "User",
-            "assistant": "Assistant",
-            "tool_result": "Tool result",
-        }[message.role]
-        if message.semantic_tag is not None:
-            label += f" ({message.semantic_tag})"
-        if message.metadata.get("incomplete"):
-            label += " (interrupted/incomplete)"
-        parts.append(f"[{label}] {model_visible_message(message).text_content}")
-        if message.reasoning_content:
-            parts.append(f"[Assistant reasoning] {message.reasoning_content}")
-        if message.tool_calls:
-            serialized_calls = [call.model_dump(mode="json") for call in message.tool_calls]
-            parts.append(f"[Assistant tool calls] {serialized_calls}")
-        if message.role == "tool_result" and message.tool_result is not None:
-            parts.append(f"[Tool result metadata] {message.tool_result.model_dump(mode='json')}")
-    return "\n".join(parts)
-
-
-def _summary_payload(
-    previous_summary: str | None,
-    messages: Sequence[MessageRecord],
-) -> str:
-    sections: list[str] = []
-    if previous_summary is not None:
-        sections.extend(["<previous_summary>", previous_summary, "</previous_summary>", ""])
-    sections.extend(["<conversation>", _serialize_messages(messages), "</conversation>"])
-    return "\n".join(sections)
 
 
 def _merge_usage(

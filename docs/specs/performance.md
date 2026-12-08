@@ -50,7 +50,7 @@ iterator，消费者独占 FIFO；FIFO 满是唯一无损背压点。
 
 ## 压缩容量规划
 
-每条摘要路由只度量一次各帧转义后的 ASCII 与非 ASCII 字符数，供输出预算和选块复用。每块根据实际已有摘要计算固定输入，再累加完整帧与帧间换行，按 `estimate_text_tokens` 的规则估算。选块工作量随检查的帧数线性增长。[摘要执行](context-and-compaction.md#摘要执行)
+每条摘要路由按模型可见消息估算各完整帧的 token 数，供输出预算和选块复用。每块先扣除系统提示、工具定义、当前滚动摘要和末尾指令的开销，再按顺序装入可容纳的完整帧。选块工作量随检查的帧数线性增长。[摘要执行](context-and-compaction.md#摘要执行)
 
 ## Runtime Event Observer
 

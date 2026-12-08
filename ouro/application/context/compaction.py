@@ -3,11 +3,12 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Sequence
 from dataclasses import dataclass
+from functools import partial
 from time import monotonic
 
 from ouro.application.context.preparation import ContextPreparationService, PreparedContext
 from ouro.application.context.prompts import PromptContext
-from ouro.application.context.summary import LLMSummaryCompactionStrategy
+from ouro.application.context.summary import LLMSummaryCompactionStrategy, PrepareSummaryFiles
 from ouro.application.events import RuntimeEventRecorder
 from ouro.application.harness import capture_harness
 from ouro.application.usage import UsageService
@@ -39,6 +40,7 @@ from ouro.core.errors import (
     ContextOverflowError,
 )
 from ouro.core.events import EventRecord
+from ouro.core.messages import MessageRecord
 from ouro.core.session_commits import SessionCommit, SessionCommitConflict
 from ouro.core.session_ports import SessionStore
 from ouro.core.state import RunRecord, SessionRecord
@@ -346,6 +348,13 @@ class ContextCompactionService:
             strategy, artifact = await self._execute_strategy(
                 request,
                 config=config,
+                tools=tools,
+                source_messages=messages[: len(plan.messages_to_compact)],
+                prepare_files=partial(
+                    self.preparation.prepared_files,
+                    session.model_copy(update={"context_selection": initial_view.selection}),
+                    input_budget_tokens=budget,
+                ),
                 signal=abort_signal,
                 strategies=strategies,
             )
@@ -446,6 +455,9 @@ class ContextCompactionService:
         request: CompactionRequest,
         *,
         config: CompactionConfig,
+        tools: list[ToolDefinition],
+        source_messages: list[MessageRecord],
+        prepare_files: PrepareSummaryFiles,
         signal: AbortSignal,
         strategies: CompactionStrategyRegistry | None = None,
     ) -> tuple[CompactionStrategy, CompactionArtifact]:
@@ -458,9 +470,13 @@ class ContextCompactionService:
         for strategy_id in strategy_ids:
             try:
                 strategy = active_strategies.get(strategy_id)
+                materials = request.messages
                 if isinstance(strategy, LLMSummaryCompactionStrategy):
-                    strategy = strategy.with_model_config(config.model)
-                active_request = request.model_copy(update={"strategy_id": strategy_id})
+                    strategy = strategy.for_request(config.model, tools, prepare_files)
+                    materials = source_messages
+                active_request = request.model_copy(
+                    update={"strategy_id": strategy_id, "messages": materials}
+                )
                 artifact = await _compact_until_aborted(
                     strategy,
                     active_request,

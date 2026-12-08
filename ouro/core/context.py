@@ -261,32 +261,11 @@ def compose_system_prompt(system_prompt: str, *fragments: str) -> str:
 def estimate_text_tokens(text: str) -> int:
     """Estimate mixed ASCII/CJK token usage without provider-specific tokenizers."""
 
-    ascii_characters, non_ascii_characters = text_character_counts(text)
-    return estimate_text_tokens_from_character_counts(
-        ascii_characters=ascii_characters,
-        non_ascii_characters=non_ascii_characters,
-    )
-
-
-def text_character_counts(text: str) -> tuple[int, int]:
-    """Count estimator units in native code, without allocating for ASCII input."""
-
-    ascii_characters = len(text) if text.isascii() else len(text.encode("ascii", errors="ignore"))
-    return ascii_characters, len(text) - ascii_characters
-
-
-def estimate_text_tokens_from_character_counts(
-    *,
-    ascii_characters: int,
-    non_ascii_characters: int,
-) -> int:
-    """Evaluate the default estimator from an incrementally accumulated measure."""
-
-    if ascii_characters < 0 or non_ascii_characters < 0:
-        raise ValueError("character counts must be non-negative")
-    if ascii_characters == 0 and non_ascii_characters == 0:
-        return 0
-    return max(1, ceil(ascii_characters / 4) + non_ascii_characters)
+    if text.isascii():
+        return ceil(len(text) / 4)
+    ascii_characters = len(text.encode("ascii", errors="ignore"))
+    non_ascii_characters = len(text) - ascii_characters
+    return ceil(ascii_characters / 4) + non_ascii_characters
 
 
 def estimate_message_tokens(

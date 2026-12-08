@@ -43,6 +43,7 @@ from ouro.core.events import EventRecord
 from ouro.core.message_frames import project_tool_exchanges
 from ouro.core.messages import MessageRecord, ModelMessage, TextContent
 from ouro.core.observers import ContextPreparedObservation, FrozenJson, freeze_json
+from ouro.core.provider import ModelMetadata
 from ouro.core.request_providers import OrderedProviderRegistry, ProviderEvaluation
 from ouro.core.session_commits import SessionCommit, SessionCommitConflict
 from ouro.core.session_ports import SessionStore
@@ -494,21 +495,10 @@ class ContextPreparationService:
         adapter: RuntimeAdapter,
         prompt_context: PromptContext,
     ) -> ContextView:
-        complete_messages, excluded = project_tool_exchanges(
-            project_compacted_messages(messages, active)
+        source_messages, excluded = project_model_history(
+            project_compacted_messages(messages, active), adapter.model
         )
-        complete_messages = [
-            message.model_copy(update={"provider_continuation": None})
-            if (artifact := message.provider_continuation) is not None
-            and (
-                artifact.provider_id != adapter.model.provider_id
-                or artifact.model_id != adapter.model.model_id
-            )
-            else message
-            for message in complete_messages
-        ]
-        source_messages = project_recovery_messages(complete_messages)
-        with self._prepared_files(session, source_messages, adapter) as (files, media_state):
+        with self.prepared_files(session, source_messages, adapter.model) as (files, media_state):
             effective_messages = files.request_messages(media_state.elided_ids(source_messages))
         view = self.build_view(
             messages=effective_messages,
@@ -566,20 +556,38 @@ class ContextPreparationService:
         messages: list[MessageRecord],
         adapter: RuntimeAdapter,
     ) -> list[MessageRecord]:
-        with self._prepared_files(session, messages, adapter) as (files, selection):
+        with self.prepared_files(session, messages, adapter.model) as (files, selection):
             return files.materialize(selection.elided_ids(messages))
 
     @contextmanager
-    def _prepared_files(
+    def prepared_files(
         self,
         session: SessionRecord,
         messages: list[MessageRecord],
-        adapter: RuntimeAdapter,
+        model: ModelMetadata,
+        *,
+        input_budget_tokens: int | None = None,
     ) -> Iterator[tuple[PreparedFileInputs, ContextSelection]]:
         with self.store.session_read(session.session_id):
             yield self.media_context.prepare(
                 messages,
                 session=session,
-                input_modalities=adapter.model.input_modalities,
-                input_budget_tokens=adapter.model.context_budget.input_tokens,
+                input_modalities=model.input_modalities,
+                input_budget_tokens=input_budget_tokens
+                if input_budget_tokens is not None
+                else model.context_budget.input_tokens,
             )
+
+
+def project_model_history(
+    messages: Sequence[MessageRecord], model: ModelMetadata
+) -> tuple[list[MessageRecord], tuple[str, ...]]:
+    complete, excluded = project_tool_exchanges(messages)
+    replayable = [
+        message.model_copy(update={"provider_continuation": None})
+        if (artifact := message.provider_continuation) is not None
+        and (artifact.provider_id != model.provider_id or artifact.model_id != model.model_id)
+        else message
+        for message in complete
+    ]
+    return project_recovery_messages(replayable), excluded

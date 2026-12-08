@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from unittest.mock import AsyncMock
 
 import pytest
 
-import ouro.application.context.summary as compaction_module
 from ouro.application.context.summary import LLMSummaryCompactionStrategy
 from ouro.application.resources import ResourceService
 from ouro.application.runtime.service import RuntimeService
@@ -20,11 +20,13 @@ from ouro.core.compaction import (
     CompactionStrategyError,
     CompactionStrategyRegistry,
 )
+from ouro.core.context import estimate_message_tokens
 from ouro.core.context_providers import ContextProviderRegistration
 from ouro.core.errors import CompactionError
 from ouro.core.messages import (
     ImageContent,
     MessageRecord,
+    ModelMessage,
     ProviderContinuationArtifact,
 )
 from ouro.core.provider import (
@@ -43,7 +45,7 @@ from ouro.providers.http_transport import ProviderHTTPTransport
 from ouro.resources import LocalResourceStore
 from ouro.sessions.backends.files.store import LocalSessionStore
 from ouro.sessions.backends.sqlite.store import SQLiteSessionStore
-from ouro.tools import ToolRegistry
+from ouro.tools import Tool, ToolDefinition, ToolRegistry, ToolResult
 from tests.event_capture import recorded_events
 from tests.run_facts import run_events
 
@@ -369,7 +371,7 @@ def _summary_request() -> CompactionRequest:
     )
 
 
-async def test_summary_receives_agent_instructions_and_role_labeled_history_as_input():
+async def test_summary_preserves_structured_history_and_appends_its_instruction():
     provider = SummaryRouteProvider()
     strategy = LLMSummaryCompactionStrategy(
         _summary_adapter(provider, provider_id="runtime", endpoint_id="chat", context_window=2_000)
@@ -397,19 +399,113 @@ async def test_summary_receives_agent_instructions_and_role_labeled_history_as_i
     output = artifact.model_outputs[0]
     assert 0 < output.requested_output_tokens < request.target_tokens
     assert output.requested_output_tokens + output.estimated_input_tokens <= 2_000
-    assert provider.system_prompts == [strategy.prompt]
-    assert request.agent_system_prompt not in provider.system_prompts[0]
-    background, history = provider.messages[0]
-    assert background.role == history.role == "user"
-    assert background.text_content.startswith("<agent-system-context>\n")
-    assert request.agent_system_prompt in background.text_content
-    assert "Earlier progress" in history.text_content
-    assert "old question" in history.text_content
-    assert "old answer" in history.text_content
-    assert "[Harness (environment)] <environment>\nWorkspace ready" in history.text_content
-    assert "[Assistant reasoning] A useful reasoning observation." in history.text_content
-    assert "opaque-state-must-not-be-summarized" not in history.text_content
+    assert provider.system_prompts == [request.agent_system_prompt]
+    summary, question, environment, answer, instruction = provider.messages[0]
+    assert (
+        summary.text_content
+        == f"<conversation-summary>\n{request.previous_summary}\n</conversation-summary>"
+    )
+    assert question == ModelMessage.text(role="user", text="old question")
+    assert environment.text_content == "<environment>\nWorkspace ready\n</environment>"
+    assert answer.role == "assistant" and answer.text_content == "old answer"
+    assert answer.reasoning_content == "A useful reasoning observation."
+    assert answer.provider_continuation is None
+    assert instruction == ModelMessage.text(role="user", text=strategy.prompt)
     assert request.model_dump_json() == saved
+
+
+async def test_auto_compaction_wire_request_reuses_the_agent_prefix(tmp_path):
+    store = LocalSessionStore(tmp_path)
+    store.initialize()
+    resource_store = LocalResourceStore(tmp_path)
+    resource_store.initialize()
+    resources = ResourceService(store=resource_store, sessions=store)
+    transport = AsyncMock(spec=ProviderHTTPTransport)
+    transport.post_json.side_effect = [
+        {
+            "content": [{"type": "tool_use", "id": "tool1", "name": "Inspect", "input": {}}],
+            "stop_reason": "tool_use",
+        },
+        *(
+            {"content": [{"type": "text", "text": text}], "stop_reason": "end_turn"}
+            for text in ("inspected", "continued", "<summary>inspection complete</summary>", "done")
+        ),
+    ]
+    provider = AnthropicMessagesProvider(base_url="https://example.test", transport=transport)
+    tools = ToolRegistry()
+    inspect = Tool(
+        definition=ToolDefinition(
+            name="Inspect",
+            description="Inspect the workspace",
+            batch_behavior="exclusive",
+            parameters_schema={
+                "type": "object",
+                "properties": {"path": {"type": "string"}, "depth": {"type": "integer"}},
+            },
+        ),
+        handler=lambda invocation, ctx: ToolResult(
+            tool_call_id=invocation.tool_call_id,
+            tool_name=invocation.tool_name,
+            content="observed value",
+            resource_refs=[report.resource_id],
+        ),
+    )
+    tools.register(inspect)
+    tools.register(
+        Tool(
+            definition=ToolDefinition(name="ListEntries", description="List entries"),
+            handler=inspect.handler,
+        )
+    )
+    async with RuntimeService(
+        store=store,
+        resources=resources,
+        adapter=RuntimeAdapter(
+            provider,
+            ModelMetadata(
+                provider_id=provider.provider_id,
+                model_id="test",
+                context_window=20_000,
+                max_output_tokens=512,
+                supports_streaming=False,
+            ),
+        ),
+        tools=tools,
+        system_prompt="Workspace instructions",
+        compaction_config=CompactionConfig(policy=CompactionPolicy(trigger_ratio=0.6)),
+    ) as runtime:
+        session = runtime.create_session(title="Cache reuse")
+        path = tmp_path / "report.txt"
+        path.write_text("attachment evidence", encoding="utf-8")
+        report = resources.import_resource(session.session_id, path).resource
+        await runtime.run("Inspect the workspace", session_id=session.session_id)
+        await runtime.run("Continue", session_id=session.session_id)
+        result = await runtime.run("Next task " + "x" * 48_000, session_id=session.session_id)
+        assert result.run.status == "completed"
+
+    assert store.load_active_compaction(session.session_id).summary == "inspection complete"
+    *_, parent, compact, resumed = [
+        call.kwargs["payload"] for call in transport.post_json.await_args_list
+    ]
+    assert "inspection complete" in str(resumed["messages"][0])
+    assert compact["system"] == parent["system"]
+    assert json.dumps(compact["tools"]) == json.dumps(parent["tools"])
+    assert [t["name"] for t in compact["tools"] if t["name"] in {"Inspect", "ListEntries"}] == [
+        "Inspect",
+        "ListEntries",
+    ]
+    prefix = compact["messages"][:-1]
+    assert prefix[:-1] == parent["messages"]
+    assert prefix[-1]["role"] == "assistant" and "continued" in str(prefix[-1]["content"])
+    assert any(
+        block["type"] == "tool_result" and "observed value" in str(block["content"])
+        for message in prefix
+        if isinstance(message["content"], list)
+        for block in message["content"]
+    )
+    assert "attachment evidence" in str(prefix)
+    assert compact["messages"][-1]["role"] == "user"
+    assert "<summary>" in str(compact["messages"][-1])
 
 
 def _summary_adapter(
@@ -487,9 +583,7 @@ async def test_closed_summary_with_length_finish_reason_is_still_rejected():
     assert raised.value.model_outputs[0].status == "failed"
 
 
-async def test_summary_chunk_selection_measures_each_frame_once_and_preserves_budget(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_summary_chunks_fill_the_input_budget_with_whole_frames() -> None:
     provider = SummaryRouteProvider()
     adapter = _summary_adapter(
         provider,
@@ -509,20 +603,6 @@ async def test_summary_chunk_selection_measures_each_frame_once_and_preserves_bu
     previous_summary = "earlier summary"
     agent_system_prompt = "Agent background. " * 1_000
 
-    visible_calls = 0
-    model_visible_message = compaction_module.model_visible_message
-
-    def count_model_visible_message(message):
-        nonlocal visible_calls
-        visible_calls += 1
-        return model_visible_message(message)
-
-    monkeypatch.setattr(
-        compaction_module,
-        "model_visible_message",
-        count_model_visible_message,
-    )
-
     artifact = await strategy.compact(
         _summary_request().model_copy(
             update={
@@ -533,19 +613,17 @@ async def test_summary_chunk_selection_measures_each_frame_once_and_preserves_bu
         )
     )
     assert sum(output.input_message_count for output in artifact.model_outputs) == len(messages)
-    # One serialization to measure each frame, one to send each message.
-    assert visible_calls <= 2 * len(messages)
     first = artifact.model_outputs[0]
     assert 0 < first.input_frame_count < len(messages)
     budget = provider.models[0].context_budget
     assert first.estimated_input_tokens <= budget.input_tokens
-    with_one_more = strategy._summary_context(
-        agent_system_prompt,
-        previous_summary,
-        messages[: first.input_frame_count + 1],
-        budget=budget,
+    next_message = messages[first.input_frame_count]
+    assert (
+        first.estimated_input_tokens + estimate_message_tokens(next_message) > budget.input_tokens
     )
-    assert with_one_more.metrics.over_budget
+    assert [m.text_content for chunk in provider.messages for m in chunk[1:-1]] == [
+        message.text_content for message in messages
+    ]
 
 
 @pytest.mark.asyncio
@@ -718,8 +796,6 @@ async def test_runtime_compaction_reuses_route_without_inheriting_output_limit()
         "mode": "enabled",
         "effort": "low",
     }
-    assert "{{ max_output_tokens }}" not in provider.system_prompts[0]
-    assert "<example>" not in provider.system_prompts[0]
 
 
 @pytest.mark.asyncio
@@ -826,11 +902,14 @@ async def test_unclosed_length_summary_retries_once_with_half_the_frames() -> No
 
     assert artifact.summary == "complete rolling summary"
     assert len(provider.models) == 3
-    assert provider.system_prompts == [strategy.prompt] * 3
-    assert all(
-        messages[0].role == "user" and request.agent_system_prompt in messages[0].text_content
-        for messages in provider.messages
+    assert provider.system_prompts == [request.agent_system_prompt] * 3
+    assert all(messages[-1].text_content == strategy.prompt for messages in provider.messages)
+    assert provider.messages[1][:-1] == provider.messages[0][:2]
+    assert (
+        provider.messages[2][0].text_content
+        == "<conversation-summary>\n" + "字" * 900 + "\n</conversation-summary>"
     )
+    assert provider.messages[2][1:-1] == provider.messages[0][2:-1]
     assert [output.status for output in artifact.model_outputs] == [
         "failed",
         "completed",

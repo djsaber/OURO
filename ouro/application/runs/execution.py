@@ -18,7 +18,7 @@ from ouro.application.session_controls import require_available_controls
 from ouro.application.tool_calls import ToolCallCoordinator
 from ouro.config.tool_execution import ToolExecutionConfig
 from ouro.core.adapter import RuntimeAdapter
-from ouro.core.agents import DelegationRecord
+from ouro.core.agents import AgentCatalogSnapshot, DelegationRecord
 from ouro.core.callbacks import run_blocking
 from ouro.core.cancellation import AbortSignal
 from ouro.core.context_providers import RequestProviders
@@ -168,6 +168,24 @@ class RunDriverExecution:
             return self.registries.tools.scoped(active_controller_ids)
         return resources.select_tools(self.registries.tools, active_controller_ids)
 
+    def bind_agent_catalog(
+        self, session: SessionRecord, run_id: str
+    ) -> AgentCatalogSnapshot | None:
+        definitions = self.host.agent_definitions
+        if session.session_kind != "primary" or definitions is None:
+            return None
+        tool_permissions, plugin_permissions = self.permissions()
+        catalog = definitions.catalog_snapshot(
+            self.tools_for_run(run_id),
+            permission_overrides=tool_permissions,
+            plugin_permission_overrides=plugin_permissions,
+            approval_mode=session.approval_mode,
+            spawn_policy=self.host.agents.spawn_policy if self.host.agents is not None else None,
+        )
+        if self.host.agents is not None:
+            self._resources[run_id].bind_agent_catalog(catalog)
+        return catalog
+
     def tool_calls_for_run(self, run_id: str) -> ToolCallCoordinator:
         resources = self._resources.get(run_id)
         if resources is None:
@@ -271,24 +289,10 @@ class RunDriverExecution:
             update: dict[str, object] = {"metadata": metadata}
             if latest.kind == "agent" and snapshot is not None:
                 update["continuation"] = continuation_checkpoint(latest, snapshot, session.controls)
-            if (
-                latest.kind == "agent"
-                and session.session_kind == "primary"
-                and self.host.agent_definitions is not None
-            ):
-                tool_permissions, plugin_permissions = self.permissions()
-                catalog = self.host.agent_definitions.catalog_snapshot(
-                    self.tools_for_run(latest.run_id),
-                    permission_overrides=tool_permissions,
-                    plugin_permission_overrides=plugin_permissions,
-                    approval_mode=session.approval_mode,
-                    spawn_policy=(
-                        self.host.agents.spawn_policy if self.host.agents is not None else None
-                    ),
-                )
-                update["agent_catalog"] = catalog
-                if self.host.agents is not None:
-                    resources.bind_agent_catalog(catalog)
+            if latest.kind == "agent":
+                catalog = self.bind_agent_catalog(session, latest.run_id)
+                if catalog is not None:
+                    update["agent_catalog"] = catalog
             updated = latest.model_copy(update=update)
             self.runs.store.save_run(updated)
             return updated

@@ -599,10 +599,13 @@ async def test_branch_preserves_native_tool_history_without_reexecuting_source_t
     assert not replies
 
 
-async def test_compaction_uses_canonical_history_and_excludes_covered_opaque_items(
-    responses_runtime,
+@pytest.mark.parametrize("summary_model", ["chat", "summary"])
+async def test_compaction_replays_history_for_the_selected_model(
+    responses_runtime, tmp_path, summary_model
 ):
     build, replies, requests, executions = responses_runtime
+    if summary_model == "chat":
+        CompactionConfigManager(tmp_path).update_model(use_runtime_endpoint=True)
     async with build() as app:
         await login(app.provider_auth)
         first = await tool_run(app, replies)
@@ -615,10 +618,16 @@ async def test_compaction_uses_canonical_history_and_excludes_covered_opaque_ite
         assert compacted.run.status == "completed", compacted.run.error
         assert compacted.compaction is not None
         summary_payload = requests[-1][0]
-        assert summary_payload["model"] == "summary"
-        assert "tools" not in summary_payload
-        assert not output_items(summary_payload)
-        assert "opaque-ciphertext" not in json.dumps(summary_payload)
+        assert summary_payload["model"] == summary_model
+        parent = requests[-2][0]
+        assert summary_payload["tools"] == parent["tools"]
+        if summary_model == "chat":
+            prefix = summary_payload["input"][:-1]
+            assert prefix == parent["input"][: len(prefix)]
+            assert output_items(summary_payload)
+        else:
+            assert not output_items(summary_payload)
+            assert "opaque-ciphertext" not in json.dumps(summary_payload)
         assert "result-1" in json.dumps(summary_payload)
         assert app.runtime.store.load_session(session_id).messages == saved
         replies.append(terminal([message("after compaction", item_id="after-summary")]))

@@ -1678,6 +1678,9 @@ class RuntimeService:
             )
             await self.event_recorder.publish_committed(committed_events)
             try:
+                await run_blocking(
+                    self.driver_execution.bind_agent_catalog, active_session, run.run_id
+                )
                 execution = await self.context_compaction.compact(
                     session=active_session,
                     run=run,

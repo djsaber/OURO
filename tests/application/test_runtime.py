@@ -62,7 +62,6 @@ from ouro.core.turn_policies import (
 )
 from ouro.prompts import (
     DEFAULT_SYSTEM_PROMPT,
-    SUMMARIZATION_PROMPT,
     render_agent_skills_prompt,
 )
 from ouro.providers import FauxProvider
@@ -3710,7 +3709,7 @@ async def test_runtime_automatically_compacts_and_persists_context_projection(tm
         ):
             del model, tools
             self.calls += 1
-            if system_prompt == SUMMARIZATION_PROMPT:
+            if request_context and request_context.values.get("request.purpose") == "compaction":
                 self.summary_calls += 1
                 yield ProviderStreamEvent(
                     type="text_delta",
