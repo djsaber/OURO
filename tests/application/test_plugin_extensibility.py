@@ -1400,7 +1400,7 @@ async def test_plugin_skill_prompt_is_resolved_from_each_run_catalog(tmp_path) -
 
     enabled_run = await runtime.run("use the calendar skill")
     assert enabled_run.run.status == "completed"
-    assert "<name>calendar</name>" in provider.system_prompts[-1]
+    assert '<skill name="calendar"' in provider.system_prompts[-1]
     assert "Manage the personal calendar." in provider.system_prompts[-1]
 
     local_skill = home / "skills" / "writer" / "SKILL.md"
@@ -1410,13 +1410,13 @@ async def test_plugin_skill_prompt_is_resolved_from_each_run_catalog(tmp_path) -
         encoding="utf-8",
     )
     await runtime.run("Write project notes", session_id=enabled_run.session.session_id)
-    assert "<name>writer</name>" in provider.system_prompts[-1]
-    assert "<name>calendar</name>" in provider.system_prompts[-1]
+    assert '<skill name="writer"' in provider.system_prompts[-1]
+    assert '<skill name="calendar"' in provider.system_prompts[-1]
 
     assert (await application.plugins.disable("dev.ouro.skill_prompt")).status == "disabled"
     disabled_run = await runtime.run("answer without the plugin")
     assert disabled_run.run.status == "completed"
-    assert "<name>calendar</name>" not in provider.system_prompts[-1]
+    assert '<skill name="calendar"' not in provider.system_prompts[-1]
 
     await application.close()
 

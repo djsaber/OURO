@@ -70,8 +70,7 @@ Extension Catalog 提供插件已校验的包目录声明。浏览目录使用�
 
 ## Prompt 注入
 
-可供模型调用且未禁用的 Skills 在模型目录中各占一条，包含各自的 name、description 和 location。模型根据任务和描述选择具体位置，按需读取文档，并从文档所在目录解析资源和脚本。完整
-`SKILL.md` 不在每次请求中展开；模型需要使用时再读取内容。
+可供模型调用且未禁用的 Skills 在 `<available_skills>` 中各占一行，从行首写作 `<skill name="名称" path="SKILL.md 路径">描述</skill>`。多行描述以空格连接。模型根据描述选择技能，按需读取 `path` 指向的文档，并从文档所在目录解析资源和脚本。
 
 `ouro skills list` 和 `prompt` 展示本地目录，默认 JSON 的 `scope` 为 `directories`，显式查询时返回所选 scope。`skill_count` 统计预览中实际渲染的条目。运行中的 Agent 与 TUI 使用合并了活动插件贡献的目录。模型目录和引用菜单使用相同的启用集合。`disable-model-invocation` 和 `user-invocable` 作为作者字段随原文交付。
 

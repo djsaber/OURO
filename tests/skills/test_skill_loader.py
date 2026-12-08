@@ -4,6 +4,7 @@ import json
 import os
 from io import StringIO
 from pathlib import Path
+from xml.etree import ElementTree as ET
 
 import pytest
 
@@ -377,13 +378,13 @@ def test_discovery_scans_cross_client_locations_and_renders_standard_catalog(
     user_profile,
 ) -> None:
     home = tmp_path / "home"
-    workspace = tmp_path / "workspace"
+    workspace = tmp_path / "work & docs"
     workspace.mkdir()
     _write_skill(user_profile / ".agents" / "skills" / "pdf", "pdf", "Extract PDF text.")
     _write_skill(
         workspace / ".claude" / "skills" / "xlsx",
-        "xlsx",
-        "Process spreadsheets.",
+        'xlsx "tools"',
+        "|-\n  Process <tables>\n  & spreadsheets.",
     )
     _write_skill(
         workspace / ".codex" / "skills" / "manual-only",
@@ -395,13 +396,25 @@ def test_discovery_scans_cross_client_locations_and_renders_standard_catalog(
     catalog = SkillDirectory(home).inspect(workspace, include_disabled=False)[1]
     prompt = render_agent_skills_prompt(catalog.skills)
 
-    assert [skill.name for skill in catalog.skills] == ["manual-only", "pdf", "xlsx"]
-    assert "<name>pdf</name>" in prompt
-    assert "<description>Extract PDF text.</description>" in prompt
-    assert f"<location>{user_profile / '.agents/skills/pdf/SKILL.md'}</location>" in prompt
-    assert "<name>xlsx</name>" in prompt
-    assert f"<location>{workspace / '.claude/skills/xlsx/SKILL.md'}</location>" in prompt
-    assert "<name>manual-only</name>" in prompt
+    lines = prompt.splitlines()
+    entries = lines[lines.index("<available_skills>") + 1 : lines.index("</available_skills>")]
+    assert all(line.startswith("<skill ") for line in entries)
+    assert [
+        (entry.attrib["name"], Path(entry.attrib["path"]), entry.text)
+        for entry in map(ET.fromstring, entries)
+    ] == [
+        (
+            "manual-only",
+            workspace / ".codex/skills/manual-only/SKILL.md",
+            "Only use when explicitly requested.",
+        ),
+        ("pdf", user_profile / ".agents/skills/pdf/SKILL.md", "Extract PDF text."),
+        (
+            'xlsx "tools"',
+            workspace / ".claude/skills/xlsx/SKILL.md",
+            "Process <tables> & spreadsheets.",
+        ),
+    ]
 
 
 def test_domains_and_granularities_gate_exactly_their_packages(tmp_path):

@@ -190,7 +190,7 @@ async def test_long_run_compacts_between_tool_rounds_and_continues(
         assert executed == [f"read_{index}" for index in range(1, 11)]
         assert len(calls) == 11
         for index in range(skill_count):
-            name = f"<name>skill-{index}</name>"
+            name = f'<skill name="skill-{index}"'
             assert name in system_prompts[0]
             assert all(name not in prompt for prompt in system_prompts[1:])
             assert all(name not in request.agent_system_prompt for request in strategy.requests)

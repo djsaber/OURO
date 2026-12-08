@@ -2,8 +2,8 @@
 """Reusable OURO prompt templates."""
 
 from collections.abc import Sequence
-from html import escape
 from typing import Any
+from xml.etree import ElementTree as ET
 
 DEFAULT_SYSTEM_PROMPT = """You are OURO, a capable general-purpose personal agent. Your purpose is
 to help the user achieve their intended outcomes with initiative, sound judgment, and honesty.
@@ -130,7 +130,7 @@ AGENT_SKILLS_PROMPT_TEMPLATE = """
 ## Agent Skills
 
 <skills_instructions>
-Choose a skill by its description and read the full SKILL.md at its listed location before using
+Choose a skill by its description and read the full SKILL.md at its listed path before using
 it. Resolve references and scripts relative to that file's directory and load them as needed.
 </skills_instructions>
 
@@ -146,15 +146,9 @@ def render_agent_skills_prompt(skills: Sequence[Any]) -> str:
         return ""
     available_lines: list[str] = []
     for skill in skills:
-        available_lines.extend(
-            [
-                "  <skill>",
-                f"    <name>{escape(str(skill.name))}</name>",
-                f"    <description>{escape(skill.description)}</description>",
-                f"    <location>{escape(str(skill.location))}</location>",
-                "  </skill>",
-            ]
-        )
+        entry = ET.Element("skill", name=str(skill.name), path=str(skill.location))
+        entry.text = " ".join(skill.description.splitlines())
+        available_lines.append(ET.tostring(entry, encoding="unicode"))
     return AGENT_SKILLS_PROMPT_TEMPLATE.replace("{{ skills }}", "\n".join(available_lines))
 
 

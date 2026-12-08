@@ -613,8 +613,8 @@ async def test_build_runtime_injects_available_skills_from_home_and_workspace(
 
     assert provider.system_prompt.startswith(DEFAULT_SYSTEM_PROMPT.strip())
     assert "<skills_instructions>" in provider.system_prompt
-    assert "<name>pdf</name>" in provider.system_prompt
-    assert "<name>xlsx</name>" in provider.system_prompt
+    assert '<skill name="pdf"' in provider.system_prompt
+    assert '<skill name="xlsx"' in provider.system_prompt
     assert all(message.role != "system" for message in provider.messages)
 
 
@@ -673,8 +673,8 @@ def test_skills_commands_list_show_roots_and_prompt(
 
     assert prompt_code == 0
     assert prompt_payload["skill_count"] == 2
-    assert "<name>pdf</name>" in prompt_payload["prompt"]
-    assert "<name>xlsx</name>" in prompt_payload["prompt"]
+    assert '<skill name="pdf"' in prompt_payload["prompt"]
+    assert '<skill name="xlsx"' in prompt_payload["prompt"]
 
 
 def test_skills_show_reports_missing_skill(tmp_path, capsys) -> None:

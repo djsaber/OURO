@@ -2078,7 +2078,7 @@ async def test_runtime_projects_skill_directory_before_provider_context(tmp_path
             "Project instructions.",
         )
     )
-    assert "<name>pdf</name>" in provider.system_prompt
+    assert '<skill name="pdf"' in provider.system_prompt
     assert [message.text_content for message in provider.messages] == [
         "Use context",
         "plugin context",

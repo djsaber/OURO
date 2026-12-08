@@ -240,7 +240,7 @@ async def test_runtime_discovers_installed_updated_and_removed_skills_at_use_bou
             await runtime.run("", skill_invocations=(InputSkillReference(name="reviewer"),))
         assert missing.value.code == "unknown_skill"
         await runtime.run("next", session_id=result.session.session_id)
-        assert "<name>reviewer</name>" not in provider.system_prompts[-1]
+        assert '<skill name="reviewer"' not in provider.system_prompts[-1]
     finally:
         await runtime.close()
 
@@ -253,13 +253,13 @@ async def test_natural_language_turn_sees_skills_installed_during_the_session(tm
     )
     try:
         first = await runtime.run("Start working")
-        assert "<name>reviewer</name>" not in provider.system_prompts[-1]
+        assert '<skill name="reviewer"' not in provider.system_prompts[-1]
         _write_skill(home / "skills" / "reviewer")
 
         await runtime.run("Review this project", session_id=first.session.session_id)
 
         prompt = provider.system_prompts[-1]
-        assert "<name>reviewer</name>" in prompt
+        assert '<skill name="reviewer"' in prompt
         assert "Review source code." in prompt
         assert str(home / "skills" / "reviewer" / "SKILL.md") in prompt
         _write_skill(home / "skills" / "reviewer", description="Review the current project.")
@@ -311,8 +311,8 @@ async def test_model_request_after_install_tool_sees_the_new_skill(tmp_path):
         result = await runtime.run("Install the reviewer skill and use it")
         assert result.run.status == "completed"
         assert len(provider.system_prompts) == 2
-        assert "<name>reviewer</name>" not in provider.system_prompts[0]
-        assert "<name>reviewer</name>" in provider.system_prompts[1]
+        assert '<skill name="reviewer"' not in provider.system_prompts[0]
+        assert '<skill name="reviewer"' in provider.system_prompts[1]
     finally:
         await runtime.close()
 
@@ -331,7 +331,7 @@ async def test_embedded_host_selects_a_literal_name_and_publishes_one_entry_per_
         ).skills
         assert (listed.name, listed.location) == ("SKILL.md", skill.location)
         await runtime.run("", skill_invocations=(InputSkillReference(name="SKILL.md"),))
-        assert provider.system_prompts[-1].count("<name>SKILL.md</name>") == 1
+        assert provider.system_prompts[-1].count('<skill name="SKILL.md"') == 1
         assert "outdated" not in provider.system_prompts[-1]
         assert "Team instructions." in provider.calls[-1][-1].text_content
         with pytest.raises(SkillActivationError) as error:
@@ -415,10 +415,9 @@ async def test_same_named_packages_reach_the_model_and_activate_by_location(tmp_
         prompt = provider.system_prompts[-1]
         catalog_xml = prompt.split("<available_skills>")[1].split("</available_skills>")[0]
         entries = ET.fromstring(f"<skills>{catalog_xml}</skills>")
-        assert {
-            (entry.findtext("name"), entry.findtext("description"), entry.findtext("location"))
-            for entry in entries
-        } == {("review", f"Use {Path(path).parent.name}.", path) for path in documents}
+        assert {(entry.attrib["name"], entry.text, entry.attrib["path"]) for entry in entries} == {
+            ("review", f"Use {Path(path).parent.name}.", path) for path in documents
+        }
         assert "Follow team-review." not in prompt and "Follow personal-review." not in prompt
 
         team_identity = next(
@@ -677,7 +676,7 @@ async def test_runtime_persists_typed_user_activation_and_exposes_it_to_prompt_p
     )
 
     assert result.run.status == "completed"
-    assert "<name>reviewer</name>" in provider.system_prompts[0]
+    assert '<skill name="reviewer"' in provider.system_prompts[0]
     provider_user = provider.calls[0][-1]
     assert provider_user.role == "user"
     assert "Review the requested code carefully." in provider_user.text_content
