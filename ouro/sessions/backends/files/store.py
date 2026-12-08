@@ -629,7 +629,8 @@ class LocalSessionStore(NativeSessionRecords):
 
     def save_run(self, run: RunRecord) -> None:
         with self.session_mutation(run.session_id):
-            self._commits.commit_run(run, session=self.load_session_record(run.session_id))
+            self._require_session_dir(run.session_id)
+            self._commits.commit_run(run)
 
     def append_response_draft(
         self, session_id: str, context_id: str, chunk: ResponseDraftChunk
@@ -712,7 +713,7 @@ class LocalSessionStore(NativeSessionRecords):
 
     def load_session(self, session_id: str) -> SessionSnapshot:
         with self.session_read(session_id) as reader:
-            history = self._load_session_history(session_id)
+            history = self._load_session_history(reader, session_id)
             session_dir = self._session_dir(session_id)
             latest_request = read_request(reader.connection(), session_dir)
             snapshot = SessionSnapshot.model_construct(
@@ -748,40 +749,37 @@ class LocalSessionStore(NativeSessionRecords):
             return read_pending_runs(reader.connection(), session_id, session.history_epoch)
 
     def load_session_observation(self, session_id: str) -> SessionHistorySnapshot:
-        with self.session_read(session_id):
-            return self._load_session_history(session_id)
+        with self.session_read(session_id) as reader:
+            return self._load_session_history(reader, session_id)
 
     def load_runs(self, session_id: str) -> list[RunRecord]:
-        with self.session_read(session_id):
-            return self._load_runs(session_id)
-
-    def _load_runs(self, session_id: str) -> list[RunRecord]:
         with self.session_read(session_id) as reader:
             return read_runs(reader.connection(), session_id)
 
-    def _load_session_history(self, session_id: str) -> SessionHistorySnapshot:
+    def _load_session_history(
+        self, reader: _SessionRead, session_id: str
+    ) -> SessionHistorySnapshot:
         session_dir = self._session_dir(session_id)
         try:
-            session = self.load_session_record(session_id)
-            with self.session_read(session_id) as scope:
-                messages = self._messages.materialize_many(
-                    session_dir,
-                    (
-                        self._messages.entry(line, session_id=session_id)
-                        for line in self._iter_jsonl(session_dir / "messages.jsonl")
-                    ),
-                    connection=scope.connection(),
-                )
-                compactions = read_compactions(scope.connection(), session_dir)
+            connection = reader.connection()
+            session = read_session(connection, session_id)
+            messages = self._messages.materialize_many(
+                session_dir,
+                (
+                    self._messages.entry(line, session_id=session_id)
+                    for line in self._iter_jsonl(session_dir / "messages.jsonl")
+                ),
+                connection=connection,
+            )
+            compactions = read_compactions(connection, session_dir)
         except FileNotFoundError:
             raise
         except (OSError, ValidationError, ValueError) as exc:
             raise PersistenceError(f"could not load session {session_id}: {exc}") from exc
-        runs = self._load_runs(session_id)
         snapshot = SessionHistorySnapshot.model_construct(
             session=session,
             messages=messages,
-            runs=runs,
+            runs=read_runs(connection, session_id),
             compactions=compactions,
         )
         if (

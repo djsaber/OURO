@@ -24,6 +24,17 @@ def adapt_mcp_tool(
     remote: MCPRemoteTool,
     invoke: MCPToolInvoker,
 ) -> Tool:
+    """Produce a validated tool for standalone use without a registry."""
+    tool = mcp_tool_for_registration(config, remote, invoke)
+    validate_tool_definition(tool.definition)
+    return tool
+
+
+def mcp_tool_for_registration(
+    config: MCPServerConfig,
+    remote: MCPRemoteTool,
+    invoke: MCPToolInvoker,
+) -> Tool:
     name = exposed_tool_name(config.server_id, remote.name)
     effect, effect_source = _resolve_effect(config, remote)
     definition = ToolDefinition(
@@ -42,7 +53,6 @@ def adapt_mcp_tool(
             "effect_source": effect_source,
         },
     )
-    validate_tool_definition(definition)
 
     async def handler(
         invocation: ToolInvocation,

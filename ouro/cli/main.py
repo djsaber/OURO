@@ -56,7 +56,7 @@ def _main(argv: Sequence[str] | None = None) -> int:
             startup.close()
             return report_error(
                 exc,
-                json_mode=bool(getattr(args, "json", False) or getattr(args, "json_mode", False)),
+                json_mode=getattr(args, "json", False),
             )
 
 

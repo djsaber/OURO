@@ -1757,13 +1757,7 @@ class PluginRuntimeResource:
             candidate=candidate,
             instance=_DeclarativePluginInstance(),
             contributions=PreparedContributionSet(
-                owner=ContributionOwner(
-                    plugin_id=candidate.plugin_id,
-                    plugin_class=candidate.plugin_class,
-                    release_id=candidate.release_id,
-                    generation_id=generation.generation_id,
-                    package_digest=candidate.package_digest,
-                )
+                owner=ContributionOwner.from_generation(generation)
             ),
             gate=generation_gate,
             tasks=tasks,
@@ -1877,8 +1871,8 @@ class PluginRuntimeResource:
                 )
             )
             prepared = prepare_contributions(
-                candidate,
-                generation,
+                candidate.manifest,
+                active.contributions.owner,
                 contributions,
                 resource_skills=prepared_resources.skills,
                 discovered_tools=prepared_resources.discovered_tools,
@@ -2083,7 +2077,6 @@ class PluginRuntimeResource:
             configuration=configuration,
             source_kind=installed.provenance.source_kind,
             public_source=installed.provenance.public_source,
-            package_digest=installed.package_digest,
         )
 
     async def _record_failure(

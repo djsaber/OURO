@@ -12,14 +12,13 @@ from ouro.plugins.contributions.models import (
     PreparedContributionSet,
 )
 from ouro.plugins.contributions.preparation_rules import PreparationContext
-from ouro.plugins.lifecycle.candidates import PluginRuntimeCandidate
-from ouro.plugins.models import PluginGenerationRecord
+from ouro.plugins.manifest import PluginManifest
 from ouro.tools.base import Tool
 
 
 def prepare_contributions(
-    candidate: PluginRuntimeCandidate,
-    generation: PluginGenerationRecord,
+    manifest: PluginManifest,
+    owner: ContributionOwner,
     contributions: PluginContributions,
     *,
     resource_skills: tuple[PluginSkillPackage, ...] = (),
@@ -28,14 +27,6 @@ def prepare_contributions(
 ) -> PreparedContributionSet:
     from ouro.plugins.contributions.inventory import contribution_type_adapters
 
-    manifest = candidate.manifest
-    owner = ContributionOwner(
-        plugin_id=candidate.plugin_id,
-        plugin_class=candidate.plugin_class,
-        release_id=candidate.release_id,
-        generation_id=generation.generation_id,
-        package_digest=candidate.package_digest,
-    )
     context = PreparationContext(
         manifest=manifest,
         contributions=contributions,

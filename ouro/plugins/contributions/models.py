@@ -18,7 +18,7 @@ from ouro.core.session_controller_registry import SessionController
 from ouro.core.system_prompts import SystemPromptRegistration
 from ouro.core.tool_policies import ToolPolicyRegistration
 from ouro.core.turn_policies import TurnPolicyRegistration
-from ouro.plugins.models import PluginClass
+from ouro.plugins.models import PluginClass, PluginGenerationRecord, package_digest_for_release
 from ouro.plugins.providers import ProviderRegistration
 from ouro.plugins.registry import PluginCommand
 from ouro.tools import Tool
@@ -94,7 +94,19 @@ class ContributionOwner:
     plugin_class: PluginClass
     release_id: str
     generation_id: str
-    package_digest: str | None = None
+
+    @classmethod
+    def from_generation(cls, record: PluginGenerationRecord) -> ContributionOwner:
+        return cls(
+            plugin_id=record.plugin_id,
+            plugin_class=record.plugin_class,
+            release_id=record.release_id,
+            generation_id=record.generation_id,
+        )
+
+    @property
+    def package_digest(self) -> str | None:
+        return package_digest_for_release(self.plugin_class, self.release_id)
 
     @property
     def key(self) -> str:

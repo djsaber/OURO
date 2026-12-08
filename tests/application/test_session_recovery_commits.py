@@ -5,7 +5,6 @@ from contextlib import closing
 
 import pytest
 
-import ouro.sessions.backends.files.commits as file_commits
 from ouro.application.sessions.recovery import SessionRecoveryService
 from ouro.core.base import utc_now
 from ouro.core.errors import PersistenceError, SessionRecoveryRequiredError
@@ -13,6 +12,7 @@ from ouro.core.messages import MessageRecord
 from ouro.core.state import RunRecord, SessionRecord
 from ouro.core.tool_batches import ToolBatchCall, ToolCallBatchRecord
 from ouro.core.tools import ToolCallRequest, ToolResult
+from ouro.sessions import sqlite_sessions
 from ouro.sessions.backends.files.store import LocalSessionStore
 from ouro.sessions.backends.sqlite.store import SQLiteSessionStore
 from tests.response_drafts import persist_response_draft
@@ -67,7 +67,7 @@ def test_native_failure_keeps_recovered_response_state_and_event_together(
             raise OSError("recovery projection failed")
 
         with monkeypatch.context() as patch:
-            patch.setattr(file_commits, "write_session", fail_projection)
+            patch.setattr(sqlite_sessions, "write_session", fail_projection)
             with pytest.raises(PersistenceError, match="recovery projection failed"):
                 SessionRecoveryService(store).recover_runtime(session.session_id)
         cold = LocalSessionStore(store.root)

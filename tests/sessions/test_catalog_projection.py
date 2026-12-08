@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from contextlib import closing
+from datetime import timedelta
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -180,7 +181,7 @@ def test_catalog_uses_bounded_projection_without_loading_runtime_history(
         text="bounded latest preview",
         sequence=2,
     )
-    run = RunRecord(session_id="ses_catalog", status="completed")
+    run = RunRecord(session_id="ses_catalog", run_id="run_current", status="running")
     session = SessionRecord(
         session_id="ses_catalog",
         message_count=2,
@@ -192,6 +193,14 @@ def test_catalog_uses_bounded_projection_without_loading_runtime_history(
         session, [first, latest], [reference], resource_contents=((reference, b"fixture"),)
     )
     store.save_run(run)
+    store.save_run(
+        RunRecord(
+            session_id=session.session_id,
+            run_id="run_previous",
+            status="completed",
+            started_at=run.started_at - timedelta(seconds=1),
+        )
+    )
     assert store.refresh_catalog(session.session_id) is None
     database = (
         store.sessions_dir / session.session_id / "session-data.sqlite3"
@@ -214,7 +223,8 @@ def test_catalog_uses_bounded_projection_without_loading_runtime_history(
     assert len(catalog.sessions) == 1
     entry = catalog.sessions[0]
     assert entry.message_count == 2
-    assert entry.run_count == 1
+    assert entry.run_count == 2
+    assert (entry.status, entry.active_run_id) == ("active", run.run_id)
     assert entry.resource_count == 1
     assert entry.health == "ok"
     assert entry.last_message_preview == "bounded latest preview"

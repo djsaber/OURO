@@ -4,7 +4,6 @@ from contextlib import closing
 
 import pytest
 
-import ouro.sessions.backends.files.commits as file_commits
 from ouro.application.runtime.service import RuntimeService
 from ouro.core.adapter import RuntimeAdapter
 from ouro.core.cancellation import AbortSignal
@@ -18,6 +17,7 @@ from ouro.core.provider import ModelMetadata
 from ouro.core.session_commits import SessionCommitConflict
 from ouro.core.state import RunRecord, SessionRecord
 from ouro.providers import FauxProvider
+from ouro.sessions import sqlite_sessions
 from ouro.sessions.backends.files.store import LocalSessionStore
 from ouro.sessions.backends.sqlite.store import SQLiteSessionStore
 from ouro.tools import ToolRegistry
@@ -267,7 +267,7 @@ def test_selection_native_failure_preserves_backend_commit_semantics(store, monk
             raise OSError("selection projection failure")
 
         with monkeypatch.context() as patch:
-            patch.setattr(file_commits, "write_session", fail_session)
+            patch.setattr(sqlite_sessions, "write_session", fail_session)
             with pytest.raises(PersistenceError, match="selection projection failure"):
                 select_through(store, session, messages[1])
         cold = LocalSessionStore(store.root)

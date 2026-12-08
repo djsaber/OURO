@@ -13,6 +13,7 @@ from ouro.core.errors import PersistenceError, SessionRecoveryRequiredError
 from ouro.core.messages import InputMessageReference, MessageFact, MessageRecord
 from ouro.core.session_commits import SessionCommit, SessionCommitConflict
 from ouro.core.state import SessionRecord
+from ouro.sessions import sqlite_sessions
 from ouro.sessions.backends.files.commits import FileSessionCommits
 from ouro.sessions.backends.files.message_locations import FileMessageIndex
 from ouro.sessions.backends.files.store import LocalSessionStore
@@ -181,7 +182,7 @@ def test_native_message_decision_recovers_every_publication_boundary(
     unlink = Path.unlink
     reached = []
 
-    save_head = file_commits.write_session
+    save_head = sqlite_sessions.write_session
 
     def head_then_fail(connection, session):
         save_head(connection, session)
@@ -223,7 +224,7 @@ def test_native_message_decision_recovers_every_publication_boundary(
         return unlink(path, *args, **kwargs)
 
     with monkeypatch.context() as patch:
-        patch.setattr(file_commits, "write_session", head_then_fail)
+        patch.setattr(sqlite_sessions, "write_session", head_then_fail)
         patch.setattr(FileSessionCommits, "_write_suffix", staticmethod(suffix_then_fail))
         patch.setattr(file_commits, "connect_data", index_then_fail)
         patch.setattr(FileMessageIndex, "_write", staticmethod(write_then_fail))

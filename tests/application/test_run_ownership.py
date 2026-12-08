@@ -33,13 +33,13 @@ async def test_abort_poll_only_materializes_cancelled_runs(tmp_path, backend, mo
     )
     store.save_run(run)
     decoded = []
-    decode = records._decode_run
+    decode = records.decode_run
 
     def record_decode(*args):
         decoded.append(args[2])
         return decode(*args)
 
-    monkeypatch.setattr(records, "_decode_run", record_decode)
+    monkeypatch.setattr(records, "decode_run", record_decode)
     ownership = RunExecutionOwnership(store)
     signal = await ownership.activate_signal(session.session_id, run.run_id)
     try:

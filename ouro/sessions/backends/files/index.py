@@ -20,8 +20,6 @@ from ouro.local_locks import FileMutationLock
 from ouro.sessions.backends.files.database import connect_data
 from ouro.sessions.backends.files.messages import FileMessageRecords
 from ouro.sessions.catalog import (
-    SessionCatalogProjection,
-    catalog_entry_from_projection,
     catalog_entry_from_session,
     sort_catalog_entries,
 )
@@ -217,15 +215,12 @@ class LocalSessionIndex:
             )
 
         try:
-            projection = SessionCatalogProjection(
-                latest_run=read_run(connection, session_id, session.last_run_id)
+            latest_run = (
+                read_run(connection, session_id, session.last_run_id)
                 if session.last_run_id is not None
-                else None,
-                latest_message=self._latest_message(connection, session_dir / "messages.jsonl"),
-                message_count=session.message_count,
-                run_count=session.run_count,
-                resource_count=session.resource_count,
+                else None
             )
+            latest_message = self._latest_message(connection, session_dir / "messages.jsonl")
         except UnsupportedDataVersionError as exc:
             return catalog_entry_from_session(
                 session,
@@ -238,7 +233,9 @@ class LocalSessionIndex:
                 health="corrupt",
                 error_detail=str(exc),
             )
-        return catalog_entry_from_projection(session, projection)
+        return catalog_entry_from_session(
+            session, latest_run=latest_run, latest_message=latest_message
+        )
 
     @staticmethod
     def _latest_message(connection: sqlite3.Connection, path: Path) -> MessageRecord | None:

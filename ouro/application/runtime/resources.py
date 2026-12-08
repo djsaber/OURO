@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
+from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 from ouro.application.agents.definitions import AgentDefinitionService
@@ -108,8 +109,7 @@ class RunResources:
     controller_ids: frozenset[str] = frozenset()
     agent_catalog: AgentCatalogSnapshot | None = None
     agent_tools: ToolRegistry | None = None
-    tool_names: frozenset[str] | None = None
-    tool_refs: tuple[EffectiveToolRef, ...] = ()
+    tool_ceiling: Mapping[str, EffectiveToolRef] | None = None
     agent_prompt: str = ""
     budget: RunBudgetPolicy | None = None
     tool_calls: ToolCallCoordinator | None = None
@@ -155,23 +155,18 @@ class RunResources:
         else:
             registry = self.host_tools if self.host_tools is not None else host_tools
         scoped = registry.scoped(active_controller_ids)
-        tool_names = self.tool_names
-        selected = (
-            scoped
-            if tool_names is None
-            else scoped.selected(name for name in scoped.names() if name in tool_names)
-        )
-        if self.tool_refs:
-            ceilings = {reference.public_name: reference for reference in self.tool_refs}
-            selected = selected.selected(
+        ceiling = self.tool_ceiling
+        if ceiling is not None:
+            permitted = (
                 definition.name
-                for definition in selected.definitions()
-                if definition.name in ceilings
-                and ceilings[definition.name].permits(
-                    AgentDefinitionService.tool_reference(selected, definition)
+                for definition in scoped.definitions()
+                if definition.name in ceiling
+                and ceiling[definition.name].permits(
+                    AgentDefinitionService.tool_reference(scoped, definition)
                 )
             )
-        return selected.overlay(self.agent_tools) if self.agent_tools is not None else selected
+            scoped = scoped.selected(sorted(permitted))
+        return scoped.overlay(self.agent_tools) if self.agent_tools is not None else scoped
 
     def bind_agent_catalog(self, catalog: AgentCatalogSnapshot) -> None:
         """Own the validated control tools for this decision's declared capabilities."""
@@ -187,12 +182,11 @@ class RunResources:
         self.agent_catalog, self.agent_tools = catalog, tools
 
     def bind_delegation(self, relation: DelegationRecord | None) -> None:
-        self.tool_names = (
-            frozenset(tool.public_name for tool in relation.effective_tools)
+        self.tool_ceiling = (
+            MappingProxyType({tool.public_name: tool for tool in relation.effective_tools})
             if relation is not None
             else None
         )
-        self.tool_refs = relation.effective_tools if relation is not None else ()
         self.agent_prompt = relation.definition.system_prompt if relation is not None else ""
         self.budget = relation.budget if relation is not None else None
 

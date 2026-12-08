@@ -142,11 +142,7 @@ OURO generates the Provider id. Use it to edit, reset, or replace the provider."
     )
     provider_check_parser.add_argument("provider_id", nargs="?", help="Provider/supplier id")
     add_command_options(provider_check_parser)
-    add_provider_args(
-        provider_check_parser,
-        prefix="provider_check_",
-        include_provider=False,
-    )
+    add_provider_args(provider_check_parser, include_provider=False)
 
     endpoint_parser = provider_subparsers.add_parser(
         "endpoint",
@@ -461,94 +457,79 @@ def _add_provider_mutation_args(
 def add_provider_args(
     parser: argparse.ArgumentParser,
     *,
-    prefix: str = "",
     include_provider: bool = True,
 ) -> None:
     route_group = parser.add_argument_group("model route overrides")
     if include_provider:
         route_group.add_argument(
             "--provider",
-            dest=f"{prefix}provider_id",
-            default=None,
+            dest="provider_id",
             metavar="PROVIDER_ID",
             help="Configured provider id",
         )
     route_group.add_argument(
         "--endpoint",
-        dest=f"{prefix}endpoint_id",
+        dest="endpoint_id",
         metavar="ENDPOINT_ID",
         help="Configured endpoint id",
     )
     route_group.add_argument(
         "--base-url",
-        dest=f"{prefix}base_url",
         metavar="URL",
         help="Provider base URL",
     )
     route_group.add_argument(
         "--api-path",
-        dest=f"{prefix}api_path",
         metavar="PATH",
         help="Provider API path",
     )
     route_group.add_argument(
         "--api-key",
-        dest=f"{prefix}api_key",
         metavar="KEY",
         help="Inline API key for this command (prefer --api-key-env)",
     )
     route_group.add_argument(
         "--api-key-env",
-        dest=f"{prefix}api_key_env",
         metavar="ENV",
         help="API key env var",
     )
     route_group.add_argument(
         "--timeout",
-        dest=f"{prefix}timeout",
         type=float,
-        default=None,
         metavar="SECONDS",
         help="Provider timeout seconds",
     )
     route_group.add_argument(
         "--temperature",
-        dest=f"{prefix}temperature",
         type=float,
-        default=None,
         metavar="FLOAT",
         help="Sampling temperature",
     )
     route_group.add_argument(
         "--context-window",
-        dest=f"{prefix}context_window",
         type=int,
-        default=None,
         metavar="INT",
         help="Endpoint context window",
     )
     route_group.add_argument(
         "--max-output-tokens",
-        dest=f"{prefix}max_output_tokens",
         type=parse_output_limit,
         default=argparse.SUPPRESS,
         metavar="TOKENS|none",
         help="Request output limit; none clears the endpoint limit",
     )
     capability_group = parser.add_argument_group("endpoint capability overrides")
-    _add_endpoint_capability_args(capability_group, prefix=prefix)
+    _add_endpoint_capability_args(capability_group)
 
     reasoning_group = parser.add_argument_group("reasoning intent")
     reasoning_group.add_argument(
         "--thinking-mode",
-        dest=f"{prefix}thinking_mode",
         choices=("default", "enabled", "disabled"),
         default=None,
         help="Reasoning intent; default uses the Endpoint's configured default",
     )
     reasoning_group.add_argument(
         "--thinking-effort",
-        dest=f"{prefix}thinking_effort",
         choices=_THINKING_EFFORTS,
         default=None,
         help="Exact reasoning effort; implies enabled when mode is omitted",
@@ -569,15 +550,11 @@ ENDPOINT_CAPABILITY_FLAGS = {
 }
 
 
-def _add_endpoint_capability_args(
-    parser: argparse._ActionsContainer,
-    *,
-    prefix: str = "",
-) -> None:
+def _add_endpoint_capability_args(parser: argparse._ActionsContainer) -> None:
     for dest, (flag, help_text) in ENDPOINT_CAPABILITY_FLAGS.items():
         parser.add_argument(
             flag,
-            dest=f"{prefix}{dest}",
+            dest=dest,
             action=argparse.BooleanOptionalAction,
             default=None,
             help=f"Enable or disable {help_text}",

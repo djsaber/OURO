@@ -73,14 +73,14 @@ def _run_command(args: argparse.Namespace) -> int:
 
     prompt = " ".join(args.prompt)
     home = args.run_home or args.home
-    provider_options = _provider_options(args, prefix="run_")
+    provider_options = _provider_options(args)
     system_prompt = (
         args.run_system_prompt if args.run_system_prompt is not None else args.system_prompt
     )
     return asyncio.run(
         run_prompt(
             prompt,
-            json_mode=args.json_mode,
+            json_mode=args.json,
             home=home,
             session_id=args.session_id,
             title=args.title,
@@ -330,9 +330,7 @@ def _provider_command(args: argparse.Namespace) -> int:
         return commands.remove_provider_config(args.provider_id, **common)
     if args.provider_command == "check":
         return asyncio.run(
-            commands.check_provider_connection(
-                provider_options=_provider_options(args, prefix="provider_check_"), **common
-            )
+            commands.check_provider_connection(provider_options=_provider_options(args), **common)
         )
     raise AssertionError(f"unknown provider command: {args.provider_command}")
 
@@ -507,7 +505,7 @@ def _usage_filters(args: argparse.Namespace) -> UsageFilterArgs:
     }
 
 
-def _provider_options(args: argparse.Namespace, *, prefix: str = "") -> ProviderRuntimeOptions:
+def _provider_options(args: argparse.Namespace) -> ProviderRuntimeOptions:
     from ouro.config.provider_models import ProviderRuntimeOptions
 
     fields = (
@@ -522,36 +520,21 @@ def _provider_options(args: argparse.Namespace, *, prefix: str = "") -> Provider
         "context_window",
         *ENDPOINT_CAPABILITY_FLAGS,
     )
-    values = {
-        name: value for name in fields if (value := _argument_value(args, prefix, name)) is not None
-    }
-    if hasattr(args, f"{prefix}max_output_tokens"):
-        values["max_output_tokens"] = getattr(args, f"{prefix}max_output_tokens")
-    reasoning = _reasoning_request(args, prefix=prefix)
+    values = {name: value for name in fields if (value := getattr(args, name)) is not None}
+    if hasattr(args, "max_output_tokens"):
+        values["max_output_tokens"] = args.max_output_tokens
+    reasoning = _reasoning_request(args)
     if reasoning is not None:
         values["reasoning_request"] = reasoning
     return ProviderRuntimeOptions.model_validate(values)
 
 
-def _reasoning_request(
-    args: argparse.Namespace,
-    *,
-    prefix: str = "",
-) -> ReasoningRequest | None:
-    mode = _argument_value(args, prefix, "thinking_mode")
-    effort = _argument_value(args, prefix, "thinking_effort")
+def _reasoning_request(args: argparse.Namespace) -> ReasoningRequest | None:
+    mode = args.thinking_mode
+    effort = args.thinking_effort
     if mode is None and effort is None:
         return None
     try:
         return ReasoningRequest(mode=mode or "default", effort=effort)
     except ValueError as exc:
         raise ConfigError(f"invalid reasoning request: {exc}") from exc
-
-
-def _argument_value(
-    args: argparse.Namespace,
-    prefix: str,
-    name: str,
-):
-    prefixed = getattr(args, f"{prefix}{name}", None)
-    return prefixed if prefixed is not None else getattr(args, name, None)

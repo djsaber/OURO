@@ -131,7 +131,7 @@ class ToolRegistry:
 
     def scoped(self, active_controller_ids: Callable[[], set[str]]) -> ToolRegistry:
         scoped = ToolRegistry()
-        scoped.restore(self.snapshot())
+        scoped.restore((self._tools, self._owners))
         scoped._active_controller_ids = active_controller_ids
         scoped.freeze()
         return scoped

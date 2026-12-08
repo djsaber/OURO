@@ -6,10 +6,12 @@ from pathlib import Path
 import pytest
 
 from ouro.core.compaction import CompactionRecord
+from ouro.core.errors import PersistenceError
 from ouro.core.messages import MessageRecord
 from ouro.core.state import RunRecord, SessionRecord
 from ouro.sessions.backends.files.store import LocalSessionStore
 from ouro.sessions.backends.sqlite.store import SQLiteSessionStore
+from tests.session_storage import session_connection
 from tests.session_summaries import commit_summary
 
 
@@ -20,6 +22,45 @@ def store(tmp_path, request):
     )
     result.initialize()
     return result
+
+
+@pytest.mark.parametrize("damage", ["run_id", "session_id", "encoding"])
+def test_catalog_and_history_isolate_a_damaged_run(store, damage):
+    session = SessionRecord(last_run_id="run_local", active_run_id="run_local")
+    store.create_session(session)
+    run = RunRecord(session_id=session.session_id, run_id="run_local", status="running")
+    store.save_run(run)
+    other = SessionRecord(last_run_id="run_other")
+    store.create_session(other)
+    store.save_run(RunRecord(session_id=other.session_id, run_id="run_other", status="running"))
+    if damage == "encoding":
+        payload = b"\xff"
+    else:
+        foreign = "run_other" if damage == "run_id" else other.session_id
+        payload = run.model_copy(update={damage: foreign}).model_dump_json().encode()
+    with session_connection(store, session.session_id) as connection:
+        connection.execute(
+            "UPDATE runs SET payload = CAST(? AS TEXT) WHERE session_id = ? AND run_id = ?",
+            (payload, session.session_id, run.run_id),
+        )
+    store.refresh_catalog(session.session_id)
+    refreshed = {entry.session_id: entry for entry in store.read_catalog().sessions}
+    entries = {entry.session_id: entry for entry in store.rebuild_catalog().sessions}
+    for damaged in (refreshed[session.session_id], entries[session.session_id]):
+        assert damaged.health == "corrupt" and damaged.error_detail
+        assert damaged.status != "active" and damaged.active_run_id is None
+    assert entries[other.session_id].health == "ok"
+    assert entries[other.session_id].active_run_id == "run_other"
+    for read in (store.load_runs, store.load_session_observation, store.load_session):
+        with pytest.raises(PersistenceError):
+            read(session.session_id)
+    with pytest.raises(PersistenceError):
+        store.load_observation_changes(
+            session.session_id,
+            after_revision=0,
+            through_revision=store.observation_revision(session.session_id),
+            limit=10,
+        )
 
 
 @pytest.mark.parametrize("history_size", [4, 2048])

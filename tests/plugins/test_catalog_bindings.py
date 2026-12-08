@@ -42,13 +42,7 @@ class Generation:
         )
         self.gate = GenerationGate(self.plugin_id)
         self.contributions = PreparedContributionSet(
-            owner=ContributionOwner(
-                plugin_id=self.plugin_id,
-                generation_id=self.plugin_id,
-                plugin_class="user",
-                release_id="digest",
-                package_digest="digest",
-            ),
+            owner=ContributionOwner.from_generation(self.record),
             commands=(PluginCommand(name="run", plugin_id=self.plugin_id, handler=lambda _: "ok"),),
             observers=(
                 ObserverRegistration(

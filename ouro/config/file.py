@@ -7,7 +7,7 @@ from collections.abc import Callable, Generator, Mapping
 from contextlib import contextmanager
 from functools import wraps
 from pathlib import Path
-from typing import Any
+from typing import Any, Concatenate, Protocol
 
 from ouro.core.errors import ConfigError, PersistenceError
 from ouro.local_io import read_text_atomic, write_text_atomic
@@ -99,16 +99,18 @@ class JsonConfigFile:
             raise ConfigError(f"could not write config file {self.path}: {exc}") from exc
 
 
-def atomic_config_update[**P, R](operation: Callable[P, R]) -> Callable[P, R]:
+class _ConfigFileOwner(Protocol):
+    _file: JsonConfigFile
+
+
+def atomic_config_update[T: _ConfigFileOwner, **P, R](
+    operation: Callable[Concatenate[T, P], R],
+) -> Callable[Concatenate[T, P], R]:
     """Run a manager command as one locked read-validate-write transaction."""
 
     @wraps(operation)
-    def wrapped(*args: P.args, **kwargs: P.kwargs) -> R:
-        owner: Any = args[0]
-        config_file = getattr(owner, "_file", None)
-        if config_file is None:
-            config_file = owner.file
-        with config_file.mutation():
-            return operation(*args, **kwargs)
+    def wrapped(owner: T, /, *args: P.args, **kwargs: P.kwargs) -> R:
+        with owner._file.mutation():
+            return operation(owner, *args, **kwargs)
 
     return wrapped

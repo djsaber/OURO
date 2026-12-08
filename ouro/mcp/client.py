@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
 from typing import Protocol
 
@@ -43,6 +43,3 @@ class MCPClientFactory(Protocol):
         tools_changed: MCPToolsChangedHandler,
         connection_lost: MCPConnectionLostHandler,
     ) -> AbstractAsyncContextManager[MCPClientSession]: ...
-
-
-AsyncCallback = Callable[[], Awaitable[None]]

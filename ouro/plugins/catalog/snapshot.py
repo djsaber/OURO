@@ -36,7 +36,7 @@ from ouro.plugins.contributions.projection import (
     project_prepared_contributions,
 )
 from ouro.plugins.implementation_contracts import plugin_implementation
-from ouro.plugins.models import PluginClass, PluginGenerationRecord
+from ouro.plugins.models import PluginClass, PluginGenerationRecord, package_digest_for_release
 from ouro.plugins.providers import ProviderRegistration, ProviderRegistry
 from ouro.plugins.registry import PluginCommand, PluginCommandRegistry
 from ouro.plugins.run_drivers import RunDriverRegistry
@@ -70,15 +70,26 @@ class ContributionBinding[T]:
         self.close()
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ContributionOwnerRecord:
-    canonical_identity: str
     owner_id: str
-    plugin_class: PluginClass | None
-    plugin_id: str | None
+    plugin_class: PluginClass
+    plugin_id: str
     release_id: str | None
-    package_digest: str | None
     generation_id: str | None
+
+    @property
+    def package_digest(self) -> str | None:
+        return package_digest_for_release(self.plugin_class, self.release_id)
+
+
+_HOST_OWNER = ContributionOwnerRecord(
+    owner_id="ouro.host",
+    plugin_class="builtin",
+    plugin_id="ouro.host",
+    release_id=None,
+    generation_id=None,
+)
 
 
 @dataclass(frozen=True)
@@ -530,6 +541,13 @@ def build_extension_catalog(
             project_prepared_contributions(
                 targets, owner=owner, prepared=prepared, gate=source.gate
             )
+            owner_record = ContributionOwnerRecord(
+                owner_id=owner,
+                plugin_class=source.record.plugin_class,
+                plugin_id=source.record.plugin_id,
+                release_id=source.record.release_id,
+                generation_id=source.record.generation_id,
+            )
             for identity in prepared.identities():
                 if identity in owners:
                     conflict = owners[identity]
@@ -537,15 +555,7 @@ def build_extension_catalog(
                         "catalog contribution identity conflict: "
                         f"{identity} ({conflict.owner_id}, {prepared.owner.key})"
                     )
-                owners[identity] = ContributionOwnerRecord(
-                    canonical_identity=identity,
-                    owner_id=owner,
-                    plugin_class=source.record.plugin_class,
-                    plugin_id=source.record.plugin_id,
-                    release_id=source.record.release_id,
-                    package_digest=source.record.package_digest,
-                    generation_id=source.record.generation_id,
-                )
+                owners[identity] = owner_record
         except Exception as exc:
             raise CatalogContributionError(source.record.plugin_id, exc) from exc
     tools.freeze()
@@ -607,16 +617,4 @@ def _base_owner_records(
         identities.extend(
             f"ouro.host/{kind}/{item.plugin_id}:{item.policy_id}" for item in policies
         )
-    return {identity: _host_owner(identity) for identity in identities}
-
-
-def _host_owner(identity: str) -> ContributionOwnerRecord:
-    return ContributionOwnerRecord(
-        canonical_identity=identity,
-        owner_id="ouro.host",
-        plugin_class="builtin",
-        plugin_id="ouro.host",
-        release_id=None,
-        package_digest=None,
-        generation_id=None,
-    )
+    return dict.fromkeys(identities, _HOST_OWNER)

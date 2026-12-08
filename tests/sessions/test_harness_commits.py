@@ -26,6 +26,7 @@ from ouro.core.session_commits import (
 from ouro.core.session_controls import SessionControlActivation, SessionControlState
 from ouro.core.session_extensions import SessionExtensionStateRecord
 from ouro.core.state import RunRecord, SessionRecord
+from ouro.sessions import sqlite_sessions
 from ouro.sessions.backends.files.store import LocalSessionStore
 from ouro.sessions.backends.sqlite.store import SQLiteSessionStore
 from tests.context_facts import save_context
@@ -416,6 +417,9 @@ def test_file_recovery_finishes_a_partially_applied_decision(tmp_path, monkeypat
     store.append_message(prefix)
     reader = LocalSessionStore(tmp_path)
     assert reader.load_messages_tail(session.session_id) == [prefix]
+    existing = RunRecord(session_id=session.session_id, status="completed")
+    store.save_run(existing)
+    updated = existing.model_copy(update={"model_round_count": 2})
     run = RunRecord(session_id=session.session_id, status="waiting_user")
     request = SessionCommit(
         before=store.load_session_record(session.session_id),
@@ -424,11 +428,10 @@ def test_file_recovery_finishes_a_partially_applied_decision(tmp_path, monkeypat
                 message=message(session.session_id, "result"), harness=state(session.session_id, 1)
             ),
         ),
-        runs=(run,),
-        events=(EventRecord(session_id=session.session_id, event_type="committed"),),
+        runs=(updated, run, run),
     )
     write_suffix = FileSessionCommits._write_suffix
-    save_session = file_commits.write_session
+    save_session = sqlite_sessions.write_session
     revision_write = file_commits.advance_revision
     unlink = Path.unlink
 
@@ -455,7 +458,7 @@ def test_file_recovery_finishes_a_partially_applied_decision(tmp_path, monkeypat
 
     with monkeypatch.context() as patch:
         patch.setattr(FileSessionCommits, "_write_suffix", staticmethod(interrupted_suffix))
-        patch.setattr(file_commits, "write_session", interrupted_session)
+        patch.setattr(sqlite_sessions, "write_session", interrupted_session)
         patch.setattr(file_commits, "advance_revision", interrupted_revision)
         patch.setattr(Path, "unlink", interrupted_unlink)
         with pytest.raises(PersistenceError, match="injected"):
@@ -474,8 +477,11 @@ def test_file_recovery_finishes_a_partially_applied_decision(tmp_path, monkeypat
     assert len(snapshot.messages) == 2
     assert snapshot.messages[0] == prefix
     assert snapshot.session.message_count == 2
-    assert snapshot.runs == [run]
-    assert "events" not in snapshot.model_dump()
+    assert snapshot.session.run_count == 2
+    assert {item.run_id: item for item in snapshot.runs} == {
+        run.run_id: run,
+        existing.run_id: updated,
+    }
     assert snapshot.extension_states[0].payload == 1
     assert current.last_commit_id == request.operation_id
     with pytest.raises(SessionCommitConflict, match="already applied"):
@@ -738,7 +744,7 @@ def test_file_paired_read_keeps_recovery_checkpoint_verification(tmp_path, monke
         raise OSError("interrupted before session publication")
 
     with monkeypatch.context() as patch:
-        patch.setattr(file_commits, "write_session", interrupt)
+        patch.setattr(sqlite_sessions, "write_session", interrupt)
         with pytest.raises(PersistenceError, match="interrupted"):
             store.commit_session(request)
     directory = store.sessions_dir / session.session_id

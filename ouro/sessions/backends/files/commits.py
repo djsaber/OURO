@@ -73,8 +73,13 @@ from ouro.sessions.sqlite_inputs import read_commit_input_states, write_input, w
 from ouro.sessions.sqlite_observation import advance_revision, read_revision
 from ouro.sessions.sqlite_requests import read_latest_header, read_request_header, write_header
 from ouro.sessions.sqlite_resources import attach_reference, insert_reference
-from ouro.sessions.sqlite_runs import read_pending_runs, write_run
-from ouro.sessions.sqlite_sessions import read_session, write_session
+from ouro.sessions.sqlite_runs import (
+    count_new_runs,
+    read_pending_runs,
+    restore_session_with_runs,
+    save_run,
+)
+from ouro.sessions.sqlite_sessions import read_session
 
 
 class FileCommitDecision(PreparedSessionCommit):
@@ -110,12 +115,10 @@ class FileSessionCommits:
             self.directory(session_id), mode=mode, connections=self.connections.get(session_id)
         )
 
-    def commit_run(self, run: RunRecord, *, session: SessionRecord) -> None:
+    def commit_run(self, run: RunRecord) -> None:
         with self.connect(run.session_id, mode="rw") as connection:
             revision = advance_revision(connection, run.session_id)
-            if write_run(connection, run, history_epoch=session.history_epoch, revision=revision):
-                session.run_count += 1
-                write_session(connection, session)
+            save_run(connection, run, revision=revision)
 
     def commit_delegation(
         self, record: DelegationRecord, *, previous: DelegationRecord | None = None
@@ -263,14 +266,6 @@ class FileSessionCommits:
             if truncation is not None
             else ()
         )
-        new_run_count = sum(
-            connection.execute(
-                "SELECT 1 FROM runs WHERE session_id = ? AND run_id = ?",
-                (session_id, run.run_id),
-            ).fetchone()
-            is None
-            for run in request.runs
-        )
         prepared = prepare_session_commit(
             request,
             current,
@@ -288,7 +283,9 @@ class FileSessionCommits:
             current_request=current_request,
             pending_runs=pending_runs,
         )
-        prepared.result.session.run_count += new_run_count
+        prepared.result.session.run_count = current.run_count + count_new_runs(
+            connection, session_id, prepared.runs
+        )
         prepared.result.session.resource_count += len(resources)
         references_list = []
         if prepared.result.messages and truncation is None:
@@ -438,19 +435,13 @@ class FileSessionCommits:
                 "DO UPDATE SET context_id = excluded.context_id",
                 (session_id, decision.published_context_id),
             )
-        for run in decision.runs:
-            if run.session_id != session_id:
-                raise PersistenceError("Session decision contains a foreign Run")
-            write_run(
-                connection, run, history_epoch=result.session.history_epoch, revision=revision
-            )
+        restore_session_with_runs(connection, result.session, decision.runs, revision=revision)
         if result.truncation is not None:
             connection.execute(
                 "UPDATE runs SET needs_recovery = 0 WHERE session_id = ? "
                 "AND history_epoch != ? AND needs_recovery = 1",
                 (session_id, result.session.history_epoch),
             )
-        write_session(connection, result.session)
         for reference in decision.resources:
             insert_reference(connection, session_id, reference)
         result.published_at(revision)

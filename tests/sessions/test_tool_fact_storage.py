@@ -33,6 +33,7 @@ from ouro.core.tools import (
     ToolResultFeedback,
     ToolResultValue,
 )
+from ouro.sessions import sqlite_sessions
 from ouro.sessions.backends.files.store import LocalSessionStore
 from ouro.sessions.backends.sqlite.store import SQLiteSessionStore
 from ouro.sessions.portable import PortableSession, SessionBundle, populate_sessions
@@ -546,7 +547,7 @@ def test_files_cross_file_decision_recovers_call_facts_without_query_writes(
             reached.append(boundary)
             raise OSError("injected Call data publication interruption")
 
-    write_head = file_commits.write_session
+    write_head = sqlite_sessions.write_session
 
     def interrupted_head(connection, session):
         write_head(connection, session)
@@ -561,7 +562,7 @@ def test_files_cross_file_decision_recovers_call_facts_without_query_writes(
         return unlink(path, *args, **kwargs)
 
     with monkeypatch.context() as patch:
-        patch.setattr(file_commits, "write_session", interrupted_head)
+        patch.setattr(sqlite_sessions, "write_session", interrupted_head)
         patch.setattr(Path, "unlink", interrupted_unlink)
         patch.setattr(native_facts, "write_fact", interrupted_fact)
         patch.setattr(file_commits, "write_call_state", interrupted_state)

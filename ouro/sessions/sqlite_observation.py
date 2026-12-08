@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import sqlite3
 
+from ouro.core.base import VersionedOuroModel
 from ouro.core.compaction import CompactionRecord
 from ouro.core.inputs import InputState
 from ouro.core.persistence import decode_versioned_record_json
 from ouro.core.session_facts import SessionFactPage
 from ouro.core.session_observation import FactCursor
-from ouro.core.state import RunRecord
 from ouro.core.tool_batches import ToolCallState
+from ouro.sessions.sqlite_runs import decode_run
 
 OBSERVATION_SCHEMA = """
 CREATE TABLE IF NOT EXISTS session_revisions (
@@ -77,7 +78,7 @@ def read_changes(
     ):
         queries.append(
             f"SELECT * FROM (SELECT modified_revision, {kind} AS kind, "
-            f"{identity} AS identity, payload "
+            f"{identity} AS identity, CAST(payload AS BLOB) AS payload "
             f"FROM {table} WHERE session_id = ? "
             "AND modified_revision >= ? AND modified_revision <= ? "
             f"AND (modified_revision, {kind}, {identity}) > (?, ?, ?) "
@@ -90,8 +91,15 @@ def read_changes(
     ).fetchall()
     selected = rows[:limit]
     records: tuple[list, list, list, list] = ([], [], [], [])
-    types = (RunRecord, InputState, ToolCallState, CompactionRecord)
-    for _, kind, _, payload in selected:
+    types: dict[int, type[VersionedOuroModel]] = {
+        1: InputState,
+        2: ToolCallState,
+        3: CompactionRecord,
+    }
+    for _, kind, identity, payload in selected:
+        if kind == 0:
+            records[kind].append(decode_run(payload, session_id, identity))
+            continue
         records[kind].append(
             decode_versioned_record_json(types[kind], payload, label="observed fact")
         )

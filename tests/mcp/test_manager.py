@@ -13,6 +13,7 @@ from ouro.core.adapter import RuntimeAdapter
 from ouro.core.cancellation import AbortSignal
 from ouro.core.provider import ModelMetadata, ProviderStreamEvent
 from ouro.mcp import (
+    MCPDisconnectedError,
     MCPManager,
     MCPProtocolError,
     MCPRemoteTool,
@@ -266,6 +267,23 @@ async def test_manager_start_is_idempotent_and_configure_rejects_active_server()
     with pytest.raises(MCPStateError, match="stop it first"):
         manager.configure(_config(name="Changed"))
     await manager.close()
+
+
+async def test_cancelling_one_start_waiter_preserves_the_shared_connection():
+    gate = asyncio.Event()
+    factory = FakeFactory(FakeSession(initialize_gate=gate))
+    manager = MCPManager(client_factory=factory)
+    manager.configure(_config())
+    async with MCPRuntimeResource(manager):
+        waiting = asyncio.create_task(manager.start("fs"))
+        await wait_until(lambda: factory.open_count == 1, description="MCP connection opened")
+        other_waiter = asyncio.create_task(manager.start("fs"), eager_start=True)
+        waiting.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiting
+        gate.set()
+        assert (await other_waiter).status == "connected"
+        assert factory.open_count == 1
 
 
 @pytest.mark.asyncio
@@ -617,6 +635,75 @@ async def test_tool_list_change_notification_atomically_refreshes_registry() -> 
     await manager.close()
 
 
+@pytest.mark.parametrize("restart", ["manual", "connection_lost"])
+async def test_refresh_from_a_stopped_connection_cannot_replace_restarted_tools(
+    monkeypatch, restart
+):
+    first = FakeSession(tools=[_remote_tool()])
+    second = FakeSession(tools=[_remote_tool("new")])
+    registry = ToolRegistry()
+    factory = FakeFactory(first, second)
+    manager = MCPManager(registry=registry, client_factory=factory)
+    manager.configure(_config())
+    release = asyncio.Event()
+
+    async def delayed_page(cursor):
+        await release.wait()
+        return [_remote_tool("stale")], None
+
+    async with MCPRuntimeResource(manager) as resource:
+        await resource.start_server("fs")
+        monkeypatch.setattr(first, "list_tools", delayed_page)
+        # Start one refresh in discovery and a second waiting to use the same connection.
+        refreshes = [
+            asyncio.create_task(resource.refresh_server_tools("fs"), eager_start=True)
+            for _ in range(2)
+        ]
+        try:
+            if restart == "manual":
+                await resource.restart_server("fs")
+            else:
+                factory.connection_lost("connection closed")
+                await wait_until(
+                    lambda: manager.get("fs").tool_names == ("fs__new",),
+                    description="MCP reconnected with the new tools",
+                )
+        finally:
+            release.set()
+        results = await asyncio.gather(*refreshes, return_exceptions=True)
+        assert all(isinstance(result, MCPDisconnectedError) for result in results)
+        assert manager.get("fs").tool_names == ("fs__new",)
+        assert registry.names() == ["fs__new"]
+
+
+async def test_overlapping_refreshes_publish_the_latest_tool_list(monkeypatch):
+    session = FakeSession()
+    registry = ToolRegistry()
+    manager = MCPManager(registry=registry, client_factory=FakeFactory(session))
+    manager.configure(_config())
+    release = asyncio.Event()
+
+    async def list_tools(cursor):
+        tools = session.tools
+        if tools[0].name == "old":
+            await release.wait()
+        return tools, None
+
+    async with MCPRuntimeResource(manager) as resource:
+        await resource.start_server("fs")
+        monkeypatch.setattr(session, "list_tools", list_tools)
+        session.tools = [_remote_tool("old")]
+        first = asyncio.create_task(resource.refresh_server_tools("fs"), eager_start=True)
+        session.tools = [_remote_tool("new")]
+        second = asyncio.create_task(resource.refresh_server_tools("fs"), eager_start=True)
+        release.set()
+        _, refreshed = await asyncio.gather(first, second)
+        assert refreshed.tool_names == ("fs__new",)
+        assert registry.names() == ["fs__new"]
+        assert manager.get("fs").tool_names == refreshed.tool_names
+    assert registry.names() == []
+
+
 @pytest.mark.asyncio
 async def test_remote_tool_call_cooperates_with_abort_signal() -> None:
     session = FakeSession(tools=[_remote_tool()], call_gate=asyncio.Event())
@@ -656,12 +743,13 @@ async def test_remote_tool_call_cooperates_with_abort_signal() -> None:
 
 
 @pytest.mark.asyncio
-async def test_invalid_discovered_schema_fails_without_partial_registration() -> None:
+@pytest.mark.parametrize("with_registry", [True, False])
+async def test_invalid_discovered_schema_fails_without_partial_registration(with_registry) -> None:
     invalid = _remote_tool().model_copy(update={"input_schema": {"type": "unknown"}})
-    registry = ToolRegistry()
+    registry = ToolRegistry() if with_registry else None
     manager = MCPManager(
         registry=registry,
-        client_factory=FakeFactory(FakeSession(tools=[invalid])),
+        client_factory=FakeFactory(FakeSession(tools=[_remote_tool("valid"), invalid])),
     )
     manager.configure(_config(auto_reconnect=False))
 
@@ -669,7 +757,9 @@ async def test_invalid_discovered_schema_fails_without_partial_registration() ->
 
     assert record.status == "failed"
     assert "invalid parameters_schema" in (record.error or "")
-    assert registry.names() == []
+    assert record.tool_names == ()
+    if registry is not None:
+        assert registry.names() == []
 
 
 def test_register_tools_marks_tools_with_server_id() -> None:

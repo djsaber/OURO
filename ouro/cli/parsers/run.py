@@ -32,8 +32,10 @@ Reasoning mode and effort are canonical OURO intents. The selected Endpoint must
 them exactly; unsupported requests fail before an HTTP request is sent.""",
     )
     mode = run_parser.add_mutually_exclusive_group()
-    mode.add_argument("--print", dest="print_mode", action="store_true", help="Print final text")
-    mode.add_argument("--json", dest="json_mode", action="store_true", help="Print JSON result")
+    mode.add_argument(
+        "--print", dest="json", action="store_false", default=False, help="Print final text"
+    )
+    mode.add_argument("--json", action="store_true", help="Print JSON result")
     run_parser.add_argument("--home", dest="run_home", metavar="HOME", help="Override OURO_HOME")
     add_session_backend_arg(run_parser, dest="run_session_backend")
     add_task_backend_arg(run_parser, dest="run_task_backend")
@@ -71,7 +73,7 @@ them exactly; unsupported requests fail before an HTTP request is sent.""",
         dest="run_system_prompt",
         help="Override the default system prompt",
     )
-    add_provider_args(run_parser, prefix="run_")
+    add_provider_args(run_parser)
     run_parser.add_argument(
         "prompt",
         nargs="+",

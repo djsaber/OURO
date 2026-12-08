@@ -237,6 +237,10 @@ class PluginDiagnostic(OuroModel):
     created_at: datetime = Field(default_factory=utc_now)
 
 
+def package_digest_for_release(plugin_class: PluginClass, release_id: str | None) -> str | None:
+    return release_id if plugin_class == "user" else None
+
+
 class PluginGenerationRecord(OuroModel):
     generation_id: str
     plugin_id: str
@@ -253,7 +257,7 @@ class PluginGenerationRecord(OuroModel):
 
     @property
     def package_digest(self) -> str | None:
-        return self.release_id if self.plugin_class == "user" else None
+        return package_digest_for_release(self.plugin_class, self.release_id)
 
     @model_validator(mode="after")
     def validate_execution_contract(self) -> PluginGenerationRecord:

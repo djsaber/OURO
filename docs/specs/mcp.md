@@ -79,7 +79,8 @@ configured/disabled
 - `start` 幂等等待同一个启动结果；活动 server 必须 stop 后才能重配；
 - initialize 完成版本/能力协商，随后完整消费 tools/list pagination；
 - list-changed notification 只唤醒 owner，由 owner 发起发现，不能在 SDK receive loop 内等待响应；
-- ToolRegistry 使用原子 contribution replacement，刷新失败保留刷新前的完整 registry；
+- 手动刷新和 list-changed 通知按同一连接上的请求顺序发现和发布工具。只有仍有效的连接可以更新运行记录和 ToolRegistry。
+  ToolRegistry 原子替换该 server 的整组工具。手动刷新失败时保留上次发布的工具，断开连接时整组撤销。
 - SDK receive loop 的连接丢失、health ping 或工具连接错误都会唤醒 owner 并触发有界指数退避重连；
   legacy SSE 的读取或 POST 状态失败也进入同一 session stream。长连接读取没有被动 read timeout，存活性统一
   由 owner 的有界 ping 监督；初始消息端点等待和每次 POST 仍受请求 timeout 约束。显式 reconnect 执行完整

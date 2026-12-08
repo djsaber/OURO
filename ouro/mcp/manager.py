@@ -4,13 +4,13 @@ import asyncio
 import builtins
 import os
 from collections import deque
-from collections.abc import AsyncGenerator, Callable, Iterable
+from collections.abc import AsyncGenerator, Iterable
 from contextlib import suppress
 from dataclasses import dataclass, field
 
 from ouro.core.base import utc_now
 from ouro.core.redaction import redact_text
-from ouro.mcp.client import MCPClientFactory, MCPClientSession
+from ouro.mcp.client import CredentialResolver, MCPClientFactory, MCPClientSession
 from ouro.mcp.errors import (
     MCPConnectionError,
     MCPDisconnectedError,
@@ -26,7 +26,7 @@ from ouro.mcp.models import (
     MCPServerRecord,
     MCPServerStatus,
 )
-from ouro.mcp.tool_adapter import adapt_mcp_tool, mcp_tool_result
+from ouro.mcp.tool_adapter import adapt_mcp_tool, mcp_tool_for_registration, mcp_tool_result
 from ouro.tools import (
     Tool,
     ToolExecutionContext,
@@ -36,7 +36,6 @@ from ouro.tools import (
 )
 from ouro.tools.base import ToolExecutionInterrupted
 
-CredentialResolver = Callable[[str], str | None]
 _ACTIVE_STATUSES = {"starting", "connected", "reconnecting", "stopping"}
 
 
@@ -49,12 +48,12 @@ class _ServerRuntime:
     stop: asyncio.Event = field(default_factory=asyncio.Event)
     recycle: asyncio.Event = field(default_factory=asyncio.Event)
     tools_changed: asyncio.Event = field(default_factory=asyncio.Event)
-    started: asyncio.Future[MCPServerRecord] | None = None
+    started: asyncio.Event = field(default_factory=asyncio.Event)
+    refresh_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     task: asyncio.Task[None] | None = None
     session: MCPClientSession | None = None
     connection_config: MCPServerConfig | None = None
-    discovered_tools: tuple[MCPRemoteTool, ...] = ()
-    registered_tools: tuple[str, ...] = ()
+    discovered_tools: dict[str, MCPRemoteTool] = field(default_factory=dict)
     recycle_error: str | None = None
 
 
@@ -73,7 +72,6 @@ class MCPManager:
             raise ValueError("diagnostic_limit must be positive")
         self._servers: dict[str, MCPServerRecord] = {}
         self._runtimes: dict[str, _ServerRuntime] = {}
-        self._locks: dict[str, asyncio.Lock] = {}
         self._registry = registry
         self._client_factory = client_factory
         self._resolve_credential = resolve_credential or _default_credential_resolver
@@ -116,7 +114,6 @@ class MCPManager:
         status: MCPServerStatus = "configured" if config.enabled else "disabled"
         record = MCPServerRecord(config=config, status=status)
         self._servers[config.server_id] = record
-        self._locks.setdefault(config.server_id, asyncio.Lock())
         self._diagnostics.setdefault(config.server_id, deque(maxlen=self._diagnostic_limit))
         if record != current:
             self._notify_server_changes()
@@ -148,15 +145,15 @@ class MCPManager:
             return self.configure(config)
 
         runtime = self._runtimes.get(config.server_id)
+        names = current.tool_names
         if runtime is not None and runtime.discovered_tools:
-            self._replace_discovered_tools(
+            names = self._replace_discovered_tools(
                 config.server_id,
                 runtime,
-                list(runtime.discovered_tools),
+                runtime.discovered_tools.values(),
                 config=config,
             )
-        self._update(config.server_id, config=config)
-        return self.get(config.server_id)
+        return self._update(config.server_id, config=config, tool_names=names)
 
     async def reconcile_config(self, config: MCPServerConfig) -> MCPServerRecord:
         """Reconcile an enabled-state change with the owned connection lifecycle.
@@ -193,51 +190,41 @@ class MCPManager:
         return builtins.list(self._diagnostics.get(server_id, ()))
 
     async def start(self, server_id: str) -> MCPServerRecord:
-        record, started = await self._ensure_started(server_id)
-        if started is None:
-            return record
-        await asyncio.shield(started)
+        runtime = self._ensure_started(server_id)
+        if runtime is not None:
+            await runtime.started.wait()
         return self.get(server_id)
 
     async def start_background(self, server_id: str) -> MCPServerRecord:
         """Ensure one connection task exists without waiting for network I/O."""
 
-        record, _ = await self._ensure_started(server_id)
-        return record
+        self._ensure_started(server_id)
+        return self.get(server_id)
 
-    async def _ensure_started(
-        self,
-        server_id: str,
-    ) -> tuple[MCPServerRecord, asyncio.Future[MCPServerRecord] | None]:
+    def _ensure_started(self, server_id: str) -> _ServerRuntime | None:
         record = self.get(server_id)
         if not record.config.enabled:
-            return self._update(server_id, status="disabled", error=None), None
+            self._update(server_id, status="disabled", error=None)
+            return None
 
-        lock = self._locks.setdefault(server_id, asyncio.Lock())
-        async with lock:
-            runtime = self._runtimes.get(server_id)
-            if runtime is not None and runtime.task is not None and not runtime.task.done():
-                started = runtime.started
-            else:
-                loop = asyncio.get_running_loop()
-                runtime = _ServerRuntime(started=loop.create_future())
-                self._runtimes[server_id] = runtime
-                self._update(
-                    server_id,
-                    status="starting",
-                    error=None,
-                    server_info=None,
-                    tool_names=(),
-                    reconnect_count=0,
-                    stopped_at=None,
-                )
-                runtime.task = asyncio.create_task(
-                    self._run_server(server_id, runtime),
-                    name=f"ouro-mcp-{server_id}",
-                )
-                started = runtime.started
-        assert started is not None
-        return self.get(server_id), started
+        runtime = self._runtimes.get(server_id)
+        if runtime is not None and runtime.task is not None and not runtime.task.done():
+            return runtime
+        runtime = _ServerRuntime()
+        self._runtimes[server_id] = runtime
+        self._update(
+            server_id,
+            status="starting",
+            error=None,
+            server_info=None,
+            tool_names=(),
+            reconnect_count=0,
+            stopped_at=None,
+        )
+        runtime.task = asyncio.create_task(
+            self._run_server(server_id, runtime), name=f"ouro-mcp-{server_id}"
+        )
+        return runtime
 
     async def start_auto(self) -> builtins.list[MCPServerRecord]:
         server_ids = [
@@ -293,14 +280,22 @@ class MCPManager:
 
     async def refresh_tools(self, server_id: str) -> tuple[str, ...]:
         runtime = self._connected_runtime(server_id)
-        tools = await self._discover_tools(runtime.session)
-        return self._replace_discovered_tools(server_id, runtime, tools)
+        session = runtime.session
+        assert session is not None
+        async with runtime.refresh_lock:
+            if runtime.session is not session or runtime.stop.is_set():
+                raise MCPDisconnectedError("MCP connection closed before tool refresh")
+            tools = await self._discover_tools(session)
+            if runtime.session is not session or runtime.stop.is_set():
+                raise MCPDisconnectedError("MCP connection changed during tool refresh")
+            names = self._replace_discovered_tools(server_id, runtime, tools)
+            self._update(server_id, tool_names=names)
+            return names
 
     async def remove(self, server_id: str) -> MCPServerRecord:
         await self.stop(server_id)
         record = self._servers.pop(server_id)
         self._runtimes.pop(server_id, None)
-        self._locks.pop(server_id, None)
         self._diagnostics.pop(server_id, None)
         self._notify_server_changes()
         return record
@@ -367,7 +362,7 @@ class MCPManager:
                         )
                         tool_names = self._replace_discovered_tools(server_id, runtime, tools)
                         reconnect_attempt = 0
-                        record = self._update(
+                        self._update(
                             server_id,
                             status="connected",
                             server_info=server_info,
@@ -375,8 +370,7 @@ class MCPManager:
                             error=None,
                             started_at=utc_now(),
                         )
-                        if runtime.started is not None and not runtime.started.done():
-                            runtime.started.set_result(record)
+                        runtime.started.set()
                         await self._supervise_connection(server_id, runtime, config)
                         if runtime.stop.is_set():
                             break
@@ -396,9 +390,7 @@ class MCPManager:
                         config.auto_reconnect and reconnect_attempt < config.max_reconnect_attempts
                     )
                     if not can_reconnect:
-                        record = self._update(server_id, status="failed", error=error)
-                        if runtime.started is not None and not runtime.started.done():
-                            runtime.started.set_result(record)
+                        self._update(server_id, status="failed", error=error)
                         return
                     reconnect_attempt += 1
                     self._update(
@@ -424,8 +416,7 @@ class MCPManager:
             runtime.session = None
             runtime.connection_config = None
             self._unregister_tools(server_id, runtime)
-            if runtime.started is not None and not runtime.started.done():
-                runtime.started.set_result(self.get(server_id))
+            runtime.started.set()
             if runtime.stop.is_set():
                 self._update(
                     server_id,
@@ -447,29 +438,18 @@ class MCPManager:
                 runtime,
                 timeout=config.health_check_interval_seconds,
             )
-            if reason == "stop":
-                return
-            if reason == "recycle":
+            if reason in ("stop", "recycle"):
                 return
             if reason == "tools_changed":
                 runtime.tools_changed.clear()
-                session = runtime.session
-                if session is None:
-                    return
-                tools = await self._discover_tools(session)
-                tool_names = self._replace_discovered_tools(server_id, runtime, tools)
-                self._update(server_id, tool_names=tool_names)
+                await self.refresh_tools(server_id)
                 continue
             session = runtime.session
             if session is None:
                 return
             await session.ping()
 
-    async def _discover_tools(
-        self, session: MCPClientSession | None
-    ) -> builtins.list[MCPRemoteTool]:
-        if session is None:
-            raise MCPDisconnectedError("MCP session is not connected")
+    async def _discover_tools(self, session: MCPClientSession) -> builtins.list[MCPRemoteTool]:
         tools: builtins.list[MCPRemoteTool] = []
         cursor: str | None = None
         seen_cursors: set[str] = set()
@@ -488,22 +468,25 @@ class MCPManager:
         self,
         server_id: str,
         runtime: _ServerRuntime,
-        remote_tools: builtins.list[MCPRemoteTool],
+        remote_tools: Iterable[MCPRemoteTool],
         *,
         config: MCPServerConfig | None = None,
     ) -> tuple[str, ...]:
         config = config or self.get(server_id).config
-        tools = [
-            adapt_mcp_tool(config, remote_tool, self._invoke_remote) for remote_tool in remote_tools
-        ]
-        names = tuple(tool.definition.name for tool in tools)
-        if len(names) != len(set(names)):
-            raise ValueError(f"MCP server {config.name} returned duplicate tool names")
+        adapt = adapt_mcp_tool if self._registry is None else mcp_tool_for_registration
+        tools = []
+        discovered = {}
+        for remote in remote_tools:
+            tool = adapt(config, remote, self._invoke_remote)
+            name = tool.definition.name
+            if name in discovered:
+                raise ValueError(f"MCP server {config.name} returned duplicate tool names")
+            discovered[name] = remote
+            tools.append(tool)
         if self._registry is not None:
-            self._registry.replace(runtime.registered_tools, tools)
-        runtime.discovered_tools = tuple(remote_tools)
-        runtime.registered_tools = names
-        return names
+            self._registry.replace(runtime.discovered_tools, tools)
+        runtime.discovered_tools = discovered
+        return tuple(discovered)
 
     async def _invoke_remote(
         self,
@@ -550,14 +533,12 @@ class MCPManager:
         server_id: str,
         runtime: _ServerRuntime | None,
     ) -> None:
-        if runtime is None or not runtime.registered_tools:
+        if runtime is None or not runtime.discovered_tools:
             return
         if self._registry is not None:
-            self._registry.unregister(runtime.registered_tools)
-        runtime.discovered_tools = ()
-        runtime.registered_tools = ()
-        if server_id in self._servers:
-            self._update(server_id, tool_names=())
+            self._registry.unregister(runtime.discovered_tools)
+        runtime.discovered_tools.clear()
+        self._update(server_id, tool_names=())
 
     def _record_diagnostic(
         self,

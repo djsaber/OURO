@@ -19,19 +19,14 @@ from ouro.sessions.backends.files.message_locations import FileMessageIndex, Fil
 from ouro.sessions.backends.sqlite.commits import SQLiteSessionCommits
 from ouro.sessions.backends.sqlite.messages import write_messages
 from ouro.sessions.backends.sqlite.store import SQLITE_SCHEMA_VERSION, SQLiteSessionStore
-from ouro.sessions.catalog import (
-    SessionCatalogProjection,
-    catalog_entry_from_projection,
-    sort_catalog_entries,
-)
+from ouro.sessions.catalog import catalog_entry_from_session, sort_catalog_entries
 from ouro.sessions.index import SessionIndex, invalid_session_index_entry
 from ouro.sessions.layout import DATA_LAYOUT_VERSION
 from ouro.sessions.sqlite_compactions import insert_compaction
 from ouro.sessions.sqlite_facts import write_call_state, write_facts
 from ouro.sessions.sqlite_requests import write_header
 from ouro.sessions.sqlite_resources import insert_reference
-from ouro.sessions.sqlite_runs import write_run
-from ouro.sessions.sqlite_sessions import write_session
+from ouro.sessions.sqlite_runs import restore_session_with_runs
 from ouro_upgrade import session_records, session_storage
 from ouro_upgrade.delegations import resolve_file_parents, save_delegation
 from ouro_upgrade.errors import UpgradeDataError, require
@@ -92,7 +87,7 @@ def _write(
         harness.append(version)
         versions[identity] = version
     session.controls = versions[session.harness_version].state.controls
-    write_session(connection, session)
+    restore_session_with_runs(connection, session, runs)
     write_facts(connection, calls)
     for state in states:
         write_call_state(connection, state)
@@ -117,8 +112,6 @@ def _write(
             (directory / "harness" / f"{version.version_id}.json").write_text(
                 version.model_dump_json(), "utf-8"
             )
-    for run in runs:
-        write_run(connection, run, history_epoch=session.history_epoch)
     for record in resources:
         insert_reference(connection, session.session_id, record)
     for record in compactions:
@@ -141,15 +134,10 @@ def _write(
     if directory is not None:
         for raw in data.get("delegation", []):
             save_delegation(connection, raw, directory=directory)
-    return catalog_entry_from_projection(
+    return catalog_entry_from_session(
         session,
-        SessionCatalogProjection(
-            latest_run=next((run for run in runs if run.run_id == session.last_run_id), None),
-            latest_message=messages[-1] if messages else None,
-            message_count=len(messages),
-            run_count=len(runs),
-            resource_count=len(resources),
-        ),
+        latest_run=next((run for run in runs if run.run_id == session.last_run_id), None),
+        latest_message=messages[-1] if messages else None,
     )
 
 

@@ -195,8 +195,8 @@ class RunDriverExecution:
                 permission_overrides=permissions,
                 plugin_permission_overrides=plugin_permissions,
                 permission_floors={
-                    reference.public_name: reference.minimum_permission_mode
-                    for reference in resources.tool_refs
+                    name: reference.minimum_permission_mode
+                    for name, reference in (resources.tool_ceiling or {}).items()
                 },
             ),
             registry=tools,

@@ -1,10 +1,8 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
-from datetime import datetime
-
 from ouro.core.messages import MessageRecord
 from ouro.core.session_queries import (
+    UNREADABLE_SESSION_HEALTHS,
     PendingInteraction,
     SessionCatalogStatus,
     SessionHealth,
@@ -13,47 +11,16 @@ from ouro.core.session_queries import (
 from ouro.core.state import ACTIVE_RUN_STATUSES, RunRecord, SessionRecord
 
 
-@dataclass(frozen=True)
-class SessionCatalogProjection:
-    latest_run: RunRecord | None = None
-    latest_message: MessageRecord | None = None
-    message_count: int = 0
-    run_count: int = 0
-    resource_count: int = 0
-
-
-def catalog_entry_from_projection(
-    session: SessionRecord,
-    projection: SessionCatalogProjection,
-) -> SessionIndexEntry:
-    latest_run = projection.latest_run
-    status = _catalog_status(session, projection.latest_run)
-    health: SessionHealth = "recoverable" if status == "recoverable" else "ok"
-    return catalog_entry_from_session(
-        session,
-        status=status,
-        health=health,
-        active_run_id=_active_run_id(latest_run),
-        message_count=projection.message_count,
-        run_count=projection.run_count,
-        resource_count=projection.resource_count,
-        last_message_preview=message_preview(projection.latest_message),
-    )
-
-
 def catalog_entry_from_session(
     session: SessionRecord,
     *,
-    status: SessionCatalogStatus | None = None,
+    latest_run: RunRecord | None = None,
+    latest_message: MessageRecord | None = None,
     health: SessionHealth = "ok",
-    active_run_id: str | None = None,
-    message_count: int | None = None,
-    run_count: int = 0,
-    resource_count: int = 0,
-    last_message_preview: str = "",
-    last_activity_at: datetime | None = None,
     error_detail: str | None = None,
 ) -> SessionIndexEntry:
+    status = _catalog_status(session, latest_run)
+    history_readable = health not in UNREADABLE_SESSION_HEALTHS
     pending_interaction: PendingInteraction | None = None
     if session.status == "waiting_approval":
         pending_interaction = "approval"
@@ -70,9 +37,11 @@ def catalog_entry_from_session(
         title_source=session.title_source,
         created_at=session.created_at,
         updated_at=session.updated_at,
-        last_activity_at=last_activity_at or session.last_activity_at,
-        status=status or _catalog_status(session, None),
-        active_run_id=active_run_id or session.active_run_id,
+        last_activity_at=session.last_activity_at,
+        status=status,
+        active_run_id=(_active_run_id(latest_run) or session.active_run_id)
+        if history_readable
+        else None,
         pending_interaction=pending_interaction,
         current_model=session.current_model,
         approval_mode=session.approval_mode,
@@ -81,11 +50,11 @@ def catalog_entry_from_session(
         archived=session.archived,
         pinned=session.pinned,
         tags=list(session.tags),
-        message_count=session.message_count if message_count is None else message_count,
-        run_count=run_count,
-        resource_count=resource_count,
-        last_message_preview=last_message_preview,
-        health=health,
+        message_count=session.message_count,
+        run_count=session.run_count if history_readable else 0,
+        resource_count=session.resource_count if history_readable else 0,
+        last_message_preview=message_preview(latest_message),
+        health="recoverable" if status == "recoverable" and health == "ok" else health,
         error_detail=error_detail,
     )
 

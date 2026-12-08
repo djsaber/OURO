@@ -2,11 +2,11 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from pathlib import Path
-from typing import TypedDict, Unpack
+from typing import Any, TypedDict, Unpack
 
 from pydantic import ConfigDict, Field, field_validator, model_validator
 
-from ouro.config.file import JsonConfigFile, atomic_config_update
+from ouro.config.file import JsonConfigFile
 from ouro.config.providers.manager import ProviderConfigManager
 from ouro.core.base import OuroModel
 from ouro.core.compaction import CompactionPolicy
@@ -85,7 +85,10 @@ class CompactionConfigManager:
         self.file = JsonConfigFile(root)
 
     def snapshot(self) -> CompactionConfig:
-        raw = self.file.read().get("compaction", {})
+        return self._parse(self.file.read().get("compaction", {}))
+
+    @staticmethod
+    def _parse(raw: object) -> CompactionConfig:
         if not isinstance(raw, dict):
             raise ConfigError("invalid compaction config: expected object")
         try:
@@ -93,24 +96,22 @@ class CompactionConfigManager:
         except ValueError as exc:
             raise ConfigError(f"invalid compaction config: {exc}") from exc
 
-    @atomic_config_update
     def save(self, config: CompactionConfig) -> CompactionConfig:
-        try:
-            validated = CompactionConfig.model_validate(config.model_dump())
-        except ValueError as exc:
-            raise ConfigError(f"invalid compaction config: {exc}") from exc
+        with self.file.edit() as document:
+            return self._store(document, config)
+
+    def _store(self, document: dict[str, Any], config: CompactionConfig) -> CompactionConfig:
+        validated = self._parse(config.model_dump())
         if validated.model.use_default_model:
             ProviderConfigManager(self.file.root).require_default_route()
-        raw = self.file.read()
-        raw["compaction"] = validated.model_dump(mode="json", exclude_none=True)
-        self.file.write(raw)
+        document["compaction"] = validated.model_dump(mode="json", exclude_none=True)
         return validated
 
-    @atomic_config_update
     def set_model(self, model: CompactionModelConfig) -> CompactionConfig:
-        return self.save(self.snapshot().model_copy(update={"model": model}))
+        with self.file.edit() as document:
+            config = self._parse(document.get("compaction", {}))
+            return self._store(document, config.model_copy(update={"model": model}))
 
-    @atomic_config_update
     def update_model(
         self,
         *,
@@ -128,23 +129,32 @@ class CompactionConfigManager:
             raise ConfigError("select only one compaction model route")
         if clear and (dedicated or use_runtime_endpoint or use_default_model or request):
             raise ConfigError("clear cannot be combined with compaction model options")
-        model = CompactionModelConfig() if clear else self.snapshot().model
-        updates: dict[str, object] = dict(request)
-        if use_runtime_endpoint or use_default_model:
-            updates.update(provider_id=None, endpoint_id=None, use_default_model=use_default_model)
-        elif dedicated:
-            updates.update(
-                provider_id=provider_id or model.provider_id,
-                endpoint_id=endpoint_id or model.endpoint_id,
-                use_default_model=False,
-            )
-        try:
-            model = CompactionModelConfig.model_validate({**model.model_dump(), **updates})
-        except ValueError as exc:
-            raise ConfigError(f"invalid compaction config: {exc}") from exc
-        if validate is not None:
-            validate(model)
-        return self.set_model(model)
+        with self.file.mutation():
+            document = self.file.read()
+            config = self._parse(document.get("compaction", {}))
+            model = CompactionModelConfig() if clear else config.model
+            updates: dict[str, object] = dict(request)
+            if use_runtime_endpoint or use_default_model:
+                updates.update(
+                    provider_id=None, endpoint_id=None, use_default_model=use_default_model
+                )
+            elif dedicated:
+                updates.update(
+                    provider_id=provider_id or model.provider_id,
+                    endpoint_id=endpoint_id or model.endpoint_id,
+                    use_default_model=False,
+                )
+            try:
+                model = CompactionModelConfig.model_validate({**model.model_dump(), **updates})
+            except ValueError as exc:
+                raise ConfigError(f"invalid compaction config: {exc}") from exc
+            if validate is not None:
+                validate(model)
+                # A Host validator can edit other settings under the reentrant lock.
+                return self.set_model(model)
+            updated = self._store(document, config.model_copy(update={"model": model}))
+            self.file.write(document)
+            return updated
 
 
 def compaction_config_to_public_dict(config: CompactionConfig) -> dict[str, object]:

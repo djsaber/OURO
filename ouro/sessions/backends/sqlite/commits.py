@@ -34,7 +34,7 @@ from ouro.sessions.sqlite_facts import (
 from ouro.sessions.sqlite_inputs import read_commit_input_states, write_input, write_state
 from ouro.sessions.sqlite_observation import advance_revision
 from ouro.sessions.sqlite_requests import write_header
-from ouro.sessions.sqlite_runs import read_pending_runs, write_run
+from ouro.sessions.sqlite_runs import read_pending_runs, save_session_with_runs
 from ouro.sessions.sqlite_sessions import read_session
 
 
@@ -240,12 +240,7 @@ class SQLiteSessionCommits:
         if cut_row is not None:
             truncate_messages(connection, session_id, cut_row)
         write_messages(connection, result.messages, resource_refs=message_resources)
-        for run in decision.runs:
-            result.session.run_count += int(
-                write_run(
-                    connection, run, history_epoch=result.session.history_epoch, revision=revision
-                )
-            )
+        save_session_with_runs(connection, result.session, decision.runs, revision=revision)
         if result.truncation is not None:
             connection.execute(
                 "UPDATE runs SET needs_recovery = 0 "
@@ -275,10 +270,6 @@ class SQLiteSessionCommits:
             write_header(connection, decision.request_header)
         if decision.request_header is not None:
             publish_draft(connection, decision.request_header)
-        connection.execute(
-            "UPDATE sessions SET payload = ? WHERE session_id = ?",
-            (result.session.model_dump_json(), session_id),
-        )
         result.published_at(revision)
         return result
 

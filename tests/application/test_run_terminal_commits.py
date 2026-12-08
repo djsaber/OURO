@@ -8,7 +8,6 @@ from threading import Event
 
 import pytest
 
-import ouro.sessions.backends.files.commits as file_commits
 from ouro.application.events import RuntimeEventRecorder
 from ouro.application.runs.lifecycle import (
     RunLifecycle,
@@ -22,6 +21,7 @@ from ouro.core.observers import ObserverRegistry
 from ouro.core.results import RunResult
 from ouro.core.session_commits import SessionCommitConflict
 from ouro.core.state import RunRecord, SessionRecord
+from ouro.sessions import sqlite_sessions
 from ouro.sessions.backends.files.store import LocalSessionStore
 from ouro.sessions.backends.sqlite.store import SQLiteSessionStore
 
@@ -178,7 +178,7 @@ def test_native_failure_never_exposes_half_a_run_transition(store, monkeypatch, 
             raise OSError("terminal projection failure")
 
         with monkeypatch.context() as patch:
-            patch.setattr(file_commits, "write_session", fail_session)
+            patch.setattr(sqlite_sessions, "write_session", fail_session)
             with pytest.raises(PersistenceError, match="terminal projection failure"):
                 finish(store, session, run, operation)
         cold = LocalSessionStore(store.root)
@@ -249,7 +249,7 @@ def test_reservation_commits_configuration_and_run_together(store, monkeypatch):
             raise OSError("reservation projection failure")
 
         with monkeypatch.context() as patch:
-            patch.setattr(file_commits, "write_session", fail_session)
+            patch.setattr(sqlite_sessions, "write_session", fail_session)
             with pytest.raises(PersistenceError, match="reservation projection failure"):
                 reserve(store)
         cold = LocalSessionStore(store.root)

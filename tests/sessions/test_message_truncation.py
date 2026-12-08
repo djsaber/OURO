@@ -2,12 +2,12 @@ from contextlib import closing
 
 import pytest
 
-import ouro.sessions.backends.files.commits as file_commits
 from ouro.core.compaction import CompactionRecord
 from ouro.core.errors import PersistenceError, SessionRecoveryRequiredError
 from ouro.core.messages import MessageRecord, ToolResultReference
 from ouro.core.state import SessionRecord
 from ouro.core.tools import ToolCallRequest
+from ouro.sessions import sqlite_sessions
 from ouro.sessions.backends.files.journal import reverse_jsonl
 from ouro.sessions.backends.files.store import LocalSessionStore
 from ouro.sessions.backends.sqlite.store import SQLiteSessionStore
@@ -220,7 +220,7 @@ def test_local_cut_recovers_after_failure_between_truncation_and_projection(tmp_
         raise OSError("injected projection failure")
 
     with monkeypatch.context() as patch:
-        patch.setattr(file_commits, "write_session", fail_session_write)
+        patch.setattr(sqlite_sessions, "write_session", fail_session_write)
         with pytest.raises(PersistenceError, match="injected"):
             store.truncate_messages(
                 session.session_id,

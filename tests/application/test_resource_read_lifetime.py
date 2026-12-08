@@ -8,7 +8,6 @@ from threading import Event
 
 import pytest
 
-import ouro.sessions.backends.files.commits as file_commits
 from ouro.application.resources import ResourceService
 from ouro.application.sessions.service import SessionService
 from ouro.application.transfer.sessions import SessionTransferService
@@ -16,6 +15,7 @@ from ouro.core.errors import PersistenceError, SessionBusyError, SessionRecovery
 from ouro.core.messages import MessageRecord
 from ouro.local_locks import FileMutationLock
 from ouro.resources import LocalResourceStore
+from ouro.sessions import sqlite_sessions
 from ouro.sessions.backends.files.store import LocalSessionStore
 from ouro.sessions.backends.sqlite.store import SQLiteSessionStore
 
@@ -124,7 +124,7 @@ def test_files_resource_list_reports_pending_decision_without_recovery(tmp_path,
         raise OSError("head installation interrupted")
 
     with monkeypatch.context() as patch:
-        patch.setattr(file_commits, "write_session", stop_before_head)
+        patch.setattr(sqlite_sessions, "write_session", stop_before_head)
         with pytest.raises(PersistenceError, match="installation interrupted"):
             store.append_message(
                 MessageRecord.text(session_id=selected.session_id, role="user", text="accepted")

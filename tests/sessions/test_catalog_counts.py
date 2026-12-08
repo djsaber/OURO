@@ -31,9 +31,16 @@ def test_counts_follow_native_membership_and_ignore_stale_session_values(store):
     store.save_run(first)
     store.save_run(first)
     second = RunRecord(session_id=session.session_id, status="completed")
-    store.commit_session(
-        SessionCommit(before=store.load_session_record(session.session_id), runs=(first, second))
+    result = store.commit_session(
+        SessionCommit(
+            before=session,
+            after=session.model_copy(update={"title": "Updated", "run_count": 999}),
+            runs=(first, second, second.model_copy(update={"model_round_count": 2})),
+        )
     )
+    assert (result.session.title, result.session.run_count) == ("Updated", 2)
+    assert counts(store, session.session_id) == (2, 0)
+    assert store.load_run(session.session_id, second.run_id).model_round_count == 2
     reference = resource_record()
     store.attach_resource_reference(session.session_id, reference)
     store.attach_resource_reference(session.session_id, reference)

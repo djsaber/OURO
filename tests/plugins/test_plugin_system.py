@@ -70,16 +70,13 @@ from ouro.plugins.installation.store import (
     PluginStoreError,
     PluginStoreIOError,
 )
-from ouro.plugins.lifecycle.candidates import PluginRuntimeCandidate
 from ouro.plugins.lifecycle.runtime import PluginRuntimeResource
 from ouro.plugins.manifest import PluginContributes, PluginManifest
 from ouro.plugins.mcp import PluginMCPResource
 from ouro.plugins.models import (
-    InstalledPlugin,
     PluginAuditEvent,
     PluginGenerationRecord,
     PluginStateDocument,
-    create_configuration_revision,
 )
 from ouro.plugins.registry import (
     PluginCommand,
@@ -206,19 +203,6 @@ def _builtin_plugin(
         factory=lambda _context: _EmptyBuiltinPlugin(),
         root=root,
         default_enabled=default_enabled,
-    )
-
-
-def _user_candidate(installed: InstalledPlugin, root: Path) -> PluginRuntimeCandidate:
-    return PluginRuntimeCandidate(
-        plugin_class="user",
-        manifest=installed.manifest,
-        release_id=installed.package_digest,
-        root=root,
-        configuration=create_configuration_revision(),
-        source_kind=installed.provenance.source_kind,
-        public_source=installed.provenance.public_source,
-        package_digest=installed.package_digest,
     )
 
 
@@ -1383,8 +1367,8 @@ def test_candidate_catalog_failure_does_not_mutate_host_registries(tmp_path) -> 
         plugin_api_version="2.0.0",
     )
     prepared = prepare_contributions(
-        _user_candidate(installed, source),
-        generation,
+        installed.manifest,
+        ContributionOwner.from_generation(generation),
         PluginContributions(
             tools=[
                 Tool(
@@ -1438,7 +1422,6 @@ def test_failed_candidate_catalog_leaves_previous_catalog_immutable() -> None:
         plugin_class="user",
         release_id="digest-1",
         generation_id="generation-1",
-        package_digest="digest-1",
     )
     previous_record = PluginGenerationRecord(
         generation_id="generation-1",
@@ -1476,7 +1459,6 @@ def test_failed_candidate_catalog_leaves_previous_catalog_immutable() -> None:
             plugin_class="user",
             release_id="digest-2",
             generation_id="generation-2",
-            package_digest="digest-2",
         ),
         tools=(
             Tool(

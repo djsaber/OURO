@@ -8,7 +8,6 @@ from pathlib import Path
 
 import pytest
 
-import ouro.sessions.backends.files.commits as file_commits
 from ouro.core.agents import (
     AgentDefinition,
     DelegatedConstraints,
@@ -27,6 +26,7 @@ from ouro.core.run_budget import RunBudgetPolicy
 from ouro.core.session_commits import SessionCommit, SessionCommitStep
 from ouro.core.session_ports import SessionStore
 from ouro.core.state import RunRecord, SessionRecord
+from ouro.sessions import sqlite_sessions
 from ouro.sessions.backends.files.store import LocalSessionStore
 from ouro.sessions.backends.sqlite.store import SQLiteSessionStore
 
@@ -111,7 +111,7 @@ def test_file_delegation_queries_leave_pending_decision_for_explicit_recovery(
         raise OSError("count installation interrupted")
 
     with monkeypatch.context() as patch:
-        patch.setattr(file_commits, "write_session", fail_head)
+        patch.setattr(sqlite_sessions, "write_session", fail_head)
         with pytest.raises(PersistenceError, match="count installation interrupted"):
             store.commit_session(
                 SessionCommit(

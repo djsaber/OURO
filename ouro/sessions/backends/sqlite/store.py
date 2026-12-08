@@ -8,9 +8,7 @@ from contextlib import AbstractContextManager, ExitStack, closing, contextmanage
 from functools import partial
 from pathlib import Path
 from types import TracebackType
-from typing import Any, Self
-
-from pydantic import ValidationError
+from typing import Self
 
 from ouro.core.agents import DelegationRecord
 from ouro.core.base import VersionedOuroModel, new_id, utc_now
@@ -86,8 +84,6 @@ from ouro.sessions.backends.sqlite.messages import (
 )
 from ouro.sessions.backends.sqlite.messages import read_counts as read_message_counts
 from ouro.sessions.catalog import (
-    SessionCatalogProjection,
-    catalog_entry_from_projection,
     catalog_entry_from_session,
     sort_catalog_entries,
 )
@@ -125,11 +121,13 @@ from ouro.sessions.sqlite_observation import (
 )
 from ouro.sessions.sqlite_runs import (
     RUN_SCHEMA,
+    decode_run,
     read_pending_runs,
     read_run,
     read_run_abort,
+    read_runs,
     read_runtime_session,
-    write_run,
+    save_run,
 )
 from ouro.sessions.sqlite_sessions import (
     decode_removal_entry,
@@ -473,7 +471,9 @@ class SQLiteSessionStore(NativeSessionRecords):
             ).fetchone()
             if row is None:
                 raise FileNotFoundError(delegation_id)
-            return self._validate_model(DelegationRecord, row[0], f"delegation {delegation_id}")
+            return decode_versioned_record_json(
+                DelegationRecord, row[0], label=f"delegation {delegation_id}"
+            )
 
     def load_delegation_by_id(self, delegation_id: str) -> DelegationRecord:
         with self._read_connection() as connection:
@@ -483,7 +483,9 @@ class SQLiteSessionStore(NativeSessionRecords):
             ).fetchone()
             if row is None:
                 raise FileNotFoundError(delegation_id)
-            return self._validate_model(DelegationRecord, row[0], f"delegation {delegation_id}")
+            return decode_versioned_record_json(
+                DelegationRecord, row[0], label=f"delegation {delegation_id}"
+            )
 
     def save_delegation(
         self,
@@ -541,7 +543,7 @@ class SQLiteSessionStore(NativeSessionRecords):
         query += " ORDER BY created_at, delegation_id"
         with self._read_connection() as connection:
             require_session(connection, root_session_id)
-            return self._load_models(connection, query, tuple(parameters), DelegationRecord)
+            return self._load_records(connection, query, tuple(parameters), DelegationRecord)
 
     def find_delegation_by_child_session(
         self,
@@ -558,8 +560,8 @@ class SQLiteSessionStore(NativeSessionRecords):
             return (
                 None
                 if row is None
-                else self._validate_model(
-                    DelegationRecord, row[0], f"delegation for child {child_session_id}"
+                else decode_versioned_record_json(
+                    DelegationRecord, row[0], label=f"delegation for child {child_session_id}"
                 )
             )
 
@@ -576,7 +578,9 @@ class SQLiteSessionStore(NativeSessionRecords):
             return (
                 None
                 if row is None
-                else self._validate_model(DelegationRecord, row[0], "delegation by idempotency key")
+                else decode_versioned_record_json(
+                    DelegationRecord, row[0], label="delegation by idempotency key"
+                )
             )
 
     def _store_snapshot(
@@ -754,19 +758,9 @@ class SQLiteSessionStore(NativeSessionRecords):
 
     def save_run(self, run: RunRecord) -> None:
         with self.session_mutation(run.session_id):
-            revision = advance_revision(self._transaction_connection(), run.session_id)
-            added = write_run(
-                self._transaction_connection(),
-                run,
-                history_epoch=self.load_session_record(run.session_id).history_epoch,
-                revision=revision,
-            )
-            if added:
-                self._transaction_connection().execute(
-                    "UPDATE sessions SET payload = json_set(payload, '$.run_count', "
-                    "json_extract(payload, '$.run_count') + 1) WHERE session_id = ?",
-                    (run.session_id,),
-                )
+            connection = self._transaction_connection()
+            revision = advance_revision(connection, run.session_id)
+            save_run(connection, run, revision=revision)
 
     def append_response_draft(
         self, session_id: str, context_id: str, chunk: ResponseDraftChunk
@@ -843,7 +837,7 @@ class SQLiteSessionStore(NativeSessionRecords):
     def load_session(self, session_id: str) -> SessionSnapshot:
         with self.session_read(session_id) as connection:
             session = read_session(connection, session_id)
-            manifests = self._load_models(
+            manifests = self._load_records(
                 connection,
                 "SELECT payload FROM latest_contexts WHERE session_id = ?",
                 (session_id,),
@@ -851,7 +845,7 @@ class SQLiteSessionStore(NativeSessionRecords):
             )
             snapshot = SessionSnapshot.model_construct(
                 session=session,
-                request_headers=self._load_models(
+                request_headers=self._load_records(
                     connection,
                     "SELECT payload FROM request_headers WHERE session_id = ? ORDER BY context_id",
                     (session_id,),
@@ -862,20 +856,15 @@ class SQLiteSessionStore(NativeSessionRecords):
                 call_states=load_states(connection, session_id),
                 inputs=list(read_inputs(connection, session_id)),
                 input_states=list(read_states(connection, session_id)),
-                messages=self._load_models(
-                    connection,
-                    "SELECT payload FROM messages WHERE session_id = ? ORDER BY row_id",
-                    (session_id,),
-                    MessageRecord,
-                ),
-                runs=self._load_runs(connection, session_id),
-                compactions=self._load_models(
+                messages=self._load_messages(connection, session_id),
+                runs=read_runs(connection, session_id),
+                compactions=self._load_records(
                     connection,
                     "SELECT payload FROM compactions WHERE session_id = ? ORDER BY row_id",
                     (session_id,),
                     CompactionRecord,
                 ),
-                harness_versions=self._load_models(
+                harness_versions=self._load_records(
                     connection,
                     "SELECT payload FROM harness_versions WHERE session_id = ? ORDER BY version_id",
                     (session_id,),
@@ -908,14 +897,9 @@ class SQLiteSessionStore(NativeSessionRecords):
             session = read_session(connection, session_id)
             snapshot = SessionHistorySnapshot.model_construct(
                 session=session,
-                messages=self._load_models(
-                    connection,
-                    "SELECT payload FROM messages WHERE session_id = ? ORDER BY row_id",
-                    (session_id,),
-                    MessageRecord,
-                ),
-                runs=self._load_runs(connection, session_id),
-                compactions=self._load_models(
+                messages=self._load_messages(connection, session_id),
+                runs=read_runs(connection, session_id),
+                compactions=self._load_records(
                     connection,
                     "SELECT payload FROM compactions WHERE session_id = ? ORDER BY row_id",
                     (session_id,),
@@ -950,12 +934,14 @@ class SQLiteSessionStore(NativeSessionRecords):
                 raise PersistenceError(
                     f"session {session_id} references missing compaction {compaction_id}"
                 )
-            return self._validate_model(CompactionRecord, row[0], f"compaction {compaction_id}")
+            return decode_versioned_record_json(
+                CompactionRecord, row[0], label=f"compaction {compaction_id}"
+            )
 
     def load_compactions(self, session_id: str) -> list[CompactionRecord]:
         with self._read_connection() as connection:
             require_session(connection, session_id)
-            return self._load_models(
+            return self._load_records(
                 connection,
                 "SELECT payload FROM compactions WHERE session_id = ? ORDER BY row_id",
                 (session_id,),
@@ -1101,12 +1087,7 @@ class SQLiteSessionStore(NativeSessionRecords):
     def load_run_messages(self, session_id: str, run_id: str) -> list[MessageRecord]:
         with self.session_read(session_id) as connection:
             require_session(connection, session_id)
-            return self._load_models(
-                connection,
-                "SELECT payload FROM messages WHERE session_id = ? AND run_id = ? ORDER BY row_id",
-                (session_id, run_id),
-                MessageRecord,
-            )
+            return self._load_messages(connection, session_id, run_id=run_id)
 
     def run_message_end(self, session_id: str, run_id: str) -> int:
         with self.session_read(session_id) as connection:
@@ -1218,7 +1199,7 @@ class SQLiteSessionStore(NativeSessionRecords):
     def load_runs(self, session_id: str) -> list[RunRecord]:
         with self._read_connection() as connection:
             require_session(connection, session_id)
-            return self._load_runs(connection, session_id)
+            return read_runs(connection, session_id)
 
     def list_sessions(self) -> list[SessionRecord]:
         with self._read_connection() as connection:
@@ -1415,20 +1396,21 @@ class SQLiteSessionStore(NativeSessionRecords):
             "AND CASE WHEN json_valid(m.payload) "
             "THEN json_extract(m.payload, '$.role') END IN ('user', 'assistant') "
             "ORDER BY m.row_id DESC LIMIT 1), "
-            "(SELECT r.payload FROM runs r WHERE r.session_id = s.session_id "
-            "ORDER BY r.started_at DESC, r.run_id DESC LIMIT 1) "
-            f"FROM sessions s{where} ORDER BY s.session_id",
+            "r.run_id, CAST(r.payload AS BLOB) FROM sessions s LEFT JOIN runs r ON r.rowid = "
+            "(SELECT latest.rowid FROM runs latest WHERE latest.session_id = s.session_id "
+            "ORDER BY latest.started_at DESC, latest.run_id DESC LIMIT 1) "
+            f"{where} ORDER BY s.session_id",
             parameters,
         ).fetchall()
         entries: list[SessionIndexEntry] = []
-        for row in rows:
-            session_id = str(row[0])
+        for stored_id, session_payload, message_payload, run_id, run_payload in rows:
+            session_id = str(stored_id)
             try:
-                session = decode_session(session_id, row[1])
+                session = decode_session(session_id, session_payload)
             except UnsupportedDataVersionError as exc:
                 entries.append(
                     invalid_session_index_entry(
-                        session_fields(row[1]),
+                        session_fields(session_payload),
                         fallback_session_id=session_id,
                         health="unsupported_version",
                         error=str(exc),
@@ -1438,7 +1420,7 @@ class SQLiteSessionStore(NativeSessionRecords):
             except PersistenceError as exc:
                 entries.append(
                     invalid_session_index_entry(
-                        session_fields(row[1]),
+                        session_fields(session_payload),
                         fallback_session_id=session_id,
                         error=str(exc),
                     )
@@ -1446,9 +1428,11 @@ class SQLiteSessionStore(NativeSessionRecords):
                 continue
             try:
                 latest_message = None
-                if row[2] is not None:
+                if message_payload is not None:
                     fact = decode_versioned_record_json(
-                        MessageFact, row[2], label=f"latest message for catalog {session_id}"
+                        MessageFact,
+                        message_payload,
+                        label=f"latest message for catalog {session_id}",
                     )
                     record = (
                         read_input(connection, session_id, fact.input_id)
@@ -1458,15 +1442,7 @@ class SQLiteSessionStore(NativeSessionRecords):
                     latest_message = MessageRecord.model_validate(
                         {**fact.model_dump(), **resolve_input_content(fact, record)}
                     )
-                latest_run = (
-                    None
-                    if row[3] is None
-                    else self._validate_model(
-                        RunRecord,
-                        row[3],
-                        f"latest Run for catalog {session_id}",
-                    )
-                )
+                latest_run = None if run_id is None else decode_run(run_payload, session_id, run_id)
             except UnsupportedDataVersionError as exc:
                 entries.append(
                     catalog_entry_from_session(
@@ -1486,15 +1462,8 @@ class SQLiteSessionStore(NativeSessionRecords):
                 )
                 continue
             entries.append(
-                catalog_entry_from_projection(
-                    session,
-                    SessionCatalogProjection(
-                        latest_run=latest_run,
-                        latest_message=latest_message,
-                        message_count=session.message_count,
-                        run_count=session.run_count,
-                        resource_count=session.resource_count,
-                    ),
+                catalog_entry_from_session(
+                    session, latest_run=latest_run, latest_message=latest_message
                 )
             )
         return retain_unreadable_session_links(
@@ -1565,25 +1534,32 @@ class SQLiteSessionStore(NativeSessionRecords):
             default=lambda blob: {"blob_hex": blob.hex()},
         )
 
-    def _load_runs(self, connection: sqlite3.Connection, session_id: str) -> list[RunRecord]:
-        return self._load_models(
-            connection,
-            "SELECT payload FROM runs WHERE session_id = ? ORDER BY started_at, run_id",
-            (session_id,),
-            RunRecord,
-        )
-
-    def _load_models(
+    def _load_messages(
         self,
         connection: sqlite3.Connection,
+        session_id: str,
+        *,
+        run_id: str | None = None,
+    ) -> list[MessageRecord]:
+        query = "SELECT payload FROM messages WHERE session_id = ?"
+        parameters = [session_id]
+        if run_id is not None:
+            query += " AND run_id = ?"
+            parameters.append(run_id)
+        rows = connection.execute(query + " ORDER BY row_id", parameters)
+        return self._materialize_messages(connection, (row[0] for row in rows), "message")
+
+    @staticmethod
+    def _load_records[T: VersionedOuroModel](
+        connection: sqlite3.Connection,
         query: str,
-        parameters: tuple[Any, ...],
-        model_type: type[Any],
-    ) -> list[Any]:
-        rows = connection.execute(query, parameters)
-        if model_type is MessageRecord:
-            return self._materialize_messages(connection, (row[0] for row in rows), "message")
-        return [self._validate_model(model_type, row[0], model_type.__name__) for row in rows]
+        parameters: tuple[object, ...],
+        model_type: type[T],
+    ) -> list[T]:
+        return [
+            decode_versioned_record_json(model_type, payload, label=model_type.__name__)
+            for (payload,) in connection.execute(query, parameters)
+        ]
 
     def _materialize_messages(
         self,
@@ -1655,15 +1631,6 @@ class SQLiteSessionStore(NativeSessionRecords):
             session_resource_directory(self.database.parent, session_id),
             self.load_resource_reference(session_id, resource_id),
         )
-
-    @staticmethod
-    def _validate_model(model_type: type[Any], payload: str, label: str) -> Any:
-        if issubclass(model_type, VersionedOuroModel):
-            return decode_versioned_record_json(model_type, payload, label=label)
-        try:
-            return model_type.model_validate_json(payload)
-        except (ValidationError, ValueError, TypeError) as exc:
-            raise PersistenceError(f"could not load {label}: {exc}") from exc
 
     @classmethod
     def _delegation_row(cls, delegation: DelegationRecord) -> tuple[object, ...]:
