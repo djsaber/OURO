@@ -2,6 +2,7 @@
 
 | 归档日期 | 记录 |
 |---|---|
+| 2026-12-08 | [Run 受理与会话调度](2026-12-08-session-dispatch.md) |
 | 2026-12-08 | [核心运行边界审查与验收](2026-12-08-core-runtime-boundaries.md) |
 | 2026-12-07 | [Skill 系统重构](2026-12-07-skill-system-refactor.md) |
 | 2026-12-05 | [技能单包选择、来源装配与请求提示重构](2026-12-05-skill-boundaries.md) |

@@ -8,7 +8,6 @@ import pytest
 from ouro.application.contracts.execution import ShutdownPolicy
 from ouro.application.inputs.requests import UserInputRequest
 from ouro.application.runtime.service import RuntimeService
-from ouro.application.sessions.editing import ConsumePendingInputs
 from ouro.application.supervisor import RuntimeSupervisor
 from ouro.core.adapter import RuntimeAdapter
 from ouro.core.agents import AgentCatalogSnapshot
@@ -773,12 +772,7 @@ async def test_abort_shutdown_persists_abort_for_running_and_queued_jobs(tmp_pat
     assert provider.closed is True
 
 
-@pytest.mark.parametrize("transient_failure", [False, True])
-async def test_host_input_accepted_during_execution_release_gets_scheduled(
-    tmp_path,
-    monkeypatch,
-    transient_failure,
-):
+async def test_host_input_accepted_during_execution_release_gets_scheduled(tmp_path, monkeypatch):
     runtime = _runtime(tmp_path, FauxProvider())
     supervisor = RuntimeSupervisor(runtime, max_concurrency=1)
     finished, release = asyncio.Event(), asyncio.Event()
@@ -792,17 +786,6 @@ async def test_host_input_accepted_during_execution_release_gets_scheduled(
         return result
 
     monkeypatch.setattr(runtime, "run", delayed)
-    enqueue = supervisor._enqueue_job
-    failed = False
-
-    async def dispatch(job, **kwargs):
-        nonlocal failed
-        if transient_failure and isinstance(job.operation, ConsumePendingInputs) and not failed:
-            failed = True
-            raise PersistenceError("temporary dispatch failure")
-        return await enqueue(job, **kwargs)
-
-    monkeypatch.setattr(supervisor, "_enqueue_job", dispatch)
     completion = None
     try:
         first = await supervisor.submit("First")

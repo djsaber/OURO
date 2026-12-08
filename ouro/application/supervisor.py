@@ -2,11 +2,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Callable, Iterable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from contextlib import suppress
 from dataclasses import dataclass, field
 from functools import partial
-from typing import Final, Protocol, assert_never
+from typing import Final, Protocol
 
 from pydantic import JsonValue
 
@@ -23,7 +23,6 @@ from ouro.application.contracts.execution import (
     SupervisorStartResult,
 )
 from ouro.application.contracts.sessions import SessionHistoryAnchor, SessionObservationBatch
-from ouro.application.inputs.queue import reserved_input
 from ouro.application.inputs.requests import UserInputRequest, UserInputSubmission
 from ouro.application.observations.activity import (
     apply_observed_activity,
@@ -76,57 +75,16 @@ class RuntimeManagedResource(Protocol):
     async def close(self) -> None: ...
 
 
-@dataclass(frozen=True)
-class _RunInput:
-    prompt: str
-    title: str | None
-
-
-@dataclass(frozen=True)
-class _PreparedRun:
-    run: RunRecord
-    session_input: HostSessionInput | DelegatedTaskInput
-
-
-@dataclass(frozen=True)
-class _ResolveApproval:
-    run_id: str
-    approval_id: str
-    approved: bool
-    reason: str
-    arguments_override: dict[str, object] | None
-
-
-@dataclass(frozen=True)
-class _AnswerUser:
-    question: ToolQuestion
-    answer: JsonValue
-
-
-@dataclass(frozen=True)
-class _ResumeAgentWait:
-    identity: ToolCallIdentity
-    resolution: AgentWaitResolution
-
-
-type _RunOperation = (
-    _RunInput
-    | ContinueRun
-    | _PreparedRun
-    | ConsumePendingInputs
-    | _ResolveApproval
-    | _AnswerUser
-    | _ResumeAgentWait
-)
+type _RunWork = Callable[[], Awaitable[RunResult | None]]
 
 
 @dataclass
 class _RunJob:
     handle: RunHandle
-    operation: _RunOperation
+    history_epoch: int
+    target: ContinueRun | ConsumePendingInputs | None = None
     background: bool = False
     reservation: RunReservation | None = None
-    history_epoch: int | None = None
     done: asyncio.Event = field(default_factory=asyncio.Event)
     result: RunResult | None = None
     error: Exception | None = None
@@ -277,7 +235,7 @@ class RuntimeSupervisor:
         self.max_concurrency = max_concurrency
         self._managed_resources = tuple(managed_resources)
         self._started_resources: list[RuntimeManagedResource] = []
-        self._queue: asyncio.Queue[_RunJob | None] = asyncio.Queue()
+        self._queue: asyncio.Queue[tuple[_RunJob, _RunWork] | None] = asyncio.Queue()
         self._workers: list[asyncio.Task[None]] = []
         self._jobs_by_session: dict[str, _RunJob] = {}
         self._jobs_by_handle: dict[str, _RunJob] = {}
@@ -442,14 +400,22 @@ class RuntimeSupervisor:
             await self.runtime.reconcile_session(session_id)
         if session_id in self._jobs_by_session:
             raise SessionBusyError(f"session already has a supervised run: {session_id}")
-        _, active = await run_blocking(self._read_session_run, session_id)
+        session, active = await run_blocking(self._read_session_run, session_id)
         if active is not None:
             raise SessionBusyError(f"session already has an active run: {session_id}")
 
-        handle = RunHandle(session_id=session_id)
-        job = _RunJob(handle=handle, operation=_RunInput(prompt, title))
-        await self._enqueue_job(job)
-        return handle
+        job = _RunJob(RunHandle(session_id=session_id), session.history_epoch)
+        self._enqueue_job(
+            job,
+            lambda: self.runtime.run(
+                prompt,
+                session_id=job.handle.session_id,
+                title=title,
+                on_run_started=partial(self._run_started, job),
+                on_provider_stream_start=job.provider_stream_started.set,
+            ),
+        )
+        return job.handle
 
     async def continue_run(self, *, session_id: str, run_id: str | None = None) -> RunHandle:
         """Schedule a continuation against the history accepted by this Host request."""
@@ -469,12 +435,38 @@ class RuntimeSupervisor:
             # A durable interruption can precede slot release. Resume after the prior owner exits.
             await previous_job.done.wait()
         target = await run_blocking(self.sessions.continuation_target, session_id, run_id)
-        handle = RunHandle(session_id=session_id)
-        await self._enqueue_job(
-            _RunJob(handle=handle, operation=target),
-            run_id=target.run_id if isinstance(target, ContinueRun) else None,
+        return self._enqueue_target(session_id, target).handle
+
+    def _enqueue_target(
+        self, session_id: str, target: ContinueRun | ConsumePendingInputs, *, detached: bool = False
+    ) -> _RunJob:
+        job = _RunJob(
+            RunHandle(session_id=session_id),
+            target.history_epoch,
+            target=target,
+            detached=detached,
         )
-        return handle
+        started = partial(self._run_started, job)
+
+        def execute() -> Awaitable[RunResult | None]:
+            if isinstance(target, ContinueRun):
+                return self.runtime.continue_run(
+                    session_id=session_id,
+                    run_id=target.run_id,
+                    history_epoch=target.history_epoch,
+                    on_run_started=started,
+                )
+            return self.runtime.run_pending_inputs(
+                session_id,
+                history_epoch=target.history_epoch,
+                on_run_started=started,
+                on_provider_stream_start=job.provider_stream_started.set,
+            )
+
+        self._enqueue_job(
+            job, execute, run_id=target.run_id if isinstance(target, ContinueRun) else None
+        )
+        return job
 
     async def submit_prepared(
         self,
@@ -498,19 +490,46 @@ class RuntimeSupervisor:
             if previous_run.status in ACTIVE_RUN_STATUSES:
                 raise SessionBusyError(f"session already has a supervised run: {session_id}")
             await previous_job.done.wait()
-        _, active = await run_blocking(self._read_session_run, session_id)
-        if active is None or active.run_id != run.run_id or active.status != "queued":
+
+        def queued_session() -> SessionRecord | None:
+            session, active = self._read_session_run(session_id)
+            if active is not None and active.run_id == run.run_id and active.status == "queued":
+                return session
+            return None
+
+        # Taking an execution lock can create a lock file. Check the target before acquisition,
+        # then check again under the reservation that will transfer to the worker.
+        if await run_blocking(queued_session) is None:
             raise SessionBusyError(
                 f"prepared run is not the Session's queued active run: {run.run_id}"
             )
-        handle = RunHandle(session_id=session_id)
-        job = _RunJob(
-            handle=handle,
-            operation=_PreparedRun(run, session_input),
-            background=background,
-        )
-        await self._enqueue_job(job, run_id=run.run_id)
-        return handle
+        reservation = await self.runtime.run_ownership.reserve(session_id, run.run_id)
+        if reservation is None:
+            raise SessionBusyError(f"session already has an execution owner: {session_id}")
+        try:
+            session = await run_blocking(queued_session)
+            if session is None:
+                raise SessionBusyError("prepared Run is no longer queued")
+            job = _RunJob(
+                RunHandle(session_id=session_id),
+                session.history_epoch,
+                reservation=reservation,
+                background=background,
+            )
+            self._enqueue_job(
+                job,
+                lambda: self.runtime.run_prepared(
+                    run,
+                    session_input,
+                    reservation=reservation,
+                    on_run_started=partial(self._run_started, job),
+                ),
+                run_id=run.run_id,
+            )
+            return job.handle
+        except BaseException:
+            await run_blocking(reservation.release)
+            raise
 
     async def resume_agent_wait(
         self,
@@ -525,7 +544,11 @@ class RuntimeSupervisor:
         if run.active_tool_batch is None or run.active_tool_batch.batch_id != identity.batch_id:
             raise ValueError("Agent wait belongs to another native batch")
         return await self._schedule_tool_interaction(
-            session_id, identity.run_id, _ResumeAgentWait(identity, resolution)
+            session_id,
+            identity.run_id,
+            lambda: self.runtime.resume_agent_wait(
+                session_id=session_id, identity=identity, resolution=resolution
+            ),
         )
 
     async def route_host_input(
@@ -593,28 +616,19 @@ class RuntimeSupervisor:
                 self._pending_sessions.setdefault(session_id, epoch)
                 return job
             try:
-                session = await run_blocking(self.store.load_session_record, session_id)
+                status = await run_blocking(
+                    self.runtime.queued_inputs.dispatch_status, session_id, epoch
+                )
+                if status == "ready":
+                    return self._enqueue_target(
+                        session_id, ConsumePendingInputs(epoch), detached=True
+                    )
+                if status == "blocked":
+                    self._pending_sessions.setdefault(session_id, epoch)
+                return None
             except BaseException:
                 self._pending_sessions.setdefault(session_id, epoch)
                 raise
-            if session.history_epoch != epoch or not session.pending_input_ids:
-                return None
-            if session.active_run_id is not None and not await run_blocking(
-                reserved_input, self.store, session
-            ):
-                self._pending_sessions.setdefault(session_id, epoch)
-                return None
-            job = _RunJob(
-                handle=RunHandle(session_id=session_id),
-                operation=ConsumePendingInputs(epoch),
-                detached=True,
-            )
-            try:
-                await self._enqueue_job(job)
-            except BaseException:
-                self._pending_sessions.setdefault(session_id, epoch)
-                raise
-            return job
 
     async def _drive_session(self, session_id: str) -> None:
         subscription: SessionStateSubscription | None = None
@@ -668,7 +682,14 @@ class RuntimeSupervisor:
         return await self._schedule_tool_interaction(
             session_id,
             run_id,
-            _ResolveApproval(run_id, approval_id, approved, reason, arguments_override),
+            lambda: self.runtime.approve_tool(
+                session_id=session_id,
+                run_id=run_id,
+                approval_id=approval_id,
+                approved=approved,
+                reason=reason,
+                arguments_override=arguments_override,
+            ),
         )
 
     async def resolve_tool_input(
@@ -686,14 +707,18 @@ class RuntimeSupervisor:
         elif question.call.run_id != run_id:
             raise ValueError("question belongs to another Run")
         return await self._schedule_tool_interaction(
-            session_id, run_id, _AnswerUser(question, answer)
+            session_id,
+            run_id,
+            lambda: self.runtime.answer_user(
+                session_id=session_id, run_id=run_id, answer=answer, question=question
+            ),
         )
 
     async def _schedule_tool_interaction(
         self,
         session_id: str,
         run_id: str,
-        operation: _ResumeAgentWait | _ResolveApproval | _AnswerUser,
+        execute: Callable[[], Awaitable[RunResult]],
     ) -> RunHandle:
         """Accept a visible interaction and wait for the local batch owner to hand it off."""
         await self.start()
@@ -705,44 +730,17 @@ class RuntimeSupervisor:
                 if run.active_tool_batch is None or run.status not in ACTIVE_RUN_STATUSES:
                     raise SessionBusyError(f"session already has a supervised run: {session_id}")
                 await job.done.wait()
-            handle = RunHandle(session_id=session_id)
-            await self._enqueue_job(_RunJob(handle=handle, operation=operation), run_id=run_id)
-            return handle
+            session = await run_blocking(self.store.load_session_record, session_id)
+            job = _RunJob(RunHandle(session_id=session_id), session.history_epoch)
+            self._enqueue_job(job, execute, run_id=run_id)
+            return job.handle
 
-    async def _enqueue_job(self, job: _RunJob, *, run_id: str | None = None) -> None:
+    def _enqueue_job(self, job: _RunJob, execute: _RunWork, *, run_id: str | None = None) -> None:
         session_id = job.handle.session_id
-
-        if isinstance(job.operation, _PreparedRun):
-            job.reservation = await self.runtime.run_ownership.reserve(
-                session_id, job.operation.run.run_id
-            )
-            if job.reservation is None:
-                raise SessionBusyError(f"session already has an execution owner: {session_id}")
-        try:
-            session, active = await run_blocking(
-                self._read_session_run,
-                session_id,
-                include_run=isinstance(job.operation, _PreparedRun),
-            )
-            if isinstance(job.operation, _PreparedRun) and (
-                active is None
-                or active.run_id != job.operation.run.run_id
-                or active.status != "queued"
-            ):
-                raise SessionBusyError("prepared Run is no longer queued")
-            if self._closed:
-                raise OuroError("runtime supervisor is closed")
-            if session_id in self._jobs_by_session:
-                raise SessionBusyError(f"session already has a supervised run: {session_id}")
-        except BaseException:
-            if job.reservation is not None:
-                await run_blocking(job.reservation.release)
-            raise
-        job.history_epoch = (
-            job.operation.history_epoch
-            if isinstance(job.operation, (ContinueRun, ConsumePendingInputs))
-            else session.history_epoch
-        )
+        if self._closed:
+            raise OuroError("runtime supervisor is closed")
+        if session_id in self._jobs_by_session:
+            raise SessionBusyError(f"session already has a supervised run: {session_id}")
         if not job.background:
             job.start_after = self._latest_job_start
             self._latest_job_start = job.provider_stream_started
@@ -755,12 +753,12 @@ class RuntimeSupervisor:
             run_id=run_id,
             status="queued",
         )
-        if run_id is None or isinstance(job.operation, _PreparedRun):
+        if run_id is None or job.reservation is not None:
             activity = queued_runtime_activity(session_id, history_epoch=job.history_epoch)
             self._publish_activity(
                 activity if run_id is None else activity.model_copy(update={"run_id": run_id})
             )
-        self._queue.put_nowait(job)
+        self._queue.put_nowait((job, execute))
 
     async def observe_session(
         self,
@@ -1006,7 +1004,7 @@ class RuntimeSupervisor:
         job = self._jobs_by_session.get(session_id)
         if (
             job is not None
-            and isinstance(job.operation, ContinueRun)
+            and isinstance(job.target, ContinueRun)
             and self._snapshots[job.handle.handle_id].run_id == run_id
         ):
             await job.execution_started.wait()
@@ -1112,7 +1110,7 @@ class RuntimeSupervisor:
         snapshot = self._snapshots[job.handle.handle_id]
         if snapshot.status == "queued":
             job.cancelled = True
-            if isinstance(job.operation, ConsumePendingInputs) and snapshot.run_id is None:
+            if isinstance(job.target, ConsumePendingInputs) and snapshot.run_id is None:
                 for item in await run_blocking(
                     self.runtime.pending_user_inputs, job.handle.session_id
                 ):
@@ -1254,80 +1252,22 @@ class RuntimeSupervisor:
         if close_errors:
             raise ExceptionGroup("runtime managed resource shutdown failed", close_errors)
 
-    async def _execute_job(self, job: _RunJob) -> RunResult | None:
-        def started(run: RunRecord) -> None:
-            current = self._snapshots[job.handle.handle_id]
-            self._snapshots[job.handle.handle_id] = current.model_copy(
-                update={"run_id": run.run_id, "status": "running", "updated_at": utc_now()}
-            )
-            job.history_epoch = run.history_epoch
-            job.execution_started.set()
-
-        operation = job.operation
-        session_id = job.handle.session_id
-        if not isinstance(operation, (_RunInput, ConsumePendingInputs)):
-            job.provider_stream_started.set()
-        match operation:
-            case _RunInput(prompt, title):
-                return await self.runtime.run(
-                    prompt,
-                    session_id=session_id,
-                    title=title,
-                    on_run_started=started,
-                    on_provider_stream_start=job.provider_stream_started.set,
-                )
-            case ContinueRun(run_id, history_epoch):
-                return await self.runtime.continue_run(
-                    session_id=session_id,
-                    run_id=run_id,
-                    history_epoch=history_epoch,
-                    on_run_started=started,
-                )
-            case _PreparedRun(run, session_input):
-                return await self.runtime.run_prepared(
-                    run,
-                    session_input,
-                    reservation=job.reservation,
-                    on_run_started=started,
-                )
-            case ConsumePendingInputs(history_epoch):
-                return await self.runtime.run_pending_inputs(
-                    session_id,
-                    history_epoch=history_epoch,
-                    on_run_started=started,
-                    on_provider_stream_start=job.provider_stream_started.set,
-                )
-            case _ResolveApproval(run_id, approval_id, approved, reason, arguments_override):
-                return await self.runtime.approve_tool(
-                    session_id=session_id,
-                    run_id=run_id,
-                    approval_id=approval_id,
-                    approved=approved,
-                    reason=reason,
-                    arguments_override=arguments_override,
-                )
-            case _AnswerUser(question, answer):
-                return await self.runtime.answer_user(
-                    session_id=session_id,
-                    run_id=question.call.run_id,
-                    answer=answer,
-                    question=question,
-                )
-            case _ResumeAgentWait(identity, resolution):
-                return await self.runtime.resume_agent_wait(
-                    session_id=session_id,
-                    identity=identity,
-                    resolution=resolution,
-                )
-        assert_never(operation)
+    def _run_started(self, job: _RunJob, run: RunRecord) -> None:
+        current = self._snapshots[job.handle.handle_id]
+        self._snapshots[job.handle.handle_id] = current.model_copy(
+            update={"run_id": run.run_id, "status": "running", "updated_at": utc_now()}
+        )
+        job.history_epoch = run.history_epoch
+        job.execution_started.set()
 
     async def _worker(self, index: int) -> None:
         del index
         while True:
-            job = await self._queue.get()
-            if job is None:
+            item = await self._queue.get()
+            if item is None:
                 self._queue.task_done()
                 return
+            job, execute = item
             try:
                 if job.cancelled:
                     continue
@@ -1342,7 +1282,7 @@ class RuntimeSupervisor:
                 current_activity = self._activities.get(job.handle.session_id)
                 if current_activity is None and queued_snapshot.run_id is None:
                     current_activity = queued_runtime_activity(
-                        job.handle.session_id, history_epoch=job.history_epoch or 0
+                        job.handle.session_id, history_epoch=job.history_epoch
                     )
                 if current_activity is not None and current_activity.run_id is None:
                     self._publish_activity(
@@ -1355,7 +1295,10 @@ class RuntimeSupervisor:
                         )
                     )
                 try:
-                    job.result = await self._execute_job(job)
+                    # Existing Run identities can hand off the FIFO start gate at dispatch.
+                    if queued_snapshot.run_id is not None:
+                        job.provider_stream_started.set()
+                    job.result = await execute()
                 except asyncio.CancelledError:
                     await self._finish_interrupted_job(job)
                     raise
@@ -1606,17 +1549,11 @@ class RuntimeSupervisor:
             return snapshot.session_id
         return handle_or_session
 
-    def _read_session_run(
-        self, session_id: str, *, include_run: bool = True
-    ) -> tuple[SessionRecord, RunRecord | None]:
+    def _read_session_run(self, session_id: str) -> tuple[SessionRecord, RunRecord | None]:
         with self.store.session_read(session_id):
             session = self.store.load_session_record(session_id)
-            active = (
-                maybe_active_run(
-                    self.store.load_pending_runs(session_id), history_epoch=session.history_epoch
-                )
-                if include_run
-                else None
+            active = maybe_active_run(
+                self.store.load_pending_runs(session_id), history_epoch=session.history_epoch
             )
             return session, active
 

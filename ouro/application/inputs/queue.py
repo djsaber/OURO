@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from itertools import islice
+from typing import Literal
 
 from ouro.application.contracts.execution import HostInputReceipt
 from ouro.application.contracts.sessions import QueuedUserInputView as QueuedUserInputView
@@ -128,6 +129,17 @@ class PendingInputs:
         with self.store.session_read(session.session_id):
             session = self.store.load_session_record(session.session_id)
             return list(islice(self._eligible_items(session, mode=mode), limit))
+
+    def dispatch_status(
+        self, session_id: str, history_epoch: int
+    ) -> Literal["empty", "blocked", "ready"]:
+        """Inspect the queue head. The executor selects and claims the input at start."""
+        session = self.store.load_session_record(session_id)
+        if session.history_epoch != history_epoch or not session.pending_input_ids:
+            return "empty"
+        if session.active_run_id is not None and reserved_input(self.store, session) is None:
+            return "blocked"
+        return "ready"
 
     def has_pending_steering(self, session_id: str) -> bool:
         with self.store.session_read(session_id):

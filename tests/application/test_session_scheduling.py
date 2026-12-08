@@ -6,7 +6,10 @@ import pytest
 
 from ouro.application.contracts.execution import ShutdownPolicy
 from ouro.application.inputs.requests import UserInputRequest
+from ouro.core.errors import PersistenceError
 from ouro.core.prompt_policies import PromptPolicyDecision, PromptPolicyRegistration
+from ouro.core.session_controls import HostSessionInput
+from ouro.core.state import RunRecord
 from ouro.providers import FauxProvider
 from ouro.tui.controller import TuiController
 from tests.application.helpers import running_runtime_task, wait_for_session_state
@@ -63,6 +66,48 @@ async def test_standalone_successor_rejection_preserves_completed_result_and_inp
             "completed",
         ]
         assert len(provider.contexts) == 2
+
+
+@pytest.mark.parametrize("backend", ["files", "sqlite"])
+async def test_reserved_input_survives_a_transient_queue_head_read_failure(
+    tmp_path, monkeypatch, backend
+):
+    provider = ConcurrencyProvider()
+    app = streaming_application(tmp_path, provider, backend=backend)
+    store = app.runtime.store
+    try:
+        session = app.runtime.create_session()
+        run = RunRecord(session_id=session.session_id, history_epoch=session.history_epoch)
+        receipt, _ = app.runtime.queued_inputs.accept_host(
+            session.session_id,
+            HostSessionInput(prompt="follow up", host_source_id="test"),
+            reserve_run=lambda _: run,
+        )
+        read = store.load_input
+        failed = False
+
+        def read_input(session_id, input_id):
+            nonlocal failed
+            if not failed and (session_id, input_id) == (session.session_id, receipt.queue_id):
+                failed = True
+                raise PersistenceError("queue head temporarily unavailable")
+            return read(session_id, input_id)
+
+        monkeypatch.setattr(store, "load_input", read_input)
+        await app.supervisor.schedule_session(session.session_id)
+        async with asyncio.timeout(30):
+            await provider.starts.get()
+            provider.release.set()
+            result = await app.supervisor.wait_run(session.session_id, run.run_id)
+
+        assert failed
+        assert result.status == "completed"
+        assert [item.run_id for item in store.load_runs(session.session_id)] == [run.run_id]
+        assert store.load_input_state(session.session_id, receipt.queue_id).status == "consumed"
+        assert len(provider.started) == 1
+    finally:
+        provider.release.set()
+        await app.close()
 
 
 @pytest.mark.parametrize("backend", ["files", "sqlite"])

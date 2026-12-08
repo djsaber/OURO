@@ -180,18 +180,19 @@ async def test_concurrent_submissions_respect_session_job_lifetime(
     )
     session = SessionRecord(title="Concurrent submit")
     supervisor.store.create_session(session)
-    enqueue = supervisor._enqueue_job
     arrivals = asyncio.Queue()
     releases = []
 
-    async def held_enqueue(job, **kwargs):
-        release = asyncio.Event()
-        releases.append(release)
-        arrivals.put_nowait((job.handle, release))
-        await release.wait()
-        await enqueue(job, **kwargs)
+    async def hold_after_read(operation, *args, **kwargs):
+        result = await run_blocking(operation, *args, **kwargs)
+        if operation == supervisor._read_session_run:
+            release = asyncio.Event()
+            releases.append(release)
+            arrivals.put_nowait((asyncio.current_task(), release))
+            await release.wait()
+        return result
 
-    monkeypatch.setattr(supervisor, "_enqueue_job", held_enqueue)
+    monkeypatch.setattr("ouro.application.supervisor.run_blocking", hold_after_read)
     submissions = []
     try:
         async with asyncio.timeout(60):
@@ -199,9 +200,10 @@ async def test_concurrent_submissions_respect_session_job_lifetime(
                 asyncio.create_task(supervisor.submit("work", session_id=session.session_id))
                 for _ in range(2)
             ]
-            first, release_first = await arrivals.get()
-            second, release_second = await arrivals.get()
+            first_submission, release_first = await arrivals.get()
+            second_submission, release_second = await arrivals.get()
             release_first.set()
+            first = await first_submission
             await provider.first_started.wait()
             assert supervisor.status(first).status == "running"
             if finish_before_second_admission:
@@ -213,7 +215,7 @@ async def test_concurrent_submissions_respect_session_job_lifetime(
             handles = [result for result in results if not isinstance(result, BaseException)]
             if finish_before_second_admission:
                 assert len(handles) == 2
-                assert first in handles and second in handles
+                assert first in handles and second_submission.result() in handles
                 completed = [await supervisor.wait(handle) for handle in handles]
                 assert all(snapshot.status == "completed" for snapshot in completed)
                 assert len({snapshot.run_id for snapshot in completed}) == 2
