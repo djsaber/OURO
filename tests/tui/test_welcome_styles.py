@@ -28,7 +28,13 @@ from ouro.tui.view_models import TuiSystemStatus
 from ouro.tui.welcome import ThemePackage, WelcomePage, WelcomeStyle, welcome_catalog
 from ouro.tui.welcome.components import WelcomeUsage
 from ouro.tui.welcome.host import WelcomeHost
-from tests.tui.helpers import resize_terminal, run_ready_app, two_route_application, wait_until
+from tests.tui.helpers import (
+    resize_terminal,
+    run_ready_app,
+    two_route_application,
+    wait_for_workers,
+    wait_until,
+)
 
 WELCOME_STYLES = welcome_catalog(PACKAGES)
 
@@ -888,7 +894,7 @@ async def test_style_transaction_survives_reselection_and_picker_close(
         workers = [
             worker for worker in app.workers if worker.group in {"welcome-style", "theme-switch"}
         ]
-        await asyncio.wait_for(asyncio.gather(*(worker.wait() for worker in workers)), 3)
+        await wait_for_workers(app, workers)
         await pilot.pause()
         preferences = app._preferences_store.load()
         assert preferences.welcome_style == style_id
