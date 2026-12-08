@@ -12,7 +12,7 @@ from ouro.tui.conversation.history import ConversationHistory
 from ouro.tui.features.plugins.install import PluginInstallScreen
 from ouro.tui.state import TuiSessionProjection
 from tests.tui.app.support import _application
-from tests.tui.helpers import run_ready_app
+from tests.tui.helpers import run_ready_app, wait_until
 from tests.tui.helpers import wait_for_screen as _wait_for_screen
 
 
@@ -87,9 +87,13 @@ async def test_plugin_install_failure_uses_error_toast_without_changing_conversa
         options.highlighted = options.get_option_index("plugin-install")
         options.focus()
         await pilot.press("enter")
-        await pilot.pause()
+        await wait_until(
+            lambda: bool(app.screen.query("#textual-toastrack Toast")),
+            pilot,
+            description="plugin installation error toast",
+        )
 
-        toast = app.screen.query_one("#textual-toastrack").query_one("Toast")
+        toast = app.screen.query_one("#textual-toastrack Toast")
         assert toast.has_class("-error")
         assert "Could not install the plugin" in toast.render().plain
         assert "plugin source does not exist" in toast.render().plain
