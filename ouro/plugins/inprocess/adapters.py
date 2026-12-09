@@ -29,6 +29,7 @@ from ouro.core.session_controls import (
 from ouro.core.system_prompts import SystemPromptFragment, SystemPromptRegistration
 from ouro.plugins.contributions.models import CommandBinding
 from ouro.plugins.harness_calls import bind_context_callback, invoke_plugin_callback
+from ouro.plugins.inprocess.callback_inputs import sdk_value
 from ouro.plugins.inprocess.session_controls import from_sdk_control_transitions
 from ouro.plugins.invocation import plugin_invocation
 from ouro.plugins.registry import PluginCommand, PluginCommandRequest, PluginCommandResult
@@ -63,73 +64,26 @@ def adapt_observer(
 
 def _sdk_observation(observation: Observation) -> sdk.Observation:
     if isinstance(observation, RuntimeEventObservation):
-        record = observation.record
-        return sdk.RuntimeEventObservation(
-            session_id=observation.session_id,
-            run_id=observation.run_id,
-            record=sdk.RuntimeEventView(
-                event_id=record.event_id,
-                session_id=record.session_id,
-                run_id=record.run_id,
-                turn_id=record.turn_id,
-                event_type=record.event_type,
-                created_at=record.created_at,
-                sequence=record.sequence,
-                history_epoch=record.history_epoch,
-                payload=record.payload,
-                metadata=record.metadata,
-            ),
+        return sdk_value(
+            sdk.RuntimeEventObservation,
+            observation,
+            record=sdk_value(sdk.RuntimeEventView, observation.record),
         )
     if isinstance(observation, ContextPreparedObservation):
-        return sdk.ContextPreparedObservation(
-            session_id=observation.session_id,
-            run_id=observation.run_id,
-            message_count=observation.message_count,
-            tool_count=observation.tool_count,
-            model_round=observation.model_round,
-            context_metadata=observation.context_metadata,
-        )
+        return sdk_value(sdk.ContextPreparedObservation, observation)
     if isinstance(observation, ToolCallRequestedObservation):
-        return sdk.ToolCallRequestedObservation(
-            session_id=observation.session_id,
-            run_id=observation.run_id,
-            tool_call_id=observation.tool_call_id,
-            tool_name=observation.tool_name,
-            canonical_tool_id=observation.canonical_tool_id,
-            owner_id=observation.owner_id,
-            effect=observation.effect,
-            batch_behavior=observation.batch_behavior,
-            arguments=observation.arguments,
-        )
+        return sdk_value(sdk.ToolCallRequestedObservation, observation)
     if isinstance(observation, ToolCallFinishedObservation):
-        return sdk.ToolCallFinishedObservation(
-            session_id=observation.session_id,
-            run_id=observation.run_id,
-            tool_call_id=observation.tool_call_id,
-            tool_name=observation.tool_name,
-            canonical_tool_id=observation.canonical_tool_id,
-            owner_id=observation.owner_id,
-            effect=observation.effect,
-            batch_behavior=observation.batch_behavior,
-            is_error=observation.is_error,
-            content=observation.content,
-            structured=observation.structured,
-            resource_refs=observation.resource_refs,
-            exit_code=observation.exit_code,
-        )
+        return sdk_value(sdk.ToolCallFinishedObservation, observation)
     if isinstance(observation, RunFinishedObservation):
-        outcome = observation.outcome
-        return sdk.RunFinishedObservation(
-            session_id=observation.session_id,
-            run_id=observation.run_id,
-            outcome=sdk.RunOutcome(
-                session_id=outcome.session_id,
-                run_id=outcome.run_id,
-                status=outcome.status,
-                origin=outcome.origin,
-                final_text=outcome.final_text,
-                error=outcome.error,
-                usage=outcome.usage,
+        return sdk_value(
+            sdk.RunFinishedObservation,
+            observation,
+            outcome=sdk_value(
+                sdk.RunOutcome,
+                observation.outcome,
+                tool_call_count=None,
+                automatic_continuation=None,
             ),
         )
     raise TypeError(f"unsupported observation: {type(observation).__name__}")
@@ -141,12 +95,7 @@ def adapt_command(
     async def handler(request: PluginCommandRequest) -> PluginCommandResult:
         raw, change = await invoke_plugin_callback(
             contribution.handler,
-            sdk.CommandCall(
-                command_id=request.command_id,
-                argument=request.argument,
-                session_id=request.session_id,
-                workspace=request.workspace,
-            ),
+            sdk_value(sdk.CommandCall, request),
             snapshot=request.harness,
             owner_id=owner_id,
             writable=True,

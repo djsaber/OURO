@@ -18,6 +18,7 @@ from ouro.core.turn_policies import (
     TurnPolicyRegistration,
 )
 from ouro.plugins.harness_calls import invoke_plugin_callback
+from ouro.plugins.inprocess.callback_inputs import sdk_value
 from ouro.plugins.inprocess.session_controls import from_sdk_control_transitions
 from ouro.sdk.plugins import v8 as sdk
 
@@ -28,16 +29,8 @@ def adapt_continuation_policy(
     owner_id: str,
 ) -> ContinuationPolicyRegistration:
     async def handler(outcome) -> ContinuationDecision:
-        sdk_outcome = sdk.RunOutcome(
-            session_id=outcome.session_id,
-            run_id=outcome.run_id,
-            status=outcome.status,
-            origin=outcome.origin,
-            final_text=outcome.final_text,
-            error=outcome.error,
-            usage=MappingProxyType(dict(outcome.usage)),
-            tool_call_count=outcome.tool_call_count,
-            automatic_continuation=outcome.automatic_continuation,
+        sdk_outcome = sdk_value(
+            sdk.RunOutcome, outcome, usage=MappingProxyType(dict(outcome.usage))
         )
         raw, change = await invoke_plugin_callback(
             contribution.handler,
@@ -81,27 +74,14 @@ def adapt_tool_policy(
     async def handler(call: ToolPolicyCall) -> ToolPolicyDecision:
         raw, change = await invoke_plugin_callback(
             contribution.handler,
-            sdk.ToolPolicyCall(
-                session_id=call.session_id,
-                run_id=call.run_id,
-                tool_call_id=call.tool_call_id,
-                tool_name=call.tool_name,
-                canonical_tool_id=call.canonical_tool_id,
-                owner_id=call.owner_id,
-                arguments=MappingProxyType(dict(call.arguments)),
-                source=call.source,
-                effect=call.effect,
-                batch_behavior=call.batch_behavior,
-                permission_control=call.permission_control,
-                workspace=call.workspace,
-            ),
+            sdk_value(sdk.ToolPolicyCall, call, arguments=MappingProxyType(dict(call.arguments))),
             snapshot=call.harness,
             owner_id=owner_id,
             writable=False,
         )
         if not isinstance(raw, sdk.ToolPolicyDecision):
             raise TypeError("tool policy must return ToolPolicyDecision")
-        return ToolPolicyDecision(action=raw.action, reason=raw.reason)
+        return ToolPolicyDecision.model_validate(raw, from_attributes=True)
 
     return ToolPolicyRegistration(
         plugin_id="",
@@ -121,34 +101,19 @@ def adapt_prompt_policy(
     async def handler(call: PromptPolicyCall) -> PromptPolicyDecision:
         raw, change = await invoke_plugin_callback(
             contribution.handler,
-            sdk.PromptPolicyCall(
-                session_id=call.session_id,
-                prospective_run_id=call.prospective_run_id,
-                prompt=call.prompt,
-                input_source=call.input_source,
-                workspace=call.workspace,
+            sdk_value(
+                sdk.PromptPolicyCall,
+                call,
                 attachments=tuple(
-                    sdk.PromptAttachmentMetadata(
-                        resource_id=item.resource_id,
-                        media_type=item.media_type,
-                        size=item.size,
-                        kind=item.kind,
-                        name=item.name,
-                        path=item.path,
-                    )
+                    sdk_value(sdk.PromptAttachmentMetadata, item)
                     for item in call.attachments
                     if isinstance(item, PromptAttachmentMetadata)
                 ),
                 skill_activation=(
-                    sdk.PromptSkillActivationMetadata(
-                        name=call.skill_activation.name,
-                        source=call.skill_activation.source,
-                        location=call.skill_activation.location,
-                    )
+                    sdk_value(sdk.PromptSkillActivationMetadata, call.skill_activation)
                     if call.skill_activation is not None
                     else None
                 ),
-                catalog_id=call.catalog_id,
                 execution_contracts=MappingProxyType(dict(call.execution_contracts)),
             ),
             snapshot=call.harness,
@@ -157,7 +122,7 @@ def adapt_prompt_policy(
         )
         if not isinstance(raw, sdk.PromptPolicyDecision):
             raise TypeError("prompt policy must return PromptPolicyDecision")
-        return PromptPolicyDecision(action=raw.action, reason=raw.reason)
+        return PromptPolicyDecision.model_validate(raw, from_attributes=True)
 
     return PromptPolicyRegistration(
         plugin_id="",
@@ -177,20 +142,14 @@ def adapt_turn_policy(
     async def handler(candidate: TurnCompletionCandidate) -> TurnPolicyDecision:
         raw, change = await invoke_plugin_callback(
             contribution.handler,
-            sdk.TurnCompletionCall(
-                session_id=candidate.session_id,
-                run_id=candidate.run_id,
-                turn_id=candidate.turn_id,
-                assistant_text=candidate.assistant_text,
-                assistant_reasoning=candidate.assistant_reasoning,
-            ),
+            sdk_value(sdk.TurnCompletionCall, candidate),
             snapshot=candidate.harness,
             owner_id=owner_id,
             writable=False,
         )
         if not isinstance(raw, sdk.TurnPolicyDecision):
             raise TypeError("turn policy must return TurnPolicyDecision")
-        return TurnPolicyDecision(action=raw.action, feedback=raw.feedback)
+        return TurnPolicyDecision.model_validate(raw, from_attributes=True)
 
     return TurnPolicyRegistration(
         plugin_id="",

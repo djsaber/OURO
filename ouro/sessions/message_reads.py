@@ -14,9 +14,44 @@ from ouro.core.message_content import materialize_owned_message
 from ouro.core.messages import MessageRecord
 from ouro.core.tool_facts import ToolCallRecord, ToolOutcomeRecord
 from ouro.resources.files import require_readable_resource
+from ouro.sessions import sqlite_facts
 from ouro.sessions.sqlite_facts import read_selected
-from ouro.sessions.sqlite_inputs import read_inputs
+from ouro.sessions.sqlite_inputs import read_input, read_inputs
 from ouro.sessions.sqlite_resources import read_reference
+
+
+def resolve_message(connection: sqlite3.Connection, fact: MessageRecord) -> MessageRecord:
+    reference = fact.outcome_ref
+    return materialize_owned_message(
+        fact,
+        read_input(connection, fact.session_id, fact.input_ref.input_id)
+        if fact.input_ref is not None
+        else None,
+        calls=[
+            call
+            for identity in fact.referenced_call_ids
+            if (
+                call := sqlite_facts.read_fact(
+                    connection,
+                    fact.session_id,
+                    identity,
+                    ToolCallRecord,
+                    include_arguments=bool(fact.call_refs),
+                )
+            )
+            is not None
+        ],
+        outcome=sqlite_facts.read_fact(
+            connection,
+            fact.session_id,
+            reference.identity,
+            ToolOutcomeRecord,
+            attempt=reference.outcome_attempt,
+            include_structured=False,
+        )
+        if reference is not None and reference.outcome_attempt is not None
+        else None,
+    )
 
 
 def check_referenced_media(

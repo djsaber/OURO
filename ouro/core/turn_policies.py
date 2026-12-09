@@ -1,15 +1,13 @@
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Literal, Self
 
 from pydantic import Field, field_validator, model_validator
 
 from ouro.core.base import OuroModel
-from ouro.core.callbacks import invoke_bounded_callback
 from ouro.core.harness_calls import HarnessCallSnapshot
-from ouro.core.policy_registry import PolicyRegistry
+from ouro.core.policy_registry import PolicyRegistration, PolicyRegistry
 
 TurnPolicyAction = Literal["allow", "continue"]
 
@@ -44,21 +42,8 @@ class TurnPolicyDecision(OuroModel):
         return self
 
 
-TurnPolicyHandler = Callable[
-    [TurnCompletionCandidate],
-    TurnPolicyDecision | Awaitable[TurnPolicyDecision],
-]
-
-
 @dataclass(frozen=True)
-class TurnPolicyRegistration:
-    plugin_id: str
-    policy_id: str
-    handler: TurnPolicyHandler
-    priority: int = 100
-    timeout_seconds: float = 5.0
-    owner: str | None = None
-    generation_id: str | None = None
+class TurnPolicyRegistration(PolicyRegistration[TurnCompletionCandidate, TurnPolicyDecision]):
     active_when_controller_id: str | None = None
 
 
@@ -106,13 +91,7 @@ class TurnPolicyRegistry(PolicyRegistry[TurnPolicyRegistration]):
         evaluation = TurnPolicyEvaluation()
         for registration in self.registered():
             try:
-                result = await invoke_bounded_callback(
-                    registration.handler,
-                    candidate,
-                    timeout_seconds=registration.timeout_seconds,
-                )
-                if not isinstance(result, TurnPolicyDecision):
-                    raise TypeError("turn policy must return TurnPolicyDecision")
+                result = await registration.invoke(candidate, TurnPolicyDecision, self._policy_name)
                 if result.action == "continue":
                     evaluation.decisions.append(
                         AttributedTurnPolicyDecision(

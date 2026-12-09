@@ -1,9 +1,8 @@
 from __future__ import annotations
 
 import sqlite3
+from functools import partial
 
-from ouro.core.compaction import CompactionRecord, plan_compaction_withdrawal
-from ouro.core.context_snapshots import ModelRequestHeader
 from ouro.core.errors import PersistenceError
 from ouro.core.harness import HarnessVersion
 from ouro.core.message_frames import MessageTruncation
@@ -12,29 +11,20 @@ from ouro.core.persistence import decode_versioned_record_json
 from ouro.core.session_commits import (
     HistoryBoundaryUnavailable,
     SessionCommit,
-    SessionCommitConflict,
     SessionCommitResult,
-    prepare_session_commit,
 )
 from ouro.core.state import SessionRecord
-from ouro.core.tool_facts import ToolCallFacts, ToolOutcomeRecord
-from ouro.sessions.backends.sqlite.messages import truncate_messages, write_messages
-from ouro.sessions.sqlite_compactions import (
-    insert_compaction,
-    read_references,
-    update_compaction_boundary,
+from ouro.sessions.backends.commits import (
+    HistoryCut,
+    prepare_native_commit,
+    read_commit_head,
+    write_commit_records,
 )
-from ouro.sessions.sqlite_drafts import publish_draft
-from ouro.sessions.sqlite_facts import (
-    load_required,
-    prepare_commit_facts,
-    write_call_state,
-    write_fact,
+from ouro.sessions.backends.sqlite.messages import (
+    find_message_fact,
+    truncate_messages,
+    write_messages,
 )
-from ouro.sessions.sqlite_inputs import read_commit_input_states, write_input, write_state
-from ouro.sessions.sqlite_observation import advance_revision
-from ouro.sessions.sqlite_requests import read_latest_header, read_request_header, write_header
-from ouro.sessions.sqlite_runs import read_pending_runs, save_session_with_runs
 from ouro.sessions.sqlite_sessions import read_session
 
 
@@ -56,10 +46,7 @@ class SQLiteSessionCommits:
         ).fetchone()
         if row is None:
             raise PersistenceError(f"Harness checkpoint not found: {version_id}")
-        version = decode_versioned_record_json(HarnessVersion, row[0], label="Harness checkpoint")
-        if version.session_id != session_id or version.version_id != version_id:
-            raise PersistenceError("Harness checkpoint has a foreign identity")
-        return version
+        return decode_harness(session_id, version_id, row[0])
 
     def save_version(self, version: HarnessVersion) -> None:
         row = self.connection.execute(
@@ -67,7 +54,7 @@ class SQLiteSessionCommits:
             (version.session_id, version.version_id),
         ).fetchone()
         if row is not None:
-            if self.load_harness(version.session_id, version.version_id) != version:
+            if decode_harness(version.session_id, version.version_id, row[0]) != version:
                 raise PersistenceError("immutable Harness checkpoint cannot be overwritten")
             return
         self.connection.execute(
@@ -78,175 +65,28 @@ class SQLiteSessionCommits:
     def commit(self, request: SessionCommit) -> SessionCommitResult:
         session_id = request.before.session_id
         connection = self.connection
-        current = read_session(connection, session_id)
-        harness = self.load_harness(session_id, current.harness_version) if request.steps else None
-        if current.last_commit_id == request.operation_id:
-            raise SessionCommitConflict("commit already applied; query the domain result")
-        truncation = None
-        restore = None
-        compaction_withdrawal = None
-        updated_compactions: tuple[CompactionRecord, ...] = ()
+        current = read_commit_head(connection, request)
+        cut = None
         cut_row = None
-        withdrawn_inputs: tuple[str, ...] = ()
         if request.before_message_id is not None:
-            row = connection.execute(
-                "SELECT row_id, payload FROM messages WHERE session_id = ? AND message_id = ?",
-                (session_id, request.before_message_id),
-            ).fetchone()
-            if row is None:
-                raise HistoryBoundaryUnavailable("message boundary not found")
-            cut_row = row[0]
-            withdrawn_inputs = tuple(
-                row[0]
-                for row in connection.execute(
-                    "SELECT DISTINCT json_extract(payload, '$.input_ref.input_id') "
-                    "FROM messages WHERE session_id = ? AND row_id >= ? "
-                    "AND json_type(payload, '$.input_ref.input_id') = 'text'",
-                    (session_id, cut_row),
-                )
-            )
-            first = decode_versioned_record_json(MessageFact, row[1], label="history boundary")
-            if first.before_harness_version is None:
-                raise HistoryBoundaryUnavailable("message has no Harness checkpoint")
-            restore = self.load_harness(session_id, first.before_harness_version)
-            previous_row = connection.execute(
-                "SELECT payload FROM messages WHERE session_id = ? AND row_id < ? "
-                "ORDER BY row_id DESC LIMIT 1",
-                (session_id, cut_row),
-            ).fetchone()
-            retained = (
-                None
-                if previous_row is None
-                else decode_versioned_record_json(
-                    MessageFact, previous_row[0], label="retained history head"
-                )
-            )
-            removed = {
-                row[0]
-                for row in connection.execute(
-                    "SELECT message_id FROM messages WHERE session_id = ? AND row_id >= ?",
-                    (session_id, cut_row),
-                )
-            }
-            truncation = MessageTruncation(
-                first_removed=first, last_retained=retained, removed_count=len(removed)
-            )
-            compaction_withdrawal = plan_compaction_withdrawal(
-                read_references(connection, session_id),
-                removed,
-                last_retained_message_id=retained.message_id if retained else None,
-            )
-            updated_compactions = tuple(
-                decode_versioned_record_json(
-                    CompactionRecord,
-                    connection.execute(
-                        "SELECT payload FROM compactions "
-                        "WHERE session_id = ? AND compaction_id = ?",
-                        (session_id, identity),
-                    ).fetchone()[0],
-                    label="compaction boundary",
-                ).with_history_boundary(anchor)
-                for identity, anchor in compaction_withdrawal.moved_anchors.items()
-            )
-        compaction_sources: tuple[MessageFact, ...] = ()
-        if request.compaction is not None:
-            compaction_sources = tuple(
-                decode_versioned_record_json(MessageFact, row[0], label="compaction source")
-                for identity in request.compaction.referenced_message_ids
-                if (
-                    row := connection.execute(
-                        "SELECT payload FROM messages WHERE session_id = ? AND message_id = ?",
-                        (session_id, identity),
-                    ).fetchone()
-                )
-                is not None
-            )
-        media_source = None
-        selected_compaction = None
-        selected_id, message_id = request.context_source_ids(current)
-        if selected_id is not None:
-            row = connection.execute(
-                "SELECT payload FROM compactions WHERE session_id = ? AND compaction_id = ?",
-                (session_id, selected_id),
-            ).fetchone()
-            if row is not None:
-                selected_compaction = decode_versioned_record_json(
-                    CompactionRecord, row[0], label="selected compaction"
-                )
-        if message_id is not None:
-            row = connection.execute(
-                "SELECT payload FROM messages WHERE session_id = ? AND message_id = ?",
-                (session_id, message_id),
-            ).fetchone()
-            if row is not None:
-                media_source = decode_versioned_record_json(
-                    MessageFact, row[0], label="media source"
-                )
-        input_states = read_commit_input_states(connection, request, current, withdrawn_inputs)
-        source = request.current_request_source()
-        if isinstance(source, ModelRequestHeader):
-            current_request = read_request_header(connection, session_id, source.context_id)
-        elif source == "latest":
-            current_request = read_latest_header(connection, session_id)
-        else:
-            current_request = None
-        tool_facts, message_resources = prepare_commit_facts(self.connection, request, current)
-        decision = prepare_session_commit(
+            cut, cut_row = _locate_cut(connection, session_id, request.before_message_id)
+        decision, message_resources = prepare_native_commit(
+            connection,
             request,
             current,
-            harness,
-            truncation=truncation,
-            restore=restore,
-            compaction_withdrawal=compaction_withdrawal,
-            updated_compactions=updated_compactions,
-            input_states=input_states,
-            withdrawn_input_ids=withdrawn_inputs,
-            tool_facts=tool_facts,
-            compaction_sources=compaction_sources,
-            media_source=media_source,
-            selected_compaction=selected_compaction,
-            current_request=current_request,
-            pending_runs=(
-                tuple(read_pending_runs(connection, session_id, current.history_epoch))
-                if truncation is not None
-                else ()
-            ),
+            load_harness=self.load_harness,
+            find_message=partial(find_message_fact, connection, session_id),
+            cut=cut,
         )
         result = decision.result
-        revision = advance_revision(connection, session_id)
         if decision.clear_response_draft:
             connection.execute("DELETE FROM response_streams WHERE session_id = ?", (session_id,))
-        for fact in decision.tool_facts.records:
-            write_fact(connection, fact)
-        for call_state in decision.call_states:
-            write_call_state(connection, call_state, revision=revision)
         for version in decision.versions:
             self.save_version(version)
-        for record in decision.inputs:
-            write_input(connection, record)
-        for state in decision.input_states:
-            write_state(connection, state, revision=revision)
         if cut_row is not None:
             truncate_messages(connection, session_id, cut_row)
         write_messages(connection, result.messages, resource_refs=message_resources)
-        save_session_with_runs(connection, result.session, decision.runs, revision=revision)
-        if result.truncation is not None:
-            connection.execute(
-                "UPDATE runs SET needs_recovery = 0 "
-                "WHERE session_id = ? AND history_epoch = ? AND needs_recovery = 1",
-                (session_id, result.session.history_epoch - 1),
-            )
-        for identity in decision.removed_compaction_ids:
-            connection.execute(
-                "DELETE FROM compactions WHERE session_id = ? AND compaction_id = ?",
-                (session_id, identity),
-            )
-        for item in decision.updated_compactions:
-            update_compaction_boundary(connection, item)
-        if decision.compaction is not None:
-            insert_compaction(connection, decision.compaction, revision=revision)
-        if decision.invalidate_context:
-            connection.execute("DELETE FROM latest_contexts WHERE session_id = ?", (session_id,))
+        write_commit_records(connection, decision)
         if request.request_manifest is not None:
             manifest = request.request_manifest
             connection.execute(
@@ -255,22 +95,56 @@ class SQLiteSessionCommits:
                 "context_id = excluded.context_id, payload = excluded.payload",
                 (session_id, manifest.context_id, manifest.model_dump_json()),
             )
-        if decision.request_header is not None:
-            write_header(connection, decision.request_header)
-        if decision.request_header is not None:
-            publish_draft(connection, decision.request_header)
-        result.published_at(revision)
         return result
 
-    def commit_outcome(self, outcome: ToolOutcomeRecord) -> ToolOutcomeRecord:
-        proposed = ToolCallFacts(outcomes=(outcome,))
-        prepared = proposed.prepare(
-            session_id=outcome.session_id,
-            history_epoch=0,
-            active_runs={},
-            existing=load_required(self.connection, outcome.session_id, proposed),
+
+def _locate_cut(
+    connection: sqlite3.Connection, session_id: str, message_id: str
+) -> tuple[HistoryCut, int]:
+    row = connection.execute(
+        "SELECT row_id, payload FROM messages WHERE session_id = ? AND message_id = ?",
+        (session_id, message_id),
+    ).fetchone()
+    if row is None:
+        raise HistoryBoundaryUnavailable("message boundary not found")
+    cut_row = row[0]
+    withdrawn_inputs = tuple(
+        row[0]
+        for row in connection.execute(
+            "SELECT DISTINCT json_extract(payload, '$.input_ref.input_id') "
+            "FROM messages WHERE session_id = ? AND row_id >= ? "
+            "AND json_type(payload, '$.input_ref.input_id') = 'text'",
+            (session_id, cut_row),
         )
-        if prepared.outcomes:
-            write_fact(self.connection, outcome)
-            advance_revision(self.connection, outcome.session_id)
-        return outcome
+    )
+    first = decode_versioned_record_json(MessageFact, row[1], label="history boundary")
+    previous_row = connection.execute(
+        "SELECT payload FROM messages WHERE session_id = ? AND row_id < ? "
+        "ORDER BY row_id DESC LIMIT 1",
+        (session_id, cut_row),
+    ).fetchone()
+    retained = (
+        None
+        if previous_row is None
+        else decode_versioned_record_json(
+            MessageFact, previous_row[0], label="retained history head"
+        )
+    )
+    removed = {
+        row[0]
+        for row in connection.execute(
+            "SELECT message_id FROM messages WHERE session_id = ? AND row_id >= ?",
+            (session_id, cut_row),
+        )
+    }
+    truncation = MessageTruncation(
+        first_removed=first, last_retained=retained, removed_count=len(removed)
+    )
+    return HistoryCut(truncation, removed, withdrawn_inputs), cut_row
+
+
+def decode_harness(session_id: str, version_id: str, payload: str) -> HarnessVersion:
+    version = decode_versioned_record_json(HarnessVersion, payload, label="Harness checkpoint")
+    if version.session_id != session_id or version.version_id != version_id:
+        raise PersistenceError("Harness checkpoint has a foreign identity")
+    return version

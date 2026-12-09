@@ -7,8 +7,8 @@ from threading import Event
 
 import pytest
 
-import ouro.sessions.backends.files.commits as file_commits
-import ouro.sessions.backends.files.store as file_store
+import ouro.sessions.backends.commits as native_commits
+import ouro.sessions.sqlite_drafts as native_drafts
 from ouro.core.base import utc_now
 from ouro.core.context import ContextMetrics
 from ouro.core.context_snapshots import ModelRequestHeader, RequestManifestRecord
@@ -104,7 +104,7 @@ def test_response_commit_closes_draft_atomically_and_rejects_late_fragments(
             raise OSError("response interruption")
 
         with monkeypatch.context() as patch:
-            patch.setattr(file_commits, "write_header", fail)
+            patch.setattr(native_commits, "write_header", fail)
             with pytest.raises(PersistenceError, match="response interruption"):
                 store.commit_session(proposal)
         with pytest.raises(SessionRecoveryRequiredError):
@@ -178,6 +178,8 @@ def test_start_opens_draft_and_settlement_keeps_the_accepted_prefix(drafting):
             ),
         )
     )
+    page = store.load_response_draft(run.session_id, header.context_id, after_cursor=3)
+    assert page is not None and page.chunks == () and page.cursor == 3
     chunk = ResponseDraftChunk(channel="text", content="prefix")
     with pytest.raises(PersistenceError, match="request"):
         store.append_response_draft(run.session_id, header.context_id, chunk)
@@ -198,14 +200,13 @@ def test_start_opens_draft_and_settlement_keeps_the_accepted_prefix(drafting):
     assert [item.content for item in page.chunks] == ["prefix"]
 
 
-@pytest.mark.parametrize("drafting", [LocalSessionStore], indirect=True)
-def test_files_stream_uses_request_owned_target_without_rereading_header(drafting, monkeypatch):
+def test_stream_uses_request_owned_target_without_rereading_header(drafting, monkeypatch):
     store, run, header = drafting
 
     def forbid_header(*args):
         pytest.fail("stream IO reloaded the current request")
 
-    monkeypatch.setattr(file_store, "read_latest_header", forbid_header)
+    monkeypatch.setattr(native_drafts, "read_latest_header", forbid_header)
     for _ in range(32):
         store.append_response_draft(
             run.session_id, header.context_id, ResponseDraftChunk(channel="text", content="part")

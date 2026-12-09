@@ -1,16 +1,14 @@
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Literal
 
 from pydantic import Field, model_validator
 
 from ouro.core.base import OuroModel
-from ouro.core.callbacks import invoke_bounded_callback
 from ouro.core.harness_calls import HarnessStateChange
 from ouro.core.message_semantics import SemanticTag
-from ouro.core.policy_registry import PolicyRegistry
+from ouro.core.policy_registry import PolicyRegistration, PolicyRegistry
 from ouro.core.session_controls import (
     SessionControlTransitionRequest,
     SessionInputMode,
@@ -47,21 +45,9 @@ class ContinuationDecision(OuroModel):
         return self
 
 
-ContinuationHandler = Callable[
-    [RunOutcome],
-    ContinuationDecision | Awaitable[ContinuationDecision],
-]
-
-
 @dataclass(frozen=True)
-class ContinuationPolicyRegistration:
-    plugin_id: str
-    policy_id: str
-    handler: ContinuationHandler
-    priority: int = 100
+class ContinuationPolicyRegistration(PolicyRegistration[RunOutcome, ContinuationDecision]):
     timeout_seconds: float = 10.0
-    owner: str | None = None
-    generation_id: str | None = None
     execution_contract_hash: str | None = None
     active_when_controller_id: str | None = None
 
@@ -135,13 +121,7 @@ class RunContinuationRegistry(PolicyRegistry[ContinuationPolicyRegistration]):
             if controller_ids is not None and identity not in controller_ids:
                 continue
             try:
-                raw = await invoke_bounded_callback(
-                    registration.handler,
-                    outcome,
-                    timeout_seconds=registration.timeout_seconds,
-                )
-                if not isinstance(raw, ContinuationDecision):
-                    raise TypeError("continuation policy must return ContinuationDecision")
+                raw = await registration.invoke(outcome, ContinuationDecision, self._policy_name)
                 if raw.action != "ignore":
                     evaluation.decisions.append(
                         AttributedContinuationDecision(

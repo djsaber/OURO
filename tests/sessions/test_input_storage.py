@@ -10,7 +10,7 @@ from threading import Barrier
 import pytest
 
 import ouro.local_io as local_io
-import ouro.sessions.backends.files.commits as file_commits
+import ouro.sessions.backends.commits as native_commits
 import ouro.sessions.sqlite_inputs as sqlite_inputs
 from ouro.application.sessions.editing import undo_user_input
 from ouro.core.base import utc_now
@@ -233,8 +233,8 @@ def test_file_input_and_message_recovers_one_decision(tmp_path, monkeypatch, bou
     replace, unlink = local_io.replace_path_with_retry, Path.unlink
     reached = []
     write_head = sqlite_sessions.write_session
-    write_state = file_commits.write_state
-    write_input = file_commits.write_input
+    write_state = native_commits.write_state
+    write_input = native_commits.write_input
 
     def fail_input(connection, record):
         write_input(connection, record)
@@ -267,8 +267,8 @@ def test_file_input_and_message_recovers_one_decision(tmp_path, monkeypatch, bou
         return unlink(path, *args, **kwargs)
 
     with monkeypatch.context() as patch:
-        patch.setattr(file_commits, "write_input", fail_input)
-        patch.setattr(file_commits, "write_state", fail_state)
+        patch.setattr(native_commits, "write_input", fail_input)
+        patch.setattr(native_commits, "write_state", fail_state)
         patch.setattr(sqlite_sessions, "write_session", fail_head)
         patch.setattr(local_io, "replace_path_with_retry", fail_replace)
         patch.setattr(Path, "unlink", fail_unlink)
@@ -450,7 +450,7 @@ def test_file_terminal_input_recovery_preserves_original_body(
     unlink = Path.unlink
 
     write_head = sqlite_sessions.write_session
-    write_state = file_commits.write_state
+    write_state = native_commits.write_state
 
     def interrupt_head(connection, session):
         write_head(connection, session)
@@ -469,7 +469,7 @@ def test_file_terminal_input_recovery_preserves_original_body(
 
     with monkeypatch.context() as patch:
         patch.setattr(sqlite_sessions, "write_session", interrupt_head)
-        patch.setattr(file_commits, "write_state", interrupt_state)
+        patch.setattr(native_commits, "write_state", interrupt_state)
         patch.setattr(Path, "unlink", interrupt_cleanup)
         with pytest.raises(PersistenceError, match="injected"):
             store.commit_session(request)

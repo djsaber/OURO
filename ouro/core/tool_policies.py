@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
 from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import Literal
@@ -8,9 +7,8 @@ from typing import Literal
 from pydantic import Field, field_validator, model_validator
 
 from ouro.core.base import OuroModel
-from ouro.core.callbacks import invoke_bounded_callback
 from ouro.core.harness_calls import HarnessCallSnapshot
-from ouro.core.policy_registry import PolicyRegistry
+from ouro.core.policy_registry import PolicyRegistration, PolicyRegistry
 from ouro.core.tools import ToolBatchBehavior, ToolEffect, ToolPermissionControl, ToolSource
 
 ToolPolicyAction = Literal["ignore", "require_approval", "deny"]
@@ -58,21 +56,8 @@ class ToolPolicyDecision(OuroModel):
         return self
 
 
-ToolPolicyHandler = Callable[
-    [ToolPolicyCall],
-    ToolPolicyDecision | Awaitable[ToolPolicyDecision],
-]
-
-
 @dataclass(frozen=True)
-class ToolPolicyRegistration:
-    plugin_id: str
-    policy_id: str
-    handler: ToolPolicyHandler
-    priority: int = 100
-    timeout_seconds: float = 5.0
-    owner: str | None = None
-    generation_id: str | None = None
+class ToolPolicyRegistration(PolicyRegistration[ToolPolicyCall, ToolPolicyDecision]):
     active_when_controller_id: str | None = None
 
 
@@ -117,13 +102,11 @@ class ToolPolicyRegistry(PolicyRegistry[ToolPolicyRegistration]):
         bound = {item.controller_id for item in call.harness.run_controls} if call.harness else ()
         for registration in self.registered(including_controllers=bound):
             try:
-                raw = await invoke_bounded_callback(
-                    registration.handler,
+                raw = await registration.invoke(
                     call.model_copy(update={"arguments": deepcopy(call.arguments)}),
-                    timeout_seconds=registration.timeout_seconds,
+                    ToolPolicyDecision,
+                    self._policy_name,
                 )
-                if not isinstance(raw, ToolPolicyDecision):
-                    raise TypeError("tool policy must return ToolPolicyDecision")
                 if raw.action == "ignore":
                     continue
                 attributed = AttributedToolPolicyDecision(

@@ -11,14 +11,9 @@ from types import TracebackType
 from typing import Self
 
 from ouro.core.agents import DelegationRecord
-from ouro.core.base import VersionedOuroModel, new_id, utc_now
+from ouro.core.base import new_id, utc_now
 from ouro.core.compaction import CompactionRecord
-from ouro.core.context_snapshots import (
-    ContextSnapshotRecord,
-    ModelRequestHeader,
-    RequestManifestRecord,
-    validate_request_snapshot,
-)
+from ouro.core.context_snapshots import ContextSnapshotRecord, RequestManifestRecord
 from ouro.core.errors import (
     DelegationRevisionConflictError,
     PersistenceError,
@@ -26,15 +21,12 @@ from ouro.core.errors import (
 )
 from ouro.core.harness import HarnessVersion
 from ouro.core.inputs import resolve_input_content
-from ouro.core.message_content import (
-    decode_message_content,
-    materialize_owned_message,
-)
+from ouro.core.message_content import decode_message_content
 from ouro.core.message_statistics import RunMessageCounts, RunResultReferences
 from ouro.core.messages import MessageFact, MessageRecord
 from ouro.core.persistence import decode_versioned_record_json
 from ouro.core.resources import ResourceRecord, SessionResourceReference
-from ouro.core.response_drafts import ResponseDraftChunk, ResponseDraftHead, ResponseDraftPage
+from ouro.core.response_drafts import ResponseDraftChunk, ResponseDraftHead
 from ouro.core.session_commits import (
     SessionCommit,
     SessionCommitConflict,
@@ -42,18 +34,11 @@ from ouro.core.session_commits import (
 )
 from ouro.core.session_facts import SessionFactPage
 from ouro.core.session_observation import FactCursor
-from ouro.core.session_ports import (
-    RuntimeSessionSnapshot,
-    SessionHistorySnapshot,
-    SessionLock,
-    SessionSnapshot,
-)
+from ouro.core.session_ports import SessionLock
 from ouro.core.session_queries import SessionIndexEntry, SessionRemovalEntry
 from ouro.core.state import RunRecord, SessionRecord
-from ouro.core.tool_batches import validate_call_states
 from ouro.core.tool_facts import (
     ToolCallIdentity,
-    ToolCallRecord,
     ToolOutcomeRecord,
 )
 from ouro.local_locks import FileMutationLock, is_lock_held
@@ -64,21 +49,22 @@ from ouro.resources.files import (
     write_resource_contents,
 )
 from ouro.resources.media import (
-    materialize_context_media,
     materialize_message_media,
     materialize_outcome_media,
 )
 from ouro.resources.prepared import validate_prepared_resources
 from ouro.sessions import sqlite_resources
+from ouro.sessions.backends.commits import write_tool_outcome
 from ouro.sessions.backends.records import (
     NativeSessionRecords,
     validated_page_args,
     validated_record_id,
     write_snapshot_records,
 )
-from ouro.sessions.backends.sqlite.commits import SQLiteSessionCommits
+from ouro.sessions.backends.sqlite.commits import SQLiteSessionCommits, decode_harness
 from ouro.sessions.backends.sqlite.messages import (
     HISTORY_INDEXES,
+    find_message_fact,
     read_result_references,
     write_messages,
 )
@@ -92,26 +78,22 @@ from ouro.sessions.index import (
     invalid_session_index_entry,
     retain_unreadable_session_links,
 )
-from ouro.sessions.message_reads import check_referenced_media, resolve_messages
+from ouro.sessions.message_reads import check_referenced_media, resolve_message, resolve_messages
 from ouro.sessions.outcome_media import capture_commit_outcomes, capture_stored_outcome
 from ouro.sessions.portable import SessionBundle, populate_sessions
 from ouro.sessions.snapshots import PreparedSessionSnapshot
+from ouro.sessions.sqlite_compactions import decode_compaction, read_compaction
 from ouro.sessions.sqlite_connections import ExecutionConnections, NativeSessionRunLock
 from ouro.sessions.sqlite_drafts import append_chunk as append_draft_chunk
 from ouro.sessions.sqlite_drafts import read_head as read_draft_head
-from ouro.sessions.sqlite_drafts import read_page as read_draft_page
 from ouro.sessions.sqlite_facts import (
     TOOL_FACT_SCHEMA,
-    load_states,
     read_fact,
     run_has_tool_error,
 )
-from ouro.sessions.sqlite_facts import load_snapshot as load_tool_facts
 from ouro.sessions.sqlite_inputs import (
     INPUT_SCHEMA,
     read_input,
-    read_inputs,
-    read_states,
 )
 from ouro.sessions.sqlite_observation import (
     OBSERVATION_SCHEMA,
@@ -122,11 +104,8 @@ from ouro.sessions.sqlite_observation import (
 from ouro.sessions.sqlite_runs import (
     RUN_SCHEMA,
     decode_run,
-    read_pending_runs,
     read_run,
     read_run_abort,
-    read_runs,
-    read_runtime_session,
     save_run,
 )
 from ouro.sessions.sqlite_sessions import (
@@ -543,7 +522,10 @@ class SQLiteSessionStore(NativeSessionRecords):
         query += " ORDER BY created_at, delegation_id"
         with self._read_connection() as connection:
             require_session(connection, root_session_id)
-            return self._load_records(connection, query, tuple(parameters), DelegationRecord)
+            return [
+                decode_versioned_record_json(DelegationRecord, payload, label="DelegationRecord")
+                for (payload,) in connection.execute(query, parameters)
+            ]
 
     def find_delegation_by_child_session(
         self,
@@ -747,9 +729,9 @@ class SQLiteSessionStore(NativeSessionRecords):
                     outcome,
                     partial(self.attach_resource_reference, outcome.session_id),
                 )
-                saved = SQLiteSessionCommits(connection).commit_outcome(outcome)
+                write_tool_outcome(connection, outcome)
                 value = materialize_outcome_media(
-                    saved, lambda identity: self._read_media(outcome.session_id, identity)
+                    outcome, lambda identity: self._read_media(outcome.session_id, identity)
                 )
                 assert value is not None
                 return value
@@ -772,149 +754,33 @@ class SQLiteSessionStore(NativeSessionRecords):
         with self.session_read(session_id) as connection:
             return read_draft_head(connection, session_id, context_id)
 
-    def load_response_draft(
-        self, session_id: str, context_id: str, *, after_cursor: int = 0, limit: int | None = None
-    ) -> ResponseDraftPage | None:
-        if after_cursor < 0 or (limit is not None and limit < 1):
-            raise ValueError("Draft cursor and page size must be positive")
-        with self.session_read(session_id) as connection:
-            page = read_draft_page(
-                connection, session_id, context_id, after_cursor=after_cursor, limit=limit
-            )
-            if page is not None:
-                return page
-            header = self.load_latest_context_header(session_id)
-            if (
-                header is None
-                or header.context_id != context_id
-                or header.response_closed_at is not None
-            ):
-                return None
-            return ResponseDraftPage(context_id=context_id, cursor=after_cursor)
-
     def load_latest_context(self, session_id: str) -> ContextSnapshotRecord | None:
-        with self.session_read(session_id):
-            request = self.load_latest_request(session_id)
-            if request is None:
-                return None
-            header, body = request
-            context = ContextSnapshotRecord.assemble(
-                header,
-                body,
-                {
-                    identity: self.load_message(session_id, identity)
-                    for identity in body.manifest.referenced_message_ids
-                },
-            )
-            return materialize_context_media(
-                context, lambda identity: self._read_media(session_id, identity)
-            )
-
-    def load_latest_request(
-        self, session_id: str
-    ) -> tuple[ModelRequestHeader, RequestManifestRecord] | None:
-        with self._read_connection() as connection:
-            require_session(connection, session_id)
-            row = connection.execute(
-                "SELECT h.payload, b.payload FROM latest_contexts b "
-                "LEFT JOIN request_headers h USING(session_id, context_id) WHERE b.session_id = ?",
-                (session_id,),
-            ).fetchone()
-            if row is None:
-                return None
-            if row[0] is None:
-                raise PersistenceError("context input references missing header")
-            body = decode_versioned_record_json(
-                RequestManifestRecord, row[1], label="context input"
-            )
-            header = decode_versioned_record_json(
-                ModelRequestHeader, row[0], label="context header"
-            )
-            if header.context_id != body.context_id or header.session_id != session_id:
-                raise PersistenceError("context header and input have different identities")
-            return header, body
-
-    def load_session(self, session_id: str) -> SessionSnapshot:
         with self.session_read(session_id) as connection:
-            session = read_session(connection, session_id)
-            manifests = self._load_records(
-                connection,
-                "SELECT payload FROM latest_contexts WHERE session_id = ?",
+            require_session(connection, session_id)
+            return self._read_latest_context(connection, session_id)
+
+    def _read_manifest(
+        self, connection: sqlite3.Connection, session_id: str, context_id: str
+    ) -> RequestManifestRecord:
+        row = connection.execute(
+            "SELECT payload FROM latest_contexts WHERE session_id = ? AND context_id = ?",
+            (session_id, context_id),
+        ).fetchone()
+        if row is None:
+            raise PersistenceError("context header references missing input")
+        return decode_versioned_record_json(RequestManifestRecord, row[0], label="context input")
+
+    def _load_harness_versions(
+        self, connection: sqlite3.Connection, session_id: str
+    ) -> list[HarnessVersion]:
+        return [
+            decode_harness(session_id, identity, payload)
+            for identity, payload in connection.execute(
+                "SELECT version_id, payload FROM harness_versions "
+                "WHERE session_id = ? ORDER BY version_id",
                 (session_id,),
-                RequestManifestRecord,
             )
-            snapshot = SessionSnapshot.model_construct(
-                session=session,
-                request_headers=self._load_records(
-                    connection,
-                    "SELECT payload FROM request_headers WHERE session_id = ? ORDER BY context_id",
-                    (session_id,),
-                    ModelRequestHeader,
-                ),
-                latest_manifest=manifests[0] if manifests else None,
-                tool_facts=load_tool_facts(connection, session_id),
-                call_states=load_states(connection, session_id),
-                inputs=list(read_inputs(connection, session_id)),
-                input_states=list(read_states(connection, session_id)),
-                messages=self._load_messages(connection, session_id),
-                runs=read_runs(connection, session_id),
-                compactions=self._load_records(
-                    connection,
-                    "SELECT payload FROM compactions WHERE session_id = ? ORDER BY row_id",
-                    (session_id,),
-                    CompactionRecord,
-                ),
-                harness_versions=self._load_records(
-                    connection,
-                    "SELECT payload FROM harness_versions WHERE session_id = ? ORDER BY version_id",
-                    (session_id,),
-                    HarnessVersion,
-                ),
-                extension_states=list(
-                    SQLiteSessionCommits(connection)
-                    .load_harness(session_id, session.harness_version)
-                    .state.states
-                ),
-            )
-
-            validate_request_snapshot(
-                session_id, snapshot.request_headers, snapshot.latest_manifest
-            )
-            validate_call_states(snapshot.call_states, snapshot.tool_facts, session_id=session_id)
-            return snapshot
-
-    def load_runtime_session(self, session_id: str) -> RuntimeSessionSnapshot:
-        with self._read_connection() as connection:
-            return read_runtime_session(connection, session_id)
-
-    def load_pending_runs(self, session_id: str) -> list[RunRecord]:
-        with self._read_connection() as connection:
-            session = read_session(connection, session_id)
-            return read_pending_runs(connection, session_id, session.history_epoch)
-
-    def load_session_observation(self, session_id: str) -> SessionHistorySnapshot:
-        with self._read_connection() as connection:
-            session = read_session(connection, session_id)
-            snapshot = SessionHistorySnapshot.model_construct(
-                session=session,
-                messages=self._load_messages(connection, session_id),
-                runs=read_runs(connection, session_id),
-                compactions=self._load_records(
-                    connection,
-                    "SELECT payload FROM compactions WHERE session_id = ? ORDER BY row_id",
-                    (session_id,),
-                    CompactionRecord,
-                ),
-            )
-            if (
-                session.context_selection.compaction_id is not None
-                and snapshot.active_compaction is None
-            ):
-                raise PersistenceError(
-                    f"session {session_id} references missing compaction "
-                    f"{session.context_selection.compaction_id}"
-                )
-            return snapshot
+        ]
 
     def load_session_record(self, session_id: str) -> SessionRecord:
         with self._read_connection() as connection:
@@ -926,42 +792,19 @@ class SQLiteSessionStore(NativeSessionRecords):
 
     def load_compaction(self, session_id: str, compaction_id: str) -> CompactionRecord:
         with self.session_read(session_id) as connection:
-            row = connection.execute(
-                "SELECT payload FROM compactions WHERE session_id = ? AND compaction_id = ?",
-                (session_id, compaction_id),
-            ).fetchone()
-            if row is None:
-                raise PersistenceError(
-                    f"session {session_id} references missing compaction {compaction_id}"
-                )
-            return decode_versioned_record_json(
-                CompactionRecord, row[0], label=f"compaction {compaction_id}"
-            )
-
-    def load_compactions(self, session_id: str) -> list[CompactionRecord]:
-        with self._read_connection() as connection:
-            require_session(connection, session_id)
-            return self._load_records(
-                connection,
-                "SELECT payload FROM compactions WHERE session_id = ? ORDER BY row_id",
-                (session_id,),
-                CompactionRecord,
-            )
+            return read_compaction(connection, session_id, compaction_id)
 
     def load_compactions_in_range(
         self, session_id: str, *, first_sequence: int, last_sequence: int
     ) -> list[CompactionRecord]:
         with self.session_read(session_id) as connection:
             rows = connection.execute(
-                "SELECT c.payload FROM messages AS m CROSS JOIN compactions AS c "
+                "SELECT c.compaction_id, c.payload FROM messages AS m CROSS JOIN compactions AS c "
                 "ON c.session_id = m.session_id AND c.history_boundary_message_id = m.message_id "
                 "WHERE m.session_id = ? AND m.sequence BETWEEN ? AND ? ORDER BY c.row_id",
                 (session_id, first_sequence, last_sequence),
             )
-            return [
-                decode_versioned_record_json(CompactionRecord, row[0], label="compaction")
-                for row in rows
-            ]
+            return [decode_compaction(payload, session_id, identity) for identity, payload in rows]
 
     def load_observation_changes(
         self,
@@ -1059,15 +902,9 @@ class SQLiteSessionStore(NativeSessionRecords):
     def load_message_fact(self, session_id: str, message_id: str) -> MessageFact:
         with self._read_connection() as connection:
             require_session(connection, session_id)
-            row = connection.execute(
-                "SELECT payload FROM messages WHERE session_id = ? AND message_id = ?",
-                (session_id, message_id),
-            ).fetchone()
-            if row is None:
+            fact = find_message_fact(connection, session_id, message_id)
+            if fact is None:
                 raise PersistenceError(f"message not found in session {session_id}: {message_id}")
-            fact = decode_versioned_record_json(MessageFact, row[0], label=f"message {message_id}")
-            if fact.session_id != session_id or fact.message_id != message_id:
-                raise PersistenceError("message record belongs to another Session")
             return fact
 
     def load_run_message_counts(self, session_id: str, run_id: str) -> RunMessageCounts:
@@ -1195,11 +1032,6 @@ class SQLiteSessionStore(NativeSessionRecords):
     def load_run_abort(self, session_id: str, run_id: str) -> RunRecord | None:
         with self._read_connection() as connection:
             return read_run_abort(connection, session_id, run_id)
-
-    def load_runs(self, session_id: str) -> list[RunRecord]:
-        with self._read_connection() as connection:
-            require_session(connection, session_id)
-            return read_runs(connection, session_id)
 
     def list_sessions(self) -> list[SessionRecord]:
         with self._read_connection() as connection:
@@ -1336,9 +1168,12 @@ class SQLiteSessionStore(NativeSessionRecords):
             yield connection
 
     @contextmanager
-    def _record_connection(self, session_id: str) -> Generator[sqlite3.Connection]:
+    def _record_connection(
+        self, session_id: str, *, reads_head: bool = False
+    ) -> Generator[sqlite3.Connection]:
         with self._read_connection() as connection:
-            require_session(connection, session_id)
+            if not reads_head:
+                require_session(connection, session_id)
             yield connection
 
     @contextmanager
@@ -1549,18 +1384,6 @@ class SQLiteSessionStore(NativeSessionRecords):
         rows = connection.execute(query + " ORDER BY row_id", parameters)
         return self._materialize_messages(connection, (row[0] for row in rows), "message")
 
-    @staticmethod
-    def _load_records[T: VersionedOuroModel](
-        connection: sqlite3.Connection,
-        query: str,
-        parameters: tuple[object, ...],
-        model_type: type[T],
-    ) -> list[T]:
-        return [
-            decode_versioned_record_json(model_type, payload, label=model_type.__name__)
-            for (payload,) in connection.execute(query, parameters)
-        ]
-
     def _materialize_messages(
         self,
         connection: sqlite3.Connection,
@@ -1586,44 +1409,9 @@ class SQLiteSessionStore(NativeSessionRecords):
     def _materialize_message(
         self, connection: sqlite3.Connection, payload: str, label: str
     ) -> MessageRecord:
-        message = self._resolve_message(connection, payload, label)
+        message = resolve_message(connection, decode_message_content(payload, label=label))
         return materialize_message_media(
             message, lambda identity: self._read_media(message.session_id, identity)
-        )
-
-    @staticmethod
-    def _resolve_message(connection: sqlite3.Connection, payload: str, label: str) -> MessageRecord:
-        fact = decode_message_content(payload, label=label)
-        reference = fact.outcome_ref
-        return materialize_owned_message(
-            fact,
-            read_input(connection, fact.session_id, fact.input_ref.input_id)
-            if fact.input_ref is not None
-            else None,
-            calls=[
-                call
-                for identity in fact.referenced_call_ids
-                if (
-                    call := read_fact(
-                        connection,
-                        fact.session_id,
-                        identity,
-                        ToolCallRecord,
-                        include_arguments=bool(fact.call_refs),
-                    )
-                )
-                is not None
-            ],
-            outcome=read_fact(
-                connection,
-                fact.session_id,
-                reference.identity,
-                ToolOutcomeRecord,
-                attempt=reference.outcome_attempt,
-                include_structured=False,
-            )
-            if reference is not None and reference.outcome_attempt is not None
-            else None,
         )
 
     def _read_media(self, session_id: str, resource_id: str) -> bytes:

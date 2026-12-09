@@ -8,19 +8,17 @@ from pathlib import Path
 from typing import BinaryIO
 
 from ouro.core.errors import PersistenceError
-from ouro.core.message_content import decode_message_content, materialize_owned_message
+from ouro.core.message_content import decode_message_content
 from ouro.core.message_statistics import (
     RunResultReferences,
     collect_run_result_references,
 )
 from ouro.core.messages import MessageFact, MessageRecord
-from ouro.core.tool_facts import ToolCallRecord, ToolOutcomeRecord
 from ouro.resources.files import read_resource_content
 from ouro.resources.media import materialize_message_media
-from ouro.sessions import sqlite_facts, sqlite_resources
+from ouro.sessions import sqlite_resources
 from ouro.sessions.backends.files.message_locations import FileMessageIndex, FileMessageReference
-from ouro.sessions.message_reads import check_referenced_media, resolve_messages
-from ouro.sessions.sqlite_inputs import read_input
+from ouro.sessions.message_reads import check_referenced_media, resolve_message, resolve_messages
 
 
 def _run_key(run_id: str, identity: str) -> str:
@@ -87,37 +85,7 @@ class FileMessageRecords:
         connection: sqlite3.Connection,
         include_media: bool = True,
     ) -> MessageRecord:
-        reference = fact.outcome_ref
-        message = materialize_owned_message(
-            fact,
-            read_input(connection, fact.session_id, fact.input_ref.input_id)
-            if fact.input_ref is not None
-            else None,
-            calls=[
-                call
-                for identity in fact.referenced_call_ids
-                if (
-                    call := sqlite_facts.read_fact(
-                        connection,
-                        fact.session_id,
-                        identity,
-                        ToolCallRecord,
-                        include_arguments=bool(fact.call_refs),
-                    )
-                )
-                is not None
-            ],
-            outcome=sqlite_facts.read_fact(
-                connection,
-                fact.session_id,
-                reference.identity,
-                ToolOutcomeRecord,
-                attempt=reference.outcome_attempt,
-                include_structured=False,
-            )
-            if reference is not None and reference.outcome_attempt is not None
-            else None,
-        )
+        message = resolve_message(connection, fact)
         return (
             materialize_message_media(
                 message, lambda identity: FileMessageRecords.media(connection, directory, identity)

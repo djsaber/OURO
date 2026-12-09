@@ -6,6 +6,7 @@ import re
 import sqlite3
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager
+from functools import partial
 from pathlib import Path
 from typing import Literal
 
@@ -13,8 +14,6 @@ from pydantic import Field
 
 from ouro.core.agents import DelegationRecord
 from ouro.core.base import OuroModel
-from ouro.core.compaction import CompactionRecord, plan_compaction_withdrawal
-from ouro.core.context_snapshots import ModelRequestHeader
 from ouro.core.errors import PersistenceError
 from ouro.core.harness import HarnessVersion
 from ouro.core.message_frames import MessageTruncation
@@ -28,14 +27,16 @@ from ouro.core.session_commits import (
     SessionCommit,
     SessionCommitConflict,
     SessionCommitResult,
-    prepare_session_commit,
 )
 from ouro.core.state import RunRecord, SessionRecord
-from ouro.core.tool_facts import ToolCallFacts, ToolOutcomeRecord
+from ouro.core.tool_facts import ToolOutcomeRecord
 from ouro.local_io import read_text_atomic, write_model_atomic
-from ouro.sessions.backends.files.compactions import (
-    has_compaction,
-    read_compaction,
+from ouro.sessions.backends.commits import (
+    HistoryCut,
+    prepare_native_commit,
+    read_commit_head,
+    write_commit_records,
+    write_tool_outcome,
 )
 from ouro.sessions.backends.files.contexts import input_path
 from ouro.sessions.backends.files.database import connect_data
@@ -56,27 +57,12 @@ from ouro.sessions.backends.files.delegations import (
 )
 from ouro.sessions.backends.files.message_locations import FileMessageReference
 from ouro.sessions.backends.files.messages import FileMessageRecords
-from ouro.sessions.sqlite_compactions import (
-    insert_compaction,
-    read_references,
-    update_compaction_boundary,
-)
 from ouro.sessions.sqlite_connections import ExecutionConnections
-from ouro.sessions.sqlite_drafts import publish_draft, retire_draft
-from ouro.sessions.sqlite_facts import (
-    load_required,
-    prepare_commit_facts,
-    write_call_state,
-    write_facts,
-)
-from ouro.sessions.sqlite_inputs import read_commit_input_states, write_input, write_state
+from ouro.sessions.sqlite_drafts import retire_draft
 from ouro.sessions.sqlite_observation import advance_revision, read_revision
-from ouro.sessions.sqlite_requests import read_latest_header, read_request_header, write_header
+from ouro.sessions.sqlite_requests import read_latest_header
 from ouro.sessions.sqlite_resources import attach_reference, insert_reference
 from ouro.sessions.sqlite_runs import (
-    count_new_runs,
-    read_pending_runs,
-    restore_session_with_runs,
     save_run,
 )
 from ouro.sessions.sqlite_sessions import read_session
@@ -172,15 +158,14 @@ class FileSessionCommits:
         if changes_history_files or request.steps:
             with self.connect(session_id) as reader:
                 decision = self._prepare(reader, request, resources)
-            for version in decision.versions:
-                self.save_version(version)
-            if manifest is not None:
-                content_path = input_path(self.directory(session_id), manifest.context_id)
-                if content_path.exists():
-                    raise SessionCommitConflict("request input identity is already published")
-                content_path.parent.mkdir(exist_ok=True)
-                write_model_atomic(content_path, manifest)
             if changes_history_files or decision.result.messages or decision.versions:
+                self._stage_harness(session_id, decision)
+                if manifest is not None:
+                    content_path = input_path(self.directory(session_id), manifest.context_id)
+                    if content_path.exists():
+                        raise SessionCommitConflict("request input identity is already published")
+                    content_path.parent.mkdir(exist_ok=True)
+                    write_model_atomic(content_path, manifest)
                 self._publish_decision(session_id, decision)
                 return decision.result
         with self.connect(session_id, mode="rw") as connection:
@@ -198,97 +183,38 @@ class FileSessionCommits:
     ) -> FileCommitDecision:
         session_id = request.before.session_id
         directory = self.directory(session_id)
-        current = read_session(connection, session_id)
-        harness = self.load_harness(session_id, current.harness_version) if request.steps else None
-        if current.last_commit_id == request.operation_id:
-            raise SessionCommitConflict("commit already applied; query the domain result")
+        current = read_commit_head(connection, request)
+        cut = None
         message_offset = 0
-        truncation = None
-        restore = None
-        compaction_withdrawal = None
-        updated_compactions: tuple[CompactionRecord, ...] = ()
         removed_messages: tuple[FileMessageReference, ...] = ()
         if request.before_message_id is not None:
-            truncation, message_offset, removed_messages = self._locate_cut(connection, request)
-            version_id = truncation.first_removed.before_harness_version
-            if version_id is None:
-                raise HistoryBoundaryUnavailable("message has no Harness checkpoint")
-            restore = self.load_harness(session_id, version_id)
-            compaction_withdrawal = plan_compaction_withdrawal(
-                read_references(connection, session_id),
-                {item.message_id for item in removed_messages},
-                last_retained_message_id=(
-                    truncation.last_retained.message_id if truncation.last_retained else None
-                ),
-            )
-            updated_compactions = tuple(
-                read_compaction(connection, directory, identity).with_history_boundary(anchor)
-                for identity, anchor in compaction_withdrawal.moved_anchors.items()
-            )
-        compaction_sources: tuple[MessageFact, ...] = ()
-        if request.compaction is not None:
-            if has_compaction(connection, directory, request.compaction.compaction_id):
-                raise SessionCommitConflict("compaction identity already exists")
-            compaction_sources = tuple(
-                fact
-                for identity in request.compaction.referenced_message_ids
-                if (fact := self.messages.fact(connection, directory, identity)) is not None
-            )
-        media_source = None
-        selected_compaction = None
-        selected_id, message_id = request.context_source_ids(current)
-        if selected_id is not None:
-            try:
-                selected_compaction = read_compaction(connection, directory, selected_id)
-            except FileNotFoundError:
-                pass
-        if message_id is not None:
-            media_source = self.messages.fact(connection, directory, message_id)
-        withdrawn_inputs = tuple(
-            dict.fromkeys(item.queued_input_id for item in removed_messages if item.queued_input_id)
-        )
-        input_states = read_commit_input_states(connection, request, current, withdrawn_inputs)
-        latest_context = (
-            read_latest_header(connection, session_id)
-            if request.request_manifest is not None
-            else None
-        )
-        source = request.current_request_source()
-        if isinstance(source, ModelRequestHeader):
-            current_request = read_request_header(connection, session_id, source.context_id)
-        elif source == "latest" or truncation is not None:
-            current_request = read_latest_header(connection, session_id)
-        else:
-            current_request = None
-        tool_facts, message_resources = prepare_commit_facts(connection, request, current)
-        pending_runs = (
-            tuple(read_pending_runs(connection, session_id, current.history_epoch))
-            if truncation is not None
-            else ()
-        )
-        prepared = prepare_session_commit(
+            cut, message_offset, removed_messages = self._locate_cut(connection, request)
+        # Detect a collision before publishing a replayable file decision.
+        if (
+            request.compaction is not None
+            and connection.execute(
+                "SELECT 1 FROM compactions WHERE session_id = ? AND compaction_id = ?",
+                (session_id, request.compaction.compaction_id),
+            ).fetchone()
+            is not None
+        ):
+            raise SessionCommitConflict("compaction identity already exists")
+        prepared, message_resources = prepare_native_commit(
+            connection,
             request,
             current,
-            harness,
-            truncation=truncation,
-            restore=restore,
-            compaction_withdrawal=compaction_withdrawal,
-            updated_compactions=updated_compactions,
-            input_states=input_states,
-            withdrawn_input_ids=withdrawn_inputs,
-            tool_facts=tool_facts,
-            compaction_sources=compaction_sources,
-            media_source=media_source,
-            selected_compaction=selected_compaction,
-            current_request=current_request,
-            pending_runs=pending_runs,
+            load_harness=self.load_harness,
+            find_message=partial(self.messages.fact, connection, directory),
+            cut=cut,
         )
-        prepared.result.session.run_count = current.run_count + count_new_runs(
-            connection, session_id, prepared.runs
+        latest_context = (
+            read_latest_header(connection, session_id)
+            if request.request_manifest is not None or cut is not None
+            else None
         )
         prepared.result.session.resource_count += len(resources)
         references_list = []
-        if prepared.result.messages and truncation is None:
+        if prepared.result.messages and cut is None:
             message_offset = (directory / "messages.jsonl").stat().st_size
         offset = message_offset
         first_position = prepared.result.session.message_count - len(prepared.result.messages) + 1
@@ -315,13 +241,7 @@ class FileSessionCommits:
             published_context_id=request.request_manifest.context_id
             if request.request_manifest is not None
             else None,
-            obsolete_context_id=(
-                latest_context.context_id
-                if latest_context is not None
-                else current_request.context_id
-                if current_request is not None and prepared.invalidate_context
-                else None
-            ),
+            obsolete_context_id=latest_context.context_id if latest_context else None,
         )
         self._validate_appends(connection, decision)
         return decision
@@ -359,7 +279,20 @@ class FileSessionCommits:
                 input_path(directory, decision.obsolete_context_id).unlink(missing_ok=True)
             path.unlink()
         else:
+            if isinstance(decision, FileCommitDecision):
+                self._stage_harness(session_id, decision)
             self._apply_decision(session_id, decision)
+
+    def _stage_harness(self, session_id: str, decision: FileCommitDecision) -> None:
+        head = decision.result.session
+        if head.session_id != session_id:
+            raise PersistenceError("Session decision has a foreign identity")
+        for version in decision.versions:
+            if version.session_id != session_id:
+                raise PersistenceError("Harness checkpoint has a foreign identity")
+            self.save_version(version)
+        if all(version.version_id != head.harness_version for version in decision.versions):
+            self.load_harness(session_id, head.harness_version)
 
     def _apply_decision(self, session_id: str, decision: FileDecision) -> None:
         directory = self.directory(session_id)
@@ -377,13 +310,7 @@ class FileSessionCommits:
             path.unlink()
             return
         result = decision.result
-        if result.session.session_id != session_id:
-            raise PersistenceError("Session decision has a foreign identity")
-        # No callback or public store query runs while replaying a decision.
-        # Replacing each journal suffix makes an interrupted append repeatable.
-        for version in decision.versions:
-            self.save_version(version)
-        self.load_harness(session_id, result.session.harness_version)
+        # Replacing the journal suffix makes an interrupted append repeatable.
         if result.messages or result.truncation is not None:
             self._write_suffix(
                 directory / "messages.jsonl",
@@ -399,67 +326,29 @@ class FileSessionCommits:
     def _apply_native(self, connection: sqlite3.Connection, decision: FileCommitDecision) -> None:
         result = decision.result
         session_id = result.session.session_id
-        revision = advance_revision(connection, session_id)
-        for record in decision.inputs:
-            write_input(connection, record)
-        for state in decision.input_states:
-            write_state(connection, state, revision=revision)
         self.messages.index.apply(
             connection,
             decision.message_references,
             decision.removed_messages,
             decision.message_counts,
         )
-        write_facts(connection, decision.tool_facts.records)
-        for call_state in decision.call_states:
-            write_call_state(connection, call_state, revision=revision)
-        for identity in decision.removed_compaction_ids:
-            connection.execute(
-                "DELETE FROM compactions WHERE session_id = ? AND compaction_id = ?",
-                (session_id, identity),
-            )
-        for item in decision.updated_compactions:
-            update_compaction_boundary(connection, item)
-        if decision.compaction is not None:
-            insert_compaction(connection, decision.compaction, revision=revision)
         if decision.obsolete_context_id is not None:
             retire_draft(connection, session_id, decision.obsolete_context_id)
-        if decision.request_header is not None:
-            write_header(connection, decision.request_header)
-            publish_draft(connection, decision.request_header)
-        if decision.invalidate_context:
-            connection.execute("DELETE FROM latest_contexts WHERE session_id = ?", (session_id,))
+        write_commit_records(connection, decision)
         if decision.published_context_id is not None:
             connection.execute(
                 "INSERT INTO latest_contexts VALUES (?, ?) ON CONFLICT(session_id) "
                 "DO UPDATE SET context_id = excluded.context_id",
                 (session_id, decision.published_context_id),
             )
-        restore_session_with_runs(connection, result.session, decision.runs, revision=revision)
-        if result.truncation is not None:
-            connection.execute(
-                "UPDATE runs SET needs_recovery = 0 WHERE session_id = ? "
-                "AND history_epoch != ? AND needs_recovery = 1",
-                (session_id, result.session.history_epoch),
-            )
         for reference in decision.resources:
             insert_reference(connection, session_id, reference)
-        result.published_at(revision)
 
     def commit_outcome(
         self, outcome: ToolOutcomeRecord, resources: tuple[SessionResourceReference, ...] = ()
     ) -> ToolOutcomeRecord:
-        proposed = ToolCallFacts(outcomes=(outcome,))
         with self.connect(outcome.session_id, mode="rw") as connection:
-            prepared = proposed.prepare(
-                session_id=outcome.session_id,
-                history_epoch=0,
-                active_runs={},
-                existing=load_required(connection, outcome.session_id, proposed),
-            )
-            write_facts(connection, prepared.outcomes)
-            if prepared.outcomes:
-                advance_revision(connection, outcome.session_id)
+            write_tool_outcome(connection, outcome)
             for reference in resources:
                 attach_reference(connection, outcome.session_id, reference)
         return outcome
@@ -502,7 +391,7 @@ class FileSessionCommits:
 
     def _locate_cut(
         self, connection: sqlite3.Connection, request: SessionCommit
-    ) -> tuple[MessageTruncation, int, tuple[FileMessageReference, ...]]:
+    ) -> tuple[HistoryCut, int, tuple[FileMessageReference, ...]]:
         assert request.before_message_id is not None
         removed: list[FileMessageReference] = []
         first = None
@@ -522,15 +411,17 @@ class FileSessionCommits:
                 cut = reference.offset
         if first is None:
             raise HistoryBoundaryUnavailable("message boundary not found")
-        return (
-            MessageTruncation(
-                first_removed=MessageFact.model_validate(vars(first)),
-                last_retained=MessageFact.model_validate(vars(retained)) if retained else None,
-                removed_count=len(removed),
-            ),
-            cut,
-            tuple(removed),
+        boundary = MessageTruncation(
+            first_removed=MessageFact.model_validate(vars(first)),
+            last_retained=MessageFact.model_validate(vars(retained)) if retained else None,
+            removed_count=len(removed),
         )
+        history = HistoryCut(
+            boundary,
+            {item.message_id for item in removed},
+            tuple(dict.fromkeys(item.queued_input_id for item in removed if item.queued_input_id)),
+        )
+        return history, cut, tuple(removed)
 
     def _validate_appends(
         self, connection: sqlite3.Connection, decision: FileCommitDecision

@@ -363,17 +363,19 @@ class ProviderConfigurationScreen(CredentialEditableChoiceScreen):
 class EndpointConfigurationScreen(EditableChoiceScreen):
     """Edit an endpoint through the shared grouped inline-edit menu."""
 
-    _CAPABILITY_FIELDS = frozenset(
-        {
-            "endpoint-tools",
-            "endpoint-image-input",
-            "endpoint-audio-input",
-            "endpoint-video-input",
-            "endpoint-streaming",
-            "endpoint-inline-system-messages",
-            "endpoint-structured-output",
-        }
-    )
+    # Stable menu ids and labels for the boolean fields of an endpoint draft.
+    _CAPABILITIES = {
+        "endpoint-tools": ("supports_tools", "Tools"),
+        "endpoint-image-input": ("supports_image_input", "Image input"),
+        "endpoint-audio-input": ("supports_audio_input", "Audio input"),
+        "endpoint-video-input": ("supports_video_input", "Video input"),
+        "endpoint-streaming": ("supports_streaming", "Streaming"),
+        "endpoint-inline-system-messages": (
+            "supports_inline_system_messages",
+            "Inline system messages",
+        ),
+        "endpoint-structured-output": ("supports_structured_output", "Structured output"),
+    }
 
     def __init__(
         self,
@@ -404,24 +406,10 @@ class EndpointConfigurationScreen(EditableChoiceScreen):
             "endpoint-reasoning-field": existing.reasoning_text_field or "" if existing else "",
             "endpoint-request-options": request_options,
         }
+        source = existing if existing is not None else TuiEndpointConfiguration
         self._capabilities = {
-            "endpoint-tools": existing.supports_tools if existing is not None else True,
-            "endpoint-image-input": existing.supports_image_input
-            if existing is not None
-            else False,
-            "endpoint-audio-input": existing.supports_audio_input
-            if existing is not None
-            else False,
-            "endpoint-video-input": existing.supports_video_input
-            if existing is not None
-            else False,
-            "endpoint-streaming": (existing.supports_streaming if existing is not None else True),
-            "endpoint-inline-system-messages": existing.supports_inline_system_messages
-            if existing is not None
-            else False,
-            "endpoint-structured-output": (
-                existing.supports_structured_output if existing is not None else True
-            ),
+            choice_id: bool(getattr(source, field))
+            for choice_id, (field, _) in self._CAPABILITIES.items()
         }
         super().__init__(
             title="EDIT ENDPOINT" if existing is not None else "ADD ENDPOINT",
@@ -431,7 +419,7 @@ class EndpointConfigurationScreen(EditableChoiceScreen):
         )
 
     async def _select_choice(self, selected: str) -> None:
-        if self._editing_value is None and selected in self._CAPABILITY_FIELDS:
+        if self._editing_value is None and selected in self._capabilities:
             self._capabilities[selected] = not self._capabilities[selected]
             self._replace_choices(self._endpoint_choices(), selected=selected)
             return
@@ -627,13 +615,6 @@ class EndpointConfigurationScreen(EditableChoiceScreen):
             model_id=model_id,
             context_window=context_window,
             max_output_tokens=max_output_tokens,
-            supports_tools=self._capabilities["endpoint-tools"],
-            supports_image_input=self._capabilities["endpoint-image-input"],
-            supports_audio_input=self._capabilities["endpoint-audio-input"],
-            supports_video_input=self._capabilities["endpoint-video-input"],
-            supports_streaming=self._capabilities["endpoint-streaming"],
-            supports_inline_system_messages=self._capabilities["endpoint-inline-system-messages"],
-            supports_structured_output=self._capabilities["endpoint-structured-output"],
             reasoning_text_field=cast(Literal["reasoning_content", "reasoning"] | None, field),
             reasoning=(
                 None
@@ -645,6 +626,10 @@ class EndpointConfigurationScreen(EditableChoiceScreen):
                 if self._existing is not None and request_options == self._existing.request_options
                 else request_options
             ),
+            **{
+                field: self._capabilities[choice_id]
+                for choice_id, (field, _) in self._CAPABILITIES.items()
+            },
         )
 
     def _endpoint_choices(self) -> tuple[Choice, ...]:
@@ -681,47 +666,11 @@ class EndpointConfigurationScreen(EditableChoiceScreen):
                 group="BASIC",
                 edit_value=self._values["endpoint-display-name"],
             ),
-            Choice(
-                "endpoint-tools",
-                "Tools",
-                enabled_state=self._capabilities["endpoint-tools"],
-                group="ADVANCED",
-            ),
-            Choice(
-                "endpoint-image-input",
-                "Image input",
-                enabled_state=self._capabilities["endpoint-image-input"],
-                group="ADVANCED",
-            ),
-            Choice(
-                "endpoint-audio-input",
-                "Audio input",
-                enabled_state=self._capabilities["endpoint-audio-input"],
-                group="ADVANCED",
-            ),
-            Choice(
-                "endpoint-video-input",
-                "Video input",
-                enabled_state=self._capabilities["endpoint-video-input"],
-                group="ADVANCED",
-            ),
-            Choice(
-                "endpoint-streaming",
-                "Streaming",
-                enabled_state=self._capabilities["endpoint-streaming"],
-                group="ADVANCED",
-            ),
-            Choice(
-                "endpoint-inline-system-messages",
-                "Inline system messages",
-                enabled_state=self._capabilities["endpoint-inline-system-messages"],
-                group="ADVANCED",
-            ),
-            Choice(
-                "endpoint-structured-output",
-                "Structured output",
-                enabled_state=self._capabilities["endpoint-structured-output"],
-                group="ADVANCED",
+            *(
+                Choice(
+                    choice_id, label, enabled_state=self._capabilities[choice_id], group="ADVANCED"
+                )
+                for choice_id, (_, label) in self._CAPABILITIES.items()
             ),
             Choice(
                 "endpoint-reasoning-effort",

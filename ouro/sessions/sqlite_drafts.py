@@ -15,6 +15,7 @@ from ouro.core.response_drafts import (
     ResponseDraftPage,
     ResponseStreamPosition,
 )
+from ouro.sessions.sqlite_requests import read_latest_header
 
 DRAFT_SCHEMA = """
 CREATE TABLE IF NOT EXISTS response_streams (
@@ -98,7 +99,14 @@ def read_page(
         "SELECT context_id FROM response_streams WHERE session_id = ?", (session_id,)
     ).fetchone()
     if owner is None or owner[0] != context_id:
-        return None
+        header = read_latest_header(connection, session_id)
+        if (
+            header is None
+            or header.context_id != context_id
+            or header.response_closed_at is not None
+        ):
+            return None
+        return ResponseDraftPage(context_id=context_id, cursor=after_cursor)
     rows = connection.execute(
         "SELECT position, channel, content FROM response_drafts "
         "WHERE session_id = ? AND position > ? ORDER BY position LIMIT ?",

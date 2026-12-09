@@ -20,12 +20,7 @@ from pydantic import ValidationError
 from ouro.core.agents import DelegationRecord
 from ouro.core.base import OuroModel, new_id, utc_now
 from ouro.core.compaction import CompactionRecord
-from ouro.core.context_snapshots import (
-    ContextSnapshotRecord,
-    ModelRequestHeader,
-    RequestManifestRecord,
-    validate_request_snapshot,
-)
+from ouro.core.context_snapshots import ContextSnapshotRecord, RequestManifestRecord
 from ouro.core.errors import (
     PersistenceError,
     SessionRecoveryRequiredError,
@@ -36,22 +31,16 @@ from ouro.core.message_statistics import RunMessageCounts, RunResultReferences
 from ouro.core.messages import MessageFact, MessageRecord
 from ouro.core.persistence import decode_versioned_record_json
 from ouro.core.resources import ResourceRecord, SessionResourceReference
-from ouro.core.response_drafts import ResponseDraftChunk, ResponseDraftHead, ResponseDraftPage
+from ouro.core.response_drafts import ResponseDraftChunk, ResponseDraftHead
 from ouro.core.session_commits import (
     SessionCommit,
     SessionCommitResult,
 )
 from ouro.core.session_facts import SessionFactPage
 from ouro.core.session_observation import FactCursor
-from ouro.core.session_ports import (
-    RuntimeSessionSnapshot,
-    SessionHistorySnapshot,
-    SessionLock,
-    SessionSnapshot,
-)
+from ouro.core.session_ports import SessionLock
 from ouro.core.session_queries import SessionIndexEntry, SessionRemovalEntry
 from ouro.core.state import RunRecord, SessionRecord
-from ouro.core.tool_batches import validate_call_states
 from ouro.core.tool_facts import (
     ToolCallIdentity,
     ToolOutcomeRecord,
@@ -69,21 +58,11 @@ from ouro.resources.files import (
     require_published_resource,
     write_resource_contents,
 )
-from ouro.resources.media import (
-    materialize_context_media,
-    materialize_outcome_media,
-)
+from ouro.resources.media import materialize_outcome_media
 from ouro.resources.prepared import validate_prepared_resources
 from ouro.sessions import sqlite_facts, sqlite_resources
 from ouro.sessions.backends.files.commits import FileSessionCommits
-from ouro.sessions.backends.files.compactions import (
-    read_compaction,
-    read_compactions,
-)
 from ouro.sessions.backends.files.contexts import input_path as request_input_path
-from ouro.sessions.backends.files.contexts import (
-    read_request,
-)
 from ouro.sessions.backends.files.database import connect_data, initialize_index
 from ouro.sessions.backends.files.delegations import (
     find_record as find_delegation,
@@ -99,9 +78,7 @@ from ouro.sessions.backends.files.delegations import (
 )
 from ouro.sessions.backends.files.index import LocalSessionIndex
 from ouro.sessions.backends.files.journal import reverse_jsonl
-from ouro.sessions.backends.files.messages import (
-    FileMessageRecords,
-)
+from ouro.sessions.backends.files.messages import FileMessageRecords
 from ouro.sessions.backends.records import (
     RECORD_ID,
     NativeSessionRecords,
@@ -114,30 +91,15 @@ from ouro.sessions.layout import DATA_LAYOUT_VERSION, DataLayoutManifest
 from ouro.sessions.outcome_media import capture_commit_outcomes, capture_stored_outcome
 from ouro.sessions.portable import SessionBundle, populate_sessions
 from ouro.sessions.snapshots import PreparedSessionSnapshot
+from ouro.sessions.sqlite_compactions import decode_compaction, read_compaction
 from ouro.sessions.sqlite_connections import ExecutionConnections, NativeSessionRunLock
 from ouro.sessions.sqlite_drafts import append_chunk as append_draft_chunk
 from ouro.sessions.sqlite_drafts import read_head as read_draft_head
-from ouro.sessions.sqlite_drafts import read_page as read_draft_page
-from ouro.sessions.sqlite_facts import load_snapshot as load_tool_facts
-from ouro.sessions.sqlite_facts import (
-    load_states,
-    run_has_tool_error,
-)
-from ouro.sessions.sqlite_inputs import (
-    read_inputs,
-    read_states,
-)
+from ouro.sessions.sqlite_facts import run_has_tool_error
 from ouro.sessions.sqlite_observation import read_changes, read_revision
-from ouro.sessions.sqlite_requests import (
-    read_headers,
-    read_latest_header,
-)
 from ouro.sessions.sqlite_runs import (
-    read_pending_runs,
     read_run,
     read_run_abort,
-    read_runs,
-    read_runtime_session,
 )
 from ouro.sessions.sqlite_sessions import (
     decode_removal_entry,
@@ -658,169 +620,76 @@ class LocalSessionStore(NativeSessionRecords):
             self._require_session_dir(session_id)
             return read_draft_head(reader.connection(), session_id, context_id)
 
-    def load_response_draft(
-        self, session_id: str, context_id: str, *, after_cursor: int = 0, limit: int | None = None
-    ) -> ResponseDraftPage | None:
-        if after_cursor < 0 or (limit is not None and limit < 1):
-            raise ValueError("Draft cursor and page size must be positive")
-        with self.session_read(session_id) as reader:
-            self._require_session_dir(session_id)
-            page = read_draft_page(
-                reader.connection(), session_id, context_id, after_cursor=after_cursor, limit=limit
-            )
-            if page is not None:
-                return page
-            header = read_latest_header(reader.connection(), session_id)
-            if (
-                header is None
-                or header.context_id != context_id
-                or header.response_closed_at is not None
-            ):
-                return None
-            return ResponseDraftPage(context_id=context_id)
-
     def load_latest_context(self, session_id: str) -> ContextSnapshotRecord | None:
         with self.session_read(session_id) as reader:
             try:
-                request = read_request(reader.connection(), self._session_dir(session_id))
-                if request is None:
-                    return None
-                header, body = request
-                context = ContextSnapshotRecord.assemble(
-                    header,
-                    body,
-                    {
-                        identity: self.load_message(session_id, identity)
-                        for identity in body.manifest.referenced_message_ids
-                    },
-                )
-                return materialize_context_media(
-                    context,
-                    lambda identity: self._messages.media(
-                        reader.connection(), self._require_session_dir(session_id), identity
-                    ),
-                )
-            except (OSError, ValidationError, ValueError) as exc:
+                return self._read_latest_context(reader.connection(), session_id)
+            except (OSError, ValueError) as exc:
                 raise PersistenceError(
                     f"could not load latest context for session {session_id}: {exc}"
                 ) from exc
 
-    def load_latest_request(
-        self, session_id: str
-    ) -> tuple[ModelRequestHeader, RequestManifestRecord] | None:
-        with self.session_read(session_id) as reader:
-            return read_request(reader.connection(), self._session_dir(session_id))
-
-    def load_session(self, session_id: str) -> SessionSnapshot:
-        with self.session_read(session_id) as reader:
-            history = self._load_session_history(reader, session_id)
-            session_dir = self._session_dir(session_id)
-            latest_request = read_request(reader.connection(), session_dir)
-            snapshot = SessionSnapshot.model_construct(
-                session=history.session,
-                request_headers=read_headers(reader.connection(), session_id),
-                latest_manifest=latest_request[1] if latest_request is not None else None,
-                messages=history.messages,
-                runs=history.runs,
-                compactions=history.compactions,
-                tool_facts=load_tool_facts(reader.connection(), session_id),
-                call_states=load_states(reader.connection(), session_id),
-                inputs=list(read_inputs(reader.connection(), session_id)),
-                input_states=list(read_states(reader.connection(), session_id)),
-                extension_states=self.load_session_extension_states(session_id),
-                harness_versions=[
-                    self._commits.load_harness(session_id, path.stem)
-                    for path in sorted((session_dir / "harness").glob("*.json"))
-                ],
-            )
-            validate_request_snapshot(
-                session_id, snapshot.request_headers, snapshot.latest_manifest
-            )
-            validate_call_states(snapshot.call_states, snapshot.tool_facts, session_id=session_id)
-        return snapshot
-
-    def load_runtime_session(self, session_id: str) -> RuntimeSessionSnapshot:
-        with self.session_read(session_id) as reader:
-            return read_runtime_session(reader.connection(), session_id)
-
-    def load_pending_runs(self, session_id: str) -> list[RunRecord]:
-        with self.session_read(session_id) as reader:
-            session = self.load_session_record(session_id)
-            return read_pending_runs(reader.connection(), session_id, session.history_epoch)
-
-    def load_session_observation(self, session_id: str) -> SessionHistorySnapshot:
-        with self.session_read(session_id) as reader:
-            return self._load_session_history(reader, session_id)
-
-    def load_runs(self, session_id: str) -> list[RunRecord]:
-        with self.session_read(session_id) as reader:
-            return read_runs(reader.connection(), session_id)
-
-    def _load_session_history(
-        self, reader: _SessionRead, session_id: str
-    ) -> SessionHistorySnapshot:
-        session_dir = self._session_dir(session_id)
+    def _read_manifest(
+        self, connection: sqlite3.Connection, session_id: str, context_id: str
+    ) -> RequestManifestRecord:
         try:
-            connection = reader.connection()
-            session = read_session(connection, session_id)
-            messages = self._messages.materialize_many(
-                session_dir,
+            payload = read_text_atomic(
+                request_input_path(self._session_dir(session_id), context_id)
+            )
+        except FileNotFoundError as exc:
+            raise PersistenceError("context header references missing input") from exc
+        return decode_versioned_record_json(RequestManifestRecord, payload, label="context input")
+
+    def _load_harness_versions(
+        self, connection: sqlite3.Connection, session_id: str
+    ) -> list[HarnessVersion]:
+        return [
+            self._commits.load_harness(session_id, path.stem)
+            for path in sorted((self._session_dir(session_id) / "harness").glob("*.json"))
+        ]
+
+    def _read_media(self, session_id: str, resource_id: str) -> bytes:
+        with self._record_connection(session_id) as connection:
+            return self._messages.media(connection, self._session_dir(session_id), resource_id)
+
+    def _load_messages(
+        self, connection: sqlite3.Connection, session_id: str
+    ) -> list[MessageRecord]:
+        directory = self._session_dir(session_id)
+        try:
+            return self._messages.materialize_many(
+                directory,
                 (
                     self._messages.entry(line, session_id=session_id)
-                    for line in self._iter_jsonl(session_dir / "messages.jsonl")
+                    for line in self._iter_jsonl(directory / "messages.jsonl")
                 ),
                 connection=connection,
             )
-            compactions = read_compactions(connection, session_dir)
         except FileNotFoundError:
             raise
-        except (OSError, ValidationError, ValueError) as exc:
+        except (OSError, ValueError) as exc:
             raise PersistenceError(f"could not load session {session_id}: {exc}") from exc
-        snapshot = SessionHistorySnapshot.model_construct(
-            session=session,
-            messages=messages,
-            runs=read_runs(connection, session_id),
-            compactions=compactions,
-        )
-        if (
-            session.context_selection.compaction_id is not None
-            and snapshot.active_compaction is None
-        ):
-            raise PersistenceError(
-                f"session {session_id} references missing compaction "
-                f"{session.context_selection.compaction_id}"
-            )
-        return snapshot
 
     def load_compaction(self, session_id: str, compaction_id: str) -> CompactionRecord:
         with self.session_read(session_id) as reader:
             try:
-                return read_compaction(
-                    reader.connection(), self._session_dir(session_id), compaction_id
-                )
+                return read_compaction(reader.connection(), session_id, compaction_id)
             except FileNotFoundError as exc:
                 raise PersistenceError(
                     f"session {session_id} references missing compaction {compaction_id}"
                 ) from exc
-
-    def load_compactions(self, session_id: str) -> list[CompactionRecord]:
-        with self.session_read(session_id) as reader:
-            return read_compactions(reader.connection(), self._session_dir(session_id))
 
     def load_compactions_in_range(
         self, session_id: str, *, first_sequence: int, last_sequence: int
     ) -> list[CompactionRecord]:
         with self.session_read(session_id) as reader:
             rows = reader.connection().execute(
-                "SELECT c.payload FROM locations AS m CROSS JOIN compactions AS c "
+                "SELECT c.compaction_id, c.payload FROM locations AS m CROSS JOIN compactions AS c "
                 "ON c.session_id = ? AND c.history_boundary_message_id = m.message_id "
                 "WHERE m.position BETWEEN ? AND ? ORDER BY c.row_id",
                 (session_id, first_sequence, last_sequence),
             )
-            return [
-                decode_versioned_record_json(CompactionRecord, row[0], label="compaction")
-                for row in rows
-            ]
+            return [decode_compaction(payload, session_id, identity) for identity, payload in rows]
 
     def load_observation_changes(
         self,
@@ -1156,7 +1025,9 @@ class LocalSessionStore(NativeSessionRecords):
                 yield connection
 
     @contextmanager
-    def _record_connection(self, session_id: str) -> Generator[sqlite3.Connection]:
+    def _record_connection(
+        self, session_id: str, *, reads_head: bool = False
+    ) -> Generator[sqlite3.Connection]:
         with self.session_read(session_id) as reader:
             yield reader.connection()
 

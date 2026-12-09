@@ -2,10 +2,33 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Container
+from collections.abc import Awaitable, Callable, Container
+from dataclasses import dataclass
 from typing import Protocol, Self, TypedDict
 
+from ouro.core.callbacks import invoke_bounded_callback
 from ouro.core.redaction import redact_text
+
+
+@dataclass(frozen=True, slots=True)
+class PolicyRegistration[Call, Decision]:
+    """The execution settings carried by every registered callback policy."""
+
+    plugin_id: str
+    policy_id: str
+    handler: Callable[[Call], Decision | Awaitable[Decision]]
+    priority: int = 100
+    timeout_seconds: float = 5.0
+    owner: str | None = None
+    generation_id: str | None = None
+
+    async def invoke(self, call: Call, decision_type: type[Decision], policy_name: str) -> Decision:
+        result = await invoke_bounded_callback(
+            self.handler, call, timeout_seconds=self.timeout_seconds
+        )
+        if not isinstance(result, decision_type):
+            raise TypeError(f"{policy_name} must return {decision_type.__name__}")
+        return result
 
 
 class _PolicyRegistration(Protocol):

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator, AsyncIterator, Mapping
+from collections.abc import AsyncGenerator, AsyncIterator, Iterator, Mapping
+from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from ouro.auth.request_auth import RequestAuthenticator
@@ -121,8 +122,8 @@ class OpenAIChatCompletionsProvider(ChatMessageProvider):
             yield ProviderStreamEvent(type="error", error=response_error)
             return
 
-        usage = ChatCompletionUsage()
-        usage.update(response.get("usage"))
+        reply = _ChatReply(self.provider_id, model.model_id, supports_tools)
+        reply.usage.update(response.get("usage"))
         choice = _first_choice(response)
         if choice is None:
             yield ProviderStreamEvent(type="error", error="provider response has no choices")
@@ -133,45 +134,12 @@ class OpenAIChatCompletionsProvider(ChatMessageProvider):
             yield ProviderStreamEvent(type="error", error="provider response message is invalid")
             return
 
-        continuation = reasoning_continuation(copy_reasoning_arrays(message))
-        reasoning = reasoning_text_from_response(message)
-        has_reasoning = bool(reasoning or continuation)
-        if reasoning:
-            yield ProviderStreamEvent(type="reasoning_delta", reasoning_content=reasoning)
-
-        content = _content_to_text(message.get("content"))
-        if content:
-            yield ProviderStreamEvent(type="text_delta", text=content)
-        refusal = _content_to_text(message.get("refusal"))
-        if refusal:
-            yield ProviderStreamEvent(type="text_delta", text=refusal)
-
-        tool_calls = _tool_call_deltas(message)
-        if tool_calls and not supports_tools:
-            yield ProviderStreamEvent(
-                type="error",
-                error="provider returned tool calls for an endpoint without tool support",
-            )
-            return
-        for tool_call in tool_calls:
-            yield ProviderStreamEvent(type="tool_call_delta", tool_call_delta=tool_call)
-        if continuation:
-            yield ProviderStreamEvent(
-                type="continuation",
-                continuation=ProviderContinuationArtifact(
-                    provider_id=self.provider_id,
-                    protocol="openai-chat-completions",
-                    model_id=model.model_id,
-                    blocks=(continuation,),
-                ),
-            )
-        yield ProviderStreamEvent(
-            type="done",
-            usage=usage.finish(),
-            completion=_chat_completions_completion(
-                choice.get("finish_reason"), has_reasoning=has_reasoning, refused=bool(refusal)
-            ),
-        )
+        for event in reply.read(message):
+            yield event
+            if event.type == "error":
+                return
+        for event in reply.finish(choice.get("finish_reason")):
+            yield event
 
     async def _events_from_stream(
         self,
@@ -180,10 +148,7 @@ class OpenAIChatCompletionsProvider(ChatMessageProvider):
         model: ModelMetadata,
         supports_tools: bool,
     ) -> AsyncGenerator[ProviderStreamEvent]:
-        usage = ChatCompletionUsage()
-        saw_reasoning = False
-        saw_refusal = False
-        continuation_reasoning: dict[str, list[Any]] = {}
+        reply = _ChatReply(self.provider_id, model.model_id, supports_tools)
         provider_finish_reason: str | None = None
 
         async for chunk in chunks:
@@ -193,7 +158,7 @@ class OpenAIChatCompletionsProvider(ChatMessageProvider):
                 return
 
             choice = _first_choice(chunk)
-            usage.update_chunk(chunk, choice)
+            reply.usage.update_chunk(chunk, choice)
             if choice is None:
                 continue
             chunk_finish_reason = choice.get("finish_reason")
@@ -203,33 +168,10 @@ class OpenAIChatCompletionsProvider(ChatMessageProvider):
             if not isinstance(delta, Mapping):
                 continue
 
-            fields = copy_reasoning_arrays(delta)
-            reasoning = reasoning_text_from_response(delta)
-            saw_reasoning = saw_reasoning or bool(reasoning)
-            for field, value in fields.items():
-                continuation_reasoning.setdefault(field, []).extend(value)
-            if reasoning:
-                yield ProviderStreamEvent(type="reasoning_delta", reasoning_content=reasoning)
-
-            content = _content_to_text(delta.get("content"))
-            if content:
-                yield ProviderStreamEvent(type="text_delta", text=content)
-            refusal = _content_to_text(delta.get("refusal"))
-            if refusal:
-                saw_refusal = True
-                yield ProviderStreamEvent(type="text_delta", text=refusal)
-
-            for tool_call_delta in _tool_call_deltas(delta):
-                if not supports_tools:
-                    yield ProviderStreamEvent(
-                        type="error",
-                        error="provider returned tool calls for an endpoint without tool support",
-                    )
+            for event in reply.read(delta):
+                yield event
+                if event.type == "error":
                     return
-                yield ProviderStreamEvent(
-                    type="tool_call_delta",
-                    tool_call_delta=tool_call_delta,
-                )
 
         if provider_finish_reason is None:
             yield ProviderStreamEvent(
@@ -238,24 +180,64 @@ class OpenAIChatCompletionsProvider(ChatMessageProvider):
             )
             return
 
-        continuation = reasoning_continuation(continuation_reasoning)
+        for event in reply.finish(provider_finish_reason):
+            yield event
+
+
+@dataclass
+class _ChatReply:
+    """Accumulate one OpenAI choice from a complete message or incremental deltas."""
+
+    provider_id: str
+    model_id: str
+    supports_tools: bool
+    usage: ChatCompletionUsage = field(default_factory=ChatCompletionUsage)
+    reasoning_arrays: dict[str, list[Any]] = field(default_factory=dict)
+    saw_reasoning: bool = False
+    refused: bool = False
+
+    def read(self, message: Mapping[str, Any]) -> Iterator[ProviderStreamEvent]:
+        for key, values in copy_reasoning_arrays(message).items():
+            self.reasoning_arrays.setdefault(key, []).extend(values)
+        reasoning = reasoning_text_from_response(message)
+        if reasoning:
+            self.saw_reasoning = True
+            yield ProviderStreamEvent(type="reasoning_delta", reasoning_content=reasoning)
+        content = _content_to_text(message.get("content"))
+        if content:
+            yield ProviderStreamEvent(type="text_delta", text=content)
+        refusal = _content_to_text(message.get("refusal"))
+        if refusal:
+            self.refused = True
+            yield ProviderStreamEvent(type="text_delta", text=refusal)
+        for call in _tool_call_deltas(message):
+            if not self.supports_tools:
+                yield ProviderStreamEvent(
+                    type="error",
+                    error="provider returned tool calls for an endpoint without tool support",
+                )
+                return
+            yield ProviderStreamEvent(type="tool_call_delta", tool_call_delta=call)
+
+    def finish(self, finish_reason: object) -> Iterator[ProviderStreamEvent]:
+        continuation = reasoning_continuation(self.reasoning_arrays)
         if continuation:
             yield ProviderStreamEvent(
                 type="continuation",
                 continuation=ProviderContinuationArtifact(
                     provider_id=self.provider_id,
                     protocol="openai-chat-completions",
-                    model_id=model.model_id,
+                    model_id=self.model_id,
                     blocks=(continuation,),
                 ),
             )
         yield ProviderStreamEvent(
             type="done",
-            usage=usage.finish(),
+            usage=self.usage.finish(),
             completion=_chat_completions_completion(
-                provider_finish_reason,
-                has_reasoning=saw_reasoning or bool(continuation),
-                refused=saw_refusal,
+                finish_reason,
+                has_reasoning=self.saw_reasoning or bool(continuation),
+                refused=self.refused,
             ),
         )
 

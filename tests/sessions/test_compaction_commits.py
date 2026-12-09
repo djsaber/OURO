@@ -65,6 +65,38 @@ def summary(session, messages, *, count=2):
     )
 
 
+def test_missing_session_reports_missing_compaction(store):
+    with pytest.raises(PersistenceError, match="session absent references missing compaction cmp"):
+        store.load_compaction("absent", "cmp")
+
+
+@pytest.mark.parametrize("read", ["window", "changes"])
+def test_observation_rejects_a_compaction_with_a_foreign_identity(store, read):
+    session, messages = history(store)
+    record = summary(session, messages)
+    commit_summary(store, record)
+    with session_connection(store, session.session_id) as connection:
+        connection.execute(
+            "UPDATE compactions SET payload = ? WHERE session_id = ? AND compaction_id = ?",
+            (
+                record.model_copy(update={"session_id": "other"}).model_dump_json(),
+                session.session_id,
+                record.compaction_id,
+            ),
+        )
+        (revision,) = connection.execute(
+            "SELECT modified_revision FROM compactions WHERE session_id = ?", (session.session_id,)
+        ).fetchone()
+
+    with pytest.raises(PersistenceError, match="foreign identity"):
+        if read == "window":
+            store.load_compactions_in_range(session.session_id, first_sequence=1, last_sequence=4)
+        else:
+            store.load_observation_changes(
+                session.session_id, after_revision=0, through_revision=revision, limit=100
+            )
+
+
 def test_snapshot_materializes_canonical_positions_for_later_summary(store):
     session = SessionRecord()
     messages = [

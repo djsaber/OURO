@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 import ouro.local_io as local_io
+import ouro.sessions.backends.commits as native_commits
 from ouro.core.errors import (
     PersistenceError,
     SessionRecoveryRequiredError,
@@ -363,10 +364,9 @@ def test_outcome_retry_is_idempotent_without_rewriting_facts_or_session(store, m
     with monkeypatch.context() as patch:
         if isinstance(store, LocalSessionStore):
             patch.setattr(local_io, "replace_path_with_retry", unexpected_write)
-        else:
-            import ouro.sessions.backends.sqlite.commits as sqlite_commits
+        import ouro.sessions.sqlite_facts as native_facts
 
-            patch.setattr(sqlite_commits, "write_fact", unexpected_write)
+        patch.setattr(native_facts, "write_fact", unexpected_write)
         assert store.commit_tool_outcome(outcome) == outcome
     assert store.load_session_record(session.session_id) == before
     conflicting = outcome.model_copy(
@@ -521,7 +521,7 @@ def test_files_cross_file_decision_recovers_call_facts_without_query_writes(
     import ouro.sessions.sqlite_facts as native_facts
 
     write_fact = native_facts.write_fact
-    write_state = file_commits.write_call_state
+    write_state = native_commits.write_call_state
     connect_data = file_commits.connect_data
 
     def interrupted_fact(connection, record, **kwargs):
@@ -565,7 +565,7 @@ def test_files_cross_file_decision_recovers_call_facts_without_query_writes(
         patch.setattr(sqlite_sessions, "write_session", interrupted_head)
         patch.setattr(Path, "unlink", interrupted_unlink)
         patch.setattr(native_facts, "write_fact", interrupted_fact)
-        patch.setattr(file_commits, "write_call_state", interrupted_state)
+        patch.setattr(native_commits, "write_call_state", interrupted_state)
         patch.setattr(file_commits, "connect_data", interrupted_data)
         with pytest.raises(PersistenceError):
             store.commit_session(

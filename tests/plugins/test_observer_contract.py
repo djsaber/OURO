@@ -139,6 +139,19 @@ async def test_observation_sdk_and_worker_payloads_cover_every_public_type(
     payload = _worker_observation_payload(seen[0])
     assert payload["event"] == event
     assert wire_fields <= payload.keys()
+    assert "session_state" not in payload
+    if event == "runtime_event":
+        assert "history_epoch" not in payload["record"]
+    if event == "run_finished":
+        assert set(payload["outcome"]) == {
+            "session_id",
+            "run_id",
+            "status",
+            "origin",
+            "final_text",
+            "error",
+            "usage",
+        }
 
 
 @pytest.mark.parametrize("event", [item[0] for item in OBSERVATIONS])

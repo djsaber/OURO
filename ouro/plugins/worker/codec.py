@@ -38,213 +38,154 @@ def _object_result(raw: object, method: str) -> dict[str, Any]:
     return raw
 
 
+def _fields(value: object, *names: str) -> dict[str, object]:
+    """Select the fields published by worker protocol v5."""
+    return {name: getattr(value, name) for name in names}
+
+
 def encode_tool(call: sdk.ToolCall | sdk.ToolResumeCall) -> dict[str, object]:
-    payload: dict[str, object] = {
-        "tool_call_id": call.tool_call_id,
-        "session_id": call.session_id,
-        "run_id": call.run_id,
-        "tool_name": call.tool_name,
-        "arguments": dict(call.arguments),
-        "workspace": call.workspace,
-    }
+    payload = _fields(call, "tool_call_id", "session_id", "run_id", "tool_name", "workspace")
+    payload["arguments"] = dict(call.arguments)
     if isinstance(call, sdk.ToolResumeCall):
         payload.update(request=call.request, resolution=_worker_input_resolution(call.resolution))
     return payload
 
 
-def encode_context(call: sdk.ContextCall) -> dict[str, object]:
+def _outcome(outcome: sdk.RunOutcome) -> dict[str, object]:
     return {
-        "session_id": call.session_id,
-        "run_id": call.run_id,
-        "message_count": call.message_count,
-        "model_round": call.model_round,
-        "workspace": call.workspace,
+        **_fields(outcome, "session_id", "run_id", "status", "origin", "final_text", "error"),
+        "usage": dict(outcome.usage),
     }
 
 
 def encode_command(call: sdk.CommandCall) -> dict[str, object]:
-    return {
-        "command_id": call.command_id,
-        "argument": call.argument,
-        "session_id": call.session_id,
-        "workspace": call.workspace,
-    }
+    return _fields(call, "command_id", "argument", "session_id", "workspace")
+
+
+def encode_context(call: sdk.ContextCall) -> dict[str, object]:
+    return _fields(call, "session_id", "run_id", "message_count", "model_round", "workspace")
 
 
 def encode_session_controller(call: sdk.SessionControllerCall) -> dict[str, object]:
-    return {
-        "session_id": call.session_id,
-        "session_kind": call.session_kind,
-        "activation_id": call.activation_id,
-        "controller_id": call.controller_id,
-        "action": call.action,
-        "replacement_controller_id": call.replacement_controller_id,
-        "payload": call.payload,
-        "reason": call.reason,
-        "workspace": call.workspace,
-    }
+    return _fields(
+        call,
+        "session_id",
+        "session_kind",
+        "activation_id",
+        "controller_id",
+        "action",
+        "replacement_controller_id",
+        "payload",
+        "reason",
+        "workspace",
+    )
 
 
 def encode_compaction(call: sdk.CompactionCall) -> dict[str, object]:
     return {
-        "session_id": call.session_id,
-        "run_id": call.run_id,
-        "agent_system_prompt": call.agent_system_prompt,
-        "previous_summary": call.previous_summary,
+        **_fields(call, "session_id", "run_id", "agent_system_prompt", "previous_summary"),
         "messages": [dict(message) for message in call.messages],
     }
 
 
 def encode_continuation(call: sdk.RunOutcome) -> dict[str, object]:
-    return {
-        "session_id": call.session_id,
-        "run_id": call.run_id,
-        "status": call.status,
-        "origin": call.origin,
-        "final_text": call.final_text,
-        "error": call.error,
-        "usage": dict(call.usage),
-        "tool_call_count": call.tool_call_count,
-        "automatic_continuation": call.automatic_continuation,
-    }
+    return {**_outcome(call), **_fields(call, "tool_call_count", "automatic_continuation")}
 
 
 def encode_tool_policy(call: sdk.ToolPolicyCall) -> dict[str, object]:
     return {
-        "session_id": call.session_id,
-        "run_id": call.run_id,
-        "tool_call_id": call.tool_call_id,
-        "tool_name": call.tool_name,
-        "canonical_tool_id": call.canonical_tool_id,
-        "owner_id": call.owner_id,
+        **_fields(
+            call,
+            "session_id",
+            "run_id",
+            "tool_call_id",
+            "tool_name",
+            "canonical_tool_id",
+            "owner_id",
+            "source",
+            "effect",
+            "batch_behavior",
+            "permission_control",
+            "workspace",
+        ),
         "arguments": dict(call.arguments),
-        "source": call.source,
-        "effect": call.effect,
-        "batch_behavior": call.batch_behavior,
-        "permission_control": call.permission_control,
-        "workspace": call.workspace,
     }
 
 
 def encode_prompt_policy(call: sdk.PromptPolicyCall) -> dict[str, object]:
     return {
-        "session_id": call.session_id,
-        "prospective_run_id": call.prospective_run_id,
-        "prompt": call.prompt,
-        "input_source": call.input_source,
-        "workspace": call.workspace,
+        **_fields(
+            call,
+            "session_id",
+            "prospective_run_id",
+            "prompt",
+            "input_source",
+            "workspace",
+            "catalog_id",
+        ),
         "attachments": [
-            {
-                "resource_id": item.resource_id,
-                "media_type": item.media_type,
-                "size": item.size,
-            }
-            for item in call.attachments
+            _fields(item, "resource_id", "media_type", "size") for item in call.attachments
         ],
-        "skill_activation": {
-            "name": call.skill_activation.name,
-            "source": call.skill_activation.source,
-            "location": call.skill_activation.location,
-        }
+        "skill_activation": _fields(call.skill_activation, "name", "source", "location")
         if call.skill_activation is not None
         else None,
-        "catalog_id": call.catalog_id,
         "execution_contracts": dict(call.execution_contracts),
     }
 
 
 def encode_turn_policy(call: sdk.TurnCompletionCall) -> dict[str, object]:
-    return {
-        "session_id": call.session_id,
-        "run_id": call.run_id,
-        "turn_id": call.turn_id,
-        "assistant_text": call.assistant_text,
-        "assistant_reasoning": call.assistant_reasoning,
-    }
+    return _fields(call, "session_id", "run_id", "turn_id", "assistant_text", "assistant_reasoning")
 
 
 def _worker_observation_payload(observation: sdk.Observation) -> dict[str, object]:
+    payload: dict[str, object] = {
+        "event": observation.event,
+        "session_id": observation.session_id,
+        "run_id": observation.run_id,
+    }
     if isinstance(observation, sdk.RuntimeEventObservation):
         record = observation.record
-        return {
-            "event": observation.event,
-            "session_id": observation.session_id,
-            "run_id": observation.run_id,
-            "record": {
-                "event_id": record.event_id,
-                "session_id": record.session_id,
-                "run_id": record.run_id,
-                "turn_id": record.turn_id,
-                "event_type": record.event_type,
-                "created_at": record.created_at.isoformat(),
-                "sequence": record.sequence,
-                "payload": _wire_json(record.payload),
-                "metadata": _wire_json(record.metadata),
-            },
+        payload["record"] = {
+            **_fields(
+                record, "event_id", "session_id", "run_id", "turn_id", "event_type", "sequence"
+            ),
+            "created_at": record.created_at.isoformat(),
+            "payload": _wire_json(record.payload),
+            "metadata": _wire_json(record.metadata),
         }
-    if isinstance(observation, sdk.ContextPreparedObservation):
-        return {
-            "event": observation.event,
-            "session_id": observation.session_id,
-            "run_id": observation.run_id,
-            "message_count": observation.message_count,
-            "tool_count": observation.tool_count,
-            "model_round": observation.model_round,
-            "context_metadata": _wire_json(observation.context_metadata),
-        }
-    if isinstance(observation, sdk.ToolCallRequestedObservation):
-        return {
-            "event": observation.event,
-            "session_id": observation.session_id,
-            "run_id": observation.run_id,
-            "tool_call_id": observation.tool_call_id,
-            "tool_name": observation.tool_name,
-            "canonical_tool_id": observation.canonical_tool_id,
-            "owner_id": observation.owner_id,
-            "effect": observation.effect,
-            "batch_behavior": observation.batch_behavior,
-            "arguments": _wire_json(observation.arguments),
-        }
-    if isinstance(observation, sdk.ToolCallFinishedObservation):
-        return {
-            "event": observation.event,
-            "session_id": observation.session_id,
-            "run_id": observation.run_id,
-            "tool_call_id": observation.tool_call_id,
-            "tool_name": observation.tool_name,
-            "canonical_tool_id": observation.canonical_tool_id,
-            "owner_id": observation.owner_id,
-            "effect": observation.effect,
-            "batch_behavior": observation.batch_behavior,
-            "is_error": observation.is_error,
-            "content": observation.content,
-            "structured": _wire_json(observation.structured),
-            "resource_refs": list(observation.resource_refs),
-            "exit_code": observation.exit_code,
-        }
-    if isinstance(observation, sdk.RunFinishedObservation):
-        outcome = observation.outcome
-        return {
-            "event": observation.event,
-            "session_id": observation.session_id,
-            "run_id": observation.run_id,
-            "outcome": {
-                "session_id": outcome.session_id,
-                "run_id": outcome.run_id,
-                "status": outcome.status,
-                "origin": outcome.origin,
-                "final_text": outcome.final_text,
-                "error": outcome.error,
-                "usage": dict(outcome.usage),
-            },
-        }
-    raise WorkerProtocolError(f"unsupported worker observation: {type(observation).__name__}")
+    elif isinstance(observation, sdk.ContextPreparedObservation):
+        payload.update(_fields(observation, "message_count", "tool_count", "model_round"))
+        payload["context_metadata"] = _wire_json(observation.context_metadata)
+    elif isinstance(
+        observation, sdk.ToolCallRequestedObservation | sdk.ToolCallFinishedObservation
+    ):
+        payload.update(
+            tool_call_id=observation.tool_call_id,
+            tool_name=observation.tool_name,
+            canonical_tool_id=observation.canonical_tool_id,
+            owner_id=observation.owner_id,
+            effect=observation.effect,
+            batch_behavior=observation.batch_behavior,
+        )
+        if isinstance(observation, sdk.ToolCallRequestedObservation):
+            payload["arguments"] = _wire_json(observation.arguments)
+        else:
+            payload.update(_fields(observation, "is_error", "content", "exit_code"))
+            payload["structured"] = _wire_json(observation.structured)
+            payload["resource_refs"] = list(observation.resource_refs)
+    elif isinstance(observation, sdk.RunFinishedObservation):
+        payload["outcome"] = _outcome(observation.outcome)
+    else:
+        raise WorkerProtocolError(f"unsupported worker observation: {type(observation).__name__}")
+    return payload
 
 
 def _wire_json(value: object) -> object:
-    if isinstance(value, dict | Mapping):
+    if value is None or isinstance(value, (str, int, float)):
+        return value
+    if isinstance(value, Mapping):
         return {str(key): _wire_json(item) for key, item in value.items()}
-    if isinstance(value, list | tuple):
+    if isinstance(value, (list, tuple)):
         return [_wire_json(item) for item in value]
     return value
 

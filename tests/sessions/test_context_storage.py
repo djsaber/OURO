@@ -8,6 +8,7 @@ from threading import Event
 
 import pytest
 
+import ouro.sessions.backends.commits as native_commits
 import ouro.sessions.backends.files.commits as file_commits
 from ouro.core.base import utc_now
 from ouro.core.context import ContextMetrics, ProviderContext
@@ -31,6 +32,12 @@ def store(tmp_path, request):
     )
     result.initialize()
     return result
+
+
+def test_missing_session_context_reports_native_read_failure(store):
+    error = PersistenceError if isinstance(store, LocalSessionStore) else FileNotFoundError
+    with pytest.raises(error, match="missing_session"):
+        store.load_latest_context("missing_session")
 
 
 def request_for(session_id, *, text="prepared input", context_id="ctx_first"):
@@ -279,7 +286,7 @@ def test_file_replacement_recovers_only_its_local_decision(tmp_path, monkeypatch
     save_context(store, first)
     directory = store.sessions_dir / session.session_id
     write = file_commits.write_model_atomic
-    write_header = file_commits.write_header
+    write_header = native_commits.write_header
     unlink = Path.unlink
 
     def failed_write(path, model):
@@ -301,7 +308,7 @@ def test_file_replacement_recovers_only_its_local_decision(tmp_path, monkeypatch
 
     with monkeypatch.context() as patch:
         patch.setattr(file_commits, "write_model_atomic", failed_write)
-        patch.setattr(file_commits, "write_header", failed_header)
+        patch.setattr(native_commits, "write_header", failed_header)
         patch.setattr(Path, "unlink", failed_unlink)
         with pytest.raises(PersistenceError, match="injected"):
             save_context(store, second)

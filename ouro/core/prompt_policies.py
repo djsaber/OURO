@@ -7,9 +7,8 @@ from typing import Literal
 from pydantic import Field, field_validator, model_validator
 
 from ouro.core.base import OuroModel
-from ouro.core.callbacks import invoke_bounded_callback
 from ouro.core.harness_calls import HarnessCallSnapshot
-from ouro.core.policy_registry import PolicyRegistry
+from ouro.core.policy_registry import PolicyRegistration, PolicyRegistry
 
 PromptInputSource = Literal["user", "host", "plugin", "delegation"]
 PromptPolicyAction = Literal["allow", "deny"]
@@ -79,14 +78,7 @@ PromptPolicyHandler = Callable[
 
 
 @dataclass(frozen=True, slots=True)
-class PromptPolicyRegistration:
-    plugin_id: str
-    policy_id: str
-    handler: PromptPolicyHandler
-    priority: int = 100
-    timeout_seconds: float = 5.0
-    owner: str | None = None
-    generation_id: str | None = None
+class PromptPolicyRegistration(PolicyRegistration[PromptPolicyCall, PromptPolicyDecision]):
     active_when_controller_id: str | None = None
 
 
@@ -133,13 +125,7 @@ class PromptPolicyRegistry(PolicyRegistry[PromptPolicyRegistration]):
         evaluation = PromptPolicyEvaluation()
         for registration in self.registered():
             try:
-                raw = await invoke_bounded_callback(
-                    registration.handler,
-                    call,
-                    timeout_seconds=registration.timeout_seconds,
-                )
-                if not isinstance(raw, PromptPolicyDecision):
-                    raise TypeError("prompt policy must return PromptPolicyDecision")
+                raw = await registration.invoke(call, PromptPolicyDecision, self._policy_name)
                 attributed = AttributedPromptPolicyDecision(
                     plugin_id=registration.plugin_id,
                     policy_id=registration.policy_id,

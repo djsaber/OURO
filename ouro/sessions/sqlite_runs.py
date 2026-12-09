@@ -141,20 +141,6 @@ def save_run(connection: sqlite3.Connection, run: RunRecord, *, revision: int) -
         )
 
 
-def save_session_with_runs(
-    connection: sqlite3.Connection,
-    prepared_session: SessionRecord,
-    runs: Sequence[RunRecord],
-    *,
-    revision: int,
-) -> None:
-    """Publish the Session prepared from the current head in this transaction."""
-    if runs:
-        prepared_session.run_count += count_new_runs(connection, prepared_session.session_id, runs)
-        _upsert_run_rows(connection, prepared_session, runs, revision)
-    sqlite_sessions.write_session(connection, prepared_session)
-
-
 def restore_session_with_runs(
     connection: sqlite3.Connection,
     session: SessionRecord,

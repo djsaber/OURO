@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
+import ouro.sessions.backends.commits as native_commits
 import ouro.sessions.backends.files.commits as file_commits
 import ouro.sessions.backends.sqlite.commits as sqlite_commits
 from ouro.application.harness import capture_session_harness
@@ -327,6 +328,28 @@ def test_run_event_queue_and_state_share_one_decision(store):
     assert store.load_harness(session.session_id).state.states[0].payload == "waiting"
 
 
+def test_files_publishes_new_harness_without_reading_it_back(tmp_path, monkeypatch):
+    store = LocalSessionStore(tmp_path)
+    store.initialize()
+    session = SessionRecord()
+    store.create_session(session)
+    load = store._commits.load_harness
+    reads = []
+
+    def read(session_id, version_id):
+        reads.append(version_id)
+        return load(session_id, version_id)
+
+    monkeypatch.setattr(store._commits, "load_harness", read)
+    expected = state(session.session_id, "updated")
+    result = store.commit_session(
+        SessionCommit(before=session, steps=(SessionCommitStep(harness=expected),))
+    )
+    assert result.session.harness_version != session.harness_version
+    assert result.session.harness_version not in reads
+    assert store.load_harness(session.session_id).state == expected
+
+
 @pytest.mark.parametrize("failure_point", ["checkpoint", "decision"])
 def test_file_decision_recovers_without_reexecuting_operation(tmp_path, monkeypatch, failure_point):
     import ouro.sessions.backends.files.commits as file_commits
@@ -432,7 +455,7 @@ def test_file_recovery_finishes_a_partially_applied_decision(tmp_path, monkeypat
     )
     write_suffix = FileSessionCommits._write_suffix
     save_session = sqlite_sessions.write_session
-    revision_write = file_commits.advance_revision
+    revision_write = native_commits.advance_revision
     unlink = Path.unlink
 
     def interrupted_suffix(path, offset, records):
@@ -459,7 +482,7 @@ def test_file_recovery_finishes_a_partially_applied_decision(tmp_path, monkeypat
     with monkeypatch.context() as patch:
         patch.setattr(FileSessionCommits, "_write_suffix", staticmethod(interrupted_suffix))
         patch.setattr(sqlite_sessions, "write_session", interrupted_session)
-        patch.setattr(file_commits, "advance_revision", interrupted_revision)
+        patch.setattr(native_commits, "advance_revision", interrupted_revision)
         patch.setattr(Path, "unlink", interrupted_unlink)
         with pytest.raises(PersistenceError, match="injected"):
             store.commit_session(request)
@@ -490,14 +513,14 @@ def test_file_recovery_finishes_a_partially_applied_decision(tmp_path, monkeypat
 
 
 def test_sqlite_session_snapshot_uses_one_harness_version(tmp_path, monkeypatch):
-    import ouro.sessions.backends.sqlite.store as sqlite_store
+    import ouro.sessions.backends.records as records
 
     store = SQLiteSessionStore(tmp_path / "sessions.db")
     store.initialize()
     session = SessionRecord()
     store.create_session(session)
     writer = SQLiteSessionStore(store.database)
-    original = sqlite_store.read_session
+    original = records.read_session
     changed = False
 
     def advance_after_session_read(connection, session_id):
@@ -513,7 +536,7 @@ def test_sqlite_session_snapshot_uses_one_harness_version(tmp_path, monkeypatch)
             )
         return result
 
-    monkeypatch.setattr(sqlite_store, "read_session", advance_after_session_read)
+    monkeypatch.setattr(records, "read_session", advance_after_session_read)
     snapshot = store.load_session(session.session_id)
     assert snapshot.session.harness_version == session.harness_version
     assert snapshot.extension_states == []

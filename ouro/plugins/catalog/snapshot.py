@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import threading
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from types import MappingProxyType
 
@@ -146,19 +146,7 @@ class ExtensionCatalog:
         self,
         *,
         generations: Sequence[CatalogGeneration],
-        tools: ToolRegistry,
-        observers: ObserverRegistry,
-        request_providers: RequestProviders,
-        commands: PluginCommandRegistry,
-        compaction: CompactionStrategyRegistry,
-        providers: ProviderRegistry,
-        run_drivers: RunDriverRegistry,
-        continuations: RunContinuationRegistry,
-        prompt_policies: PromptPolicyRegistry,
-        turn_policies: TurnPolicyRegistry,
-        tool_policies: ToolPolicyRegistry,
-        skills: Iterable[PluginSkillPackage],
-        session_controllers: SessionControllerRegistry,
+        registries: CatalogProjectionTargets,
         owners: Mapping[str, ContributionOwnerRecord],
         dependencies: Mapping[str, tuple[str, ...]] | None = None,
         tool_groups: Sequence[CatalogToolGroup] = (),
@@ -167,23 +155,23 @@ class ExtensionCatalog:
         self._tool_groups = tuple(tool_groups)
         self._generations_by_plugin = {source.record.plugin_id: source for source in generations}
         self._dependencies = dict(dependencies or {})
-        self.tools = tools
-        self.observers = observers
-        self.request_providers = request_providers
-        self.commands = commands
-        self.compaction = compaction
-        self.providers = providers
-        self.run_drivers = run_drivers
-        self.continuations = continuations
-        self.prompt_policies = prompt_policies
-        self.turn_policies = turn_policies
-        self.tool_policies = tool_policies
-        self.session_controllers = session_controllers
+        self.tools = registries.tools
+        self.observers = registries.observers
+        self.request_providers = registries.request_providers
+        self.commands = registries.commands
+        self.compaction = registries.compaction_strategies
+        self.continuations = registries.continuation_policies
+        self.prompt_policies = registries.prompt_policies
+        self.turn_policies = registries.turn_policies
+        self.tool_policies = registries.tool_policies
+        self.session_controllers = registries.session_controllers
+        self.providers = registries.providers
+        self.run_drivers = registries.run_drivers
         self.catalog_id = new_id("cat")
         self.generations = tuple(
             source.record.model_copy(deep=True) for source in self._generation_sources
         )
-        self._skills = tuple(skills)
+        self._skills = tuple(registries.skills)
         self.owners = MappingProxyType(dict(owners))
         self._lease_count = 0
         self._lock = threading.Lock()
@@ -572,19 +560,7 @@ def build_extension_catalog(
     session_controllers.freeze()
     return ExtensionCatalog(
         generations=generations,
-        tools=tools,
-        observers=observers,
-        request_providers=request_providers,
-        commands=commands,
-        compaction=compaction,
-        providers=providers,
-        run_drivers=run_drivers,
-        continuations=continuations,
-        prompt_policies=prompt_policies,
-        turn_policies=turn_policies,
-        tool_policies=tool_policies,
-        session_controllers=session_controllers,
-        skills=skills,
+        registries=targets,
         owners=owners,
         dependencies=dependencies,
         tool_groups=tool_groups,

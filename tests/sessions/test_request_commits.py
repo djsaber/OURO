@@ -5,7 +5,7 @@ from contextlib import closing
 
 import pytest
 
-import ouro.sessions.backends.files.commits as file_commits
+import ouro.sessions.backends.commits as native_commits
 from ouro.core.context import ContextMetrics
 from ouro.core.context_selection import ContextSelection, MessageBoundary
 from ouro.core.context_snapshots import ModelRequestHeader, RequestManifestRecord
@@ -65,7 +65,7 @@ def test_request_run_and_selection_share_native_commit_and_recovery(prepared, mo
             raise OSError("injected request commit interruption")
 
         with monkeypatch.context() as patch:
-            patch.setattr(file_commits, "write_header", interrupt)
+            patch.setattr(native_commits, "write_header", interrupt)
             with pytest.raises(PersistenceError, match="injected"):
                 store.commit_session(proposal)
         directory = store.sessions_dir / session_id
@@ -107,7 +107,7 @@ def test_request_run_and_selection_share_native_commit_and_recovery(prepared, mo
 
 
 @pytest.mark.parametrize("damage", ["missing", "foreign", "purpose"])
-def test_terminal_commit_rejects_corrupt_latest_request(prepared, damage):
+def test_read_and_terminal_commit_reject_corrupt_latest_request(prepared, damage):
     store, run, proposal = prepared
     store.commit_session(proposal)
     session_id = run.session_id
@@ -127,6 +127,8 @@ def test_terminal_commit_rejects_corrupt_latest_request(prepared, damage):
                 "UPDATE request_headers SET payload = ?",
                 (proposal.request_header.model_copy(update=changed).model_dump_json(),),
             )
+    with pytest.raises(PersistenceError):
+        store.load_latest_request(session_id)
     with pytest.raises(PersistenceError):
         store.commit_session(
             SessionCommit(before=before, runs=(running.model_copy(update={"status": "completed"}),))
@@ -183,7 +185,7 @@ def test_response_message_and_request_header_share_commit(prepared, monkeypatch,
             raise OSError("response header failure")
 
         with monkeypatch.context() as patch:
-            patch.setattr(file_commits, "write_header", interrupt)
+            patch.setattr(native_commits, "write_header", interrupt)
             with pytest.raises(PersistenceError, match="response header failure"):
                 store.commit_session(response)
         with pytest.raises(SessionRecoveryRequiredError):

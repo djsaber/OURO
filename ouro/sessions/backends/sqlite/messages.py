@@ -15,7 +15,8 @@ from ouro.core.message_statistics import (
     message_call_keys,
     message_input_origin,
 )
-from ouro.core.messages import MessageRecord
+from ouro.core.messages import MessageFact, MessageRecord
+from ouro.core.persistence import decode_versioned_record_json
 
 HISTORY_INDEXES = """
 CREATE INDEX IF NOT EXISTS messages_context_delivery
@@ -191,3 +192,18 @@ def truncate_messages(connection: sqlite3.Connection, session_id: str, cut_row: 
             inputs=-count,
             automatic=-(automatic or 0),
         )
+
+
+def find_message_fact(
+    connection: sqlite3.Connection, session_id: str, message_id: str
+) -> MessageFact | None:
+    row = connection.execute(
+        "SELECT payload FROM messages WHERE session_id = ? AND message_id = ?",
+        (session_id, message_id),
+    ).fetchone()
+    if row is None:
+        return None
+    fact = decode_versioned_record_json(MessageFact, row[0], label=f"message {message_id}")
+    if fact.session_id != session_id or fact.message_id != message_id:
+        raise PersistenceError("message record belongs to another Session")
+    return fact

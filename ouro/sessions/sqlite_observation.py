@@ -4,13 +4,12 @@ from __future__ import annotations
 
 import sqlite3
 
-from ouro.core.base import VersionedOuroModel
-from ouro.core.compaction import CompactionRecord
 from ouro.core.inputs import InputState
 from ouro.core.persistence import decode_versioned_record_json
 from ouro.core.session_facts import SessionFactPage
 from ouro.core.session_observation import FactCursor
 from ouro.core.tool_batches import ToolCallState
+from ouro.sessions.sqlite_compactions import decode_compaction
 from ouro.sessions.sqlite_runs import decode_run
 
 OBSERVATION_SCHEMA = """
@@ -90,26 +89,28 @@ def read_changes(
         (*parameters, limit + 1),
     ).fetchall()
     selected = rows[:limit]
-    records: tuple[list, list, list, list] = ([], [], [], [])
-    types: dict[int, type[VersionedOuroModel]] = {
-        1: InputState,
-        2: ToolCallState,
-        3: CompactionRecord,
-    }
+    runs = []
+    inputs = []
+    calls = []
+    compactions = []
     for _, kind, identity, payload in selected:
         if kind == 0:
-            records[kind].append(decode_run(payload, session_id, identity))
-            continue
-        records[kind].append(
-            decode_versioned_record_json(types[kind], payload, label="observed fact")
-        )
+            runs.append(decode_run(payload, session_id, identity))
+        elif kind == 1:
+            inputs.append(decode_versioned_record_json(InputState, payload, label="observed fact"))
+        elif kind == 2:
+            calls.append(
+                decode_versioned_record_json(ToolCallState, payload, label="observed fact")
+            )
+        else:
+            compactions.append(decode_compaction(payload, session_id, identity))
     last = selected[-1] if len(rows) > limit else None
     return SessionFactPage.model_construct(
         revision=through_revision,
-        runs=tuple(records[0]),
-        inputs=tuple(records[1]),
-        calls=tuple(records[2]),
-        compactions=tuple(records[3]),
+        runs=tuple(runs),
+        inputs=tuple(inputs),
+        calls=tuple(calls),
+        compactions=tuple(compactions),
         next_cursor=(
             FactCursor(revision=last[0], kind=last[1], identity=last[2]) if last else None
         ),

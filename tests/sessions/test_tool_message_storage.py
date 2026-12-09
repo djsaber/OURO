@@ -7,6 +7,7 @@ from dataclasses import replace
 
 import pytest
 
+import ouro.sessions.backends.commits as native_commits
 from ouro.application.events import RuntimeEventRecorder
 from ouro.application.runs.lifecycle import RunLifecycle
 from ouro.application.runs.tool_batches import load_batch_call, load_tool_batch
@@ -477,9 +478,7 @@ def test_native_frame_failure_never_exposes_partial_history_or_driver_ready(stor
     identity = batch.head().identity(run.run_id, batch.calls[0].request.id)
     reached = []
     if isinstance(store, LocalSessionStore):
-        import ouro.sessions.backends.files.commits as file_commits
-
-        write_state = file_commits.write_call_state
+        write_state = native_commits.write_call_state
 
         def interrupt(connection, state, *, revision):
             write_state(connection, state, revision=revision)
@@ -488,7 +487,7 @@ def test_native_frame_failure_never_exposes_partial_history_or_driver_ready(stor
                 raise OSError("interrupted after one published Call state")
 
         with monkeypatch.context() as patch:
-            patch.setattr(file_commits, "write_call_state", interrupt)
+            patch.setattr(native_commits, "write_call_state", interrupt)
             with pytest.raises(PersistenceError):
                 lifecycle.publish_tool_batch(session=session, run=run, batch=batch)
         assert reached == [True]

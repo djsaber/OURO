@@ -79,7 +79,8 @@ SessionService 从当前历史代次选择可继续的 Run 或待消费输入。
 Run 恢复与终态结算由对应流程在持久边界调用 Agent 服务。
 
 `sessions/snapshots.py` 在内存中准备会话头、消息顺序、Harness 检查点以及输入与工具事实。
-两个后端通过 `sessions/backends/records.py` 写入共用的事实表。Files 在暂存目录完成写入后发布，SQLite 在单个事务内发布。两个后端各自处理资源流和已有资源。
+`sessions/backends/records.py` 组装原生会话快照，写入快照共用的事实表。创建快照时，Files 在暂存目录完成写入后发布，SQLite 在单个事务内发布。
+处理 `SessionCommit` 时，`sessions/backends/commits.py` 加载裁决所需的事实，调用 `core/session_commits.py`，再将裁决写入两种后端共用的表。涉及历史文件的写入由 Files 通过提交日志恢复，SQLite 将消息、请求正文和事实写入同一事务。
 读取检查点时，应用通过 `SessionHarnessReader` 在一次一致读中取得会话及其引用的 Harness。Files 与 SQLite 均提供这对记录，跨记录写入通过 `SessionCommit` 原子提交。
 
 Runtime 通过 `RuntimeExtensions` 获取当前能力，通过 `RuntimeCapabilities` 持有一次决策的租约。
@@ -157,7 +158,8 @@ Controller 或 Textual；提交取消时保护已有保存任务，关闭时等�
 | `plugins/configuration/` | 配置 schema、凭据绑定校验与配置值转换 |
 | `plugins/models.py`、`application/plugins/configuration.py` | 安装记录持有配置修订，配置用例负责预览、应用和报告冲突 |
 
-`inprocess/loading.py` 负责私有模块加载。`worker/adapters.py` 注册会话回调时，从 `worker/codec.py` 选定该调用的请求编码和结果解码函数。路径校验与错误定义位于
+`inprocess/callback_inputs.py` 按 SDK 参数类型选取回调字段，`plugins/harness_calls.py` 在调用时绑定会话状态视图。
+`worker/adapters.py` 注册会话回调时绑定 RPC 方法及其请求编码和结果解码函数。`worker/codec.py` 只编码 worker 协议公开的字段。路径校验与错误定义位于
 `installation/paths.py`，包校验和 MCP 声明处理共用它。`contributions/inventory.py` 保留显式、
 封闭的贡献类型清单与注册顺序。每项登记该类型使用的准备、投影、协议或资源适配器。系统提示和上下文观察按种类保存已准备的提供方，由同一登记选择目标注册表和提取发布身份。动态工具组保留独立的修订和调用 gate，后台服务保留启停与 owner 交接。Skill 由资源加载器准备，目录发布时按 `SKILL.md` 位置合并，同名包可各占一项。
 
