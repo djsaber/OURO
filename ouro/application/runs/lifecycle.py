@@ -1410,16 +1410,9 @@ class RunLifecycle:
                 events=events,
             )
             if control_message is not None:
-                assert draft is not None and control_message.tool_result is not None
-                active_ids = {item.activation_id for item in draft.state.controls.activations}
-                released = tuple(
-                    item.activation_id
-                    for item in current.controls.activations
-                    if item.activation_id not in active_ids
-                )
+                assert control_message.tool_result is not None
                 control_commit = self.session_controls.commit(
                     request,
-                    released_activation_ids=released,
                     resolving_tool_call_id=control_message.tool_result.tool_call_id,
                 )
                 committed_events = control_commit.events

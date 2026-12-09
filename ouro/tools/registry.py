@@ -38,12 +38,7 @@ class ToolRegistry:
 
         self._require_mutable()
         previous = set(previous_names)
-        additions = list(tools)
-        addition_names = [tool.definition.name for tool in additions]
-        if len(addition_names) != len(set(addition_names)):
-            raise ValueError("replacement contains duplicate tool names")
-        for tool in additions:
-            _validate_tool(tool)
+        additions = _admit_tools(tools)
 
         updated = dict(self._tools)
         owners = dict(self._owners)
@@ -61,12 +56,7 @@ class ToolRegistry:
         """Atomically replace every tool owned by one extension generation."""
 
         self._require_mutable()
-        additions = list(tools)
-        names = [tool.definition.name for tool in additions]
-        if len(names) != len(set(names)):
-            raise ValueError("replacement contains duplicate tool names")
-        for tool in additions:
-            _validate_tool(tool)
+        additions = _admit_tools(tools)
         updated = {
             name: tool for name, tool in self._tools.items() if self._owners.get(name) != owner
         }
@@ -82,6 +72,37 @@ class ToolRegistry:
             owners[name] = owner
         self._publish(updated, owners)
 
+    def _include_registered(
+        self,
+        owner: str,
+        source: ToolRegistry,
+        bind: Callable[[Tool], Tool],
+    ) -> None:
+        """Mount admitted tools with Host-owned invocation gates in a fresh catalog."""
+        self._require_mutable()
+        updated = dict(self._tools)
+        owners = dict(self._owners)
+        for name, tool in source._tools.items():
+            if name in updated:
+                raise ValueError(
+                    f"tool already registered: {name} (owner: {owners.get(name, 'builtin')})"
+                )
+            updated[name] = bind(tool)
+            owners[name] = owner
+        self._publish(updated, owners)
+
+    def identities(self) -> tuple[str, ...]:
+        return tuple(tool.definition.identity for tool in self._tools.values())
+
+    def fork(self) -> ToolRegistry:
+        """Borrow this structural revision. Each writer publishes new maps."""
+        with self._snapshot_lock:
+            registry = ToolRegistry()
+            registry._tools, registry._owners = self._tools, self._owners
+            registry._revision = self._revision
+            registry._active_controller_ids = self._active_controller_ids
+            return registry
+
     def unregister_owner(self, owner: str) -> None:
         self.replace_owner(owner, ())
 
@@ -90,11 +111,16 @@ class ToolRegistry:
 
     def snapshot_with_revision(self) -> tuple[int, tuple[dict[str, Tool], dict[str, str]]]:
         with self._snapshot_lock:
-            return self._revision, (dict(self._tools), dict(self._owners))
+            return self._revision, (
+                {name: _copy_tool(tool) for name, tool in self._tools.items()},
+                dict(self._owners),
+            )
 
     def restore(self, snapshot: tuple[dict[str, Tool], dict[str, str]]) -> None:
         self._require_mutable()
-        self._publish(dict(snapshot[0]), dict(snapshot[1]))
+        self._publish(
+            {name: _copy_tool(tool) for name, tool in snapshot[0].items()}, dict(snapshot[1])
+        )
 
     def _publish(self, tools: dict[str, Tool], owners: dict[str, str]) -> None:
         with self._snapshot_lock:
@@ -112,10 +138,14 @@ class ToolRegistry:
             raise KeyError(f"unknown tool: {name}") from exc
         if not self._is_visible(tool):
             raise KeyError(f"inactive tool: {name}")
-        return tool
+        return _copy_tool(tool)
+
+    def _borrow_definitions(self) -> list[ToolDefinition]:
+        """Read Host-owned definitions for native projection within the selected revision."""
+        return [tool.definition for tool in self._visible_tools()]
 
     def definitions(self) -> list[ToolDefinition]:
-        return [tool.definition for tool in self._visible_tools()]
+        return [tool.definition.model_copy(deep=True) for tool in self._visible_tools()]
 
     def names(self) -> list[str]:
         return sorted(tool.definition.name for tool in self._visible_tools())
@@ -137,11 +167,22 @@ class ToolRegistry:
         return self._owners.get(name)
 
     def scoped(self, active_controller_ids: Callable[[], set[str]]) -> ToolRegistry:
-        scoped = ToolRegistry()
-        scoped.restore((self._tools, self._owners))
+        scoped = self.fork()
         scoped._active_controller_ids = active_controller_ids
         scoped.freeze()
         return scoped
+
+    def for_request(self, names: tuple[str, ...] | None) -> ToolRegistry:
+        """Keep the offered names fixed while continuing to honor live controller revocation."""
+        visible = [tool.definition.name for tool in self._visible_tools()]
+        if names is None:
+            if self._frozen and len(visible) == len(self._tools):
+                return self
+            return self.selected(visible)
+        requested = set(names)
+        if missing := requested.difference(visible):
+            raise ValueError(f"requested tools are unavailable: {sorted(missing)}")
+        return self.selected(name for name in visible if name in requested)
 
     def selected(self, names: Iterable[str]) -> ToolRegistry:
         """Freeze an exact name subset without changing the owning registry."""
@@ -180,6 +221,20 @@ class ToolRegistry:
             or self._active_controller_ids is None
             or controller_id in self._active_controller_ids()
         )
+
+
+def _copy_tool(tool: Tool) -> Tool:
+    """Own the definition while borrowing the original execution handlers."""
+    return tool.model_copy(update={"definition": tool.definition.model_copy(deep=True)})
+
+
+def _admit_tools(tools: Iterable[Tool]) -> list[Tool]:
+    additions = [_copy_tool(tool) for tool in tools]
+    if len({tool.definition.name for tool in additions}) != len(additions):
+        raise ValueError("replacement contains duplicate tool names")
+    for tool in additions:
+        _validate_tool(tool)
+    return additions
 
 
 def _validate_tool(tool: Tool) -> None:

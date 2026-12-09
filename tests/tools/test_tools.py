@@ -69,6 +69,43 @@ def test_scoped_registry_reads_one_fresh_controller_snapshot_per_listing() -> No
     assert calls == previous_calls
 
 
+@pytest.mark.parametrize("owner", [None, "extension"])
+def test_published_tool_keeps_its_nested_definition_until_replaced(owner):
+    tool = Tool(
+        definition=ToolDefinition(
+            name="describe",
+            description="describe",
+            parameters_schema={"type": "object", "properties": {"x": {"description": "one"}}},
+        ),
+        handler=lambda invocation, context: None,
+    )
+    registry = ToolRegistry()
+    if owner:
+        registry.replace_owner(owner, [tool])
+    else:
+        registry.register(tool)
+    selected = registry.selected(["describe"])
+    for definition in (
+        tool.definition,
+        registry.get("describe").definition,
+        registry.snapshot()[0]["describe"].definition,
+        registry.definitions()[0],
+    ):
+        definition.parameters_schema["properties"]["x"]["description"] = "two"
+    if owner:
+        registry.replace_owner(owner, [tool])
+    else:
+        registry.replace(["describe"], [tool])
+    assert (
+        selected.get("describe").definition.parameters_schema["properties"]["x"]["description"]
+        == "one"
+    )
+    assert (
+        registry.get("describe").definition.parameters_schema["properties"]["x"]["description"]
+        == "two"
+    )
+
+
 def test_terminal_tool_result_without_start_has_zero_duration() -> None:
     ended_at = utc_now()
 

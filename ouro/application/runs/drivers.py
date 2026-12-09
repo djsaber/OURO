@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from typing import Never
 
 from pydantic import JsonValue
 
+from ouro.application.models.requests import RunModelResult
 from ouro.application.runs.lifecycle import RunLifecycle
 from ouro.core.base import new_id
 from ouro.core.callbacks import run_blocking
@@ -19,7 +20,6 @@ from ouro.core.model_requests import (
     ModelRequestBlocked,
     ModelRequestFailed,
     RunModelRequest,
-    RunModelRequester,
 )
 from ouro.core.redaction import redact_text
 from ouro.core.results import RunResult
@@ -39,10 +39,10 @@ from ouro.core.tool_requests import (
     DriverToolBatchRequest,
     DriverToolBatchRequester,
     ModelToolBatchRequest,
-    ModelToolBatchRequester,
     ToolBatchHandlingResult,
 )
 from ouro.core.tools import ToolCallRequest
+from ouro.tools.registry import ToolRegistry
 
 
 class _DriverHalted(Exception):
@@ -58,8 +58,10 @@ class NativeRunDriverContext:
         session: SessionRecord,
         run: RunRecord,
         abort_signal: AbortSignal,
-        request_model: RunModelRequester,
-        request_tools: ModelToolBatchRequester,
+        request_model: Callable[[RunModelRequest], Awaitable[RunModelResult]],
+        request_tools: Callable[
+            [ModelToolBatchRequest, ToolRegistry], Awaitable[ToolBatchHandlingResult]
+        ],
         request_driver_tools: DriverToolBatchRequester,
         runs: RunLifecycle,
         workspace: str | None = None,
@@ -74,7 +76,7 @@ class NativeRunDriverContext:
         self._operation_idle = asyncio.Event()
         self._operation_idle.set()
         self._operation_task: asyncio.Task[object] | None = None
-        self._response: tuple[str, ModelExecutionResult] | None = None
+        self._response: tuple[str, ModelExecutionResult, ToolRegistry] | None = None
         self.turn_id: str | None = None
         self.final_text = ""
         self.suspended = False
@@ -120,11 +122,11 @@ class NativeRunDriverContext:
     ) -> DriverModelResponse:
         async with self._operation():
             await self._release_response()
-            response = await self._generate_response(prompt=prompt, tools=tools)
+            response, selection = await self._generate_response(prompt=prompt, tools=tools)
             turn_id = self.turn_id
             assert turn_id is not None
             response_id = new_id("response")
-            self._response = (response_id, response)
+            self._response = (response_id, response, selection)
             if not response.tool_calls:
                 await run_blocking(
                     self._runs.append_assistant_message,
@@ -145,7 +147,7 @@ class NativeRunDriverContext:
 
     async def _generate_response(
         self, *, prompt: str, tools: tuple[str, ...] | None
-    ) -> ModelExecutionResult:
+    ) -> tuple[ModelExecutionResult, ToolRegistry]:
         if self.is_aborted:
             raise asyncio.CancelledError
         turn_id = new_id("turn")
@@ -184,7 +186,8 @@ class NativeRunDriverContext:
             raise ModelOutputRejected(failure.code, failure.error)
         if response.error:
             await self.fail(response.error, response=response)
-        return response
+        assert result.tools is not None
+        return response, result.tools
 
     async def _release_response(self) -> None:
         if self._response is not None and self._response[1].tool_calls:
@@ -205,7 +208,7 @@ class NativeRunDriverContext:
             ):
                 raise ValueError("model response handle is unavailable or already consumed")
             durable = DriverCheckpoint(batch_id=new_id("batch"), payload=checkpoint)
-            _, response = self._response
+            _, response, selection = self._response
             self._response = None
             assert self.turn_id is not None
             result = await self._request_tools(
@@ -215,7 +218,8 @@ class NativeRunDriverContext:
                     turn_id=self.turn_id,
                     abort_signal=self.signal,
                     checkpoint=durable,
-                )
+                ),
+                selection,
             )
             return await self._accept_tool_result(result)
 

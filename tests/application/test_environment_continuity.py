@@ -10,6 +10,7 @@ from ouro.application.runs.tool_batches import load_tool_batch
 from ouro.application.runtime.service import RuntimeService
 from ouro.application.session_controls import SessionControlCoordinator
 from ouro.core.adapter import RuntimeAdapter
+from ouro.core.context import ContextBuilder
 from ouro.core.errors import PromptRejectedError
 from ouro.core.prompt_policies import (
     PromptPolicyDecision,
@@ -507,8 +508,9 @@ async def test_accepted_queue_survives_current_policy_rejection(store):
         ] == ["first"]
 
 
-async def test_newly_active_tool_policy_receives_current_harness_at_preflight(store):
-    controller = SessionController(
+@pytest.fixture
+def guard_controller():
+    return SessionController(
         controller_id="guard",
         description="Restrict tool execution",
         claims=(SessionControlClaim(domain="example.guard"),),
@@ -519,6 +521,111 @@ async def test_newly_active_tool_policy_receives_current_harness_at_preflight(st
         generation_id="generation",
         execution_contract_hash="contract",
     )
+
+
+async def test_context_builder_can_edit_request_tools_without_changing_the_registry(store):
+    class Builder(ContextBuilder):
+        def build(self, *, tools, **kwargs):
+            tools[0].parameters_schema["description"] = "request only"
+            return super().build(tools=tools, **kwargs)
+
+    registry = ToolRegistry()
+    registry.register(tool(lambda invocation, context: "ok"))
+    async with RuntimeService(
+        store=store,
+        tools=registry,
+        context_builder=Builder(),
+        adapter=RuntimeAdapter(FauxProvider(), ModelMetadata(model_id="test", provider_id="test")),
+    ) as runtime:
+        result = await runtime.run("prepare a request")
+        assert result.run.status == "completed", result.run.error
+        sent = store.load_latest_context(result.session.session_id).provider_context.tools
+        assert sent[0]["parameters_schema"]["description"] == "request only"
+        assert registry.get("action").definition.parameters_schema == {"type": "object"}
+
+
+@pytest.mark.parametrize("transition", ["acquire", "release"])
+async def test_control_change_during_generation_cannot_expand_this_requests_tools(
+    store, guard_controller, transition
+):
+    controllers = SessionControllerRegistry()
+    controllers.replace_owner("guard", (guard_controller,))
+    seen, executed = [], []
+
+    async def change_control(action):
+        await SessionControlCoordinator(store).apply(
+            AttributedSessionControlTransition(
+                action=action,
+                controller_id=guard_controller.controller_id,
+                plugin_id=guard_controller.plugin_id,
+                generation_id=guard_controller.generation_id,
+                execution_contract_hash=guard_controller.execution_contract_hash,
+            ),
+            session_id=session.session_id,
+            controllers=controllers,
+        )
+
+    class Provider:
+        provider_id = "test"
+
+        async def stream(self, *, tools, **kwargs):
+            seen.append([item["name"] for item in tools])
+            if len(seen) == 1:
+                await change_control(transition)
+            if len(seen) <= 2:
+                for event in request(call_id=f"action_{len(seen)}"):
+                    yield event
+            else:
+                yield ProviderStreamEvent(type="text_delta", text="finished")
+                yield ProviderStreamEvent(type="done")
+
+    def execute(invocation, context):
+        executed.append(invocation.tool_call_id)
+        return ToolResult(tool_call_id=invocation.tool_call_id, tool_name="action", content="done")
+
+    operation = tool(execute)
+    policies = ToolPolicyRegistry()
+    if transition == "acquire":
+        operation.definition.active_when_controller_id = guard_controller.canonical_id
+    else:
+        policies.replace_owner(
+            "guard",
+            (
+                ToolPolicyRegistration(
+                    plugin_id=guard_controller.plugin_id,
+                    policy_id="guard",
+                    active_when_controller_id=guard_controller.canonical_id,
+                    handler=lambda call: ToolPolicyDecision(action="deny", reason="restricted"),
+                ),
+            ),
+        )
+    async with RuntimeService(
+        store=store,
+        tools=ToolRegistry(),
+        adapter=RuntimeAdapter(Provider(), ModelMetadata(model_id="test", provider_id="test")),
+    ) as runtime:
+        catalogs = CurrentCatalog(runtime, [])
+        catalogs.publish([operation], controllers=controllers, tool_policies=policies)
+        runtime.bind_extensions(catalog=catalogs)
+        session = runtime.create_session()
+        if transition == "release":
+            await change_control("acquire")
+        result = await runtime.run("try the operation twice", session_id=session.session_id)
+        assert result.run.status == "completed", result.run.error
+        assert seen == [[] if transition == "acquire" else ["action"], ["action"], ["action"]]
+        results = [
+            m.tool_result
+            for m in store.load_session(result.session.session_id).messages
+            if m.tool_result
+        ]
+        assert [item.is_error for item in results] == [True, False]
+        assert executed == ["action_2"]
+
+
+async def test_newly_active_tool_policy_receives_current_harness_at_preflight(
+    store, guard_controller
+):
+    controller = guard_controller
     controllers = SessionControllerRegistry()
     controllers.replace_owner("guard", (controller,))
     observed = []

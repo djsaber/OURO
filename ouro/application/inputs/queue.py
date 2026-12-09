@@ -19,7 +19,11 @@ from ouro.core.messages import MessageRecord, SkillActivationContent
 from ouro.core.run_drivers import RunDriverBinding
 from ouro.core.run_transitions import plan_run_transition
 from ouro.core.session_commits import SessionCommit, SessionCommitConflict, SessionCommitResult
-from ouro.core.session_controls import AttributedSessionInputBatch, HostSessionInput
+from ouro.core.session_controls import (
+    AttributedSessionInputBatch,
+    HostSessionInput,
+    SessionControlActivation,
+)
 from ouro.core.session_ports import PendingInputReader, RuntimeSessionSnapshot, SessionRepository
 from ouro.core.state import RunRecord, SessionRecord
 
@@ -166,20 +170,22 @@ class PendingInputs:
             )
         )
 
-    def owned_by_control(
+    def owned_by_controls(
         self,
         session: SessionRecord,
-        *,
-        controller_id: str,
-        activation_id: str,
-    ) -> tuple[str, ...]:
-        return tuple(
-            identity
-            for identity in session.pending_input_ids
-            if (state := self._pending_state(session, identity)).session_control_controller_id
-            == controller_id
-            and state.session_control_activation_id == activation_id
-        )
+        released: tuple[SessionControlActivation, ...],
+    ) -> dict[str, list[str]]:
+        owners = {(item.controller_id, item.activation_id) for item in released}
+        queued: dict[str, list[str]] = {}
+        for identity in session.pending_input_ids:
+            state = self._pending_state(session, identity)
+            activation = state.session_control_activation_id
+            if (
+                activation is not None
+                and (state.session_control_controller_id, activation) in owners
+            ):
+                queued.setdefault(activation, []).append(identity)
+        return queued
 
 
 class QueuedInputQueue(PendingInputs):

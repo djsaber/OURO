@@ -105,7 +105,7 @@ class RuntimeRegistries:
 @dataclass
 class RunResources:
     snapshot: RuntimeCapabilities | None = None
-    host_tools: ToolRegistry | None = None
+    scoped_tools: ToolRegistry | None = None
     controller_ids: frozenset[str] = frozenset()
     agent_catalog: AgentCatalogSnapshot | None = None
     agent_tools: ToolRegistry | None = None
@@ -123,7 +123,8 @@ class RunResources:
         """Own the decision lease or a frozen host tool view until the next binding."""
         previous = self.snapshot
         self.snapshot = snapshot
-        self.host_tools = host_tools.scoped(active_controllers) if snapshot is None else None
+        registry = snapshot.tools if snapshot is not None else host_tools
+        self.scoped_tools = registry.scoped(active_controllers)
         self.tool_calls = None
         if previous is not None:
             previous.close()
@@ -144,22 +145,15 @@ class RunResources:
             else None
         )
 
-    def select_tools(
-        self,
-        host_tools: ToolRegistry,
-        active_controller_ids: Callable[[], set[str]],
-    ) -> ToolRegistry:
+    def select_tools(self) -> ToolRegistry:
         """Apply this Run's controller scope, delegation ceiling and Agent controls."""
-        if self.snapshot is not None:
-            registry = self.snapshot.tools
-        else:
-            registry = self.host_tools if self.host_tools is not None else host_tools
-        scoped = registry.scoped(active_controller_ids)
+        scoped = self.scoped_tools
+        assert scoped is not None
         ceiling = self.tool_ceiling
         if ceiling is not None:
             permitted = (
                 definition.name
-                for definition in scoped.definitions()
+                for definition in scoped._borrow_definitions()
                 if definition.name in ceiling
                 and ceiling[definition.name].permits(
                     AgentDefinitionService.tool_reference(scoped, definition)

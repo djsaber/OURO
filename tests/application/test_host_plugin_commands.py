@@ -353,7 +353,7 @@ async def test_stop_revokes_continuation_at_the_execution_commit(system, monkeyp
             assert release.wait(5)
         return start(**kwargs)
 
-    start_queued = system.runtime._start_queued_run
+    start_queued = system.runtime.run_start.start_queued
 
     def delayed_queued_start(**kwargs):
         entered.set()
@@ -361,7 +361,7 @@ async def test_stop_revokes_continuation_at_the_execution_commit(system, monkeyp
         return start_queued(**kwargs)
 
     monkeypatch.setattr(system.runtime.run_lifecycle, "start", delayed_start)
-    monkeypatch.setattr(system.runtime, "_start_queued_run", delayed_queued_start)
+    monkeypatch.setattr(system.runtime.run_start, "start_queued", delayed_queued_start)
 
     async def consume():
         return [result async for result in consume_plugin_command(system.runtime, submission)]

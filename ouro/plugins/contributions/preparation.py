@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from typing import Any
+from typing import Any, cast
 
 from ouro.core.plugin_contracts import PluginSkillPackage
+from ouro.core.request_providers import RequestProviderRegistration
 from ouro.plugins.contributions.models import (
     ContributionOwner,
     PluginContributions,
@@ -35,17 +36,26 @@ def prepare_contributions(
         discovered_tools=discovered_tools,
     )
     items: dict[str, Any] = {}
+    request_providers: dict[str, tuple[RequestProviderRegistration, ...]] = {}
     optional: set[str] = set()
     for family in contribution_type_adapters():
         if family.preparation is None:
             continue
-        items[family.kind] = family.preparation(context)
+        registrations = family.preparation(context)
+        if family.request_registry is None:
+            items[family.kind] = registrations
+        else:
+            request_providers[family.kind] = cast(
+                tuple[RequestProviderRegistration, ...], registrations
+            )
         optional.update(
             f"{owner.plugin_id}/{family.kind}/{declaration.id}"
             for declaration in getattr(manifest.contributes, family.kind)
             if declaration.optional
         )
-    prepared = PreparedContributionSet(owner=owner, mcp_server_ids=mcp_server_ids, **items)
+    prepared = PreparedContributionSet(
+        owner=owner, mcp_server_ids=mcp_server_ids, request_providers=request_providers, **items
+    )
     if optional:
         optional.difference_update(prepared.identities())
         reasons = tuple(sorted(name.split("/", 1)[1] for name in optional))

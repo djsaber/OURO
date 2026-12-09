@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from threading import get_ident
 
 import pytest
 
+from ouro.application.plugins.commands import execute_plugin_command
+from ouro.application.runs.tool_batches import load_tool_batch
 from ouro.application.session_controls import (
     SessionControlConflictError,
     SessionControlCoordinator,
@@ -18,10 +21,15 @@ from ouro.core.session_controller_registry import (
 from ouro.core.session_controls import (
     AttributedSessionControlTransition,
     SessionControlClaim,
+    SessionControlTransitionRequest,
 )
-from ouro.core.state import SessionRecord
+from ouro.core.state import RunRecord, SessionRecord
+from ouro.core.tool_batches import ToolBatchCall, ToolCallBatchRecord
+from ouro.core.tools import ToolCallRequest, ToolInputRequest, ToolInvocation
+from ouro.plugins.registry import PluginCommand, PluginCommandRegistry, PluginCommandResult
 from ouro.sessions.backends.files.store import LocalSessionStore
 from ouro.sessions.backends.sqlite.store import SQLiteSessionStore
+from tests.tool_batches import persist_tool_batch
 
 _CONTRACT = "c" * 64
 
@@ -480,3 +488,114 @@ async def test_replace_cannot_take_over_another_plugin_activation(tmp_path) -> N
             session_id=session.session_id,
             controllers=registry,
         )
+
+
+@pytest.mark.parametrize("backend", ["files", "sqlite"])
+@pytest.mark.parametrize("activation_order", ["ab", "ba"])
+@pytest.mark.parametrize("release_order", ["ab", "ba"])
+async def test_command_releases_both_parked_questions(
+    tmp_path, backend, activation_order, release_order, monkeypatch
+):
+    store = _store(tmp_path, backend)
+    session = SessionRecord()
+    run = RunRecord(session_id=session.session_id, status="waiting_user")
+    session.active_run_id = run.run_id
+    session.status = "waiting_user"
+    store.create_session(session)
+    plugin = "dev.example.questions"
+    coordinator = SessionControlCoordinator(store)
+    controllers = SessionControllerRegistry()
+    controllers.replace_owner(
+        plugin,
+        tuple(
+            replace(_controller(plugin, name, f"{plugin}.{name}", []), generation_id="generation")
+            for name in activation_order
+        ),
+    )
+    calls = []
+    for name in activation_order:
+        result = await coordinator.apply(
+            _transition(plugin, "generation", name, "acquire"),
+            session_id=session.session_id,
+            controllers=controllers,
+        )
+        activation = result.activation
+        calls.append(
+            ToolBatchCall(
+                request=ToolCallRequest(id=name, name="Question"),
+                status="waiting_user",
+                input_request=ToolInputRequest(data=name),
+                invocation=ToolInvocation(
+                    session_id=session.session_id,
+                    run_id=run.run_id,
+                    turn_id="turn",
+                    tool_call_id=name,
+                    tool_name="Question",
+                    interaction_controller_id=activation.controller_id,
+                    interaction_activation_id=activation.activation_id,
+                ),
+            )
+        )
+    persist_tool_batch(
+        store,
+        run,
+        ToolCallBatchRecord(
+            turn_id="turn", assistant_message_id="msg", phase="awaiting_interaction", calls=calls
+        ),
+    )
+    commands = PluginCommandRegistry()
+    commands.register(
+        PluginCommand(
+            name="release",
+            plugin_id=plugin,
+            generation_id="generation",
+            execution_contract_hash=_CONTRACT,
+            handler=lambda request: PluginCommandResult(
+                command_id=request.command_id,
+                session_control_transitions=[
+                    SessionControlTransitionRequest(action="release", controller_id=name)
+                    for name in release_order
+                ],
+            ),
+        )
+    )
+    events = []
+    commit = store.commit_session
+
+    def capture_events(request):
+        committed = commit(request)
+        events.extend(committed.events)
+        return committed
+
+    monkeypatch.setattr(store, "commit_session", capture_events)
+    result = await execute_plugin_command(
+        commands=commands,
+        controllers=controllers,
+        store=store,
+        command_id=f"{plugin}:release",
+        argument="",
+        session_id=session.session_id,
+        workspace=None,
+    )
+    receipts = result.data["session_controls"]
+    assert len(receipts) == 2
+    assert all(
+        item["changed"] and item["data"]["cancelled_run_id"] == run.run_id for item in receipts
+    )
+    session = store.load_session_record(session.session_id)
+    assert (
+        not session.controls.activations
+        and session.status == "idle"
+        and session.active_run_id is None
+    )
+    run = store.load_run(session.session_id, run.run_id)
+    batch = load_tool_batch(store, run)
+    assert run.status == batch.phase == "aborted"
+    for original, cancelled in zip(calls, batch.calls, strict=True):
+        assert cancelled.status == "aborted"
+        assert cancelled.result.structured == {
+            "error_type": "SessionControlReleased",
+            "controller_id": original.invocation.interaction_controller_id,
+            "activation_id": original.invocation.interaction_activation_id,
+        }
+    assert sum(event.event_type == "run_aborted" for event in events) == 1

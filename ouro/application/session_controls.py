@@ -158,7 +158,6 @@ class SessionControlCoordinator:
         )
         committed = await self.commit_async(
             request,
-            released_activation_ids=tuple(result.released_activation_ids),
             resolving_tool_call_id=resolving_tool_call_id,
         )
         return self.with_cancellations(result, committed)
@@ -309,7 +308,6 @@ class SessionControlCoordinator:
         request: SessionCommit,
         *,
         command_batches: tuple[tuple[QueuedInput, ...], ...] = (),
-        released_activation_ids: tuple[str, ...] = (),
         resolving_tool_call_id: str | None = None,
         stop_run_reason: str | None = None,
     ) -> SessionControlCommitOutcome:
@@ -331,42 +329,48 @@ class SessionControlCoordinator:
             cancellations = []
             stopped_run_id = None
             input_changes = {change.input_id: change for change in request.input_changes}
-            for activation in request.before.controls.activations:
-                if activation.activation_id not in released_activation_ids:
-                    continue
-                after, cancelled_run, cancelled_facts, cancelled_states = self._cancel_pending(
-                    after,
-                    activation,
-                    exclude_tool_call_id=resolving_tool_call_id,
-                )
-                tool_calls.extend(cancelled_facts.calls)
-                tool_starts.extend(cancelled_facts.starts)
-                tool_outcomes.extend(cancelled_facts.outcomes)
-                call_states.extend(cancelled_states)
-                if cancelled_run is not None and cancelled_run.status == "running":
-                    # The executing owner still has handlers to settle. Route this
-                    # release through the same durable stop as an explicit abort.
-                    stop_run_reason = stop_run_reason or "session_control_released"
-                elif cancelled_run is not None:
-                    runs = [run for run in runs if run.run_id != cancelled_run.run_id]
-                    runs.append(cancelled_run)
-                    events.append(
-                        EventRecord(
-                            session_id=after.session_id,
-                            run_id=cancelled_run.run_id,
-                            event_type="run_aborted",
-                            payload={"reason": "session_control_released"},
-                        )
+            final_controls = next(
+                (
+                    step.harness.controls
+                    for step in reversed(request.steps)
+                    if step.harness is not None
+                ),
+                request.before.controls,
+            )
+            released = final_controls.released_from(request.before.controls)
+            after, cancelled_run, matched, cancelled_facts, cancelled_states = self._cancel_pending(
+                after, released, exclude_tool_call_id=resolving_tool_call_id
+            )
+            tool_calls.extend(cancelled_facts.calls)
+            tool_starts.extend(cancelled_facts.starts)
+            tool_outcomes.extend(cancelled_facts.outcomes)
+            call_states.extend(cancelled_states)
+            if cancelled_run is not None and cancelled_run.status == "running":
+                # The executing owner still has handlers to settle. Route this
+                # release through the same durable stop as an explicit abort.
+                stop_run_reason = stop_run_reason or "session_control_released"
+            elif cancelled_run is not None:
+                runs = [run for run in runs if run.run_id != cancelled_run.run_id]
+                runs.append(cancelled_run)
+                events.append(
+                    EventRecord(
+                        session_id=after.session_id,
+                        run_id=cancelled_run.run_id,
+                        event_type="run_aborted",
+                        payload={"reason": "session_control_released"},
                     )
-                queue_ids = PendingInputs(self.store).owned_by_control(
-                    after,
-                    controller_id=activation.controller_id,
-                    activation_id=activation.activation_id,
                 )
+            queued = (
+                PendingInputs(self.store).owned_by_controls(after, released) if released else {}
+            )
+            for activation in released:
+                queue_ids = tuple(queued.get(activation.activation_id, ()))
                 cancellations.append(
                     SessionControlCancellation(
                         activation_id=activation.activation_id,
-                        run_id=cancelled_run.run_id if cancelled_run else None,
+                        run_id=cancelled_run.run_id
+                        if cancelled_run and activation.activation_id in matched
+                        else None,
                         queue_ids=queue_ids,
                     )
                 )
@@ -446,7 +450,6 @@ class SessionControlCoordinator:
         request: SessionCommit,
         *,
         command_batches: tuple[tuple[QueuedInput, ...], ...] = (),
-        released_activation_ids: tuple[str, ...] = (),
         resolving_tool_call_id: str | None = None,
         stop_run_reason: str | None = None,
     ) -> SessionControlCommitOutcome:
@@ -456,7 +459,6 @@ class SessionControlCoordinator:
                 self.commit,
                 request,
                 command_batches=command_batches,
-                released_activation_ids=released_activation_ids,
                 resolving_tool_call_id=resolving_tool_call_id,
                 stop_run_reason=stop_run_reason,
             )
@@ -527,7 +529,6 @@ class SessionControlCoordinator:
                     ),
                     events=(event,),
                 ),
-                released_activation_ids=(activation_id,),
             )
             return self.with_cancellations(result, committed)
         return result
@@ -617,12 +618,12 @@ class SessionControlCoordinator:
     def _cancel_pending(
         self,
         session: SessionRecord,
-        activation: SessionControlActivation,
+        released: tuple[SessionControlActivation, ...],
         *,
         exclude_tool_call_id: str | None,
-    ) -> tuple[SessionRecord, RunRecord | None, ToolCallFacts, tuple[ToolCallState, ...]]:
-        if session.active_run_id is None:
-            return session, None, ToolCallFacts(), ()
+    ) -> tuple[SessionRecord, RunRecord | None, set[str], ToolCallFacts, tuple[ToolCallState, ...]]:
+        if not released or session.active_run_id is None:
+            return session, None, set(), ToolCallFacts(), ()
         run = self.store.load_run(session.session_id, session.active_run_id)
         batch = load_tool_batch(self.store, run)
         if (
@@ -630,21 +631,23 @@ class SessionControlCoordinator:
             or (run.status != "running" and run.status not in TOOL_WAIT_RUN_STATUSES)
             or batch is None
         ):
-            return session, None, ToolCallFacts(), ()
-        owned = [
-            call
-            for call in batch.calls
-            if call.status == "waiting_user"
-            and call.request.id != exclude_tool_call_id
-            and call.invocation is not None
-            and call.invocation.interaction_controller_id == activation.controller_id
-            and call.invocation.interaction_activation_id == activation.activation_id
-        ]
+            return session, None, set(), ToolCallFacts(), ()
+        owners = {item.activation_id: item for item in released}
+        owned = {}
+        for call in batch.calls:
+            if call.status != "waiting_user" or call.request.id == exclude_tool_call_id:
+                continue
+            invocation = call.invocation
+            if invocation is None or invocation.interaction_activation_id is None:
+                continue
+            owner = owners.get(invocation.interaction_activation_id)
+            if owner is not None and owner.controller_id == invocation.interaction_controller_id:
+                owned[call.request.id] = owner
+        matched = {item.activation_id for item in owned.values()}
         if not owned:
-            return session, None, ToolCallFacts(), ()
+            return session, None, matched, ToolCallFacts(), ()
         if run.status == "running":
-            return session, run, ToolCallFacts(), ()
-        owned_ids = {call.request.id for call in owned}
+            return session, run, matched, ToolCallFacts(), ()
         calls = [
             call.model_copy(
                 update={
@@ -656,17 +659,18 @@ class SessionControlCoordinator:
                         content="Session controller was released while awaiting input.",
                         structured={
                             "error_type": "SessionControlReleased",
-                            "controller_id": activation.controller_id,
-                            "activation_id": activation.activation_id,
+                            "controller_id": owner.controller_id,
+                            "activation_id": owner.activation_id,
                         },
                         ended_at=utc_now(),
                     ),
                 }
             )
-            if call.request.id in owned_ids
+            if (owner := owned.get(call.request.id)) is not None
             else call
             for call in batch.calls
         ]
+        activation = next(item for item in released if item.activation_id in matched)
         batch_metadata = dict(batch.metadata)
         batch_metadata["session_control_cancellation"] = {
             "controller_id": activation.controller_id,
@@ -690,7 +694,7 @@ class SessionControlCoordinator:
             self.store,
             run,
             aborted_batch,
-            changed_call_ids=frozenset(owned_ids),
+            changed_call_ids=frozenset(owned),
             accept_proposals=False,
         )
         aborted_run = run.model_copy(
@@ -709,7 +713,7 @@ class SessionControlCoordinator:
             next_run=aborted_run,
             now=now,
         )
-        return transition.session, transition.run, facts, states
+        return transition.session, transition.run, matched, facts, states
 
 
 def _claim_conflicts(

@@ -230,9 +230,6 @@ async def execute_plugin_command(
             committed = await coordinator.commit_async(
                 request,
                 command_batches=command_batches,
-                released_activation_ids=tuple(
-                    identity for item in controls for identity in item.released_activation_ids
-                ),
                 stop_run_reason=f"Stopped by /{command_id}"
                 if result.run_action == "stop"
                 else None,

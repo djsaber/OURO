@@ -196,12 +196,11 @@ application 用例负责取得 mutation lock 并准备业务字段。预留与�
 2. 新会话被创建，或现有会话通过运行态快照执行恢复检查；中断 Run 只读取匹配的当前请求头和 Draft，
    将已写前缀固化为 partial；不读取旧模型事件或把工具参数片段当成可执行调用。
 3. 取得 session run lock；锁竞争失败时返回 active Run 或明确的 `SessionBusyError`。
-4. `RunLifecycle.start` 持久化 active Session/Run。
-5. 输入消息按提供方给出的 role、semantic tag 和 provenance 原样持久化并产生事件。
-6. `InnerAgentLoop` 通过 `RunModelRequests` 请求模型。宿主复用已加载的 canonical messages 准备上下文，
-   检查预算、提交请求计数并调用 request-local `RuntimeAdapter`；正常模型轮次不得重新加载完整 Session 历史。
+4. `RunLifecycle.start` 将活动 Session、Run、输入消息和消费状态一起提交。消息保留输入方给出的角色、语义标签与来源。
+5. 启动提交成功后，宿主通知观察者并调用已绑定的 Driver。
+6. 默认 Driver 通过 `RunModelRequests` 请求模型。预算通过后，宿主使用活动摘要与所选历史后缀准备上下文，提交请求计数，再调用本次绑定的 `RuntimeAdapter`。
 7. 模型文本和 reasoning 先追加当前 Draft，再通知观察者；工具参数片段只作实时观察。
-   `done` 后完整工具调用交给 `ToolCallCoordinator`，正式消息与请求响应关闭和 Draft 清理同提交。
+   Driver 消费带工具调用的响应句柄后，`ToolCallCoordinator` 接手完整批次。正式消息、请求响应关闭和 Draft 清理同提交。
 8. waiting 状态通过 approve/reject/AskUser 或 child 结果恢复同一 Run。省略审批 ID 时，命令选定收到时的待审批项。等待执行锁期间，该项已裁决或提问批次已更新时，迟到的决定失败，当前等待保留。
 9. Run 退出执行时释放执行许可和环境绑定；终态清理 Observer 隔离状态，已投递的观察任务独立完成收尾。
 10. Run 结清并释放 session run lock 后通知会话调度，后续输入按当前队列事实取得执行机会。
@@ -305,7 +304,7 @@ Session 继续的整体前提。持久 ToolInvocation、控制 activation 和 De
 - 完成事件的用量记录先于输出可用性判断。输出长度受限、过滤或不完整时，不执行工具片段，不保留可重放 continuation。
 - 正常结束的模型响应可能包含非法参数 JSON、缺失或重复的调用标识、缺失的工具名，或缺少结束原因所声明的调用。
   这些问题产生 `ModelOutputRejected`，携带本次原因和错误码，整批工具均未执行。
-  Driver 显式指定本次请求的工具集合时，集合外的提议也按整批拒绝。
+  Driver 显式指定工具集合时，Host 在发放句柄前整批拒绝集合外的调用。省略集合时，Host 保留请求发出时可见的工具名称，消费句柄后逐项结算。
 - 对已解析的调用，工具执行入口逐个校验。参数顶层必须是对象，字段和取值须符合工具 schema。
   参数错误或查无工具时，仅对应的调用返回错误 `tool_result`，同批其他调用继续执行。
 - 每次原生模型请求只生成一次。默认 Driver 将拒绝事实交给下一轮模型决策。插件 Driver 可捕获 SDK 同名异常，自行选择下一步。

@@ -778,7 +778,7 @@ JSON。Controller 使用 `<plugin_id>/session_controllers/<local_id>` canonical 
 - Runtime 在每个模型轮次开始时把 active activation refs 写入 Run metadata，并以该快照筛选本轮贡献。工具在本轮
   acquire 后从下一轮生效；并发 release 不得放宽已开始轮次的 Tool Policy；
 - activation-bound Tool 的 pending interaction 在 controller release 时以 `SessionControlReleased` 取消，旧回答不能
-  恢复或重新激活；由正在 resolve 的同一 Tool 发出的 release 不取消自身提交；
+  恢复或重新激活。会话提交按原控制快照与已接受的最终快照确定释放集合，在原批次内按 controller 和 activation 配对取消。正在 resolve 的 Call 可以提交自己的反馈。一次释放多个激活时，每个命中的回执返回对应 Run，停驻 Run 只产生一条中止事件。运行中的 Run 由持有执行权的一方完成中止；
 - Host 提供 `/control status`、`/control release <activation-id|controller-id>`、`/control release --all`，并允许
   `--force` 在 owner contract/callback 不可用时只撤销 Host gate。force release 必须明确说明私有清理未确认。
 

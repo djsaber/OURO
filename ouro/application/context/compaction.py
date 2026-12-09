@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Sequence
+from collections.abc import Container, Sequence
 from dataclasses import dataclass
 from functools import partial
 from time import monotonic
@@ -33,6 +33,7 @@ from ouro.core.context import (
     ContextView,
     estimate_text_tokens,
 )
+from ouro.core.context_providers import RequestProviders
 from ouro.core.context_selection import ContextSelection
 from ouro.core.errors import (
     CompactionError,
@@ -136,6 +137,8 @@ class ContextCompactionService:
         adapter: RuntimeAdapter | None = None,
         strategies: CompactionStrategyRegistry | None = None,
         prompt_context: PromptContext | None = None,
+        providers: RequestProviders | None = None,
+        controllers: Container[str] = (),
         prompt: str = "",
     ) -> ContextView:
         config = self.config.model_copy(deep=True)
@@ -148,6 +151,8 @@ class ContextCompactionService:
             adapter=adapter,
             prompt_context=prompt_context,
             prompt=prompt,
+            providers=providers,
+            controllers=controllers,
         )
         session, active, messages = prepared.session, prepared.active, prepared.messages
         view = prepared.view
@@ -252,13 +257,15 @@ class ContextCompactionService:
         strategies: CompactionStrategyRegistry | None = None,
         prepared: PreparedContext | None = None,
         prompt_context: PromptContext | None = None,
+        providers: RequestProviders | None = None,
+        controllers: Container[str] = (),
         config: CompactionConfig | None = None,
     ) -> CompactionExecution:
         config = config if config is not None else self.config.model_copy(deep=True)
         active_adapter = adapter or self.preparation.adapter
         if prepared is None:
             session, active, messages, prompt_context = await self.preparation.load_prompt_history(
-                session, run, prompt_context
+                session, run, prompt_context, providers=providers, controllers=controllers
             )
             initial_view = await run_blocking(
                 self.preparation.project,

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Callable, Container, Iterator, Mapping, Sequence
+from collections.abc import Container, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from functools import partial
@@ -92,7 +92,7 @@ class ContextPreparationService:
         *,
         store: SessionStore,
         adapter: RuntimeAdapter,
-        providers_for_run: Callable[[str], tuple[RequestProviders, Container[str]]],
+        providers: RequestProviders,
         events: RuntimeEventRecorder,
         context_builder: ContextBuilder,
         system_prompt: str,
@@ -103,7 +103,7 @@ class ContextPreparationService:
     ) -> None:
         self.store = store
         self.adapter = adapter
-        self.providers_for_run = providers_for_run
+        self.providers = providers
         self.events = events
         self.context_builder = context_builder
         self.prompt_context_resolver = prompt_context_resolver or partial(
@@ -153,13 +153,13 @@ class ContextPreparationService:
         adapter: RuntimeAdapter | None = None,
         prompt_context: PromptContext | None = None,
         prompt: str = "",
+        providers: RequestProviders | None = None,
+        controllers: Container[str] = (),
     ) -> PreparedContext:
-        providers, controllers = self.providers_for_run(run.run_id)
-        system_prompts = _active_scope(providers.system_prompts, controllers)
+        providers = providers or self.providers
         active_context_providers = _active_scope(providers.observations, controllers)
-        session, active, messages = await run_blocking(self.load_history, session.session_id)
-        prompt_context = await self._resolve_prompt_context(
-            session, run, system_prompts, prompt_context
+        session, active, messages, prompt_context = await self.load_prompt_history(
+            session, run, prompt_context, providers=providers, controllers=controllers
         )
         active_adapter = adapter or self.adapter
         observations: list[ContextObservation] = []
@@ -442,10 +442,16 @@ class ContextPreparationService:
             )
 
     async def load_prompt_history(
-        self, session: SessionRecord, run: RunRecord, personal: PromptContext | None = None
+        self,
+        session: SessionRecord,
+        run: RunRecord,
+        personal: PromptContext | None = None,
+        *,
+        providers: RequestProviders | None = None,
+        controllers: Container[str] = (),
     ) -> tuple[SessionRecord, CompactionRecord | None, list[MessageRecord], PromptContext]:
-        """Select manual compaction's system providers before the history read yields."""
-        providers, controllers = self.providers_for_run(run.run_id)
+        """Capture the ordered system providers and prepare the prefix for this history."""
+        providers = providers or self.providers
         system_prompts = _active_scope(providers.system_prompts, controllers)
         session, active, messages = await run_blocking(self.load_history, session.session_id)
         prompt_context = await self._resolve_prompt_context(session, run, system_prompts, personal)

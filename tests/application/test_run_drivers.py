@@ -10,9 +10,11 @@ import pytest
 from ouro.application.plugins.service import PluginService
 from ouro.application.runs.tool_batches import load_tool_batch
 from ouro.application.runtime.service import RuntimeService
+from ouro.application.usage import UsageService
+from ouro.billing import LocalUsageLedger
 from ouro.core.adapter import RuntimeAdapter
 from ouro.core.observers import ObserverRegistry
-from ouro.core.provider import ModelMetadata, ProviderStreamEvent, ToolCallDelta
+from ouro.core.provider import ModelMetadata, ProviderStreamEvent, ToolCallDelta, Usage
 from ouro.plugins.installation.store import PluginPackageStore
 from ouro.plugins.lifecycle.runtime import PluginRuntimeResource
 from ouro.providers import FauxProvider
@@ -458,6 +460,88 @@ async def test_model_cannot_call_tools_excluded_by_the_driver_request(tmp_path, 
     finally:
         await runtime.close()
         await plugins.close()
+
+
+@pytest.mark.parametrize("store_type", [LocalSessionStore, SQLiteSessionStore])
+async def test_mixed_model_reply_uses_driver_selection_before_dispatch(tmp_path, store_type):
+    first_tools = []
+
+    class Provider(FauxProvider):
+        def __init__(self):
+            super().__init__()
+            self.sent = []
+
+        async def stream(self, **kwargs):
+            self.sent.append(kwargs["messages"])
+            if len(self.sent) == 1:
+                first_tools.append(kwargs["tools"])
+                for index, name in enumerate(("Deploy", "Missing")):
+                    yield ProviderStreamEvent.from_tool_call(
+                        {"id": name.lower(), "name": name, "arguments": {}}, index=index
+                    )
+            else:
+                yield ProviderStreamEvent(type="text_delta", text="finished")
+            yield ProviderStreamEvent(type="done", usage=Usage(input_tokens=3, output_tokens=1))
+
+    for select in (True, False):
+        root = tmp_path / ("explicit" if select else "default")
+        root.mkdir()
+        store = store_type(root / ("db" if store_type is SQLiteSessionStore else "sessions"))
+        store.initialize()
+        calls = []
+        runtime, plugins, service = host(
+            root,
+            store,
+            calls,
+            mode="auto",
+            usage_service=UsageService(LocalUsageLedger(root / "usage")),
+        )
+
+        runtime.adapter.provider = provider = Provider()
+        package = plugin_source(root, "python-inprocess")
+        selection = 'tools=("Deploy",)' if select else ""
+        set_driver_body(
+            package,
+            f"""async def review(context, resume):
+    try:
+        reply = await context.models.request({selection})
+    except sdk.ModelOutputRejected as exc:
+        assert exc.code == "model_tool_not_selected"
+    else:
+        await context.tools.execute_model_response(reply.response_id, checkpoint={{}})
+    final = await context.models.request()
+    return sdk.DriverFinished(final.text, response_id=final.response_id)
+""",
+        )
+        service.install(package)
+        try:
+            assert (await service.enable(PLUGIN)).status == "active"
+            result = await runtime.run("run both tools", driver_id=DRIVER)
+            assert result.final_text == "finished", result.run.error
+            assert len(provider.sent) == result.run.model_round_count == 2
+            assert result.usage["input_tokens"] == 6
+            assert result.usage["output_tokens"] == 2
+            assert calls == ([] if select else ["deploy"])
+            history = store.load_session(result.session.session_id).messages
+            assert sum(m.semantic_tag == "tool-calls-rejected" for m in history) == int(select)
+            for messages in (history, provider.sent[1]):
+                assert [c.name for m in messages for c in m.tool_calls] == (
+                    [] if select else ["Deploy", "Missing"]
+                )
+                feedback = [m for m in messages if m.role == "tool_result"]
+                assert [m.tool_result.tool_call_id for m in feedback] == (
+                    [] if select else ["deploy", "missing"]
+                )
+                if select:
+                    assert any("Missing" in m.text_content for m in messages)
+                else:
+                    assert "deployed" in feedback[0].text_content
+                    assert "Missing" in feedback[1].text_content
+            assert plugins.catalog().lease_count == 0
+        finally:
+            await runtime.close()
+            await plugins.close()
+    assert first_tools[0] == first_tools[1]
 
 
 @pytest.mark.parametrize("kind", ["python-inprocess", "worker"])

@@ -1365,7 +1365,7 @@ class PluginRuntimeResource:
 
     def _catalog_locked(self) -> _CatalogPublication:
         current = self._current_catalog
-        if current is None or current.base.tool_registry_revision != self.tools.revision:
+        if current is None or current.base.tools.revision != self.tools.revision:
             base = self._capture_catalog_base()
             view = (
                 build_extension_catalog(base, ()) if current is None else current.view.rebase(base)

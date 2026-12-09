@@ -7,6 +7,8 @@
 
 ## 工具契约
 
+Host 在注册和替换时接收工具定义的独立副本，包含嵌套的参数 Schema、结果 Schema 和 metadata。公开查询和注入的上下文构建器取得独立值。目录发布共享已接收的定义和处理器，在途请求沿用已选版本。
+
 `ToolDefinition` 描述：name、description、参数 schema、结果 schema、权限模式、来源和 metadata。
 工具来源为宿主工具（`builtin`）、内置插件工具（`builtin_plugin`）、用户插件工具（`user_plugin`）或 MCP 工具（`mcp`）。插件贡献的 MCP 服务所发现的工具同样标记为 `mcp`。
 `canonical_id` 表达稳定工具身份；Host 工具未指定时使用 `ouro.host/tools/<name>`，插件工具由贡献准备边界赋值。
@@ -29,7 +31,7 @@
 
 预检、实际执行和恢复共用准入顺序。Host 刷新当前 Session controls，检查工具契约和实际参数，
 再向已注册的 ToolPolicy 提供独立的参数视图，最后合并宿主权限、策略决定与已取得的审批。
-参数在每个边界验证一次。工具策略只能收紧权限。等待期间的权限变化或用户修改的参数在下次准入时生效。
+参数在每个边界验证一次。工具策略覆盖作出本轮决策时及本次准入时活动的 controller，只能收紧权限。等待期间的权限变化或用户修改的参数在下次准入时生效。
 
 内部 Tool 的执行回调固定为 `handler(invocation, context)`，恢复回调固定为
 `resume_handler(invocation, resolution, request, context)`，各参数按位置传入。取消信号通过 `context.signal`

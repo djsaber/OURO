@@ -314,7 +314,7 @@ class AgentDefinitionService:
     def _candidate_definitions(tools: ToolRegistry) -> tuple[ToolDefinition, ...]:
         return tuple(
             definition
-            for definition in tools.definitions()
+            for definition in tools._borrow_definitions()
             if definition.name not in AGENT_CONTROL_TOOL_NAMES
         )
 

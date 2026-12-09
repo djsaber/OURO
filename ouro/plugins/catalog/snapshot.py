@@ -40,7 +40,7 @@ from ouro.plugins.models import PluginClass, PluginGenerationRecord, package_dig
 from ouro.plugins.providers import ProviderRegistration, ProviderRegistry
 from ouro.plugins.registry import PluginCommand, PluginCommandRegistry
 from ouro.plugins.run_drivers import RunDriverRegistry
-from ouro.tools import Tool, ToolRegistry
+from ouro.tools import ToolRegistry
 
 
 class CatalogContributionError(ValueError):
@@ -94,8 +94,7 @@ _HOST_OWNER = ContributionOwnerRecord(
 
 @dataclass(frozen=True)
 class ExtensionCatalogBase:
-    tools: tuple[dict[str, Tool], dict[str, str]]
-    tool_registry_revision: int
+    tools: ToolRegistry
     observers: list[ObserverRegistration]
     context_providers: tuple[ContextProviderRegistration, ...]
     system_prompt_providers: tuple[SystemPromptRegistration, ...]
@@ -123,10 +122,10 @@ class ExtensionCatalogBase:
         tool_policies: ToolPolicyRegistry | None,
         session_controllers: SessionControllerRegistry | None = None,
     ) -> ExtensionCatalogBase:
-        revision, tool_snapshot = tools.snapshot_with_revision()
+        tool_snapshot = tools.fork()
+        tool_snapshot.freeze()
         return cls(
             tools=tool_snapshot,
-            tool_registry_revision=revision,
             observers=observers.snapshot(),
             context_providers=(context_providers or ContextProviderRegistry()).snapshot(),
             system_prompt_providers=(system_prompt_providers or SystemPromptRegistry()).snapshot(),
@@ -485,8 +484,7 @@ def build_extension_catalog(
     dependencies: Mapping[str, tuple[str, ...]] | None = None,
     tool_groups: Sequence[CatalogToolGroup] = (),
 ) -> ExtensionCatalog:
-    tools = ToolRegistry()
-    tools.restore(base.tools)
+    tools = base.tools.fork()
     observers = ObserverRegistry()
     observers.restore(base.observers)
     context_providers = ContextProviderRegistry()
@@ -511,11 +509,11 @@ def build_extension_catalog(
     session_controllers.restore(base.session_controllers)
     skills: list[PluginSkillPackage] = []
     owners = _base_owner_records(base)
+    request_providers = RequestProviders(system_prompt_providers, context_providers)
     targets = CatalogProjectionTargets(
         tools=tools,
         observers=observers,
-        context_providers=context_providers,
-        system_prompt_providers=system_prompt_providers,
+        request_providers=request_providers,
         commands=commands,
         compaction_strategies=compaction,
         providers=providers,
@@ -576,7 +574,7 @@ def build_extension_catalog(
         generations=generations,
         tools=tools,
         observers=observers,
-        request_providers=RequestProviders(system_prompt_providers, context_providers),
+        request_providers=request_providers,
         commands=commands,
         compaction=compaction,
         providers=providers,
@@ -596,7 +594,7 @@ def build_extension_catalog(
 def _base_owner_records(
     base: ExtensionCatalogBase,
 ) -> dict[str, ContributionOwnerRecord]:
-    identities = [tool.definition.identity for tool in base.tools[0].values()]
+    identities = list(base.tools.identities())
     identities.extend(
         f"ouro.host/observers/{item.plugin_id}:{item.observer_id}" for item in base.observers
     )

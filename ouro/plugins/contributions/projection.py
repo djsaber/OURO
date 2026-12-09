@@ -5,13 +5,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from ouro.core.compaction import CompactionStrategyRegistry
-from ouro.core.context_providers import ContextProviderRegistry
+from ouro.core.context_providers import RequestProviders
 from ouro.core.continuations import RunContinuationRegistry
 from ouro.core.observers import ObserverRegistry
 from ouro.core.plugin_contracts import PluginSkillPackage
 from ouro.core.prompt_policies import PromptPolicyRegistry
 from ouro.core.session_controller_registry import SessionControllerRegistry
-from ouro.core.system_prompts import SystemPromptRegistry
 from ouro.core.tool_policies import ToolPolicyRegistry
 from ouro.core.turn_policies import TurnPolicyRegistry
 from ouro.plugins.catalog.gates import GenerationGate
@@ -26,8 +25,7 @@ from ouro.tools import ToolRegistry
 class CatalogProjectionTargets:
     tools: ToolRegistry
     observers: ObserverRegistry
-    context_providers: ContextProviderRegistry
-    system_prompt_providers: SystemPromptRegistry
+    request_providers: RequestProviders
     commands: PluginCommandRegistry
     compaction_strategies: CompactionStrategyRegistry
     providers: ProviderRegistry
@@ -53,6 +51,15 @@ def project_prepared_contributions(
         project = contribution_type.projection
         if project is None:
             continue
-        items = getattr(prepared, contribution_type.kind)
+        if contribution_type.kind == "tools":
+            if prepared.tools:
+                project(targets.tools, owner, prepared.registered_tools, gate)
+            continue
+        if contribution_type.request_registry is not None:
+            items = prepared.request_providers.get(contribution_type.kind, ())
+            target = contribution_type.request_registry(targets.request_providers)
+        else:
+            items = getattr(prepared, contribution_type.kind)
+            target = getattr(targets, contribution_type.kind)
         if items:
-            project(getattr(targets, contribution_type.kind), owner, items, gate)
+            project(target, owner, items, gate)

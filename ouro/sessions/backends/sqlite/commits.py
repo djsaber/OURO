@@ -33,7 +33,7 @@ from ouro.sessions.sqlite_facts import (
 )
 from ouro.sessions.sqlite_inputs import read_commit_input_states, write_input, write_state
 from ouro.sessions.sqlite_observation import advance_revision
-from ouro.sessions.sqlite_requests import write_header
+from ouro.sessions.sqlite_requests import read_latest_header, read_request_header, write_header
 from ouro.sessions.sqlite_runs import read_pending_runs, save_session_with_runs
 from ouro.sessions.sqlite_sessions import read_session
 
@@ -183,24 +183,13 @@ class SQLiteSessionCommits:
                     MessageFact, row[0], label="media source"
                 )
         input_states = read_commit_input_states(connection, request, current, withdrawn_inputs)
-        current_request = None
         source = request.current_request_source()
-        if source is not None:
-            if isinstance(source, ModelRequestHeader):
-                row = connection.execute(
-                    "SELECT payload FROM request_headers WHERE session_id = ? AND context_id = ?",
-                    (session_id, source.context_id),
-                ).fetchone()
-            else:
-                row = connection.execute(
-                    "SELECT h.payload FROM request_headers h "
-                    "JOIN latest_contexts b USING(session_id, context_id) WHERE h.session_id = ?",
-                    (session_id,),
-                ).fetchone()
-            if row is not None:
-                current_request = decode_versioned_record_json(
-                    ModelRequestHeader, row[0], label="request header"
-                )
+        if isinstance(source, ModelRequestHeader):
+            current_request = read_request_header(connection, session_id, source.context_id)
+        elif source == "latest":
+            current_request = read_latest_header(connection, session_id)
+        else:
+            current_request = None
         tool_facts, message_resources = prepare_commit_facts(self.connection, request, current)
         decision = prepare_session_commit(
             request,

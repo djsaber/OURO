@@ -271,8 +271,7 @@ async def test_queue_consumption_failure_is_one_native_decision(
                 patch.setattr(store, "commit_session", interrupt)
             with pytest.raises(OSError, match="decision"):
                 if boundary == "start":
-                    runtime._start_queued_run(
-                        session=session,
+                    runtime.run_start.start_queued(
                         run=run,
                         snapshot=snapshot,
                         inputs=list(inputs),
@@ -344,8 +343,7 @@ async def test_cancel_and_consume_compete_on_the_exact_queue_identity(store, win
                     queue_id=item.queue_id,
                 )
             try:
-                return runtime._start_queued_run(
-                    session=session,
+                return runtime.run_start.start_queued(
                     run=RunRecord(session_id=session.session_id),
                     snapshot=snapshot,
                     inputs=[item],

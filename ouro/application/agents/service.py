@@ -311,6 +311,14 @@ class AgentService:
         durable = await run_blocking(self.store.load_run, session.session_id, run.run_id)
         identity = batch.head().identity(run.run_id, tool_call_id)
         state = await run_blocking(self.store.load_tool_call_state, session.session_id, identity)
+        # Recovery may observe the same wait while its live owner settles it.
+        if (
+            state is not None
+            and state.agent_wait is not None
+            and state.agent_wait.wait_id == wait.wait_id
+            and state.agent_wait.resolution is not None
+        ):
+            return
         if (
             durable.status not in TOOL_WAIT_RUN_STATUSES
             or durable.active_tool_batch is None
@@ -1546,18 +1554,11 @@ class AgentService:
                 and child_run.metadata.get("recovered_from_status") is not None
             ):
                 diagnostics.append(self._child_recovered_diagnostic(relation, child_run))
-            if relation.result is None and child_run.status not in ACTIVE_RUN_STATUSES:
-                diagnostics.append(self._missing_result_diagnostic(relation, child_run))
-                await self._finalize_result(relation.delegation_id)
-        relations = await run_blocking(self.store.list_delegations, root_session_id)
-        pending_deliveries = [
-            relation
-            for relation in relations
-            if relation.result is not None and relation.result.delivery.status == "pending"
-        ]
-        for relation in pending_deliveries:
-            if await run_blocking(self.recovery.relation_is_consistent, relation):
-                await self._deliver_result(relation)
+            if child_run.status not in ACTIVE_RUN_STATUSES:
+                if relation.result is None:
+                    diagnostics.append(self._missing_result_diagnostic(relation, child_run))
+                if relation.result is None or relation.result.delivery.status == "pending":
+                    await self._settle_observed_result(relation)
         session = root_session
         if session.active_run_id is not None:
             try:
@@ -1677,31 +1678,23 @@ class AgentService:
             suggested_action="Inspect the retained parent ToolCall and child relations.",
         )
 
-    async def _settle_observed_result(self, observed: DelegationRecord) -> DelegationRecord:
+    async def _settle_observed_result(self, observed: DelegationRecord) -> None:
         relation = await self._finalize_result(
             observed.delegation_id, expected_child_run_id=observed.current_child_run_id
         )
-        if relation.current_child_run_id != observed.current_child_run_id:
-            return relation
         if (
-            relation.result is not None
+            relation.current_child_run_id == observed.current_child_run_id
+            and relation.result is not None
             and relation.result.delivery.policy == "resume_waiter"
             and relation.result.delivery.status == "pending"
             and (identity := _delegation_call_identity(relation)) is not None
-            and await run_blocking(
-                self._tool_result_is_committed,
+        ):
+            await self._confirm_waiter_delivery(
                 session_id=relation.parent_session_id,
                 identity=identity,
                 delegation_id=relation.delegation_id,
                 child_run_id=relation.result.child_run_id,
             )
-        ):
-            await self._mark_waiter_delivery(
-                relation.delegation_id,
-                child_run_id=relation.result.child_run_id,
-                target_run_id=relation.parent_run_id,
-            )
-        return relation
 
     async def _finalize_result(
         self,
@@ -1718,16 +1711,23 @@ class AgentService:
                 and relation.current_child_run_id != expected_child_run_id
             ):
                 return relation
-            relation = await self._finalize_result_serialized(delegation_id)
-        return await self._deliver_result(relation) if deliver else relation
+            relation = await self._finalize_result_serialized(relation)
+        if (
+            deliver
+            and relation.result is not None
+            and relation.result.delivery.policy == "next_boundary"
+            and relation.result.delivery.status == "pending"
+        ):
+            return await self._deliver_result(relation)
+        return relation
 
     async def _finalize_result_serialized(
         self,
-        delegation_id: str,
+        relation: DelegationRecord,
     ) -> DelegationRecord:
         relation, terminal_status, delivery_id = await run_blocking(
             self._finalize_result_state,
-            delegation_id,
+            relation,
         )
         await run_blocking(self._record_wait_result, relation)
         if terminal_status is None or delivery_id is None:
@@ -1748,9 +1748,8 @@ class AgentService:
 
     def _finalize_result_state(
         self,
-        delegation_id: str,
+        relation: DelegationRecord,
     ) -> tuple[DelegationRecord, str | None, str | None]:
-        relation = self._load_by_id(delegation_id)
         if relation.result is not None:
             return relation, None, None
         if not self.recovery.relation_is_consistent(relation):
@@ -1802,7 +1801,7 @@ class AgentService:
                 expected_revision=relation.revision,
             )
         except DelegationRevisionConflictError:
-            updated = self._load_by_id(delegation_id)
+            updated = self._load_by_id(relation.delegation_id)
             if (
                 updated.result is None
                 or updated.result.child_session_id != relation.child_session_id
@@ -2037,15 +2036,9 @@ class AgentService:
                 task.cancel()
             await asyncio.gather(child_done, parent_done, return_exceptions=True)
 
-        if await self._commit_agent_wait_result(
-            session_id=session_id,
-            identity=identity,
-            wait=wait,
+        if not await self._commit_agent_wait_result(
+            session_id=session_id, identity=identity, wait=wait
         ):
-            await self._mark_waiter_delivery(
-                wait.delegation_id, child_run_id=wait.child_run_id, target_run_id=identity.run_id
-            )
-        else:
             await self._schedule_pending_child_inputs(relation.child_session_id)
 
     async def _commit_agent_wait_result(
@@ -2057,8 +2050,7 @@ class AgentService:
     ) -> bool:
         """Resume a pending join once, then observe its canonical result commit."""
         run_id = identity.run_id
-        if await run_blocking(
-            self._tool_result_is_committed,
+        if await self._confirm_waiter_delivery(
             session_id=session_id,
             identity=identity,
             delegation_id=wait.delegation_id,
@@ -2079,8 +2071,7 @@ class AgentService:
                 # Subscribe before reading; read lifecycle before the receipt.
                 # Every exit uses a receipt newer than its lifecycle observation.
                 parent = await run_blocking(self.store.load_run, session_id, run_id)
-                if await run_blocking(
-                    self._tool_result_is_committed,
+                if await self._confirm_waiter_delivery(
                     session_id=session_id,
                     identity=identity,
                     delegation_id=wait.delegation_id,
@@ -2338,20 +2329,31 @@ class AgentService:
             raise ValueError("child identity does not match the Delegation")
         return relation
 
-    async def _mark_waiter_delivery(
+    async def _confirm_waiter_delivery(
         self,
-        delegation_id: str,
         *,
+        session_id: str,
+        identity: ToolCallIdentity,
+        delegation_id: str,
         child_run_id: str,
-        target_run_id: str,
-    ) -> None:
+    ) -> bool:
+        if not await run_blocking(
+            self._tool_result_is_committed,
+            session_id=session_id,
+            identity=identity,
+            delegation_id=delegation_id,
+            child_run_id=child_run_id,
+        ):
+            return False
         relation = await run_blocking(self._load_by_id, delegation_id)
-        if relation.result is None or relation.result.child_run_id != child_run_id:
-            return
-        delivery = relation.result.delivery
-        if delivery.policy != "resume_waiter" or delivery.status == "delivered":
-            return
-        await self._record_delivery(relation, target_run_id=target_run_id)
+        if (
+            relation.result is not None
+            and relation.result.child_run_id == child_run_id
+            and relation.result.delivery.policy == "resume_waiter"
+            and relation.result.delivery.status == "pending"
+        ):
+            await self._record_delivery(relation, target_run_id=identity.run_id)
+        return True
 
     def _resolve_interrupted_parent_wait(self, session_id: str, run_id: str) -> None:
         with self.store.session_mutation(session_id):

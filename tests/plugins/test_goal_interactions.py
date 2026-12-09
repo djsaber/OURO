@@ -822,7 +822,7 @@ async def test_cancel_revokes_a_delayed_resume_without_consuming_its_notificatio
     assert g.runtime.store.load_session_record(g.session.session_id).continuation_request is None
 
 
-async def test_pause_during_tool_execution_preserves_completed_results(goal_app, monkeypatch):
+async def test_pause_during_tool_execution_preserves_completed_results(goal_app):
     g = goal_app
     started = asyncio.Event()
     stopped = asyncio.Event()
@@ -837,7 +837,8 @@ async def test_pause_during_tool_execution_preserves_completed_results(goal_app,
         finally:
             stopped.set()
 
-    monkeypatch.setattr(g.runtime.tools.get("ChangeInfo"), "handler", wait_tool)
+    tool = g.runtime.tools.get("ChangeInfo").model_copy(update={"handler": wait_tool})
+    g.runtime.tools.replace(("ChangeInfo",), (tool,))
     g.provider.responses.extend(
         [
             ToolCallRequest(id="read", name="ReadInfo", arguments={}),

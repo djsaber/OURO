@@ -106,6 +106,35 @@ def test_request_run_and_selection_share_native_commit_and_recovery(prepared, mo
     assert store.load_run(session_id, run.run_id).model_round_count == 0
 
 
+@pytest.mark.parametrize("damage", ["missing", "foreign", "purpose"])
+def test_terminal_commit_rejects_corrupt_latest_request(prepared, damage):
+    store, run, proposal = prepared
+    store.commit_session(proposal)
+    session_id = run.session_id
+    before = store.load_session_record(session_id)
+    running = store.load_run(session_id, run.run_id)
+    database = (
+        store.sessions_dir / session_id / "session-data.sqlite3"
+        if isinstance(store, LocalSessionStore)
+        else store.database
+    )
+    with closing(sqlite3.connect(database)) as connection, connection:
+        if damage == "missing":
+            connection.execute("DELETE FROM request_headers")
+        else:
+            changed = {"session_id": "other"} if damage == "foreign" else {"purpose": "compaction"}
+            connection.execute(
+                "UPDATE request_headers SET payload = ?",
+                (proposal.request_header.model_copy(update=changed).model_dump_json(),),
+            )
+    with pytest.raises(PersistenceError):
+        store.commit_session(
+            SessionCommit(before=before, runs=(running.model_copy(update={"status": "completed"}),))
+        )
+    assert store.load_session_record(session_id) == before
+    assert store.load_run(session_id, run.run_id) == running
+
+
 def test_stale_request_header_cannot_move_run_to_replaced_request(prepared):
     store, run, proposal = prepared
     store.commit_session(proposal)

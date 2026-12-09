@@ -2,6 +2,7 @@
 
 | 归档日期 | 记录 |
 |---|---|
+| 2026-12-09 | [核心架构重构方案](2026-12-09-core-architecture-redesign.md) · [核心执行与提交边界验收](2026-12-09-core-redesign-verification.md) |
 | 2026-12-08 | [Run 受理与会话调度](2026-12-08-session-dispatch.md) |
 | 2026-12-08 | [核心运行边界审查与验收](2026-12-08-core-runtime-boundaries.md) |
 | 2026-12-07 | [Skill 系统重构](2026-12-07-skill-system-refactor.md) |

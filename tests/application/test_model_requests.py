@@ -130,15 +130,14 @@ async def test_model_port_records_requests_and_usage_without_driving_or_finishin
         tools=ToolRegistry(),
         usage_service=UsageService(LocalUsageLedger(tmp_path / "billing")),
     )
+    run = await runtime.driver_execution.bind_start(run, None)
     session, run, _ = runtime.run_lifecycle.start(
         session=session, run=run, snapshot=store.load_runtime_session(session.session_id)
     )
     requests = RunModelRequests(
-        adapter=adapter,
-        tool_definitions=runtime.tools.definitions,
         run_budget=RunBudgetPolicy(max_model_rounds=2),
         ports=ModelRequestPorts(
-            prepare_context=runtime.context_compaction.prepare,
+            prepare_request=runtime.driver_execution.model_ports.prepare_request,
             record_settlement=runtime.context_preparation.record_request_settlement,
             record_usage=runtime.run_lifecycle.record_usage,
             commit_model_request=runtime.run_lifecycle.commit_model_request,
@@ -217,6 +216,7 @@ async def test_abort_during_usage_commit_keeps_usage_and_closes_stream(tmp_path)
         tools=ToolRegistry(),
         usage_service=UsageService(LocalUsageLedger(tmp_path / "billing")),
     )
+    run = await runtime.driver_execution.bind_start(run, None)
     session, run, _ = runtime.run_lifecycle.start(
         session=session, run=run, snapshot=store.load_runtime_session(session.session_id)
     )
@@ -227,10 +227,8 @@ async def test_abort_during_usage_commit_keeps_usage_and_closes_stream(tmp_path)
         return recorded
 
     requests = RunModelRequests(
-        adapter=adapter,
-        tool_definitions=runtime.tools.definitions,
         ports=ModelRequestPorts(
-            prepare_context=runtime.context_compaction.prepare,
+            prepare_request=runtime.driver_execution.model_ports.prepare_request,
             record_settlement=runtime.context_preparation.record_request_settlement,
             record_usage=record_usage,
             commit_model_request=runtime.run_lifecycle.commit_model_request,

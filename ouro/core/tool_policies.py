@@ -113,7 +113,9 @@ class ToolPolicyRegistry(PolicyRegistry[ToolPolicyRegistration]):
 
     async def evaluate(self, call: ToolPolicyCall) -> ToolPolicyEvaluation:
         evaluation = ToolPolicyEvaluation()
-        for registration in self.registered():
+        # Current restrictions and those in force when the Run chose this action both apply.
+        bound = {item.controller_id for item in call.harness.run_controls} if call.harness else ()
+        for registration in self.registered(including_controllers=bound):
             try:
                 raw = await invoke_bounded_callback(
                     registration.handler,

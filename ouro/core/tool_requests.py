@@ -30,9 +30,6 @@ class ToolBatchHandlingResult:
     had_tool_error: bool = False
 
 
-ModelToolBatchRequester = Callable[[ModelToolBatchRequest], Awaitable[ToolBatchHandlingResult]]
-
-
 @dataclass(frozen=True)
 class DriverToolBatchRequest:
     run: RunRecord

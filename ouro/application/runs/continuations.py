@@ -239,11 +239,10 @@ class RunContinuationService:
                 draft,
                 [attributed.decision.harness_change] if attributed.decision.harness_change else [],
             )
-            released = []
             for transition in plan.session_control_transitions:
                 if self.session_controllers is None or attributed.generation_id is None:
                     raise ValueError("continuation controller execution contract is unavailable")
-                draft, result = await self.session_controls.stage(
+                draft, _ = await self.session_controls.stage(
                     AttributedSessionControlTransition(
                         **transition.model_dump(mode="python"),
                         plugin_id=plan.plugin_id,
@@ -255,9 +254,12 @@ class RunContinuationService:
                     controllers=self.session_controllers,
                     workspace=before.workspace,
                 )
-                released.extend(result.released_activation_ids)
+            released = draft.state.controls.released_from(before.controls)
             plan = plan.model_copy(
-                update={"harness": draft, "released_activation_ids": tuple(released)}
+                update={
+                    "harness": draft,
+                    "released_activation_ids": tuple(item.activation_id for item in released),
+                }
             )
         except Exception as exc:  # noqa: BLE001 - discard an invalid extension decision
             failure = self._failure(
@@ -522,9 +524,6 @@ class RunContinuationService:
                     input_changes=input_changes,
                     events=(*events, _resolution_event(resolved, queued=queued)),
                 ),
-                released_activation_ids=plan.released_activation_ids
-                if action == plan.action
-                else (),
             )
             return RunContinuationSettlement(
                 run=resolved,

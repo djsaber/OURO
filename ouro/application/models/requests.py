@@ -10,16 +10,19 @@ from ouro.core.adapter import RuntimeAdapter
 from ouro.core.base import Metadata, utc_now
 from ouro.core.billing import UsagePurpose
 from ouro.core.callbacks import run_blocking
-from ouro.core.cancellation import AbortSignal
 from ouro.core.context import ContextView
 from ouro.core.errors import ContextBlockedError
 from ouro.core.events import EventRecord, EventType
-from ouro.core.model_execution import ModelExecutionEvent, ToolCallFailure, execute_model_request
+from ouro.core.model_execution import (
+    ModelExecutionEvent,
+    ModelExecutionResult,
+    ToolCallFailure,
+    execute_model_request,
+)
 from ouro.core.model_requests import (
     ModelRequestBlocked,
     ModelRequestFailed,
     RunModelRequest,
-    RunModelResult,
 )
 from ouro.core.provider import (
     ModelMetadata,
@@ -32,25 +35,25 @@ from ouro.core.request_context import ProviderRequestContext
 from ouro.core.response_drafts import ResponseDraftChunk, ResponseStreamPosition
 from ouro.core.run_budget import RunBudgetPolicy, RunPauseReason
 from ouro.core.state import ACTIVE_RUN_STATUSES, RunRecord, SessionRecord
-from ouro.core.tools import ToolDefinition
 from ouro.core.usage_queries import RunUsageTotals
+from ouro.tools.registry import ToolRegistry
 
 
-class ContextPreparer(Protocol):
-    """Deliver a recorded request context; its construction policy belongs to the caller."""
+@dataclass(frozen=True)
+class PreparedModelRequest:
+    session: SessionRecord
+    run: RunRecord
+    adapter: RuntimeAdapter
+    context: ContextView
+    tools: ToolRegistry
 
-    async def __call__(
-        self,
-        *,
-        session: SessionRecord,
-        run: RunRecord,
-        tools: list[ToolDefinition],
-        model_round: int,
-        turn_id: str,
-        abort_signal: AbortSignal,
-        adapter: RuntimeAdapter,
-        prompt: str = "",
-    ) -> ContextView: ...
+
+@dataclass(frozen=True)
+class RunModelResult:
+    session: SessionRecord
+    run: RunRecord
+    outcome: ModelExecutionResult | ModelRequestBlocked | ModelRequestFailed
+    tools: ToolRegistry | None = None
 
 
 class RequestSettlementRecorder(Protocol):
@@ -85,16 +88,14 @@ class ModelRoundCommitter(Protocol):
 
 @dataclass(frozen=True)
 class ModelRequestPorts:
-    prepare_context: ContextPreparer
+    prepare_request: Callable[[RunModelRequest], Awaitable[PreparedModelRequest]]
     record_usage: UsageRecorder
     events: RuntimeEventRecorder
     record_settlement: RequestSettlementRecorder
     commit_model_request: ModelRoundCommitter
     append_draft: Callable[[str, str, ResponseDraftChunk], int]
     record_retry: Callable[[str, str, ProviderRetryNotice], None]
-    resolve_adapter: Callable[[str], tuple[SessionRecord, RuntimeAdapter]] | None = None
     prepare_configuration: Callable[[RunRecord], Awaitable[RunBudgetPolicy]] | None = None
-    shared_budget_reason: Callable[[RunRecord, int], RunPauseReason | None] | None = None
     run_usage: Callable[[str, str], RunUsageTotals | None] | None = None
 
 
@@ -108,18 +109,14 @@ class RunModelRequests:
     def __init__(
         self,
         *,
-        adapter: RuntimeAdapter,
-        tool_definitions: Callable[[], list[ToolDefinition]],
         ports: ModelRequestPorts,
         run_budget: RunBudgetPolicy | None = None,
-        bind_decision: Callable[[RunRecord, int], Awaitable[RunRecord]] | None = None,
+        shared_budget_reason: Callable[[RunRecord, int], RunPauseReason | None] | None = None,
         on_stream_start: Callable[[], None] | None = None,
     ) -> None:
+        self.shared_budget_reason = shared_budget_reason
         self.on_stream_start = on_stream_start
-        self.adapter = adapter
-        self.tool_definitions = tool_definitions
         self.ports = ports
-        self.bind_decision = bind_decision
         self.run_budget = run_budget or RunBudgetPolicy()
         if (
             self.run_budget.max_input_tokens is not None
@@ -130,35 +127,17 @@ class RunModelRequests:
     async def execute(self, request: RunModelRequest) -> RunModelResult:
         session, run = request.session, request.run
         model_round = request.model_round
-        adapter = self.adapter
         try:
             if self.ports.prepare_configuration is not None:
                 self.run_budget = await self.ports.prepare_configuration(run)
             if reason := await self._budget_reason(run, model_round):
                 return RunModelResult(session, run, ModelRequestBlocked(reason))
-            if self.bind_decision is not None:
-                run = await self.bind_decision(run, model_round)
-            if self.ports.resolve_adapter is not None:
-                session, adapter = await run_blocking(
-                    self.ports.resolve_adapter, session.session_id
-                )
-                run = run.model_copy(update={"model": adapter.model.model_id})
-            definitions = self.tool_definitions()
-            if request.tools is not None:
-                selected = set(request.tools)
-                unknown = selected - {item.name for item in definitions}
-                if unknown:
-                    raise ValueError(f"requested tools are unavailable: {sorted(unknown)}")
-                definitions = [item for item in definitions if item.name in selected]
-            context = await self.ports.prepare_context(
-                session=session,
-                run=run,
-                tools=definitions,
-                prompt=request.prompt,
-                model_round=model_round,
-                turn_id=request.turn_id,
-                abort_signal=request.abort_signal,
-                adapter=adapter,
+            prepared = await self.ports.prepare_request(request)
+            session, run, adapter, context = (
+                prepared.session,
+                prepared.run,
+                prepared.adapter,
+                prepared.context,
             )
             context_id = context.context_id
             if context_id is None:
@@ -289,10 +268,12 @@ class RunModelRequests:
                 usage_entry_id=None,
             )
         if request.tools is not None:
-            excluded = [call.name for call in output.tool_calls if call.name not in selected]
+            excluded = [call.name for call in output.tool_calls if call.name not in request.tools]
             if excluded:
                 unavailable = ", ".join(dict.fromkeys(excluded))
-                available = ", ".join(item.name for item in definitions) or "none"
+                available = (
+                    ", ".join(tool["name"] for tool in context.provider_context.tools) or "none"
+                )
                 failure = ToolCallFailure(
                     "model_tool_not_selected",
                     f"Unavailable tools in your reply: {unavailable}. "
@@ -306,7 +287,7 @@ class RunModelRequests:
                     error_code=failure.code,
                     error=failure.error,
                 )
-        return RunModelResult(session, run, output)
+        return RunModelResult(session, run, output, prepared.tools)
 
     async def _budget_reason(self, run: RunRecord, model_round: int) -> RunPauseReason | None:
         if self.ports.run_usage is None and (
@@ -338,9 +319,9 @@ class RunModelRequests:
             output_tokens=values.output_tokens if values is not None else 0,
             elapsed_seconds=max(0.0, (utc_now() - run.started_at).total_seconds()),
         )
-        if local_reason is not None or self.ports.shared_budget_reason is None:
+        if local_reason is not None or self.shared_budget_reason is None:
             return local_reason
-        return await run_blocking(self.ports.shared_budget_reason, run, model_round)
+        return await run_blocking(self.shared_budget_reason, run, model_round)
 
 
 def _model_event(

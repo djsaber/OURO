@@ -1,6 +1,5 @@
 import asyncio
 import sys
-from dataclasses import replace
 from pathlib import Path
 from threading import Event, get_ident
 
@@ -122,12 +121,9 @@ async def test_shared_agent_budget_query_runs_outside_the_event_loop(
             return None
 
     model = RunModelRequests(
-        adapter=runtime.adapter,
-        tool_definitions=runtime.tools.definitions,
         run_budget=runtime.run_budget,
-        ports=replace(
-            runtime.driver_execution.model_ports, shared_budget_reason=AgentControls().budget_reason
-        ),
+        ports=runtime.driver_execution.model_ports,
+        shared_budget_reason=AgentControls().budget_reason,
     )
     checking = asyncio.create_task(model._budget_reason(run, 2))
     try:

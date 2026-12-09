@@ -318,8 +318,7 @@ async def test_consumed_queue_identity_never_cancels_or_selects_another_input(ru
     session = runtime.create_session(title="Consumed queue")
     consumed = enqueue(runtime, session.session_id, "consumed")
     snapshot = runtime.store.load_runtime_session(session.session_id)
-    _, run, messages, _ = runtime._start_queued_run(
-        session=session,
+    _, run, _ = runtime.run_start.start_queued(
         run=RunRecord(session_id=session.session_id),
         snapshot=snapshot,
         inputs=[consumed],
@@ -331,11 +330,12 @@ async def test_consumed_queue_identity_never_cancels_or_selects_another_input(ru
             await runtime.undo(session.session_id, queue_id=consumed.queue_id)
     finally:
         lock.release()
-    assert runtime.store.load_message(session.session_id, messages[0].message_id) is not None
+    message = runtime.store.find_queued_input_message(session.session_id, consumed.queue_id)
+    assert message is not None
     await runtime.abort_run(session_id=session.session_id, run_id=run.run_id)
     assert wakeups == [(session.session_id, session.history_epoch)]
     result = await runtime.undo(session.session_id, queue_id=consumed.queue_id)
-    assert result.message_id == messages[0].message_id
+    assert result.message_id == message.message_id
     assert result.text_content == "consumed"
     assert [i.queue_id for i in runtime.queued_inputs.eligible_session(result.session)] == [
         pending.queue_id

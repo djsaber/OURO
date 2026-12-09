@@ -299,6 +299,10 @@ class SessionControlState(OuroModel):
     revision: int = Field(default=0, ge=0)
     activations: list[SessionControlActivation] = Field(default_factory=list)
 
+    def released_from(self, previous: SessionControlState) -> tuple[SessionControlActivation, ...]:
+        retained = {item.activation_id for item in self.activations}
+        return tuple(item for item in previous.activations if item.activation_id not in retained)
+
     def run_snapshot(self, model_round: int) -> RunControlSnapshot:
         """Capture request attribution without retaining mutable control state."""
         return {

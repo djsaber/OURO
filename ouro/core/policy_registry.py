@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Container
 from typing import Protocol, Self, TypedDict
 
 from ouro.core.redaction import redact_text
@@ -77,7 +77,7 @@ class PolicyRegistry[Registration: _PolicyRegistration]:
         self._require_mutable()
         self._registrations = list(snapshot)
 
-    def registered(self) -> list[Registration]:
+    def registered(self, *, including_controllers: Container[str] = ()) -> list[Registration]:
         active = self._active_controller_ids() if self._active_controller_ids is not None else None
         return sorted(
             (
@@ -86,6 +86,7 @@ class PolicyRegistry[Registration: _PolicyRegistration]:
                 if active is None
                 or item.active_when_controller_id is None
                 or item.active_when_controller_id in active
+                or item.active_when_controller_id in including_controllers
             ),
             key=lambda item: (item.priority, item.plugin_id, item.policy_id, item.owner or ""),
         )

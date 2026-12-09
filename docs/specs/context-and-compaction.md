@@ -11,8 +11,7 @@ Skills 指令、恢复投影、媒体整理、摘要压缩和模型 token 预算
 
 ## 准备能力与执行策略
 
-模型请求端口依赖 `ContextPreparer`，取得已记录的 `ContextView` 后继续执行；该端口不要求摘要或
-`CompactionArtifact`，也不决定如何重建上下文。同一 Session 的上下文重建不意味着更换 Session 或 Run。
+模型请求通过预算检查后绑定本轮能力。准备操作消费待转向输入，返回实际使用的适配器、工具视图和已记录的 `ContextView`。
 
 `application/context/preparation.py` 的 `ContextPreparationService` 提供通用能力：读取当前选定历史、
 解析提示与动态材料、构建请求投影，以及校验容量并记录最终请求。`build` 返回本次已读取材料和视图，
@@ -23,7 +22,6 @@ Skills 指令、恢复投影、媒体整理、摘要压缩和模型 token 预算
 
 `application/context/compaction.py` 的 `ContextCompactionService` 是默认准备流程，单向依赖上述能力。
 它拥有自动阈值、压缩规划、生成策略调用与原子激活，手动压缩使用同一执行路径。
-`RuntimeService` 将其 `prepare` 接到既有 `ContextPreparer` 端口，不在模型执行或默认 Agent 循环中加入摘要分支。
 `CompactionStrategy` 仅扩展此默认压缩流程中的文本生成，不作为所有上下文维护方式的统一策略接口。
 
 ## ContextView
@@ -35,7 +33,8 @@ Skills 指令、恢复投影、媒体整理、摘要压缩和模型 token 预算
 Manifest 与该值在同一次构建中产生；来源限定为本次已读取的 canonical 活动消息。未变内容按消息身份和块位置引用，
 思考文本、工具参数及 opaque continuation 按所属消息引用；已变内容保存实际字面值，不通过正文 hash 或重新投影决定引用。
 
-准备服务从 Run 本轮绑定的目录取得 `RequestProviders`，按同一组活动 controller 选择系统指令与会话观察提供方。独立 Runtime 使用注入的基础注册表。准备服务在一次 `session_read` 中读取 Session 当前选择、活动摘要与未覆盖尾部。随后解析系统提示词，仅在本轮有会话观察提供方时为这些回调读取一份 Harness 快照，再投影选定的尾部。手动压缩只选择系统指令提供方，自动压缩复用本轮已解析的提示词。Core 的摘要投影只接收这段尾部。
+聊天与手动压缩使用本轮绑定的 `RequestProviders` 和活动 controller 选择系统指令提供方。独立 Runtime 使用注入的基础注册表。
+准备服务在一次 `session_read` 中读取 Session 当前选择、活动摘要与未覆盖尾部，再解析系统提示词。聊天还评估会话观察提供方，有匹配项时为这些回调读取一份 Harness 快照。Core 的摘要投影只接收选定的尾部。
 再次摘要只处理本次尾部，生成的覆盖终点仍使用 canonical 位置；准备完成后释放本次已覆盖材料。
 动态 Provider 的 `message_count` 仍为 Session 的规范消息总数，自定义 estimator 仍接收完整实际请求。
 

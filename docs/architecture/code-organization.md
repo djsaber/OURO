@@ -68,12 +68,14 @@ Run 启动与转向通过同一个领域函数关联输入与消息，并在追�
 Supervisor 使用受理提交返回的回执与会话头调度 Run。重复提交从同一次存储读取取得两者。
 SessionService 从当前历史代次选择可继续的 Run 或待消费输入。Supervisor 用返回目标分配执行槽，Run 取得会话执行权后再确认身份与历史代次。
 
-裸 Runtime 和 Supervisor 都通过 `RuntimeService.run_pending_inputs` 消费队列。`RunStartExecution` 通过 `RunStartReader` 读取运行快照和会话头，按历史代次和执行状态选择已绑定预留 Run 的队首输入，或一组可共同启动新 Run 的输入。`SessionService.input_result` 在一次一致读内将已消费的回执定位到原 Run。`run_prepared` 接收预留 Run 的初始任务输入。
-用户入口准备直接输入，队列入口选择一个可消费单元，预留入口核对 Run 和锁。`RunStartExecution` 取得会话执行权，在锁内重读、恢复并绑定模型，调用该入口的启动提交，再交给 `RunDriverExecution`。启动事务提交后，执行入口将确切的 Run 和历史代次交给本地工作。执行结束后释放锁并调度后续工作。
+宿主由 Supervisor 的共享 FIFO 调度后续工作，裸 Runtime 直接推进。两者都通过 `RuntimeService.run_pending_inputs` 消费队列。
+`RunStartExecution` 选择预留 Run 的队首输入，或一组可共同启动新 Run 的输入。`run_prepared` 接收预留 Run 的初始任务。
+启动用例取得会话执行权后核对历史代次、活动 Run 和输入身份，将消息、输入消费与 Run 启动一起提交，再交给 `RunDriverExecution`。
+`SessionService.input_result` 将已消费的回执定位到原 Run。显式继续核对来源 Run 和历史代次，恢复原检查点或启动获准的后继。
 `application/runs/interactions.py` 负责审批、回答和子任务交付。每个入口核对自己的交互身份，
 共用锁内读与裁决、原子提交、通知和释放后调度的顺序。
 
-`ToolCallCoordinator` 从同一个模型请求结果构造助手消息和批次，保留推理、Provider continuation 及按源顺序绑定的调用身份。程序化 Driver 批次使用自己的检查点和生产者身份。协调器在每个调用内依次执行权限复核、开始提交、工具调用、问答解析和结果提交。`schedule_tool_calls` 负责顺序或限并发调度，批次由 `RunLifecycle` 按源顺序发布。工具协调通过 `AgentControlExecutor` 发起控制操作或等待子任务。LocalApplication 在启动前绑定目录和 Agent 服务，并通过 Runtime 的装配入口把共享预算查询绑定到模型请求端口。Driver 在每次执行时复用这些端口。
+`ToolCallCoordinator` 从同一个模型请求结果构造助手消息和批次，保留推理、Provider continuation 及按源顺序绑定的调用身份。程序化 Driver 批次使用自己的检查点和生产者身份。协调器在每个调用内依次执行权限复核、开始提交、工具调用、问答解析和结果提交。`schedule_tool_calls` 负责顺序或限并发调度，批次由 `RunLifecycle` 按源顺序发布。工具协调通过 `AgentControlExecutor` 发起控制操作或等待子任务。LocalApplication 在启动前装配目录、Supervisor 和 Agent 服务。Driver 在一次执行内使用绑定的共享预算查询，每次实际请求都核对剩余额度。
 Run 恢复与终态结算由对应流程在持久边界调用 Agent 服务。
 
 `sessions/snapshots.py` 在内存中准备会话头、消息顺序、Harness 检查点以及输入与工具事实。
@@ -157,7 +159,7 @@ Controller 或 Textual；提交取消时保护已有保存任务，关闭时等�
 
 `inprocess/loading.py` 负责私有模块加载。`worker/adapters.py` 注册会话回调时，从 `worker/codec.py` 选定该调用的请求编码和结果解码函数。路径校验与错误定义位于
 `installation/paths.py`，包校验和 MCP 声明处理共用它。`contributions/inventory.py` 保留显式、
-封闭的贡献类型清单与注册顺序。每项登记该类型使用的准备、投影、协议或资源适配器。Skill 由资源加载器准备，目录发布时按 `SKILL.md` 位置合并，同名包可各占一项。
+封闭的贡献类型清单与注册顺序。每项登记该类型使用的准备、投影、协议或资源适配器。系统提示和上下文观察按种类保存已准备的提供方，由同一登记选择目标注册表和提取发布身份。动态工具组保留独立的修订和调用 gate，后台服务保留启停与 owner 交接。Skill 由资源加载器准备，目录发布时按 `SKILL.md` 位置合并，同名包可各占一项。
 
 `prepare_contributions` 编排准备过程，宿主注册表由 PluginRuntimeResource 持有。
 `preparation_rules.py` 依据 Manifest、owner 和贡献值完成校验与绑定。静态贡献与动态工具组复用这些规则。

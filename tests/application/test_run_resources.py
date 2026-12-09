@@ -71,20 +71,19 @@ async def test_decision_tools_are_reused_and_rebound_with_their_catalog(
         for _ in range(5):
             reloaded = RunRecord.model_validate_json(run.model_dump_json())
             await app.driver_execution.bind_recovery(reloaded)
-            assert tools_for_run(run.run_id).get("SpawnAgent").definition is first
+            assert tools_for_run(run.run_id).get("SpawnAgent").definition == first
         assert checked.count("SpawnAgent") == 1
         assert checked.count("SendAgentMessage") == 1
         assert checked.count("InterruptAgent") == 1
         changed = run.model_copy(update={"agent_catalog": catalog("second")})
         await app.driver_execution.bind_recovery(changed)
         second = tools_for_run(run.run_id).get("SpawnAgent").definition
-        assert second is not first
         assert first.parameters_schema["properties"]["agent_id"]["oneOf"][0]["const"] == "first"
         assert second.parameters_schema["properties"]["agent_id"]["oneOf"][0]["const"] == "second"
         app.run_completion.release(changed)
         assert run.run_id not in app.driver_execution.bound_run_ids()
         await app.driver_execution.bind_recovery(changed)
-        assert tools_for_run(run.run_id).get("SpawnAgent").definition is not second
+        assert tools_for_run(run.run_id).get("SpawnAgent").definition == second
 
 
 def test_headless_runtime_completes_and_closes_with_tui_imports_blocked():
@@ -328,7 +327,7 @@ async def test_cancelled_binding_releases_owned_lease(runtime, monkeypatch):
         await asyncio.Future()
 
     monkeypatch.setattr("ouro.application.runs.execution.run_blocking", hold)
-    pending = asyncio.create_task(app._attach_extension_snapshot(run))
+    pending = asyncio.create_task(app.driver_execution.bind_current_start(run))
     await asyncio.wait_for(entered.wait(), 2)
     assert catalog.lease_count == 1
     pending.cancel()

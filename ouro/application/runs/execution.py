@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Container, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
@@ -17,11 +17,9 @@ from ouro.application.runtime.resources import (
 from ouro.application.session_controls import require_available_controls
 from ouro.application.tool_calls import ToolCallCoordinator
 from ouro.config.tool_execution import ToolExecutionConfig
-from ouro.core.adapter import RuntimeAdapter
 from ouro.core.agents import AgentCatalogSnapshot, DelegationRecord
 from ouro.core.callbacks import run_blocking
 from ouro.core.cancellation import AbortSignal
-from ouro.core.context_providers import RequestProviders
 from ouro.core.inner_loop import InnerAgentLoop
 from ouro.core.redaction import redact_text
 from ouro.core.results import RunResult
@@ -67,19 +65,24 @@ class RunDriverExecution:
     def delegation_budget(self, run_id: str) -> RunBudgetPolicy | None:
         return self._resources[run_id].budget
 
-    def agent_prompt(self, run_id: str) -> str:
-        return self._resources[run_id].agent_prompt
+    def bound_resources(self, run_id: str) -> RunResources:
+        return self._resources[run_id]
 
     def _load_authority(self, run: RunRecord) -> tuple[SessionRecord, DelegationRecord | None]:
         store = self.runs.store
         session = store.load_session_record(run.session_id)
         return session, AgentRecoveryService(store).load_run_delegation(session, run)
 
+    async def bind_current_start(self, run: RunRecord) -> RunRecord:
+        await self.refresh_configuration()
+        await self.host.synchronize()
+        snapshot = self.host.catalog.snapshot() if self.host.catalog is not None else None
+        return await self.bind_start(run, snapshot)
+
     async def bind_start(
         self,
         run: RunRecord,
         snapshot: RuntimeCapabilities | None,
-        default_budget: RunBudgetPolicy,
     ) -> RunRecord:
         resources = self._resources.get(run.run_id)
         if resources is None:
@@ -99,7 +102,9 @@ class RunDriverExecution:
                     snapshot.catalog_id, snapshot.generation_metadata
                 )
             if relation is None:
-                metadata.setdefault("run_budget", default_budget.model_dump(mode="json"))
+                metadata.setdefault(
+                    "run_budget", self.root_budget_for_run(run).model_dump(mode="json")
+                )
             update: dict[str, object] = {"metadata": metadata}
             if snapshot is not None:
                 metadata["session_control_snapshot"] = session.controls.run_snapshot(0)
@@ -123,7 +128,7 @@ class RunDriverExecution:
         resources.bind_delegation(relation)
         if run.agent_catalog is not None and self.host.agents is not None:
             resources.bind_agent_catalog(run.agent_catalog)
-        if resources.snapshot is not None or resources.host_tools is not None:
+        if resources.scoped_tools is not None:
             return
         await self.host.synchronize()
         snapshot = self.host.catalog.snapshot() if self.host.catalog else None
@@ -160,13 +165,10 @@ class RunDriverExecution:
         return set(resources.controller_ids) if resources is not None else set()
 
     def tools_for_run(self, run_id: str) -> ToolRegistry:
-        def active_controller_ids() -> set[str]:
-            return self.active_controllers(run_id)
-
         resources = self._resources.get(run_id)
-        if resources is None:
-            return self.registries.tools.scoped(active_controller_ids)
-        return resources.select_tools(self.registries.tools, active_controller_ids)
+        if resources is None or resources.scoped_tools is None:
+            return self.registries.tools.scoped(lambda: self.active_controllers(run_id))
+        return resources.select_tools()
 
     def bind_agent_catalog(
         self, session: SessionRecord, run_id: str
@@ -186,7 +188,9 @@ class RunDriverExecution:
             self._resources[run_id].bind_agent_catalog(catalog)
         return catalog
 
-    def tool_calls_for_run(self, run_id: str) -> ToolCallCoordinator:
+    def tool_calls_for_run(
+        self, run_id: str, tools: ToolRegistry | None = None
+    ) -> ToolCallCoordinator:
         resources = self._resources.get(run_id)
         if resources is None:
             resources = RunResources()
@@ -196,12 +200,13 @@ class RunDriverExecution:
         current = resources.tool_calls
         if (
             current is not None
+            and (tools is None or tools is current.registry)
             and current.execution_config == execution_config
             and current.executor.permission_overrides == permissions
             and current.executor.plugin_permission_overrides == plugin_permissions
         ):
             return current
-        tools = self.tools_for_run(run_id)
+        tools = tools if tools is not None else self.tools_for_run(run_id)
         policies = (
             resources.snapshot.tool_policies
             if resources.snapshot is not None
@@ -236,21 +241,12 @@ class RunDriverExecution:
         snapshot = self.snapshot_for_run(run_id)
         return snapshot.session_controllers if snapshot is not None else SessionControllerRegistry()
 
-    def request_providers_for_run(self, run_id: str) -> tuple[RequestProviders, Container[str]]:
-        resources = self._resources.get(run_id)
-        if resources is None:
-            return self.registries.request_providers, ()
-        snapshot = resources.snapshot
-        providers = (
-            snapshot.request_providers
-            if snapshot is not None
-            else self.registries.request_providers
-        )
-        return providers, resources.controller_ids
-
-    async def bind_decision(self, run: RunRecord, model_round: int) -> RunRecord:
+    async def bind_decision(
+        self, run: RunRecord, model_round: int
+    ) -> tuple[RunRecord, RunResources]:
         await self.host.synchronize()
-        return await run_blocking(self._capture_decision, run=run, model_round=model_round)
+        updated = await run_blocking(self._capture_decision, run=run, model_round=model_round)
+        return updated, self._resources[run.run_id]
 
     def _capture_decision(
         self,
@@ -302,7 +298,6 @@ class RunDriverExecution:
         *,
         session: SessionRecord,
         run: RunRecord,
-        adapter: RuntimeAdapter,
         abort_signal: AbortSignal,
         on_provider_stream_start: Callable[[], None] | None = None,
         resuming_driver: bool = False,
@@ -310,11 +305,11 @@ class RunDriverExecution:
         extensions = self.host.catalog
         try:
             model_requests = RunModelRequests(
-                adapter=adapter,
-                tool_definitions=lambda: self.tools_for_run(run.run_id).definitions(),
                 run_budget=self.delegation_budget(run.run_id) or self.root_budget_for_run(run),
                 ports=self.model_ports,
-                bind_decision=self.bind_decision,
+                shared_budget_reason=self.host.agents.budget_reason
+                if self.host.agents is not None
+                else None,
                 on_stream_start=on_provider_stream_start,
             )
             context = NativeRunDriverContext(
@@ -356,7 +351,7 @@ class RunDriverExecution:
         self, request: DriverToolBatchRequest
     ) -> ToolBatchHandlingResult:
         await self.refresh_configuration()
-        run = await self.bind_decision(request.run, request.run.model_round_count)
+        run, _ = await self.bind_decision(request.run, request.run.model_round_count)
         session = await run_blocking(self.runs.store.load_session_record, run.session_id)
         return await self.tool_calls_for_run(run.run_id).handle_driver_batch(
             session=session,
@@ -367,10 +362,12 @@ class RunDriverExecution:
             checkpoint=request.checkpoint,
         )
 
-    async def request_model_tools(self, request: ModelToolBatchRequest) -> ToolBatchHandlingResult:
+    async def request_model_tools(
+        self, request: ModelToolBatchRequest, tools: ToolRegistry
+    ) -> ToolBatchHandlingResult:
         await self.refresh_configuration()
         session = await run_blocking(self.runs.store.load_session_record, request.run.session_id)
-        return await self.tool_calls_for_run(request.run.run_id).handle_model_batch(
+        return await self.tool_calls_for_run(request.run.run_id, tools).handle_model_batch(
             request, session
         )
 

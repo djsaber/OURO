@@ -3,9 +3,11 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import partial
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
+from ouro.core.context_providers import RequestProviders
 from ouro.core.plugin_contracts import PluginSkillPackage
+from ouro.core.request_providers import OrderedProviderRegistry
 from ouro.plugins.catalog import bindings
 from ouro.plugins.catalog.gates import GenerationGate
 from ouro.plugins.contributions import preparation_rules as prepare
@@ -34,6 +36,7 @@ from ouro.plugins.manifest import PluginCapability
 from ouro.plugins.providers import adapt_provider
 from ouro.plugins.run_drivers import adapt_run_driver
 from ouro.plugins.worker import adapters as worker_adapters
+from ouro.tools.registry import ToolRegistry
 
 
 class _Registry[T](Protocol):
@@ -52,6 +55,12 @@ def register[T](bind: Callable[[T, GenerationGate], T]) -> Projection[_Registry[
         target.replace_owner(owner, tuple(bind(item, gate) for item in items))
 
     return project
+
+
+def publish_tools(
+    target: ToolRegistry, owner: str, tools: ToolRegistry, gate: GenerationGate
+) -> None:
+    target._include_registered(owner, tools, lambda tool: bindings.gate_tool(tool, gate))
 
 
 def publish_skills(
@@ -73,10 +82,28 @@ class ContributionTypeAdapter:
 
     kind: PluginCapability
     preparation: Callable[[prepare.PreparationContext], tuple[object, ...]] | None = None
-    projection: Projection[Any, Any] | None = None
+    projection: Callable[[Any, str, Any, GenerationGate], None] | None = None
     sdk: SDKContributionAdapter | None = None
     worker: worker_adapters.WorkerContributionBuilder | None = None
     resource: GenerationResourceAdapter | None = None
+
+    request_registry: Callable[[RequestProviders], OrderedProviderRegistry] | None = None
+
+
+def request_provider(
+    kind: Literal["context_providers", "system_prompt_providers"],
+    registry: Callable[[RequestProviders], OrderedProviderRegistry],
+    sdk: SDKContributionAdapter,
+    worker: worker_adapters.WorkerContributionBuilder,
+) -> ContributionTypeAdapter:
+    return ContributionTypeAdapter(
+        kind,
+        partial(prepare.request_providers, kind),
+        register(bindings.gate_handler),
+        sdk=sdk,
+        worker=worker,
+        request_registry=registry,
+    )
 
 
 _CONTRIBUTION_TYPE_ADAPTERS: tuple[ContributionTypeAdapter, ...] = (
@@ -97,7 +124,7 @@ _CONTRIBUTION_TYPE_ADAPTERS: tuple[ContributionTypeAdapter, ...] = (
     ContributionTypeAdapter(
         "tools",
         prepare.tools,
-        register(bindings.gate_tool),
+        publish_tools,
         sdk=adapt_tool,
         worker=worker_adapters.tool,
     ),
@@ -115,19 +142,17 @@ _CONTRIBUTION_TYPE_ADAPTERS: tuple[ContributionTypeAdapter, ...] = (
         sdk=adapt_command,
         worker=worker_adapters.command,
     ),
-    ContributionTypeAdapter(
+    request_provider(
         "context_providers",
-        partial(prepare.request_providers, "context_providers"),
-        register(bindings.gate_handler),
-        sdk=adapt_context,
-        worker=worker_adapters.context_provider,
+        lambda providers: providers.observations,
+        adapt_context,
+        worker_adapters.context_provider,
     ),
-    ContributionTypeAdapter(
+    request_provider(
         "system_prompt_providers",
-        partial(prepare.request_providers, "system_prompt_providers"),
-        register(bindings.gate_handler),
-        sdk=adapt_system_prompt,
-        worker=worker_adapters.system_prompt,
+        lambda providers: providers.system_prompts,
+        adapt_system_prompt,
+        worker_adapters.system_prompt,
     ),
     ContributionTypeAdapter(
         "compaction_strategies",

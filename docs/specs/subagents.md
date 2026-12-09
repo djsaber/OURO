@@ -458,7 +458,7 @@ spawn 使用分步提交，父子 Session 之间不承诺单一原子写：
     父取消或撤销先提交时，子 Run 使用普通取消结算，未接受初始输入、未发出 run_started，也不调用 Provider。
     子启动先提交时，之后的父取消沿既有 bound 级联处理。正常 completed 的父 Run 不撤销已接受的异步任务。
 
-显式重试仍须满足当前授权并复用已有 identity。不得因 Host 超时、模型重试或恢复重复创建 child。
+相同 spawn 请求仍获父方授权、上次提交未完成且 queued child 没有执行 owner 时，显式重试可以重新提交同一 Run。已标记 submitted 的请求返回原身份。打开父会话只对账和恢复既有事实，对已预留的原 child 不发起新提交。
 首次启动边界只在子 Session 写业务事实；不增加父子分布式事务、启动许可记录或新恢复协议。
 取消后的既存 child 仍由绑定生命周期结算。
 
@@ -539,9 +539,8 @@ root budget。
 仅在批次提交或活动状态变化时重读，不按 token 扫描消息或轮询检查点。父 Run 进入终态后必须重新核对提交凭据，
 不能用终态之前读到的“结果不存在”决定结束送达观察。
 
-同步送达以原 ToolCall 的 canonical result 提交为完成边界；父模型仍在生成时也必须完成确认。
-确认只点读该 Call 状态与固定消息骨架，不扫描父 Run 消息、不加载工具参数或 Outcome 正文。
-Call 必须具有 condition_met 的已解析等待、同一 child Run、确定 Outcome 和匹配的已发布消息；未知反馈或 interrupted 等待不构成子结果交付。
+子终态观察、在线等待者和定向重开都点读原 Call 状态与正式结果消息骨架。等待须以 `condition_met` 解决，且属于同一 Delegation 和 child Run。消息须引用相同的父 Run、batch、Call 和确定 Outcome 的 attempt。
+凭据齐全即可确认 delivered，包括父模型仍在生成或父 Run 已终止的情形。父 Run 已终止且缺少匹配的正式消息时，送达保留 pending。
 同步结果准备复用同一份已固化的 DelegationResult 快照，资源复制和返回值构造不重新读取可变化的当前结果。
 原 Call 的首个确定 Outcome 是后续恢复的固定输入，委派 revision、关闭状态或结果交付状态变化不触发正文重建。
 父会话发来的消息以 Delegation 和 request_id 确定输入身份，进入子会话的原生输入队列。相同请求重试复用已接受的输入，正文或模式不同则拒绝。
@@ -550,7 +549,6 @@ Call 必须具有 condition_met 的已解析等待、同一 child Run、确定 O
 
 root 的短 mutation 串行化后续输入接受和 Delegation 当前 Run 的关联，调度在锁外进行。SQLite 在同一事务内提交这些更新。
 Files 先提交 child，再更新 root 关联。恢复时按 child 当前执行头、前一 Run 身份、冻结契约和对应输入修复关联。
-确认送达也携带原 child Run；先前等待的迟到确认不能将后续结果标为 delivered。
 父等待中断只结算等待元信息并保留 unknown_outcome，不生成伪造的确定失败 Outcome。已建立等待的 Call 仍可接收实际
 child 结果；该观察不更新等待/Run 状态、不发布历史，也不改写已发布的未知反馈。Delegation 与原 Call 分别保留其所属事实。
 恢复调度后立即将进程内 job receipt 交给执行任务管理器，句柄按尝试结束独立回收，不能成为送达的前置等待。

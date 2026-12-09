@@ -1763,11 +1763,7 @@ async def test_sync_follow_up_result_stays_pending_after_parent_abort(tmp_path) 
     assert relation.result is not None
     assert relation.result.delivery.policy == "resume_waiter"
     assert relation.result.delivery.status == "pending"
-    await service._mark_waiter_delivery(
-        handle.delegation_id,
-        child_run_id=handle.child_run_id,
-        target_run_id="run_parent",
-    )
+    await service.reconcile_session(store.load_session_record("ses_root"))
     assert store.load_delegation("ses_root", handle.delegation_id).result == relation.result
     assert not any(
         message.semantic_tag == "subagent-result"

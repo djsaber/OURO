@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
+from functools import cached_property
 from typing import TYPE_CHECKING, Literal, Protocol
 
 from ouro.core.base import new_id
@@ -13,6 +14,7 @@ from ouro.core.continuations import ContinuationPolicyRegistration
 from ouro.core.observers import ObserverRegistration
 from ouro.core.plugin_contracts import PluginSkillPackage
 from ouro.core.prompt_policies import PromptPolicyRegistration
+from ouro.core.request_providers import RequestProviderRegistration
 from ouro.core.run_drivers import RunDriverRegistration
 from ouro.core.session_controller_registry import SessionController
 from ouro.core.system_prompts import SystemPromptRegistration
@@ -21,7 +23,7 @@ from ouro.core.turn_policies import TurnPolicyRegistration
 from ouro.plugins.models import PluginClass, PluginGenerationRecord, package_digest_for_release
 from ouro.plugins.providers import ProviderRegistration
 from ouro.plugins.registry import PluginCommand
-from ouro.tools import Tool
+from ouro.tools import Tool, ToolRegistry
 
 if TYPE_CHECKING:
     from ouro.sdk.plugins import v8 as sdk
@@ -118,8 +120,9 @@ class PreparedContributionSet:
     owner: ContributionOwner
     tools: tuple[Tool, ...] = ()
     observers: tuple[ObserverRegistration, ...] = ()
-    context_providers: tuple[ContextProviderRegistration, ...] = ()
-    system_prompt_providers: tuple[SystemPromptRegistration, ...] = ()
+    request_providers: Mapping[str, tuple[RequestProviderRegistration, ...]] = field(
+        default_factory=dict
+    )
     commands: tuple[PluginCommand, ...] = ()
     compaction_strategies: tuple[CompactionStrategy, ...] = ()
     background_services: tuple[PreparedBackgroundService, ...] = ()
@@ -134,10 +137,18 @@ class PreparedContributionSet:
     mcp_server_ids: tuple[str, ...] = ()
     degraded_reasons: tuple[str, ...] = ()
 
+    @cached_property
+    def registered_tools(self) -> ToolRegistry:
+        registry = ToolRegistry()
+        registry.replace((), self.tools)
+        registry.freeze()
+        return registry
+
     def identities(self) -> Iterator[str]:
         """Canonical names claimed by the contributions actually prepared for publication."""
         plugin = self.owner.plugin_id
-        yield from (tool.definition.identity for tool in self.tools)
+        if self.tools:
+            yield from self.registered_tools.identities()
         yield from (provider.canonical_id for provider in self.providers)
         yield from (driver.canonical_id for driver in self.run_drivers)
         yield from (controller.canonical_id for controller in self.session_controllers)
@@ -152,10 +163,7 @@ class PreparedContributionSet:
         for strategy in self.compaction_strategies:
             local_id = strategy.strategy_id.removeprefix(plugin + ".")
             yield f"{plugin}/compaction_strategies/{local_id}"
-        for kind, providers in (
-            ("context_providers", self.context_providers),
-            ("system_prompt_providers", self.system_prompt_providers),
-        ):
+        for kind, providers in self.request_providers.items():
             yield from (f"{plugin}/{kind}/{item.provider_id}" for item in providers)
         for kind, policies in (
             ("continuation_policies", self.continuation_policies),

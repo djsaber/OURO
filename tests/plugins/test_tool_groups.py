@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import weakref
 from dataclasses import replace
+from unittest.mock import patch
 
 import pytest
 
@@ -15,6 +16,7 @@ from ouro.plugins.manifest import PluginManifest
 from ouro.sdk.plugins import v8 as sdk
 from ouro.tools import Tool, ToolDefinition, ToolInvocation, ToolRegistry
 from ouro.tools.executor import ToolExecutor
+from ouro.tools.schema import validate_tool_definition
 
 PLUGIN = "dev.ouro.discovery"
 
@@ -381,7 +383,11 @@ async def test_group_replacement_removes_missing_tools_and_preserves_static_cont
         assert await runtime.enable(PLUGIN) == "active", runtime.diagnostics()
         with runtime.snapshot() as catalog:
             assert catalog.tools.names() == ["discovered", "other", "static"]
-        await instances[0].context.tool_groups.publish(group("two"))
+        with patch(
+            "ouro.tools.registry.validate_tool_definition", wraps=validate_tool_definition
+        ) as validate:
+            await instances[0].context.tool_groups.publish(group("two"))
+        assert [call.args[0].name for call in validate.call_args_list] == ["discovered"]
         with runtime.snapshot() as catalog:
             assert catalog.tools.names() == ["discovered", "static"]
             assert f"{PLUGIN}/tools/search" in catalog.catalog.owners

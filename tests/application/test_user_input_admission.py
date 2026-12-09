@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import threading
-from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -70,27 +69,31 @@ def open_input_runtime(tmp_path, request):
     return open_runtime
 
 
-async def test_pending_run_starts_with_two_session_reads(open_input_runtime):
+async def test_pending_run_starts_without_loading_full_history(open_input_runtime, monkeypatch):
     async with open_input_runtime(FauxProvider()) as runtime:
         session = runtime.create_session()
         receipt = await runtime.accept_user_input(
             UserInputRequest(session_id=session.session_id, prompt="Read the session head")
         )
-        reader = SimpleNamespace(
-            load_runtime_session=Mock(wraps=runtime.store.load_runtime_session),
-            load_session_record=Mock(wraps=runtime.store.load_session_record),
-        )
-        runtime.run_start.store = reader
+        load_history = Mock(wraps=runtime.store.load_session)
+        load_snapshot = Mock(wraps=runtime.store.load_runtime_session)
+        monkeypatch.setattr(runtime.store, "load_session", load_history)
+        monkeypatch.setattr(runtime.store, "load_runtime_session", load_snapshot)
+
+        def check_start_reads(_run):
+            load_history.assert_not_called()
+            assert load_snapshot.call_count <= 2
+
         result = await runtime.run_pending_inputs(
-            session.session_id, history_epoch=session.history_epoch
+            session.session_id,
+            history_epoch=session.history_epoch,
+            on_run_started=check_start_reads,
         )
         assert result is not None and result.run.status == "completed"
         assert (
             runtime.store.load_input_state(session.session_id, receipt.queue_id).status
             == "consumed"
         )
-        reader.load_runtime_session.assert_called_with(session.session_id)
-        reader.load_session_record.assert_called_with(session.session_id)
 
 
 async def test_reopened_first_input_rechecks_current_policy(open_input_runtime):

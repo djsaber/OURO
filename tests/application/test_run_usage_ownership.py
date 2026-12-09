@@ -62,6 +62,7 @@ async def request_host(tmp_path, store, *, reports=None, with_ledger=True):
         run=RunRecord(session_id=session.session_id, status="running"),
         snapshot=store.load_runtime_session(session.session_id),
     )
+    await runtime.driver_execution.bind_start(run, None)
     try:
         yield runtime, RunModelRequest(session, run, 1, "first", AbortSignal())
     finally:
@@ -70,11 +71,9 @@ async def request_host(tmp_path, store, *, reports=None, with_ledger=True):
 
 def requests(runtime, budget=None):
     return RunModelRequests(
-        adapter=runtime.adapter,
-        tool_definitions=runtime.tools.definitions,
         run_budget=budget,
         ports=ModelRequestPorts(
-            prepare_context=runtime.context_compaction.prepare,
+            prepare_request=runtime.driver_execution.model_ports.prepare_request,
             record_settlement=runtime.context_preparation.record_request_settlement,
             record_usage=runtime.run_lifecycle.record_usage,
             commit_model_request=runtime.run_lifecycle.commit_model_request,

@@ -181,6 +181,7 @@ Run 数增长，不承诺与 Run 数无关。
 `request_headers`，`latest_contexts` 定位最近普通请求。Files 的原生表只保存最近身份，正文在 request-content；
 SQLite 的最近输入行同时保存 Manifest 正文。完成更新只写请求小头，不重写大正文。
 `load_request_header` 可定向读取普通或摘要请求的小头；替换只清理旧输入，保留请求身份和计量收尾。
+依赖最近普通请求的提交在同一存储边界检查该指针。无指针时可以结算。有指针时，目标头必须存在、属于该会话并具有普通请求用途，否则提交以 `PersistenceError` 失败，保留提交前的 Run 和会话状态。
 完整查询在一个读取边界物化头和正文，校验两者身份后返回独立值；不向调用方交出可能被替换清理的文件引用。
 
 准备新请求使用 `SessionCommit.request_header/request_manifest`，与已接受的 ContextSelection 和 Run 的
