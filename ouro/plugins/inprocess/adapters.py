@@ -76,14 +76,18 @@ def _sdk_observation(observation: Observation) -> sdk.Observation:
     if isinstance(observation, ToolCallFinishedObservation):
         return sdk_value(sdk.ToolCallFinishedObservation, observation)
     if isinstance(observation, RunFinishedObservation):
+        outcome = observation.outcome
         return sdk_value(
             sdk.RunFinishedObservation,
             observation,
-            outcome=sdk_value(
-                sdk.RunOutcome,
-                observation.outcome,
-                tool_call_count=None,
-                automatic_continuation=None,
+            outcome=sdk.RunOutcome(
+                session_id=outcome.session_id,
+                run_id=outcome.run_id,
+                status=outcome.status,
+                origin=outcome.origin,
+                final_text=outcome.final_text,
+                error=outcome.error,
+                usage=outcome.usage,
             ),
         )
     raise TypeError(f"unsupported observation: {type(observation).__name__}")

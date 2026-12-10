@@ -1038,6 +1038,30 @@ def test_branch_rejects_incomplete_tool_exchange_and_reports_previous_boundary(t
 
 
 @pytest.mark.parametrize("backend", ("files", "sqlite"))
+def test_editing_exported_extension_state_preserves_checkpoint(tmp_path, backend) -> None:
+    store, sessions = _service(tmp_path, backend)
+    session = sessions.create().session
+    replace_harness_state(
+        store,
+        SessionExtensionStateRecord(
+            session_id=session.session_id,
+            owner_id="dev.example.preferences",
+            state_schema_version=1,
+            payload={"items": ["original"]},
+        ),
+    )
+
+    exported = sessions.export(session.session_id)
+    exported.extension_states[0].payload["items"].append("edited")
+    active = next(
+        version
+        for version in exported.harness_versions
+        if version.version_id == exported.session.harness_version
+    )
+    assert active.state.states[0].payload == {"items": ["original"]}
+
+
+@pytest.mark.parametrize("backend", ("files", "sqlite"))
 def test_branch_applies_extension_copy_and_reset_policies(tmp_path, backend) -> None:
     store = (
         LocalSessionStore(tmp_path) if backend == "files" else SQLiteSessionStore(tmp_path / "db")

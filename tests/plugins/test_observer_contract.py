@@ -1,5 +1,6 @@
 import asyncio
 import threading
+from dataclasses import dataclass
 from types import MappingProxyType
 
 import pytest
@@ -16,6 +17,7 @@ from ouro.core.observers import (
     ToolCallFinishedObservation,
     ToolCallRequestedObservation,
 )
+from ouro.plugins.inprocess.adapters import adapt_observer
 from ouro.plugins.inprocess.contributions import adapt_sdk_contributions
 from ouro.plugins.manifest import PluginContributes
 from ouro.plugins.worker.codec import (
@@ -152,6 +154,26 @@ async def test_observation_sdk_and_worker_payloads_cover_every_public_type(
             "error",
             "usage",
         }
+
+
+@pytest.mark.asyncio
+async def test_run_finished_accepts_new_defaulted_sdk_outcome_field(monkeypatch):
+    @dataclass(frozen=True)
+    class ExtendedOutcome(sdk.RunOutcome):
+        continuation_reason: str | None = None
+
+    monkeypatch.setattr(sdk, "RunOutcome", ExtendedOutcome)
+    seen = []
+    registration = adapt_observer(
+        sdk.ObserverContribution(id="finished", event="run_finished", handler=seen.append),
+        owner_id="example.plugin",
+    )
+    outcome = RunOutcomeView("session", "run", status="completed", origin="user", final_text="done")
+    await registration.handler(RunFinishedObservation("session", "run", outcome))
+
+    assert seen[0].outcome == ExtendedOutcome(
+        "session", "run", status="completed", origin="user", final_text="done"
+    )
 
 
 @pytest.mark.parametrize("event", [item[0] for item in OBSERVATIONS])

@@ -197,7 +197,7 @@ class NativeSessionRecords(SessionRepository):
                 call_states=states,
                 inputs=list(read_inputs(connection, session_id)),
                 input_states=list(read_states(connection, session_id)),
-                extension_states=list(active.state.states),
+                extension_states=[state.model_copy(deep=True) for state in active.state.states],
                 harness_versions=versions,
             )
 
