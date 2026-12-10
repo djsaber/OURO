@@ -26,37 +26,29 @@ from ouro.tools.builtin.search.files import (
 _GLOB_MAX_RESULTS = 100
 
 
-GLOB_DESCRIPTION = """\
-Find files by name or path pattern. Use Grep for content searches and Read for known files.
-Returns up to 100 paths relative to the search root, newest modified first; never lists
-directories. To locate a directory, match files inside it (e.g. '**/fixtures/**').
-Narrow truncated searches; use specific subpaths in dependency or build directories.
-Includes hidden files; always skips .env, .env.*, version-control metadata, and symlinks."""
+GLOB_DESCRIPTION = (
+    "Find files by path glob. Returns up to 100 relative file paths, most recently modified "
+    "first. To find a directory, match files inside it. Includes hidden files. Skips .env, "
+    ".env.*, VCS metadata and symlinks."
+)
 
 
 class _GlobArguments(BuiltinArguments):
     pattern: str = Field(
         min_length=1,
         description=(
-            "Case-sensitive glob: '*.py' matches at any depth, 'src/*.py' one level, "
-            "'src/**/*.py' recursively. Use / separators; braces such as '*.{ts,tsx}' or "
-            "'{src,test}/**/*.ts' expand alternatives."
+            "Case-sensitive, with / separators. '*.py' matches any depth, 'src/*.py' one "
+            "level, 'src/**/*.py' recursively. Use braces for alternatives, e.g. '*.{ts,tsx}'."
         ),
     )
     path: str | None = Field(
         default=None,
         min_length=1,
-        description=(
-            "Root directory, absolute or workspace-relative. Defaults to the workspace or, "
-            "if unset, the current working directory."
-        ),
+        description="Search root. Defaults to the workspace or current directory.",
     )
     include_ignored: bool = Field(
         default=False,
-        description=(
-            "Bypass .gitignore, .ignore, and .rgignore when ignored files are needed. "
-            "Default false; other exclusions still apply."
-        ),
+        description="Include files excluded by .gitignore, .ignore or .rgignore.",
     )
 
 

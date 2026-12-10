@@ -16,7 +16,7 @@ from pydantic import Field
 from ouro.core.base import utc_now
 from ouro.core.content import ImageContent, TextContent
 from ouro.tools.base import Tool, ToolDefinition, ToolExecutionContext, ToolInvocation, ToolResult
-from ouro.tools.builtin.common import BuiltinArguments
+from ouro.tools.builtin.common import BuiltinArguments, tool_parameters
 
 _MAX_INPUT_BYTES = 32 * 1024 * 1024
 _MAX_PIXELS = 40_000_000
@@ -42,14 +42,11 @@ class _ImageOutput(BytesIO):
 
 
 class _ViewImageArguments(BuiltinArguments):
-    path: str = Field(
-        min_length=1, description="Existing image file, absolute or workspace-relative; not a URL."
-    )
+    path: str = Field(min_length=1, description="Local image path, absolute or workspace-relative.")
     detail: Literal["high", "original"] = Field(
         default="high",
         description=(
-            "'high' fits the image within 2048 x 2048 pixels without enlarging it. "
-            "'original' preserves resolution; use for small text or fine detail."
+            "high fits within 2048 x 2048 pixels. Use original for small text or fine detail."
         ),
     )
 
@@ -59,11 +56,10 @@ def builtin_view_image_tool() -> Tool:
         definition=ToolDefinition(
             name="ViewImage",
             description=(
-                "Inspect an image already saved on disk; does not capture screenshots or open "
-                "URLs. Supports PNG, JPEG, WebP, GIF, BMP, and TIFF, up to 32 MiB and 40 million "
-                "pixels. Only the first frame or page is shown. The source file is unchanged."
+                "View the first frame or page of a local PNG, JPEG, WebP, GIF, BMP or TIFF. "
+                "Limit: 32 MiB and 40 million pixels."
             ),
-            parameters_schema=_ViewImageArguments.model_json_schema(),
+            parameters_schema=tool_parameters(_ViewImageArguments),
             permission_mode="auto",
             effect="read_only",
         ),

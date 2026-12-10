@@ -6,6 +6,7 @@ import shutil
 from collections.abc import Callable
 
 from ouro.tools.base import Tool, ToolDefinition, ToolExecutionContext, ToolInvocation, ToolResult
+from ouro.tools.builtin.common import tool_parameters
 from ouro.tools.builtin.search.glob import (
     GLOB_DESCRIPTION,
     _directory_arg,
@@ -40,7 +41,7 @@ def builtin_glob_tool(executable: str | None) -> Tool:
         definition=ToolDefinition(
             name="Glob",
             description=GLOB_DESCRIPTION,
-            parameters_schema=_GlobArguments.model_json_schema(),
+            parameters_schema=tool_parameters(_GlobArguments),
             permission_mode="auto",
             effect="read_only",
         ),
@@ -55,7 +56,7 @@ def builtin_grep_tool(executable: str | None) -> Tool:
         definition=ToolDefinition(
             name="Grep",
             description=GREP_DESCRIPTION,
-            parameters_schema=_GrepArguments.model_json_schema(),
+            parameters_schema=tool_parameters(_GrepArguments),
             permission_mode="auto",
             effect="read_only",
         ),
@@ -72,15 +73,12 @@ def builtin_ripgrep_tool(executable: str) -> Tool:
         definition=ToolDefinition(
             name="Grep",
             description=(
-                "Search file contents with ripgrep regex, glob and file-type syntax, including "
-                "multiline search. Use Glob for filenames and Read for known file ranges. "
-                "Includes hidden files; excludes .env, .env.* and files over 32 MiB; uses "
-                "native binary detection. Directory searches skip symlinks and version-control "
-                "metadata. Use exclude_dirs to prune unwanted subtrees. Output is bounded; "
-                "narrow the path or pattern if truncated. "
-                "Native diagnostics are returned as errors."
+                "Search file contents with ripgrep's binary detection. Includes hidden files. "
+                "Skips .env, .env.* "
+                "and files over 32 MiB. Directory searches skip symlinks and VCS metadata. "
+                "Narrow truncated searches."
             ),
-            parameters_schema=_RipgrepArguments.model_json_schema(),
+            parameters_schema=tool_parameters(_RipgrepArguments),
             permission_mode="auto",
             effect="read_only",
             metadata={"grep_backend": "ripgrep"},

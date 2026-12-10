@@ -92,13 +92,13 @@ class GoalPlugin:
                             "objective": {
                                 "type": "string",
                                 "minLength": 1,
-                                "description": "The user's requested outcome and scope.",
+                                "description": "Requested outcome and scope.",
                             },
                             "token_budget": {
                                 "type": "integer",
                                 "minimum": 1,
                                 "description": (
-                                    "The exact total token budget when one was explicitly "
+                                    "Total input and output tokens. Set only if explicitly "
                                     "requested."
                                 ),
                             },
@@ -122,18 +122,15 @@ class GoalPlugin:
                             "status": {
                                 "type": "string",
                                 "enum": ["active", "complete", "blocked"],
-                                "description": (
-                                    "active: resume; complete: verified success; blocked: unable "
-                                    "to progress after the repeated obstacle described above."
-                                ),
+                                "description": "Use active to resume a paused or blocked goal.",
                             },
                             "report": {
                                 "type": "string",
                                 "minLength": 1,
                                 "description": (
-                                    "For complete, give the result and verification; for blocked, "
-                                    "progress, attempts, and what is needed; "
-                                    "for active, why to resume."
+                                    "Give the reason to resume, the verified result, or the "
+                                    "blocker with progress, attempts and what would unblock "
+                                    "it."
                                 ),
                             },
                         },

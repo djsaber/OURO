@@ -40,6 +40,9 @@ def test_ask_user_definition_exposes_bounded_structured_contract() -> None:
     assert schema["properties"]["questions"]["maxItems"] == 3
 
     question_schema = schema["$defs"]["AskUserQuestion"]
+    assert "title" not in schema
+    assert "title" not in question_schema
+    assert "title" not in question_schema["properties"]["question"]
     assert question_schema["required"] == ["id", "header", "question", "options"]
     assert question_schema["properties"]["options"]["minItems"] == 2
     assert question_schema["properties"]["options"]["maxItems"] == 4

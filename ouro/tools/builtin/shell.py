@@ -23,7 +23,7 @@ from ouro.tools.base import (
     ToolInvocation,
     ToolResult,
 )
-from ouro.tools.builtin.common import BuiltinArguments
+from ouro.tools.builtin.common import BuiltinArguments, tool_parameters
 
 ShellKind = Literal["bash", "powershell", "windows_powershell", "cmd", "sh"]
 ExecutableResolver = Callable[[str], str | None]
@@ -136,18 +136,13 @@ class _ShellArguments(BuiltinArguments):
         default=None,
         min_length=1,
         description=(
-            "Existing working directory, absolute or workspace-relative. "
-            "Defaults to the workspace, or the current directory if none is set; "
-            "applies only to this call."
+            "Existing directory for this call. Defaults to the workspace or current directory."
         ),
     )
     timeout_seconds: float = Field(
         default=30.0,
         gt=0,
-        description=(
-            "Time limit in seconds. Increase only for expected long-running "
-            "commands, not interactive or hung programs."
-        ),
+        description="Increase for commands expected to take longer.",
     )
 
 
@@ -157,7 +152,7 @@ def builtin_command_tools() -> list[Tool]:
 
 
 def builtin_command_tool(shell: CommandShell) -> Tool:
-    parameters = _ShellArguments.model_json_schema()
+    parameters = tool_parameters(_ShellArguments)
     parameters["properties"]["command"]["description"] = _command_description(shell)
 
     async def execute(invocation: ToolInvocation, context: ToolExecutionContext) -> ToolResult:
@@ -221,14 +216,12 @@ def _shell_description(shell: CommandShell) -> str:
     if shell.kind in ("powershell", "windows_powershell"):
         edition = "PowerShell 7+" if shell.kind == "powershell" else "Windows PowerShell"
         return (
-            f"Run non-interactive {edition} commands for tests, builds, version control, "
-            "or system inspection. Prefer Read/Write/Edit/Glob/Grep for file work. Each call "
-            "starts with -NoProfile; variables and directory changes do not persist. "
-            "Use PowerShell syntax only "
-            "and full cmdlet names. Pipelines carry objects: use Where-Object/Select-Object; "
-            "format last. Cmdlet errors terminate the call. Quote paths; prefer -LiteralPath "
-            "for literal wildcards. Verify native programs with Get-Command; check "
-            "$LASTEXITCODE before later statements can hide failures."
+            f"Run tests, builds or Git in non-interactive {edition} (-NoProfile). "
+            "Prefer Read/Write/Edit/Glob/Grep for files. Use PowerShell syntax only. "
+            "Each call starts fresh: variables and directory changes do not persist. "
+            "Use full cmdlet names and -LiteralPath for literal paths. Pipelines carry objects. "
+            "Cmdlet errors stop execution. Check programs with Get-Command and native exit "
+            "codes with $LASTEXITCODE before continuing."
         )
     if shell.kind == "bash":
         return (
@@ -263,7 +256,7 @@ def _shell_description(shell: CommandShell) -> str:
 
 def _command_description(shell: CommandShell) -> str:
     if shell.kind in ("powershell", "windows_powershell"):
-        return "PowerShell source code to execute."
+        return "PowerShell code."
     if shell.kind == "bash":
         return "Bash source code to execute."
     if shell.kind == "sh":

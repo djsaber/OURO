@@ -13,7 +13,7 @@ from ouro.tools.base import (
     ToolInvocation,
     ToolResult,
 )
-from ouro.tools.builtin.common import BuiltinArguments, JsonInteger
+from ouro.tools.builtin.common import BuiltinArguments, JsonInteger, tool_parameters
 
 _MAX_READ_LINES = 1_000
 _MAX_READ_BYTES = 100_000
@@ -42,58 +42,52 @@ class _TextLine:
 class _ReadArguments(BuiltinArguments):
     path: str = Field(
         min_length=1,
-        description=("Absolute or workspace-relative file path."),
+        description="Absolute or workspace-relative path.",
     )
     offset: JsonInteger = Field(
         default=1,
         ge=1,
-        description=(
-            "1-based starting line; use next_offset from a previous result to continue reading."
-        ),
+        description="First line (1-based). Use next_offset to continue.",
     )
     limit: JsonInteger = Field(
         default=_MAX_READ_LINES,
         ge=1,
         le=_MAX_READ_LINES,
-        description=("Maximum lines to return; the byte cap may shorten the page."),
+        description="Maximum lines to read.",
     )
 
 
 class _WriteArguments(BuiltinArguments):
     path: str = Field(
         min_length=1,
-        description=("Absolute or workspace-relative destination file path."),
+        description="Absolute or workspace-relative path.",
     )
     content: str = Field(
-        description=("Exact text to write; no text or newlines are added."),
+        description="Exact text, including any final newline.",
     )
     mode: Literal["overwrite", "append"] = Field(
         default="overwrite",
-        description=(
-            "'overwrite' replaces the entire file; 'append' adds to its end. Both create a "
-            "missing file."
-        ),
+        description="Both modes create a missing file.",
     )
 
 
 class _EditArguments(BuiltinArguments):
     path: str = Field(
         min_length=1,
-        description=("Absolute or workspace-relative path of the existing file."),
+        description="Existing file, absolute or workspace-relative.",
     )
     old: str = Field(
         min_length=1,
         description=(
-            "Exact text copied from the file, without Read's line-number prefixes. "
-            "Include enough surrounding text to identify the intended occurrence; not regex."
+            "Literal text with enough context to identify the match. Omit Read's line numbers."
         ),
     )
     new: str = Field(
-        description=("Replacement text; an empty string deletes the match."),
+        description="Replacement text. Use an empty string to delete the match.",
     )
     replace_all: bool = Field(
         default=False,
-        description=("Set true only to replace every occurrence; false replaces only the first."),
+        description="Replace every match instead of the first.",
     )
 
 
@@ -103,12 +97,10 @@ def builtin_file_tools() -> list[Tool]:
             definition=ToolDefinition(
                 name="Read",
                 description=(
-                    "Read a known UTF-8 text file with line numbers. Use Glob to find paths "
-                    "or Grep to search content. Directories, binary files, and non-UTF-8 files "
-                    "are unsupported. Returns '<line number>\\t<content>', capped at 1,000 "
-                    "lines or 100,000 UTF-8 bytes per call."
+                    "Read numbered lines from a UTF-8 text file. Each page holds up to 1,000 "
+                    "lines or 100,000 bytes."
                 ),
-                parameters_schema=_ReadArguments.model_json_schema(),
+                parameters_schema=tool_parameters(_ReadArguments),
                 permission_mode="auto",
                 effect="read_only",
             ),
@@ -118,11 +110,11 @@ def builtin_file_tools() -> list[Tool]:
             definition=ToolDefinition(
                 name="Write",
                 description=(
-                    "Create, overwrite, or append to a UTF-8 text file. Prefer Edit for "
-                    "targeted changes. Read or verify existing content before overwriting "
-                    "a file whose contents matter. Creates missing parent directories."
+                    "Create, overwrite or append UTF-8 text, creating parent directories as "
+                    "needed. Check existing text before overwriting. Use Edit for targeted "
+                    "changes."
                 ),
-                parameters_schema=_WriteArguments.model_json_schema(),
+                parameters_schema=tool_parameters(_WriteArguments),
                 permission_mode="approval",
                 effect="state_changing",
             ),
@@ -132,13 +124,11 @@ def builtin_file_tools() -> list[Tool]:
             definition=ToolDefinition(
                 name="Edit",
                 description=(
-                    "Replace exact text in an existing UTF-8 file. Call with path, old, and new; "
-                    "replace_all is optional. Read the relevant section first. Whitespace must "
-                    "match except line endings, which are normalized to LF; CRLF files retain "
-                    "CRLF. Replaces the first occurrence unless replace_all is true. If old is "
-                    "absent, the file is unchanged. Use Write for new files or full rewrites."
+                    "Read the relevant lines first, then replace exact text in an existing "
+                    "UTF-8 file. Match whitespace exactly. LF and CRLF are equivalent for "
+                    "matching."
                 ),
-                parameters_schema=_EditArguments.model_json_schema(),
+                parameters_schema=tool_parameters(_EditArguments),
                 permission_mode="approval",
                 effect="state_changing",
             ),

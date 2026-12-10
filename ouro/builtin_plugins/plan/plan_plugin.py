@@ -44,17 +44,13 @@ _PLAN_WRITERS = {
 }
 
 ENTER_PLAN_MODE_DESCRIPTION = (
-    "Enter plan mode to investigate and prepare a plan for user review before implementation. "
-    "Use when scope or design needs agreement. While active, only read-only tools and "
-    "Write/Edit of the designated plan file are allowed. Skip small, well-specified edits, "
-    "informational requests, and work already in plan mode."
+    "Enter plan mode when scope or design needs agreement before implementation. Use read-only "
+    "tools and write only the designated plan file. Skip small, well-specified edits."
 )
 
 EXIT_PLAN_MODE_DESCRIPTION = (
-    "Submit the completed plan file for user review. The user may accept, request revisions, "
-    "or reject it; start implementation only after a successful exit. Use AskUser for missing "
-    "requirements before submission. Optional options are implementation alternatives, "
-    "not approval actions."
+    "Submit the completed plan file for review. Use AskUser for missing requirements. Begin "
+    "implementation only after the plan is accepted."
 )
 
 _PLAN_ENDED = "Plan mode ended. Other tool permissions still apply."
@@ -118,10 +114,9 @@ class PlanPlugin:
                                 "minItems": 1,
                                 "maxItems": 3,
                                 "description": (
-                                    "One to three mutually exclusive implementation approaches "
-                                    "already explained in the plan. Omit when the plan recommends "
-                                    "a single approach. Never use options for approving, revising, "
-                                    "or rejecting the plan."
+                                    "Mutually exclusive implementation approaches explained in "
+                                    "the plan. Omit for a single approach. Approval and "
+                                    "revision are offered separately."
                                 ),
                                 "items": {
                                     "type": "object",
@@ -130,18 +125,12 @@ class PlanPlugin:
                                             "type": "string",
                                             "minLength": 1,
                                             "maxLength": 80,
-                                            "description": (
-                                                "Concise user-facing name for this implementation "
-                                                "approach."
-                                            ),
+                                            "description": "Short name for the approach.",
                                         },
                                         "description": {
                                             "type": "string",
                                             "default": "",
-                                            "description": (
-                                                "Short sentence explaining the approach's defining "
-                                                "trade-off."
-                                            ),
+                                            "description": "Its main trade-off.",
                                         },
                                     },
                                     "required": ["label"],

@@ -25,9 +25,8 @@ def agent_control_tools(catalog: AgentCatalogSnapshot) -> tuple[Tool, ...]:
             definition=ToolDefinition(
                 name="SendAgentMessage",
                 description=(
-                    "Send new guidance to an existing subagent or continue its work. Use "
-                    "SpawnAgent for a new independent task. Avoid duplicate messages. "
-                    "The subagent's result is delivered automatically."
+                    "Guide an existing subagent or give it follow-up work. Results arrive "
+                    "automatically."
                 ),
                 parameters_schema={
                     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -36,27 +35,21 @@ def agent_control_tools(catalog: AgentCatalogSnapshot) -> tuple[Tool, ...]:
                         "delegation_id": {
                             "type": "string",
                             "minLength": 1,
-                            "description": (
-                                "Existing subagent's delegation_id from a previous result "
-                                "or agent listing."
-                            ),
+                            "description": "delegation_id returned for this subagent.",
                         },
                         "message": {
                             "type": "string",
                             "minLength": 1,
                             "maxLength": 20_000,
-                            "description": (
-                                "Actionable guidance, including changed requirements or evidence."
-                            ),
+                            "description": "New instructions, constraints or evidence.",
                         },
                         "mode": {
                             "type": "string",
                             "enum": ["steer", "follow_up"],
                             "default": "steer",
                             "description": (
-                                "While busy, 'steer' delivers before the next model request and "
-                                "'follow_up' starts new work after the current run. "
-                                "When idle, either mode starts new work."
+                                "steer guides the next step. follow_up waits for current work "
+                                "to finish. Either starts work when idle."
                             ),
                         },
                     },
@@ -72,11 +65,8 @@ def agent_control_tools(catalog: AgentCatalogSnapshot) -> tuple[Tool, ...]:
             definition=ToolDefinition(
                 name="InterruptAgent",
                 description=(
-                    "Stop an active subagent when its work is unneeded, off track, or "
-                    "unproductive. "
-                    "Prefer SendAgentMessage if guidance is sufficient. "
-                    "Do not interrupt idle or completed subagents. History is preserved for "
-                    "later follow_up; an already-produced result may still arrive."
+                    "Stop an active subagent when guidance is insufficient. Its history "
+                    "remains available for follow-up. A finished result may still arrive."
                 ),
                 parameters_schema={
                     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -85,16 +75,13 @@ def agent_control_tools(catalog: AgentCatalogSnapshot) -> tuple[Tool, ...]:
                         "delegation_id": {
                             "type": "string",
                             "minLength": 1,
-                            "description": (
-                                "Active subagent's delegation_id from a previous result "
-                                "or agent listing."
-                            ),
+                            "description": "delegation_id returned for the active subagent.",
                         },
                         "reason": {
                             "type": "string",
                             "minLength": 1,
                             "maxLength": 500,
-                            "description": "Brief reason for stopping; omit if obvious.",
+                            "description": "Why work should stop.",
                         },
                     },
                     "required": ["delegation_id"],
@@ -123,37 +110,36 @@ def _spawn_control_tool(
         "properties": {
             "agent_id": {
                 "oneOf": options,
-                "description": "Choose from the listed agents by capability.",
+                "description": "Choose by capability.",
             },
             "task": {
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 20_000,
                 "description": (
-                    "Self-contained objective, context, constraints, deliverable, and "
-                    "verification steps. The subagent does not inherit this conversation."
+                    "Self-contained objective, context, constraints, deliverable and checks. "
+                    "The subagent cannot see this conversation."
                 ),
             },
             "description": {
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 500,
-                "description": "Distinctive 3-5 word task summary.",
+                "description": "Distinctive 3-5 word task label.",
             },
             "nickname": {
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 80,
-                "description": "Short display name to distinguish this subagent.",
+                "description": "Short name for this subagent.",
             },
             "execution_mode": {
                 "type": "string",
                 "enum": list(catalog.spawn_policy.allowed_execution_modes),
                 "default": default_mode,
                 "description": (
-                    "Use 'sync' when the result is needed before your next step; it waits. "
-                    "'async' returns delegation_id immediately "
-                    "and delivers the result automatically; use while doing independent work."
+                    "sync waits for the result. async returns a delegation_id immediately and "
+                    "delivers the result later."
                 ),
             },
             "resource_refs": {
@@ -162,8 +148,7 @@ def _spawn_control_tool(
                 "maxItems": 16,
                 "uniqueItems": True,
                 "description": (
-                    "IDs of attached resources needed for the task, copied from available "
-                    "results; not filesystem paths. Omit when none are needed."
+                    "IDs of needed attachments from earlier results. File paths are invalid."
                 ),
             },
         },
@@ -175,11 +160,9 @@ def _spawn_control_tool(
             name="SpawnAgent",
             display_name="派遣子智能体",
             description=(
-                "Delegate a bounded task when separate context, specialized capabilities, "
-                "or parallel work helps. Avoid trivial tasks, tightly coupled steps, or work "
-                "you can finish faster yourself. Available agents are listed under agent_id. "
-                "Subagents share workspace files; avoid overlapping edits. They cannot spawn "
-                "further subagents, and work may queue when capacity is full."
+                "Delegate a bounded task to a listed agent_id when parallel work or specialist "
+                "skills help. Subagents share workspace files, so assign separate edits. They "
+                "cannot delegate further."
             ),
             parameters_schema=spawn_schema,
             effect="state_changing",

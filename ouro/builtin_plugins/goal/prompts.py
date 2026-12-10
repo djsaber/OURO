@@ -5,38 +5,25 @@ from __future__ import annotations
 from .state import GoalRecord
 
 GET_GOAL_DESCRIPTION = (
-    "Get this conversation's current goal, status, report, timestamps, and token usage. "
-    "The budget covers total input and output tokens. Unavailable usage is not zero."
+    "Get the current goal's objective, status, report, timestamps, token budget and usage. "
+    "Treat missing usage as unknown."
 )
 
 CREATE_GOAL_DESCRIPTION = (
-    "Create a goal for ongoing work only when the user or system/developer instructions "
-    "explicitly request one. Ordinary tasks or requests to draft a goal do not authorize "
-    "creation. Preserve the requested scope; set token_budget only if explicitly requested. "
-    "Fails if an unfinished goal exists. If the requested goal is already active, continue "
-    "working without recreating it."
+    "Create a goal only when the user, system or developer explicitly asks to start one. "
+    "Keep the requested scope. Only one unfinished goal is allowed. Continue a matching "
+    "active goal."
 )
 
-UPDATE_GOAL_DESCRIPTION = """Resume the current goal or mark it complete or blocked.
-Always include report.
-
-- active: Resume a paused or blocked goal when the current request and evidence justify it.
-  Explain why, wait for success, then continue from existing progress. A new message alone does
-  not resume the goal. An exhausted budget or unavailable budget usage requires user action.
-- complete: The objective is achieved, verified, and no required work remains. Report the
-  delivered result and verification evidence.
-- blocked: The same obstacle has prevented meaningful progress in at least three consecutive
-  goal turns, and progress requires user input or an external change. Report progress, attempts,
-  the obstacle, and what is needed to continue.
-
-A goal turn is one work cycle started by a user request to start or resume the goal or an
-automatic request to continue. Tool retries within it do not count as separate turns. After
-resumption, count from zero. Do not repeat ineffective actions just to reach three turns.
-Difficulty, uncertainty, an intermediate answer, or a low budget alone does not justify stopping.
-When complete or blocked applies, call this tool. After successfully marking complete or blocked,
-report the returned status and stop goal work.
-This tool cannot pause, change the objective or budget, or declare a budget limit. Usage and
-timestamps are recorded automatically."""
+UPDATE_GOAL_DESCRIPTION = (
+    "Resume paused or blocked work only when the request and evidence justify it. Wait for "
+    "success before continuing. An exhausted budget or unavailable budget usage needs user "
+    "action. Mark complete only after verifying all required work. Mark blocked only if the "
+    "same obstacle prevents progress for three consecutive goal turns and user input or an "
+    "external change is needed. Count one turn per start, resume or automatic continuation. "
+    "Tool retries add no turns. Restart the count on resume. After complete or blocked "
+    "succeeds, report the status and stop."
+)
 
 _ACTIVE_INSTRUCTIONS = """Continue from existing progress within the user's scope and constraints.
 An answer ending does not finish the goal: use UpdateGoal when complete or blocked applies.

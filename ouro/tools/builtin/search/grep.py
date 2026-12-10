@@ -57,34 +57,31 @@ _FILE_TYPES: dict[str, tuple[str, ...]] = {
 }
 
 
-GREP_DESCRIPTION = """\
-Search file contents by regex to locate relevant files or lines. Use Glob for filenames and
-Read for a known file range. Includes hidden files; skips .env, .env.*, binary or unreadable
-files, and files over 32 MiB. Directory searches also skip version-control metadata and
-symlinks. Narrow the search if results are truncated."""
+GREP_DESCRIPTION = (
+    "Search file contents by Python regex. Includes hidden files. Skips .env, .env.*, binary "
+    "or unreadable files and files over 32 MiB. Directory searches skip symlinks and VCS metadata."
+)
 
 
 class _GrepArguments(BuiltinArguments):
     pattern: str = Field(
         min_length=1,
-        description=("Python regular expression; escape metacharacters to match them literally."),
+        description="Python regex. Escape metacharacters for literal matches.",
     )
     path: str | None = Field(
         default=None,
         min_length=1,
         description=(
-            "File or root directory, absolute or workspace-relative. Defaults to the "
-            "workspace; required if none is configured. An explicit file bypasses ignore "
-            "rules and glob/type filters."
+            "File or directory. Required without a workspace. An explicit file bypasses "
+            "ignore rules and glob/type filters."
         ),
     )
     glob: str | None = Field(
         default=None,
         min_length=1,
         description=(
-            "Case-sensitive file filter: '*.ts' matches basenames; patterns with / match "
-            "absolute paths, so use '**/src/**/*.ts', not 'src/**/*.ts'. Use path to scope "
-            "a directory."
+            "Case-sensitive glob. '*.ts' matches basenames. Patterns containing / match "
+            "absolute paths, e.g. '**/src/**/*.ts'."
         ),
     )
     file_type: str | None = Field(
@@ -92,77 +89,71 @@ class _GrepArguments(BuiltinArguments):
         alias="type",
         min_length=1,
         description=(
-            "File type filter; prefer over glob for languages. Supported: c, cpp, css, go, "
+            "File type: c, cpp, css, go, "
             "html, java, js, json, md, py, rust, sh, sql, toml, ts, txt, xml, yaml."
         ),
     )
     output_mode: Literal["content", "files_with_matches", "count_matches"] = Field(
         default="files_with_matches",
         description=(
-            "'files_with_matches' (default): paths, newest modified first. 'content': "
-            "matching lines and context. 'count_matches': matching-line counts as "
-            "path:count plus totals, not individual regex occurrence counts."
+            "files_with_matches lists newest files first. content returns lines and context. "
+            "count_matches counts matching lines per file and in total."
         ),
     )
     after: JsonInteger = Field(
         default=0,
         alias="-A",
         ge=0,
-        description=("Context lines after each match; content mode only. Default 0."),
+        description="Lines after each match in content mode.",
     )
     before: JsonInteger = Field(
         default=0,
         alias="-B",
         ge=0,
-        description=("Context lines before each match; content mode only. Default 0."),
+        description="Lines before each match in content mode.",
     )
     context: JsonInteger | None = Field(
         default=None,
         alias="-C",
         ge=0,
-        description=("Context lines on both sides; content mode only. Overrides -A and -B."),
+        description="Lines on both sides in content mode. Overrides -A and -B.",
     )
     ignore_case: bool = Field(
         default=False,
         alias="-i",
-        description=("Ignore case in content matching. Default false."),
+        description="Case-insensitive search.",
     )
     show_numbers: bool = Field(
         default=True,
         alias="-n",
-        description=("Show line numbers in content mode. Default true."),
+        description="Show line numbers in content mode.",
     )
     head_limit: JsonInteger = Field(
         default=_DEFAULT_HEAD_LIMIT,
         ge=0,
         description=(
-            "Maximum entries after offset: matching lines in content mode (excluding "
-            "context), files otherwise. Default 250; 0 removes the page limit. Content "
-            "collection is capped at 20,000 matching lines."
+            "Page size in matching lines (content) or files. 0 removes the page limit. "
+            "At most 20,000 matching lines are collected."
         ),
     )
     offset: JsonInteger = Field(
         default=0,
         ge=0,
-        description=("Entries to skip before head_limit; use for pagination. Default 0."),
+        description="Entries to skip before the page.",
     )
     include_ignored: bool = Field(
         default=False,
-        description=(
-            "Bypass .gitignore, .ignore, and .rgignore when ignored files are needed. "
-            "Default false; other exclusions still apply."
-        ),
+        description="Include files excluded by .gitignore, .ignore or .rgignore.",
     )
     multiline: bool = Field(
         default=False,
-        description=("Allow matches across lines and let . match newlines. Default false."),
+        description="Allow matches across lines and let . match newlines.",
     )
     exclude_dirs: list[Annotated[str, Field(min_length=1)]] = Field(
         default_factory=list,
         description=(
-            "Directories to prune even with include_ignored: a literal name such as "
-            "'node_modules' at any depth, or a root-relative path such as 'vendor/generated'. "
-            "Case-sensitive; no glob syntax. Applies to directory searches only."
+            "Skip directory names at any depth or paths relative to the search root, even "
+            "with include_ignored. Case-sensitive literals, e.g. node_modules or vendor/generated."
         ),
     )
 

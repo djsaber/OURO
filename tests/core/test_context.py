@@ -67,10 +67,7 @@ def test_context_projects_batch_contract_without_changing_registered_tools(descr
         messages=[], tools=definitions, budget=ContextBudget(context_window=original_cost)
     )
     projected = context.provider_context.tools
-    constraint = (
-        "This must be the only tool call in your response. If you include other tool calls, "
-        "none of them will execute."
-    )
+    constraint = "Call this tool alone. If combined with other calls, none execute."
 
     assert projected[0]["description"] == "\n\n".join(filter(None, [description, constraint]))
     assert projected[1] == original[1]

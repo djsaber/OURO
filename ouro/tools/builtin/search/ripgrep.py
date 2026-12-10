@@ -22,71 +22,69 @@ class _RipgrepArguments(BuiltinArguments):
     pattern: str = Field(
         min_length=1,
         description=(
-            "Ripgrep regex (Unicode supported; no lookaround or backreferences), "
-            "or literal text with fixed_strings."
+            "Ripgrep regex. Use fixed_strings for literal text. Lookaround and backreferences "
+            "are unsupported."
         ),
     )
     path: str | None = Field(
         default=None,
         min_length=1,
         description=(
-            "File or directory, absolute or workspace-relative. Defaults to the workspace; "
-            "required without a workspace. An explicit file bypasses ignore and file filters."
+            "File or directory. Omit to search the workspace. Required without a workspace. "
+            "An explicit file bypasses ignore and file filters."
         ),
     )
     glob: str | None = Field(
         default=None,
         min_length=1,
         description=(
-            "Ripgrep glob relative to path, e.g. 'src/**/*.py', '*.{ts,tsx}', '!*.min.js'. "
-            "An include glob overrides ignore rules and type filtering for matching files."
+            "Glob relative to path, e.g. 'src/**/*.py' or '!*.min.js'. A positive glob "
+            "overrides ignore and type filters."
         ),
     )
     output_mode: Literal["content", "files_with_matches", "count_matches"] = Field(
         default="files_with_matches",
         description=(
-            "files_with_matches: paths only; content: path:line:text with optional context; "
-            "count_matches: path:matching-line-count. Output follows native search order."
+            "content returns path:line:text. count_matches counts matching lines per file."
         ),
     )
     context: Annotated[int, Field(ge=0), BeforeValidator(_json_integer)] | None = Field(
         default=None,
         alias="-C",
-        description="Context lines on both sides of matches; content mode only. Default 0.",
+        description="Lines around each match in content mode.",
     )
-    ignore_case: bool = Field(default=False, alias="-i", description="Ignore case in matching.")
+    ignore_case: bool = Field(default=False, alias="-i", description="Case-insensitive search.")
     fixed_strings: bool = Field(
         default=False,
-        description="Treat pattern as literal text instead of a regular expression.",
+        description="Match pattern literally.",
     )
     include_ignored: bool = Field(
         default=False,
-        description="Bypass .gitignore, .ignore and .rgignore; other exclusions still apply.",
+        description="Include files excluded by .gitignore, .ignore or .rgignore.",
     )
     timeout_seconds: float = Field(
         default=30.0,
         gt=0,
-        description="Time limit for the entire search, in seconds. Default 30.",
+        description="Time limit for the whole search.",
     )
     file_type: str | None = Field(
         default=None,
         alias="type",
         min_length=1,
-        description="Ripgrep's built-in file type, e.g. py, rust, js, ts, md.",
+        description="Ripgrep file type, e.g. py, rust or ts.",
     )
     multiline: bool = Field(
         default=False,
         description=(
-            "Allow matches across lines and let . match newlines. "
-            "In this mode count_matches counts regex matches, not matching lines."
+            "Allow matches across lines, including . matching newlines. count_matches then "
+            "counts matches."
         ),
     )
     exclude_dirs: list[Annotated[str, Field(min_length=1)]] = Field(
         default_factory=list,
         description=(
-            "Directories to prune even with include_ignored: a literal name such as "
-            "'node_modules' at any depth, or a root-relative path such as 'vendor/generated'. "
-            "Case-sensitive; no glob syntax. Applies to directory searches only."
+            "Skip directory names at any depth or paths relative to the search root, even with "
+            "include_ignored. Case-sensitive literals, e.g. node_modules or vendor/generated."
         ),
     )
 

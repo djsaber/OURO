@@ -551,6 +551,9 @@ async def _todo(tool, arguments, *, session_id="s1"):
 async def test_todolist_renders_supplied_items_without_harness() -> None:
     tools = _tools()
     tool = tools["TodoList"]
+    item_schema = tool.definition.parameters_schema["$defs"]["TodoItem"]
+    assert "title" in item_schema["required"]
+    assert "title" not in item_schema["properties"]["title"]
     todos = [
         {"title": "任务 A - 新建待处理", "status": "pending"},
         {"title": "任务 B - 进行中", "status": "in_progress"},

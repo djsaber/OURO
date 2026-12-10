@@ -17,11 +17,11 @@ ASK_USER_REQUEST_TYPE = "ask_user"
 class AskUserOption(OuroModel):
     label: str = Field(
         min_length=1,
-        description="1-5 word label; put the recommended option first, suffixed '(Recommended)'.",
+        description="1-5 words. Put the recommended option first and suffix it '(Recommended)'.",
     )
     description: str = Field(
         min_length=1,
-        description="One sentence explaining the impact or trade-off.",
+        description="One sentence on the trade-off.",
     )
 
     @field_validator("label", "description")
@@ -38,27 +38,25 @@ class AskUserQuestion(OuroModel):
         min_length=1,
         max_length=32,
         pattern=r"^[a-z][a-z0-9_]*$",
-        description="Unique snake_case question ID for mapping answers.",
+        description="Unique snake_case ID.",
     )
     header: str = Field(
         min_length=1,
         max_length=12,
-        description="Short category label shown to the user.",
+        description="Short topic label.",
     )
     question: str = Field(
         min_length=1,
-        description="Clear, specific question shown to the user.",
+        description="Self-contained question.",
     )
     options: tuple[AskUserOption, ...] = Field(
         min_length=2,
         max_length=4,
-        description=(
-            "Distinct, actionable choices. Omit 'Other'; free-form input is always available."
-        ),
+        description="Distinct choices. Free text is built in, so omit 'Other'.",
     )
     multi_select: bool = Field(
         default=False,
-        description="Allow multiple answers only for independent choices that can apply together.",
+        description="Allow several answers when the choices can apply together.",
     )
 
     @field_validator("header", "question")

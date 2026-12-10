@@ -96,9 +96,7 @@ async def test_protocols_send_and_persist_the_same_host_tool_contract(tmp_path, 
         wire_tools = [tool["function"] for tool in wire_tools]
     schema_key = "input_schema" if protocol == "messages" else "parameters"
     description = (
-        "Original description.\n\n"
-        "This must be the only tool call in your response. If you include other tool calls, "
-        "none of them will execute."
+        "Original description.\n\nCall this tool alone. If combined with other calls, none execute."
     )
     assert [tool["name"] for tool in wire_tools] == [tool["name"] for tool in originals]
     assert all(tool["description"] == description for tool in wire_tools)

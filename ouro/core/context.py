@@ -232,10 +232,7 @@ def _message_estimate_key(message: RequestMessage, sources: dict[str, MessageRec
 def _project_tool_definition(tool: ToolDefinition) -> ToolDefinition:
     if tool.batch_behavior != "exclusive":
         return tool
-    constraint = (
-        "This must be the only tool call in your response. If you include other tool calls, "
-        "none of them will execute."
-    )
+    constraint = "Call this tool alone. If combined with other calls, none execute."
     description = f"{tool.description}\n\n{constraint}" if tool.description else constraint
     return tool.model_copy(update={"description": description})
 

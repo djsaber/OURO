@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Annotated, Any
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict
+from pydantic.json_schema import GenerateJsonSchema, JsonSchemaValue
 
 from ouro.core.base import utc_now
 from ouro.tools.base import ToolInvocation, ToolResult
@@ -14,6 +15,25 @@ class BuiltinArguments(BaseModel):
     """The parameter contract used for both tool schemas and handler inputs."""
 
     model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
+
+
+class _ToolParameterSchema(GenerateJsonSchema):
+    def field_title_should_be_set(self, schema: object) -> bool:
+        return False
+
+    def _update_class_schema(
+        self, json_schema: JsonSchemaValue, cls: type[Any], config: ConfigDict
+    ) -> None:
+        # Suppress the class-name fallback while leaving explicit model titles and extras intact.
+        if config.get("title") is None and config.get("model_title_generator") is None:
+            json_schema.setdefault("title", None)
+        super()._update_class_schema(json_schema, cls, config)
+        if json_schema.get("title") is None:
+            json_schema.pop("title", None)
+
+
+def tool_parameters(model: type[BaseModel]) -> JsonSchemaValue:
+    return model.model_json_schema(schema_generator=_ToolParameterSchema)
 
 
 def _json_integer(value: object) -> object:
