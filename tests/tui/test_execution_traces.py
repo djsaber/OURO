@@ -5,6 +5,7 @@ from threading import Event
 
 import pytest
 from textual.app import App, ComposeResult
+from textual.geometry import Region
 from textual.widgets import Input, Static
 
 from ouro.application.contracts.execution import RuntimeToolCallActivity
@@ -18,6 +19,7 @@ from ouro.tools.builtin.files import builtin_file_tools
 from ouro.tui.app import OuroTuiApp
 from ouro.tui.conversation.history import ConversationHistory
 from ouro.tui.conversation.history_models import TranscriptEntry
+from ouro.tui.conversation.history_rendering import ReasoningLines
 from ouro.tui.conversation.messages import _HISTORY_ACTION
 from ouro.tui.conversation.view import ConversationView
 from ouro.tui.menus.choice import ChoiceScreen
@@ -51,6 +53,52 @@ class TraceApp(App[None]):
 
     def compose(self) -> ComposeResult:
         yield self.conversation
+
+
+@pytest.mark.parametrize("deferred", [False, True])
+async def test_reasoning_layout_handoff_preserves_body_and_reuses_ready_rows(monkeypatch, deferred):
+    import ouro.tui.conversation.history_rendering as rendering
+
+    app = TraceApp()
+    async with app.run_test(size=(80, 24)) as pilot:
+        history = app.query_one(ConversationHistory)
+        lines = ReasoningLines()
+        await app.mount(lines)
+        await history.load((TranscriptEntry(kind="user", text="Question"),))
+        await pilot.pause()
+        width = history.scrollable_content_region.width - 1
+        region = Region(0, 0, width, 1)
+        monkeypatch.setattr(ReasoningLines, "content_region", property(lambda _: region))
+        lines.append("Earlier thought")
+        lines.replace("")
+
+        # Restore the same width before the deferred refresh callback runs.
+        if deferred:
+            region = Region()
+        lines.append("Final thought")
+        region = Region(0, 0, width, 1)
+        layout = await lines.completed_layout()
+
+        prepared = []
+        prepare = rendering._prepare_reasoning_layout
+
+        def record(source, **kwargs):
+            prepared.append(source)
+            return prepare(source, **kwargs)
+
+        monkeypatch.setattr(rendering, "_prepare_reasoning_layout", record)
+        history.append(
+            TranscriptEntry(kind="assistant", reasoning=lines.text, text="Final answer"),
+            reasoning_layout=layout,
+        )
+        await history.wait_until_rendered()
+
+        assert "Final thought" in history.rendered_text
+        assert "Final answer" in history.rendered_text
+        assert prepared == (["Final thought"] if deferred else [])
+        frozen = history.rendered_text
+        await history.load(history.entries)
+        assert history.rendered_text == frozen
 
 
 async def test_collapsed_history_prepares_only_visible_entries_and_expands_once(monkeypatch):

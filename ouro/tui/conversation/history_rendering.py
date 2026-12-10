@@ -474,7 +474,7 @@ class ReasoningLines(RangeSelectionOnly, Widget):
         """Transfer completed geometry; an unlaid-out body has nothing to reuse."""
         await self.wait_until_rendered()
         width = self.content_region.width
-        if width <= 0 or self._render_width != width:
+        if self._deferred_render or width <= 0 or self._render_width != width:
             return None
         lines = (*self._lines, *self._pending_lines)
         if self.text.endswith("\n"):
