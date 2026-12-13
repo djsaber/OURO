@@ -220,8 +220,8 @@ async def test_growing_composer_rebounds_adjacent_panels_and_conversation(
         assert interaction_after == interaction_before - grown
         assert conversation_after == conversation_before - grown
         navigation = app.query_one(SessionNavigationPanel)
-        assert navigation.region.y == conversation.region.bottom
-        assert composer.region.y == navigation.region.bottom
+        assert conversation.region.bottom <= navigation.region.y
+        assert navigation.region.bottom <= composer.region.y
 
         composer.load_text("")
         await pilot.pause()

@@ -31,7 +31,8 @@ async def execute(path, *, context=None, **arguments):
     registry = ToolRegistry()
     for tool in builtin_tools():
         registry.register(tool)
-    outcome = await invoke_native(registry, 
+    outcome = await invoke_native(
+        registry,
         ToolInvocation(
             session_id="s",
             run_id="r",
@@ -57,24 +58,25 @@ def test_view_image_is_registered_with_codex_argument_contract_and_read_only_eff
 
 
 @pytest.mark.parametrize(
-    "arguments",
+    "arguments, field",
     [
-        {},
-        {"path": ""},
-        {"path": 3},
-        {"path": "x", "detail": None},
-        {"path": "x", "detail": "low"},
-        {"path": "x", "url": "https://example.test"},
+        ({}, "path"),
+        ({"path": ""}, "path"),
+        ({"path": 3}, "path"),
+        ({"path": "x", "detail": None}, "detail"),
+        ({"path": "x", "detail": "low"}, "detail"),
+        ({"path": "x", "url": "https://example.test"}, "url"),
     ],
 )
-async def test_invalid_arguments_fail_in_schema_and_direct_execution(arguments):
+async def test_invalid_arguments_fail_in_schema_and_direct_execution(arguments, field):
     tool = view_image.builtin_view_image_tool()
-    assert tool_argument_error(tool.definition, arguments)
-    with pytest.raises(ValueError):
-        await tool.execute(
-            ToolInvocation(session_id="s", run_id="r", tool_name="ViewImage", arguments=arguments),
-            context=ToolExecutionContext(),
-        )
+    error = tool_argument_error(tool.definition, arguments)
+    assert error and field in error.partition(";")[0]
+    invocation = ToolInvocation(
+        session_id="s", run_id="r", tool_name="ViewImage", arguments=arguments
+    )
+    with pytest.raises(ValueError, match=field):
+        await tool.execute(invocation, context=ToolExecutionContext())
 
 
 @pytest.mark.parametrize("format,mode", [("PNG", "RGBA"), ("JPEG", "RGB"), ("WEBP", "RGBA")])
@@ -172,20 +174,27 @@ async def test_invalid_files_return_actionable_text_errors_without_pixels(tmp_pa
     assert not any(isinstance(part, ImageContent) for part in result.content_blocks)
 
 
-async def test_images_resolve_relative_absolute_and_linked_external_paths(tmp_path):
+async def test_images_resolve_relative_and_absolute_paths(tmp_path):
     workspace = tmp_path / "workspace"
     workspace.mkdir()
-    image_file(workspace / "image.png")
-    outside = image_file(tmp_path / "outside.png")
+    local = image_file(workspace / "image.png")
+    outside = image_file(tmp_path / "image.png", size=(32, 16))
     context = ToolExecutionContext(workspace=workspace)
-    for path in ("image.png", outside, "../outside.png"):
-        assert not (await execute(path, context=context)).is_error
+    for path, expected in (("image.png", local), (outside, outside), ("../image.png", outside)):
+        result = await execute(path, context=context)
+        assert not result.is_error
+        assert image_bytes(result) == expected.read_bytes()
+
+
+async def test_images_resolve_linked_external_paths(tmp_path, make_symlink):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    outside = image_file(tmp_path / "outside.png")
     link = workspace / "link.png"
-    try:
-        link.symlink_to(outside)
-    except OSError:
-        pytest.skip("symlink creation is unavailable")
-    assert not (await execute(link, context=context)).is_error
+    make_symlink(link, outside)
+    result = await execute(link, context=ToolExecutionContext(workspace=workspace))
+    assert not result.is_error
+    assert image_bytes(result) == outside.read_bytes()
 
 
 async def test_input_and_pixel_limits_fail_before_reading_or_decoding(tmp_path, monkeypatch):

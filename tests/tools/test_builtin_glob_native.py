@@ -115,7 +115,7 @@ async def test_native_glob_checks_arguments_before_spawning(tmp_path):
     context = ToolExecutionContext(workspace=tmp_path)
     context.run_process = AsyncMock()
     tool = _tool("/native/rg")
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="pattern"):
         await tool.execute(_call(pattern=""), context=context)
     context.run_process.assert_not_called()
 
@@ -174,18 +174,17 @@ async def test_native_glob_exclusions_distinguish_files_and_directories(tmp_path
     }
 
 
-async def test_native_glob_skips_file_and_directory_symlinks(tmp_path, native_tool):
+async def test_native_glob_skips_file_and_directory_symlinks(tmp_path, native_tool, make_symlink):
     outside = tmp_path / "outside"
     _write(outside, "file.txt")
     root = tmp_path / "root"
-    root.mkdir()
-    try:
-        (root / "linked.txt").symlink_to(outside / "file.txt")
-        (root / "linked-dir").symlink_to(outside, target_is_directory=True)
-    except OSError:
-        pytest.skip("symlinks are unavailable")
+    _write(root, "visible.txt")
+    make_symlink(root / "linked.txt", outside / "file.txt")
+    make_symlink(root / "linked-dir", outside, directory=True)
     result = await native_tool.execute(_call(), context=ToolExecutionContext(workspace=root))
-    assert result.structured["total"] == 0
+    assert not result.is_error
+    assert result.structured["matches"] == ["visible.txt"]
+    assert result.structured["total"] == 1
 
 
 async def test_native_glob_ignores_parent_rules_and_ripgrep_configuration(

@@ -1,5 +1,4 @@
-from __future__ import annotations
-
+import errno
 from pathlib import Path
 
 import pytest
@@ -14,6 +13,23 @@ def user_profile(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.M
     monkeypatch.setenv("HOME", str(profile))
     monkeypatch.setenv("USERPROFILE", str(profile))
     return profile
+
+
+@pytest.fixture
+def make_symlink():
+    """Skip only when the filesystem or account cannot create symbolic links."""
+
+    def create(link: Path, target: Path, *, directory: bool = False) -> None:
+        try:
+            link.symlink_to(target, target_is_directory=directory)
+        except OSError as exc:
+            if getattr(exc, "winerror", None) == 1314:
+                pytest.skip("Creating symbolic links requires a Windows privilege")
+            if exc.errno in {errno.EACCES, errno.EPERM, errno.ENOSYS, errno.ENOTSUP}:
+                pytest.skip(f"Symbolic links unavailable: {exc.strerror}")
+            raise
+
+    return create
 
 
 @pytest.fixture

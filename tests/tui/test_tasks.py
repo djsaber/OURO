@@ -775,6 +775,6 @@ async def test_task_model_change_resets_and_validates_thinking(window_client, tm
         assert "high" not in {row.value for row in screen.reasoning_options()}
         assert next(row for row in screen._choices if row.value == "reasoning").disabled
         screen._reasoning = ReasoningRequest(mode="enabled", effort="high")
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="does not support reasoning controls"):
             screen.draft()
         assert next(row for row in screen.rows() if row.value == "save").disabled

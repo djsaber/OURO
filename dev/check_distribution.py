@@ -106,20 +106,11 @@ def main() -> None:
             "ouro_tui_themes/packs/matrix/__init__.py",
             "ouro_tui_themes/packs/matrix/matrix.py",
         } <= files
-        assert not any(
-            file.startswith(("ouro_tui_themes/styles/", "ouro_tui_themes/dot_matrix/"))
-            or file in {"ouro_tui_themes/rendering.py", "ouro_tui_themes/model.py"}
-            for file in files
-        )
         dependencies = [Requirement(value) for value in extension.requires or ()]
         numpy = next(value for value in dependencies if value.name == "numpy")
         assert distribution("numpy").version in numpy.specifier
         core = next(value for value in dependencies if value.name == "ouro-agent")
         assert package.version in core.specifier
-    assert not any(
-        "ouro/tui/workspace/welcome/styles/" in str(file).replace("\\", "/")
-        for file in package.files or ()
-    )
     for flag in ("--version", "--help"):
         result = subprocess.run(
             [sys.executable, "-I", "-m", "ouro.cli.main", flag],

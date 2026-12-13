@@ -46,13 +46,13 @@ def test_factory_does_not_invent_an_output_limit():
 
 @pytest.mark.parametrize("limit", [0, -1, True, 1.5])
 def test_output_limit_requires_a_positive_integer(limit):
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="max_output_tokens"):
         endpoint_config_from_mapping("test", {"model_id": "test", "max_output_tokens": limit})
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="max_output_tokens"):
         ModelMetadata(model_id="test", provider_id="test", max_output_tokens=limit)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="max_output_tokens"):
         ProviderRuntimeOptions(max_output_tokens=limit)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="max_output_tokens"):
         CompactionModelConfig(max_output_tokens=limit)
 
 

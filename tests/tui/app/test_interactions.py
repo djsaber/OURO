@@ -59,7 +59,7 @@ async def test_approval_panel_selects_with_arrows_and_resumes_run(
         title = visible_label(panel.query_one("#interaction-title", Static))
         controls = visible_label(panel.query_one("#interaction-controls", Static))
         assert title == "APPROVAL"
-        assert "↑/↓ move • Enter choose" in controls
+        assert "↑/↓ move" in controls and "Enter choose" in controls
         assert "←/→" not in controls
 
         await pilot.press("n")
@@ -145,7 +145,7 @@ async def test_parallel_approvals_advance_one_at_a_time_without_stalling(
             for interaction in app.state.session.projection.pending_interactions
         ] == ["call-0", "call-1"]
         title = app.query_one("#interaction-title", Static)
-        assert visible_label(title) == "APPROVAL  1/2"
+        assert visible_label(title).split() == ["APPROVAL", "1/2"]
 
         await pilot.press("enter")
         await _wait_for_tool_approval(app, pilot, tool_call_id="call-1")
@@ -153,7 +153,7 @@ async def test_parallel_approvals_advance_one_at_a_time_without_stalling(
         assert app.state.session.projection.pending_interaction is not None
         assert app.state.session.projection.pending_interaction.tool_call_id == "call-1"
         assert app.query_one(InteractionBar).has_focus is True
-        assert visible_label(title) == "APPROVAL  2/2"
+        assert visible_label(title).split() == ["APPROVAL", "2/2"]
         await _wait_until(
             lambda: first.exists() and first.read_text(encoding="utf-8") == "first",
             pilot,

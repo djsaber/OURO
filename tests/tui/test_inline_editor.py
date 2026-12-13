@@ -6,9 +6,8 @@ from rich.text import Text
 from textual import events
 from textual._xterm_parser import XTermParser
 from textual.app import App
-from textual.widgets import Input, OptionList, Static
+from textual.widgets import Input, OptionList
 
-from ouro.tui.terminal.theme import DEFAULT_TUI_THEME
 from ouro.tui.ui.editors import EditableChoiceScreen
 from ouro.tui.ui.inputs import multiline_edit_prompt
 from ouro.tui.ui.menu_parts import Choice
@@ -36,9 +35,6 @@ async def test_pending_inline_save_preserves_new_edits_and_respects_close(action
         await asyncio.wait_for(entered.wait(), timeout=2)
         try:
             assert form.progress.timer is None
-            assert not form.query_one("#choice-hint", Static).content.startswith(
-                DEFAULT_TUI_THEME.spinner_frames
-            )
             await pilot.press(*" later" if action == "type" else ("escape",))
             if action == "close":
                 await pilot.press("escape")

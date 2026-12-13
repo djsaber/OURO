@@ -27,7 +27,7 @@ def test_states_have_distinct_wait_and_terminal_reasons():
     with pytest.raises(ConflictError):
         run.transition("completed")
     executing = run.transition("running")
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="wait reason"):
         executing.transition("suspended")
     waiting = executing.transition("suspended", suspend_reason="user_input")
     assert waiting.transition("running").suspend_reason is None
@@ -35,11 +35,17 @@ def test_states_have_distinct_wait_and_terminal_reasons():
     assert ended.suspend_reason is None
     with pytest.raises(ConflictError):
         ended.transition("running")
-    with pytest.raises(ValueError):
+
+
+def test_run_budget_rejects_zero_elapsed_time():
+    with pytest.raises(ValueError, match="budget limits must be positive"):
         RunBudget(max_elapsed_seconds=0)
-    with pytest.raises(ValueError):
+
+
+def test_session_ancestry_must_match_its_kind():
+    with pytest.raises(ValueError, match="child session requires"):
         SessionMeta(kind="subagent")
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="primary session must be its own root"):
         SessionMeta(parent_session_id="parent")
 
 
@@ -123,14 +129,14 @@ def test_schedule_skips_dst_gap_and_second_fold():
 
 
 def test_usage_scopes_and_amounts():
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="model usage requires"):
         UsageEntry("id", "provider", "model", 1, 2)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="extension usage requires owner"):
         UsageEntry("id", "provider", "model", 1, 2, purpose="plugin")
     entry = UsageEntry("id", "provider", "model", 1, 2, purpose="plugin", owner_id="owner")
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="extension usage"):
         replace(entry, run_id="unrelated")
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="negative usage"):
         replace(entry, input_tokens=-1)
 
 

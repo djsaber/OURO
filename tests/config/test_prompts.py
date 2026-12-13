@@ -1,5 +1,6 @@
 import json
 from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 
 import pytest
 from pydantic import ValidationError
@@ -143,22 +144,28 @@ def test_stale_or_invalid_mutations_preserve_prompt_file(tmp_path):
 
 
 def test_concurrent_prompt_writers_reject_stale_revision(tmp_path):
+    ready = Barrier(2, timeout=10)
+
     def save(identity):
         manager = PromptConfigManager(tmp_path)
+        revision = manager.snapshot().config.revision
+        ready.wait()
         try:
             manager.save_entry(
                 "replacement",
                 PromptDraft(text=identity, enabled=True),
-                expected_revision=0,
+                expected_revision=revision,
             )
         except ConfigError as exc:
-            assert "revision conflict" in str(exc)
-            return False
-        return True
+            if "revision conflict" not in str(exc):
+                raise
+            return None
+        return identity
 
     with ThreadPoolExecutor(max_workers=2) as executor:
         results = list(executor.map(save, ("a", "b")))
-    assert sorted(results) == [False, True]
+    [winner] = [identity for identity in results if identity is not None]
     config = PromptConfigManager(tmp_path).snapshot().config
     assert config.revision == 1
-    assert len(config.replacements) == 1
+    assert [entry.text for entry in config.replacements] == [winner]
+    assert config.system_prompt == winner

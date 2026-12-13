@@ -66,16 +66,13 @@ async def test_relative_file_path_resolves_against_workspace(tmp_path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_read_resolves_symlink_to_external_file(tmp_path) -> None:
+async def test_read_resolves_symlink_to_external_file(tmp_path, make_symlink) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     outside = tmp_path / "outside.txt"
     outside.write_text("secret", encoding="utf-8")
     link = workspace / "link.txt"
-    try:
-        link.symlink_to(outside)
-    except OSError:
-        pytest.skip("symlinks are not available on this platform")
+    make_symlink(link, outside)
 
     outcome = await invoke_native(
         _registry(),

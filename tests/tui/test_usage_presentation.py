@@ -1,84 +1,55 @@
-from dataclasses import replace
-
 import pytest
-from textual.widgets import Static
 
 from ouro.kernel.usage import UsageReport, UsageSummary
-from ouro.tui.app import OuroTuiApp
 from ouro.tui.runtime.client import project_usage_system_status
-from ouro.tui.runtime.models import TuiSystemStatus
-from ouro.tui.workspace.composer.surface import WelcomePanel
-from ouro.tui.workspace.welcome.components import WelcomeUsage
-from tests.tui.helpers import run_ready_app
+from ouro.tui.runtime.models import TuiDailyUsage, TuiSystemStatus
 
 
 @pytest.mark.parametrize(
     "count,priced,cost,modes",
     [
-        (0, 0, 0, ()),
-        (1, 0, 0, ("subscription",)),
+        (1, 0, None, ("subscription",)),
         (1, 1, 0, ("usage_based",)),
         (1, 1, 0.1, ("usage_based",)),
         (2, 1, 0.1, ("subscription", "usage_based")),
     ],
 )
-def test_welcome_usage_totals_are_independent_of_pricing(count, priced, cost, modes):
-    totals = UsageSummary(
+def test_welcome_usage_excludes_pricing_from_totals_and_daily_counts(count, priced, cost, modes):
+    today = UsageSummary(
         requests=count,
         priced_requests=priced,
-        cost_microusd=round(1_000_000 * (cost)),
+        cost_microusd=round(1_000_000 * cost) if cost is not None else None,
         billing_modes=modes,
         input_tokens=30,
         output_tokens=4,
         cache_read_tokens=10,
     )
-    summary = UsageReport(totals=totals)
-    status = project_usage_system_status(TuiSystemStatus(), summary)
-    assert status == replace(
-        TuiSystemStatus(),
-        usage_request_count=count,
-        usage_input_tokens=30,
-        usage_output_tokens=4,
-        usage_cache_read_tokens=10,
-    )
-
-
-async def test_hovered_day_shows_request_count_without_cost_or_billing_information(
-    window_client, tmp_path
-):
+    previous = UsageSummary(requests=3, input_tokens=12, output_tokens=2, cache_read_tokens=6)
     summary = UsageReport(
-        totals=UsageSummary(
-            requests=2,
-            priced_requests=1,
-            cost_microusd=round(1_000_000 * (0.1)),
-            billing_modes=("subscription", "usage_based"),
-        ),
-        by_day={
-            "2026-09-16": UsageSummary(requests=1, billing_modes=("subscription",)),
-            "2026-09-17": UsageSummary(
-                requests=1,
-                priced_requests=1,
-                cost_microusd=round(1000000 * 0.1),
-                billing_modes=("usage_based",),
-            ),
-        },
+        totals=UsageSummary.combine([previous, today]),
+        by_day={"2026-09-17": today, "2026-09-16": previous},
     )
-    app = OuroTuiApp(client=await window_client(tmp_path, two_routes=True))
-    async with run_ready_app(app, size=(120, 40)) as pilot:
-        block = app.query_one(WelcomeUsage)
-        app.query_one(WelcomePanel).set_system_status(
-            project_usage_system_status(TuiSystemStatus(), summary)
-        )
-        await pilot.pause()
-        await pilot.hover(block._chart, offset=(0, 0))
-        await pilot.pause()
-        assert block._requests.render().plain == "1 request(s)"
-        await pilot.hover(block._chart, offset=(1, 0))
-        await pilot.pause()
-        assert block._requests.render().plain == "1 request(s)"
-        assert [widget.render().plain for widget in block.query(Static)] == [
-            "USAGE",
-            block._chart.render().plain,
-            "1 request(s)",
-            "0 in • 0 out • 0.00% cache",
-        ]
+    status = project_usage_system_status(TuiSystemStatus(), summary)
+    assert status == TuiSystemStatus(
+        usage_request_count=count + 3,
+        usage_input_tokens=42,
+        usage_output_tokens=6,
+        usage_cache_read_tokens=16,
+        usage_daily=(
+            TuiDailyUsage("2026-09-16", 3, 12, 2, 6),
+            TuiDailyUsage("2026-09-17", count, 30, 4, 10),
+        ),
+    )
+
+
+def test_empty_usage_clears_previous_totals_and_history_but_keeps_workspace():
+    status = TuiSystemStatus(
+        workspace="project",
+        usage_request_count=3,
+        usage_input_tokens=12,
+        usage_output_tokens=2,
+        usage_cache_read_tokens=6,
+        usage_daily=(TuiDailyUsage("2026-09-16", 3, 12, 2, 6),),
+    )
+    cleared = project_usage_system_status(status, UsageReport(totals=UsageSummary()))
+    assert cleared == TuiSystemStatus(workspace="project")

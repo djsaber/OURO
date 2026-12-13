@@ -58,9 +58,14 @@ async def test_command_rejects_invalid_options_before_starting_a_process(tmp_pat
     invocation = _invocation(shell, "ignored")
     invocation.arguments.update(options)
 
-    assert tool_argument_error(tool.definition, invocation.arguments) is not None
-    with pytest.raises(ValueError):
-        await tool.execute(invocation, context=ToolExecutionContext(workspace=tmp_path))
+    [field] = options
+    error = tool_argument_error(tool.definition, invocation.arguments)
+    assert error and field in error
+    context = ToolExecutionContext(workspace=tmp_path)
+    context.run_process = AsyncMock()
+    with pytest.raises(ValueError, match=field):
+        await tool.execute(invocation, context=context)
+    context.run_process.assert_not_called()
 
 
 def _python_command(script: str) -> str:

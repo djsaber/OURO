@@ -18,9 +18,15 @@ def test_context_budget_uses_only_this_requests_limits(limit, capacity):
     assert ContextMetrics.model_validate_json(metrics.model_dump_json()) == metrics
 
 
-@pytest.mark.parametrize("limit", [0, -1, 1000, 1001, True, 1.5])
-def test_context_budget_rejects_invalid_limits_and_exhausted_capacity(limit):
-    with pytest.raises(ValueError):
+@pytest.mark.parametrize("limit", [0, -1, True, 1.5])
+def test_context_budget_rejects_invalid_output_limits(limit):
+    with pytest.raises(ValueError, match="max_output_tokens must be a positive integer"):
+        ContextBudget(context_window=1000, max_output_tokens=limit)
+
+
+@pytest.mark.parametrize("limit", [1000, 1001])
+def test_context_budget_reserves_capacity_for_input(limit):
+    with pytest.raises(ValueError, match="lower than context_window"):
         ContextBudget(context_window=1000, max_output_tokens=limit)
 
 

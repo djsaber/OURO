@@ -43,7 +43,7 @@ HEADERS = {
     ],
 )
 def test_invalid_declarations_fail_without_echoing_values(raw):
-    with pytest.raises(ValueError) as error:
+    with pytest.raises(ValueError, match="provider header") as error:
         parse_provider_headers(raw)
     assert "secret" not in str(error.value)
 

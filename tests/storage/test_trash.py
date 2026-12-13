@@ -64,6 +64,6 @@ def test_metadata_updates_both_groups_atomically(tmp_path):
         store.ledger.create_session(SessionMeta("a"), SessionUiMeta())
         view = store.ledger.update_metadata("a", meta={"workspace": "/work"}, ui={"title": "Work"})
         assert (view.meta.workspace, view.ui.title) == ("/work", "Work")
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="unsupported UI metadata field"):
             store.ledger.update_metadata("a", meta={"workspace": "/other"}, ui={"reasoning": {}})
         assert store.query.get_session("a") == view

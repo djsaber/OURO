@@ -40,7 +40,7 @@ def test_plugin_management_offers_lifecycle_actions_and_marks_delete_destructive
 
 @pytest.mark.parametrize("leave", ("stay", "back", "close"))
 @pytest.mark.parametrize("failure", (False, True))
-async def test_plugin_delete_animates_and_does_not_navigate_after_leaving(
+async def test_plugin_delete_prevents_duplicate_requests_and_respects_navigation(
     tmp_path, monkeypatch, leave, failure
 ):
     app = OuroTuiApp(home=tmp_path)
@@ -80,9 +80,6 @@ async def test_plugin_delete_animates_and_does_not_navigate_after_leaving(
         try:
             await pilot.pause()
             assert app.screen is menu
-            assert options.get_option("remove").prompt.plain.startswith(
-                app.tui_theme.spinner_frames
-            )
             await pilot.press("enter")
             assert calls == [_detail().name]
             if leave != "stay":

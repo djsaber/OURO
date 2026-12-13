@@ -76,7 +76,7 @@ def test_session_metadata_and_keyset_paging(store, sid):
     remaining = store.query.list_messages(sid, before_seq=page.next_before_seq, limit=3)
     assert [m.content for m in remaining.messages] == ["0", "1", "2"]
     assert remaining.next_before_seq is None
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="message page limit must be positive"):
         store.query.list_messages(sid, limit=0)
     with pytest.raises(MissingRecordError):
         store.query.list_messages("missing")

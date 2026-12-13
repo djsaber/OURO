@@ -66,6 +66,5 @@ async def test_animation_keeps_editor_layout_and_cursor_stable_during_cjk_edits(
         await wait_until(
             lambda: matrix.elapsed > elapsed, pilot, description="animation frame during editing"
         )
-        assert matrix.elapsed > elapsed
         assert composer.region == before
         assert app.cursor_position == composer.cursor_screen_offset

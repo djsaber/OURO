@@ -32,17 +32,14 @@ def test_directory_scan_reuses_entry_metadata_and_sorts_directories_first(tmp_pa
     assert type_queries == 0
 
 
-def test_directory_scan_excludes_symbolic_links(tmp_path):
+def test_directory_scan_excludes_symbolic_links(tmp_path, make_symlink):
     target = tmp_path / "directory"
     target.mkdir()
     file = tmp_path / "file.txt"
     file.touch()
-    try:
-        (tmp_path / "directory-link").symlink_to(target, target_is_directory=True)
-        (tmp_path / "file-link").symlink_to(file)
-        (tmp_path / "broken-link").symlink_to(tmp_path / "missing")
-    except OSError:
-        pytest.skip("Creating symlinks requires permission on this platform")
+    make_symlink(tmp_path / "directory-link", target, directory=True)
+    make_symlink(tmp_path / "file-link", file)
+    make_symlink(tmp_path / "broken-link", tmp_path / "missing")
     assert AttachmentPicker.read_directory(tmp_path) == (
         AttachmentEntry(target, True),
         AttachmentEntry(file, False),

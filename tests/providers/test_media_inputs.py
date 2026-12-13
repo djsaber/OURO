@@ -3,6 +3,7 @@ import pytest
 from ouro.kernel.content import AudioContent, TextContent, VideoContent
 from ouro.providers.http_provider import HTTPConnection
 from ouro.providers.openai_chat_completions.adapter import OpenAIChatCompletionsProvider
+from ouro.providers.openai_responses.errors import OpenAIResponsesError
 from ouro.serialization.messages import ModelMessage, ToolCallRequest, ToolResultReference
 from ouro.serialization.provider import ModelMetadata
 from tests.providers.test_openai_chat_completions import FakeStreamingTransport, FakeTransport
@@ -106,40 +107,69 @@ def test_media_tool_results_follow_the_complete_tool_exchange(part, expected):
 
 @pytest.mark.parametrize("protocol", ["responses", "messages"])
 @pytest.mark.parametrize("role", ["user", "system", "assistant"])
-@pytest.mark.parametrize("part,expected", MEDIA)
-def test_protocols_reject_unprojected_media_instead_of_dropping_it(protocol, role, part, expected):
-    with pytest.raises(ValueError):
-        encode(protocol, [ModelMessage(role=role, content=[part])], image_input=True)
+@pytest.mark.parametrize("part", [part for part, _ in MEDIA])
+def test_protocols_reject_unprojected_media_instead_of_dropping_it(protocol, role, part):
+    messages = [ModelMessage(role=role, content=[part])]
+    if protocol == "responses":
+        with pytest.raises(OpenAIResponsesError) as error:
+            encode(protocol, messages, image_input=True)
+        assert error.value.code == "unsupported_input"
+    else:
+        reason = (
+            "require text content" if role == "system" else "unsupported Anthropic Messages content"
+        )
+        with pytest.raises(ValueError, match=reason):
+            encode(protocol, messages, image_input=True)
 
 
 @pytest.mark.parametrize(
-    "part",
+    "part,reason",
     [
-        AudioContent(uri="https://example.test/clip.wav", media_type="audio/wav"),
-        AudioContent(uri="data:audio/mpeg;base64,YQ==", media_type="audio/wav"),
-        AudioContent(uri="data:audio/ogg;base64,YQ==", media_type="audio/ogg"),
-        VideoContent(uri="file:///private/clip.mp4", media_type="video/mp4"),
-        VideoContent(uri="data:video/mp4;base64,", media_type="video/mp4"),
-        VideoContent(uri="data:video/webm;base64,YQ==", media_type="video/webm"),
+        (
+            AudioContent(uri="https://example.test/clip.wav", media_type="audio/wav"),
+            "audio input requires",
+        ),
+        (
+            AudioContent(uri="data:audio/mpeg;base64,YQ==", media_type="audio/wav"),
+            "audio input requires",
+        ),
+        (
+            AudioContent(uri="data:audio/ogg;base64,YQ==", media_type="audio/ogg"),
+            "audio format 'audio/ogg'",
+        ),
+        (
+            VideoContent(uri="file:///private/clip.mp4", media_type="video/mp4"),
+            "video input requires",
+        ),
+        (
+            VideoContent(uri="data:video/mp4;base64,", media_type="video/mp4"),
+            "video input requires",
+        ),
+        (
+            VideoContent(uri="data:video/webm;base64,YQ==", media_type="video/webm"),
+            "video format 'video/webm'",
+        ),
     ],
 )
-def test_chat_rejects_unsupported_media_sources_and_formats(part):
-    with pytest.raises(ValueError):
+def test_chat_rejects_unsupported_media_sources_and_formats(part, reason):
+    messages = [ModelMessage(role="user", content=[part])]
+    with pytest.raises(ValueError, match=reason):
         encode(
             "chat",
-            [ModelMessage(role="user", content=[part])],
+            messages,
             image_input=True,
             audio_input=True,
             video_input=True,
         )
 
 
-@pytest.mark.parametrize("part,expected", MEDIA)
-def test_chat_rejects_native_media_outside_user_context(part, expected):
+@pytest.mark.parametrize("part", [part for part, _ in MEDIA])
+def test_chat_rejects_native_media_outside_user_context(part):
+    messages = [ModelMessage(role="assistant", content=[part])]
     with pytest.raises(ValueError, match="requires a user message"):
         encode(
             "chat",
-            [ModelMessage(role="assistant", content=[part])],
+            messages,
             image_input=True,
             audio_input=True,
             video_input=True,

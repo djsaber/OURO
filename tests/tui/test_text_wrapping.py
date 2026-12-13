@@ -43,7 +43,7 @@ def test_user_message_fills_space_after_number_before_wrapping_chinese() -> None
     lines = console.render_lines(_MessageContent("1. " + _CHINESE, DEFAULT_TUI_THEME))
     body = ["".join(segment.text for segment in line) for line in lines]
 
-    assert body[1].strip() == "│  1. 资质审核结果中触"
+    assert next(line for line in body if "1." in line).rstrip().endswith("1. 资质审核结果中触")
 
 
 def test_markdown_list_fills_space_after_inline_code_before_wrapping_chinese() -> None:
@@ -51,7 +51,7 @@ def test_markdown_list_fills_space_after_inline_code_before_wrapping_chinese() -
     lines = console.render_lines(assistant_markdown("- `scope` " + _CHINESE, DEFAULT_TUI_THEME))
     body = [text for line in lines if (text := "".join(s.text for s in line).rstrip())]
 
-    assert body[0] == " • scope 资质审核结果中触发的"
+    assert body[0].endswith("scope 资质审核结果中触发的")
 
 
 class _WrappingApp(App[None]):

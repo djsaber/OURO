@@ -59,9 +59,9 @@ async def test_skill_multiselect_is_inline_atomic_and_preserves_the_draft(window
         await pilot.press(*"skill", "enter")
         await wait_for_worker_group(app, pilot, group="skill-options")
         assert app.focused is composer and app.screen is screen
-        assert [item.description.split("  ")[0] for item in popup._arguments] == [
-            f"{path.parent.name} · ouro.user" for path in paths
-        ]
+        for item, path in zip(popup._arguments, paths, strict=True):
+            assert item.description.startswith(path.parent.name)
+            assert "ouro.user" in item.description
         assert composer.draft_content == InputContent(text="before after")
         await pilot.press("space", "down", "space", "enter")
         content = composer.input_content

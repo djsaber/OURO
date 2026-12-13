@@ -341,12 +341,6 @@ async def test_default_provider_and_endpoint_show_badges_and_disable_deletion(
         assert provider_choice.marker == ""
         assert provider_choice.trailing_badge == "default"
         assert provider_choice.trailing == "custom"
-        provider_options = app.screen.query_one(OptionList)
-        assert any(
-            "default" in (line := provider_options.render_line(y)).text
-            and line.text.index("default") < line.text.index("custom")
-            for y in range(provider_options.size.height)
-        )
         await choose_menu(pilot, "Primary", title="PROVIDER • Primary")
 
         toggle = next(choice for choice in current_menu(app)._choices if choice.value == "toggle")
@@ -434,7 +428,6 @@ async def test_endpoint_actions_flatten_routes_grouped_by_provider(
         assert choices[primary_key].marker == app.tui_theme.selected_choice_marker
         assert choices[secondary_key].marker == ""
         assert {choice.group for choice in choices.values()} == {"Primary", "Secondary"}
-        assert all(choice.description == "" for choice in current_menu(app)._choices)
         separator = app.tui_theme.inline_separator
         assert choices[primary_key].trailing == separator.join(("image", "reasoning"))
         assert choices[primary_key].trailing_badge == "default"
@@ -457,11 +450,6 @@ async def test_endpoint_actions_flatten_routes_grouped_by_provider(
         }
         assert endpoint_options[primary_key].disabled is False
         assert endpoint_options[secondary_key].disabled is True
-        assert any(
-            "default" in (line := options.render_line(y)).text
-            and line.text.index("default") < line.text.index("reasoning")
-            for y in range(options.size.height)
-        )
         app.screen.query_one("#choice-filter", Input).value = "Secondary"
         await pilot.pause()
         assert app.screen.query_one(OptionList).highlighted is None

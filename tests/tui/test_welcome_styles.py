@@ -240,14 +240,13 @@ async def test_full_page_controls_viewport_input_layout_composition_and_style_sc
         page = host.page
         assert isinstance(page, BytePage)
         await wait_until(lambda: page.frames > 0, pilot, description="first welcome frame")
-        assert page.frames > 0
         assert composer.selection == selection and app.focused is composer
         host.set_system_status(TuiSystemStatus(usage_request_count=42))
         assert page.usage._requests.render().plain == "42 request(s)"
         await pilot.pause()
         frames, layouts = page.frames, page.layouts
         await wait_until(lambda: page.frames > frames, pilot, description="next welcome frame")
-        assert page.frames > frames and page.layouts == layouts
+        assert page.layouts == layouts
 
         for width, height in ((160, 48), (40, 16), (200, 60)):
             await resize_terminal(pilot, width, height)
@@ -277,7 +276,6 @@ async def test_full_page_controls_viewport_input_layout_composition_and_style_sc
         assert page.frames == frames and not page.active
         await pilot.press("escape")
         await wait_until(lambda: page.frames > frames, pilot, description="resumed welcome frames")
-        assert page.frames > frames
         host.set_welcome_mode(False)
         frames = page.frames
         await pilot.pause(0.12)
@@ -648,7 +646,6 @@ async def test_particle_theme_pauses_when_hidden_and_releases_worker_on_replacem
         await wait_until(
             lambda: matrix.elapsed > 0, pilot, description="particle animation started"
         )
-        assert matrix.elapsed > 0
         await open_welcome_picker(app, pilot)
         before = matrix.elapsed
         await pilot.pause(0.12)
@@ -657,7 +654,6 @@ async def test_particle_theme_pauses_when_hidden_and_releases_worker_on_replacem
         await wait_until(
             lambda: matrix.elapsed > before, pilot, description="particle animation resumed"
         )
-        assert matrix.elapsed > before
         panel.set_welcome_mode(False)
         before = matrix.elapsed
         await pilot.pause(0.12)
@@ -674,8 +670,6 @@ async def test_particle_theme_pauses_when_hidden_and_releases_worker_on_replacem
                 pilot,
                 description="particle raster matches the resized viewport",
             )
-            assert matrix._raster is not None
-            assert matrix._raster.columns == matrix.size.width
         await panel.set_welcome_style(WELCOME_STYLES["basic"])
         await pilot.pause()
         assert not any(worker.node is matrix for worker in app.workers)

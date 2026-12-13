@@ -51,7 +51,7 @@ def test_reasoning_text_field_is_independent_of_generation_controls(field):
 
 
 def test_reasoning_text_field_accepts_only_supported_wire_spellings():
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="reasoning_text_field"):
         ProviderEndpointConfig(model_id="model", reasoning_text_field="private_field")
 
 

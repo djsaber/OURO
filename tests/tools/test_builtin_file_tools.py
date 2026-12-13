@@ -87,7 +87,7 @@ async def test_read_rejects_invalid_integer_arguments_at_both_entry_points(tmp_p
     tool = _registry().get("Read")
     invocation = _invocation("Read", {"path": "sample.txt", "offset": value})
     assert tool_argument_error(tool.definition, invocation.arguments) is not None
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="offset"):
         await tool.execute(invocation, context=ToolExecutionContext(workspace=tmp_path))
 
 

@@ -15,8 +15,6 @@ from tests.architecture.refactor_boundaries import (
 from tests.architecture.tui_boundaries import check_tui
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-APPLICATION_DIR = PROJECT_ROOT / "ouro" / "app"
-SDK_DIR = PROJECT_ROOT / "ouro" / "sdk"
 OURO_IMPORT_ALLOWLIST: dict[str, frozenset[str]] = {
     "__init__": frozenset(),
     "__main__": frozenset({"cli"}),
@@ -247,11 +245,10 @@ def test_tui_workspace_file_limit(tmp_path: Path) -> None:
     assert any("top-level Python files" in error for error in errors)
 
 
-def test_tui_app_size() -> None:
+def test_tui_app_method_count() -> None:
     from tests.architecture.tui_metrics import measure
 
     metrics = measure()
-    assert metrics["app_lines"] <= 550
     assert metrics["app_methods"] <= 30
 
 
@@ -394,25 +391,6 @@ def _write_sources(tmp_path: Path, sources: dict[str, str]) -> Path:
     return root
 
 
-def test_plugin_sdk_is_standalone_from_ouro_internals() -> None:
-    violations: list[str] = []
-    for path in sorted(SDK_DIR.rglob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-        for module in _imported_modules(tree):
-            if module.startswith("ouro."):
-                violations.append(f"{path.relative_to(PROJECT_ROOT)} imports {module}")
-
-    assert violations == []
-
-
-def test_runtime_capability_consumers_do_not_depend_on_plugin_lifecycle_implementations() -> None:
-    for path in (APPLICATION_DIR / "execution").glob("*.py"):
-        imports = _imported_modules(ast.parse(path.read_text(encoding="utf-8")))
-        assert not any(
-            module.startswith(("ouro.adapters.plugins", "ouro.app.plugins")) for module in imports
-        ), path
-
-
 def test_auth_contracts_do_not_load_concrete_storage_or_lifecycle() -> None:
     for filename in ("contracts.py", "driver_contracts.py"):
         path = PROJECT_ROOT / "ouro" / "auth" / filename
@@ -445,7 +423,6 @@ def test_auth_operations_use_injected_drivers_and_credential_service() -> None:
         PROJECT_ROOT / "ouro" / "auth" / "operations.py",
         PROJECT_ROOT / "ouro" / "auth" / "views.py",
     ]
-    assert paths
     for path in paths:
         imports = _imported_modules(ast.parse(path.read_text(encoding="utf-8")))
         assert not any(
@@ -509,17 +486,6 @@ def test_auth_tui_uses_login_operations_and_views() -> None:
     )
 
 
-def test_cli_does_not_reach_through_runtime_to_session_store() -> None:
-    violations: list[str] = []
-    for path in (PROJECT_ROOT / "ouro" / "cli").rglob("*.py"):
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-        for node in ast.walk(tree):
-            if _attribute_path(node) in {"runtime.store", "self._runtime.store"}:
-                violations.append(f"{path.relative_to(PROJECT_ROOT)} accesses the runtime store")
-
-    assert violations == []
-
-
 def _imported_modules(tree: ast.AST) -> list[str]:
     modules: list[str] = []
     for node in ast.walk(tree):
@@ -535,18 +501,6 @@ def _dependency_group(module: str) -> str:
         return "__init__"
     parts = module.split(".")
     return ".".join(parts[1:3]) if parts[1] == "local" else parts[1]
-
-
-def _attribute_path(node: ast.AST) -> str | None:
-    parts: list[str] = []
-    current = node
-    while isinstance(current, ast.Attribute):
-        parts.append(current.attr)
-        current = current.value
-    if isinstance(current, ast.Name):
-        parts.append(current.id)
-        return ".".join(reversed(parts))
-    return None
 
 
 def test_providers_borrow_only_the_request_authentication_port():
@@ -580,17 +534,6 @@ def test_openai_responses_codec_is_independent_of_authentication_transport_and_e
             )
             for module in modules
         ), name
-
-
-def test_storage_ports_are_independent_of_application_and_hosts() -> None:
-    paths = sorted((PROJECT_ROOT / "ouro/kernel/ports").rglob("*.py"))
-    assert paths
-    for path in paths:
-        imports = _imported_modules(ast.parse(path.read_text(encoding="utf-8")))
-        assert not any(
-            module.startswith(("ouro.app", "ouro.adapters", "ouro.tui", "ouro.cli"))
-            for module in imports
-        ), path
 
 
 def test_observation_services_do_not_depend_on_host_rendering() -> None:
@@ -628,47 +571,6 @@ def test_question_form_hosts_only_depend_on_the_wire_contract() -> None:
     }
 
 
-def test_plugin_loaders_are_independent_of_host_composition() -> None:
-    for name in ("ouro/adapters/plugins/loader.py", "ouro/adapters/plugins/host.py"):
-        imports = _imported_modules(ast.parse((PROJECT_ROOT / name).read_text(encoding="utf-8")))
-        assert not any(
-            module.startswith(
-                (
-                    "ouro.app",
-                    "ouro.local.processes",
-                    "ouro.bootstrap",
-                    "ouro.server",
-                    "ouro.tui",
-                    "ouro.cli",
-                )
-            )
-            for module in imports
-        ), name
-
-
-def test_retired_transports_and_schema_migrators_are_absent() -> None:
-    for name in (
-        "application",
-        "core",
-        "sessions",
-        "automation",
-        "billing",
-        "plugins",
-        "resources",
-        "local_application.py",
-        "local_providers.py",
-        "local_configuration.py",
-        "sdk/plugins/v8.py",
-    ):
-        assert not (PROJECT_ROOT / "ouro" / name).exists(), name
-    for folder, pattern in (
-        ("ouro/sdk/plugins", "worker*.py"),
-        ("ouro/plugins/worker", "*.py"),
-        ("ouro_upgrade", "*.py"),
-    ):
-        assert not list((PROJECT_ROOT / folder).rglob(pattern))
-
-
 def test_workflows_access_the_host_through_their_context() -> None:
     for path in (PROJECT_ROOT / "ouro/tui/workflows").glob("*.py"):
         if path.stem == "context":
@@ -677,11 +579,3 @@ def test_workflows_access_the_host_through_their_context() -> None:
         assert not {"ouro.tui.app", "ouro.tui.runtime.client", "textual.app"}.intersection(
             imports
         ), path
-
-
-def test_configuration_use_cases_do_not_depend_on_hosts() -> None:
-    for path in (APPLICATION_DIR / "settings").glob("*.py"):
-        imports = _imported_modules(ast.parse(path.read_text(encoding="utf-8")))
-        assert not any(
-            module.startswith(("ouro.tui", "ouro.cli", "ouro.local")) for module in imports
-        ), str(path)

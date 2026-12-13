@@ -130,5 +130,5 @@ def measure(revision: str) -> dict:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--baseline", default="f7361e8")
+    parser.add_argument("--baseline", default="HEAD")
     print(json.dumps(measure(parser.parse_args().baseline), indent=2))

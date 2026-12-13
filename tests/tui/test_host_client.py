@@ -606,10 +606,12 @@ async def test_host_manages_plugins_through_shared_engine(
         assert detail.enabled is True
         assert detail.configuration_supported is False
 
-        with pytest.raises(Exception, match="does not exist|not found|No such file"):
+        with pytest.raises(ValueError, match="plugin source does not exist") as error:
             await host.sessions.install_plugin(
                 TuiPluginInstallConfiguration(source=str(tmp_path / "missing-plugin"))
             )
+        assert "missing-plugin" in str(error.value)
+        assert {item.name for item in await host.sessions.plugins()} == plugins.keys()
     finally:
         await host.close()
 

@@ -36,6 +36,10 @@ def test_failed_transaction_is_invisible_to_existing_readers_and_releases_writer
         with pytest.raises(ValueError, match="cancel"):
             with writer._db.transaction(write=True) as conn:
                 conn.execute("UPDATE sessions SET title='uncommitted' WHERE session_id=?", (sid,))
+                row = conn.execute(
+                    "SELECT title FROM sessions WHERE session_id=?", (sid,)
+                ).fetchone()
+                assert row[0] == "uncommitted"
                 assert reader.query.get_session(sid).ui.title == "original"
                 raise ValueError("cancel")
         assert writer.query.get_session(sid).ui.title == "original"

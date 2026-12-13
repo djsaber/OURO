@@ -145,7 +145,7 @@ def test_search_detail_stays_on_one_line_and_uses_available_width(
     )
     rendered = _tool_activity_text(tool, frame=0, theme=theme)
 
-    assert rendered.plain.splitlines()[1] == "  └ first ↵ second" + "x" * 80 + " | src"
+    assert rendered.plain.splitlines()[1].endswith("first ↵ second" + "x" * 80 + " | src")
     for width in (40, 120):
         console = Console(width=width, color_system=None)
         lines = [
@@ -375,9 +375,9 @@ def test_spawn_agent_uses_existing_child_tool_activity_status() -> None:
         agent=_agent(activity, nickname=None),
     ).plain
 
-    assert "General Agent" in rendered.splitlines()[0]
-    assert "Inspect the event pipeline" not in rendered.splitlines()[0]
-    assert "└ Running tools • Inspect the event pipeline" in rendered
+    header, detail = rendered.splitlines()
+    assert "General Agent" in header and "Inspect the event pipeline" not in header
+    assert "Running tools" in detail and "Inspect the event pipeline" in detail
 
 
 def test_spawn_agent_uses_dispatching_as_its_initial_detail_status() -> None:
@@ -396,10 +396,9 @@ def test_spawn_agent_uses_dispatching_as_its_initial_detail_status() -> None:
         agent=agent,
     ).plain
 
-    assert rendered.splitlines()[0].endswith(
-        f"General Agent{DEFAULT_TUI_THEME.inline_separator}Scout  background"
-    )
-    assert "└ Dispatching • Inspect the event pipeline" in rendered
+    header, detail = rendered.splitlines()
+    assert all(value in header for value in ("General Agent", "Scout", "background"))
+    assert "Dispatching" in detail and "Inspect the event pipeline" in detail
 
 
 def test_spawn_agent_distinguishes_foreground_work_from_background_work() -> None:
@@ -417,9 +416,8 @@ def test_spawn_agent_distinguishes_foreground_work_from_background_work() -> Non
         agent=_agent(activity, execution_mode="sync"),
     ).plain
 
-    assert rendered.splitlines()[0].endswith(
-        f"General Agent{DEFAULT_TUI_THEME.inline_separator}Scout  working"
-    )
+    header = rendered.splitlines()[0]
+    assert "working" in header and "background" not in header
 
 
 @pytest.mark.parametrize(
@@ -483,11 +481,14 @@ async def test_subagent_status_replaces_only_its_indexed_history_piece() -> None
 
         assert app.history.buffer.lines is line_buffer
         assert app.history.buffer.lines[0] is unaffected_line
-        assert "└ Responding • Inspect the event pipeline" in app.history.rendered_text
+        assert "Responding" in app.history.rendered_text
+        assert "Inspect the event pipeline" in app.history.rendered_text
 
         second = replace(first, activity="streaming_reasoning")
         app.history.update_agents((_agent(second),))
 
         assert app.history.buffer.lines is line_buffer
         assert app.history.buffer.lines[0] is unaffected_line
-        assert "└ Thinking • Inspect the event pipeline" in app.history.rendered_text
+        assert "Thinking" in app.history.rendered_text
+        assert "Responding" not in app.history.rendered_text
+        assert "Inspect the event pipeline" in app.history.rendered_text

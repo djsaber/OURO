@@ -11,7 +11,6 @@ from ouro.auth.contracts import AuthError
 from ouro.bootstrap import build_configuration
 from ouro.provider_routing import BUILTIN_SERVICE_POLICIES, local_auth_drivers
 from ouro.tui.app import OuroTuiApp
-from ouro.tui.terminal.theme import DEFAULT_TUI_THEME
 from ouro.tui.ui.editors import ConfirmationScreen
 from ouro.tui.ui.menu import ChoiceScreen
 from ouro.tui.workflows.provider_auth import (
@@ -360,11 +359,6 @@ async def test_cancel_during_admitted_save_reports_the_committed_success(auth_ho
             await pilot.press("escape")
             await eventually(lambda: login._login_task.cancelling())
             assert login.result is None
-            assert (
-                login.query_one(OptionList)
-                .get_option("cancel")
-                .prompt.plain.startswith(DEFAULT_TUI_THEME.spinner_frames)
-            )
             await pilot.press("down")
         finally:
             release.set()

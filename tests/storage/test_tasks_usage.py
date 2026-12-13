@@ -175,5 +175,5 @@ def test_ledger_identity_price_coverage_and_half_open_periods(store, sid):
     assert daily.by_day["2026-01-02"].priced_requests == 0
     assert daily.by_day["2026-01-02"].cost_microusd is None
     assert store.usage.query_run_usage("missing").requests == 0
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="occurred_from must be earlier than occurred_to"):
         store.usage.query_period_usage(UsageQuery(end, at))

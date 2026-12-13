@@ -5,7 +5,7 @@ from dataclasses import replace
 import pytest
 from rich.text import Text
 from textual import events
-from textual.widgets import OptionList, Static
+from textual.widgets import OptionList
 
 from ouro.serialization import InlinePluginCredential
 from ouro.tui.runtime.client import HostClient
@@ -185,9 +185,6 @@ async def test_plugin_credential_validation_preserves_pending_edits(screen_and_g
         await pilot.press("enter", *"saved", "enter")
         await asyncio.wait_for(entered.wait(), timeout=2)
         try:
-            assert screen.query_one("#choice-hint", Static).content.startswith(
-                DEFAULT_TUI_THEME.spinner_frames
-            )
             if action == "close":
                 await pilot.press("escape", "escape")
             else:

@@ -21,6 +21,13 @@ from tests.app.test_engine import reply
 from tests.app.test_engine_extensions import session
 
 
+@pytest.fixture
+def workspace(tmp_path: Path) -> Path:
+    root = tmp_path / "workspace"
+    (root / ".git").mkdir(parents=True)
+    return root
+
+
 def test_system_information_changes_only_at_the_local_day_boundary():
     day = datetime(2026, 7, 31, tzinfo=timezone(timedelta(hours=8), name="CST"))
     facts = RuntimeFacts(
@@ -111,10 +118,8 @@ def test_instruction_loader_uses_workspace_as_boundary_without_git_repository(
 
 
 def test_instruction_loader_ignores_product_specific_and_memory_documents(
-    tmp_path: Path,
+    tmp_path: Path, workspace: Path
 ) -> None:
-    workspace = tmp_path / "workspace"
-    workspace.mkdir()
     _write(workspace / "CLAUDE.md", "claude")
     _write(workspace / "GEMINI.md", "gemini")
     _write(workspace / "MEMORY.md", "memory")
@@ -128,8 +133,9 @@ def test_instruction_loader_ignores_product_specific_and_memory_documents(
     assert loaded == ()
 
 
-def test_instruction_loader_reloads_documents_for_each_request(tmp_path: Path) -> None:
-    workspace = tmp_path / "workspace"
+def test_instruction_loader_reloads_documents_for_each_request(
+    tmp_path: Path, workspace: Path
+) -> None:
     document = workspace / "AGENTS.md"
     _write(document, "version one")
     loader = AgentInstructionLoader(
@@ -141,8 +147,8 @@ def test_instruction_loader_reloads_documents_for_each_request(tmp_path: Path) -
     document.write_text("version two", encoding="utf-8")
     second = loader.load(workspace)
 
-    assert first[0].content == "version one"
-    assert second[0].content == "version two"
+    assert [doc.content for doc in first] == ["version one"]
+    assert [doc.content for doc in second] == ["version two"]
 
 
 def test_default_ouro_home_uses_the_real_profile_for_shared_instructions() -> None:
@@ -151,9 +157,9 @@ def test_default_ouro_home_uses_the_real_profile_for_shared_instructions() -> No
     assert loader.user_home == Path.home().resolve()
 
 
-def test_instruction_loader_rejects_invalid_encoding_and_combined_size(tmp_path: Path) -> None:
-    workspace = tmp_path / "workspace"
-    workspace.mkdir()
+def test_instruction_loader_rejects_invalid_encoding_and_combined_size(
+    tmp_path: Path, workspace: Path
+) -> None:
     document = workspace / "AGENTS.md"
     document.write_bytes(b"\xff")
     loader = AgentInstructionLoader(
@@ -165,28 +171,31 @@ def test_instruction_loader_rejects_invalid_encoding_and_combined_size(tmp_path:
     with pytest.raises(AgentInstructionError, match="must be UTF-8"):
         loader.load(workspace)
 
-    document.write_text("nine-byte!", encoding="utf-8")
+    _write(tmp_path / "home" / "AGENTS.md", "home")
+    document.write_text("cafe", encoding="utf-8")
+    assert [doc.content for doc in loader.load(workspace)] == ["home", "cafe"]
+    document.write_text("café", encoding="utf-8")
     with pytest.raises(AgentInstructionError, match="exceeds 8 bytes"):
         loader.load(workspace)
 
 
 async def test_empty_workspace_receives_nested_discovery_guidance_and_runtime_facts(
-    tmp_path, monkeypatch
+    tmp_path, workspace, monkeypatch
 ):
-    monkeypatch.chdir(tmp_path)
+    monkeypatch.chdir(workspace)
     provider = Script(reply("Ready."))
     async with build_engine(tmp_path / "home", providers={"default": lambda _: provider}) as engine:
         await session(engine, "Inspect the environment.")
         assert (await engine.serve_one()).status == "completed"
     prompt = provider.requests[0].system_prompt
     assert "check for a more specific AGENTS.md" in prompt
-    assert f"Workspace: {tmp_path}" in prompt
+    assert f"Workspace: {workspace}" in prompt
 
 
-async def test_agent_instructions_and_runtime_facts_reach_all_three_wire_protocols(tmp_path):
+async def test_agent_instructions_and_runtime_facts_reach_all_three_wire_protocols(
+    tmp_path, workspace
+):
     home = tmp_path / "home"
-    workspace = tmp_path / "workspace"
-    (workspace / ".git").mkdir(parents=True)
     _write(home / "AGENTS.md", "Always validate the final result.")
     _write(workspace / "AGENTS.md", "Run the workspace tests.")
     provider = Script(reply("Ok."), reply("Still available."))

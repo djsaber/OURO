@@ -84,9 +84,10 @@ def test_tool_media_owned_once_before_frame_publication_and_across_retry(
             [(stored,)] = db.execute("SELECT result_json FROM tool_outcomes")
             assert len(stored) < 500 and "base64," not in stored
             assert db.execute("SELECT count(*) FROM outcome_resources").fetchone() == (1,)
+        conflicting = f"data:{mime};base64," + base64.b64encode(b"b" * size).decode()
+        retry = output(conflicting, kind, mime)
         with pytest.raises(ConflictError):
-            conflicting = f"data:{mime};base64," + base64.b64encode(b"b" * size).decode()
-            save(output(conflicting, kind, mime))
+            save(retry)
         with store.resources.open(sid, ref.resource_id) as file:
             assert file.read() == raw
         assert store.resources.list(sid) == [ref]

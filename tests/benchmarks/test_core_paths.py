@@ -144,7 +144,7 @@ async def test_core_workloads(tmp_path):
 async def measure(count: int) -> dict:
     samples: dict[str, list[int]] = {}
     for i in range(count + 1):
-        with tempfile.TemporaryDirectory(prefix="ouro-stage0-") as temp:
+        with tempfile.TemporaryDirectory(prefix="ouro-engine-") as temp:
             row = await sample(Path(temp))
         if i:  # Exclude one complete warm-up.
             for name, duration in row.items():

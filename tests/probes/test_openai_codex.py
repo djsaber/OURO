@@ -254,9 +254,10 @@ def test_probe_cannot_read_production_configuration_sessions_or_credential_cache
                 assert not name.startswith(
                     (
                         "ouro.config",
-                        "ouro.sessions",
-                        "ouro.application",
-                        "ouro.local_application",
+                        "ouro.app",
+                        "ouro.adapters.sqlite",
+                        "ouro.bootstrap",
+                        "ouro.server",
                         "ouro.auth.store",
                         "ouro.auth.credentials",
                     )

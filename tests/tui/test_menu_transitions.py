@@ -108,9 +108,6 @@ async def test_page_refresh_wait_keeps_filter_and_close_responsive(operation):
             assert screen._title == "PARENT"
             assert screen.query_one(OptionList).get_option("row").prompt.plain == "Original"
             assert screen.progress.timer is None
-            assert not screen.query_one("#choice-hint", Static).content.startswith(
-                DEFAULT_TUI_THEME.spinner_frames
-            )
             screen.query_one(Input).focus()
             await pilot.press(*"Original")
             assert screen.query_one(Input).value == "Original"

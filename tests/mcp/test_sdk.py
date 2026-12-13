@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
@@ -76,7 +74,7 @@ async def test_sse_adapter_owns_liveness_and_reports_reader_disconnect(monkeypat
         yield read_stream, write_stream
 
     monkeypatch.setattr("ouro.mcp.sdk.legacy_sse_transport", fake_sse_transport)
-    connection_errors: list[str] = []
+    connection_errors: asyncio.Queue[str] = asyncio.Queue()
     factory = SDKMCPClientFactory()
     config = MCPServerConfig(
         server_id="remote",
@@ -90,16 +88,14 @@ async def test_sse_adapter_owns_liveness_and_reports_reader_disconnect(monkeypat
         resolve_credential=lambda _reference: None,
         diagnostic=lambda _level, _message: None,
         tools_changed=lambda: None,
-        connection_lost=connection_errors.append,
+        connection_lost=connection_errors.put_nowait,
     ):
         await read_writer.send(ConnectionError("incomplete chunked read"))
-        for _ in range(100):
-            if connection_errors:
-                break
-            await asyncio.sleep(0.001)
+        error = await asyncio.wait_for(connection_errors.get(), timeout=5)
 
     await read_writer.aclose()
     await write_reader.aclose()
     assert len(observed_clients) == 1
     assert observed_timeouts == [30.0]
-    assert connection_errors == ["MCP session transport failed: incomplete chunked read"]
+    assert error == "MCP session transport failed: incomplete chunked read"
+    assert connection_errors.empty()

@@ -1,5 +1,4 @@
-from __future__ import annotations
-
+import errno
 import json
 from html.parser import HTMLParser
 from pathlib import Path
@@ -263,7 +262,12 @@ def test_rejects_candidate_symlink_to_outside_workspace(board: tuple[Path, dict]
     try:
         (workspace / "review" / "alias.html").symlink_to(outside)
     except OSError as exc:
-        pytest.skip(f"Cannot create symlinks on this system: {exc}")
+        if getattr(exc, "winerror", None) == 1314:
+            pytest.skip("Creating symbolic links requires a Windows privilege")
+        if exc.errno in {errno.EACCES, errno.EPERM, errno.ENOSYS, errno.ENOTSUP}:
+            pytest.skip(f"Symbolic links unavailable: {exc.strerror}")
+        raise
     document["candidates"][1]["path"] = "alias.html"
+    path = _manifest(workspace, document)
     with pytest.raises(WorkbenchError, match="inside the current workspace"):
-        build_comparison(workspace, _manifest(workspace, document))
+        build_comparison(workspace, path)

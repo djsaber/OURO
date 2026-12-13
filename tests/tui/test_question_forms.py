@@ -128,33 +128,36 @@ async def test_multi_question_panel_navigates_back_and_updates_previous_answer()
         panel.show_request(form)
         await pilot.pause()
 
-        assert visible_label(panel).startswith("FIRST  1/3")
-        assert "←/→ questions • ↑/↓ move • Enter choose" in visible_label(panel)
+        assert visible_label(panel).split()[:2] == ["FIRST", "1/3"]
+        assert all(
+            hint in visible_label(panel) for hint in ("←/→ questions", "↑/↓ move", "Enter choose")
+        )
 
         await pilot.press("right")
-        assert visible_label(panel).startswith("FIRST  1/3")
+        assert visible_label(panel).split()[:2] == ["FIRST", "1/3"]
 
         await pilot.press("2")
-        assert visible_label(panel).startswith("SECOND  2/3")
+        assert visible_label(panel).split()[:2] == ["SECOND", "2/3"]
 
         await pilot.press("left")
-        first_b = next(line for line in visible_label(panel).splitlines() if "First B" in line)
-        assert first_b.startswith("› 2. ●")
+        assert visible_label(panel).split()[:2] == ["FIRST", "1/3"]
 
         await pilot.press("up", "enter")
-        assert visible_label(panel).startswith("SECOND  2/3")
+        assert visible_label(panel).split()[:2] == ["SECOND", "2/3"]
 
         await pilot.press("right")
-        assert visible_label(panel).startswith("SECOND  2/3")
+        assert visible_label(panel).split()[:2] == ["SECOND", "2/3"]
 
         await pilot.press("2")
-        assert visible_label(panel).startswith("THIRD  3/3")
+        assert visible_label(panel).split()[:2] == ["THIRD", "3/3"]
 
         await pilot.press("left")
-        second_b = next(line for line in visible_label(panel).splitlines() if "Second B" in line)
-        assert second_b.startswith("› 2. ●")
+        assert visible_label(panel).split()[:2] == ["SECOND", "2/3"]
 
-        await pilot.press("right", "1")
+        await pilot.press("right")
+        assert visible_label(panel).split()[:2] == ["THIRD", "3/3"]
+
+        await pilot.press("left", "enter", "1")
         await pilot.pause()
 
         assert app.answers == [

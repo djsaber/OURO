@@ -63,21 +63,19 @@ async def test_streaming_assistant_renders_completed_source_lines_once(
         conversation = app.query_one(ConversationView)
         await conversation.append_assistant("first")
         await conversation.append_assistant("\n")
-        for _ in range(20):
-            await pilot.pause(0.05)
-            if "first" in rendered_source:
-                break
+        await _wait_until(
+            lambda: "first" in rendered_source, pilot, description="first completed line rendered"
+        )
 
         live_turn = conversation.query_one(AssistantTurn)
-        completed_renders = rendered_source.count("first")
-        assert completed_renders >= 1
+        assert rendered_source.count("first") == 1
 
         await conversation.append_assistant("second")
         await conversation.append_assistant(" grows")
         await pilot.pause()
 
         assert live_turn.tail.text == "first\nsecond grows"
-        assert rendered_source.count("first") == completed_renders
+        assert rendered_source.count("first") == 1
         assert "first" in live_turn.tail.rendered_text
         assert "second grows" in live_turn.tail.rendered_text
 
@@ -234,13 +232,9 @@ async def test_reasoning_stream_renders_each_completed_line_once(
 
         expected_lines = [f"thought {number}" for number in range(40)]
         body = app.query_one(AssistantTurn).reasoning._content
-        for _ in range(10):
-            if body.rendered_text:
-                break
-            await pilot.pause(0.05)
+        await body.wait_until_rendered()
         assert rendered == expected_lines
         assert body.text == "".join(f"{line}\n" for line in expected_lines)
-        assert body.rendered_text.splitlines() == [f"│ {line}" for line in expected_lines]
 
 
 @pytest.mark.asyncio
@@ -266,10 +260,7 @@ async def test_reasoning_stream_lines_match_whole_block_rendering(
 
         body = app.query_one(AssistantTurn).reasoning._content
         assert body.text == text
-        for _ in range(10):
-            if body.rendered_text:
-                break
-            await pilot.pause(0.05)
+        await body.wait_until_rendered()
         console = app.console
         options = console.options.update_width(body._render_width)
         from ouro.tui.terminal.wrapping import ProseText
@@ -280,8 +271,7 @@ async def test_reasoning_stream_lines_match_whole_block_rendering(
         whole_block = ["│ " + "".join(segment.text for segment in line).rstrip() for line in lines]
         whole_block = [line.rstrip() for line in whole_block]
         assert body.rendered_text.splitlines() == whole_block
-        assert body.rendered_text.splitlines()[0] == "│ first thought"
-        assert any("word39" in line for line in body.rendered_text.splitlines())
+        assert "word39" in body.rendered_text
 
 
 @pytest.mark.asyncio

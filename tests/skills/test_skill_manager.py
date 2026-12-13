@@ -57,15 +57,12 @@ def test_management_recognizes_equivalent_document_paths(tmp_path):
     assert facade.skills.show(identity).skill.enabled
 
 
-def test_catalog_for_a_linked_document_keeps_its_package_location(tmp_path):
+def test_catalog_for_a_linked_document_keeps_its_package_location(tmp_path, make_symlink):
     package = tmp_path / "linked"
     _write_skill(package, "review", "Team review.")
     manifest = package / "SKILL.md"
     source = manifest.rename(tmp_path / "instructions.md")
-    try:
-        manifest.symlink_to(source)
-    except OSError:
-        pytest.skip("file symlinks are unavailable")
+    make_symlink(manifest, source)
     manager = build_configuration(tmp_path / "home", workspace=tmp_path).skills
     assert manager.validate(path=manifest) == manager.validate(path=package)
     assert manager.validate(path=manifest).skills[0].location == str(manifest)

@@ -84,7 +84,7 @@ async def test_exclusions_do_not_reject_files_with_the_same_name_or_explicit_tar
 async def test_invalid_exclusions_are_rejected_before_search(tmp_path, grep_tool, directories):
     context = ToolExecutionContext(workspace=tmp_path)
     context.run_process = AsyncMock()
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="exclude_dirs"):
         await grep_tool.execute(_call(pattern="needle", exclude_dirs=directories), context=context)
     context.run_process.assert_not_called()
 

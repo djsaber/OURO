@@ -27,7 +27,7 @@ def test_inline_credentials_round_trip_through_explicit_export():
 
 @pytest.mark.parametrize("binding", [{"type": "other", "value": "PRIVATE"}, {"value": ["PRIVATE"]}])
 def test_invalid_credential_shapes_do_not_echo_values(binding):
-    with pytest.raises(ValueError) as error:
+    with pytest.raises(ValueError, match="Credential bindings") as error:
         parse_credential_bindings({"api": binding})
     assert "PRIVATE" not in str(error.value)
 

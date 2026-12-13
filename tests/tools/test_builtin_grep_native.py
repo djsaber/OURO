@@ -93,8 +93,10 @@ async def test_invalid_arguments_never_start_processes(tmp_path, options):
     invocation = _call(pattern="x", **options)
     context = ToolExecutionContext(workspace=tmp_path)
     context.run_process = AsyncMock()
-    assert tool_argument_error(tool.definition, invocation.arguments) is not None
-    with pytest.raises(ValueError):
+    [field] = options
+    error = tool_argument_error(tool.definition, invocation.arguments)
+    assert error and field in error.partition(";")[0]
+    with pytest.raises(ValueError, match=field):
         await tool.execute(invocation, context=context)
     context.run_process.assert_not_called()
 
@@ -235,29 +237,31 @@ async def test_real_explicit_file_bypasses_filters_and_dash_is_a_filename(tmp_pa
     assert "-" in result.content and "No matches" not in result.content
 
 
-async def test_real_large_files_and_directory_symlinks_are_skipped(
-    tmp_path, native_tool, monkeypatch
-):
+async def test_real_search_skips_large_files_even_when_explicit(tmp_path, native_tool, monkeypatch):
     monkeypatch.setattr(ripgrep, "_MAX_SEARCHABLE_FILE_BYTES", 32)
     _write(tmp_path, "large.txt", "needle\n" * 10)
+    _write(tmp_path, "small.txt")
+    context = ToolExecutionContext(workspace=tmp_path)
+    result = await native_tool.execute(_call(pattern="needle"), context=context)
+    assert not result.is_error
+    assert "small.txt" in result.content and "large.txt" not in result.content
+    result = await native_tool.execute(_call(pattern="needle", path="large.txt"), context=context)
+    assert not result.is_error
+    assert result.content == "No matches found."
+
+
+async def test_real_search_skips_directory_symlinks(tmp_path, native_tool, make_symlink):
     root = tmp_path / "root"
-    root.mkdir()
-    try:
-        (root / "link").symlink_to(tmp_path, target_is_directory=True)
-    except OSError:
-        pass
-    _write(root, "large.txt", "needle\n" * 10)
+    outside = tmp_path / "outside"
+    _write(root, "visible.txt")
+    _write(outside, "external.txt")
+    make_symlink(root / "link", outside, directory=True)
+    assert (root / "link" / "external.txt").is_file()
     result = await native_tool.execute(
         _call(pattern="needle"), context=ToolExecutionContext(workspace=root)
     )
     assert not result.is_error
-    assert result.content == "No matches found."
-    result = await native_tool.execute(
-        _call(pattern="needle", path="large.txt"),
-        context=ToolExecutionContext(workspace=root),
-    )
-    assert not result.is_error
-    assert result.content == "No matches found."
+    assert "visible.txt" in result.content and "external.txt" not in result.content
 
 
 async def test_real_ripgrep_type_glob_multiline_and_config_isolation(tmp_path, monkeypatch):

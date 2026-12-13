@@ -145,7 +145,7 @@ async def test_status_line_shows_model_retry_attempts_after_the_first_attempt(
         app.window.sync_activity(first_attempt)
         indicator = app.query_one(ActivityIndicator)
 
-        assert "Waiting for model •" in visible_label(indicator)
+        assert "Waiting for model" in visible_label(indicator)
         assert "/5" not in visible_label(indicator)
 
         app.window.sync_activity(replace(first_attempt, model_attempt=2, model_max_attempts=5))

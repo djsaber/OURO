@@ -268,7 +268,7 @@ def test_errors_locate_missing_fields_and_union_children_without_echoing_input()
 @pytest.mark.parametrize("value", [{"x": float("nan")}, {1: "x"}, {"x": (1, 2)}, []])
 def test_configuration_input_rejects_non_json_values_without_coercion(value):
     schema = ConfigurationSchema({"type": "object"})
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="finite JSON"):
         schema.normalize(value)
 
 
