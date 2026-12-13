@@ -427,6 +427,7 @@ class SessionProjection:
             identity = previous.id if previous and previous.id != prefix else ""
             name = previous.name if previous else ""
             tail = (previous.argument_stream_tail or "") if previous else ""
+            arguments_delta = event.payload.get("arguments_delta") or ""
             call = RuntimeToolCallActivity(
                 run_id=event.run_id,
                 batch_id=event.turn_id,
@@ -434,8 +435,7 @@ class SessionProjection:
                 index=index,
                 id=(identity + event.payload.get("id_delta", "")) or prefix,
                 name=name + event.payload.get("name_delta", ""),
-                argument_stream_tail=_argument_tail(tail, event.payload.get("arguments_delta", ""))
-                or None,
+                argument_stream_tail=_argument_tail(tail, arguments_delta) or None,
             )
             if previous:
                 calls = (*calls[:position], call, *calls[position + 1 :])

@@ -8,13 +8,20 @@ import ouro.tui.workspace.conversation.renderer as history_rendering
 import ouro.tui.workspace.conversation.tools as tui_widgets_tools
 from ouro.kernel.ports.provider import StreamChunk
 from ouro.tui.app import OuroTuiApp
+from ouro.tui.ui.widgets import ActivityIndicator
 from ouro.tui.workspace.conversation.history import ConversationHistory
 from ouro.tui.workspace.conversation.renderer import (
     AssistantTailLines,
 )
 from ouro.tui.workspace.conversation.turn import AssistantTurn
 from ouro.tui.workspace.conversation.view import ConversationView
-from tests.tui.helpers import StreamInput, run_ready_app
+from tests.tui.helpers import (
+    StreamInput,
+    run_ready_app,
+    visible_label,
+    wait_for_history_render,
+    wait_for_observed_status,
+)
 from tests.tui.helpers import wait_until as _wait_until
 
 
@@ -157,18 +164,56 @@ async def test_streaming_tail_skips_layout_when_visual_height_is_unchanged(
         assert tail.text == "prefix suffix"
 
 
-async def streaming_window(window_client, home):
+async def streaming_window(window_client, home, *, approval_mode="approval"):
     source = StreamInput()
     client = await window_client(home, provider=source)
     session = await client.request(
         "POST",
         "/v1/sessions",
         workspace=str(home),
-        approval_mode="approval",
+        approval_mode=approval_mode,
         input={"text": "Begin"},
     )
     sid = session["meta"]["session_id"]
     return OuroTuiApp(client=client, resume_session_id=sid), source.chunks
+
+
+async def test_tool_call_with_null_argument_delta_keeps_reply_and_status_live(
+    window_client, tmp_path: Path
+) -> None:
+    (tmp_path / "note.txt").write_text("hello", encoding="utf-8")
+    app, chunks = await streaming_window(window_client, tmp_path, approval_mode="auto")
+    async with run_ready_app(app) as pilot:
+        indicator = app.query_one(ActivityIndicator)
+        chunks.put_nowait(
+            StreamChunk(
+                "tool_call_delta",
+                detail={
+                    "index": 0,
+                    "id_delta": "read",
+                    "name_delta": "Read",
+                    "arguments_delta": None,
+                },
+            )
+        )
+        await _wait_until(
+            lambda: "Preparing tool call" in visible_label(indicator),
+            pilot,
+            description="tool name received before its arguments",
+        )
+        chunks.put_nowait(
+            StreamChunk(
+                "tool_call_delta", detail={"index": 0, "arguments_delta": '{"path":"note.txt"}'}
+            )
+        )
+        chunks.put_nowait(StreamChunk("done"))
+        chunks.put_nowait(StreamChunk("text_delta", "The note says hello."))
+        chunks.put_nowait(StreamChunk("done"))
+
+        await wait_for_observed_status(pilot, status="completed")
+        await wait_for_history_render(pilot)
+        assert "The note says hello." in app.query_one(ConversationHistory).rendered_text
+        assert "Ready" in visible_label(indicator)
 
 
 @pytest.mark.asyncio
