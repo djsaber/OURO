@@ -13,6 +13,8 @@ from time import monotonic
 from typing import Any, Self
 from urllib.parse import parse_qsl, unquote, urlsplit
 
+from pydantic import TypeAdapter
+
 from ouro.app.engine import OuroEngine
 from ouro.kernel.errors import (
     ConfigError,
@@ -22,11 +24,9 @@ from ouro.kernel.errors import (
     TreeMembershipChanged,
 )
 
-from .routes import dispatch, json_value
+from .routes import dispatch
 
-
-def encode(value: Any) -> bytes:
-    return json.dumps(value, default=json_value, ensure_ascii=False, separators=(",", ":")).encode()
+encode = TypeAdapter[object](object).dump_json
 
 
 class EngineServer:
@@ -152,10 +152,12 @@ class EngineServer:
                     and path[:2] == ["v1", "sessions"]
                     and path[3] == "stream"
                 ):
+                    params = dict(parse_qsl(parsed.query))
                     await self._stream(
                         path[2],
                         conn,
-                        view=dict(parse_qsl(parsed.query)).get("view"),
+                        view=params.get("view"),
+                        reuse_history=params.get("reuse_history") == "true",
                     )
                     return
                 result = await dispatch(
@@ -195,13 +197,15 @@ class EngineServer:
             + payload,
         )
 
-    async def _stream(self, sid: str, conn: socket.socket, *, view: str | None) -> None:
+    async def _stream(
+        self, sid: str, conn: socket.socket, *, view: str | None, reuse_history: bool
+    ) -> None:
         async def frames() -> AsyncGenerator[bytes]:
             async for event in events:
                 yield b"event: " + event["kind"].encode() + b"\ndata: " + encode(event) + b"\n\n"
 
         async with (
-            aclosing(self.engine.observe(sid, view)) as events,
+            aclosing(self.engine.observe(sid, view, reuse_history=reuse_history)) as events,
             aclosing(frames()) as packets,
         ):
             await self._send_stream(conn, packets)

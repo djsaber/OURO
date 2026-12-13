@@ -12,6 +12,10 @@ A session has a stable ID, execution settings, UI metadata, history epoch, activ
 
 Message membership defines transcript order. Keyset pages identify their boundary by sequence. A lookup by message ID is scoped to the session. Messages carry their role, input and turn identity, resource references and presentation metadata. Request headers record the model decision, selected context and media boundary. A committed response identifies the corresponding assistant message. Settlement records measured usage against the request. Inspecting the latest request can retrieve its input explicitly.
 
+In `manifest.messages`, an unchanged, consecutive span of committed messages stores its inclusive endpoints as `message_id` and `through_message_id`. The reader resolves both IDs within the session and expands spans in manifest order. Reordered messages start new spans. Literal messages and projected blocks retain their explicit representation. Each request can be read from its own manifest and session records without replaying earlier requests. Existing single-message entries remain readable without rewriting the database.
+
+While an execution attempt owns the session, it keeps the committed history and extends the last atomic frame when new messages arrive. A change of history epoch or active compaction starts a fresh read. After compaction the reader starts at the covered message ID and prepends the summary. The attempt can reuse token estimates and manifest entries for unchanged closed frames, including a leading summary. The number of messages in those frames identifies where to resume, even when sequence numbers have gaps. The attempt releases this state when it ends.
+
 The catalog projects indexed session data, lineage, active and recent execution, counts and a bounded last-message preview. Read-only queries leave execution and queue state untouched. A session's stored model route remains inspectable independently of provider availability. A damaged catalog entry identifies the affected session and reports the error alongside healthy entries on the same page. Readable titles and subagent identities remain visible. Removing a damaged entry by its confirmed tree membership preserves the original database values in the recycle bin.
 
 Compactions have stable identities and covered message boundaries. The active compaction supplies context for the next decision. Manual compaction preserves the transcript. Withdrawing a suffix selects the nearest retained compaction boundary. Tool results, final responses and delegation delivery refer to the producing run. Actual usage remains attributable to the request that incurred it.
@@ -43,7 +47,8 @@ The engine accumulates text, reasoning and tool fragments in its active stream b
 | Port | Operations |
 |---|---|
 | SessionLedgerPort | Create and edit sessions, enqueue and cancel inputs, reserve or settle runs, commit turns and batches, compare and change modes, truncate history and recycle confirmed trees. |
-| SessionQueryPort | Read session heads, catalog rows, message pages, receipts, active batches, runs, run results, request context and compactions. Export and import session bundles. |
+| SessionQueryPort | Read session heads, catalog rows, message pages, receipts, active batches, runs, run results and compactions. Export and import session bundles. |
+| ContextQueryPort | Read the compaction boundary, message history, mode stamps, run and latest request for context preparation and inspection. |
 | DelegationStorePort | Freeze child authority, enforce root-scoped request idempotency, record relation revisions, copy files into the receiving session and identify undelivered results. |
 | TaskStorePort | Save schedules, claim occurrences, read execution history and settle the exact claimed execution. |
 | UsageLedgerPort | Record measured usage and adjustments, read audit history and query run, tree and period consumption. |

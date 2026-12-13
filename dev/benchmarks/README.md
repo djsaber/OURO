@@ -7,6 +7,7 @@ Run one measurement at a time from the repository root in the locked project env
 ```powershell
 uv run --frozen --extra themes python -m tests.benchmarks.test_core_paths --samples 100 --compare tests/benchmarks/baselines/v0.4.12-windows.json --output engine-run.json
 uv run --frozen --extra themes python -m tests.benchmarks.test_normalized_storage --samples 100 --output storage-run.json
+uv run --frozen --extra themes python -m dev.benchmarks.session_io --messages 4096 --samples 100 --output session-io.json
 uv run --frozen --extra themes python -m dev.benchmarks.active_context --repeat 3
 uv run --frozen --extra themes python -m dev.benchmarks.message_truncation
 uv run --frozen --extra themes python -m dev.benchmarks.session_resources --repeat 7
@@ -17,6 +18,27 @@ The engine benchmark uses synthetic sessions and a local provider. It measures s
 The [release reference](../../tests/benchmarks/baselines/v0.4.12-windows.json) and [second Windows sample](../../tests/benchmarks/baselines/stage4-windows.json) cover the same four workloads. Use comparable hardware and the same operating system for latency comparisons. Pass either file to `--compare` and keep new output outside the baseline directory.
 
 The SQLite benchmark measures cold creation, a 1,000-message write and paged reads. The focused probes exercise provider projection through three codecs, a two-message history cut at different prefix sizes, and two bounded reads of a session file. The resource probe times opening and reading the file after populating the store.
+
+The [session I/O benchmark](session_io.py) starts with 4,096 alternating 128-byte text messages. Each iteration prepares a request, commits its header and checkpoint, reads the status and settles with one more response. It verifies a full input preview once. Over loopback HTTP and SSE the TUI reads an older page of 200 messages from 100 runs, then submits a follow-up and waits for its queue snapshot. The last workload prepares requests after a summary replaces all but 20 messages. Model network time and terminal painting are outside the measurements.
+
+For a paired run, copy the same script to `dev/benchmarks/` in the baseline checkout and run the command in each source root with the same interpreter. Alternate revisions and use separate output files. Each fresh database includes one warmup per operation. Reports retain the first preparation and preview separately, raw timed samples, UTF-8 request context bytes and the closed database size. The storage figures include the warmup request.
+
+### Session I/O comparison
+
+The following pair compares `cdfe618c` with the session I/O changes on Windows 11 build 26300, Python 3.14.6 and SQLite 3.53.1. Each row covers 100 timed observations per version in milliseconds. The speedup uses unrounded medians.
+
+| Operation | Baseline P50 | New P50 | P50 speedup | P95 before → after | P99 before → after | Max before → after |
+|---|---:|---:|---:|---:|---:|---:|
+| prepare_active | 73.558 | 3.501 | 21.01× | 109.675 → 4.018 | 114.132 → 4.410 | 116.528 → 7.479 |
+| write_request | 7.015 | 0.438 | 16.01× | 20.884 → 0.525 | 30.719 → 2.569 | 31.999 → 14.138 |
+| read_status | 6.388 | 0.111 | 57.71× | 8.144 → 0.129 | 9.490 → 0.205 | 9.992 → 0.398 |
+| tui_page | 60.352 | 4.911 | 12.29× | 67.716 → 5.458 | 71.376 → 5.777 | 96.658 → 6.837 |
+| tui_submit_to_snapshot | 18.588 | 1.620 | 11.47× | 19.952 → 2.100 | 21.506 → 2.345 | 41.993 → 21.514 |
+| prepare_after_summary | 32.730 | 2.885 | 11.34× | 35.074 → 3.497 | 64.803 → 3.882 | 69.278 → 4.447 |
+
+In this workload, 101 request contexts occupied 54,737,253 bytes before and 2,178,368 bytes after the change. The closed databases occupied 58,445,824 and 5,255,168 bytes respectively. These numbers describe new writes to synthetic sessions without attachments. Existing rows keep their original size.
+
+First preparation took 75.491 and 36.749 ms. A full preview of the final request took 18,317.797 and 34.251 ms. Both are single observations. The repeated results apply to a growing history within one attempt. Use the separate engine and SQLite workloads above for short runs, startup and bulk writes.
 
 ## Terminal startup and history
 

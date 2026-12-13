@@ -1,7 +1,7 @@
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import replace
 from time import monotonic
-from typing import cast
+from typing import Any, cast
 
 from ouro.app.extensions import HookRunner
 from ouro.app.sessions.attachments import project_uploads
@@ -9,13 +9,14 @@ from ouro.kernel.context import CompactionRecord, ModelRequestHeader, PreparedRe
 from ouro.kernel.errors import ConfigError, ContextBlockedError
 from ouro.kernel.message import MessageRecord, context_frames
 from ouro.kernel.ports.extensions import CapabilitySnapshot, SkillPackage
-from ouro.kernel.ports.storage import SessionLedgerPort, SessionQueryPort
+from ouro.kernel.ports.storage import ContextQueryPort, SessionLedgerPort
 from ouro.kernel.session import SessionSnapshot
 from ouro.kernel.skill import render_agent_skills_prompt
 from ouro.kernel.tool import ToolDefinition
 from ouro.kernel.values import JsonObject, new_id
 
-from .inspection import record_input
+from .history import RunHistory
+from .inspection import inspect_request, record_input
 from .media import MediaProjection
 from .summary import CompactionSettings, summarize
 
@@ -24,7 +25,7 @@ class ContextBuilder:
     def __init__(
         self,
         ledger: SessionLedgerPort,
-        query: SessionQueryPort,
+        query: ContextQueryPort,
         agent_prompt: str | Callable[[SessionSnapshot], str],
         media: MediaProjection,
         needs_compaction: Callable[[PreparedRequest], bool] | None = None,
@@ -45,15 +46,14 @@ class ContextBuilder:
         self.needs_compaction = needs_compaction
         self.compaction = compaction
 
-    def history(self, session_id: str) -> tuple[MessageRecord, ...]:
-        pages = []
-        cursor = None
-        while True:
-            page = self.query.list_messages(session_id, before_seq=cursor)
-            pages.append(page.messages)
-            cursor = page.next_before_seq
-            if cursor is None:
-                return tuple(m for part in reversed(pages) for m in part)
+    def inspect(self, session_id: str, *, content: bool) -> dict[str, Any]:
+        value = inspect_request(self.query, self.media.resources, session_id, content=content)
+        status = value["context_status"]
+        if content and status and (mid := status.get("response_message_id")):
+            page = self.query.list_messages(session_id, message_id=mid, limit=1)
+            if page.messages:
+                value["response"] = page.messages[0]
+        return value
 
     async def prepare(
         self,
@@ -63,9 +63,13 @@ class ContextBuilder:
         prompt: str = "",
         tools: tuple[str, ...] | None = None,
         compact: bool = False,
+        history: RunHistory | None = None,
     ) -> PreparedRequest:
         session_id = session.meta.session_id
-        messages = self.history(session_id)
+        previous = session.state.active_compaction_id
+        history = history or RunHistory()
+        history.load(self.query, session)
+        messages, frames = history.messages, history.frames
         try:
             instructions = (
                 self.agent_prompt(session) if callable(self.agent_prompt) else self.agent_prompt
@@ -85,7 +89,10 @@ class ContextBuilder:
             if isinstance(text, str) and hook.when_mode and not compact:
                 mode = next(m for m in session.modes.modes if m.mode_id == hook.when_mode)
                 stamp = f"{mode.activation_id}/{mode.revision}"
-                if not any(m.meta.get("mode_context") == stamp for m in messages):
+                # A mode revision already included in a summary must not be emitted again.
+                if not any(m.meta.get("mode_context") == stamp for m in messages) and not (
+                    previous and self.query.has_mode_context(session_id, stamp)
+                ):
                     projected.append(
                         MessageRecord(
                             "harness",
@@ -101,25 +108,15 @@ class ContextBuilder:
             run = self.query.get_run(session_id, session.state.active_run_id)
             self.ledger.commit_turn_step(session_id, run, messages=tuple(projected))
             messages += tuple(projected)
-        previous = session.state.active_compaction_id
-        if previous:
-            record = next(
-                r for r in self.query.list_compactions(session_id) if r.compaction_id == previous
+        boundary = session.state.media_elided_through_seq
+        if any(m.meta.get("upload_blocks") for m in messages):
+            messages = tuple(project_uploads(self.media.resources, session_id, m) for m in messages)
+        if messages is not history.messages:
+            frames = context_frames(messages)
+        if any(isinstance(m.content, list) for m in messages):
+            frames, boundary = self.media.prepare(
+                session_id, session.meta.model_route or "default", frames, boundary
             )
-            end = next(
-                i for i, m in enumerate(messages) if m.message_id == record.through_message_id
-            )
-            messages = (
-                MessageRecord("system", record.summary, kind="summary"),
-                *messages[end + 1 :],
-            )
-        messages = tuple(project_uploads(self.media.resources, session_id, m) for m in messages)
-        frames, boundary = self.media.prepare(
-            session_id,
-            session.meta.model_route or "default",
-            context_frames(messages),
-            session.state.media_elided_through_seq,
-        )
 
         header = ModelRequestHeader(
             new_id("ctx"),
@@ -152,7 +149,7 @@ class ContextBuilder:
         settings = self.compaction()
         model = snapshot.get_provider(header.model_route)({"model_route": header.model_route})
         budget = getattr(model, "context_budget", None)
-        prepared, fixed, sizes = record_input(prepared, messages, budget)
+        prepared, fixed, sizes = record_input(prepared, messages, budget, run_history=history)
         total = fixed + sum(sizes)
         automatic = (
             budget

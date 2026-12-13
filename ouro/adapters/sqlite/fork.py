@@ -24,11 +24,7 @@ def copy_history(
         raise ConflictError("A branch requires an available primary session")
     rows = list(
         db.execute(
-            "SELECT m.*, (SELECT json_group_array(resource_id) FROM (SELECT resource_id "
-            "FROM message_resources "
-            "WHERE session_id=m.session_id AND message_id=m.message_id ORDER BY position)) "
-            "AS resources_json "
-            "FROM messages m WHERE session_id=? ORDER BY seq",
+            f"SELECT {records.MESSAGE_COLUMNS} FROM messages m WHERE session_id=? ORDER BY seq",
             (fork.source_id,),
         )
     )

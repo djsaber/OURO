@@ -81,7 +81,9 @@ class TurnPipeline:
         route = (attempt.run.checkpoint or {}).get("model_route")
         if isinstance(route, str):
             session = replace(session, meta=replace(session.meta, model_route=route))
-        return await self.context.prepare(session, attempt.snapshot, prompt=prompt, tools=tools)
+        return await self.context.prepare(
+            session, attempt.snapshot, prompt=prompt, tools=tools, history=attempt.history
+        )
 
     async def invoke_model(self, attempt: RunAttempt, prepared: PreparedRequest) -> DriverResponse:
         header = prepared.header

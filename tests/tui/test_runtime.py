@@ -11,9 +11,12 @@ from unittest.mock import AsyncMock, Mock, call
 
 import pytest
 
+from ouro.adapters.sqlite import SQLiteStore
 from ouro.bootstrap import build_configuration
+from ouro.kernel.context import CompactionRecord, ModelRequestHeader
 from ouro.kernel.errors import ConflictError
 from ouro.kernel.message import MessageRecord
+from ouro.kernel.ports.provider import StreamChunk
 from ouro.kernel.run import RunRecord
 from ouro.kernel.session import (
     SessionMeta,
@@ -95,7 +98,8 @@ async def test_reader_keeps_delta_payloads_and_bounds_argument_memory():
         await asyncio.Event().wait()
 
     @asynccontextmanager
-    async def stream(sid, *, view):
+    async def stream(sid, *, view, reuse_history):
+        assert reuse_history
         assert (sid, view) == ("s", "conversation")
         try:
             yield events()
@@ -136,7 +140,7 @@ async def test_history_rejects_stale_pages_before_fetching_runs(tmp_path):
     page = {"history_epoch": 2, "messages": [msg, msg], "next_before_seq": 4}
     run = wire(RunRecord("s", 2, run_id="r", status="completed"))
     responses = {
-        "/v1/sessions/s/messages?before_seq=8&limit=200": page,
+        "/v1/sessions/s/messages?before_seq=8&limit=200&view=conversation": page,
         "/v1/sessions/s/runs/r": run,
         "/v1/sessions/s/summaries": [],
     }
@@ -149,6 +153,93 @@ async def test_history_rejects_stale_pages_before_fetching_runs(tmp_path):
     assert window.messages[0].content is msg["content"]
     assert window.messages[0].meta is msg["meta"]
     assert engine.request.await_count == 4
+
+
+@pytest.mark.parametrize("uses_summary", [False, True])
+async def test_summary_metrics_win_until_a_request_uses_that_summary(
+    window_client, tmp_path, uses_summary
+):
+    sid = "same-clock"
+    message = MessageRecord("user", "first")
+    metrics = {"estimated_input_tokens": 100, "estimated_fixed_tokens": 10}
+    header = ModelRequestHeader(
+        "req", "default", {"previous_id": "summary" if uses_summary else None, "metrics": metrics}
+    )
+    with SQLiteStore(tmp_path) as store:
+        store.ledger.create_session(SessionMeta(session_id=sid), SessionUiMeta())
+        run = store.ledger.start_run(sid, RunRecord(sid, 0), consumed_input_ids=(), messages=())
+        store.ledger.commit_turn_step(
+            sid, run, messages=(message,), request_header=None if uses_summary else header
+        )
+        store.ledger.commit_compaction(
+            sid,
+            CompactionRecord(
+                sid,
+                0,
+                message.message_id,
+                "summary",
+                compaction_id="summary",
+                created_at=header.created_at,
+                metrics_after=metrics | {"estimated_input_tokens": 30},
+            ),
+        )
+        if uses_summary:
+            store.ledger.commit_turn_step(sid, run, messages=(), request_header=header)
+        store.ledger.finish_run(sid, run.transition("completed"))
+    host = HostClient(Mock(), home=tmp_path, client=await window_client(tmp_path))
+    try:
+        snapshot = (await host.stream.observe(sid)).initial_snapshot
+        assert snapshot.context_status.metrics.estimated_input_tokens == 100
+        if uses_summary:
+            assert snapshot.effective_metrics is None
+        else:
+            assert snapshot.effective_metrics.estimated_input_tokens == 30
+    finally:
+        await host.stream.close()
+
+
+async def test_live_queue_refresh_keeps_stream_and_replaces_history_on_commit(
+    window_client, tmp_path
+):
+    started = asyncio.Event()
+    finish = asyncio.Event()
+
+    class Provider:
+        async def stream(self, request):
+            yield StreamChunk("text_delta", "part")
+            started.set()
+            await finish.wait()
+            yield StreamChunk("text_delta", " two")
+            yield StreamChunk("done")
+
+    engine = await window_client(tmp_path, Provider())
+    host = HostClient(Mock(), home=tmp_path, client=engine)
+    async with asyncio.timeout(10):
+        session = await engine.request("POST", "/v1/sessions", input={"text": "ask"})
+        sid = host.selection.session_id = session["meta"]["session_id"]
+        await started.wait()
+        reader = await host.stream.observe(sid)
+        try:
+            await host.sessions.submit_input(sid, "pending", {"text": "next"}, None)
+            queued = (await anext(reader)).snapshot
+            assert [item.input_id for item in queued.queued_inputs] == ["pending"]
+            assert queued.messages == reader.initial_snapshot.messages
+            assert queued.text == "part" and queued.context_status is not None
+            assert await host.sessions.cancel_queued_user_input("pending")
+            assert not (await anext(reader)).snapshot.queued_inputs
+            finish.set()
+            async for batch in reader:
+                if batch.snapshot and batch.snapshot.session.status == "idle":
+                    final = batch.snapshot
+                    break
+            assert [m.text for m in final.messages] == ["ask", "part two"]
+            assert final.context_status.response_message_id == final.messages[-1].message_id
+            page = await host.sessions.history_window(sid, before=3, history_epoch=0)
+            assert page.messages == final.messages and page.runs == final.runs
+            assert (await host.stream.observe(sid)).initial_snapshot == final
+        finally:
+            finish.set()
+            await host.stream.close()
 
 
 async def test_child_approval_uses_the_active_attempt_without_fetching_the_tree(tmp_path):

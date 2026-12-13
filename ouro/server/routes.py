@@ -3,7 +3,7 @@
 import asyncio
 import mimetypes
 from contextlib import closing
-from dataclasses import asdict, is_dataclass, replace
+from dataclasses import replace
 from datetime import datetime, time
 from pathlib import Path
 from typing import Any, cast
@@ -25,18 +25,11 @@ from ouro.kernel.task import AgentTaskTarget
 from ouro.kernel.values import new_id
 
 
-def json_value(value: Any) -> Any:
-    if isinstance(value, (datetime, time)):
-        return value.isoformat()
-    if is_dataclass(value) and not isinstance(value, type):
-        return asdict(value)
-    raise TypeError(f"Unsupported response type: {type(value).__name__}")
-
-
 def submission(
-    engine: OuroEngine, meta: SessionMeta, payload: dict[str, Any], body: dict[str, Any]
+    engine: OuroEngine, session: SessionMeta | str, payload: dict[str, Any], body: dict[str, Any]
 ) -> QueuedInput:
     if body.get("provider_options") or body.get("system_prompt") is not None:
+        meta = engine.sessions.get(session).meta if isinstance(session, str) else session
         route = engine.settings.invocation_route(
             meta.model_route or "default",
             body.get("provider_options", {}),
@@ -152,12 +145,15 @@ async def dispatch(
         case "GET", ["v1", "sessions", sid, "source-progress"]:
             return sessions.source_progress(sid, int(query["budget"]))
         case "GET", ["v1", "sessions", sid, "messages"]:
-            return sessions.query.list_messages(
+            page = sessions.query.list_messages(
                 sid,
                 message_id=query.get("message_id"),
                 before_seq=int(query["before_seq"]) if "before_seq" in query else None,
                 limit=int(query.get("limit", "100")),
             )
+            if query.get("view") == "conversation":
+                return engine.conversation_history(sid, page)
+            return page
         case "GET", ["v1", "sessions", sid, "runs", rid]:
             return sessions.query.get_run(sid, rid)
         case "GET", ["v1", "sessions", sid, "inputs"]:
@@ -215,7 +211,7 @@ async def dispatch(
         case "GET", ["v1", "sessions", sid, "runs", rid, "result"]:
             return engine.run_result(sid, rid)
         case "POST", ["v1", "sessions", sid, "inputs"]:
-            item = submission(engine, sessions.get(sid).meta, body["payload"], body)
+            item = submission(engine, sid, body["payload"], body)
             return await sessions.enqueue(
                 sid, item, edit=HistoryEdit(**body["edit"]) if body.get("edit") else None
             )

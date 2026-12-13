@@ -1,18 +1,185 @@
 import asyncio
+import sqlite3
+from contextlib import closing
+from unittest.mock import call, patch
 
 import pytest
 
+from ouro.adapters.sqlite import SQLiteStore
+from ouro.app.context import inspection
+from ouro.app.context.inspection import inspect_request
 from ouro.app.extensions import SessionMode
+from ouro.kernel.context import CompactionRecord, ModelRequestHeader
 from ouro.kernel.driver import DriverFinished, DriverSuspended
 from ouro.kernel.errors import ConflictError
+from ouro.kernel.message import MessageRecord
 from ouro.kernel.ports.extensions import HookRegistration, SessionModeSpec
 from ouro.kernel.ports.provider import StreamChunk
+from ouro.kernel.provider_input import provider_message
 from ouro.kernel.run import RunBudget, RunRecord
 from ouro.kernel.session import QueuedInput
 from ouro.kernel.tool import ToolCallRecord, ToolDefinition
 from ouro.kernel.values import now
 
 from .support import Script, reply, tool_call
+
+
+@pytest.mark.parametrize("summarized", [False, True])
+async def test_growing_sparse_history_reuses_closed_frames_and_replays_input(
+    home, tmp_path, summarized
+):
+    with home(Script()) as h:
+        sid = h.create()
+        messages = (
+            MessageRecord("user", "first"),
+            MessageRecord("assistant", "stable"),
+            MessageRecord("user", "after gap"),
+            MessageRecord("user", "open"),
+        )
+        run = h.store.ledger.start_run(
+            sid, RunRecord(sid, 0), consumed_input_ids=(), messages=messages
+        )
+        with closing(sqlite3.connect(tmp_path / "ouro.db")) as db, db:
+            db.execute("UPDATE messages SET seq=seq+100 WHERE session_id=? AND seq>2", (sid,))
+        if summarized:
+            h.store.ledger.commit_compaction(
+                sid, CompactionRecord(sid, 0, messages[0].message_id, "earlier")
+            )
+        async with h.engine.open_attempt(sid) as attempt:
+            attempt.attach(run)
+            await h.pipeline.prepare_turn(attempt)
+            h.store.ledger.commit_turn_step(
+                sid, run, messages=(MessageRecord("assistant", "continued"),)
+            )
+            with patch.object(inspection, "_tokens", wraps=inspection._tokens) as estimate:
+                request = await h.pipeline.prepare_turn(attempt)
+            assert call("stable") not in estimate.call_args_list
+            assert call("after gap") not in estimate.call_args_list
+            fresh = await h.context.prepare(h.sessions.get(sid), attempt.snapshot)
+            assert request.header.context == fresh.header.context
+            h.store.ledger.commit_turn_step(sid, run, messages=(), request_header=request.header)
+            full = h.context.inspect(sid, content=True)
+            status = h.context.inspect(sid, content=False)
+            assert status == {"context_status": full["context_status"]}
+            preview = full["provider_context"]
+            assert [m["content"][0]["text"] for m in preview["messages"]] == [
+                "earlier" if summarized else "first",
+                "stable",
+                "after gap",
+                "open",
+                "continued",
+            ]
+
+
+async def test_growing_request_matches_fresh_input_through_tools_and_summary(home, tmp_path):
+    with home(Script()) as h:
+        sid = h.create()
+        initial = tuple(MessageRecord("user", str(i)) for i in range(105))
+        run = h.store.ledger.start_run(
+            sid, RunRecord(sid, 0), consumed_input_ids=(), messages=initial
+        )
+        call = MessageRecord(
+            "assistant",
+            [{"type": "tool_call", "tool_call_id": "id", "name": "read", "arguments": {}}],
+            turn_id="turn",
+        )
+        note = MessageRecord("harness", "keep after result", turn_id="turn")
+        receipt = MessageRecord(
+            "tool_result",
+            [{"type": "tool_result", "tool_call_id": "id", "name": "read", "result": "ok"}],
+            turn_id="turn",
+        )
+        async with h.engine.open_attempt(sid) as attempt:
+            attempt.attach(run)
+            for additions in ((), (call, note), (receipt,)):
+                h.store.ledger.commit_turn_step(sid, run, messages=additions)
+                request = await h.pipeline.prepare_turn(attempt)
+                fresh = await h.context.prepare(h.sessions.get(sid), attempt.snapshot)
+                assert request.frames == fresh.frames
+                assert request.header.context == fresh.header.context
+            expected = [provider_message(m) for f in request.frames for m in f.messages]
+            assert expected[-1]["content"][0]["text"] == note.content
+            h.store.ledger.commit_turn_step(sid, run, messages=(), request_header=request.header)
+            h.store.ledger.commit_compaction(
+                sid, CompactionRecord(sid, 0, initial[-1].message_id, "earlier turns")
+            )
+            compacted = await h.pipeline.prepare_turn(attempt)
+            assert [m.content for f in compacted.frames for m in f.messages] == [
+                "earlier turns",
+                call.content,
+                receipt.content,
+                note.content,
+            ]
+        h.store.ledger.finish_run(
+            sid,
+            run.transition("completed"),
+            messages=(MessageRecord("assistant", "later response"),),
+        )
+    with home(Script()) as h:
+        with (
+            h.store.query.export_session_bundle(sid) as bundle,
+            SQLiteStore(tmp_path / "copy") as copy,
+        ):
+            copy.query.import_session_bundle(bundle)
+            preview = inspect_request(copy.query, copy.resources, sid, content=True)
+            assert preview["provider_context"]["messages"] == expected
+
+
+def test_legacy_request_preview_preserves_literal_and_projected_content(home):
+    with home(Script()) as h:
+        sid = h.create()
+        message = MessageRecord("user", "original")
+        run = h.store.ledger.start_run(
+            sid, RunRecord(sid, 0), consumed_input_ids=(), messages=(message,)
+        )
+        literal = provider_message(MessageRecord("system", "summary"))
+        item = {
+            "message_id": message.message_id,
+            "role": "user",
+            "content": [0],
+            "semantic_tag": "original_tag",
+            "semantic_attributes": {},
+        }
+        context = {
+            "previous_id": None,
+            "metrics": {},
+            "manifest": {"messages": [{"literal": literal}, item]},
+        }
+        h.store.ledger.commit_turn_step(
+            sid, run, messages=(), request_header=ModelRequestHeader("old", "default", context)
+        )
+        preview = inspect_request(h.store.query, h.store.resources, sid, content=True)
+        assert preview["provider_context"]["messages"] == [
+            literal,
+            provider_message(message) | {"semantic_tag": "original_tag"},
+        ]
+
+
+async def test_mode_context_in_summary_is_not_delivered_again(home):
+    async def context(session, payload):
+        return {"context": "mode instructions"}
+
+    with home(Script(reply(), reply())) as h:
+        sid = h.create()
+        h.host.modes["goal"] = SessionModeSpec("goal", "owner", "primary")
+        h.host.hooks = [
+            HookRegistration("before_model_request", "owner", context, when_mode="goal")
+        ]
+        async with h.engine.open_attempt(sid) as attempt:
+            session = h.sessions.get(sid)
+            mode = SessionMode.mutation(attempt.snapshot, session, "owner", "goal", {})
+            SessionMode.commit(h.store.ledger, h.store.query, session, (mode,))
+        await h.sessions.enqueue(sid, QueuedInput({"text": "first"}))
+        assert (await h.engine.serve_one()).status == "completed"
+        messages = h.store.query.list_messages(sid).messages
+        assert messages[-2].content == "mode instructions"
+        h.store.ledger.commit_compaction(
+            sid, CompactionRecord(sid, 0, messages[-1].message_id, "summary")
+        )
+        await h.sessions.enqueue(sid, QueuedInput({"text": "second"}))
+        assert (await h.engine.serve_one()).status == "completed"
+        request = h.host.provider.requests[-1]
+        assert [m.content for f in request.frames for m in f.messages] == ["summary", "second"]
 
 
 async def test_modes_hook_order_and_single_prefix_for_model_and_compaction(home):

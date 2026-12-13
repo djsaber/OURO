@@ -39,7 +39,9 @@ from ouro.tui.runtime.models import (
 from ouro.tui.runtime.status import RuntimeActivity, SupervisorRunStatus, run_display_status
 
 
-def read_snapshot(head: dict[str, Any]) -> SessionObservationSnapshot:
+def read_snapshot(
+    head: dict[str, Any], previous: SessionObservationSnapshot | None = None
+) -> SessionObservationSnapshot:
     payload = head["payload"]
     session = read_session(payload["session"])
     stream = payload["stream"]
@@ -90,35 +92,58 @@ def read_snapshot(head: dict[str, Any]) -> SessionObservationSnapshot:
                 or None,
             )
         )
-    history = payload["history"]
-    messages = tuple(read_message(m) for m in history["messages"])
     status = payload.get("context_status")
-    effective = next(
-        (
-            row["metrics_after"]
-            for row in payload["compactions"]
-            if row["compaction_id"] == session.active_compaction_id
-            and (status is None or status["prepared_at"] < row["created_at"])
-        ),
-        None,
-    )
+    context = _context(status) if status else None
+    if payload.get("reuse_history"):
+        if previous is None or previous.session.history_epoch != session.history_epoch:
+            raise ConnectionError("Missing conversation history for this snapshot")
+        active = read_run(payload["active_run"])
+        runs = tuple(active if r.run_id == active.run_id else r for r in previous.runs)
+        messages = previous.messages
+        compactions = previous.compactions
+        recent = previous.recent_run_id
+        count = previous.message_count
+        before = previous.next_before_seq
+        effective = previous.effective_metrics
+        if "context_status" not in payload:
+            context = previous.context_status
+        elif context and context.active_compaction_id == session.active_compaction_id:
+            effective = None
+    else:
+        history = payload["history"]
+        messages = tuple(read_message(m) for m in history["messages"])
+        runs = tuple(read_run(r) for r in payload["runs"])
+        compactions = read_compactions(payload["compactions"], messages)
+        recent = payload["summary"]["recent_run_id"]
+        count = payload["summary"]["message_count"]
+        before = history["next_before_seq"]
+        metrics = next(
+            (
+                row["metrics_after"]
+                for row in payload["compactions"]
+                if row["compaction_id"] == session.active_compaction_id
+                and (context is None or context.active_compaction_id != row["compaction_id"])
+            ),
+            None,
+        )
+        effective = read_metrics(metrics) if metrics else None
     return SessionObservationSnapshot(
         session=session,
-        recent_run_id=payload["summary"]["recent_run_id"],
-        message_count=payload["summary"]["message_count"],
-        effective_metrics=read_metrics(effective) if effective else None,
+        recent_run_id=recent,
+        message_count=count,
+        effective_metrics=effective,
         request_started_at=timestamp(stream["started_at"]),
         reasoning_ended_at=timestamp(stream["reasoning_ended_at"]),
         messages=messages,
-        compactions=read_compactions(payload["compactions"], messages),
-        context_status=_context(status) if status else None,
-        runs=tuple(read_run(r) for r in payload["runs"]),
+        compactions=compactions,
+        context_status=context,
+        runs=runs,
         active_tool_calls=tuple(calls),
         pending_interactions=tuple(pending),
         text=stream["text"],
         reasoning=stream["reasoning"],
         queued_inputs=read_inputs(payload["inputs"]),
-        next_before_seq=history["next_before_seq"],
+        next_before_seq=before,
     )
 
 
@@ -211,7 +236,9 @@ class WindowStream:
 
     async def _read(self) -> None:
         try:
-            async with self.client.stream(self.session_id, view=self.view) as events:
+            async with self.client.stream(
+                self.session_id, view=self.view, reuse_history=self.view == "conversation"
+            ) as events:
                 async for event in events:
                     await self.queue.put(event)
         except Exception as exc:
@@ -260,6 +287,7 @@ class WindowObservation(WindowStream, AsyncIterator[SessionObservationBatch]):
     def __init__(self, client: EngineClient, sid: str) -> None:
         super().__init__(client, sid, "conversation")
         self.initial_snapshot: SessionObservationSnapshot
+        self._previous: SessionObservationSnapshot | None = None
         self.sequence = 0
         self.epoch = 0
         self.turn_id: str | None = None
@@ -284,7 +312,8 @@ class WindowObservation(WindowStream, AsyncIterator[SessionObservationBatch]):
             event = await self.receive()
             kind = event["kind"]
             if kind == "snapshot":
-                snapshot = read_snapshot(event)
+                snapshot = read_snapshot(event, self._previous)
+                self._previous = snapshot
                 self.epoch = snapshot.session.history_epoch
                 self.turn_id = event["payload"]["stream"]["request_id"]
                 return SessionObservationBatch(

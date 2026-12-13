@@ -150,21 +150,48 @@ def queued(r: sqlite3.Row) -> QueuedInput:
     )
 
 
+# Keep the projection and its positional decoder together. A history page decodes
+# every column of every row, and named sqlite3.Row lookups scan the column list.
+MESSAGE_COLUMNS = """m.role,m.text_content,m.content_json,m.message_id,m.seq,m.run_id,
+    m.turn_id,m.kind,m.reasoning_text,m.continuation_json,m.meta_json,m.input_id,
+    (SELECT json_group_array(resource_id) FROM
+        (SELECT resource_id FROM message_resources
+         WHERE session_id=m.session_id AND message_id=m.message_id ORDER BY position)),
+    m.created_at,m.before_mode_version"""
+
+
 def message(r: sqlite3.Row) -> MessageRecord:
+    (
+        role,
+        text,
+        content,
+        mid,
+        seq,
+        run,
+        turn,
+        kind,
+        reasoning,
+        continuation,
+        meta_json,
+        iid,
+        resources,
+        created,
+        _,
+    ) = r
     return MessageRecord(
-        r["role"],
-        r["text_content"] if r["text_content"] is not None else json.loads(r["content_json"]),
-        r["message_id"],
-        r["seq"],
-        r["run_id"],
-        r["turn_id"],
-        r["kind"],
-        r["reasoning_text"],
-        json.loads(r["continuation_json"]) if r["continuation_json"] else None,
-        json.loads(r["meta_json"]) if r["meta_json"] else {},
-        r["input_id"],
-        tuple(json.loads(r["resources_json"])) if r["resources_json"] != "[]" else (),
-        datetime.fromisoformat(r["created_at"]),
+        role,
+        text if text is not None else json.loads(content),
+        mid,
+        seq,
+        run,
+        turn,
+        kind,
+        reasoning,
+        json.loads(continuation) if continuation else None,
+        json.loads(meta_json) if meta_json else {},
+        iid,
+        tuple(json.loads(resources)) if resources != "[]" else (),
+        datetime.fromisoformat(created),
     )
 
 

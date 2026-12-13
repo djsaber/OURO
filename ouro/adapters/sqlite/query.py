@@ -1,6 +1,6 @@
 import json
 from datetime import datetime
-from typing import overload
+from typing import Literal, overload
 
 from ouro.kernel.context import (
     CompactionRecord,
@@ -92,10 +92,7 @@ class SessionQueries:
                 clause += " AND m.message_id=?"
                 args.append(message_id)
             rows = db.execute(
-                "SELECT m.*, (SELECT json_group_array(resource_id) FROM "
-                "(SELECT resource_id FROM message_resources WHERE "
-                "session_id=m.session_id AND message_id=m.message_id "
-                "ORDER BY position)) AS resources_json FROM messages m WHERE m.session_id=?"
+                f"SELECT {records.MESSAGE_COLUMNS} FROM messages m WHERE m.session_id=?"
                 f"{clause} ORDER BY m.seq {direction} LIMIT ?",
                 (*args, limit + 1),
             ).fetchall()
@@ -104,6 +101,30 @@ class SessionQueries:
                 return MessagePage(page, None, epoch, page[-1].seq if len(rows) > limit else None)
             page = tuple(records.message(r) for r in reversed(rows[:limit]))
             return MessagePage(page, page[0].seq if len(rows) > limit else None, epoch)
+
+    def has_mode_context(self, session_id: str, stamp: str) -> bool:
+        with self.db.transaction() as db:
+            return (
+                db.execute(
+                    "SELECT 1 FROM messages WHERE session_id=? "
+                    "AND json_extract(meta_json,'$.mode_context')=? ORDER BY seq DESC LIMIT 1",
+                    (session_id, stamp),
+                ).fetchone()
+                is not None
+            )
+
+    def compaction_boundary(self, session_id: str, compaction_id: str) -> tuple[int, str]:
+        with self.db.transaction() as db:
+            row = required(
+                db.execute(
+                    "SELECT m.seq,c.summary FROM compactions c JOIN messages m "
+                    "ON m.session_id=c.session_id AND m.message_id=c.through_message_id "
+                    "WHERE c.session_id=? AND c.compaction_id=?",
+                    (session_id, compaction_id),
+                ).fetchone(),
+                compaction_id,
+            )
+            return row[0], row[1]
 
     def list_queued_inputs(self, session_id: str) -> list[QueuedInput]:
         with self.db.transaction() as db:
@@ -155,6 +176,19 @@ class SessionQueries:
                 is not None,
             )
 
+    def list_runs(self, session_id: str, run_ids: set[str]) -> list[RunRecord]:
+        if not run_ids:
+            return []
+        with self.db.transaction() as db:
+            return [
+                records.run_record(row)
+                for row in db.execute(
+                    "SELECT * FROM runs WHERE session_id=? AND run_id IN (SELECT value FROM "
+                    "json_each(?))",
+                    (session_id, json.dumps(list(run_ids))),
+                )
+            ]
+
     @overload
     def get_run(self, session_id: str, run_id: str) -> RunRecord: ...
     @overload
@@ -176,62 +210,75 @@ class SessionQueries:
     def get_latest_request(
         self, session_id: str, *, include_messages: bool = False
     ) -> LatestRequestView | None:
+        return self._latest_request(session_id, "content" if include_messages else "header")
+
+    def get_latest_request_status(self, session_id: str) -> LatestRequestView | None:
+        return self._latest_request(session_id, "status")
+
+    def _latest_request(
+        self, session_id: str, view: Literal["status", "header", "content"]
+    ) -> LatestRequestView | None:
         with self.db.transaction() as db:
             epoch = records.session_row(db, session_id)["history_epoch"]
+            context_sql = (
+                "json_remove(context_json,'$.manifest')" if view == "status" else "context_json"
+            )
             r = db.execute(
-                "SELECT * FROM request_snapshots WHERE session_id=? AND history_epoch=? "
+                "SELECT run_id,request_id,model_route,created_at,settled_at,interrupted,"
+                f"response_id,{context_sql} AS context_json FROM request_snapshots "
+                "WHERE session_id=? AND history_epoch=? "
                 "ORDER BY rowid DESC LIMIT 1",
                 (session_id, epoch),
             ).fetchone()
-            measured = (
-                db.execute(
-                    "SELECT * FROM usage_entries WHERE run_id=? AND request_id=? "
-                    "AND purpose=COALESCE(json_extract(?,'$.purpose'),'agent')",
-                    (r["run_id"], r["request_id"], r["context_json"]),
-                ).fetchone()
-                if r
-                else None
-            )
-            context = json.loads(r["context_json"]) if r else {}
+            if r is None:
+                return None
+            context = json.loads(r["context_json"])
+            measured = db.execute(
+                "SELECT * FROM usage_entries WHERE run_id=? AND request_id=? "
+                "AND purpose=COALESCE(?,'agent')",
+                (r["run_id"], r["request_id"], context.get("purpose")),
+            ).fetchone()
+            # Drive indexed lookups from the manifest, never scan it once per message.
+            # Old entries and projected blocks name one message. Literals have no ID.
             messages = (
                 tuple(
                     records.message(row)
                     for row in db.execute(
-                        "SELECT m.*, (SELECT json_group_array(resource_id) FROM "
-                        "(SELECT resource_id FROM message_resources WHERE "
-                        "session_id=m.session_id AND message_id=m.message_id "
-                        "ORDER BY position)) AS resources_json FROM json_each(?) item "
-                        "JOIN messages m ON m.session_id=? AND "
-                        "m.message_id=json_extract(item.value,'$.message_id')",
-                        (json.dumps(context["manifest"]["messages"]), session_id),
+                        f"""SELECT {records.MESSAGE_COLUMNS}
+                        FROM json_each(?, '$.manifest.messages') item
+                        CROSS JOIN messages a ON a.session_id=?
+                            AND a.message_id=json_extract(item.value,'$.message_id')
+                        CROSS JOIN messages b ON b.session_id=a.session_id
+                            AND b.message_id=COALESCE(
+                                json_extract(item.value,'$.through_message_id'),a.message_id)
+                        CROSS JOIN messages m ON m.session_id=a.session_id
+                            AND m.seq BETWEEN a.seq AND b.seq
+                        ORDER BY item.key,m.seq""",
+                        (r["context_json"], session_id),
                     )
                 )
-                if include_messages and "manifest" in context
+                if view == "content" and "manifest" in context
                 else ()
             )
-            return (
-                LatestRequestView(
-                    r["run_id"],
-                    ModelRequestHeader(
-                        r["request_id"],
-                        r["model_route"],
-                        context,
-                        datetime.fromisoformat(r["created_at"]),
-                        usage_entry(measured) if measured else None,
-                    ),
-                    messages,
-                    RequestSettlement(
-                        r["request_id"],
-                        None,
-                        r["response_id"],
-                        bool(r["interrupted"]),
-                        datetime.fromisoformat(r["settled_at"]),
-                    )
-                    if r["settled_at"]
-                    else None,
+            return LatestRequestView(
+                r["run_id"],
+                ModelRequestHeader(
+                    r["request_id"],
+                    r["model_route"],
+                    context,
+                    datetime.fromisoformat(r["created_at"]),
+                    usage_entry(measured) if measured else None,
+                ),
+                messages,
+                RequestSettlement(
+                    r["request_id"],
+                    None,
+                    r["response_id"],
+                    bool(r["interrupted"]),
+                    datetime.fromisoformat(r["settled_at"]),
                 )
-                if r
-                else None
+                if r["settled_at"]
+                else None,
             )
 
     def list_compactions(self, session_id: str) -> list[CompactionRecord]:

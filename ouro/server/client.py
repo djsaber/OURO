@@ -194,10 +194,13 @@ class EngineClient:
 
     @asynccontextmanager
     async def stream(
-        self, session_id: str, *, view: str | None = None
+        self, session_id: str, *, view: str | None = None, reuse_history: bool = False
     ) -> AsyncIterator[AsyncIterator[dict[str, Any]]]:
         path = f"/v1/sessions/{quote(session_id, safe='')}/stream"
-        async with self.events(path, params={"view": view} if view else None) as events:
+        params = {"view": view} if view else {}
+        if reuse_history:
+            params["reuse_history"] = "true"
+        async with self.events(path, params=params) as events:
             yield events
 
     @asynccontextmanager

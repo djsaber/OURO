@@ -152,9 +152,15 @@ class SessionGateway:
         self, session_id: str, *, before: int, history_epoch: int
     ) -> m.SessionHistoryWindow:
         base = session(session_id)
-        page = await self.engine.request("GET", base + f"/messages?before_seq={before}&limit=200")
+        result = await self.engine.request(
+            "GET", base + f"/messages?before_seq={before}&limit=200&view=conversation"
+        )
+        page = result.get("history", result)
         if page["history_epoch"] != history_epoch:
             raise ConflictError("The conversation history changed")
+        if "history" in result:
+            return decode.read_history(session_id, page, result["runs"], result["compactions"])
+        # A running v1 engine from before the window started may only return the page.
         ids = {row["run_id"] for row in page["messages"] if row["run_id"]}
         requests = (self.engine.request("GET", base + "/runs/" + escape(rid)) for rid in ids)
         summaries, *runs = await asyncio.gather(

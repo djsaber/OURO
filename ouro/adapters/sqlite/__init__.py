@@ -3,6 +3,7 @@ from typing import BinaryIO, Self
 
 from ouro.kernel.errors import ConflictError
 from ouro.kernel.ports.storage import (
+    ContextQueryPort,
     DelegationStorePort,
     SessionLedgerPort,
     SessionQueryPort,
@@ -34,7 +35,9 @@ class SQLiteStore:
             self._db.close()
             raise
         self.ledger: SessionLedgerPort = SessionLedger(self._db)
-        self.query: SessionQueryPort = SessionQueries(self._db)
+        queries = SessionQueries(self._db)
+        self.query: SessionQueryPort = queries
+        self.context_query: ContextQueryPort = queries
         self.delegations: DelegationStorePort = Delegations(self._db)
         self.tasks: TaskStorePort = Tasks(self._db)
         self.usage: UsageLedgerPort = UsageLedger(self._db)

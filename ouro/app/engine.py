@@ -9,15 +9,21 @@ from typing import Any, Self
 
 from ouro.app.agents import PendingInteraction
 from ouro.app.agents.recovery import Recovery
-from ouro.app.context.inspection import inspect_request
 from ouro.app.execution.engine import RunEngine
 from ouro.app.plugins import Plugins
 from ouro.app.sessions import Sessions
 from ouro.app.settings import Settings
 from ouro.app.tasks import Tasks
 from ouro.kernel.errors import ConflictError, MissingRecordError, TreeMembershipChanged
+from ouro.kernel.message import MessagePage
 from ouro.kernel.run import RunRecord
-from ouro.kernel.session import SessionCatalogIssue, SessionListQuery, SessionTreeQuery, TrashedTree
+from ouro.kernel.session import (
+    SessionCatalogIssue,
+    SessionListQuery,
+    SessionState,
+    SessionTreeQuery,
+    TrashedTree,
+)
 from ouro.kernel.usage import UsageQuery, UsageReport
 from ouro.kernel.values import DomainEvent, JsonObject
 
@@ -204,17 +210,22 @@ class OuroEngine:
         }
 
     def inspect_context(self, session_id: str, *, content: bool = True) -> dict[str, Any]:
-        value = inspect_request(
-            self.sessions.query, self.sessions.resources, session_id, content=content
-        )
-        status = value["context_status"]
-        if content and status and (mid := status.get("response_message_id")):
-            page = self.sessions.query.list_messages(session_id, message_id=mid, limit=1)
-            if page.messages:
-                value["response"] = page.messages[0]
-        return value
+        return self.runs.pipeline.context.inspect(session_id, content=content)
 
-    def _view(self, event: DomainEvent, view: str | None) -> dict[str, Any]:
+    def conversation_history(
+        self, sid: str, page: MessagePage, *extra_runs: str | None
+    ) -> dict[str, Any]:
+        ids = {m.run_id for m in page.messages if m.run_id}
+        ids.update(rid for rid in extra_runs if rid)
+        return {
+            "history": page,
+            "runs": self.sessions.query.list_runs(sid, ids),
+            "compactions": self.sessions.query.list_compactions(sid),
+        }
+
+    def _view(
+        self, event: DomainEvent, view: str | None, previous: SessionState | None = None
+    ) -> dict[str, Any]:
         sid = event.session_id
         conversation = view == "conversation"
         payload: dict[str, Any] = dict(event.payload)
@@ -222,30 +233,45 @@ class OuroEngine:
             payload = self.agents.tree_snapshot(sid)
         elif event.kind == "snapshot":
             sessions = self.sessions
-            page = sessions.query.list_messages(sid, limit=200 if conversation else 100)
-            payload.update(session=sessions.get(sid), history=page)
+            session = sessions.get(sid)
+            payload["session"] = session
             if conversation:
-                [summary] = sessions.list(SessionListQuery(session_id=sid, archived=None))
-                if isinstance(summary, SessionCatalogIssue):
-                    raise ValueError(summary.catalog_error)
-                ids = {m.run_id for m in page.messages} | {
-                    summary.recent_run_id,
-                    summary.active_run_id,
-                }
-                payload.update(
-                    summary=summary,
-                    context_status=self.inspect_context(sid, content=False)["context_status"],
-                    runs=[sessions.query.get_run(sid, rid) for rid in ids if rid],
-                    inputs=sessions.query.list_queued_inputs(sid),
-                    compactions=sessions.query.list_compactions(sid),
-                )
+                payload["inputs"] = sessions.query.list_queued_inputs(sid)
+                state = session.state
+                if (
+                    previous
+                    and state.active_run_id
+                    and state.active_run_id == previous.active_run_id
+                    and state.history_epoch == previous.history_epoch
+                    and state.last_message_id == previous.last_message_id
+                    and state.active_compaction_id == previous.active_compaction_id
+                ):
+                    payload["reuse_history"] = True
+                    payload["active_run"] = sessions.query.get_run(sid, state.active_run_id)
+                else:
+                    [summary] = sessions.list(SessionListQuery(session_id=sid, archived=None))
+                    if isinstance(summary, SessionCatalogIssue):
+                        raise ValueError(summary.catalog_error)
+                    payload["summary"] = summary
+                    payload.update(
+                        self.conversation_history(
+                            sid,
+                            sessions.query.list_messages(sid, limit=200),
+                            summary.recent_run_id,
+                            summary.active_run_id,
+                        )
+                    )
+                # A request can start or settle without changing the message head.
+                payload.update(self.inspect_context(sid, content=False))
+            else:
+                payload["history"] = sessions.query.list_messages(sid)
         return {"kind": event.kind, "session_id": sid, "run_id": event.run_id, "payload": payload}
 
     async def observe(
-        self, session_id: str, view: str | None = None
+        self, session_id: str, view: str | None = None, *, reuse_history: bool = False
     ) -> AsyncGenerator[dict[str, Any]]:
         with self.sessions.observe(session_id, include_deltas=view != "agents") as sub:
-            yield self._view(sub.get_nowait(), view)
+            previous = None
             while True:
                 event = await sub.get()
                 if view == "agents" and event.kind not in {
@@ -255,12 +281,14 @@ class OuroEngine:
                     "removed",
                 }:
                     continue
-                if (view == "conversation" and event.kind in {"state", "input", "modes"}) or (
-                    view == "agents" and event.kind in {"state", "agents"}
-                ):
+                refresh = view == "conversation" and event.kind in {"state", "input", "modes"}
+                if refresh or (view == "agents" and event.kind in {"state", "agents"}):
                     event = sub.current_snapshot()
                 try:
-                    yield self._view(event, view)
+                    update = self._view(event, view, previous if refresh else None)
+                    if reuse_history and view == "conversation" and event.kind == "snapshot":
+                        previous = update["payload"]["session"].state
+                    yield update
                 except MissingRecordError:
                     return
 

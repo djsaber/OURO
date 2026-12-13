@@ -1,12 +1,15 @@
 import asyncio
+from contextlib import aclosing
 from datetime import timedelta
 
 import pytest
 
 from ouro.bootstrap import build_engine
 from ouro.config.providers.manager import ProviderConfigManager
+from ouro.kernel.context import ModelRequestHeader, RequestSettlement
 from ouro.kernel.errors import ConflictError
 from ouro.kernel.ports.provider import StreamChunk
+from ouro.kernel.run import RunRecord
 from ouro.kernel.schedule import TaskSchedule
 from ouro.kernel.session import HistoryEdit, QueuedInput, SessionMeta, SessionUiMeta
 from ouro.kernel.task import AgentTaskTarget
@@ -15,6 +18,27 @@ from ouro.kernel.values import now
 from .support import Script
 from .test_engine import EXAMPLES, call, reply
 from .test_engine_extensions import session
+
+
+async def test_same_clock_refresh_reports_new_and_interrupted_request(tmp_path, monkeypatch):
+    async with build_engine(tmp_path) as engine:
+        sessions = engine.sessions
+        sid = sessions.create(SessionMeta(), SessionUiMeta()).meta.session_id
+        run = sessions.ledger.start_run(sid, RunRecord(sid, 0), consumed_input_ids=(), messages=())
+        frozen = sessions.get(sid).state.updated_at
+        monkeypatch.setattr("ouro.adapters.sqlite.ledger.now", lambda: frozen)
+        header = ModelRequestHeader("request", "default", {"metrics": {}, "previous_id": None})
+        async with aclosing(engine.observe(sid, "conversation", reuse_history=True)) as events:
+            assert (await anext(events))["payload"]["context_status"] is None
+            with engine.events.session(sid) as channel:
+                for step in (header, RequestSettlement("request", None, None, True)):
+                    sessions.ledger.commit_turn_step(sid, run, messages=(), request_header=step)
+                    channel.set_state({"request_id": "request" if step is header else None})
+                    payload = (await anext(events))["payload"]
+                    assert payload["reuse_history"]
+                    status = payload["context_status"]
+                    assert status["context_id"] == "request"
+                    assert bool(status["interrupted_at"]) == (step is not header)
 
 
 @pytest.mark.asyncio

@@ -370,7 +370,7 @@ def build_engine(
 
         context = ContextBuilder(
             store.ledger,
-            store.query,
+            store.context_query,
             system_prompt,
             MediaProjection(store.resources, modalities),
             compaction=compaction_settings,

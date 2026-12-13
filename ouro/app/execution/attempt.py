@@ -3,6 +3,7 @@ from contextlib import AsyncExitStack, closing
 from types import TracebackType
 from typing import Self
 
+from ouro.app.context.history import RunHistory
 from ouro.app.events import EventBus, SessionActivity
 from ouro.kernel.driver import RunDriver
 from ouro.kernel.ports.extensions import CapabilitySnapshot, ExtensionHostPort
@@ -15,6 +16,7 @@ class RunAttempt:
 
     def __init__(self, session_id: str, events: EventBus, host: ExtensionHostPort) -> None:
         self.session_id = session_id
+        self.history = RunHistory()
         self.events = events
         self.host = host
         self._stack = AsyncExitStack()

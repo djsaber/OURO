@@ -490,7 +490,7 @@ async def show_session_context(
     try:
         with SQLiteStore(resolve_home(home)) as store:
             result = inspect_request(
-                store.query, store.resources, session_id, content=include_content
+                store.context_query, store.resources, session_id, content=include_content
             )
     except (OuroError, FileNotFoundError, ValueError) as exc:
         return report_error(exc, json_mode=json_mode)

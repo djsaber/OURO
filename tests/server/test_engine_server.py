@@ -10,7 +10,9 @@ import pytest
 
 from ouro.bootstrap import build_engine
 from ouro.cli.main import main
+from ouro.kernel.message import MessageRecord
 from ouro.kernel.ports.provider import StreamChunk
+from ouro.kernel.run import RunRecord
 from ouro.server.client import EngineClient
 from ouro.server.discovery import Endpoint, discover, publish
 from ouro.server.http import EngineServer
@@ -67,6 +69,23 @@ async def until(events, kind, **fields):
             ):
                 return event
     raise AssertionError("stream ended before expected event")
+
+
+async def test_conversation_page_matches_message_and_run_responses(tmp_path):
+    async with windows(tmp_path, PausedProvider()) as (engine, _, client, _):
+        sid = (await client.request("POST", "/v1/sessions"))["meta"]["session_id"]
+        run = engine.sessions.ledger.start_run(
+            sid,
+            RunRecord(sid, 0),
+            consumed_input_ids=(),
+            messages=(MessageRecord("user", "你好", meta={"tag": ["雪", None]}),),
+        )
+        engine.sessions.ledger.finish_run(sid, run.transition("completed"))
+        url = f"/v1/sessions/{sid}"
+        page = await client.request("GET", url + "/messages?view=conversation")
+        assert page["history"] == await client.request("GET", url + "/messages")
+        assert page["runs"] == [await client.request("GET", url + "/runs/" + run.run_id)]
+        assert page["history"]["messages"][0]["meta"] == {"tag": ["雪", None]}
 
 
 async def test_second_window_attaches_to_live_buffer_and_approves(tmp_path, monkeypatch):

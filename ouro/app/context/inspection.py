@@ -2,15 +2,17 @@
 
 import base64
 import json
-from collections.abc import Mapping
+from collections.abc import Iterator
 from dataclasses import asdict, replace
 from typing import Any, cast
 
 from ouro.kernel.context import ContextBudget, PreparedRequest
 from ouro.kernel.message import AtomicFrame, MessageRecord
-from ouro.kernel.ports.storage import ResourceStorePort, SessionQueryPort
+from ouro.kernel.ports.storage import ContextQueryPort, ResourceStorePort
 from ouro.kernel.provider_input import provider_message, provider_order, provider_tool
 from ouro.kernel.values import JsonObject
+
+from .history import HistoryPrefix, RunHistory
 
 
 def _tokens(text: str) -> int:
@@ -18,11 +20,20 @@ def _tokens(text: str) -> int:
     return (ascii_count + 3) // 4 + len(text) - ascii_count
 
 
+def _protocol_tokens(role: str, calls: list, result: dict | None) -> int:
+    protocol = {"role": role, "tool_calls": calls, "tool_result": result}
+    return 4 + _tokens(json.dumps(protocol, ensure_ascii=False, sort_keys=True))
+
+
+_TEXT_OVERHEAD = {
+    role: _protocol_tokens(role, [], None)
+    for role in ("user", "assistant", "system", "harness", "tool_result")
+}
+
+
 def _estimate(message: dict[str, Any]) -> int:
-    protocol = {key: message[key] for key in ("role", "tool_calls", "tool_result")}
     return (
-        4
-        + _tokens(json.dumps(protocol, ensure_ascii=False, sort_keys=True))
+        _protocol_tokens(message["role"], message["tool_calls"], message["tool_result"])
         + sum(
             _tokens(block["text"])
             if block["type"] == "text"
@@ -75,24 +86,67 @@ def record_input(
     request: PreparedRequest,
     history: tuple[MessageRecord, ...],
     budget: ContextBudget | None = None,
+    *,
+    run_history: RunHistory | None = None,
 ) -> tuple[PreparedRequest, int, tuple[int, ...]]:
-    sources = {m.message_id: m for m in history if m.kind != "summary"}
     tools = [provider_tool(t) for t in request.tools]
     fixed = _tokens(request.system_prompt) + sum(
         _tokens(json.dumps(t, ensure_ascii=False, separators=(",", ":"))) for t in tools
     )
-    total = fixed
-    request = replace(
-        request, frames=tuple(AtomicFrame(provider_order(f.messages)) for f in request.frames)
-    )
-    skeletons = []
-    frame_sizes = []
-    for frame in request.frames:
+    # Projections can change between requests even when the ledger hasn't changed.
+    if run_history and request.frames is not run_history.frames:
+        run_history = None
+    prefix = run_history.prefix if run_history else HistoryPrefix()
+    total = fixed + sum(prefix.sizes)
+    frame_sizes = list(prefix.sizes)
+    offset = len(frame_sizes)
+    skeletons = [item.copy() for item in prefix.manifest]
+    count = prefix.message_count
+    last_seq = history[count - 1].seq if count and "through_message_id" in skeletons[-1] else 0
+    pending = history[count:]
+    sources = {m.message_id: m for m in pending if m.kind != "summary"}
+    if any(isinstance(m.content, list) for m in pending):
+        request = replace(
+            request,
+            frames=request.frames[:offset]
+            + tuple(AtomicFrame(provider_order(f.messages)) for f in request.frames[offset:]),
+        )
+    for frame in request.frames[offset:]:
+        # The last frame can still grow. Copy its predecessor's ranges before
+        # extending them, so neither cached nor previously issued requests change.
+        if run_history and frame is request.frames[-1]:
+            run_history.prefix = HistoryPrefix(
+                tuple(frame_sizes), count, tuple(item.copy() for item in skeletons)
+            )
         start = total
         for message in frame.messages:
-            value = provider_message(message)
-            total += _estimate(value)
-            skeletons.append(_skeleton(value, sources.get(message.message_id)))
+            source = sources.get(message.message_id)
+            if run_history and message is not history[count]:
+                # Reordered tool receipts must be ordered again on the next request.
+                run_history = None
+            count += 1
+            # Only unchanged, persisted messages can be recovered directly from the ledger.
+            if source is message and message.seq > 0 and not message.meta.get("upload_blocks"):
+                if last_seq and message.seq == last_seq + 1:
+                    skeletons[-1]["through_message_id"] = message.message_id
+                else:
+                    skeletons.append(
+                        {"message_id": message.message_id, "through_message_id": message.message_id}
+                    )
+                last_seq = message.seq
+                if isinstance(message.content, str) and not message.continuation:
+                    total += (
+                        _TEXT_OVERHEAD[message.role]
+                        + _tokens(message.content)
+                        + _tokens(message.reasoning_text or "")
+                    )
+                else:
+                    total += _estimate(provider_message(message))
+            else:
+                last_seq = 0
+                value = provider_message(message)
+                total += _estimate(value)
+                skeletons.append(_skeleton(value, source))
         frame_sizes.append(total - start)
     data = request.header.context | {
         "manifest": {"system_prompt": request.system_prompt, "tools": tools, "messages": skeletons},
@@ -111,13 +165,24 @@ def record_input(
 
 def _materialize(
     skeleton: dict[str, Any],
-    sources: Mapping[str, MessageRecord],
+    sources: Iterator[MessageRecord],
     resources: ResourceStorePort,
     session_id: str,
-) -> dict[str, Any]:
+) -> Iterator[dict[str, Any]]:
     if "literal" in skeleton:
-        return cast(dict[str, Any], skeleton["literal"])
-    original = provider_message(sources[skeleton["message_id"]])
+        yield skeleton["literal"]
+        return
+    source = next(sources, None)
+    if source is None or source.message_id != skeleton["message_id"]:
+        raise ValueError("Missing request message")
+    if "through_message_id" in skeleton:
+        while source is not None:
+            yield provider_message(source)
+            if source.message_id == skeleton["through_message_id"]:
+                return
+            source = next(sources, None)
+        raise ValueError("Incomplete request history")
+    original = provider_message(source)
     content = []
     for block in skeleton["content"]:
         if isinstance(block, int):
@@ -130,7 +195,7 @@ def _materialize(
             content.append({"type": block["type"], "media_type": mime, "uri": f"{prefix},{data}"})
         else:
             content.append(block)
-    return (
+    yield (
         original
         | {k: skeleton[k] for k in ("role", "semantic_tag", "semantic_attributes")}
         | {"content": content}
@@ -138,9 +203,13 @@ def _materialize(
 
 
 def inspect_request(
-    query: SessionQueryPort, resources: ResourceStorePort, session_id: str, *, content: bool
+    query: ContextQueryPort, resources: ResourceStorePort, session_id: str, *, content: bool
 ) -> dict[str, Any]:
-    latest = query.get_latest_request(session_id, include_messages=content)
+    latest = (
+        query.get_latest_request(session_id, include_messages=True)
+        if content
+        else query.get_latest_request_status(session_id)
+    )
     if latest is None:
         return {"context_status": None}
     header = latest.header
@@ -170,10 +239,12 @@ def inspect_request(
     }
     if content:
         manifest = cast(dict[str, Any], header.context["manifest"])
-        sources = {m.message_id: m for m in latest.messages}
+        sources = iter(latest.messages)
         output["provider_context"] = manifest | {
             "messages": [
-                _materialize(item, sources, resources, session_id) for item in manifest["messages"]
+                message
+                for item in manifest["messages"]
+                for message in _materialize(item, sources, resources, session_id)
             ]
         }
     return output
