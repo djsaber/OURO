@@ -4,18 +4,19 @@ import json
 
 import pytest
 
-from ouro.core.messages import (
-    ModelMessage,
-    ProviderContinuationArtifact,
-    TextContent,
-    ToolResultReference,
-)
-from ouro.core.provider import ModelMetadata
-from ouro.core.tools import ToolCallRequest
+from ouro.kernel.content import TextContent
 from ouro.providers import OpenAIChatCompletionsProvider
 from ouro.providers.anthropic_messages.codec import messages_to_anthropic_messages
+from ouro.providers.http_provider import HTTPConnection
 from ouro.providers.openai_chat_completions.codec import messages_to_chat_completions
 from ouro.providers.openai_responses.codec import responses_input
+from ouro.serialization.messages import (
+    ModelMessage,
+    ProviderContinuationArtifact,
+    ToolCallRequest,
+    ToolResultReference,
+)
+from ouro.serialization.provider import ModelMetadata
 from tests.providers.test_openai_chat_completions import FakeStreamingTransport, FakeTransport
 
 
@@ -148,7 +149,9 @@ async def test_plain_reasoning_has_one_history_path_independent_of_response_spel
         else FakeTransport({"choices": [choice]})
     )
     provider = OpenAIChatCompletionsProvider(
-        base_url="https://example.test", transport=transport, reasoning_text_field=field
+        HTTPConnection(base_url="https://example.test"),
+        transport=transport,
+        reasoning_text_field=field,
     )
     model = ModelMetadata(
         provider_id=provider.provider_id, model_id="source", supports_streaming=streaming

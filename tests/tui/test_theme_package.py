@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 import asyncio
 import subprocess
 import sys
@@ -13,13 +11,14 @@ pytest.importorskip("ouro_tui_themes")
 import ouro_tui_themes.tools.dot_matrix.requirements as theme_styles
 from ouro_tui_themes.packs import PACKAGES
 
-from ouro.core.errors import ConfigError
+from ouro.kernel.errors import ConfigError
 from ouro.tui.app import OuroTuiApp
-from ouro.tui.composer.surface import WelcomePanel
-from ouro.tui.preferences import TuiPreferences, TuiPreferencesStore
-from ouro.tui.welcome import welcome_catalog
-from ouro.tui.welcome_packages import load_theme_packages
-from tests.tui.helpers import run_ready_app, two_route_application
+from ouro.tui.runtime.preferences import TuiPreferences, TuiPreferencesStore
+from ouro.tui.terminal.theme import TUI_THEMES
+from ouro.tui.workspace.composer.surface import WelcomePanel
+from ouro.tui.workspace.welcome import welcome_catalog
+from ouro.tui.workspace.welcome.packages import load_theme_packages
+from tests.tui.helpers import run_ready_app
 
 RENDERERS = {
     "event-horizon": "ouro_tui_themes.packs.particle_art.event_horizon",
@@ -73,7 +72,7 @@ def test_page_factories_load_only_the_selected_renderer(selected):
             "-c",
             textwrap.dedent("""
             import sys
-            from ouro.tui.welcome import WelcomePage
+            from ouro.tui.workspace.welcome import WelcomePage
             from ouro_tui_themes.packs import PACKAGES
 
             selected, renderer, *other_renderers = sys.argv[1:]
@@ -152,29 +151,31 @@ def test_dependency_programming_errors_are_not_hidden(monkeypatch):
 
 @pytest.mark.parametrize("selected", ["basic", "event-horizon"])
 async def test_missing_builtin_dependency_keeps_tui_usable_and_preferences_intact(
-    tmp_path, monkeypatch, selected
+    window_client, tmp_path, monkeypatch, selected
 ):
     def missing(_name):
         raise PackageNotFoundError("numpy")
 
     monkeypatch.setattr(theme_styles, "version", missing)
-    store = TuiPreferencesStore(tmp_path)
+    store = TuiPreferencesStore(tmp_path, themes=TUI_THEMES)
     store.save(TuiPreferences(welcome_style=selected))
-    app = OuroTuiApp(application=two_route_application(tmp_path))
+    app = OuroTuiApp(client=await window_client(tmp_path, two_routes=True))
     notices = []
     monkeypatch.setattr(app, "notify", lambda message, **_kwargs: notices.append(message))
     async with run_ready_app(app):
-        assert app._preferences_error is None
+        assert app.window.preferences_error is None
         assert app.query_one(WelcomePanel).welcome_style.style_id == "basic"
         assert [
-            choice.value for choice in app._theme_choices() if choice.group == "Welcome style"
+            choice.value
+            for choice in app.workspace.actions.themes.theme_choices()
+            if choice.group == "Welcome style"
         ] == ["welcome:basic", "welcome-package:matrix"]
         if selected != "basic":
             assert any("Horizon is unavailable" in notice for notice in notices)
         else:
             assert not notices
-        assert not await app._set_welcome_style("event-horizon")
-        app._request_tui_theme("coral")
+        assert not await app.workspace.actions.themes.set_welcome_style("event-horizon")
+        app.workspace.actions.themes.request_tui_theme("coral")
         workers = [worker for worker in app.workers if worker.group == "theme-switch"]
         await asyncio.gather(*(worker.wait() for worker in workers))
         assert store.load().welcome_style == selected

@@ -7,8 +7,6 @@ fall speed and trail length, every trail cools through one shared green ramp,
 and only rows whose visible cells changed are repainted.
 """
 
-from __future__ import annotations
-
 from array import array
 from collections.abc import Callable, Iterable
 from math import exp, floor, log
@@ -26,9 +24,14 @@ from textual.timer import Timer
 from textual.widget import Widget
 from textual.widgets import Static
 
-from ouro.tui.view_models import TuiSystemStatus
-from ouro.tui.welcome.components import WelcomeSystem, WelcomeTips, WelcomeUsage, WelcomeVersion
-from ouro.tui.welcome.model import WelcomePage
+from ouro.tui.runtime.models import TuiSystemStatus
+from ouro.tui.workspace.welcome.components import (
+    WelcomeSystem,
+    WelcomeTips,
+    WelcomeUsage,
+    WelcomeVersion,
+)
+from ouro.tui.workspace.welcome.model import WelcomePage
 from ouro_tui_themes.tools.rendering import FrameStrip, RunStyle, render_frame_lines
 
 _FRAME_INTERVAL = 1 / 20

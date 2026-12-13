@@ -9,30 +9,33 @@ from rich.console import Console
 from textual.app import App, ComposeResult
 from textual.widgets import Input
 
-import ouro.tui.conversation.history as conversation_history
-import ouro.tui.conversation.markdown_stream as conversation_history_markdown_stream
-import ouro.tui.markdown as tui_markdown
-from ouro.application.contracts.execution import RuntimeToolCallActivity
-from ouro.tui.conversation.history import ConversationHistory
-from ouro.tui.conversation.history_models import (
+import ouro.tui.terminal.presentation as tui_markdown
+import ouro.tui.workspace.conversation.layout as conversation_history
+import ouro.tui.workspace.conversation.markdown_stream as conversation_history_markdown_stream
+from ouro.tui.runtime.models import RuntimeToolCallActivity
+from ouro.tui.runtime.status import RunPresentation
+from ouro.tui.terminal.rendering import MessageCopyRequested
+from ouro.tui.terminal.theme import DEFAULT_TUI_THEME, TuiTheme
+from ouro.tui.workspace.conversation.history import ConversationHistory, ToolNavigationRequested
+from ouro.tui.workspace.conversation.history_models import (
     CompactionPresentation,
     PreparedLine,
     TranscriptEntry,
 )
-from ouro.tui.conversation.history_rendering import (
+from ouro.tui.workspace.conversation.markdown_stream import (
+    AssistantMarkdownStream,
+    split_markdown_blocks,
+)
+from ouro.tui.workspace.conversation.renderer import (
     AssistantTailLines,
     _compaction_summary,
     _format_user_message_timestamp,
     _MessageContent,
     _run_summary,
 )
-from ouro.tui.conversation.markdown_stream import AssistantMarkdownStream, split_markdown_blocks
-from ouro.tui.conversation.messages import MessageCopyRequested, ToolNavigationRequested
-from ouro.tui.conversation.tools import ToolActivityRow
-from ouro.tui.conversation.turn import AssistantTurn
-from ouro.tui.conversation.view import ConversationView
-from ouro.tui.state import RunPresentation
-from ouro.tui.theme import DEFAULT_TUI_THEME, TuiTheme
+from ouro.tui.workspace.conversation.tools import ToolActivityRow
+from ouro.tui.workspace.conversation.turn import AssistantTurn
+from ouro.tui.workspace.conversation.view import ConversationView
 from tests.tui.helpers import resize_terminal, wait_until
 
 _MULTIBLOCK_ANSWER = """Here is the plan:
@@ -134,11 +137,10 @@ def test_assistant_markdown_failure_degrades_only_to_canonical_text(
 ) -> None:
     source = "sensitive markdown source"
 
-    class BrokenMarkdown:
-        def __init__(self, *_args: object, **_kwargs: object) -> None:
-            raise RuntimeError(source)
+    def fail_render(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError(source)
 
-    monkeypatch.setattr(tui_markdown, "_ProseMarkdown", BrokenMarkdown)
+    monkeypatch.setattr("rich.markdown.Markdown.__init__", fail_render)
     console = Console(width=40)
     segments = list(console.render(tui_markdown.assistant_markdown(source, DEFAULT_TUI_THEME)))
     rendered = "".join(segment.text for segment in segments)
@@ -152,7 +154,7 @@ class _HistoryApp(App[None]):
     def __init__(self) -> None:
         super().__init__()
         self.history = ConversationHistory(
-            lambda tool, **_kwargs: conversation_history_text.Text(tool.tool_name)
+            lambda tool, **_kwargs: conversation_history_text.Text(tool.name)
         )
         self.navigation: list[tuple[str, str]] = []
         self.navigation_batches: list[str | None] = []
@@ -207,19 +209,21 @@ class _StreamingLinesApp(App[None]):
 )
 async def test_history_materializes_only_viewport_rows(monkeypatch, entry, count):
     painted = []
-    original = PreparedLine.to_strip
+    from ouro.tui.workspace.conversation import renderer
+
+    original = renderer.materialize_line
 
     def materialize(row):
         painted.append(row)
         return original(row)
 
-    monkeypatch.setattr(PreparedLine, "to_strip", materialize)
+    monkeypatch.setattr(renderer, "materialize_line", materialize)
     app = _ThemedHistoryApp()
     async with app.run_test(size=(80, 24)) as pilot:
         await app.history.load((entry,))
         await pilot.pause()
-        assert len(app.history.lines) > count
-        assert all(isinstance(line, PreparedLine) for line in app.history.lines)
+        assert len(app.history.buffer.lines) > count
+        assert all(isinstance(line, PreparedLine) for line in app.history.buffer.lines)
         assert 0 < len(painted) < 10 * app.history.size.height
         initial = len(painted)
         assert app.history.rendered_text.count("thought") == count
@@ -258,8 +262,8 @@ async def test_command_output_preserves_literal_content_when_resized(show_harnes
         command = history.entries[2]
         assert command.text == source
         assert command.created_at is None and command.kind == "command"
-        assert history.user_turns == ("Real input",)
-        assert len(history.user_lines) == 1
+        assert history.buffer.user_turns == ("Real input",)
+        assert len(history.buffer.user_lines) == 1
         assert "▣ Done" in history.rendered_text
         assert "```literal```" in history.rendered_text
 
@@ -331,7 +335,7 @@ async def test_live_reasoning_and_tools_transfer_only_after_history_renders(monk
             await conversation.append_reasoning("Visible thought " + "reasoning " * 300)
         else:
             tool = RuntimeToolCallActivity(
-                tool_call_id="call_transfer", tool_name="Read", status="running", source_index=0
+                id="call_transfer", name="Read", status="running", index=0
             )
             await conversation.sync_tools((tool,))
         await pilot.pause()
@@ -339,12 +343,12 @@ async def test_live_reasoning_and_tools_transfer_only_after_history_renders(monk
         transferring = asyncio.create_task(
             conversation.finish_assistant()
             if content == "reasoning"
-            else conversation.sync_tools((tool.model_copy(update={"status": "completed"}),))
+            else conversation.sync_tools((replace(tool, status="completed"),))
         )
         try:
             assert await asyncio.to_thread(entered.wait, 5)
             await pilot.pause()
-            assert not history.lines
+            assert not history.buffer.lines
             if content == "reasoning":
                 assert turn.display and turn.reasoning.display
                 assert "Visible thought" in turn.reasoning.text
@@ -353,7 +357,7 @@ async def test_live_reasoning_and_tools_transfer_only_after_history_renders(monk
         finally:
             release.set()
             await transferring
-        assert history.lines
+        assert history.buffer.lines
         assert not turn.display
         assert not conversation.query(ToolActivityRow)
 
@@ -366,10 +370,7 @@ class _LiveToolApp(App[None]):
     def compose(self) -> ComposeResult:
         yield ToolActivityRow(
             RuntimeToolCallActivity(
-                tool_call_id="call_live_spawn",
-                tool_name="SpawnAgent",
-                status="running",
-                source_index=0,
+                id="call_live_spawn", name="SpawnAgent", status="running", index=0
             ),
             run_id="run_live_parent",
         )
@@ -416,15 +417,15 @@ async def test_wait_until_rendered_recovers_after_a_deferred_layout_miss(
 
     async with app.run_test(size=(100, 30)) as pilot:
         await pilot.pause()
-        schedule_render = app.history._schedule_buffer_render
+        schedule_render = app.history.renderer.schedule
         layout_available = False
 
         def render_when_visible(*, rebuild=True) -> None:
             if layout_available:
                 schedule_render(rebuild=rebuild)
 
-        monkeypatch.setattr(app.history, "_schedule_buffer_render", render_when_visible)
-        app.history._reset_buffer([TranscriptEntry(kind="user", text="first message")])
+        monkeypatch.setattr(app.history.renderer, "schedule", render_when_visible)
+        app.history.renderer.reset([TranscriptEntry(kind="user", text="first message")])
         await pilot.pause()
         assert app.history.entries
         assert app.history.rendered_text == ""
@@ -443,7 +444,8 @@ async def test_restored_rows_replace_the_empty_history_height_in_the_same_frame(
         history = app.history
         history.styles.height = "auto"
         history.styles.min_height = 0
-        history.styles.overflow = ("hidden", "hidden")
+        history.styles.overflow_x = "hidden"
+        history.styles.overflow_y = "hidden"
         await history.load(entries)
         await pilot.pause()
         state = history.take_state()
@@ -455,7 +457,7 @@ async def test_restored_rows_replace_the_empty_history_height_in_the_same_frame(
         await history.load(entries, reusable_state=state, wait_for_render=False)
         await pilot.pause()
 
-        assert history.region.height == len(history.lines) > 0
+        assert history.region.height == len(history.buffer.lines) > 0
 
 
 @pytest.mark.asyncio
@@ -476,13 +478,13 @@ async def test_same_session_history_reuse_renders_only_the_changed_suffix(
         await app.history.load(entries)
         state = app.history.take_state()
         rendered_indexes: list[int] = []
-        write_entry = app.history._write_entry
+        write_entry = app.history.renderer.write_entry
 
         def record_write_entry(*args, entry_index: int, **kwargs) -> None:
             rendered_indexes.append(entry_index)
             write_entry(*args, entry_index=entry_index, **kwargs)
 
-        monkeypatch.setattr(app.history, "_write_entry", record_write_entry)
+        monkeypatch.setattr(app.history.renderer, "write_entry", record_write_entry)
         render_entries = conversation_history._render_entry_requests
 
         def record_render_entries(requests, **kwargs):
@@ -520,7 +522,7 @@ async def test_prepend_reuses_existing_rows_and_resolves_scrolled_clicks(monkeyp
     async with app.run_test(size=(100, 30)) as pilot:
         await pilot.pause()
         await app.history.load(entries)
-        saved_rows = app.history._pieces[app.history._piece_indexes_by_entry[5][0]].rows
+        saved_rows = app.history.buffer.pieces[app.history.buffer.piece_indexes_by_entry[5][0]].rows
         monkeypatch.setattr(conversation_history, "_render_entry_requests", counted)
         app.history.prepend(older)
         app.history.append(TranscriptEntry(kind="assistant", text="live tail"))
@@ -531,8 +533,11 @@ async def test_prepend_reuses_existing_rows_and_resolves_scrolled_clicks(monkeyp
             TranscriptEntry(kind="assistant", text="live tail"),
         )
         assert rendered == [*(entry.text for entry in older), "recent 0", "live tail"]
-        assert app.history._pieces[app.history._piece_indexes_by_entry[17][0]].rows is saved_rows
-        row = app.history.entry_line(17) + 1
+        assert (
+            app.history.buffer.pieces[app.history.buffer.piece_indexes_by_entry[17][0]].rows
+            is saved_rows
+        )
+        row = app.history.buffer.entry_line(17) + 1
         app.history.scroll_to(y=row, animate=False, immediate=True)
         await pilot.pause()
         await pilot.click(app.history, offset=(2, row - app.history.scroll_offset.y), button=3)
@@ -678,12 +683,7 @@ async def test_same_session_history_reuse_updates_mutable_entry_in_place(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     app = _HistoryApp()
-    running_tool = RuntimeToolCallActivity(
-        tool_call_id="call_early",
-        tool_name="Read",
-        status="running",
-        source_index=0,
-    )
+    running_tool = RuntimeToolCallActivity(id="call_early", name="Read", status="running", index=0)
     entries = (
         TranscriptEntry(kind="user", text="inspect"),
         TranscriptEntry(kind="tool", run_id="run_1", tool=running_tool),
@@ -697,7 +697,7 @@ async def test_same_session_history_reuse_updates_mutable_entry_in_place(
         await pilot.pause()
         await app.history.load(entries)
         state = app.history.take_state()
-        render_one = app.history._render_one
+        render_one = app.history.renderer.render_one
         rendered_pieces = 0
 
         def count_rendered_piece(entry, **kwargs):
@@ -705,8 +705,8 @@ async def test_same_session_history_reuse_updates_mutable_entry_in_place(
             rendered_pieces += 1
             return render_one(entry, **kwargs)
 
-        monkeypatch.setattr(app.history, "_render_one", count_rendered_piece)
-        completed_tool = running_tool.model_copy(update={"status": "completed"})
+        monkeypatch.setattr(app.history.renderer, "render_one", count_rendered_piece)
+        completed_tool = replace(running_tool, status="completed")
         updated = (
             entries[0],
             TranscriptEntry(kind="tool", run_id="run_1", tool=completed_tool),
@@ -731,14 +731,14 @@ async def test_cold_history_load_publishes_one_complete_window(
     async with app.run_test(size=(100, 30)) as pilot:
         await pilot.pause()
         sync_count = 0
-        sync_virtual_size = app.history._sync_virtual_size
+        sync_virtual_size = app.history.renderer.sync_virtual_size
 
         def count_size_sync() -> None:
             nonlocal sync_count
             sync_count += 1
             sync_virtual_size()
 
-        monkeypatch.setattr(app.history, "_sync_virtual_size", count_size_sync)
+        monkeypatch.setattr(app.history.renderer, "sync_virtual_size", count_size_sync)
         await app.history.load(entries)
 
         assert sync_count == 1
@@ -757,7 +757,7 @@ async def test_cold_history_load_publishes_one_complete_window(
             TranscriptEntry(
                 kind="tool",
                 tool=RuntimeToolCallActivity(
-                    tool_call_id="call_probe", tool_name="Probe", source_index=0, status="completed"
+                    id="call_probe", name="Probe", index=0, status="completed"
                 ),
             ),
             "Probe",
@@ -863,17 +863,22 @@ async def test_theme_refresh_is_off_loop_and_coalesces_rapid_theme_changes(
         finally:
             release.set()
         await wait_until(
-            lambda: not app.history._render_active,
+            lambda: not app.history.renderer.render_active,
             pilot,
             description="latest theme render completion",
         )
 
         assert app.tui_theme == latest
-        assert app.history._render_active is False
+        assert app.history.renderer.render_active is False
         assert render_threads
         assert all(thread_id != event_loop_thread for thread_id in render_threads)
         assert maximum_active_renders == 1
-        next(segment for strip in app.history.lines for segment in strip if "value" in segment.text)
+        next(
+            segment
+            for strip in app.history.buffer.lines
+            for segment in strip
+            if "value" in segment.text
+        )
 
 
 @pytest.mark.asyncio
@@ -883,7 +888,7 @@ async def test_history_resize_keeps_old_buffer_until_latest_width_is_ready(monke
     async with app.run_test(size=(100, 30)) as pilot:
         await app.history.load((TranscriptEntry(kind="assistant", text="history " * 4096),))
         await pilot.pause()
-        old_lines = tuple(app.history.lines)
+        old_lines = tuple(app.history.buffer.lines)
         entered = threading.Event()
         release = threading.Event()
         threads = []
@@ -900,15 +905,15 @@ async def test_history_resize_keeps_old_buffer_until_latest_width_is_ready(monke
         try:
             await resize_terminal(pilot, 80, 30)
             assert await asyncio.to_thread(entered.wait, 2)
-            assert tuple(app.history.lines) == old_lines
+            assert tuple(app.history.buffer.lines) == old_lines
             await resize_terminal(pilot, 60, 30)
-            assert tuple(app.history.lines) == old_lines
+            assert tuple(app.history.buffer.lines) == old_lines
         finally:
             release.set()
         await asyncio.wait_for(app.history.wait_for_theme_refresh(), 3)
         assert threads and all(thread != loop_thread for thread in threads)
-        assert app.history._render_width == app.history.scrollable_content_region.width
-        assert app.history._render_width < 80
+        assert app.history.buffer.render_width == app.history.scrollable_content_region.width
+        assert app.history.buffer.render_width < 80
         assert "history" in app.history.rendered_text
 
 
@@ -923,10 +928,10 @@ async def test_historical_spawn_tool_click_preserves_parent_run_identity() -> No
                 run_id="run_parent",
                 tool=RuntimeToolCallActivity(
                     batch_id="batch_spawn",
-                    tool_call_id="call_spawn",
-                    tool_name="SpawnAgent",
+                    id="call_spawn",
+                    name="SpawnAgent",
                     status="completed",
-                    source_index=0,
+                    index=0,
                 ),
             )
         )
@@ -955,15 +960,11 @@ async def test_tool_updates_are_scoped_to_the_parent_run_and_batch(
 ) -> None:
     app = _HistoryApp()
     requested = RuntimeToolCallActivity(
-        batch_id="batch_new",
-        tool_call_id="reused_call",
-        tool_name="SpawnAgent",
-        status="running",
-        source_index=0,
+        batch_id="batch_new", id="reused_call", name="SpawnAgent", status="running", index=0
     )
 
     async with app.run_test(size=(80, 12)):
-        old = requested.model_copy(update={"batch_id": old_batch})
+        old = replace(requested, batch_id=old_batch)
         app.history.append(TranscriptEntry(kind="tool", run_id=old_run, tool=old))
         app.history.append(TranscriptEntry(kind="tool", run_id="run_new", tool=requested))
         await app.history.wait_until_rendered()
@@ -971,10 +972,10 @@ async def test_tool_updates_are_scoped_to_the_parent_run_and_batch(
         def reject_full_history_render() -> None:
             raise AssertionError("one tool update must not re-render the complete history")
 
-        monkeypatch.setattr(app.history, "_render_entries", reject_full_history_render)
+        monkeypatch.setattr(app.history.renderer, "render_entries", reject_full_history_render)
 
         matched = app.history.update_tools(
-            (requested.model_copy(update={"status": "completed"}),),
+            (replace(requested, status="completed"),),
             run_id="run_new",
         )
 

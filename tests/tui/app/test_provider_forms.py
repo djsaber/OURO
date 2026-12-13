@@ -1,66 +1,59 @@
-from __future__ import annotations
-
 from pathlib import Path
 
 import pytest
 from textual.widgets import Input, OptionList, Static
 
+from ouro.bootstrap import build_configuration
 from ouro.config import reasoning_effort_preset
 from ouro.config.provider_templates import get_provider_template
-from ouro.local_application import LocalApplication
-from ouro.local_configuration import build_local_configuration
 from ouro.tui.app import OuroTuiApp
-from ouro.tui.composer.input import Composer
-from ouro.tui.features.providers.screens import (
-    EndpointConfigurationScreen,
-    ProviderConfigurationScreen,
-    ProviderSetupProfile,
-)
-from ouro.tui.menus.choice import ChoiceScreen
-from ouro.tui.menus.editable import EditableChoiceScreen
-from ouro.tui.view_models import TuiEndpointConfiguration, TuiProviderConfiguration
-from ouro.tui.widgets.activity import ActivityIndicator
-from tests.tui.app.support import _application
-from tests.tui.helpers import choose_menu, run_ready_app
+from ouro.tui.runtime.models import TuiEndpointConfiguration, TuiProviderConfiguration
+from ouro.tui.ui.editors import EditableChoiceScreen
+from ouro.tui.ui.menu import ChoiceScreen
+from ouro.tui.ui.widgets import ActivityIndicator
+from ouro.tui.workflows.endpoint_form import EndpointConfigurationScreen
+from ouro.tui.workflows.provider_forms import ProviderConfigurationScreen, ProviderSetupProfile
+from ouro.tui.workspace.composer.input import Composer
+from tests.tui.helpers import choose_menu, current_menu, run_ready_app, visible_label
 from tests.tui.helpers import wait_for_screen as _wait_for_screen
 from tests.tui.helpers import wait_until as _wait_until
 
 
 def test_endpoint_history_field_is_independent_of_generation_editor(tmp_path):
-    configuration = build_local_configuration(tmp_path)
-    provider_id = configuration.add_provider(
+    configuration = build_configuration(tmp_path)
+    provider_id = configuration.models.add_provider(
         display_name="Gateway",
         provider_type="custom",
         protocol="openai-chat-completions",
         base_url="https://example.test",
     ).changed_provider_id
-    endpoint_id = configuration.add_endpoint(
+    endpoint_id = configuration.models.add_endpoint(
         provider_id, model="model", reasoning_text_field="reasoning"
     ).changed_endpoint_id
     screen = EndpointConfigurationScreen(
-        configuration.provider(provider_id), configuration.endpoint(provider_id, endpoint_id)
+        configuration.models.provider(provider_id),
+        configuration.models.endpoint(provider_id, endpoint_id),
     )
-    screen._values["endpoint-reasoning-config"] = reasoning_effort_preset(
+    screen.values["endpoint-reasoning-config"] = reasoning_effort_preset(
         "thinking-toggle"
     ).model_dump_json()
-    assert screen._draft().reasoning_text_field == "reasoning"
-    screen._values["endpoint-reasoning-field"] = ""
-    assert screen._draft().reasoning_text_field is None
-    field_choice = next(
-        c for c in screen._endpoint_choices() if c.value == "endpoint-reasoning-field"
-    )
+    assert screen.draft().reasoning_text_field == "reasoning"
+    screen.values["endpoint-reasoning-field"] = ""
+    assert screen.draft().reasoning_text_field is None
+    field_choice = next(c for c in screen.rows() if c.value == "endpoint-reasoning-field")
     assert field_choice.trailing == "None"
-    screen._values["endpoint-reasoning-field"] = "unknown"
+    screen.values["endpoint-reasoning-field"] = "unknown"
     with pytest.raises(ValueError, match="History reasoning field"):
-        screen._draft()
+        screen.draft()
 
 
 @pytest.mark.asyncio
 async def test_endpoint_configuration_screen_is_provider_scoped_and_validates_draft(
+    window_client,
     tmp_path: Path,
 ) -> None:
-    configuration = build_local_configuration(tmp_path)
-    created = configuration.add_provider(
+    configuration = build_configuration(tmp_path)
+    created = configuration.models.add_provider(
         display_name="Custom",
         provider_type="custom",
         protocol="openai-chat-completions",
@@ -68,9 +61,9 @@ async def test_endpoint_configuration_screen_is_provider_scoped_and_validates_dr
     )
     provider_id = created.changed_provider_id
     assert provider_id is not None
-    provider = configuration.provider(provider_id)
-    app = OuroTuiApp(application=_application(tmp_path))
-    results: list[TuiEndpointConfiguration | None] = []
+    provider = configuration.models.provider(provider_id)
+    app = OuroTuiApp(client=await window_client(tmp_path))
+    results: list[object] = []
 
     async with run_ready_app(app, size=(80, 24)) as pilot:
         await pilot.pause()
@@ -80,13 +73,13 @@ async def test_endpoint_configuration_screen_is_provider_scoped_and_validates_dr
 
         assert isinstance(screen, EditableChoiceScreen)
         assert not screen.query_one("#choice-filter", Input).display
-        assert screen._capabilities["endpoint-inline-system-messages"] is False
-        assert screen._capabilities["endpoint-tools"] is True
-        assert screen._capabilities["endpoint-audio-input"] is False
-        assert screen._capabilities["endpoint-video-input"] is False
-        assert screen._capabilities["endpoint-structured-output"] is True
-        assert screen._values["endpoint-context-window"] == "1000000"
-        assert screen._values["endpoint-max-output"] == ""
+        assert screen.toggles["endpoint-inline-system-messages"] is False
+        assert screen.toggles["endpoint-tools"] is True
+        assert screen.toggles["endpoint-audio-input"] is False
+        assert screen.toggles["endpoint-video-input"] is False
+        assert screen.toggles["endpoint-structured-output"] is True
+        assert screen.values["endpoint-context-window"] == "1000000"
+        assert screen.values["endpoint-max-output"] == ""
 
         options = screen.query_one("#choice-list", OptionList)
         for field_id, value in (
@@ -118,19 +111,19 @@ async def test_endpoint_configuration_screen_is_provider_scoped_and_validates_dr
         options.focus()
         await pilot.press("enter")
         await pilot.pause()
-        assert screen._capabilities["endpoint-image-input"] is True
+        assert screen.toggles["endpoint-image-input"] is True
         options.highlighted = options.get_option_index("endpoint-inline-system-messages")
         await pilot.press("enter")
         await pilot.pause()
-        assert screen._draft().supports_inline_system_messages is True
-        assert screen._capabilities["endpoint-streaming"] is True
+        assert screen.draft().supports_inline_system_messages is True
+        assert screen.toggles["endpoint-streaming"] is True
 
         for invalid, error in (
             ("[]", "JSON object"),
-            ('{"capability":{"undeclared_field":null}}', "Extra inputs are not permitted"),
+            ('{"capability":{"undeclared_field":null}}', "undeclared_field"),
         ):
-            screen._values["endpoint-reasoning-config"] = invalid
-            screen._choices = screen._endpoint_choices()
+            screen.values["endpoint-reasoning-config"] = invalid
+            screen._choices = screen.rows()
             screen._refresh_options(needle="", preferred_value="endpoint-reasoning-config")
             assert options.get_option("endpoint-save").disabled is True
             save_choice = next(
@@ -146,7 +139,7 @@ async def test_endpoint_configuration_screen_is_provider_scoped_and_validates_dr
         assert preset_options.get_option("anthropic-messages-adaptive-effort").disabled is False
         adaptive = next(
             choice
-            for choice in app.screen._choices
+            for choice in current_menu(app)._choices
             if choice.value == "anthropic-messages-adaptive-effort"
         )
         assert "5 efforts" in adaptive.trailing
@@ -155,35 +148,35 @@ async def test_endpoint_configuration_screen_is_provider_scoped_and_validates_dr
         await pilot.press("enter")
         await _wait_for_screen(app, EndpointConfigurationScreen, title="ADD ENDPOINT")
         assert screen._reasoning_effort_preset_name() == "thinking-toggle"
-        assert screen._draft().reasoning == reasoning_effort_preset("thinking-toggle")
+        assert screen.draft().reasoning == reasoning_effort_preset("thinking-toggle")
         assert options.get_option("endpoint-save").disabled is False
 
-        screen._values["endpoint-reasoning-config"] = (
+        screen.values["endpoint-reasoning-config"] = (
             '{"capability":{"activation":"toggle","default":{"mode":"enabled"}},'
             '"profile":{"name":"vendor-thinking","effort":'
             '{"enabled":{"thinking":true},"disabled":{"thinking":false}}}}'
         )
-        screen._choices = screen._endpoint_choices()
+        screen._choices = screen.rows()
         screen._refresh_options(needle="", preferred_value="endpoint-reasoning-config")
         assert screen._reasoning_effort_preset_name() is None
         assert options.get_option("endpoint-save").disabled is False
 
-        screen._values["endpoint-request-options"] = '{"thinking":true}'
-        screen._choices = screen._endpoint_choices()
+        screen.values["endpoint-request-options"] = '{"thinking":true}'
+        screen._choices = screen.rows()
         screen._refresh_options(needle="", preferred_value="endpoint-request-options")
         assert options.get_option("endpoint-save").disabled is True
         save_choice = next(choice for choice in screen._choices if choice.value == "endpoint-save")
         assert "reasoning-owned fields: thinking" in save_choice.trailing
 
-        screen._values["endpoint-request-options"] = "[]"
-        screen._choices = screen._endpoint_choices()
+        screen.values["endpoint-request-options"] = "[]"
+        screen._choices = screen.rows()
         screen._refresh_options(needle="", preferred_value="endpoint-request-options")
         assert options.get_option("endpoint-save").disabled is True
         save_choice = next(choice for choice in screen._choices if choice.value == "endpoint-save")
         assert "JSON object" in save_choice.trailing
 
-        screen._values["endpoint-request-options"] = '{"seed":7}'
-        screen._choices = screen._endpoint_choices()
+        screen.values["endpoint-request-options"] = '{"seed":7}'
+        screen._choices = screen.rows()
         screen._refresh_options(needle="", preferred_value="endpoint-save")
         assert options.get_option("endpoint-save").disabled is False
 
@@ -193,7 +186,7 @@ async def test_endpoint_configuration_screen_is_provider_scoped_and_validates_dr
 
         assert len(results) == 1
         draft = results[0]
-        assert draft is not None
+        assert isinstance(draft, TuiEndpointConfiguration)
         assert draft.display_name == "New endpoint"
         assert draft.model_id == "provider-model"
         assert draft.context_window == 100
@@ -209,7 +202,7 @@ async def test_endpoint_configuration_screen_is_provider_scoped_and_validates_dr
         assert draft.reasoning.profile.name == "vendor-thinking"
         assert draft.request_options == {"seed": 7}
 
-        saved = await app._controller.add_endpoint(provider_id, draft)
+        saved = await app.client.config.add_endpoint(provider_id, draft)
         edit = EndpointConfigurationScreen(provider, saved)
         app.push_screen(edit)
         await pilot.pause()
@@ -217,14 +210,14 @@ async def test_endpoint_configuration_screen_is_provider_scoped_and_validates_dr
         edit.query_one("#choice-list", OptionList).focus()
         await pilot.press("enter", "ctrl+u", "enter")
         await pilot.pause()
-        cleared = await app._controller.update_endpoint(
-            provider_id, saved.endpoint_id, edit._draft()
+        cleared = await app.client.config.update_endpoint(
+            provider_id, saved.endpoint_id, edit.draft()
         )
         assert cleared.max_output_tokens is None
         assert cleared.reasoning == saved.reasoning
         assert cleared.request_options == saved.request_options
         reopened = EndpointConfigurationScreen(
-            provider, configuration.endpoint(provider_id, saved.endpoint_id)
+            provider, configuration.models.endpoint(provider_id, saved.endpoint_id)
         )
         output_choice = next(c for c in reopened._choices if c.value == "endpoint-max-output")
         assert output_choice.label == "Max output tokens"
@@ -233,30 +226,32 @@ async def test_endpoint_configuration_screen_is_provider_scoped_and_validates_dr
 
 
 @pytest.mark.asyncio
-async def test_actions_opens_provider_scoped_endpoint_configuration(tmp_path: Path) -> None:
-    configuration = build_local_configuration(tmp_path)
-    configuration.add_provider(
+async def test_actions_opens_provider_scoped_endpoint_configuration(
+    window_client, tmp_path: Path
+) -> None:
+    configuration = build_configuration(tmp_path)
+    configuration.models.add_provider(
         display_name="Zulu",
         provider_type="custom",
         protocol="openai-chat-completions",
         base_url="https://zulu.example.invalid/v1",
     )
-    configuration.add_provider(
+    configuration.models.add_provider(
         display_name="Custom",
         provider_type="custom",
         protocol="openai-chat-completions",
         base_url="https://example.invalid/v1",
     )
-    app = OuroTuiApp(application=_application(tmp_path))
+    app = OuroTuiApp(client=await window_client(tmp_path))
 
     async with run_ready_app(app, size=(100, 34)) as pilot:
         await pilot.press("ctrl+p")
         await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
         await choose_menu(pilot, "+ endpoint", title="ADD ENDPOINT • PROVIDER")
-        assert app.screen.query_one("#choice-title", Static).render().plain == (
+        assert visible_label(app.screen.query_one("#choice-title", Static)) == (
             "ADD ENDPOINT • PROVIDER"
         )
-        assert [choice.label for choice in app.screen._choices] == ["Custom", "Zulu"]
+        assert [choice.label for choice in current_menu(app)._choices] == ["Custom", "Zulu"]
 
         await pilot.press("enter")
         await _wait_for_screen(app, EndpointConfigurationScreen, title="ADD ENDPOINT")
@@ -266,26 +261,29 @@ async def test_actions_opens_provider_scoped_endpoint_configuration(tmp_path: Pa
 
 
 @pytest.mark.asyncio
-async def test_empty_model_catalog_opens_provider_setup_without_sending(tmp_path: Path) -> None:
-    app = OuroTuiApp(application=LocalApplication.build(tmp_path))
+async def test_empty_model_catalog_opens_provider_setup_without_sending(
+    window_client, tmp_path: Path
+) -> None:
+    app = OuroTuiApp(client=await window_client(tmp_path))
 
     async with run_ready_app(app, size=(100, 34)) as pilot:
         await pilot.pause()
-        assert "faux" not in app.query_one(ActivityIndicator).render().plain.casefold()
+        assert "faux" not in visible_label(app.query_one(ActivityIndicator)).casefold()
         composer = app.query_one(Composer)
         composer.load_text("Keep this draft")
         await pilot.press("enter")
         await _wait_for_screen(app, ChoiceScreen, title="ADD PROVIDER")
 
-        assert app._controller.session_id is None
+        assert app.client.selection.session_id is None
         assert composer.text == "Keep this draft"
 
 
 @pytest.mark.asyncio
 async def test_add_provider_flow_integrates_presets_and_custom_profiles(
+    window_client,
     tmp_path: Path,
 ) -> None:
-    app = OuroTuiApp(application=_application(tmp_path))
+    app = OuroTuiApp(client=await window_client(tmp_path))
 
     async with run_ready_app(app, size=(100, 34)) as pilot:
         await pilot.press("ctrl+p")
@@ -293,19 +291,21 @@ async def test_add_provider_flow_integrates_presets_and_custom_profiles(
         await choose_menu(pilot, "+ provider", title="ADD PROVIDER")
 
         assert {"Ready to use", "Custom connection"} == {
-            choice.group for choice in app.screen._choices
+            choice.group for choice in current_menu(app)._choices
         }
         assert {
             "Google Gemini",
             "OpenAI Chat Completions",
             "OpenAI Responses",
             "Anthropic Messages",
-        } <= {choice.label for choice in app.screen._choices}
+        } <= {choice.label for choice in current_menu(app)._choices}
         ready_labels = [
-            choice.label for choice in app.screen._choices if choice.group == "Ready to use"
+            choice.label for choice in current_menu(app)._choices if choice.group == "Ready to use"
         ]
         custom_labels = [
-            choice.label for choice in app.screen._choices if choice.group == "Custom connection"
+            choice.label
+            for choice in current_menu(app)._choices
+            if choice.group == "Custom connection"
         ]
         assert ready_labels == sorted(ready_labels, key=str.casefold)
         assert custom_labels == [
@@ -320,22 +320,22 @@ async def test_add_provider_flow_integrates_presets_and_custom_profiles(
         await _wait_for_screen(app, ProviderConfigurationScreen, title="ADD PROVIDER")
         assert isinstance(app.screen, ProviderConfigurationScreen)
 
-        app.screen._values["provider-display-name"] = "Gemini Work"
-        app.screen._choices = app.screen._provider_choices()
+        app.screen.values["provider-display-name"] = "Gemini Work"
+        current_menu(app)._choices = app.screen.rows()
         app.screen._refresh_options(needle="", preferred_value="provider-save")
         app.screen.query_one("#choice-list", OptionList).focus()
         await pilot.press("enter")
         await _wait_until(
             lambda: any(
                 provider.display_name == "Gemini Work"
-                for provider in build_local_configuration(tmp_path).provider_catalog().providers
+                for provider in build_configuration(tmp_path).models.provider_catalog().providers
             ),
             pilot,
             description="saved provider",
         )
         provider = next(
             item
-            for item in build_local_configuration(tmp_path).provider_catalog().providers
+            for item in build_configuration(tmp_path).models.provider_catalog().providers
             if item.display_name == "Gemini Work"
         )
         assert provider.provider_type == "gemini"
@@ -361,13 +361,14 @@ async def test_add_provider_flow_integrates_presets_and_custom_profiles(
         await _wait_for_screen(app, ProviderConfigurationScreen, title="ADD PROVIDER")
 
         assert isinstance(app.screen, ProviderConfigurationScreen)
-        assert app.screen._values["provider-base-url"] == ""
-        assert app.screen._values["provider-api-path"] == "/v1/messages"
+        assert app.screen.values["provider-base-url"] == ""
+        assert app.screen.values["provider-api-path"] == "/v1/messages"
         await pilot.press("escape")
 
 
 @pytest.mark.asyncio
 async def test_provider_configuration_uses_shared_grouped_inline_menu(
+    window_client,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -382,8 +383,8 @@ async def test_provider_configuration_uses_shared_grouped_inline_menu(
         endpoint_count=0,
         preset=False,
     )
-    app = OuroTuiApp(application=_application(tmp_path))
-    results: list[TuiProviderConfiguration | None] = []
+    app = OuroTuiApp(client=await window_client(tmp_path))
+    results: list[object] = []
 
     async with run_ready_app(app, size=(80, 24)) as pilot:
         await pilot.pause()
@@ -404,46 +405,46 @@ async def test_provider_configuration_uses_shared_grouped_inline_menu(
             ("provider-options", "ADVANCED"),
             ("provider-save", "ACTIONS"),
         ]
-        assert screen._values["provider-api-key-env"] == ""
+        assert screen.values["provider-api-key-env"] == ""
         assert next(c for c in screen._choices if c.value == "provider-credential").trailing == ""
-        assert screen._values["provider-base-url"] == "https://gateway.example.invalid/v1"
-        assert screen._values["provider-api-path"] == "/chat/completions"
-        assert screen._values["provider-timeout"] == "60.0"
-        assert screen._values["provider-options"] == "{}"
+        assert screen.values["provider-base-url"] == "https://gateway.example.invalid/v1"
+        assert screen.values["provider-api-path"] == "/chat/completions"
+        assert screen.values["provider-timeout"] == "60.0"
+        assert screen.values["provider-options"] == "{}"
 
         options.highlighted = options.get_option_index("provider-credential")
         options.focus()
         await pilot.press("enter")
         await pilot.pause()
         assert app.screen is screen
-        assert screen._credential_source == "inline"
+        assert screen.credential is not None and screen.credential.source == "inline"
         await pilot.press(*"pre", "left")
         monkeypatch.setattr(
-            "ouro.tui.menus.editable.read_system_clipboard",
+            "ouro.tui.ui.editors.read_system_clipboard",
             lambda: "pasted\non two lines",
         )
         await pilot.click(options, offset=(8, 1), button=3)
         await pilot.pause()
-        assert screen._edit_text == "prpasted on two linese"
+        assert screen.editor.text == "prpasted on two linese"
         assert "pasted" not in str(options.get_option("provider-credential").prompt)
         await pilot.press("enter")
         await pilot.pause()
-        assert screen._values["provider-api-key"] == "prpasted on two linese"
-        assert screen._values["provider-api-key-env"] == ""
+        assert screen.values["provider-api-key"] == "prpasted on two linese"
+        assert screen.values["provider-api-key-env"] == ""
 
-        screen._values["provider-base-url"] = ""
-        screen._choices = screen._provider_choices()
+        screen.values["provider-base-url"] = ""
+        screen._choices = screen.rows()
         screen._refresh_options(needle="", preferred_value="provider-base-url")
         assert options.get_option("provider-save").disabled is True
 
-        screen._values["provider-base-url"] = "https://gateway.invalid/v1"
-        screen._values["provider-options"] = "[]"
-        screen._choices = screen._provider_choices()
+        screen.values["provider-base-url"] = "https://gateway.invalid/v1"
+        screen.values["provider-options"] = "[]"
+        screen._choices = screen.rows()
         screen._refresh_options(needle="", preferred_value="provider-options")
         assert options.get_option("provider-save").disabled is True
 
-        screen._values["provider-options"] = '{"tool_choice":"none","top_p":0.8}'
-        screen._choices = screen._provider_choices()
+        screen.values["provider-options"] = '{"tool_choice":"none","top_p":0.8}'
+        screen._choices = screen.rows()
         screen._refresh_options(needle="", preferred_value="provider-save")
         assert options.get_option("provider-save").disabled is False
         await pilot.press("enter")
@@ -451,7 +452,7 @@ async def test_provider_configuration_uses_shared_grouped_inline_menu(
 
         assert len(results) == 1
         draft = results[0]
-        assert draft is not None
+        assert isinstance(draft, TuiProviderConfiguration)
         assert draft.api_key == "prpasted on two linese"
         assert draft.api_key_env is None
         assert draft.enabled is True
@@ -461,8 +462,8 @@ async def test_provider_configuration_uses_shared_grouped_inline_menu(
 def test_provider_editors_preserve_redacted_request_options_when_unchanged(
     tmp_path: Path,
 ) -> None:
-    configuration = build_local_configuration(tmp_path)
-    created = configuration.add_provider(
+    configuration = build_configuration(tmp_path)
+    created = configuration.models.add_provider(
         display_name="Gateway",
         provider_type="custom",
         protocol="openai-chat-completions",
@@ -471,7 +472,7 @@ def test_provider_editors_preserve_redacted_request_options_when_unchanged(
     )
     provider_id = created.changed_provider_id
     assert provider_id is not None
-    endpoints = configuration.add_endpoint(
+    endpoints = configuration.models.add_endpoint(
         provider_id,
         display_name="Chat",
         model="gateway-model",
@@ -479,8 +480,8 @@ def test_provider_editors_preserve_redacted_request_options_when_unchanged(
     )
     endpoint_id = endpoints.changed_endpoint_id
     assert endpoint_id is not None
-    provider = configuration.provider(provider_id)
-    endpoint = configuration.endpoint(provider_id, endpoint_id)
+    provider = configuration.models.provider(provider_id)
+    endpoint = configuration.models.endpoint(provider_id, endpoint_id)
     profile = ProviderSetupProfile(
         provider_type="custom",
         protocol="openai-chat-completions",
@@ -493,8 +494,8 @@ def test_provider_editors_preserve_redacted_request_options_when_unchanged(
         preset=False,
     )
 
-    provider_draft = ProviderConfigurationScreen(profile, provider)._draft()
-    endpoint_draft = EndpointConfigurationScreen(provider, endpoint)._draft()
+    provider_draft = ProviderConfigurationScreen(profile, provider).draft()
+    endpoint_draft = EndpointConfigurationScreen(provider, endpoint).draft()
 
     assert provider.provider_options == {"api_key": "***", "top_p": 0.8}
     assert endpoint.request_options == {"nested": {"password": "***"}, "seed": 7}
@@ -505,10 +506,11 @@ def test_provider_editors_preserve_redacted_request_options_when_unchanged(
 
 @pytest.mark.asyncio
 async def test_provider_configuration_preserves_existing_enabled_state(
+    window_client,
     tmp_path: Path,
 ) -> None:
-    configuration = build_local_configuration(tmp_path)
-    created = configuration.add_provider(
+    configuration = build_configuration(tmp_path)
+    created = configuration.models.add_provider(
         display_name="Disabled Gateway",
         provider_type="custom",
         protocol="openai-chat-completions",
@@ -528,15 +530,15 @@ async def test_provider_configuration_preserves_existing_enabled_state(
         endpoint_count=0,
         preset=False,
     )
-    app = OuroTuiApp(application=_application(tmp_path))
-    results: list[TuiProviderConfiguration | None] = []
+    app = OuroTuiApp(client=await window_client(tmp_path))
+    results: list[object] = []
 
     async with run_ready_app(app, size=(80, 24)) as pilot:
         await pilot.pause()
         app.push_screen(
             ProviderConfigurationScreen(
                 profile,
-                existing=configuration.provider(provider_id),
+                existing=configuration.models.provider(provider_id),
             ),
             callback=results.append,
         )
@@ -557,5 +559,5 @@ async def test_provider_configuration_preserves_existing_enabled_state(
 
         assert len(results) == 1
         draft = results[0]
-        assert draft is not None
+        assert isinstance(draft, TuiProviderConfiguration)
         assert draft.enabled is False

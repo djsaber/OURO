@@ -1,32 +1,30 @@
-from __future__ import annotations
-
 import pytest
 from textual import events
 from textual.widgets import Static
 
-from ouro.core.input_content import InputContent, InputFileReference, InputSkillReference
-from ouro.skills import SkillLoader
+from ouro.serialization.input import InputContent, InputFileReference, InputSkillReference
 from ouro.tui.app import OuroTuiApp
-from ouro.tui.composer.attachment_picker import AttachmentEntry, AttachmentPicker
-from ouro.tui.composer.input import Composer
-from ouro.tui.composer.popup import CommandPopup
+from ouro.tui.workspace.composer.attachment_picker import AttachmentEntry, AttachmentPicker
+from ouro.tui.workspace.composer.input import Composer
+from ouro.tui.workspace.composer.popup import CommandPopup
 from tests.tui.helpers import (
     resize_terminal,
     run_ready_app,
     wait_for_workers,
     wait_until,
 )
-from tests.tui.test_history_commands import application_at
 
 
-async def test_large_file_menu_drains_arrow_bursts_then_filters_and_selects(tmp_path, monkeypatch):
+async def test_large_file_menu_drains_arrow_bursts_then_filters_and_selects(
+    window_client, tmp_path, monkeypatch
+):
     entries = tuple(
         AttachmentEntry(tmp_path / f"file-{index:05}.txt", False) for index in range(10000)
     )
     monkeypatch.setattr(AttachmentPicker, "read_directory", staticmethod(lambda _: entries))
-    app = OuroTuiApp(application=application_at(tmp_path))
+    app = OuroTuiApp(client=await window_client(tmp_path, configured=True))
     async with run_ready_app(app, size=(60, 26)) as pilot:
-        app._active_workspace = str(tmp_path)
+        app.state.status.workspace = str(tmp_path)
         composer = app.query_one(Composer)
         await pilot.press("@", *"file", "enter")
         await wait_for_workers(
@@ -42,7 +40,7 @@ async def test_large_file_menu_drains_arrow_bursts_then_filters_and_selects(tmp_
         assert popup._content.region.y + 80 < popup.content_region.bottom
         assert app.focused is composer and composer.text == "@file "
         await pilot.press("space")
-        assert app._attachment_picker.selected == [entries[79].path]
+        assert app.window.attachment_picker.selected == [entries[79].path]
         composer.set_attachment_query("file-00079")
         await pilot.pause()
         assert len(popup._arguments) == 1 and popup.selected_argument.checked
@@ -53,7 +51,7 @@ async def test_large_file_menu_drains_arrow_bursts_then_filters_and_selects(tmp_
 
 @pytest.mark.parametrize("kind", ("file", "skill"))
 async def test_reference_heading_and_count_stay_visible_while_scrolling_and_filtering(
-    tmp_path, kind
+    window_client, tmp_path, kind
 ):
     for index in range(20):
         name = f"item-{index:02}"
@@ -61,12 +59,9 @@ async def test_reference_heading_and_count_stay_visible_while_scrolling_and_filt
         skill = tmp_path / "skills" / name / "SKILL.md"
         skill.parent.mkdir(parents=True)
         skill.write_text(f"---\nname: {name}\ndescription: Test skill.\n---\nTest instructions.")
-    application = application_at(
-        tmp_path, skills=tuple(SkillLoader(tmp_path / "skills").load_metadata())
-    )
-    app = OuroTuiApp(application=application)
+    app = OuroTuiApp(client=await window_client(tmp_path, configured=True))
     async with run_ready_app(app, size=(44, 22)) as pilot:
-        app._active_workspace = str(tmp_path)
+        app.state.status.workspace = str(tmp_path)
         composer = app.query_one(Composer)
         await pilot.press("@", *kind, "enter")
         popup = app.query_one(CommandPopup)
@@ -108,8 +103,10 @@ async def test_reference_heading_and_count_stay_visible_while_scrolling_and_filt
 
 
 @pytest.mark.parametrize("kind", ("file", "skill"))
-async def test_reference_commands_only_open_at_the_start_of_the_input(tmp_path, kind):
-    app = OuroTuiApp(application=application_at(tmp_path))
+async def test_reference_commands_only_open_at_the_start_of_the_input(
+    window_client, tmp_path, kind
+):
+    app = OuroTuiApp(client=await window_client(tmp_path, configured=True))
     async with run_ready_app(app) as pilot:
         composer = app.query_one(Composer)
         popup = app.query_one(CommandPopup)

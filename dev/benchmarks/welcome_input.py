@@ -1,7 +1,5 @@
 """Measure full welcome pages with real composition/ANSI output and normal GC."""
 
-from __future__ import annotations
-
 import argparse
 import asyncio
 import gc
@@ -17,6 +15,7 @@ from pathlib import Path
 from statistics import median
 from threading import Event, Thread, current_thread
 from time import monotonic
+from unittest.mock import patch
 
 from ouro_tui_themes.packs import PACKAGES
 from rich.color import ColorSystem
@@ -26,11 +25,11 @@ from textual.cache import FIFOCache
 from textual.drivers.headless_driver import HeadlessDriver
 from textual.screen import Screen
 
-from ouro.tui.composer.input import Composer
-from ouro.tui.rendering import TuiCompositor
-from ouro.tui.theme import DEFAULT_TUI_THEME
-from ouro.tui.welcome import welcome_catalog
-from ouro.tui.welcome.host import WelcomeHost
+from ouro.tui.terminal.rendering import TuiCompositor
+from ouro.tui.terminal.theme import DEFAULT_TUI_THEME
+from ouro.tui.workspace.composer.input import Composer
+from ouro.tui.workspace.welcome import welcome_catalog
+from ouro.tui.workspace.welcome.host import WelcomeHost
 
 WELCOME_STYLES = welcome_catalog(PACKAGES)
 
@@ -53,6 +52,7 @@ class OutputSink(HeadlessDriver):
         return False
 
     def write(self, data: str) -> None:
+        assert isinstance(self._app, ArtworkInputApp)
         self._app.output_bytes += len(data.encode("utf-8"))
 
 
@@ -62,11 +62,12 @@ class TimedComposer(Composer):
         await super()._on_key(event)
         now = monotonic()
         app = self.app
+        assert isinstance(app, ArtworkInputApp)
         app.key_times.append(now)
         app.key_latencies.append((now - event.time) * 1000)
-        # GC can prevent the producer itself from acquiring the GIL. Include
-        # that delay against intended arrival time, not just event creation.
-        app.scheduled_latencies.append((now - event.scheduled_time) * 1000)
+        # Scheduled arrival includes time spent waiting for the producer to acquire the GIL.
+        scheduled = app.arrivals.pop(event, event.time)
+        app.scheduled_latencies.append((now - scheduled) * 1000)
         app.edit_times.append((now - started) * 1000)
 
 
@@ -83,6 +84,7 @@ class ArtworkInputApp(App):
         self.frames: list[float] = []
         self.key_times: list[float] = []
         self.key_latencies: list[float] = []
+        self.arrivals: dict[events.Key, float] = {}
         self.scheduled_latencies: list[float] = []
         self.edit_times: list[float] = []
 
@@ -180,7 +182,7 @@ async def measure(args, motion: bool) -> dict:
                 half = 120 if args.seconds is not None else keys // 2
                 insert = index % 2 == 0 if args.pattern == "alternate" else position < half
                 key = events.Key("x", "x") if insert else events.Key("backspace", None)
-                key.scheduled_time = deadline
+                app.arrivals[key] = deadline
                 loop.call_soon_threadsafe(app.post_message, key)
                 sent += 1
 
@@ -189,8 +191,9 @@ async def measure(args, motion: bool) -> dict:
         observer = asyncio.create_task(observe_loop())
         producer = Thread(target=type_keys, name="benchmark-keys")
         thresholds = gc.get_threshold()
+        cache_probe = patch.object(FIFOCache, "__init__", counted_cache)
         if args.count_caches:
-            FIFOCache.__init__ = counted_cache
+            cache_probe.start()
         gc.callbacks.append(collected)
         try:
             producer.start()
@@ -220,7 +223,8 @@ async def measure(args, motion: bool) -> dict:
             observer.cancel()
             await asyncio.gather(observer, return_exceptions=True)
             gc.callbacks.remove(collected)
-            FIFOCache.__init__ = initialize_cache
+            if args.count_caches:
+                cache_probe.stop()
             await asyncio.to_thread(producer.join)
         duration = monotonic() - started
         assert gc.isenabled() and gc.get_threshold() == thresholds
@@ -294,12 +298,14 @@ async def main() -> None:
         parser.error("benchmark requires normal automatic GC")
     os.environ.pop("NO_COLOR", None)
     output = sys.stdout
+    theme_source = sys.modules["ouro_tui_themes"].__file__
+    assert theme_source
     metadata = {
         "platform": platform.platform(),
         "python": platform.python_version(),
         "textual": version("textual"),
         "rich": version("rich"),
-        "themes_source": str(Path(sys.modules["ouro_tui_themes"].__file__).resolve()),
+        "themes_source": str(Path(theme_source).resolve()),
     }
     print(json.dumps(metadata), file=output, flush=True)
     results = []

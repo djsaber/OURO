@@ -20,6 +20,7 @@ from ouro.skills.models import (
     SkillOrigin,
     SkillPackage,
     SkillSource,
+    available_skills,
 )
 
 __all__ = [
@@ -33,6 +34,7 @@ __all__ = [
     "SkillPackage",
     "SkillRoot",
     "SkillSource",
+    "available_skills",
     "default_skill_roots",
     "load_skill_from_metadata",
     "read_skill_activation",

@@ -13,7 +13,7 @@ concurrency:
 
 jobs:
   architecture-unit:
-    name: Architecture / core unit gate
+    name: Architecture / kernel unit gate
     runs-on: ubuntu-latest
     timeout-minutes: 5
 
@@ -31,8 +31,8 @@ jobs:
       - name: Sync locked dependencies
         run: uv sync --frozen --all-groups
 
-      - name: Check architecture and core units
-        run: uv run --frozen pytest -q tests/architecture tests/core tests/tui/test_optional_welcome_styles.py tests/tui/test_welcome_package_recovery.py
+      - name: Check architecture and kernel units
+        run: uv run --frozen pytest -q tests/architecture tests/kernel tests/tui/test_optional_welcome_styles.py tests/tui/test_welcome_package_recovery.py
 
   static-checks:
     name: Lint, formatting and types

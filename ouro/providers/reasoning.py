@@ -4,7 +4,7 @@ from copy import deepcopy
 from typing import Any
 
 from ouro.config.reasoning import ReasoningProfileConfig
-from ouro.core.provider import ModelMetadata
+from ouro.serialization.provider import ModelMetadata
 
 
 def _merge_fragment(target: dict[str, Any], fragment: dict[str, Any], path: str = "") -> None:

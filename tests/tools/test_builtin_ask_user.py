@@ -1,3 +1,5 @@
+from typing import Any
+
 import pytest
 
 from ouro.tools.builtin.ask_user import (
@@ -32,7 +34,7 @@ def _arguments() -> dict[str, object]:
 
 def test_ask_user_definition_exposes_bounded_structured_contract() -> None:
     definition = builtin_ask_user_tool().definition
-    schema = definition.parameters_schema
+    schema: dict[str, Any] = definition.parameters_schema
 
     assert schema["required"] == ["questions"]
     assert "additionalProperties" not in schema

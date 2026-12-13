@@ -1,0 +1,285 @@
+import logging
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import closing, contextmanager
+from dataclasses import dataclass, replace
+from typing import Any
+
+from ouro.app.events import EventBus, Subscription, tool_activity
+from ouro.app.extensions import HookRunner
+from ouro.kernel.errors import ConflictError, MissingRecordError
+from ouro.kernel.message import MessageRecord
+from ouro.kernel.ports.extensions import ExtensionHostPort
+from ouro.kernel.ports.storage import SessionLedgerPort, SessionQueryPort
+from ouro.kernel.session import (
+    CatalogEntry,
+    HistoryEdit,
+    InputReceipt,
+    QueuedInput,
+    SessionFork,
+    SessionListQuery,
+    SessionMeta,
+    SessionMetaPatch,
+    SessionModeState,
+    SessionSnapshot,
+    SessionState,
+    SessionTreeQuery,
+    SessionUiMeta,
+    SessionUiMetaPatch,
+    TruncationResult,
+)
+
+from .attachments import InputFiles
+from .source_history import progress
+
+
+@dataclass(frozen=True, slots=True)
+class TitleResult:
+    session: SessionSnapshot
+    diagnostic: str | None = None
+    detail: str = ""
+
+
+class Sessions:
+    def __init__(
+        self,
+        ledger: SessionLedgerPort,
+        query: SessionQueryPort,
+        events: EventBus,
+        host: ExtensionHostPort,
+        wake: Callable[[str], None],
+        files: InputFiles,
+        release_prepared: Callable[[str, tuple[str, ...]], None],
+    ) -> None:
+        self.ledger = ledger
+        self.query = query
+        self.events = events
+        self.host = host
+        self.wake = wake
+        self.files = files
+        self.resources = files.resources
+        self.release_prepared = release_prepared
+
+    def create(self, meta: SessionMeta, ui: SessionUiMeta) -> SessionSnapshot:
+        return self.ledger.create_session(meta, ui)
+
+    async def create_with_input(
+        self, meta: SessionMeta, ui: SessionUiMeta, item: QueuedInput
+    ) -> SessionSnapshot:
+        initial = SessionSnapshot(
+            meta, ui, SessionState("idle", None, 0, None, None, meta.created_at), SessionModeState()
+        )
+        accepted = await self._admit(initial, item, prepared=True)
+        session = self.ledger.create_session(meta, ui, accepted)
+        self.wake(meta.session_id)
+        return session
+
+    def get(self, session_id: str) -> SessionSnapshot:
+        return self.query.get_session(session_id)
+
+    def list(self, query: SessionListQuery) -> list[CatalogEntry]:
+        return self.query.list_sessions(query)
+
+    def fork(self, request: SessionFork) -> tuple[SessionSnapshot, dict[str, str]]:
+        branch = self.ledger.create_session(SessionMeta(), SessionUiMeta(), fork=request)
+        sid = branch.meta.session_id
+        mapping = {}
+        page = self.query.list_messages(sid, after_seq=0)
+        while True:
+            for msg in page.messages:
+                if isinstance(original := msg.meta.get("source_message_id"), str):
+                    mapping[original] = msg.message_id
+            if page.next_after_seq is None:
+                return branch, mapping
+            page = self.query.list_messages(sid, after_seq=page.next_after_seq)
+
+    def source_progress(self, session_id: str, budget: int) -> dict[str, Any] | None:
+        return progress(self.query, self.get(session_id), budget)
+
+    def tree_scope(
+        self, session_id: str, *, from_catalog: bool = False
+    ) -> tuple[str, tuple[str, ...]]:
+        rows = self.query.list_sessions(SessionTreeQuery(session_id, from_catalog))
+        selected = next((row for row in rows if row.session_id == session_id), None)
+        if selected is None:
+            raise MissingRecordError(session_id)
+        members = tuple(row.session_id for row in rows)
+        root = selected.root_session_id
+        return (session_id if from_catalog or root not in members else root), members
+
+    def update_meta(self, session_id: str, patch: SessionMetaPatch) -> SessionMeta:
+        return self.ledger.update_metadata(session_id, meta=patch).meta
+
+    def update_ui(self, session_id: str, patch: SessionUiMetaPatch) -> SessionUiMeta:
+        ui = self.ledger.update_metadata(session_id, ui=patch).ui
+        if "title" in patch:
+            self._publish_title(session_id, ui.title)
+        return ui
+
+    def _publish_title(self, session_id: str, title: str) -> None:
+        with self.events.session(session_id) as channel:
+            channel.publish("session_title", {"title": title})
+
+    async def generate_title(
+        self,
+        session_id: str,
+        generator: Callable[[SessionSnapshot, tuple[MessageRecord, ...]], Awaitable[str]],
+    ) -> TitleResult:
+        session = self.get(session_id)
+        if session.ui.title_source == "user":
+            return TitleResult(session)
+        if session.state.active_run_id:
+            return TitleResult(session, "session_title_update_deferred")
+        page = self.query.list_messages(session_id, after_seq=0, limit=20)
+        try:
+            title = await generator(session, page.messages)
+        except Exception as exc:
+            return TitleResult(self.get(session_id), "session_title_generation_failed", str(exc))
+        try:
+            updated = self.ledger.update_metadata(
+                session_id,
+                ui={"title": title, "title_source": "generated"},
+                generated_for_epoch=session.state.history_epoch,
+            )
+        except ValueError as exc:
+            return TitleResult(self.get(session_id), "session_title_generation_failed", str(exc))
+        if updated.ui.title_source != "user" and (
+            updated.state.history_epoch != session.state.history_epoch
+            or updated.state.active_run_id
+        ):
+            return TitleResult(updated, "session_title_update_deferred")
+        if updated.ui.title_source == "generated":
+            self._publish_title(session_id, updated.ui.title)
+        return TitleResult(updated)
+
+    def archive(self, session_id: str, archived: bool = True) -> SessionUiMeta:
+        return self.ledger.update_metadata(session_id, ui={"archived": archived}).ui
+
+    async def _admit(
+        self, session: SessionSnapshot, item: QueuedInput, *, prepared: bool = False
+    ) -> QueuedInput:
+        with closing(self.host.snapshot()) as snapshot:
+            policy_input = item.payload.copy()
+            async for _, decision in HookRunner().decisions(
+                snapshot, "on_input", session, policy_input
+            ):
+                if decision.get("deny"):
+                    raise ConflictError(str(decision["deny"]))
+                payload = decision.get("payload")
+                if isinstance(payload, dict):
+                    item = replace(item, payload=payload)
+                    policy_input.clear()
+                    policy_input.update(payload)
+        if item.mode == "steer" and "driver_id" in item.payload:
+            raise ConflictError("steering input belongs to the active driver")
+        self.files.admit(session.meta.session_id, session.meta.workspace, item, prepared=prepared)
+        return item
+
+    async def enqueue(
+        self,
+        session_id: str,
+        item: QueuedInput,
+        *,
+        coalesce_key: str | None = None,
+        edit: HistoryEdit | None = None,
+    ) -> InputReceipt:
+        session = self.query.get_session(session_id)
+        item = await self._admit(session, item)
+        receipt = self.ledger.enqueue_input(session_id, item, coalesce_key=coalesce_key, edit=edit)
+        if (
+            receipt.status == "pending"
+            and self.query.get_session(session_id).state.active_run_id is None
+        ):
+            self.wake(session_id)
+        with self.events.session(session_id) as channel:
+            channel.publish(
+                "input",
+                {
+                    "input_id": receipt.input_id,
+                    "status": receipt.status,
+                    "source": item.source,
+                    **(
+                        {"host_source_id": item.payload["host_source_id"]}
+                        if item.source == "host"
+                        else {}
+                    ),
+                },
+            )
+        return receipt
+
+    def cancel_input(self, session_id: str, input_id: str) -> bool:
+        cancelled = self.ledger.cancel_queued_input(session_id, input_id)
+        if cancelled:
+            with self.events.session(session_id) as channel:
+                channel.publish("input", {"input_id": input_id, "status": "cancelled"})
+        return cancelled
+
+    def truncate(
+        self, session_id: str, before_message_id: str, expected_last_id: str
+    ) -> TruncationResult:
+        result = self.ledger.truncate_history(
+            session_id, before_message_id=before_message_id, expected_last_id=expected_last_id
+        )
+        with self.events.session(session_id) as channel:
+            channel.run_id = None
+            channel.set_state(
+                {
+                    "status": "idle",
+                    "active_run_id": None,
+                    "last_message_id": result.last_retained_id,
+                    "history_epoch": result.history_epoch,
+                    "reason": None,
+                    "tools": [],
+                }
+            )
+        return result
+
+    @contextmanager
+    def observe(
+        self, session_id: str, *, capacity: int = 64, include_deltas: bool = True
+    ) -> Iterator[Subscription]:
+        session = self.query.get_session(session_id)
+        state = session.state
+        batch = None
+        reason = None
+        if state.active_run_id:
+            batch = self.query.get_active_tool_batch(session_id, state.active_run_id)
+            if state.status == "suspended":
+                reason = self.query.get_run(session_id, state.active_run_id).suspend_reason
+        with self.events.subscribe(
+            session_id,
+            {
+                "status": state.status,
+                "active_run_id": state.active_run_id,
+                "last_message_id": state.last_message_id,
+                "history_epoch": state.history_epoch,
+                "tools": tool_activity(batch),
+                "reason": reason,
+            },
+            capacity=capacity,
+            include_deltas=include_deltas,
+        ) as updates:
+            yield updates
+
+    async def observe_hooks(self, session_id: str | None = None) -> None:
+        """Deliver durable event observations through a bounded independent subscriber."""
+        source = (
+            self.events.observations()
+            if session_id is None
+            else self.events.subscribe(session_id, {}, include_deltas=False)
+        )
+        with source as updates:
+            while True:
+                event = await updates.get()
+                with closing(self.host.snapshot()) as snapshot:
+                    if not snapshot.hooks_for("on_event", active_modes=None):
+                        continue
+                    try:
+                        async for _ in HookRunner().decisions(
+                            snapshot,
+                            "on_event",
+                            self.query.get_session(event.session_id),
+                            {"kind": event.kind, "run_id": event.run_id, "payload": event.payload},
+                        ):
+                            pass
+                    except Exception:
+                        logging.getLogger(__name__).exception("Session event observer failed")

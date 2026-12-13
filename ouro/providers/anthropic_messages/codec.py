@@ -5,10 +5,11 @@ from collections.abc import Mapping
 from copy import deepcopy
 from typing import Any
 
-from ouro.core.messages import ImageContent, ModelMessage, TextContent
-from ouro.core.provider import ToolCallDelta, Usage
-from ouro.core.tool_result_projection import project_provider_messages
+from ouro.kernel.content import ImageContent, TextContent
 from ouro.providers.tool_content import ToolContentPolicy
+from ouro.providers.tool_results import project_provider_messages
+from ouro.serialization.messages import ModelMessage
+from ouro.serialization.provider import ToolCallDelta, Usage
 
 
 def messages_to_anthropic_messages(

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from ouro.core.base import OuroModel
+from ouro.kernel.redaction import redact_text
 from ouro.mcp.client import CredentialResolver, MCPClientFactory
 from ouro.mcp.manager import MCPManager
 from ouro.mcp.models import (
@@ -9,6 +9,7 @@ from ouro.mcp.models import (
     MCPServerInfo,
     MCPServerStatus,
 )
+from ouro.serialization import Diagnostic, OuroModel
 from ouro.tools import ToolRegistry
 
 
@@ -19,6 +20,19 @@ class MCPConnectionCheckResult(OuroModel):
     tool_names: tuple[str, ...] = ()
     error: str | None = None
     diagnostics: tuple[MCPDiagnostic, ...] = ()
+
+    def public_diagnostics(self) -> tuple[Diagnostic, ...]:
+        return tuple(
+            Diagnostic(
+                code="mcp_connection_diagnostic",
+                severity=item.level if item.level in ("error", "warning") else "info",
+                component="mcp.connection",
+                message=redact_text(item.message),
+                occurred_at=item.created_at,
+                recoverable=True,
+            )
+            for item in self.diagnostics
+        )
 
 
 async def check_mcp_server_connection(

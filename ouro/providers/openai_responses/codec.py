@@ -8,18 +8,14 @@ from typing import Any, Literal
 
 from pydantic import JsonValue
 
-from ouro.core.messages import (
-    ImageContent,
-    ModelMessage,
-    ProviderContinuationArtifact,
-    TextContent,
-)
-from ouro.core.provider import Usage
-from ouro.core.tool_result_projection import project_provider_messages
-from ouro.core.tools import parse_tool_arguments
+from ouro.kernel.content import ImageContent, TextContent
+from ouro.kernel.tool import parse_tool_arguments
 from ouro.providers.openai_responses.errors import OpenAIResponsesError
 from ouro.providers.openai_responses.items import OpenAIResponsesItemAccumulator
 from ouro.providers.tool_content import ToolContentPolicy
+from ouro.providers.tool_results import project_provider_messages
+from ouro.serialization.messages import ModelMessage, ProviderContinuationArtifact
+from ouro.serialization.provider import Usage
 
 PROTOCOL = "openai-responses"
 

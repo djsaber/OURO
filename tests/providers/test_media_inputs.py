@@ -1,10 +1,10 @@
 import pytest
 
-from ouro.core.content import AudioContent, TextContent, VideoContent
-from ouro.core.messages import ModelMessage, ToolResultReference
-from ouro.core.provider import ModelMetadata
-from ouro.core.tools import ToolCallRequest
+from ouro.kernel.content import AudioContent, TextContent, VideoContent
+from ouro.providers.http_provider import HTTPConnection
 from ouro.providers.openai_chat_completions.adapter import OpenAIChatCompletionsProvider
+from ouro.serialization.messages import ModelMessage, ToolCallRequest, ToolResultReference
+from ouro.serialization.provider import ModelMetadata
 from tests.providers.test_openai_chat_completions import FakeStreamingTransport, FakeTransport
 from tests.providers.test_tool_result_content import encode
 
@@ -34,7 +34,9 @@ async def test_provider_request_uses_input_flags_without_requesting_audio_output
         if streaming
         else FakeTransport(response)
     )
-    provider = OpenAIChatCompletionsProvider(base_url="https://media.test", transport=transport)
+    provider = OpenAIChatCompletionsProvider(
+        HTTPConnection(base_url="https://media.test"), transport=transport
+    )
     model = ModelMetadata(
         model_id="av",
         provider_id="p",

@@ -1,7 +1,5 @@
 """Measure complete artwork frames, including sampling and terminal Strip construction."""
 
-from __future__ import annotations
-
 import argparse
 import json
 import platform
@@ -15,7 +13,7 @@ from ouro_tui_themes.packs import PACKAGES
 from ouro_tui_themes.tools.dot_matrix.field import ParticleGrid
 from ouro_tui_themes.tools.dot_matrix.raster import DotArtwork, PhosphorRaster
 
-from ouro.tui.welcome import welcome_catalog
+from ouro.tui.workspace.welcome import welcome_catalog
 
 WELCOME_STYLES = welcome_catalog(PACKAGES)
 

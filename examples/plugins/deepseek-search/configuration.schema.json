@@ -50,5 +50,11 @@
       "default": 4000
     }
   },
-  "additionalProperties": false
+  "additionalProperties": false,
+  "x-ouro-credentials": {
+    "deepseek_api_key": {
+      "required": true,
+      "title": "DeepSeek API key"
+    }
+  }
 }

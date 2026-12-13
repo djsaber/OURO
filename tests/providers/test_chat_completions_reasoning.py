@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import pytest
 
-from ouro.core.messages import ModelMessage, ProviderContinuationArtifact, TextContent
-from ouro.core.provider import ModelMetadata
+from ouro.kernel.content import TextContent
 from ouro.providers import OpenAIChatCompletionsProvider
+from ouro.providers.http_provider import HTTPConnection
+from ouro.serialization.messages import ModelMessage, ProviderContinuationArtifact
+from ouro.serialization.provider import ModelMetadata
 from tests.providers.test_openai_chat_completions import FakeStreamingTransport, FakeTransport
 
 
@@ -14,8 +16,7 @@ async def test_target_text_field_encodes_canonical_text_without_replaying_foreig
     field, foreign
 ):
     provider = OpenAIChatCompletionsProvider(
-        provider_id="target",
-        base_url="https://example.test",
+        HTTPConnection(provider_id="target", base_url="https://example.test"),
         transport=FakeTransport(
             {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]}
         ),
@@ -98,7 +99,7 @@ async def test_structured_reasoning_roundtrip_preserves_blocks_and_displays_text
         )
     )
     provider = OpenAIChatCompletionsProvider(
-        base_url="https://example.test",
+        HTTPConnection(base_url="https://example.test"),
         transport=transport,
         reasoning_text_field=text_field,
     )
@@ -147,7 +148,9 @@ async def test_encrypted_reasoning_is_a_terminal_fact_without_display_text(strea
         if streaming
         else FakeTransport({"choices": [{"message": part, "finish_reason": "stop"}]})
     )
-    provider = OpenAIChatCompletionsProvider(base_url="https://example.test", transport=transport)
+    provider = OpenAIChatCompletionsProvider(
+        HTTPConnection(base_url="https://example.test"), transport=transport
+    )
     events = [
         event
         async for event in provider.stream(
@@ -163,7 +166,7 @@ async def test_encrypted_reasoning_is_a_terminal_fact_without_display_text(strea
 
 async def test_unfinished_structured_reasoning_stream_cannot_publish_continuation():
     provider = OpenAIChatCompletionsProvider(
-        base_url="https://example.test",
+        HTTPConnection(base_url="https://example.test"),
         transport=FakeStreamingTransport(
             [
                 {
@@ -190,7 +193,7 @@ async def test_unfinished_structured_reasoning_stream_cannot_publish_continuatio
 @pytest.mark.parametrize("details", ["opaque", ["opaque"]])
 async def test_malformed_structured_reasoning_cannot_publish_success(details):
     provider = OpenAIChatCompletionsProvider(
-        base_url="https://example.test",
+        HTTPConnection(base_url="https://example.test"),
         transport=FakeTransport(
             {"choices": [{"message": {"reasoning_details": details}, "finish_reason": "stop"}]}
         ),

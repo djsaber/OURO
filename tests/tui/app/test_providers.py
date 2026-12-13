@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 import asyncio
 from pathlib import Path
 
@@ -7,41 +5,40 @@ import pytest
 from rich.text import Text
 from textual.widgets import Input, OptionList, Static
 
-from ouro.application.contracts.models import AvailableModel
-from ouro.application.runtime.environment import RuntimeEnvironment
-from ouro.application.runtime.service import RuntimeService
+from ouro.bootstrap import build_configuration
 from ouro.config import reasoning_effort_preset
-from ouro.core.adapter import RuntimeAdapter
-from ouro.core.provider import ModelMetadata
-from ouro.core.reasoning import ReasoningCapability, ReasoningRequest
-from ouro.local_application import LocalApplication
-from ouro.local_configuration import build_local_configuration
-from ouro.providers import FauxProvider
-from ouro.sessions.backends.files.store import LocalSessionStore
-from ouro.tools import ToolRegistry
+from ouro.config.models import AvailableModel
 from ouro.tui.app import OuroTuiApp
-from ouro.tui.composer.input import Composer
-from ouro.tui.composer.popup import CommandPopup
-from ouro.tui.conversation.turn import AssistantTurn
-from ouro.tui.features.providers.model_menus import model_choices
-from ouro.tui.features.providers.screens import EndpointConfigurationScreen
-from ouro.tui.menus.choice import ChoiceScreen
-from ouro.tui.menus.confirmation import ConfirmationScreen
-from ouro.tui.view_models import TuiEndpointConfiguration, TuiProviderConfiguration
-from ouro.tui.widgets.activity import ActivityIndicator
+from ouro.tui.runtime.models import TuiEndpointConfiguration, TuiProviderConfiguration
+from ouro.tui.ui.editors import ConfirmationScreen
+from ouro.tui.ui.menu import ChoiceScreen
+from ouro.tui.ui.widgets import ActivityIndicator
+from ouro.tui.workflows.endpoint_form import EndpointConfigurationScreen
+from ouro.tui.workflows.model_choices import model_choices
+from ouro.tui.workspace.composer.input import Composer
+from ouro.tui.workspace.composer.popup import CommandPopup
+from ouro.tui.workspace.conversation.history import ConversationHistory
+from ouro.tui.workspace.conversation.turn import AssistantTurn
 from tests.tui.app.providers import BlockingStreamProvider
-from tests.tui.app.support import _application, _blocking_application
-from tests.tui.helpers import choose_menu, command_popup_text, run_ready_app, wait_for_menu_action
+from tests.tui.helpers import (
+    choose_menu,
+    command_popup_text,
+    current_menu,
+    run_ready_app,
+    visible_label,
+    wait_for_menu_action,
+)
 from tests.tui.helpers import wait_for_screen as _wait_for_screen
 from tests.tui.helpers import wait_until as _wait_until
 
 
 @pytest.mark.asyncio
 async def test_first_markdown_chunk_renders_while_provider_is_still_running(
+    window_client,
     tmp_path: Path,
 ) -> None:
     provider = BlockingStreamProvider()
-    app = OuroTuiApp(application=_blocking_application(tmp_path, provider))
+    app = OuroTuiApp(client=await window_client(tmp_path, configured=True, wire=provider))
 
     async with run_ready_app(app, size=(100, 32)) as pilot:
         await pilot.pause()
@@ -49,51 +46,49 @@ async def test_first_markdown_chunk_renders_while_provider_is_still_running(
         try:
             await pilot.press("s", "t", "r", "e", "a", "m", "enter")
             await _wait_until(
-                lambda: app._projection is not None and app._projection.assistant_text == "first ",
+                lambda: (
+                    app.state.session.projection is not None
+                    and app.state.session.projection.assistant_text == "first "
+                ),
                 pilot,
                 description="first streamed chunk",
             )
 
-            assert app._projection is not None
-            assert app._projection.assistant_text == "first "
-            assert app._projection.activity.status != "completed"
+            assert app.state.session.projection is not None
+            assert app.state.session.projection.assistant_text == "first "
+            assert app.state.session.projection.activity.status != "completed"
             assert app.query_one(AssistantTurn).source == "first "
         finally:
             provider.release.set()
         await _wait_until(
-            lambda: app._projection is not None and app._projection.activity.status == "completed",
+            lambda: (
+                app.state.session.projection is not None
+                and app.state.session.projection.activity.status == "completed"
+            ),
             pilot,
             description="completed streamed run",
         )
 
-        assert app._projection is not None
-        assert app._projection.assistant_text == "first second"
-        assert app._projection.activity.status == "completed"
+        assert app.state.session.projection is not None
+        assert [
+            entry.text
+            for entry in app.query_one(ConversationHistory).entries
+            if entry.kind == "assistant"
+        ] == ["first second"]
+        assert app.state.session.projection.activity.status == "completed"
 
 
 @pytest.mark.asyncio
-async def test_status_line_default_reflects_endpoint_default(tmp_path: Path) -> None:
-    store = LocalSessionStore(tmp_path)
-    store.initialize()
-    runtime = RuntimeService(
-        store=store,
-        adapter=RuntimeAdapter(
-            FauxProvider(),
-            ModelMetadata(
-                model_id="thinking-model",
-                provider_id="faux",
-                reasoning=ReasoningCapability(
-                    activation="toggle",
-                    supported_efforts=("low", "high"),
-                    default=ReasoningRequest(mode="disabled", effort="low"),
-                ),
-            ),
-        ),
-        tools=ToolRegistry(),
-        default_workspace=tmp_path,
-        environment=RuntimeEnvironment.local(tmp_path),
+async def test_status_line_default_reflects_endpoint_default(tmp_path: Path, window_client) -> None:
+    from ouro.config.reasoning import toggle_reasoning
+
+    reasoning = toggle_reasoning(
+        name="local-toggle",
+        enabled={"reasoning": True},
+        disabled={"reasoning": False},
+        default_enabled=False,
     )
-    app = OuroTuiApp(application=LocalApplication.from_runtime(runtime))
+    app = OuroTuiApp(client=await window_client(tmp_path, configured=True, reasoning=reasoning))
 
     async with run_ready_app(app, size=(100, 32)) as pilot:
         await pilot.pause()
@@ -101,23 +96,25 @@ async def test_status_line_default_reflects_endpoint_default(tmp_path: Path) -> 
         assert indicator._reasoning is None
 
 
-async def test_provider_removed_while_menu_is_open_refreshes_the_list(tmp_path: Path) -> None:
-    configuration = build_local_configuration(tmp_path)
-    provider_id = configuration.add_provider(
+async def test_provider_removed_while_menu_is_open_refreshes_the_list(
+    window_client, tmp_path: Path
+) -> None:
+    configuration = build_configuration(tmp_path)
+    provider_id = configuration.models.add_provider(
         display_name="Secondary",
         provider_type="custom",
         protocol="openai-chat-completions",
         base_url="https://secondary.example.invalid/v1",
     ).changed_provider_id
     assert provider_id is not None
-    app = OuroTuiApp(application=_application(tmp_path))
+    app = OuroTuiApp(client=await window_client(tmp_path))
 
     async with run_ready_app(app) as pilot:
         await pilot.press("ctrl+p")
         await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
         await choose_menu(pilot, "Manage providers", title="PROVIDERS")
-        menu = app.screen
-        configuration.remove_provider(provider_id)
+        menu = current_menu(app)
+        configuration.models.remove_provider(provider_id)
         await choose_menu(pilot, "Secondary", identity=provider_id)
         await wait_for_menu_action(pilot, menu)
         assert menu.page_title == "PROVIDERS"
@@ -126,10 +123,10 @@ async def test_provider_removed_while_menu_is_open_refreshes_the_list(tmp_path: 
 
 @pytest.mark.asyncio
 async def test_provider_enable_action_is_owned_by_provider_submenu(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    window_client, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    configuration = build_local_configuration(tmp_path)
-    created = configuration.add_provider(
+    configuration = build_configuration(tmp_path)
+    created = configuration.models.add_provider(
         display_name="Secondary",
         provider_type="custom",
         protocol="openai-chat-completions",
@@ -138,35 +135,35 @@ async def test_provider_enable_action_is_owned_by_provider_submenu(
     )
     provider_id = created.changed_provider_id
     assert provider_id is not None
-    app = OuroTuiApp(application=_application(tmp_path))
+    app = OuroTuiApp(client=await window_client(tmp_path))
 
     async with run_ready_app(app, size=(100, 34)) as pilot:
         await pilot.press("ctrl+p")
         await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
         await choose_menu(pilot, "Manage providers", title="PROVIDERS")
         catalog_started, release_catalog = asyncio.Event(), asyncio.Event()
-        provider_catalog = app._controller.provider_catalog
+        provider_catalog = app.client.config.provider_catalog
 
         async def delayed_catalog():
             catalog_started.set()
             await release_catalog.wait()
             return await provider_catalog()
 
-        monkeypatch.setattr(app._controller, "provider_catalog", delayed_catalog)
+        monkeypatch.setattr(app.client.config, "provider_catalog", delayed_catalog)
         try:
             await choose_menu(pilot, "Secondary")
             await asyncio.wait_for(catalog_started.wait(), timeout=15)
             await pilot.pause()
-            assert app.screen.page_title == "PROVIDERS"
+            assert current_menu(app).page_title == "PROVIDERS"
             assert app.screen.query_one("#choice-filter", Input).has_focus
         finally:
             release_catalog.set()
         await _wait_for_screen(app, ChoiceScreen, title="PROVIDER • Secondary")
 
-        assert app.screen.query_one("#choice-title", Static).render().plain == (
+        assert visible_label(app.screen.query_one("#choice-title", Static)) == (
             "PROVIDER • Secondary"
         )
-        toggle = next(choice for choice in app.screen._choices if choice.value == "toggle")
+        toggle = next(choice for choice in current_menu(app)._choices if choice.value == "toggle")
         assert toggle.label == "Enable"
 
         options = app.screen.query_one("#choice-list", OptionList)
@@ -175,18 +172,20 @@ async def test_provider_enable_action_is_owned_by_provider_submenu(
         await pilot.press("enter")
         await _wait_until(
             lambda: (
-                next(choice for choice in app.screen._choices if choice.value == "toggle").label
+                next(
+                    choice for choice in current_menu(app)._choices if choice.value == "toggle"
+                ).label
                 == "Disable"
             ),
             pilot,
             description="enabled provider reflected in its submenu",
         )
-        assert build_local_configuration(tmp_path).provider(provider_id).enabled is True
+        assert build_configuration(tmp_path).models.provider(provider_id).enabled is True
 
         await pilot.press("escape")
         await _wait_for_screen(app, ChoiceScreen, title="PROVIDERS")
         provider_choice = next(
-            choice for choice in app.screen._choices if choice.value == provider_id
+            choice for choice in current_menu(app)._choices if choice.value == provider_id
         )
         assert provider_choice.trailing == "custom"
         await pilot.press("enter")
@@ -195,46 +194,50 @@ async def test_provider_enable_action_is_owned_by_provider_submenu(
         await pilot.click(options, offset=(4, options.get_option_index("toggle")))
         await _wait_until(
             lambda: (
-                next(choice for choice in app.screen._choices if choice.value == "toggle").label
+                next(
+                    choice for choice in current_menu(app)._choices if choice.value == "toggle"
+                ).label
                 == "Enable"
             ),
             pilot,
             description="disabled provider reflected in its submenu",
         )
-        assert build_local_configuration(tmp_path).provider(provider_id).enabled is False
+        assert build_configuration(tmp_path).models.provider(provider_id).enabled is False
 
         await pilot.press("escape")
         await _wait_for_screen(app, ChoiceScreen, title="PROVIDERS")
         provider_choice = next(
-            choice for choice in app.screen._choices if choice.value == provider_id
+            choice for choice in current_menu(app)._choices if choice.value == provider_id
         )
         assert provider_choice.trailing == "custom"
         await pilot.press("escape")
 
 
 @pytest.mark.asyncio
-async def test_provider_submenu_restores_builtin_preset_after_confirmation(tmp_path: Path) -> None:
-    configuration = build_local_configuration(tmp_path)
-    created = configuration.add_provider(
+async def test_provider_submenu_restores_builtin_preset_after_confirmation(
+    window_client, tmp_path: Path
+) -> None:
+    configuration = build_configuration(tmp_path)
+    created = configuration.models.add_provider(
         display_name="My Codex", provider_type="openai-codex", headers={}
     )
     provider_id = created.changed_provider_id
-    app = OuroTuiApp(application=_application(tmp_path))
+    app = OuroTuiApp(client=await window_client(tmp_path))
 
     async with run_ready_app(app, size=(100, 34)) as pilot:
         await pilot.press("ctrl+p")
         await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
         await choose_menu(pilot, "Manage providers", title="PROVIDERS")
         await choose_menu(pilot, "My Codex", title="PROVIDER • My Codex")
-        menu = app.screen
+        menu = current_menu(app)
         await choose_menu(pilot, "Reset", title="CONFIRM RESET PROVIDER")
         await pilot.press("enter")
         await wait_for_menu_action(pilot, menu)
-        assert configuration.provider(provider_id).headers == {}
+        assert configuration.models.provider(provider_id).headers == {}
         await choose_menu(pilot, "Reset", title="CONFIRM RESET PROVIDER")
         await pilot.press("down", "enter")
         await _wait_for_screen(app, ChoiceScreen, title="PROVIDERS")
-        assert "session-id" in configuration.provider(provider_id).headers
+        assert "session-id" in configuration.models.provider(provider_id).headers
         assert any(
             choice.value == provider_id and "ChatGPT" in choice.label for choice in menu._choices
         )
@@ -242,10 +245,11 @@ async def test_provider_submenu_restores_builtin_preset_after_confirmation(tmp_p
 
 @pytest.mark.asyncio
 async def test_provider_catalog_refreshes_before_returning_from_submenu(
+    window_client,
     tmp_path: Path,
 ) -> None:
-    configuration = build_local_configuration(tmp_path)
-    created = configuration.add_provider(
+    configuration = build_configuration(tmp_path)
+    created = configuration.models.add_provider(
         display_name="Custom",
         provider_type="custom",
         protocol="openai-chat-completions",
@@ -253,20 +257,20 @@ async def test_provider_catalog_refreshes_before_returning_from_submenu(
     )
     provider_id = created.changed_provider_id
     assert provider_id is not None
-    configuration.add_provider(
+    configuration.models.add_provider(
         display_name="中文供应商",
         provider_type="custom",
         protocol="openai-chat-completions",
         base_url="https://zh.example.invalid/v1",
         enabled=False,
     )
-    configuration.add_provider(
+    configuration.models.add_provider(
         display_name="alpha",
         provider_type="custom",
         protocol="openai-chat-completions",
         base_url="https://alpha.example.invalid/v1",
     )
-    app = OuroTuiApp(application=_application(tmp_path))
+    app = OuroTuiApp(client=await window_client(tmp_path))
 
     async with run_ready_app(app, size=(100, 34)) as pilot:
         await pilot.pause()
@@ -276,7 +280,7 @@ async def test_provider_catalog_refreshes_before_returning_from_submenu(
         await pilot.pause()
         await pilot.press("enter")
         await _wait_for_screen(app, ChoiceScreen, title="PROVIDERS")
-        menu = app.screen
+        menu = current_menu(app)
         assert [choice.label for choice in menu._choices] == [
             "alpha",
             "Custom",
@@ -289,7 +293,7 @@ async def test_provider_catalog_refreshes_before_returning_from_submenu(
         await pilot.press("enter")
         await _wait_for_screen(app, ChoiceScreen, title="PROVIDER • Custom")
 
-        await app._controller.add_endpoint(
+        await app.client.config.add_endpoint(
             provider_id,
             TuiEndpointConfiguration(
                 display_name="New model",
@@ -311,10 +315,11 @@ async def test_provider_catalog_refreshes_before_returning_from_submenu(
 
 @pytest.mark.asyncio
 async def test_default_provider_and_endpoint_show_badges_and_disable_deletion(
+    window_client,
     tmp_path: Path,
 ) -> None:
-    configuration = build_local_configuration(tmp_path)
-    created = configuration.add_provider(
+    configuration = build_configuration(tmp_path)
+    created = configuration.models.add_provider(
         display_name="Primary",
         provider_type="custom",
         protocol="openai-chat-completions",
@@ -322,16 +327,16 @@ async def test_default_provider_and_endpoint_show_badges_and_disable_deletion(
     )
     provider_id = created.changed_provider_id
     assert provider_id is not None
-    configuration.add_endpoint(provider_id, display_name="Chat", model="primary-model")
-    configuration.use_provider(provider_id)
-    app = OuroTuiApp(application=_application(tmp_path))
+    configuration.models.add_endpoint(provider_id, display_name="Chat", model="primary-model")
+    configuration.models.use_provider(provider_id)
+    app = OuroTuiApp(client=await window_client(tmp_path))
 
     async with run_ready_app(app, size=(100, 34)) as pilot:
         await pilot.press("ctrl+p")
         await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
         await choose_menu(pilot, "Manage providers", title="PROVIDERS")
         provider_choice = next(
-            choice for choice in app.screen._choices if choice.value == provider_id
+            choice for choice in current_menu(app)._choices if choice.value == provider_id
         )
         assert provider_choice.marker == ""
         assert provider_choice.trailing_badge == "default"
@@ -344,12 +349,12 @@ async def test_default_provider_and_endpoint_show_badges_and_disable_deletion(
         )
         await choose_menu(pilot, "Primary", title="PROVIDER • Primary")
 
-        toggle = next(choice for choice in app.screen._choices if choice.value == "toggle")
+        toggle = next(choice for choice in current_menu(app)._choices if choice.value == "toggle")
         assert toggle.label == "Disable"
         assert toggle.disabled is True
         option = app.screen.query_one("#choice-list", OptionList).get_option("toggle")
         assert option.disabled is True
-        remove = next(choice for choice in app.screen._choices if choice.value == "remove")
+        remove = next(choice for choice in current_menu(app)._choices if choice.value == "remove")
         assert remove.disabled is True
         options = app.screen.query_one("#choice-list", OptionList)
         assert options.get_option("remove").disabled
@@ -357,23 +362,23 @@ async def test_default_provider_and_endpoint_show_badges_and_disable_deletion(
             options.highlighted = options.get_option_index(value)
             options.focus()
             await pilot.press("enter")
-            assert app.screen.page_title == "PROVIDER • Primary"
+            assert current_menu(app).page_title == "PROVIDER • Primary"
         await choose_menu(pilot, "Endpoints", title="ENDPOINTS • Primary")
-        endpoint = next(choice for choice in app.screen._choices if choice.label == "Chat")
-        assert endpoint.marker == ""
+        endpoint = next(choice for choice in current_menu(app)._choices if choice.label == "Chat")
+        assert endpoint.marker == app.tui_theme.selected_choice_marker
         assert endpoint.trailing_badge == "default"
         await pilot.press("enter")
         await _wait_for_screen(app, ChoiceScreen, title="ENDPOINT • Chat")
-        remove = next(choice for choice in app.screen._choices if choice.value == "remove")
+        remove = next(choice for choice in current_menu(app)._choices if choice.value == "remove")
         assert remove.disabled is True
         options = app.screen.query_one("#choice-list", OptionList)
         assert options.get_option("remove").disabled
         options.highlighted = options.get_option_index("remove")
         options.focus()
         await pilot.press("enter")
-        assert app.screen.page_title == "ENDPOINT • Chat"
-        assert configuration.provider(provider_id).enabled
-        assert configuration.provider(provider_id).endpoint_count == 1
+        assert current_menu(app).page_title == "ENDPOINT • Chat"
+        assert configuration.models.provider(provider_id).enabled
+        assert configuration.models.provider(provider_id).endpoint_count == 1
 
 
 @pytest.mark.parametrize(
@@ -385,14 +390,15 @@ async def test_default_provider_and_endpoint_show_badges_and_disable_deletion(
 )
 @pytest.mark.asyncio
 async def test_endpoint_actions_flatten_routes_grouped_by_provider(
+    window_client,
     tmp_path: Path,
     action_label: str,
     title: str,
 ) -> None:
-    configuration = build_local_configuration(tmp_path)
+    configuration = build_configuration(tmp_path)
     routes = {}
     for provider_name in ("primary", "secondary"):
-        created = configuration.add_provider(
+        created = configuration.models.add_provider(
             display_name=provider_name.title(),
             provider_type="custom",
             protocol="openai-chat-completions",
@@ -401,7 +407,7 @@ async def test_endpoint_actions_flatten_routes_grouped_by_provider(
         )
         provider_id = created.changed_provider_id
         assert provider_id is not None
-        endpoints = configuration.add_endpoint(
+        endpoints = configuration.models.add_endpoint(
             provider_id,
             display_name="Shared",
             model=f"{provider_name}-model",
@@ -411,24 +417,24 @@ async def test_endpoint_actions_flatten_routes_grouped_by_provider(
         endpoint_id = endpoints.changed_endpoint_id
         assert endpoint_id is not None
         routes[provider_name] = (provider_id, endpoint_id)
-    configuration.use_provider(routes["primary"][0])
-    app = OuroTuiApp(application=_application(tmp_path))
+    configuration.models.use_provider(routes["primary"][0])
+    app = OuroTuiApp(client=await window_client(tmp_path))
 
     async with run_ready_app(app, size=(100, 34)) as pilot:
         await pilot.press("ctrl+p")
         await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
         await choose_menu(pilot, action_label, title=title)
 
-        assert app.screen.query_one("#choice-title", Static).render().plain == title
-        choices = {choice.value: choice for choice in app.screen._choices}
+        assert visible_label(app.screen.query_one("#choice-title", Static)) == title
+        choices = {choice.value: choice for choice in current_menu(app)._choices}
         primary_key = "/".join(routes["primary"])
         secondary_key = "/".join(routes["secondary"])
         assert set(choices) == {primary_key, secondary_key}
         assert {choice.label for choice in choices.values()} == {"Shared"}
-        assert choices[primary_key].marker == ""
+        assert choices[primary_key].marker == app.tui_theme.selected_choice_marker
         assert choices[secondary_key].marker == ""
         assert {choice.group for choice in choices.values()} == {"Primary", "Secondary"}
-        assert all(choice.description == "" for choice in app.screen._choices)
+        assert all(choice.description == "" for choice in current_menu(app)._choices)
         separator = app.tui_theme.inline_separator
         assert choices[primary_key].trailing == separator.join(("image", "reasoning"))
         assert choices[primary_key].trailing_badge == "default"
@@ -482,13 +488,14 @@ async def test_endpoint_actions_flatten_routes_grouped_by_provider(
 )
 @pytest.mark.asyncio
 async def test_provider_deletions_use_shared_menu_confirmation(
+    window_client,
     tmp_path: Path,
     manage_label: str,
     target_label: str,
     confirm_title: str,
 ) -> None:
-    configuration = build_local_configuration(tmp_path)
-    created = configuration.add_provider(
+    configuration = build_configuration(tmp_path)
+    created = configuration.models.add_provider(
         display_name="Custom",
         provider_type="custom",
         protocol="openai-chat-completions",
@@ -496,7 +503,9 @@ async def test_provider_deletions_use_shared_menu_confirmation(
     )
     provider_id = created.changed_provider_id
     assert provider_id is not None
-    endpoints = configuration.add_endpoint(provider_id, display_name="Chat", model="custom-model")
+    endpoints = configuration.models.add_endpoint(
+        provider_id, display_name="Chat", model="custom-model"
+    )
     endpoint_id = endpoints.changed_endpoint_id
     assert endpoint_id is not None
     message = (
@@ -504,7 +513,7 @@ async def test_provider_deletions_use_shared_menu_confirmation(
         if confirm_title == "CONFIRM DELETE PROVIDER"
         else "Delete Chat from Custom?"
     )
-    app = OuroTuiApp(application=_application(tmp_path))
+    app = OuroTuiApp(client=await window_client(tmp_path))
 
     async with run_ready_app(app, size=(100, 34)) as pilot:
         await pilot.press("ctrl+p")
@@ -515,18 +524,18 @@ async def test_provider_deletions_use_shared_menu_confirmation(
         )
         await choose_menu(pilot, manage_label, title=catalog_title)
         await choose_menu(pilot, target_label, title=detail_title)
-        menu = app.screen
+        menu = current_menu(app)
 
-        remove = next(choice for choice in app.screen._choices if choice.value == "remove")
+        remove = next(choice for choice in current_menu(app)._choices if choice.value == "remove")
         assert remove.label == "Delete"
         assert remove.destructive
         await choose_menu(pilot, "Delete")
         await _wait_for_screen(app, ConfirmationScreen, title=confirm_title)
 
         assert isinstance(app.screen, ConfirmationScreen)
-        assert app.screen.query_one("#choice-title", Static).render().plain == confirm_title
-        assert [choice.label for choice in app.screen._choices] == ["Cancel", "Delete"]
-        assert app.screen._choices[1].description == message
+        assert visible_label(app.screen.query_one("#choice-title", Static)) == confirm_title
+        assert [choice.label for choice in current_menu(app)._choices] == ["Cancel", "Delete"]
+        assert current_menu(app)._choices[1].description == message
         options = app.screen.query_one(OptionList)
         assert options.highlighted == 0
         await _wait_until(
@@ -547,13 +556,15 @@ async def test_provider_deletions_use_shared_menu_confirmation(
         await wait_for_menu_action(pilot, menu)
         assert app.screen is menu
         assert not isinstance(app.screen, ConfirmationScreen)
-        assert build_local_configuration(tmp_path).provider(provider_id) is not None
+        assert build_configuration(tmp_path).models.provider(provider_id) is not None
 
 
 @pytest.mark.asyncio
-async def test_provider_management_returns_to_catalog_after_deletion(tmp_path: Path) -> None:
-    configuration = build_local_configuration(tmp_path)
-    created = configuration.add_provider(
+async def test_provider_management_returns_to_catalog_after_deletion(
+    window_client, tmp_path: Path
+) -> None:
+    configuration = build_configuration(tmp_path)
+    created = configuration.models.add_provider(
         display_name="Custom",
         provider_type="custom",
         protocol="openai-chat-completions",
@@ -561,8 +572,8 @@ async def test_provider_management_returns_to_catalog_after_deletion(tmp_path: P
     )
     provider_id = created.changed_provider_id
     assert provider_id is not None
-    configuration.add_endpoint(provider_id, display_name="Chat", model="custom-model")
-    app = OuroTuiApp(application=_application(tmp_path))
+    configuration.models.add_endpoint(provider_id, display_name="Chat", model="custom-model")
+    app = OuroTuiApp(client=await window_client(tmp_path))
 
     async with run_ready_app(app, size=(100, 34)) as pilot:
         await pilot.pause()
@@ -577,7 +588,7 @@ async def test_provider_management_returns_to_catalog_after_deletion(tmp_path: P
         await pilot.press("enter")
         await _wait_for_screen(app, ChoiceScreen, title="PROVIDER • Custom")
 
-        assert [choice.label for choice in app.screen._choices] == [
+        assert [choice.label for choice in current_menu(app)._choices] == [
             "Edit",
             "Authentication",
             "Endpoints",
@@ -592,17 +603,19 @@ async def test_provider_management_returns_to_catalog_after_deletion(tmp_path: P
         await pilot.press("down", "enter")
         await _wait_for_screen(app, ChoiceScreen, title="PROVIDERS")
 
-        assert all(choice.value != provider_id for choice in app.screen._choices)
+        assert all(choice.value != provider_id for choice in current_menu(app)._choices)
         assert all(
             provider.provider_id != provider_id
-            for provider in build_local_configuration(tmp_path).provider_catalog().providers
+            for provider in build_configuration(tmp_path).models.provider_catalog().providers
         )
 
 
 @pytest.mark.asyncio
-async def test_endpoint_management_returns_to_catalog_after_deletion(tmp_path: Path) -> None:
-    configuration = build_local_configuration(tmp_path)
-    created = configuration.add_provider(
+async def test_endpoint_management_returns_to_catalog_after_deletion(
+    window_client, tmp_path: Path
+) -> None:
+    configuration = build_configuration(tmp_path)
+    created = configuration.models.add_provider(
         display_name="Custom",
         provider_type="custom",
         protocol="openai-chat-completions",
@@ -610,23 +623,23 @@ async def test_endpoint_management_returns_to_catalog_after_deletion(tmp_path: P
     )
     provider_id = created.changed_provider_id
     assert provider_id is not None
-    chat = configuration.add_endpoint(
+    chat = configuration.models.add_endpoint(
         provider_id,
         display_name="Chat",
         model="chat-model",
         supports_image_input=True,
         reasoning=reasoning_effort_preset("openai-chat-completions-effort"),
     )
-    keep = configuration.add_endpoint(provider_id, display_name="Keep", model="keep-model")
-    unnamed = configuration.add_endpoint(provider_id, model="alpha-model")
-    chinese = configuration.add_endpoint(
+    keep = configuration.models.add_endpoint(provider_id, display_name="Keep", model="keep-model")
+    unnamed = configuration.models.add_endpoint(provider_id, model="alpha-model")
+    chinese = configuration.models.add_endpoint(
         provider_id,
         display_name="中文",
         model="zh-model",
     )
     assert chat.changed_endpoint_id is not None and keep.changed_endpoint_id is not None
     assert unnamed.changed_endpoint_id is not None and chinese.changed_endpoint_id is not None
-    app = OuroTuiApp(application=_application(tmp_path))
+    app = OuroTuiApp(client=await window_client(tmp_path))
 
     async with run_ready_app(app, size=(100, 34)) as pilot:
         await pilot.pause()
@@ -642,7 +655,7 @@ async def test_endpoint_management_returns_to_catalog_after_deletion(tmp_path: P
         await _wait_for_screen(app, ChoiceScreen, title="PROVIDER • Custom")
         await choose_menu(pilot, "Endpoints", title="ENDPOINTS • Custom")
 
-        assert [choice.label for choice in app.screen._choices] == [
+        assert [choice.label for choice in current_menu(app)._choices] == [
             "中文",
             "Keep",
             "Chat",
@@ -650,19 +663,21 @@ async def test_endpoint_management_returns_to_catalog_after_deletion(tmp_path: P
             "+",
         ]
         assert next(
-            choice for choice in app.screen._choices if choice.value == chat.changed_endpoint_id
+            choice
+            for choice in current_menu(app)._choices
+            if choice.value == chat.changed_endpoint_id
         ).trailing == app.tui_theme.inline_separator.join(("image", "reasoning"))
         app.screen.query_one("#choice-filter", Input).value = "Chat"
         await pilot.pause()
         await pilot.press("enter")
         await _wait_for_screen(app, ChoiceScreen, title="ENDPOINT • Chat")
 
-        assert [choice.label for choice in app.screen._choices] == [
+        assert [choice.label for choice in current_menu(app)._choices] == [
             "Edit",
             "Set as default",
             "Delete",
         ]
-        remove = next(choice for choice in app.screen._choices if choice.value == "remove")
+        remove = next(choice for choice in current_menu(app)._choices if choice.value == "remove")
         assert remove.destructive
         options = app.screen.query_one(OptionList)
         options.highlighted = options.get_option_index("remove")
@@ -672,10 +687,10 @@ async def test_endpoint_management_returns_to_catalog_after_deletion(tmp_path: P
         await pilot.press("down", "enter")
         await _wait_for_screen(app, ChoiceScreen, title="ENDPOINTS • Custom")
 
-        values = {choice.value for choice in app.screen._choices}
+        values = {choice.value for choice in current_menu(app)._choices}
         assert chat.changed_endpoint_id not in values
         assert keep.changed_endpoint_id in values
-        assert app.screen._choices[-1].label == "+"
+        assert current_menu(app)._choices[-1].label == "+"
         app.screen.query_one("#choice-filter", Input).value = "+"
         await pilot.pause()
         await pilot.press("enter")
@@ -685,11 +700,13 @@ async def test_endpoint_management_returns_to_catalog_after_deletion(tmp_path: P
 
 
 @pytest.mark.asyncio
-async def test_setting_default_endpoint_also_switches_default_provider(tmp_path: Path) -> None:
-    configuration = build_local_configuration(tmp_path)
+async def test_setting_default_endpoint_also_switches_default_provider(
+    window_client, tmp_path: Path
+) -> None:
+    configuration = build_configuration(tmp_path)
     routes = {}
     for provider_name in ("primary", "secondary"):
-        created = configuration.add_provider(
+        created = configuration.models.add_provider(
             display_name=provider_name.title(),
             provider_type="custom",
             protocol="openai-chat-completions",
@@ -697,7 +714,7 @@ async def test_setting_default_endpoint_also_switches_default_provider(tmp_path:
         )
         provider_id = created.changed_provider_id
         assert provider_id is not None
-        endpoints = configuration.add_endpoint(
+        endpoints = configuration.models.add_endpoint(
             provider_id,
             display_name=f"{provider_name.title()} chat",
             model=f"{provider_name}-model",
@@ -705,8 +722,8 @@ async def test_setting_default_endpoint_also_switches_default_provider(tmp_path:
         endpoint_id = endpoints.changed_endpoint_id
         assert endpoint_id is not None
         routes[provider_name] = (provider_id, endpoint_id)
-    configuration.use_provider(routes["primary"][0])
-    app = OuroTuiApp(application=_application(tmp_path))
+    configuration.models.use_provider(routes["primary"][0])
+    app = OuroTuiApp(client=await window_client(tmp_path))
 
     async with run_ready_app(app, size=(100, 34), notifications=True) as pilot:
         await pilot.press("ctrl+p")
@@ -714,7 +731,7 @@ async def test_setting_default_endpoint_also_switches_default_provider(tmp_path:
         await choose_menu(pilot, "Set default endpoint", title="SET DEFAULT ENDPOINT")
         app.screen.query_one("#choice-filter", Input).value = "Secondary chat"
         await pilot.pause()
-        default_endpoint_screen = app.screen
+        default_endpoint_screen = current_menu(app)
         await pilot.press("enter")
         await _wait_until(
             lambda: any(
@@ -728,22 +745,22 @@ async def test_setting_default_endpoint_also_switches_default_provider(tmp_path:
         assert app.screen is default_endpoint_screen
         assert isinstance(app.screen, ChoiceScreen)
         assert app.screen.query_one("#choice-filter", Input).value == "Secondary chat"
-        choices = {choice.value: choice for choice in app.screen._choices}
+        choices = {choice.value: choice for choice in current_menu(app)._choices}
         primary_key = "/".join(routes["primary"])
         secondary_key = "/".join(routes["secondary"])
         assert choices[primary_key].label == "Primary chat"
         assert choices[primary_key].marker == ""
         assert choices[secondary_key].label == "Secondary chat"
-        assert choices[secondary_key].marker == ""
+        assert choices[secondary_key].marker == app.tui_theme.selected_choice_marker
         assert choices[primary_key].trailing == ""
         assert choices[secondary_key].trailing == ""
         assert choices[primary_key].trailing_badge == ""
         assert choices[secondary_key].trailing_badge == "default"
         assert sum(choice.trailing_badge == "default" for choice in choices.values()) == 1
-        catalog = build_local_configuration(tmp_path).provider_catalog()
+        catalog = build_configuration(tmp_path).models.provider_catalog()
         assert catalog.default_provider_id == routes["secondary"][0]
         assert (
-            build_local_configuration(tmp_path).provider(routes["secondary"][0]).default_endpoint
+            build_configuration(tmp_path).models.provider(routes["secondary"][0]).default_endpoint
             == routes["secondary"][1]
         )
         assert not list(app.screen.query_one("#textual-toastrack").query("Toast"))
@@ -752,13 +769,14 @@ async def test_setting_default_endpoint_also_switches_default_provider(tmp_path:
 
 @pytest.mark.asyncio
 async def test_model_command_refreshes_endpoints_configured_after_tui_start(
+    window_client,
     tmp_path: Path,
 ) -> None:
-    app = OuroTuiApp(application=LocalApplication.build(tmp_path))
+    app = OuroTuiApp(client=await window_client(tmp_path))
 
     async with run_ready_app(app, size=(100, 32)) as pilot:
         await pilot.pause()
-        provider = await app._controller.add_provider(
+        provider = await app.client.config.add_provider(
             TuiProviderConfiguration(
                 display_name="Hot Provider",
                 provider_type="custom",
@@ -770,7 +788,7 @@ async def test_model_command_refreshes_endpoints_configured_after_tui_start(
                 timeout=60.0,
             )
         )
-        endpoint = await app._controller.add_endpoint(
+        endpoint = await app.client.config.add_endpoint(
             provider.provider_id,
             TuiEndpointConfiguration(
                 display_name="Hot Model",
@@ -781,7 +799,7 @@ async def test_model_command_refreshes_endpoints_configured_after_tui_start(
         )
 
         model_key = f"{provider.provider_id}/{endpoint.endpoint_id}"
-        assert model_key not in {model.key for model in app._models}
+        assert model_key not in {model.key for model in app.state.status.models}
 
         await pilot.press("slash", *"model", "space")
         await pilot.pause()
@@ -791,29 +809,30 @@ async def test_model_command_refreshes_endpoints_configured_after_tui_start(
         assert popup.argument_command.name == "/model"
         assert popup.selected_argument is not None
         assert popup.selected_argument.value == model_key
-        assert app._system_status.model_names == ("Hot Model",)
-        assert app._system_status.model_count == 1
+        assert app.state.status.system.model_names == ("Hot Model",)
+        assert app.state.status.system.model_count == 1
 
         await pilot.press("enter")
         await pilot.pause()
         assert app.query_one(Composer).text == ""
-        assert app._active_model == "Hot Model"
+        assert app.state.status.model == "Hot Model"
 
 
 @pytest.mark.asyncio
 async def test_model_command_shows_endpoint_and_provider_without_changing_route_value(
+    window_client,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    app = OuroTuiApp(application=_application(tmp_path))
+    app = OuroTuiApp(client=await window_client(tmp_path))
     selected: list[str] = []
 
     async def select_model(selector: str) -> AvailableModel:
         selected.append(selector)
-        return app._models[0]
+        return app.state.status.models[0]
 
     async def models() -> tuple[AvailableModel, ...]:
-        return app._models
+        return app.state.status.models
 
     async with run_ready_app(app, size=(100, 32)) as pilot:
         await pilot.pause()
@@ -825,7 +844,7 @@ async def test_model_command_shows_endpoint_and_provider_without_changing_route_
             model_id="provider-model-id",
             display_name="Model display",
         )
-        app._models = (
+        app.state.status.models = (
             model,
             model.model_copy(
                 update={
@@ -870,8 +889,8 @@ async def test_model_command_shows_endpoint_and_provider_without_changing_route_
                 }
             ),
         )
-        monkeypatch.setattr(app._controller, "models", models)
-        monkeypatch.setattr(app._controller, "select_model", select_model)
+        monkeypatch.setattr(app.client.config, "models", models)
+        monkeypatch.setattr(app.client, "select_model", select_model)
         await pilot.press("slash", *"model", "space")
         await pilot.pause()
 
@@ -888,7 +907,7 @@ async def test_model_command_shows_endpoint_and_provider_without_changing_route_
         assert popup.argument_command is not None
         assert [item.value for item in popup.argument_command.argument_options] == expected_order
         assert popup.argument_command.argument_options[5].display_label == "中文模型"
-        choices = model_choices(app._models)
+        choices = model_choices(app.state.status.models)
         assert [choice.value for choice in choices] == expected_order
         assert choices[5].label == "中文模型"
         assert choices[3].label == "gpt-10"

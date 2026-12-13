@@ -2,7 +2,7 @@ from unittest.mock import patch
 
 import pytest
 
-from ouro.core.interactions import AnswerResolution
+from ouro.serialization.interactions import AnswerResolution
 from ouro.tools import Tool, ToolDefinition, ToolExecutionContext, ToolInputRequest, ToolInvocation
 
 

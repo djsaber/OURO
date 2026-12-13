@@ -16,7 +16,7 @@ import pytest
 import ouro.auth.store as store_module
 from ouro.auth.contracts import AuthError, CredentialRecord, CredentialSummary
 from ouro.auth.store import FileCredentialStore
-from ouro.core.base import new_id
+from ouro.kernel.values import new_id
 
 
 def record() -> CredentialRecord:
@@ -217,6 +217,7 @@ def _windows_acl(path: Path) -> str:
     ):
         raise ctypes.WinError(ctypes.get_last_error())
     try:
+        assert sddl.value is not None
         return sddl.value
     finally:
         kernel.LocalFree(ctypes.cast(sddl, wintypes.HLOCAL))
@@ -238,6 +239,7 @@ def _windows_sid(trustee: str) -> str:
             raise ctypes.WinError(ctypes.get_last_error())
         if not api.ConvertSidToStringSidW(sid, ctypes.byref(text)):
             raise ctypes.WinError(ctypes.get_last_error())
+        assert text.value is not None
         return text.value
     finally:
         if text:

@@ -4,14 +4,13 @@ import argparse
 import asyncio
 from typing import TYPE_CHECKING, TypedDict
 
-from ouro.cli.parsers.providers import ENDPOINT_CAPABILITY_FLAGS
-from ouro.core.errors import ConfigError
-from ouro.core.reasoning import ReasoningRequest
-from ouro.deployment import SessionBackend
+from ouro.cli.commands.provider_parser import ENDPOINT_CAPABILITY_FLAGS
+from ouro.kernel.errors import ConfigError
+from ouro.kernel.reasoning import ReasoningRequest
 from ouro.mcp import MCPServerConfigUpdate
 
 if TYPE_CHECKING:
-    from ouro.cli.usage_commands import UsageFilterArgs
+    from ouro.cli.commands.usage import UsageFilterArgs
     from ouro.config.provider_models import ProviderRuntimeOptions
 
 
@@ -20,23 +19,15 @@ class _OutputOptions(TypedDict):
     json_mode: bool
 
 
-class _SessionOptions(_OutputOptions):
-    session_backend: SessionBackend | None
-
-
 def _output_options(args: argparse.Namespace) -> _OutputOptions:
     return {"home": args.home, "json_mode": args.json}
-
-
-def _session_options(args: argparse.Namespace) -> _SessionOptions:
-    return {**_output_options(args), "session_backend": _selected_session_backend(args)}
 
 
 def dispatch(args: argparse.Namespace) -> int:
     if args.command == "run":
         return _run_command(args)
     if args.command == "agent":
-        from ouro.cli.agent_commands import run_agent_command
+        from ouro.cli.commands.agents import run_agent_command
 
         return asyncio.run(run_agent_command(args))
     if args.command == "session":
@@ -52,24 +43,24 @@ def dispatch(args: argparse.Namespace) -> int:
     if args.command == "mcp":
         return _mcp_command(args)
     if args.command == "plugin":
-        from ouro.cli.plugin_commands import run_plugin_command
+        from ouro.cli.commands.plugins import run_plugin_command
 
         return run_plugin_command(args)
     if args.command == "skills":
-        from ouro.cli.skills import run_skill_command
+        from ouro.cli.commands.skills import run_skill_command
 
         return run_skill_command(args)
     if args.command == "usage":
         return _usage_command(args)
     if args.command == "data":
-        from ouro.cli.data_commands import run_data_command
+        from ouro.cli.commands.data import run_data_command
 
         return run_data_command(args)
     raise AssertionError(f"unknown command: {args.command}")
 
 
 def _run_command(args: argparse.Namespace) -> int:
-    from ouro.cli.run import run_prompt
+    from ouro.cli.commands.run import run_prompt
 
     prompt = " ".join(args.prompt)
     home = args.run_home or args.home
@@ -90,17 +81,15 @@ def _run_command(args: argparse.Namespace) -> int:
             approval_mode="auto" if args.afk else args.approval_mode,
             interaction_mode="unattended" if args.afk else None,
             resource_refs=args.resource_ids,
-            session_backend=_selected_session_backend(args, scoped="run_session_backend"),
-            task_backend=args.run_task_backend or args.task_backend,
         )
     )
 
 
 def _session_command(args: argparse.Namespace) -> int:
-    from ouro.cli import session_commands as commands
+    from ouro.cli.commands import sessions as commands
 
     command = args.session_command
-    common = _session_options(args)
+    common = _output_options(args)
     if command == "list":
         return commands.list_sessions(
             **common,
@@ -147,68 +136,41 @@ def _session_command(args: argparse.Namespace) -> int:
 
 
 def _approval_command(args: argparse.Namespace) -> int:
-    from ouro.cli import approval_commands as commands
+    from ouro.cli.commands.approvals import control_run
 
-    common = _session_options(args)
-    if args.command == "approve":
-        return asyncio.run(
-            commands.approve_tool_command(
-                args.session_id, run_id=args.run_id, arguments_override=args.modify, **common
-            )
+    return asyncio.run(
+        control_run(
+            args.command,
+            args.session_id,
+            run_id=args.run_id,
+            reason=getattr(args, "reason", None),
+            arguments=getattr(args, "modify", None),
+            **_output_options(args),
         )
-    if args.command == "reject":
-        return asyncio.run(
-            commands.reject_tool_command(
-                args.session_id, run_id=args.run_id, reason=args.reason, **common
-            )
-        )
-    if args.command == "abort":
-        return asyncio.run(
-            commands.abort_run_command(
-                args.session_id, run_id=args.run_id, reason=args.reason, **common
-            )
-        )
-    raise AssertionError(f"unknown approval command: {args.command}")
+    )
 
 
 def _resource_command(args: argparse.Namespace) -> int:
-    from ouro.cli import resource_commands as commands
+    from ouro.cli.commands.resources import manage_resource
 
-    common = _session_options(args)
-    if args.resource_command == "import":
-        return commands.import_resource(
-            args.session_id, args.path, media_type=args.media_type, **common
-        )
-    if args.resource_command == "list":
-        return commands.list_resources(args.session_id, **common)
-    if args.resource_command == "show":
-        return commands.show_resource(args.session_id, args.resource_id, **common)
-    if args.resource_command == "export":
-        return commands.export_resource(
-            args.session_id, args.resource_id, args.output, force=args.force, **common
-        )
-    if args.resource_command == "remove":
-        return commands.remove_resource(
-            args.session_id, args.resource_id, force=args.force, **common
-        )
-    raise AssertionError(f"unknown resource command: {args.resource_command}")
-
-
-def _selected_session_backend(
-    args: argparse.Namespace,
-    *,
-    scoped: str = "command_session_backend",
-) -> SessionBackend | None:
-    return getattr(args, scoped, None) or getattr(args, "session_backend", None)
+    return manage_resource(
+        args.resource_command,
+        args.session_id,
+        resource_id=getattr(args, "resource_id", None),
+        path=getattr(args, "path", None) or getattr(args, "output", None),
+        force=getattr(args, "force", False),
+        media_type=getattr(args, "media_type", None),
+        **_output_options(args),
+    )
 
 
 def _config_command(args: argparse.Namespace) -> int:
     if args.config_command == "prompt":
-        from ouro.cli.prompt_commands import run_prompt_command
+        from ouro.cli.commands.prompts import run_prompt_command
 
         return run_prompt_command(args)
 
-    from ouro.cli import config_commands as commands
+    from ouro.cli.commands import config as commands
 
     common = _output_options(args)
     if args.config_command == "permissions":
@@ -282,13 +244,13 @@ def _config_command(args: argparse.Namespace) -> int:
 
 def _provider_command(args: argparse.Namespace) -> int:
     if args.provider_command == "auth":
-        from ouro.cli.provider_auth_commands import run_provider_auth_command
+        from ouro.cli.commands.provider_auth import run_provider_auth_command
 
         return asyncio.run(run_provider_auth_command(args))
     if args.provider_command == "endpoint":
         return _provider_endpoint_command(args)
 
-    from ouro.cli import provider_commands as commands
+    from ouro.cli.commands import providers as commands
 
     common = _output_options(args)
     if args.provider_command == "list":
@@ -336,7 +298,7 @@ def _provider_command(args: argparse.Namespace) -> int:
 
 
 def _mcp_command(args: argparse.Namespace) -> int:
-    from ouro.cli import mcp_commands as commands
+    from ouro.cli.commands import mcp as commands
 
     common = _output_options(args)
     if args.mcp_command == "list":
@@ -394,7 +356,7 @@ def _mcp_config_update(args: argparse.Namespace) -> MCPServerConfigUpdate:
 
 
 def _provider_endpoint_command(args: argparse.Namespace) -> int:
-    from ouro.cli import provider_commands as commands
+    from ouro.cli.commands import providers as commands
 
     common = _output_options(args)
     if args.endpoint_command == "list":
@@ -446,7 +408,7 @@ def _provider_endpoint_command(args: argparse.Namespace) -> int:
 
 
 def _usage_command(args: argparse.Namespace) -> int:
-    from ouro.cli import usage_commands as commands
+    from ouro.cli.commands import usage as commands
 
     command = args.usage_command
     common = _output_options(args)

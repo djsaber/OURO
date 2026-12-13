@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 import asyncio
 from pathlib import Path
 
@@ -9,11 +7,10 @@ from textual.app import App
 from textual.widgets import Input, OptionList, Static
 
 from ouro.tui.app import OuroTuiApp
-from ouro.tui.menus.choice import ChoiceScreen
-from ouro.tui.menus.models import Choice
-from ouro.tui.menus.multiple import MultiChoiceScreen
-from ouro.tui.theme import DEFAULT_TUI_THEME
-from tests.tui.app.support import _application
+from ouro.tui.terminal.theme import DEFAULT_TUI_THEME
+from ouro.tui.ui.editors import MultiChoiceScreen
+from ouro.tui.ui.menu import ChoiceScreen
+from ouro.tui.ui.menu_parts import Choice
 from tests.tui.helpers import (
     resize_terminal,
     run_ready_app,
@@ -74,7 +71,7 @@ async def test_waiting_choice_allows_filter_navigation_and_close(close, filter_a
         if not close:
             assert screen.query_one(Input).value == ("Other" if filter_active else "")
             assert options.get_option_at_index(options.highlighted).id == "other"
-            assert screen._spinner_timer is None
+            assert screen.progress.timer is None
             assert not screen.query_one("#choice-hint", Static).content.startswith(
                 DEFAULT_TUI_THEME.spinner_frames
             )
@@ -110,7 +107,7 @@ async def test_page_refresh_wait_keeps_filter_and_close_responsive(operation):
         try:
             assert screen._title == "PARENT"
             assert screen.query_one(OptionList).get_option("row").prompt.plain == "Original"
-            assert screen._spinner_timer is None
+            assert screen.progress.timer is None
             assert not screen.query_one("#choice-hint", Static).content.startswith(
                 DEFAULT_TUI_THEME.spinner_frames
             )
@@ -141,7 +138,6 @@ async def test_pending_multichoice_confirmation_respects_back_and_close(close):
         placeholder="Filter…",
         choices=(Choice("item", "Item"), Choice("remaining", "Remaining")),
         on_confirm=confirm,
-        selected_marker=DEFAULT_TUI_THEME.selected_choice_marker,
     )
     app = App()
     async with app.run_test() as pilot:
@@ -210,19 +206,19 @@ async def test_background_navigation_ignores_a_closed_menu(operation):
 @pytest.mark.parametrize("route", ("shortcut", "action"))
 @pytest.mark.parametrize("close", (False, True))
 async def test_plugin_catalog_wait_has_feedback_and_respects_menu_close(
-    tmp_path, monkeypatch, route, close
+    window_client, tmp_path, monkeypatch, route, close
 ):
-    app = OuroTuiApp(home=tmp_path, application=_application(tmp_path))
+    app = OuroTuiApp(home=tmp_path, client=await window_client(tmp_path))
     entered, release = asyncio.Event(), asyncio.Event()
     async with run_ready_app(app) as pilot:
-        plugins = await app._controller.plugins()
+        plugins = await app.client.sessions.plugins()
 
         async def slow_plugins():
             entered.set()
             await release.wait()
             return plugins
 
-        monkeypatch.setattr(app._controller, "plugins", slow_plugins)
+        monkeypatch.setattr(app.client.sessions, "plugins", slow_plugins)
         await pilot.press("ctrl+p")
         await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
         menu = app.screen
@@ -254,7 +250,7 @@ async def test_plugin_catalog_wait_has_feedback_and_respects_menu_close(
             assert app.screen is not menu
         else:
             assert app.screen is menu and menu._title == "PLUGINS"
-            assert menu._spinner_timer is None
+            assert menu.progress.timer is None
 
 
 @pytest.mark.asyncio
@@ -273,15 +269,15 @@ async def test_plugin_catalog_wait_has_feedback_and_respects_menu_close(
     ],
 )
 async def test_child_return_preserves_parent_menu_state(
-    tmp_path: Path, action: str, title: str
+    window_client, tmp_path: Path, action: str, title: str
 ) -> None:
-    application = _application(tmp_path)
-    application.runtime.sessions.create(session_id="ses_active", title="Active session")
-    archived = application.runtime.sessions.create(
-        session_id="ses_archived", title="Archived session"
-    ).session
-    application.runtime.sessions.set_archived(archived.session_id, True)
-    app = OuroTuiApp(home=tmp_path, application=application)
+    client = await window_client(tmp_path)
+    await client.request("POST", "/v1/sessions", session_id="ses_active", title="Active session")
+    await client.request(
+        "POST", "/v1/sessions", session_id="ses_archived", title="Archived session"
+    )
+    await client.request("PATCH", "/v1/sessions/ses_archived/ui", archived=True)
+    app = OuroTuiApp(home=tmp_path, client=client)
     async with run_ready_app(app, size=(100, 34)) as pilot:
         await pilot.press("ctrl+p")
         await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
@@ -315,9 +311,9 @@ async def test_child_return_preserves_parent_menu_state(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("accept", [False, True])
 async def test_nested_child_return_after_resize_preserves_menu_state(
-    tmp_path: Path, accept: bool
+    window_client, tmp_path: Path, accept: bool
 ) -> None:
-    app = OuroTuiApp(home=tmp_path, application=_application(tmp_path))
+    app = OuroTuiApp(home=tmp_path, client=await window_client(tmp_path))
     async with run_ready_app(app, size=(100, 42)) as pilot:
         await pilot.press("ctrl+p")
         await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
@@ -347,9 +343,9 @@ async def test_nested_child_return_after_resize_preserves_menu_state(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("wait_for_result", (False, True))
 async def test_child_open_and_return_preserve_parent_scroll_and_selection(
-    tmp_path: Path, wait_for_result: bool
+    window_client, tmp_path: Path, wait_for_result: bool
 ) -> None:
-    app = OuroTuiApp(home=tmp_path, application=_application(tmp_path))
+    app = OuroTuiApp(home=tmp_path, client=await window_client(tmp_path))
     async with run_ready_app(app, size=(100, 34)) as pilot:
         await pilot.press("ctrl+p")
         await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
@@ -376,7 +372,8 @@ async def test_child_open_and_return_preserve_parent_scroll_and_selection(
             await pilot.pause()
             assert app.screen is parent
             assert options.highlighted == selected and options.scroll_y == scroll_y
-            assert parent._spinner_timer is None
+            assert isinstance(parent, ChoiceScreen)
+            assert parent.progress.timer is None
         finally:
             release.set()
         await _wait_for_screen(app, ChoiceScreen, title="CHILD")

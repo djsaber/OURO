@@ -10,11 +10,11 @@ from textual.widget import Widget
 from textual.widgets import Static
 
 from ouro import __version__
-from ouro.tui.composer.input import COMPOSER_MIN_HEIGHT
-from ouro.tui.view_models import TuiSystemStatus
-from ouro.tui.welcome.components import WelcomeVersion
-from ouro.tui.welcome.model import WelcomePage
-from ouro.tui.widgets.status import StatusLine
+from ouro.tui.runtime.models import TuiSystemStatus
+from ouro.tui.ui.widgets import StatusLine
+from ouro.tui.workspace.composer.input import COMPOSER_MIN_HEIGHT
+from ouro.tui.workspace.welcome.components import WelcomeVersion
+from ouro.tui.workspace.welcome.model import WelcomePage
 from ouro_tui_themes.tools.dot_matrix.widget import DotMatrix
 
 _VERSION_WIDTH = len(f"v{__version__}") + 4

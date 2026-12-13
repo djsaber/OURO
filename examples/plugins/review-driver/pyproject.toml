@@ -1,0 +1,7 @@
+[project]
+name = "dev.ouro.examples.review_driver"
+version = "0.1.0"
+authors = [{ name = "ouro" }]
+
+[tool.ouro]
+display-name = "Review Run Driver"

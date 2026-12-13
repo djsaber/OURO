@@ -1,10 +1,8 @@
-from __future__ import annotations
-
 from textual.app import App
 from textual.widgets import Input, Static
 
-from ouro.tui.menus.choice import ChoiceScreen
-from ouro.tui.menus.models import Choice
+from ouro.tui.ui.menu import ChoiceScreen
+from ouro.tui.ui.menu_parts import Choice
 
 
 async def test_menu_description_survives_filtering_and_back_navigation():

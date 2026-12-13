@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from ouro.core.content import ContentPart, MediaContent, TextContent, ToolContent
+from ouro.kernel.content import ContentPart, MediaContent, TextContent, ToolContent
 
 
 def limit_result_content(

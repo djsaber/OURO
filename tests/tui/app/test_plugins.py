@@ -1,70 +1,52 @@
-from __future__ import annotations
-
 from pathlib import Path
 
 import pytest
 from textual.widgets import Input, OptionList
 
-from ouro.core.events import EventRecord
-from ouro.core.messages import MessageRecord
 from ouro.tui.app import OuroTuiApp
-from ouro.tui.conversation.history import ConversationHistory
-from ouro.tui.features.plugins.install import PluginInstallScreen
-from ouro.tui.state import TuiSessionProjection
-from tests.tui.app.support import _application
-from tests.tui.helpers import run_ready_app, wait_until
+from ouro.tui.workflows.plugins import PluginInstallScreen
+from ouro.tui.workspace.conversation.history import ConversationHistory
+from tests.tui.helpers import run_ready_app, visible_label, wait_until
 from tests.tui.helpers import wait_for_screen as _wait_for_screen
 
 
 @pytest.mark.asyncio
 async def test_plugin_message_event_renders_non_harness_user_input(
+    window_client,
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    app = OuroTuiApp(application=_application(tmp_path))
-    visible = MessageRecord.text(
-        session_id="ses_plugin_input",
-        role="user",
-        text="Ship through Goal",
-        sequence=1,
-    )
-    harness = MessageRecord.text(
-        session_id="ses_plugin_input",
-        role="harness",
-        text="internal goal instruction",
-        semantic_tag="goal-create",
-        sequence=2,
-    )
-    by_id = {message.message_id: message for message in (visible, harness)}
+    from tests.tui.helpers import StreamInput
 
-    async def queued_user_inputs(_session_id: str):
-        return ()
-
+    client = await window_client(tmp_path, provider=StreamInput())
+    sid = (await client.request("POST", "/v1/sessions"))["meta"]["session_id"]
+    app = OuroTuiApp(client=client, resume_session_id=sid)
     async with run_ready_app(app, size=(100, 32)) as pilot:
-        await pilot.pause()
-        monkeypatch.setattr(app._controller, "queued_user_inputs", queued_user_inputs)
-        events = tuple(
-            EventRecord(
-                session_id="ses_plugin_input",
-                event_type="plugin_message_added",
-                payload={"message_id": item.message_id},
-                sequence=index,
-            )
-            for index, item in enumerate((harness, visible), start=1)
+        result = await client.request(
+            "POST", f"/v1/sessions/{sid}/commands/goal", argument="Ship through Goal"
         )
-
-        app._projection = TuiSessionProjection("ses_plugin_input")
-        await app._apply_runtime_event_batch(events, input_messages=by_id)
-
-        entries = app.query_one(ConversationHistory).entries
-        assert [(entry.kind, entry.text) for entry in entries] == [("user", "Ship through Goal")]
+        assert not result["is_error"]
+        history = app.query_one(ConversationHistory)
+        await wait_until(
+            lambda: history.buffer.user_turns == ("Ship through Goal",),
+            pilot,
+            description="goal command input",
+        )
+        page = await client.request("GET", f"/v1/sessions/{sid}/messages")
+        assert any(
+            m["role"] == "harness" and m["meta"].get("semantic_tag") == "goal-create"
+            for m in page["messages"]
+        )
+        assert [(e.kind, e.text) for e in history.entries if e.kind in {"user", "harness"}] == [
+            ("user", "Ship through Goal")
+        ]
 
 
 @pytest.mark.asyncio
 async def test_plugin_install_failure_uses_error_toast_without_changing_conversation(
+    window_client,
     tmp_path: Path,
 ) -> None:
-    app = OuroTuiApp(home=tmp_path, application=_application(tmp_path))
+    app = OuroTuiApp(home=tmp_path, client=await window_client(tmp_path))
 
     async with run_ready_app(app, size=(100, 34), notifications=True) as pilot:
         await pilot.pause()
@@ -95,7 +77,7 @@ async def test_plugin_install_failure_uses_error_toast_without_changing_conversa
 
         toast = app.screen.query_one("#textual-toastrack Toast")
         assert toast.has_class("-error")
-        assert "Could not install the plugin" in toast.render().plain
-        assert "plugin source does not exist" in toast.render().plain
+        assert "Could not install the plugin" in visible_label(toast)
+        assert "plugin source does not exist" in visible_label(toast)
         assert history.entries == entries_before
         assert "plugin source does not exist" not in history.rendered_text

@@ -1,163 +1,80 @@
 # OURO
 
-[![PyPI](https://img.shields.io/pypi/v/ouro-agent?color=2563eb)](https://pypi.org/project/ouro-agent/)
-[![Python 3.14+](https://img.shields.io/badge/Python-3.14%2B-3776ab)](https://www.python.org/downloads/)
-[![MIT License](https://img.shields.io/badge/License-MIT-16a34a)](https://github.com/djsaber/OURO/blob/main/LICENSE)
+OURO is a local-first AI agent for the terminal. Use it to work with files, run tools, and resume conversations across terminal windows. Use the command line for one-off requests or JSON output.
 
-**本地优先、可灵活拓展的个人智能体。**
+Sessions and settings live on your machine. The model service you choose receives the content of model requests. A workspace sets the working directory. It does not restrict file or network access. Review tool permissions and enable only plugins you trust.
 
-OURO 让你在终端中与模型协作，处理文件、调用工具、管理会话和执行持续任务。它提供全屏交互界面，也可以通过命令行完成单次任务或输出 JSON。会话与配置保存在本地，模型服务由你选择。
+[Documentation](https://github.com/djsaber/OURO/blob/main/docs/README.md) · [Releases](https://github.com/djsaber/OURO/blob/main/CHANGELOG.md) · [PyPI](https://pypi.org/project/ouro-agent/) · [Issues](https://github.com/djsaber/OURO/issues)
 
-![OURO v0.2.0 的终端交互界面](https://raw.githubusercontent.com/djsaber/OURO/v0.2.0/docs/assets/tui-welcome.png)
+## Install
 
-*OURO TUI · 可选欢迎页主题 · 尚未配置模型的状态*
-
-[使用文档](https://github.com/djsaber/OURO/blob/main/docs/README.md) · [版本记录](https://github.com/djsaber/OURO/blob/main/CHANGELOG.md) · [源码](https://github.com/djsaber/OURO) · [问题反馈](https://github.com/djsaber/OURO/issues)
-
-## 主要能力
-
-| 能力 | 你可以做什么 |
-| --- | --- |
-| 终端协作 | 在全屏 TUI 中交互，或通过 CLI 完成单次任务、输出 JSON。 |
-| 本地资料 | 读取、编辑和搜索文件，使用附件及模型支持的图片、音频或视频输入。 |
-| 持续任务 | 保存和恢复会话，通过子智能体、Goal / Plan 拆分任务、管理目标与计划。 |
-| 模型与工具 | 配置多家模型供应商、兼容接口和 MCP 服务，为任务选择合适能力。 |
-| 可组合插件 | 按需拓展工具、Skills、模型接入、智能体循环、插件协作与后台调度。 |
-| 执行控制 | 通过权限、人工审批、取消操作和运行预算控制执行，查看用量与历史。 |
-
-OURO 运行在用户信任的本地环境中。你通过工具授权、审批和扩展启用决定允许执行什么；资源访问权限由宿主系统和外部服务决定。会话工作空间用于组织任务与解析路径，OURO 不提供文件系统或网络沙盒。
-
-## 安装
-
-OURO 需要 **Python 3.14 或更高版本**。建议使用支持 Unicode 的现代终端。
-
-### 使用 uv 安装（推荐）
-
-安装 [uv](https://docs.astral.sh/uv/getting-started/installation/) 后执行：
+OURO requires Python 3.14 or later and a terminal with Unicode support. With [uv](https://docs.astral.sh/uv/getting-started/installation/), install it in an isolated environment.
 
 ```bash
 uv tool install --python 3.14 ouro-agent
 ouro --version
 ```
 
-uv 会为 OURO 创建独立环境，并按需安装所需 Python。若终端提示找不到 `ouro`，执行 `uv tool update-shell` 后重新打开终端。
-
-### 使用 pip 安装
-
-如果已经有 Python 3.14+ 环境，也可以安装到自己的虚拟环境中：
+If your shell cannot find `ouro`, run `uv tool update-shell` and reopen the terminal. To use an existing Python environment instead, install with pip.
 
 ```bash
 python -m pip install ouro-agent
 ouro --version
 ```
 
-PyPI 包名是 `ouro-agent`，安装后的命令是 `ouro`。
+## Try it offline
 
-### TUI 欢迎页主题拓展
-
-基础安装包含完整 TUI 和默认的 Still 欢迎页。通过 `themes` extra 整体安装主题扩展发行包、点阵引擎及依赖：
+Use a new data directory to test the built-in Faux provider. It returns a fixed response without an account or network request. The second command lists the saved session.
 
 ```bash
-uv tool install --python 3.14 "ouro-agent[themes]"
+ouro run --print --home ./.ouro-demo "hello"
+ouro session list --home ./.ouro-demo
 ```
 
-使用 pip 时，在 OURO 所在虚拟环境执行 `python -m pip install "ouro-agent[themes]"`。
-重启 TUI 后，在 `Ctrl+P → Theme → Welcome style` 中选择可用主题。安装拓展不会改变已有选择。
-主题扩展由兼容版本的 `ouro-tui-themes` 提供，基础包不携带扩展源码。安装及环境说明见
-[欢迎页主题指南](https://github.com/djsaber/OURO/blob/main/docs/guides/running.md#欢迎页主题)。
+## Connect a model
 
-## 第一次使用
-
-### 1. 配置模型
-
-使用真实模型需要对应供应商的账户与凭据。OURO 不附带模型权重或 API 额度；尚未配置供应商时，内置 Faux 仅提供离线演示，不是真实模型。
-
-下面以 OpenAI API 为例。先在当前终端设置自己的 API Key：
-
-**Windows PowerShell：**
-
-```powershell
-$env:OPENAI_API_KEY = "替换为你的 API Key"
-```
-
-**macOS / Linux（bash 或 zsh）：**
-
-```bash
-export OPENAI_API_KEY="替换为你的 API Key"
-```
-
-再添加供应商并设为默认：
+For an OpenAI API account, set `OPENAI_API_KEY` in the environment that runs OURO. Register a provider that reads the key from that variable and make it the default.
 
 ```bash
 ouro provider add "OpenAI" --type openai --api-key-env OPENAI_API_KEY --default
 ```
 
-以上环境变量设置只对当前终端及其子进程生效。重新打开终端后，需要重新设置，或通过系统环境变量管理保存。OURO 配置中记录的是变量名。
+Run `ouro` to open the interactive terminal. Press `Ctrl+P` for actions, `Ctrl+O` for sessions, and `F1` for help. You can choose a model, attach files, review tool calls, delegate work, schedule tasks, and inspect usage. Model access and billing depend on your provider.
 
-你也可以通过 `ouro provider templates` 查看其他内置供应商模板，或在交互界面按 `Ctrl+P`，进入 `Manage providers` 管理供应商。模型是否可用取决于你的账户权限和供应商支持范围。
-
-### 2. 启动交互界面
-
-在想要处理的工作目录中执行：
+For a single request, choose text or JSON output.
 
 ```bash
-ouro
-```
-
-输入任务即可开始。`Ctrl+P` 打开操作菜单，`/help` 查看快捷键与命令帮助。
-
-### 3. 尝试命令行任务
-
-```bash
-ouro run --print "说明当前目录的用途，并给出整理建议"
-
-ouro run --json "总结本次任务"
-
+ouro run --print "Explain the purpose of the files in this directory."
+ouro run --json "Summarize the README."
 ouro --help
 ```
 
-只想先检查安装是否正常，可以在独立数据目录运行离线演示，无需 API Key：
+## Choose where to save data
 
-```bash
-ouro run --print --home ./.ouro-demo "hello"
-```
-
-## 按需增加能力
-
-插件管理入口可通过 `ouro plugin --help` 查看。请只安装并启用你信任的插件；插件和工具可能读写文件、执行程序或连接外部服务。
-
-## 数据保存在哪里
-
-默认数据目录为用户主目录下的 `.ouro`，用于保存配置、会话及运行记录。可以用 `--home` 为不同用途选择独立目录：
+OURO uses `--home` first, then `OURO_HOME`, then `~/.ouro`. Use the same home for commands that share configuration and history.
 
 ```bash
 ouro --home ./.ouro-work
 ouro session list --home ./.ouro-work
 ```
 
-目录选择顺序为：`--home`、环境变量 `OURO_HOME`、默认的 `~/.ouro`。本地保存不代表所有处理都离线；模型请求会发送到你配置的服务。
+## Optional welcome styles
 
-升级前建议备份数据。关闭使用同一 home 的进程后，可用 `ouro-upgrade --home <path> --check` 检查、再去掉 `--check` 原地升级受支持的核心格式，详见[数据升级指南](https://github.com/djsaber/OURO/blob/main/docs/guides/data-upgrade.md)。范围外格式明确拒绝，不会自动清空原数据。
-
-## 升级
-
-使用 uv 安装：
+The base installation includes the full terminal interface and the Still welcome page. To include the animated styles and their dependencies, install the `themes` extra.
 
 ```bash
-uv tool upgrade ouro-agent
+uv tool install --python 3.14 "ouro-agent[themes]"
 ```
 
-使用 pip 安装：
+With pip, use `python -m pip install "ouro-agent[themes]"` in the same environment. Restart OURO, press `Ctrl+P`, open Theme, and select Welcome style. Installing the extension preserves your selection.
 
-```bash
-python -m pip install --upgrade ouro-agent
-```
+![OURO v0.2.0 showing an optional welcome style](https://raw.githubusercontent.com/djsaber/OURO/v0.2.0/docs/assets/tui-welcome.png)
 
-使用 pip 且需要主题拓展时，升级命令中的包名使用 `"ouro-agent[themes]"`。
+## Upgrade
 
-## 从源码运行
+Run `uv tool upgrade ouro-agent` or `python -m pip install --upgrade ouro-agent` with the installer you used. For pip installations with themes, use `"ouro-agent[themes]"` as the package name.
 
-开发环境与验证命令见[贡献指南](https://github.com/djsaber/OURO/blob/main/CONTRIBUTING.md)。从源码启动：
+## Run from source
 
 ```bash
 git clone https://github.com/djsaber/OURO.git
@@ -166,6 +83,4 @@ uv sync --frozen --all-groups
 uv run --frozen ouro
 ```
 
-## 开源协议
-
-OURO 采用 [MIT License](https://github.com/djsaber/OURO/blob/main/LICENSE)。
+OURO is available under the [MIT License](https://github.com/djsaber/OURO/blob/main/LICENSE).

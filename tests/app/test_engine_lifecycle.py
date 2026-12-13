@@ -1,0 +1,341 @@
+import asyncio
+from datetime import timedelta
+
+import pytest
+
+from ouro.bootstrap import build_engine
+from ouro.config.providers.manager import ProviderConfigManager
+from ouro.kernel.errors import ConflictError
+from ouro.kernel.ports.provider import StreamChunk
+from ouro.kernel.schedule import TaskSchedule
+from ouro.kernel.session import HistoryEdit, QueuedInput, SessionMeta, SessionUiMeta
+from ouro.kernel.task import AgentTaskTarget
+from ouro.kernel.values import now
+
+from .support import Script
+from .test_engine import EXAMPLES, call, reply
+from .test_engine_extensions import session
+
+
+@pytest.mark.asyncio
+async def test_configured_provider_endpoint_and_default_offline_route(tmp_path):
+    async with build_engine(tmp_path) as engine:
+        await session(engine, "Hello.")
+        run = await engine.serve_one()
+        assert run.status == "completed", run.error
+        engine.plugins.install(EXAMPLES / "faux-provider", "example.faux")
+        await engine.plugins.configure("example.faux", enabled=True)
+    config = ProviderConfigManager(tmp_path)
+    provider = config.create_provider(
+        display_name="Extension", provider_type="custom", protocol="example.faux/providers/faux"
+    )
+    endpoint = config.create_endpoint(provider.provider_id, model_id="offline", make_default=True)
+    config.set_default_route(provider.provider_id, endpoint.endpoint_id)
+    async with build_engine(tmp_path) as engine:
+        sid = await session(engine, "Check the configured endpoint.")
+        run = await engine.serve_one()
+        assert run.status == "completed", run.error
+        assert engine.sessions.query.list_messages(sid).messages[-1].content == "Hello from OURO."
+        header = engine.sessions.query.get_latest_request(sid).header
+        assert (header.usage.model, header.usage.provider) == ("offline", provider.provider_id)
+
+
+@pytest.mark.asyncio
+async def test_clock_wakes_for_new_task_and_records_run_result(tmp_path):
+    provider = Script(reply("Scheduled result."))
+    async with build_engine(tmp_path, providers={"default": lambda _: provider}) as engine:
+        starts = now() + timedelta(milliseconds=100)
+        task = engine.tasks.create(
+            "Scheduled",
+            TaskSchedule("custom", starts, unit="minutes"),
+            AgentTaskTarget("Inspect the project.", str(tmp_path), "default"),
+        )
+        run = await asyncio.wait_for(engine.serve_one(), 5)
+        [execution] = engine.tasks.store.list_executions(task.task_id)
+        assert execution.run_id == run.run_id and execution.status == "completed"
+        assert execution.result["text"] == "Scheduled result."
+        assert engine.tasks.store.get_task(task.task_id).active_execution_id is None
+
+
+@pytest.mark.asyncio
+async def test_disabling_mode_owner_releases_exclusivity_and_held_command_batch(tmp_path):
+    async with build_engine(tmp_path) as engine:
+        sid = engine.sessions.create(SessionMeta(), SessionUiMeta()).meta.session_id
+        await engine.plugins.command(sid, "goal", "Finish the tests.")
+        await engine.plugins.command(sid, "goal", "pause")
+        await engine.plugins.configure("goal", enabled=False)
+        assert not engine.sessions.get(sid).modes.modes
+        await engine.plugins.command(sid, "plan", "on")
+        assert [m.mode_id for m in engine.sessions.get(sid).modes.modes] == ["plan"]
+        await engine.plugins.configure("goal", enabled=True)
+        assert (await engine.plugins.command(sid, "goal", "status"))["data"]["goal"] is None
+        assert not engine.sessions.query.list_queued_inputs(sid)
+
+
+async def test_registration_invalidation_waits_for_complete_catalog(tmp_path, monkeypatch):
+    from ouro.adapters.plugins import host as catalog_module
+
+    package = tmp_path / "registration"
+    package.mkdir()
+    (package / "plugin.py").write_text(
+        "from ouro.sdk.plugins import PluginRegistration\n"
+        "def register(ctx):\n"
+        "    ctx.invalidate_tools()\n"
+        "    return PluginRegistration()\n",
+        encoding="utf8",
+    )
+    async with build_engine(tmp_path) as engine:
+        engine.plugins.install(package, "registration")
+        await engine.plugins.configure("registration", enabled=True)
+    assemblies = []
+    construct = catalog_module.Catalog
+
+    def observe(host, packages):
+        assemblies.append(tuple(packages))
+        return construct(host, packages)
+
+    engine = build_engine(tmp_path)
+    monkeypatch.setattr(catalog_module, "Catalog", observe)
+    async with engine:
+        assert len(assemblies) == 1 and "registration" in assemblies[0]
+
+
+async def test_child_interrupt_accepts_concurrent_completion(tmp_path, monkeypatch):
+    from ouro.kernel.errors import ConflictError
+
+    from .test_engine import call
+    from .test_engine_extensions import measured
+
+    script = Script(
+        measured(
+            call("SpawnAgent", {"agent_id": "general", "execution_mode": "sync", "task": "Child"})
+        ),
+        reply("Child done"),
+    )
+    async with build_engine(tmp_path, providers={"default": lambda _: script}) as engine:
+        parent = await session(engine, "Dispatch")
+        await engine.serve_one()
+        [link] = engine.agents.relations.list_delegations(parent)
+        sid = link.child_session_id
+        from ouro.app.sessions.inputs import input_message
+        from ouro.kernel.run import RunRecord
+
+        [item] = engine.sessions.query.list_queued_inputs(sid)
+        run = engine.sessions.ledger.start_run(
+            sid,
+            RunRecord(sid, 0, run_id=item.input_id),
+            consumed_input_ids=(item.input_id,),
+            messages=(input_message(item),),
+        )
+
+        def finish_first(*args, **kwargs):
+            engine.sessions.ledger.finish_run(sid, run.transition("completed"), messages=())
+            raise ConflictError("Run already finished")
+
+        monkeypatch.setattr(engine.sessions.ledger, "commit_turn_step", finish_first)
+        engine.agents.interrupt(parent, link.delegation_id)
+        assert engine.sessions.query.get_run(sid, run.run_id).status == "completed"
+
+
+async def test_continue_reuses_failed_run_and_budget_after_reopening(tmp_path):
+    class Interrupted:
+        async def stream(self, request):
+            yield StreamChunk("text_delta", "Part")
+            raise OSError("transport interrupted")
+
+    async with build_engine(tmp_path, providers={"default": lambda _: Interrupted()}) as engine:
+        sid = await session(engine, "Original input.")
+        first = await engine.serve_one()
+        assert first is not None and first.termination_reason == "failed"
+        rounds = first.checkpoint["rounds"]
+    provider = Script(reply("Finished."))
+    async with build_engine(tmp_path, providers={"default": lambda _: provider}) as engine:
+        resumed = await engine.continue_session(sid)
+        assert resumed.status == "completed", resumed.error
+        assert resumed.run_id == first.run_id and resumed.budget == first.budget
+        assert resumed.checkpoint["rounds"] == rounds + 1
+        assert [(m.role, m.text) for m in engine.sessions.query.list_messages(sid).messages] == [
+            ("user", "Original input."),
+            ("assistant", "Part"),
+            ("assistant", "Finished."),
+        ]
+        with pytest.raises(ConflictError, match="completed"):
+            await engine.continue_session(sid)
+
+
+async def test_continue_consumes_pending_input_and_respects_exact_history_cut(tmp_path):
+    provider = Script(reply("First response."), reply("Recomputed response."))
+    async with build_engine(tmp_path, providers={"default": lambda _: provider}) as engine:
+        empty = engine.sessions.create(SessionMeta(), SessionUiMeta()).meta.session_id
+        with pytest.raises(ConflictError, match="No retained input"):
+            await engine.continue_session(empty)
+        sid = await session(engine, "Retain this input.")
+        first = await engine.continue_session(sid)
+        [original, answer] = engine.sessions.query.list_messages(sid).messages
+        engine.sessions.truncate(sid, answer.message_id, answer.message_id)
+        second = await engine.continue_session(sid)
+        assert second.status == "completed" and second.run_id != first.run_id
+        assert second.history_epoch == first.history_epoch + 1
+        [retained, replacement] = engine.sessions.query.list_messages(sid).messages
+        assert retained == original and replacement.text == "Recomputed response."
+        engine.sessions.truncate(sid, retained.message_id, replacement.message_id)
+        with pytest.raises(ConflictError, match="No retained input"):
+            await engine.continue_session(sid)
+
+
+@pytest.mark.parametrize("explicit_continue", [False, True])
+async def test_undo_defers_the_retained_queue_across_restart(tmp_path, explicit_continue):
+    providers = {"default": lambda _: Script(reply("Done."))}
+    async with build_engine(tmp_path, providers=providers) as engine:
+        sid = await session(engine, "First.")
+        await engine.serve_one()
+        [prompt, response] = engine.sessions.query.list_messages(sid).messages
+        waiting = QueuedInput({"text": "Retained."})
+        await engine.sessions.enqueue(sid, waiting)
+        engine.sessions.truncate(sid, response.message_id, response.message_id)
+        assert await engine.serve_one() is None
+        assert engine.sessions.query.input_receipt(sid, waiting.input_id).status == "pending"
+    async with build_engine(tmp_path, providers=providers) as engine:
+        assert not engine.runs.scheduler.pending
+        assert engine.sessions.get(sid).state.queue_paused
+        if explicit_continue:
+            run = await engine.continue_session(sid)
+            expected = "Retained."
+        else:
+            replacement = QueuedInput({"text": "Replacement."})
+            await engine.sessions.enqueue(
+                sid, replacement, edit=HistoryEdit(prompt.message_id, 1, 1)
+            )
+            assert engine.sessions.query.list_queued_inputs(sid)[0].input_id == replacement.input_id
+            run = await engine.serve_one()
+            expected = "Replacement."
+        assert run.status == "completed", run.error
+        history = engine.sessions.query.list_messages(sid).messages
+        assert (
+            next(m.text for m in history if m.run_id == run.run_id and m.role == "user") == expected
+        )
+        assert not engine.sessions.get(sid).state.queue_paused
+
+
+async def test_scheduled_approval_survives_restart_with_one_execution(tmp_path):
+    target = tmp_path / "restart.txt"
+    script = Script(
+        [
+            call("Write", {"path": str(target), "content": "Approved after restart."}),
+            StreamChunk("done"),
+        ],
+        reply("Written."),
+    )
+    providers = {"default": lambda _: script}
+    due = now().replace(minute=0, second=0, microsecond=0)
+    async with build_engine(tmp_path, providers=providers) as engine:
+        task = engine.tasks.create(
+            "Scheduled report",
+            TaskSchedule("hourly", due),
+            AgentTaskTarget(
+                "Publish the report.", str(tmp_path), "default", approval_mode="approval"
+            ),
+            at=due,
+        )
+        assert engine.tasks.dispatch_due(due) == 1
+        run = await engine.serve_one()
+        assert run.suspend_reason == "approval"
+        [claimed] = engine.tasks.store.list_executions(task.task_id)
+        assert claimed.status == "paused" and claimed.awaiting_approval
+        assert claimed.run_id == run.run_id
+    async with build_engine(tmp_path, providers=providers) as engine:
+        assert engine.tasks.dispatch_due(due) == 0
+        assert not target.exists()
+        sid, rid = claimed.session_id, claimed.run_id
+        node = engine.sessions.get(sid)
+        assert node.meta.namespace == "task" and node.ui.title == "Scheduled report"
+        assert (node.meta.workspace, node.meta.approval_mode, node.meta.model_route) == (
+            str(tmp_path),
+            "approval",
+            "default",
+        )
+        [waiting] = engine.sessions.query.get_active_tool_batch(sid, rid).calls
+        assert waiting.status == "waiting_approval"
+        completed = await engine.answer_call(
+            sid, rid, waiting.batch_id, waiting.tool_call_id, waiting.attempt, {"approved": True}
+        )
+        assert completed.status == "completed" and completed.run_id == rid
+        assert target.read_text(encoding="utf8") == "Approved after restart."
+        [entry] = engine.tasks.store.list_executions(task.task_id)
+        assert entry.execution_id == claimed.execution_id and entry.status == "completed"
+        assert entry.result["text"] == "Written."
+
+
+async def test_shared_root_budget_stops_the_second_queued_child_before_its_request(tmp_path):
+    from contextlib import closing
+
+    from .test_engine_extensions import measured
+
+    script = Script(
+        measured(StreamChunk("text_delta", "Parent.")),
+        measured(StreamChunk("text_delta", "First result.")),
+    )
+    async with build_engine(tmp_path, providers={"default": lambda _: script}) as engine:
+        engine.settings.update({"run_budget": {"max_input_tokens": 4}})
+        sid = await session(engine, "Coordinate the children.")
+        parent = await engine.serve_one()
+        with closing(engine.plugins.host.snapshot()) as catalog:
+            first, second = [
+                engine.agents.spawn_host(
+                    sid,
+                    parent.run_id,
+                    identity,
+                    {"agent_id": "general", "task": identity, "execution_mode": "async"},
+                    catalog.tools,
+                )
+                for identity in ("First", "Second")
+            ]
+        assert (await engine.serve_one()).status == "completed"
+        paused = await engine.serve_one()
+        assert paused.run_id == second.delegation_id
+        assert paused.termination_reason == "paused" and "budget" in paused.error
+        assert (
+            engine.sessions.query.get_run(first.child_session_id, first.delegation_id).status
+            == "completed"
+        )
+        measured_use = engine.agents.usage.tree_consumption(parent.run_id, tokens=True)
+        assert measured_use.rounds == 2 and measured_use.input_tokens == 4
+        assert measured_use.usage_known and len(script.requests) == 2
+
+
+async def test_single_worker_advances_sync_child_question_without_unparking_parent(tmp_path):
+    question = {
+        "id": "scope",
+        "header": "Scope",
+        "question": "Which scope?",
+        "options": [{"label": name, "description": name} for name in ("Local", "Global")],
+    }
+    script = Script(
+        [
+            call(
+                "SpawnAgent",
+                {"agent_id": "general", "execution_mode": "sync", "task": "Check scope."},
+            ),
+            StreamChunk("done"),
+        ],
+        [call("AskUser", {"questions": [question]}), StreamChunk("done")],
+        reply("Local scope."),
+        reply("Parent done."),
+    )
+    async with build_engine(tmp_path, providers={"default": lambda _: script}) as engine:
+        sid = await session(engine, "Delegate a question.", approval_mode="auto")
+        engine.start_workers(1)
+        async with asyncio.timeout(5):
+            with engine.events.subscribe(sid, {}, include_deltas=False) as updates:
+                while not (pending := engine.agents.interactions(sid)):
+                    await updates.get()
+        [interaction] = pending
+        parent = engine.sessions.query.get_run(sid)
+        assert parent.suspend_reason == "child_wait" and interaction.call.status == "waiting_user"
+        child = await engine.resolve_interaction(
+            sid, interaction, {"kind": "answer", "value": {"answers": {"scope": ["Local"]}}}
+        )
+        assert child.status == "completed"
+        assert engine.sessions.query.get_run(sid, parent.run_id).status == "completed"
+        assert not engine.agents.interactions(sid)
+        assert len(script.requests) == 4

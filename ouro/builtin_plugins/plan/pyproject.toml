@@ -1,0 +1,8 @@
+[project]
+name = "plan"
+version = "1.0.0"
+description = "Plans work with the user and requests approval before execution."
+authors = [{ name = "ouro" }]
+
+[tool.ouro]
+display-name = "Plan"

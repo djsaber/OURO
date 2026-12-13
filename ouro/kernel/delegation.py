@@ -1,0 +1,186 @@
+import re
+from dataclasses import asdict, dataclass, field
+from fnmatch import fnmatchcase
+from typing import Literal, NotRequired, TypedDict
+
+from .run import RunBudget
+from .session import ApprovalMode, InteractionMode
+from .tool import ToolDefinition
+from .values import JsonObject, new_id
+
+ExecutionMode = Literal["sync", "async"]
+ToolSelectionMode = Literal["all", "selected"]
+
+
+AGENT_CONTROL_TOOL_NAMES = frozenset({"SpawnAgent", "SendAgentMessage", "InterruptAgent"})
+
+
+@dataclass(frozen=True, slots=True)
+class ToolSelection:
+    mode: ToolSelectionMode = "all"
+    names: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        names = tuple(n.strip() for n in self.names)
+        if any(not n for n in names) or len(set(names)) != len(names):
+            raise ValueError("selected tool names must be nonempty and unique")
+        if self.mode == "all" and names:
+            raise ValueError("all tool selection cannot contain explicit names")
+        object.__setattr__(self, "names", names)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class AgentProfileContent:
+    name: str
+    description: str
+    system_prompt: str = ""
+    tool_selection: ToolSelection = field(default_factory=ToolSelection)
+    model: str | None = None
+
+    def __post_init__(self) -> None:
+        if not 1 <= len(self.name) <= 80:
+            raise ValueError("Name must contain between 1 and 80 characters")
+        if not 1 <= len(self.description) <= 500:
+            raise ValueError("Description must contain between 1 and 500 characters")
+        if len(self.system_prompt) > 20000:
+            raise ValueError("Instructions must contain at most 20000 characters")
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class AgentProfile(AgentProfileContent):
+    agent_id: str
+    default_budget: RunBudget = field(default_factory=RunBudget)
+
+    def __post_init__(self) -> None:
+        super(AgentProfile, self).__post_init__()
+        if not re.fullmatch(r"[a-z][a-z0-9_.-]{0,63}", self.agent_id):
+            raise ValueError("agent_id must be a lowercase stable identifier")
+
+    def snapshot(self) -> AgentDefinition:
+        return {
+            "agent_id": self.agent_id,
+            "name": self.name,
+            "description": self.description,
+            "system_prompt": self.system_prompt,
+            "tool_selection": {
+                "mode": self.tool_selection.mode,
+                "names": list(self.tool_selection.names),
+            },
+            "model": self.model,
+            "default_budget": asdict(self.default_budget),
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class SpawnPolicy:
+    allowed_agent_id_patterns: tuple[str, ...] = ("*",)
+    allowed_model_patterns: tuple[str, ...] = ("*",)
+    allowed_execution_modes: tuple[ExecutionMode, ...] = ("sync", "async")
+    allow_write: bool = True
+    allow_mcp: bool = True
+
+    def __post_init__(self) -> None:
+        for key in ("allowed_agent_id_patterns", "allowed_model_patterns"):
+            values = tuple(v.strip() for v in getattr(self, key))
+            if not values or not all(values):
+                raise ValueError("spawn policy patterns must not be empty")
+            if len(set(values)) != len(values):
+                raise ValueError("spawn policy patterns must be unique")
+            object.__setattr__(self, key, values)
+        modes = self.allowed_execution_modes
+        if not modes or len(set(modes)) != len(modes):
+            raise ValueError("spawn policy execution modes must be nonempty and unique")
+
+    @property
+    def default_execution_mode(self) -> ExecutionMode:
+        return "async" if "async" in self.allowed_execution_modes else "sync"
+
+    def allows_agent(self, agent: str) -> bool:
+        return any(fnmatchcase(agent, p) for p in self.allowed_agent_id_patterns)
+
+    def allows_model(self, model: str | None) -> bool:
+        return model is None or any(fnmatchcase(model, p) for p in self.allowed_model_patterns)
+
+    def allows_tool(self, effect: str, source: str) -> bool:
+        return (self.allow_write or effect == "read_only") and (self.allow_mcp or source != "mcp")
+
+    def permits(self, agent: str, model: str, mode: str) -> bool:
+        return (
+            mode in self.allowed_execution_modes
+            and self.allows_agent(agent)
+            and self.allows_model(model)
+        )
+
+
+class AgentDefinition(TypedDict):
+    agent_id: str
+    name: str
+    description: str
+    system_prompt: NotRequired[str]
+    model: NotRequired[str | None]
+    tool_selection: NotRequired[JsonObject]
+    default_budget: NotRequired[JsonObject]
+
+
+@dataclass(frozen=True, slots=True)
+class DelegatedAuthority:
+    workspace: str | None = None
+    model: str | None = None
+    approval_mode: ApprovalMode = "inherit"
+    interaction_mode: InteractionMode = "interactive"
+    effective_tools: tuple[JsonObject, ...] = ()
+    constraints: JsonObject = field(default_factory=dict)
+
+    @staticmethod
+    def matches(grant: JsonObject, tool: ToolDefinition) -> bool:
+        return (
+            grant["name"] == tool.name
+            and grant["identity"] == (tool.identity or tool.name)
+            and grant["effect"] == tool.effect
+            and grant.get("source") == tool.source
+        )
+
+    def permission(self, tool: ToolDefinition) -> Literal["auto", "approval", "deny"]:
+        for grant in self.effective_tools:
+            if self.matches(grant, tool):
+                if grant["permission"] == "auto":
+                    return "auto"
+                if grant["permission"] == "approval":
+                    return "approval"
+        return "deny"
+
+
+@dataclass(frozen=True, slots=True)
+class DelegationRecord:
+    root_session_id: str
+    parent_session_id: str
+    parent_run_id: str
+    idempotency_key: str
+    task: str
+    definition: AgentDefinition
+    delegation_id: str = field(default_factory=new_id)
+    execution_mode: Literal["sync", "async"] = "sync"
+    budget: RunBudget | None = None
+    child_session_id: str | None = None
+    status: Literal["requested", "running", "completed", "failed", "cancelled"] = "requested"
+    result: JsonObject | None = None
+    revision: int = 0
+    authority: DelegatedAuthority = field(default_factory=DelegatedAuthority)
+    parent_batch_id: str | None = None
+    parent_tool_call_id: str | None = None
+    closed: bool = False
+
+    def request_identity(self) -> tuple[object, ...]:
+        return (
+            self.root_session_id,
+            self.parent_session_id,
+            self.parent_run_id,
+            self.idempotency_key,
+            self.task,
+            self.definition,
+            self.execution_mode,
+            self.budget,
+            self.authority,
+            self.parent_batch_id,
+            self.parent_tool_call_id,
+        )

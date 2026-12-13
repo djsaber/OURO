@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 import pytest
 from rich.cells import cell_len
 from rich.console import Console
@@ -10,12 +8,11 @@ from textual.document._document import Document
 from textual.expand_tabs import expand_text_tabs_from_widths
 from textual.geometry import Offset
 
-from ouro.tui.conversation.history_rendering import AssistantTailLines, _MessageContent
-from ouro.tui.markdown import assistant_markdown
-from ouro.tui.text_inputs import TuiTextArea
-from ouro.tui.text_wrapping import ProseText, wrap_offsets, wrap_plain_lines
-from ouro.tui.theme import DEFAULT_TUI_THEME
-from ouro.tui.wrapped_document import ProseDocument
+from ouro.tui.terminal.presentation import assistant_markdown
+from ouro.tui.terminal.theme import DEFAULT_TUI_THEME
+from ouro.tui.terminal.wrapping import ProseDocument, ProseText, wrap_offsets, wrap_plain_lines
+from ouro.tui.ui.inputs import TuiTextArea
+from ouro.tui.workspace.conversation.renderer import AssistantTailLines, _MessageContent
 from tests.tui.helpers import resize_terminal
 
 _CHINESE = "资质审核结果中触发的规则其实是模块内部的"
@@ -209,7 +206,7 @@ async def test_streaming_and_completed_prose_use_the_same_rows(source: str) -> N
 
 
 def test_document_edit_rewraps_only_changed_source_lines(monkeypatch: pytest.MonkeyPatch) -> None:
-    import ouro.tui.wrapped_document as document_adapter
+    import ouro.tui.terminal.wrapping as document_adapter
 
     document = Document("\n".join([_CHINESE] * 100))
     wrapped = ProseDocument(document, 12)
@@ -238,7 +235,7 @@ def test_document_reflows_a_reversed_multiline_selection() -> None:
 
 
 def test_native_fast_paths_do_not_segment_prose(monkeypatch: pytest.MonkeyPatch) -> None:
-    import ouro.tui.text_wrapping as wrapping
+    import ouro.tui.terminal.wrapping as wrapping
 
     def reject_segmentation(source: str) -> list[str]:
         raise AssertionError("native and already-fitting paths must not segment text")
@@ -258,7 +255,7 @@ def test_native_fast_paths_do_not_segment_prose(monkeypatch: pytest.MonkeyPatch)
 async def test_streaming_wrap_work_is_bounded_by_new_text_and_pending_row(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import ouro.tui.text_wrapping as wrapping
+    import ouro.tui.terminal.wrapping as wrapping
 
     app = _WrappingApp()
     fragment = "中文混排 scope "

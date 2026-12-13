@@ -1,0 +1,214 @@
+"""Package administration and atomic session commands."""
+
+from contextlib import closing
+from functools import partial
+from pathlib import Path
+from typing import Protocol
+
+from ouro.app.events import EventBus
+from ouro.app.execution.engine import RunEngine
+from ouro.app.extensions import SessionMode
+from ouro.kernel.ports.extensions import ExtensionHostPort, StandaloneCommandSpec
+from ouro.kernel.ports.storage import SessionLedgerPort, SessionQueryPort, UsageLedgerPort
+from ouro.kernel.session import (
+    CommandInputs,
+    QueuedInput,
+    SessionCatalogIssue,
+    SessionListQuery,
+    SessionModeState,
+)
+from ouro.kernel.values import JsonObject, new_id
+
+from .generation import generate
+
+
+class PackageAdmin(ExtensionHostPort, Protocol):
+    @property
+    def startup_diagnostics(self) -> tuple[JsonObject, ...]: ...
+    def installed(self) -> list[JsonObject]: ...
+    def configuration(self, owner: str) -> JsonObject: ...
+    def preview(
+        self, owner: str, config: JsonObject, credentials: JsonObject, revision: str | None = None
+    ) -> JsonObject: ...
+    async def update(self, owner: str, path: Path) -> None: ...
+    async def restart(self, owner: str) -> None: ...
+    async def collect(self) -> list[str]: ...
+    async def publish_source(
+        self,
+        source: str,
+        owner: str | None,
+        ref: str | None,
+        subdirectory: str | None,
+        *,
+        update: bool,
+        preview: bool,
+    ) -> JsonObject: ...
+    async def remove(self, owner: str) -> None: ...
+    def install(self, path: Path, owner: str) -> None: ...
+    async def configure(
+        self,
+        owner: str,
+        *,
+        enabled: bool | None = None,
+        config: JsonObject | None = None,
+        expected_revision: str | None = None,
+        credentials: JsonObject | None = None,
+    ) -> bool: ...
+
+
+class Plugins:
+    def __init__(
+        self,
+        host: PackageAdmin,
+        ledger: SessionLedgerPort,
+        query: SessionQueryPort,
+        runs: RunEngine,
+        events: EventBus,
+        usage: UsageLedgerPort,
+    ) -> None:
+        self.host = host
+        self.ledger = ledger
+        self.query = query
+        self.runs = runs
+        self.events = events
+        self.usage = usage
+
+    def install(self, path: Path, owner: str) -> None:
+        self.host.install(path, owner)
+
+    def installed(self) -> list[JsonObject]:
+        return self.host.installed()
+
+    async def configure(
+        self,
+        owner: str,
+        *,
+        enabled: bool | None = None,
+        config: JsonObject | None = None,
+        expected_revision: str | None = None,
+        credentials: JsonObject | None = None,
+    ) -> bool:
+        changed = await self.host.configure(
+            owner,
+            enabled=enabled,
+            config=config,
+            expected_revision=expected_revision,
+            credentials=credentials,
+        )
+        if changed and enabled is False:
+            self.release_disabled({owner})
+        return changed
+
+    async def remove(self, owner: str) -> None:
+        await self.host.remove(owner)
+        self.release_disabled({owner})
+
+    def release_disabled(self, owners: set[str]) -> None:
+        if not owners:
+            return
+        for archived in (False, True):
+            offset = 0
+            while rows := self.query.list_sessions(
+                SessionListQuery(archived=archived, offset=offset)
+            ):
+                for row in rows:
+                    if isinstance(row, SessionCatalogIssue):
+                        continue
+                    session = self.query.get_session(row.session_id)
+                    for owner in {m.owner_id for m in session.modes.modes} & owners:
+                        modes, aborted = SessionMode.release_owner(
+                            self.ledger, self.query, session, owner
+                        )
+                        self._publish_modes(row.session_id, modes, aborted)
+                        session = self.query.get_session(row.session_id)
+                        if self.query.list_queued_inputs(row.session_id):
+                            self.runs.scheduler.wake(row.session_id)
+                offset += len(rows)
+
+    def _publish_modes(self, session_id: str, modes: SessionModeState, aborted: str | None) -> None:
+        with self.events.session(session_id) as channel:
+            if aborted:
+                channel.run_id = None
+                channel.set_state(
+                    {"status": "idle", "active_run_id": None, "reason": None, "tools": []}
+                )
+            channel.publish("modes", {"active": [m.mode_id for m in modes.modes]})
+
+    def commands(self) -> list[JsonObject]:
+        with closing(self.host.snapshot()) as snapshot:
+            return [
+                {
+                    "name": cmd.name,
+                    "plugin_id": cmd.owner_id,
+                    "command_id": f"{cmd.owner_id}:{cmd.name}",
+                    "description": cmd.description,
+                    "usage": cmd.usage,
+                    "argument_options": [{"value": v, "description": d} for v, d in cmd.options],
+                    "requires_session": not isinstance(cmd, StandaloneCommandSpec),
+                }
+                for cmd in snapshot.commands.values()
+            ]
+
+    async def command(
+        self, session_id: str | None, name: str, argument: str = "", *, workspace: str | None = None
+    ) -> JsonObject:
+        with closing(self.host.snapshot()) as snapshot:
+            command = snapshot.commands[name.removeprefix("/")]
+            if isinstance(command, StandaloneCommandSpec):
+                request = partial(generate, snapshot, self.usage, command.owner_id)
+                if session_id is not None:
+                    workspace = self.query.get_session(session_id).meta.workspace
+                return await command.invoke(request, workspace, argument)
+            if session_id is None:
+                raise ValueError("The command requires a session")
+            session = self.query.get_session(session_id)
+            result = await command.invoke(session, argument)
+            if result.get("is_error"):
+                return result
+            edits = SessionMode.edits(snapshot, session, command.owner_id, result.get("edits"))
+            scope = f"{command.owner_id}/{command.name}"
+            group = new_id()
+            queued = []
+            inputs = result.get("inputs")
+            for item in inputs if isinstance(inputs, (tuple, list)) else ():
+                if isinstance(item, dict):
+                    queued.append(
+                        QueuedInput(
+                            {
+                                "text": item["text"],
+                                "role": item["role"],
+                                "semantic_tag": item.get("tag"),
+                                "session_input_batch_id": group,
+                                "command_scope": scope,
+                                **(
+                                    {"driver_id": item["driver_id"]}
+                                    if item.get("driver_id")
+                                    else {}
+                                ),
+                            },
+                            source="plugin",
+                            mode="steer" if item.get("mode") == "steer" else "follow_up",
+                            history_epoch=session.state.history_epoch,
+                        )
+                    )
+            action = result.get("run_action")
+            if edits or queued:
+                group_action = CommandInputs(
+                    scope,
+                    "hold"
+                    if action == "stop"
+                    else "resume"
+                    if action == "continue" and not queued
+                    else "supersede",
+                )
+                modes, aborted = SessionMode.commit(
+                    self.ledger, self.query, session, edits, tuple(queued), group_action
+                )
+                self._publish_modes(session_id, modes, aborted)
+        if action == "stop" and session.state.active_run_id:
+            await self.runs.abort(session_id, session.state.active_run_id)
+        if action == "continue" and not self.query.list_queued_inputs(session_id):
+            self.runs.schedule_continuation(session_id)
+        if queued or action == "continue":
+            self.runs.scheduler.wake(session_id)
+        return result | {"input_ids": [item.input_id for item in queued]}

@@ -1,0 +1,7 @@
+[project]
+name = "dev.ouro.examples.dynamic_records"
+version = "0.1.0"
+authors = [{ name = "ouro" }]
+
+[tool.ouro]
+display-name = "Dynamic Records"

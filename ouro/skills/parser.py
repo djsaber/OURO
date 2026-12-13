@@ -5,7 +5,7 @@ from pathlib import Path
 
 import yaml
 
-from ouro.core.input_content import SkillPackageId
+from ouro.kernel.skill import SkillPackageId
 from ouro.skills.models import (
     PluginSkillOwner,
     SkillDiagnostic,

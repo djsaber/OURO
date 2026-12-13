@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import copy
 import json
+from dataclasses import asdict
 
 import pytest
 
-from ouro.plugins.configuration.schema import ConfigurationSchema, ConfigurationSchemaError
+from ouro.adapters.plugins.schema import ConfigurationSchema, ConfigurationSchemaError
 
 
 def test_normalization_materializes_defaults_without_overwriting_explicit_values() -> None:
@@ -261,7 +262,7 @@ def test_errors_locate_missing_fields_and_union_children_without_echoing_input()
     union = next(issue for issue in issues if issue.code == "oneOf")
     assert union.path == "/values/choice"
     assert union.children
-    assert "EXAMPLE_PRIVATE_VALUE" not in json.dumps([issue.model_dump() for issue in issues])
+    assert "EXAMPLE_PRIVATE_VALUE" not in json.dumps([asdict(issue) for issue in issues])
 
 
 @pytest.mark.parametrize("value", [{"x": float("nan")}, {1: "x"}, {"x": (1, 2)}, []])

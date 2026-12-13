@@ -3,11 +3,10 @@ from __future__ import annotations
 import math
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from typing import Any, NotRequired, TypedDict
+from typing import Any, TypedDict
 
 from ouro.auth.request_auth import RequestAuthenticator
 from ouro.config.credentials import CredentialRef, CredentialResolver
-from ouro.config.provider_headers import ProviderHeaderValue
 from ouro.config.provider_models import (
     ProviderProtocol,
     ProviderRuntimeOptions,
@@ -21,17 +20,17 @@ from ouro.config.provider_models import (
 )
 from ouro.config.providers.runtime import validate_runtime_auth
 from ouro.config.reasoning import EndpointReasoningConfig
-from ouro.core.adapter import RuntimeAdapter
-from ouro.core.billing import BillingMode
-from ouro.core.errors import ConfigError
-from ouro.core.provider import ModelMetadata, Provider, ProviderRetryPolicy
-from ouro.core.reasoning import ReasoningRequest
+from ouro.kernel.errors import ConfigError
+from ouro.kernel.reasoning import ReasoningRequest
+from ouro.kernel.usage import BillingMode
 from ouro.providers.anthropic_messages.adapter import AnthropicMessagesProvider
 from ouro.providers.authentication import ProviderRequestPolicy
 from ouro.providers.faux import FauxProvider
+from ouro.providers.http_provider import HTTPConnection
 from ouro.providers.openai_chat_completions.adapter import OpenAIChatCompletionsProvider
 from ouro.providers.openai_responses.adapter import OpenAIResponsesProvider
 from ouro.providers.reasoning import ReasoningPayloadEncoder
+from ouro.serialization.provider import ModelMetadata, Provider, RuntimeAdapter
 
 
 @dataclass(frozen=True)
@@ -141,39 +140,34 @@ def _build_faux(context: ProviderBuildContext) -> RuntimeAdapter:
 
 
 class _HTTPOptions(TypedDict):
-    base_url: str
-    api_path: NotRequired[str]
+    connection: HTTPConnection
     api_key: str | None
     authenticator: RequestAuthenticator | None
     request_policy: ProviderRequestPolicy | None
-    provider_id: str
-    timeout: float
-    headers: Mapping[str, ProviderHeaderValue] | None
     request_options: Mapping[str, Any] | None
     reasoning_encoder: ReasoningPayloadEncoder
-    retry_policy: ProviderRetryPolicy | None
 
 
 def _http_options(context: ProviderBuildContext) -> _HTTPOptions:
     options = context.options
     assert context.base_url is not None
-    kwargs = _HTTPOptions(
-        base_url=context.base_url,
+    return _HTTPOptions(
+        connection=HTTPConnection(
+            context.base_url,
+            api_path=options.api_path or None,
+            provider_id=context.provider_id,
+            timeout=context.timeout,
+            headers=options.headers,
+            retry_policy=options.retry_policy,
+        ),
         api_key=context.api_key,
         authenticator=context.authenticator,
         request_policy=context.request_policy,
-        provider_id=context.provider_id,
-        timeout=context.timeout,
-        headers=options.headers,
         request_options=options.extra,
         reasoning_encoder=ReasoningPayloadEncoder(
             options.reasoning.profile if options.reasoning else None
         ),
-        retry_policy=options.retry_policy,
     )
-    if options.api_path:
-        kwargs["api_path"] = options.api_path
-    return kwargs
 
 
 def _build_openai_chat_completions(context: ProviderBuildContext) -> RuntimeAdapter:

@@ -1,54 +1,47 @@
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
 from pathlib import Path
-from types import SimpleNamespace
-from typing import cast
 
 import pytest
 from ui_workbench_plugin.files import WorkbenchError, publish_bundle, read_limited, workspace_file
-from ui_workbench_plugin.plugin import create_plugin
+from ui_workbench_plugin.plugin import register
 from ui_workbench_plugin.settings import Settings
 
-from ouro.sdk.plugins import v8 as sdk
+from ouro.sdk import plugins as sdk
 
 _ROOT = Path(__file__).resolve().parents[1]
 
 
-def _context(tmp_path, *, configuration=None, permissions=frozenset(), credentials=None):
-    return cast(
-        sdk.PluginContext,
-        SimpleNamespace(
-            configuration=configuration or {},
-            identity=SimpleNamespace(version="0.1.0"),
-            artifact_root=str(tmp_path / "artifacts"),
-            permissions=permissions,
-            credentials=credentials,
-        ),
+def _context(tmp_path):
+    return sdk.PluginContext(
+        "dev.ouro.examples.ui_workbench", _ROOT, tmp_path, {}, lambda: None, lambda _: ""
     )
 
 
+def _session():
+    return sdk.Session("s", "primary", None, {}, "interactive", None, lambda _: None, {})
+
+
+async def no_model(*args):
+    pytest.fail("The workbench command must use local files")
+
+
 async def test_declared_contributions_and_default_capabilities(tmp_path):
-    manifest = json.loads((_ROOT / ".ouro-plugin/plugin.json").read_text(encoding="utf-8"))
-    plugin = create_plugin(_context(tmp_path))
-    contributions = await plugin.prepare()
-    await plugin.start()
-    commands = {command.id: command for command in contributions.commands}
-    tools = {tool.id: tool for tool in contributions.tools}
-    assert commands.keys() == {info["id"] for info in manifest["contributes"]["commands"]}
-    assert tools.keys() == {info["id"] for info in manifest["contributes"]["tools"]}
-    for info in manifest["contributes"]["tools"]:
-        tool = tools[info["id"]]
-        assert tool.exposed_name == info["exposed_name"]
-        assert tool.description == info["description"]
-        assert tool.permission_mode == info["permission_mode"]
-        assert tool.batch_behavior == info.get("batch_behavior", "compatible")
-        assert tool.effect == info["effect"]
-    status = commands["status"].handler(sdk.CommandCall("status"))
-    assert isinstance(status, sdk.CommandOutput)
+    capabilities = register(_context(tmp_path)).capabilities
+    commands = {c.name: c for c in capabilities.commands}
+    tools = {t.name.removeprefix("ui_workbench__"): t for t in capabilities.tools}
+    assert commands.keys() == {"status", "compare", "explore", "review"}
+    assert tools.keys() == {"status", "compare", "capture", "media", "image"}
+    assert [s.name for s in capabilities.skills] == ["ui-workbench"]
+    for name, tool in tools.items():
+        assert tool.description and tool.name == f"ui_workbench__{name}"
+        assert tool.permission == ("auto" if name == "status" else "approval")
+        assert tool.effect == ("read_only" if name == "status" else "state_changing")
+        assert tool.exclusive == (name == "capture")
+    status = await commands["status"].invoke(sdk.CommandContext(None, no_model), "")
     assert status.data == {
-        "version": manifest["version"],
+        "version": "0.1.0",
         "bundled_skill": "ui-workbench",
         "comparison_available": True,
         "capture_configured": False,
@@ -56,29 +49,26 @@ async def test_declared_contributions_and_default_capabilities(tmp_path):
         "image_api_configured": False,
     }
     assert not (tmp_path / "artifacts").exists()
-    await plugin.stop("disable", datetime.now(UTC))
-    await plugin.stop("shutdown", datetime.now(UTC))
 
 
 async def test_workflow_commands_keep_user_brief_separate_from_plugin_instructions(tmp_path):
-    contribution = await create_plugin(_context(tmp_path)).prepare()
-    commands = {command.id: command.handler for command in contribution.commands}
+    contribution = register(_context(tmp_path)).capabilities
+    commands = {command.name: command.invoke for command in contribution.commands}
     brief = "A keyboard-friendly archive"
-    result = commands["explore"](sdk.CommandCall("explore", argument=brief))
-    assert isinstance(result, sdk.CommandOutput)
-    (batch,) = result.session_input_batches
-    instructions, user_input = batch.inputs
+    result = await commands["explore"](_session(), brief)
+    assert isinstance(result, sdk.Result)
+    instructions, user_input = result.inputs
     assert instructions.role == "harness"
-    assert instructions.semantic_tag == "ui-workbench"
-    assert brief not in instructions.prompt
+    assert instructions.tag == "ui-workbench"
+    assert brief not in instructions.text
     assert user_input.role == "user"
-    assert user_input.prompt == brief
-    missing = commands["explore"](sdk.CommandCall("explore", argument=" "))
-    assert isinstance(missing, sdk.CommandOutput)
-    assert not missing.session_input_batches
-    review = commands["review"](sdk.CommandCall("review"))
-    assert isinstance(review, sdk.CommandOutput)
-    assert len(review.session_input_batches[0].inputs) == 1
+    assert user_input.text == brief
+    missing = await commands["explore"](_session(), " ")
+    assert isinstance(missing, sdk.Result)
+    assert not missing.inputs
+    review = await commands["review"](_session(), "")
+    assert isinstance(review, sdk.Result)
+    assert len(review.inputs) == 1
 
 
 async def test_compare_command_uses_only_workspace_and_publishes_separate_bundles(tmp_path):
@@ -97,17 +87,17 @@ async def test_compare_command_uses_only_workspace_and_publishes_separate_bundle
         ),
         encoding="utf-8",
     )
-    contribution = await create_plugin(_context(tmp_path)).prepare()
-    compare = next(command.handler for command in contribution.commands if command.id == "compare")
-    call = sdk.CommandCall("compare", argument="manifest.json", workspace=str(workspace))
-    first = await compare(call)
-    second = await compare(call)
+    contribution = register(_context(tmp_path)).capabilities
+    compare = next(command.invoke for command in contribution.commands if command.name == "compare")
+    context = sdk.CommandContext(str(workspace), no_model)
+    first = await compare(context, "manifest.json")
+    second = await compare(context, "manifest.json")
     (one,), (two,) = first.data["files"], second.data["files"]
     assert one != two
     assert Path(one).is_relative_to(tmp_path / "artifacts")
     assert Path(one).read_bytes() == Path(two).read_bytes()
     assert not (workspace / "comparison.html").exists()
-    error = await compare(sdk.CommandCall("compare", argument="manifest.json"))
+    error = await compare(sdk.CommandContext(None, no_model), "manifest.json")
     assert "workspace" in error.data["error"]
 
 

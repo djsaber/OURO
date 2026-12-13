@@ -16,9 +16,9 @@ from ouro.config import (
 )
 from ouro.config.endpoints import endpoint_config_from_mapping
 from ouro.config.provider_models import default_api_path
-from ouro.core.errors import ConfigError, CredentialError, InvalidConfigDataError
-from ouro.core.provider import ProviderRetryPolicy
-from ouro.core.reasoning import ReasoningRequest, resolve_reasoning
+from ouro.kernel.errors import ConfigError, CredentialError, InvalidConfigDataError
+from ouro.kernel.reasoning import ReasoningRequest, resolve_reasoning
+from ouro.kernel.request_context import ProviderRetryPolicy
 
 
 def test_credential_ref_env(monkeypatch: pytest.MonkeyPatch) -> None:

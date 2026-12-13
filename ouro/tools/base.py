@@ -2,39 +2,34 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import datetime
 from inspect import signature
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import Field, ValidationInfo, field_validator
+from pydantic import Field, JsonValue
 
-from ouro.core.agents import AgentControlRequest
-from ouro.core.base import OuroModel
-from ouro.core.callbacks import CallbackCancelled, invoke_owned_callback
-from ouro.core.cancellation import AbortSignal, settle_owned_tasks
-from ouro.core.harness_calls import HarnessCallSnapshot
-from ouro.core.interactions import ToolInputResolution
-from ouro.core.tools import (
-    PermissionMode,
-    ToolBatchBehavior,
-    ToolDefinition,
-    ToolEffect,
-    ToolExecutionOutcome,
-    ToolInputRequest,
-    ToolInvocation,
-    ToolOutcomeStatus,
-    ToolPermissionControl,
-    ToolResult,
-    ToolResultValue,
-    ToolSource,
+from ouro.kernel.cancellation import (
+    AbortSignal,
+    CallbackCancelled,
+    invoke_owned_callback,
+    settle_owned_tasks,
 )
-from ouro.local_processes.commands import (
+from ouro.kernel.content import ContentPart, content_parts, content_text
+from ouro.kernel.errors import UnknownToolOutcome
+from ouro.kernel.permissions import PermissionMode, ToolPermissionControl
+from ouro.kernel.tool import ToolBatchBehavior, ToolEffect
+from ouro.kernel.tool import ToolDefinition as CapabilityDefinition
+from ouro.kernel.values import JsonObject, new_id
+from ouro.local.processes.commands import (
     DEFAULT_PROCESS_OUTPUT_LIMIT,
     ProcessAborted,
     ProcessResult,
     run_process,
 )
+from ouro.serialization import OuroModel, ToolSource, WireToolContent
+from ouro.serialization.interactions import ToolInputResolution
 
 __all__ = [
     "PermissionMode",
@@ -45,15 +40,61 @@ __all__ = [
     "ToolExecutionAborted",
     "ToolExecutionContext",
     "ToolExecutionInterrupted",
-    "ToolExecutionOutcome",
     "ToolInputRequest",
     "ToolInvocation",
-    "ToolOutcomeStatus",
     "ToolPermissionControl",
     "ProcessResult",
     "ToolResult",
     "ToolSource",
 ]
+
+
+@dataclass(frozen=True, slots=True)
+class ToolDefinition(CapabilityDefinition):
+    """Native discovery attributes used by the tool and MCP adapters."""
+
+    metadata: dict[str, Any] = field(default_factory=dict)
+    execution_variant: str | None = None
+
+    @property
+    def binding(self) -> JsonObject:
+        binding = super(ToolDefinition, self).binding
+        if self.execution_variant is not None:
+            binding["execution_variant"] = self.execution_variant
+        return binding
+
+
+class ToolInvocation(OuroModel):
+    session_id: str
+    run_id: str
+    tool_name: str
+    tool_call_id: str = Field(default_factory=lambda: new_id("tool"))
+    arguments: dict[str, Any] = Field(default_factory=dict)
+
+
+class ToolResult(OuroModel):
+    tool_call_id: str
+    tool_name: str
+    is_error: bool = False
+    content: WireToolContent = ""
+    structured: dict[str, Any] = Field(default_factory=dict)
+    resource_refs: list[str] = Field(default_factory=list)
+    started_at: datetime | None = None
+    ended_at: datetime | None = None
+    exit_code: int | None = None
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+    @property
+    def text_content(self) -> str:
+        return content_text(self.content)
+
+    @property
+    def content_blocks(self) -> list[ContentPart]:
+        return content_parts(self.content)
+
+
+class ToolInputRequest(OuroModel):
+    data: JsonValue
 
 
 class ToolExecutionAborted(Exception):
@@ -62,7 +103,7 @@ class ToolExecutionAborted(Exception):
         self.reason = reason
 
 
-class ToolExecutionInterrupted(Exception):
+class ToolExecutionInterrupted(UnknownToolOutcome):
     def __init__(
         self, reason: str, *, result: object = None, propagate_cancel: bool = False
     ) -> None:
@@ -74,13 +115,11 @@ class ToolExecutionInterrupted(Exception):
 
 @dataclass
 class ToolExecutionContext:
-    harness: HarnessCallSnapshot | None = None
     signal: AbortSignal | None = None
     poll_interval: float = 0.05
     workspace: str | Path | None = None
     max_output_chars: int | None = DEFAULT_PROCESS_OUTPUT_LIMIT
     max_output_media_chars: int = 20 * 1024 * 1024
-    on_late_result: Callable[[ToolInvocation, ToolResultValue], Awaitable[None]] | None = None
 
     @property
     def is_aborted(self) -> bool:
@@ -94,17 +133,17 @@ class ToolExecutionContext:
         if self.is_aborted:
             raise ToolExecutionAborted(self.abort_reason)
 
-    async def invoke_owned(
+    async def invoke_owned[T](
         self,
-        invoke: Callable[[], Coroutine[Any, Any, object]],
-    ) -> object:
+        invoke: Callable[[], Coroutine[Any, Any, T]],
+    ) -> T:
         """Own one tool task until completion or a fully-observed cancellation outcome."""
 
         self.raise_if_aborted()
         signal = self.signal
         execution = asyncio.create_task(invoke())
         abort_waiter = (
-            asyncio.create_task(signal.wait(poll_interval=self.poll_interval))
+            asyncio.create_task(signal.wait())
             if signal is not None
             else None
         )
@@ -253,7 +292,7 @@ def _cancelled_result(execution: asyncio.Task[object]) -> object:
         return None
 
 
-ToolExecutionResult = ToolResult | ToolInputRequest | AgentControlRequest
+ToolExecutionResult = ToolResult | ToolInputRequest
 ToolHandler = Callable[
     [ToolInvocation, ToolExecutionContext], ToolExecutionResult | Awaitable[ToolExecutionResult]
 ]
@@ -263,23 +302,22 @@ ToolResumeHandler = Callable[
 ]
 
 
-class Tool(OuroModel):
+@dataclass(frozen=True, slots=True)
+class Tool:
     definition: ToolDefinition
-    handler: ToolHandler = Field(exclude=True)
-    resume_handler: ToolResumeHandler | None = Field(default=None, exclude=True)
+    handler: ToolHandler
+    resume_handler: ToolResumeHandler | None = None
 
-    @field_validator("handler", "resume_handler")
-    @classmethod
-    def validate_callback_signature(
-        cls, handler: ToolHandler | ToolResumeHandler | None, info: ValidationInfo
-    ) -> ToolHandler | ToolResumeHandler | None:
-        if handler is not None:
-            arguments = (None, None) if info.field_name == "handler" else (None, None, None, None)
-            try:
-                signature(handler).bind(*arguments)
-            except (TypeError, ValueError) as exc:
-                raise ValueError(f"invalid {info.field_name} signature: {exc}") from exc
-        return handler
+    def __post_init__(self) -> None:
+        for name, handler, arity in (
+            ("handler", self.handler, 2),
+            ("resume_handler", self.resume_handler, 4),
+        ):
+            if handler is not None:
+                try:
+                    signature(handler).bind(*([None] * arity))
+                except (TypeError, ValueError) as exc:
+                    raise ValueError(f"invalid {name} signature: {exc}") from exc
 
     async def execute(
         self,

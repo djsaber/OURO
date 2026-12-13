@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 import asyncio
 import threading
 from dataclasses import replace
@@ -10,21 +8,21 @@ from textual.widgets import Input, OptionList
 
 from ouro.auth.authorization import TaskAuthorizationAttempt
 from ouro.auth.contracts import AuthError
-from ouro.local_application import LocalApplication
-from ouro.local_configuration import build_local_configuration
+from ouro.bootstrap import build_configuration
+from ouro.provider_routing import BUILTIN_SERVICE_POLICIES, local_auth_drivers
 from ouro.tui.app import OuroTuiApp
-from ouro.tui.features.providers.authentication import (
+from ouro.tui.terminal.theme import DEFAULT_TUI_THEME
+from ouro.tui.ui.editors import ConfirmationScreen
+from ouro.tui.ui.menu import ChoiceScreen
+from ouro.tui.workflows.provider_auth import (
     ProviderAuthenticationScreen,
     ProviderCredentialsScreen,
     ProviderLoginScreen,
 )
-from ouro.tui.features.providers.screens import ProviderConfigurationScreen, profile_for_provider
-from ouro.tui.menus.choice import ChoiceScreen
-from ouro.tui.menus.confirmation import ConfirmationScreen
-from ouro.tui.theme import DEFAULT_TUI_THEME
-from tests.application.test_provider_auth import auth_home as auth_home
-from tests.application.test_runtime_authentication import managed_runtime as managed_runtime
+from ouro.tui.workflows.provider_forms import ProviderConfigurationScreen, profile_for_provider
+from tests.auth.managed_runtime import managed_runtime as managed_runtime
 from tests.auth.test_driver_contracts import NOW, BrowserFixtureDriver, DeviceFixtureDriver
+from tests.auth.test_provider_auth import auth_home as auth_home
 from tests.tui.helpers import choose_menu, run_ready_app, wait_for_menu_action, wait_for_screen
 
 
@@ -71,6 +69,13 @@ class AuthApp(App):
         self.push_screen(self.initial)
 
 
+def configure_auth(monkeypatch, drivers, policies):
+    monkeypatch.setattr("ouro.bootstrap.local_auth_drivers", lambda _: local_auth_drivers(drivers))
+    monkeypatch.setattr(
+        "ouro.bootstrap.BUILTIN_SERVICE_POLICIES", (*BUILTIN_SERVICE_POLICIES, *policies)
+    )
+
+
 def _provider_id(owner) -> str:
     config = owner if hasattr(owner, "snapshot") else owner._config
     providers = config.snapshot(include_builtin=False).providers
@@ -86,17 +91,18 @@ def _provider_names(owner) -> dict[str, str]:
     }
 
 
-async def test_builtin_subscription_starts_without_login_and_shows_service_limits(tmp_path):
-    facade = build_local_configuration(tmp_path)
-    created = facade.add_provider(
+async def test_builtin_subscription_starts_without_login_and_shows_service_limits(
+    window_client, tmp_path
+):
+    facade = build_configuration(tmp_path)
+    created = facade.models.add_provider(
         display_name="Personal Codex",
         provider_type="openai-codex",
         make_default=True,
     )
     provider_id = created.changed_provider_id
     assert provider_id is not None
-    application = LocalApplication.build(tmp_path)
-    app = OuroTuiApp(application=application)
+    app = OuroTuiApp(client=await window_client(tmp_path))
     async with run_ready_app(app) as pilot:
         await pilot.press("ctrl+p")
         await wait_for_screen(app, ChoiceScreen, title="ACTIONS")
@@ -108,15 +114,15 @@ async def test_builtin_subscription_starts_without_login_and_shows_service_limit
         await eventually(lambda: "status" in choices(app.screen))
         assert choices(app.screen)["status"].trailing == "missing"
         assert any(choice.label == "Browser" for choice in choices(app.screen).values())
-        provider = facade.provider(provider_id)
-        profile = profile_for_provider(provider, facade.provider_template_catalog().templates)
+        provider = facade.models.provider(provider_id)
+        profile = profile_for_provider(
+            provider, facade.models.provider_template_catalog().templates
+        )
         editor = ProviderConfigurationScreen(profile, existing=provider)
         assert "local planning budget" in next(
-            choice.description
-            for choice in editor._provider_choices()
-            if choice.value == "service-notice"
+            choice.description for choice in editor.rows() if choice.value == "service-notice"
         )
-        assert all(choice.value != "provider-api-key" for choice in editor._provider_choices())
+        assert all(choice.value != "provider-api-key" for choice in editor.rows())
 
 
 async def eventually(predicate):
@@ -155,7 +161,7 @@ async def test_method_challenge_success_logout_and_no_challenge_in_terminal_ui(
     provider_id = _provider_id(config)
     opened = []
     monkeypatch.setattr(
-        "ouro.tui.features.providers.authentication.webbrowser.open",
+        "ouro.tui.workflows.provider_auth.webbrowser.open",
         lambda url, **kw: opened.append(url) or True,
     )
     menu = ProviderAuthenticationScreen(
@@ -313,9 +319,7 @@ async def test_browser_launch_failure_leaves_challenge_and_cancellation_availabl
 ):
     driver = GatedDriver(BrowserFixtureDriver())
     config, _, _, service, _ = auth_home(driver)
-    monkeypatch.setattr(
-        "ouro.tui.features.providers.authentication.webbrowser.open", lambda *a, **kw: False
-    )
+    monkeypatch.setattr("ouro.tui.workflows.provider_auth.webbrowser.open", lambda *a, **kw: False)
     login = ProviderLoginScreen(
         service,
         _provider_id(config),
@@ -414,23 +418,25 @@ async def test_configuration_change_during_login_is_shown_as_conflict(auth_home)
 async def test_full_tui_uses_runtime_auth_and_preserves_managed_provider_edit(
     tmp_path,
     managed_runtime,
+    window_client,
+    monkeypatch,
 ):
     configs, drivers, policies, _ = managed_runtime
     provider_id = _provider_id(configs)
-    application = LocalApplication.build(tmp_path, auth_drivers=drivers, service_policies=policies)
-    app = OuroTuiApp(application=application)
+    configure_auth(monkeypatch, drivers, policies)
+    app = OuroTuiApp(client=await window_client(tmp_path))
     async with run_ready_app(app, size=(100, 40)) as pilot:
-        controller = app._controller
-        assert controller.provider_auth() is application.provider_auth
-        configuration = build_local_configuration(tmp_path)
-        before = configuration.provider(provider_id)
+        host = app.client
+        service = host.config.provider_auth()
+        configuration = build_configuration(tmp_path)
+        before = configuration.models.provider(provider_id)
         profile = profile_for_provider(before, ())
         editor = ProviderConfigurationScreen(profile, before)
         assert "provider-api-key" not in choices(editor)
         assert "provider-api-key-env" not in choices(editor)
-        draft = editor._draft()
+        draft = editor.draft()
         assert draft.api_key is None and draft.api_key_env is None
-        saved = await controller.update_provider(provider_id, replace(draft, timeout=80))
+        saved = await host.config.update_provider(provider_id, replace(draft, timeout=80))
         assert saved.credential == before.credential and saved.auth_driver == before.auth_driver
         assert saved.timeout == 80
         managed_profile = replace(
@@ -439,8 +445,8 @@ async def test_full_tui_uses_runtime_auth_and_preserves_managed_provider_edit(
             display_name="Second",
             base_url=before.base_url,
         )
-        creation = ProviderConfigurationScreen(managed_profile)._draft()
-        created = await controller.add_provider(creation)
+        creation = ProviderConfigurationScreen(managed_profile).draft()
+        created = await host.config.add_provider(creation)
         assert created.auth_driver == before.auth_driver
         assert created.credential.state == "managed"
         assert created.credential.reference != before.credential.reference
@@ -460,8 +466,8 @@ async def test_full_tui_uses_runtime_auth_and_preserves_managed_provider_edit(
         await eventually(lambda: login.result is not None)
         assert login.result.provider_id == provider_id
         assert login.result.state == "succeeded"
-        assert (await application.provider_auth.status(provider_id)).state == "ready"
-        assert (await application.provider_auth.status(created.provider_id)).state == "missing"
+        assert (await service.status(provider_id)).state == "ready"
+        assert (await service.status(created.provider_id)).state == "missing"
 
 
 async def test_unavailable_store_status_and_failed_begin_stay_in_management_ui(
@@ -505,7 +511,9 @@ async def test_static_authentication_has_no_login_method_and_disables_logout(aut
         assert not any(key.startswith("login:") for key in choices(screen))
 
 
-async def test_corrupt_credentials_do_not_prevent_full_tui_management(tmp_path, managed_runtime):
+async def test_corrupt_credentials_do_not_prevent_full_tui_management(
+    tmp_path, managed_runtime, window_client, monkeypatch
+):
     configs, drivers, policies, _ = managed_runtime
     provider_id = _provider_id(configs)
     provider = configs.get_provider(provider_id)
@@ -516,11 +524,11 @@ async def test_corrupt_credentials_do_not_prevent_full_tui_management(tmp_path, 
     (directory / f"{credential_id}.json").write_text(
         "{fixture-private-broken-record", encoding="utf-8"
     )
-    application = LocalApplication.build(tmp_path, auth_drivers=drivers, service_policies=policies)
-    app = OuroTuiApp(application=application)
+    configure_auth(monkeypatch, drivers, policies)
+    app = OuroTuiApp(client=await window_client(tmp_path))
     async with run_ready_app(app):
         screen = ProviderAuthenticationScreen(
-            app._controller.provider_auth(), provider_id, provider_names=_provider_names(configs)
+            app.client.config.provider_auth(), provider_id, provider_names=_provider_names(configs)
         )
         await screen.prepare()
         await app.push_screen(screen)
@@ -529,19 +537,18 @@ async def test_corrupt_credentials_do_not_prevent_full_tui_management(tmp_path, 
         assert "fixture-private" not in repr(screen._choices)
 
 
-async def test_full_tui_shutdown_settles_shared_pending_login(tmp_path, managed_runtime):
+async def test_full_tui_shutdown_settles_shared_pending_login(
+    tmp_path, managed_runtime, window_client, monkeypatch
+):
     configs, drivers, policies, _ = managed_runtime
     provider_id = _provider_id(configs)
     driver = GatedDriver(drivers[0])
-    application = LocalApplication.build(
-        tmp_path,
-        auth_drivers=(driver, drivers[1]),
-        service_policies=policies,
-    )
-    app = OuroTuiApp(application=application)
+    configure_auth(monkeypatch, (driver, drivers[1]), policies)
+    app = OuroTuiApp(client=await window_client(tmp_path))
     async with run_ready_app(app):
+        service = app.client.config.provider_auth()
         login = ProviderLoginScreen(
-            app._controller.provider_auth(),
+            app.client.config.provider_auth(),
             provider_id,
             "external-browser",
             provider_name=_provider_names(configs)[provider_id],
@@ -551,4 +558,4 @@ async def test_full_tui_shutdown_settles_shared_pending_login(tmp_path, managed_
     assert driver.cleaned == 1
     assert login._login_task.done()
     with pytest.raises(AuthError, match="closed"):
-        await application.provider_auth.begin(provider_id, "external-browser")
+        await service.begin(provider_id, "external-browser")

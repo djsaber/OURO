@@ -6,7 +6,7 @@ import asyncio
 from urllib.parse import parse_qs, urlsplit
 
 from ouro.auth.contracts import AuthError
-from ouro.auth.drivers.openai_errors import OpenAIOAuthError
+from ouro.auth.drivers.openai_tokens import OpenAIOAuthError
 
 
 class CallbackReceiver:

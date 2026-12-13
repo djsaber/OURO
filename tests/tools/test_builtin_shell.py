@@ -4,24 +4,26 @@ import shlex
 import subprocess
 import sys
 from asyncio import create_task, sleep
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Literal
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from ouro.core.cancellation import AbortSignal
+from ouro.kernel.cancellation import AbortSignal
 from ouro.tools import (
     ProcessResult,
     ToolExecutionAborted,
     ToolExecutionContext,
-    ToolExecutor,
     ToolInvocation,
     ToolRegistry,
+    ToolResult,
     builtin_tools,
 )
 from ouro.tools.builtin.shell import CommandShell, builtin_command_tool, detect_command_shell
+from ouro.tools.engine import invoke_native
 from ouro.tools.schema import tool_argument_error
 
 
@@ -165,25 +167,31 @@ def test_pending_shell_call_accepts_aliases_and_rejects_a_different_dialect():
             "Windows PowerShell",
         )
     )
-    original = ToolInvocation(
-        session_id="ses",
-        run_id="run",
-        tool_name=alias.definition.name,
-        arguments={"command": "Get-Location"},
-        canonical_tool_id=alias.definition.identity,
-        effect=alias.definition.effect,
-        resumable=False,
-        execution_variant=alias.definition.execution_variant,
+    from ouro.kernel.session import (
+        SessionMeta,
+        SessionModeState,
+        SessionSnapshot,
+        SessionState,
+        SessionUiMeta,
     )
-    for tool in (installed, legacy):
-        registry = ToolRegistry()
-        registry.register(tool)
-        executor = ToolExecutor(registry)
-        outcome = executor.preflight(original)
-        if tool is installed:
-            assert outcome.status == "approval_required"
-        else:
-            assert outcome.result.structured["error_type"] == "ToolExecutionContractMismatch"
+    from ouro.kernel.tool import ToolCallRecord
+    from ouro.kernel.values import now
+    from ouro.tools.engine import EngineTools
+
+    session = SessionSnapshot(
+        SessionMeta(),
+        SessionUiMeta(),
+        SessionState("idle", None, 0, None, None, now()),
+        SessionModeState(),
+    )
+    call = ToolCallRecord("batch", "call", 0, alias.definition.name, {"command": "Get-Location"})
+    registry = ToolRegistry()
+    registry.register(alias)
+    accepted = registry.get(call.tool_name).definition
+    for tool, permission in ((installed, "approval"), (legacy, "deny")):
+        registry.replace((call.tool_name,), (tool,))
+        runtime = EngineTools(registry, lambda session, definition: definition.permission_mode)
+        assert runtime.permission(session, call, accepted) == permission
 
 
 @pytest.mark.parametrize(
@@ -260,8 +268,10 @@ def test_shell_contract_exposes_dialect_specific_pitfalls(
     assert "variables and directory changes do not persist" in definition.description
     assert "Prefer Read/Write/Edit/Glob/Grep" in definition.description
     assert all(text in definition.description for text in required_guidance)
+    properties = definition.parameters_schema["properties"]
+    assert isinstance(properties, dict)
     assert all(
-        "description" in schema for schema in definition.parameters_schema["properties"].values()
+        isinstance(schema, dict) and "description" in schema for schema in properties.values()
     )
 
 
@@ -323,7 +333,7 @@ async def test_non_interactive_processes_do_not_inherit_terminal_input(
         captured.update(kwargs)
         return SimpleNamespace(process=process, terminate=AsyncMock(), close=AsyncMock())
 
-    monkeypatch.setattr("ouro.local_processes.commands.start_process", fake_create)
+    monkeypatch.setattr("ouro.local.processes.commands.start_process", fake_create)
     if method == "run_shell":
         result = await ToolExecutionContext().run_shell("ignored", timeout_seconds=3)
     else:
@@ -348,6 +358,8 @@ async def test_command_result_identifies_shell_and_preserves_both_output_streams
             cwd: str | Path | None = None,
             timeout_seconds: float = 30.0,
             environment: Mapping[str, str] | None = None,
+            on_output: Callable[[Literal["stdout", "stderr"], bytes], Awaitable[None]]
+            | None = None,
         ) -> ProcessResult:
             del cwd, timeout_seconds, environment
             seen_arguments.append(tuple(arguments))
@@ -359,18 +371,19 @@ async def test_command_result_identifies_shell_and_preserves_both_output_streams
 
     registry = ToolRegistry()
     registry.register(builtin_command_tool(shell))
-    outcome = await ToolExecutor(registry).execute(
+    outcome = await invoke_native(
+        registry,
         _invocation(shell, "run something"),
-        approved=True,
         context=RecordingContext(),
     )
 
-    assert outcome.result is not None
-    assert outcome.result.is_error is True
-    assert outcome.result.content == ("stdout:\nstandard output\nstderr:\ndiagnostic output")
-    assert outcome.result.structured["shell"] == "bash"
-    assert outcome.result.structured["executable"] == "/opt/bin/bash"
-    assert outcome.result.structured["returncode"] == 7
+    assert isinstance(outcome, ToolResult)
+    assert isinstance(outcome.content, str)
+    assert outcome.is_error is True
+    assert outcome.content == ("stdout:\nstandard output\nstderr:\ndiagnostic output")
+    assert outcome.structured["shell"] == "bash"
+    assert outcome.structured["executable"] == "/opt/bin/bash"
+    assert outcome.structured["returncode"] == 7
     assert seen_arguments == [shell.prepare_arguments("run something")]
 
 
@@ -389,18 +402,19 @@ async def test_detected_shell_executes_its_own_syntax(tmp_path) -> None:
     registry = ToolRegistry()
     registry.register(builtin_command_tool(shell))
 
-    outcome = await ToolExecutor(registry).execute(
+    outcome = await invoke_native(
+        registry,
         _invocation(shell, command),
-        approved=True,
         context=ToolExecutionContext(workspace=tmp_path),
     )
 
-    assert outcome.result is not None
-    assert outcome.result.is_error is False
-    assert outcome.result.content.strip() == "shell-ok"
-    assert outcome.result.structured["shell"] == shell.kind
-    assert Path(outcome.result.structured["executable"]) == Path(shell.executable)
-    assert outcome.result.structured["timed_out"] is False
+    assert isinstance(outcome, ToolResult)
+    assert isinstance(outcome.content, str)
+    assert outcome.is_error is False
+    assert outcome.content.strip() == "shell-ok"
+    assert outcome.structured["shell"] == shell.kind
+    assert Path(outcome.structured["executable"]) == Path(shell.executable)
+    assert outcome.structured["timed_out"] is False
 
 
 @pytest.mark.asyncio
@@ -418,17 +432,18 @@ async def test_detected_shell_surfaces_command_failure(tmp_path) -> None:
     registry = ToolRegistry()
     registry.register(builtin_command_tool(shell))
 
-    outcome = await ToolExecutor(registry).execute(
+    outcome = await invoke_native(
+        registry,
         _invocation(shell, command),
-        approved=True,
         context=ToolExecutionContext(workspace=tmp_path),
     )
 
-    assert outcome.result is not None
-    assert outcome.result.is_error is True
-    assert outcome.result.exit_code not in (0, None)
-    assert "shell-failed" in outcome.result.content
-    assert "CLIXML" not in outcome.result.content
+    assert isinstance(outcome, ToolResult)
+    assert isinstance(outcome.content, str)
+    assert outcome.is_error is True
+    assert outcome.exit_code not in (0, None)
+    assert "shell-failed" in outcome.content
+    assert "CLIXML" not in outcome.content
 
 
 @pytest.mark.asyncio
@@ -466,17 +481,18 @@ async def test_builtin_shell_reports_pipe_and_final_result_truncation() -> None:
         "sys.stderr.buffer.write(bytes([101]) * 200000); sys.stderr.flush()",
     )
 
-    outcome = await ToolExecutor(registry).execute(
+    outcome = await invoke_native(
+        registry,
         _invocation(shell, command),
-        approved=True,
         context=ToolExecutionContext(max_output_chars=limit),
     )
 
-    assert outcome.result is not None
-    assert outcome.result.structured["stdout_truncated"] is True
-    assert outcome.result.structured["stderr_truncated"] is True
-    assert outcome.result.metadata["output_truncated"] is True
-    assert len(outcome.result.content) == limit
+    assert isinstance(outcome, ToolResult)
+    assert isinstance(outcome.content, str)
+    assert outcome.structured["stdout_truncated"] is True
+    assert outcome.structured["stderr_truncated"] is True
+    assert outcome.metadata["output_truncated"] is True
+    assert len(outcome.content) == limit
 
 
 @pytest.mark.asyncio

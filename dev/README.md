@@ -1,10 +1,9 @@
-# 开发工具
+# Developer tools
 
-本目录保存开发和验证工具；产品说明、领域规格和规划统一从[文档中心](../docs/README.md)进入。
+Run tools from the repository root with the locked uv environment. Use a disposable OURO home and keep generated reports outside the source tree.
 
-| 目录 | 用途 | 使用前提 |
-|---|---|---|
-| [benchmarks](benchmarks/README.md) | 本地性能测量、存储同步和响应性采样 | 使用临时数据，记录平台、规模和样本数 |
-| [probes](probes/README.md) | 显式授权的订阅协议与真实服务验证 | 人工参与授权，避免保存或输出秘密 |
+- [Benchmarks](benchmarks/README.md) measure execution, storage, and terminal responsiveness. Record the platform, workload, and sample count.
+- [Protocol probes](probes/README.md) can contact live services. Check the target, account, and potential charges before opting in.
+- [Distribution check](check_distribution.py) verifies installed packages, CLI entry points, and theme availability in an isolated environment.
 
-基准结果不等于真实终端或外部服务的性能保证。联网探针与普通离线测试分开运行；开发门禁见[贡献指南](../CONTRIBUTING.md)。
+Offline measurements describe the tested environment. Check terminal behavior and external services separately.

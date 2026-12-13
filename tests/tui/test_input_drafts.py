@@ -1,27 +1,25 @@
-from __future__ import annotations
-
 import json
 from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
 
-from ouro.application.inputs.requests import UserMessageEdit
-from ouro.core.errors import ConfigError
-from ouro.core.input_content import (
+from ouro.kernel.errors import ConfigError
+from ouro.kernel.reasoning import ReasoningRequest
+from ouro.serialization.input import (
     InputAttachment,
     InputContent,
     InputFileReference,
     InputSkillReference,
+    UserMessageEdit,
 )
-from ouro.core.reasoning import ReasoningRequest
-from ouro.tui.composer.drafts import (
+from ouro.tui.runtime.models import TuiDraftConfiguration
+from ouro.tui.workspace.composer.drafts import (
     MAX_SESSION_DRAFTS,
     TuiInputDrafts,
     TuiInputDraftStore,
 )
-from ouro.tui.composer.recovery import recover_input_drafts
-from ouro.tui.view_models import TuiDraftConfiguration
+from ouro.tui.workspace.input_flow import recover_input_drafts
 
 
 def test_input_drafts_round_trip_and_keep_a_bounded_session_mru(tmp_path: Path) -> None:
@@ -75,10 +73,10 @@ async def test_interrupted_edit_recovers_its_target_until_accepted(tmp_path, acc
     )
     store = TuiInputDraftStore(tmp_path)
     store.save(submitted)
-    controller = AsyncMock()
-    controller.input_accepted.return_value = accepted
-    recovered, _ = await recover_input_drafts(controller, store.load())
-    controller.input_accepted.assert_awaited_once_with(session_id, pending.input_id)
+    host = AsyncMock()
+    host.sessions.input_accepted.return_value = accepted
+    recovered, _ = await recover_input_drafts(host, store.load())
+    host.sessions.input_accepted.assert_awaited_once_with(session_id, pending.input_id)
     assert recovered.pending == ()
     assert recovered.context_for(session_id) == (
         None if accepted else editing.context_for(session_id)
@@ -92,9 +90,9 @@ async def test_recovered_receipt_preserves_a_draft_already_saved_in_the_created_
         InputContent(text="first prompt"), session_id=None, workspace=None
     )
     drafts = submitted.remember(None, "welcome text").remember(pending.session_id, "session text")
-    controller = AsyncMock()
-    controller.input_accepted.return_value = True
-    recovered, resume = await recover_input_drafts(controller, drafts)
+    host = AsyncMock()
+    host.sessions.input_accepted.return_value = True
+    recovered, resume = await recover_input_drafts(host, drafts)
     assert resume == pending.session_id
     assert recovered.draft_for(resume) == "session text"
     assert recovered.draft_for(None) == "welcome text"

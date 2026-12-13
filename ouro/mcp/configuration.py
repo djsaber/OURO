@@ -7,11 +7,14 @@ from typing import Any
 from pydantic import ConfigDict, ValidationError
 
 from ouro.config.file import JsonConfigFile, atomic_config_update
-from ouro.core.base import OuroModel, new_id
-from ouro.core.errors import ConfigError
-from ouro.core.redaction import public_url
-from ouro.core.tools import PermissionMode, ToolEffect
+from ouro.config.views import MCPServerConfigView
+from ouro.kernel.errors import ConfigError
+from ouro.kernel.permissions import PermissionMode
+from ouro.kernel.redaction import public_url
+from ouro.kernel.tool import ToolEffect
+from ouro.kernel.values import new_id
 from ouro.mcp.models import MCPServerConfig, MCPTransport
+from ouro.serialization import OuroModel
 
 
 class MCPConfigSnapshot(OuroModel):
@@ -68,6 +71,11 @@ class MCPConfigStore:
     def find_by_name(self, name: str) -> MCPServerConfig | None:
         return self._find_by_name(self._servers_from_raw(self._file.read()), name)
 
+    def require_name(self, name: str) -> MCPServerConfig:
+        if config := self.find_by_name(name):
+            return config
+        raise ConfigError(f"MCP server not found: {name}")
+
     @staticmethod
     def _find_by_name(servers: Mapping[str, MCPServerConfig], name: str) -> MCPServerConfig | None:
         name = name.strip()
@@ -78,11 +86,19 @@ class MCPConfigStore:
 
     @atomic_config_update
     def update_with_previous(
-        self, server_id: str | None, update: MCPServerConfigUpdate
+        self, server_id: str | None, update: MCPServerConfigUpdate, *, by_name: bool = False
     ) -> tuple[MCPServerConfig | None, MCPServerConfig]:
         raw = self._file.read()
         servers = self._servers_from_raw(raw)
-        previous = servers.get(server_id) if server_id is not None else None
+        if by_name:
+            if not server_id or not server_id.strip():
+                raise ConfigError("MCP display name must not be blank")
+            previous = self._find_by_name(servers, server_id)
+            if previous is None and "name" not in update.model_fields_set:
+                update = update.model_copy(update={"name": server_id})
+            server_id = previous.server_id if previous else None
+        else:
+            previous = servers.get(server_id) if server_id is not None else None
         return previous, self._save(raw, servers, server_id, update)
 
     @atomic_config_update
@@ -130,18 +146,9 @@ class MCPConfigStore:
             raw, servers, saved.server_id, MCPServerConfigUpdate.model_validate(restore)
         )
 
-    @atomic_config_update
     def set_by_name(self, name: str, update: MCPServerConfigUpdate) -> MCPServerConfig:
         """Atomically create or update the uniquely named server."""
-
-        if not name.strip():
-            raise ConfigError("MCP display name must not be blank")
-        raw = self._file.read()
-        servers = self._servers_from_raw(raw)
-        current = self._find_by_name(servers, name)
-        if current is None and "name" not in update.model_fields_set:
-            update = update.model_copy(update={"name": name})
-        return self._save(raw, servers, current.server_id if current else None, update)
+        return self.update_with_previous(name, update, by_name=True)[1]
 
     def _save(
         self,
@@ -181,9 +188,14 @@ class MCPConfigStore:
         return config
 
     @atomic_config_update
-    def remove(self, server_id: str) -> MCPServerConfig:
+    def remove(self, server_id: str, *, by_name: bool = False) -> MCPServerConfig:
         raw = self._file.read()
         servers = self._servers_from_raw(raw)
+        if by_name:
+            previous = self._find_by_name(servers, server_id)
+            if previous is None:
+                raise ConfigError(f"MCP server not found: {server_id}")
+            server_id = previous.server_id
         try:
             removed = servers.pop(server_id)
         except KeyError as exc:
@@ -276,3 +288,10 @@ def _validation_summary(exc: ValidationError) -> str:
         location = ".".join(str(item) for item in error["loc"]) or "config"
         details.append(f"{location}: {error['msg']}")
     return "; ".join(details)
+
+
+def mcp_server_view(config: MCPServerConfig) -> MCPServerConfigView:
+    public = mcp_config_to_public_dict(config)
+    public["server_id"] = config.server_id
+    public.pop("metadata", None)
+    return MCPServerConfigView.model_validate(public)

@@ -5,7 +5,7 @@ from typing import Literal, TextIO
 
 from pydantic import Field
 
-from ouro.core.base import utc_now
+from ouro.kernel.values import now as utc_now
 from ouro.tools.base import (
     Tool,
     ToolDefinition,

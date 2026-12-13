@@ -5,7 +5,7 @@ from typing import Any, Literal
 
 from ouro.config.file import JsonConfigFile
 from ouro.config.sections import optional_section, update_options
-from ouro.core.base import OuroModel
+from ouro.serialization import OuroModel
 
 QueuedInputConsumptionMode = Literal["one_by_one", "all_at_once"]
 

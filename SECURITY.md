@@ -1,34 +1,19 @@
-# Security Policy
+# Security policy
 
-## Supported code
+Security fixes target the default branch and any release branches explicitly listed as maintained in their release notes. Older snapshots have no separate security support.
 
-Security fixes target the current default branch. Any maintained release branches must be
-explicitly identified in their release notes; this policy does not infer support from the package
-version or a completed feature milestone. Older snapshots are not maintained as separate security branches.
+## Report a vulnerability
 
-## Reporting a vulnerability
+Use the repository's private GitHub Security Advisory form. If it is unavailable, contact a maintainer privately. Keep suspected vulnerabilities out of public issues. Include the affected revision, impact, steps to reproduce, and any proposed mitigation. Replace real credentials and private data with sample values.
 
-Do not open a public issue for a suspected vulnerability. Prefer the repository's private
-GitHub Security Advisory flow. If that facility is unavailable, contact a maintainer through a
-private channel and include the affected revision, impact, reproduction steps, and any proposed
-mitigation. Avoid including real credentials or private user data in the report.
-
-Maintainers should acknowledge the report, reproduce and classify it, prepare a regression test
-and fix, and coordinate disclosure after supported users have an upgrade path. Exact response
-times depend on maintainer availability and are not guaranteed.
+Maintainers should acknowledge and assess the report, reproduce the issue, prepare a regression test and fix, and coordinate disclosure once affected users have an upgrade path. Response times depend on maintainer availability.
 
 ## Security boundaries
 
-- `deny` is the hard tool-disable policy; `approval` is a human authorization boundary.
-- The Session workspace provides task context, relative-path resolution, and a default working
-  directory. OURO does not provide filesystem or network sandboxing; resource access follows
-  host-system and external-service permissions.
-- Prefer environment-backed credential references. Inline credentials are stored as local plain
-  text even though public DTO and CLI output redact them.
-- MCP servers, plugins, Skills, imported resources, and model-produced tool arguments are
-  untrusted input. Review their provenance and permissions before enabling them.
-- Enabled code plugins run as trusted code. Host-service permissions govern those service calls,
-  not direct Python or operating-system access.
+- The `deny` policy disables a tool. The `approval` policy requires an authorization decision. Automatic approval can resolve eligible requests without a human review.
+- A session workspace sets the default working directory and the base for relative paths. OURO provides no filesystem or network sandbox. Access follows host and service permissions.
+- Prefer environment references for credentials. Public responses and CLI output redact inline keys, but local storage holds them in plain text.
+- Review the origin and permissions of MCP servers, plugins, skills, and imported resources. Treat model-generated tool arguments as untrusted input.
+- Enabled Python plugins run as trusted code. Host service permissions govern calls through those services. Plugins retain direct access to the Python process and operating system.
 
-Reports involving credential disclosure, package extraction path traversal, command execution without authorization,
-resource integrity bypass, or cross-Session state corruption should be treated as high priority.
+Give priority to credential disclosure, archive path traversal, unauthorized command execution, resource integrity failures, and corruption across sessions.

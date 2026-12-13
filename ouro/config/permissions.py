@@ -8,9 +8,9 @@ from pydantic import Field
 
 from ouro.config.file import JsonConfigFile
 from ouro.config.sections import optional_section
-from ouro.core.base import OuroModel
-from ouro.core.errors import ConfigError
-from ouro.core.tools import PermissionMode
+from ouro.kernel.errors import ConfigError
+from ouro.kernel.permissions import PermissionMode
+from ouro.serialization import OuroModel
 
 
 class PermissionConfig(OuroModel):

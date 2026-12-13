@@ -8,15 +8,11 @@ import pytest
 from PIL import Image
 
 import ouro.tools.builtin.view_image as view_image
-from ouro.core.cancellation import AbortSignal
-from ouro.core.content import ImageContent
-from ouro.tools import (
-    ToolExecutionContext,
-    ToolExecutor,
-    ToolInvocation,
-    ToolRegistry,
-    builtin_tools,
-)
+from ouro.kernel.cancellation import AbortSignal
+from ouro.kernel.content import ImageContent
+from ouro.kernel.errors import UnknownToolOutcome
+from ouro.tools import ToolExecutionContext, ToolInvocation, ToolRegistry, builtin_tools
+from ouro.tools.engine import invoke_native
 from ouro.tools.schema import tool_argument_error
 
 
@@ -35,7 +31,7 @@ async def execute(path, *, context=None, **arguments):
     registry = ToolRegistry()
     for tool in builtin_tools():
         registry.register(tool)
-    outcome = await ToolExecutor(registry).execute(
+    outcome = await invoke_native(registry, 
         ToolInvocation(
             session_id="s",
             run_id="r",
@@ -44,8 +40,8 @@ async def execute(path, *, context=None, **arguments):
         ),
         context=context,
     )
-    assert outcome.result is not None
-    return outcome.result
+    assert outcome is not None
+    return outcome
 
 
 def test_view_image_is_registered_with_codex_argument_contract_and_read_only_effect():
@@ -235,11 +231,12 @@ async def test_image_processing_keeps_event_loop_responsive_and_honors_cancellat
             signal.abort("cancel image inspection")
     finally:
         release.set()
-    result = await task
-    assert result.is_error == abort
     if abort:
-        assert result.structured["unknown_outcome"]
-        assert not any(isinstance(part, ImageContent) for part in result.content_blocks)
+        with pytest.raises(UnknownToolOutcome, match="cancel image inspection"):
+            await task
+    else:
+        result = await task
+        assert not result.is_error
 
 
 async def test_file_changed_during_read_is_rejected(tmp_path, monkeypatch):

@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 from collections.abc import Callable
 
 import pyperclip
@@ -11,24 +9,23 @@ from textual.app import App, ComposeResult
 from textual.screen import Screen
 from textual.widgets import Input, Static
 
-from ouro.application.contracts.agents import AgentTreeNode
-from ouro.application.contracts.execution import RuntimeToolCallActivity
 from ouro.tui.app import OuroTuiApp
-from ouro.tui.clipboard import (
+from ouro.tui.runtime.models import AgentTreeNode, RuntimeToolCallActivity
+from ouro.tui.terminal.driver import (
     ClipboardReadError,
     ClipboardWriteError,
     read_system_clipboard,
     write_system_clipboard,
 )
-from ouro.tui.composer.input import Composer
-from ouro.tui.conversation.history import ConversationHistory
-from ouro.tui.conversation.history_models import TranscriptEntry
-from ouro.tui.conversation.history_rendering import AssistantTailLines
-from ouro.tui.conversation.view import ConversationView
-from ouro.tui.host_screen import _OuroHostScreen
-from ouro.tui.menus.choice import ChoiceScreen
-from ouro.tui.theme import TuiTheme
-from tests.tui.helpers import run_ready_app, two_route_application
+from ouro.tui.terminal.rendering import HostScreen
+from ouro.tui.terminal.theme import TuiTheme
+from ouro.tui.ui.menu import ChoiceScreen
+from ouro.tui.workspace.composer.input import Composer
+from ouro.tui.workspace.conversation.history import ConversationHistory
+from ouro.tui.workspace.conversation.history_models import TranscriptEntry
+from ouro.tui.workspace.conversation.renderer import AssistantTailLines
+from ouro.tui.workspace.conversation.view import ConversationView
+from tests.tui.helpers import run_ready_app, visible_label
 
 
 def _unused_tool_renderer(
@@ -51,7 +48,7 @@ class ComposerApp(App[None]):
         yield Composer(clipboard_reader=self._clipboard_reader)
 
     def get_default_screen(self) -> Screen:
-        return _OuroHostScreen(lambda: None, clipboard_writer=lambda _text: None)
+        return HostScreen(lambda: None, clipboard_writer=lambda _text: None)
 
 
 class PageSelectionApp(App[None]):
@@ -60,7 +57,7 @@ class PageSelectionApp(App[None]):
         self._clipboard_writer = clipboard_writer
 
     def get_default_screen(self) -> Screen:
-        return _OuroHostScreen(
+        return HostScreen(
             lambda: None,
             clipboard_writer=self._clipboard_writer,
         )
@@ -91,11 +88,13 @@ class ConversationSelectionApp(PageSelectionApp):
 @pytest.mark.parametrize("focus_before_paste", (False, True))
 @pytest.mark.parametrize("existing", (False, True))
 async def test_terminal_paste_returns_to_original_editor_after_blur(
-    tmp_path, overlay, focus_before_paste, existing
+    tmp_path, window_client, overlay, focus_before_paste, existing
 ):
-    application = two_route_application(tmp_path)
-    origin = application.runtime.create_session().session_id if existing else None
-    app = OuroTuiApp(application=application, resume_session_id=origin)
+    client = await window_client(tmp_path)
+    origin = (
+        (await client.request("POST", "/v1/sessions"))["meta"]["session_id"] if existing else None
+    )
+    app = OuroTuiApp(client=client, resume_session_id=origin)
     parser = XTermParser()
 
     def feed(data):
@@ -214,7 +213,7 @@ async def test_page_selection_right_click_copies_and_confirms_external_result() 
         assert copied == [selected_text]
         assert app.screen.get_selected_text() is None
         toast = app.screen.query_one("#textual-toastrack").query_one("Toast")
-        assert "Copied to clipboard" in toast.render().plain
+        assert "Copied to clipboard" in visible_label(toast)
 
 
 @pytest.mark.asyncio
@@ -254,8 +253,10 @@ async def test_history_right_click_copies_only_the_dragged_text() -> None:
         await pilot.pause()
         assert copied == []
 
-        y = next(y for y, line in enumerate(history.lines) if "copy only this text" in line.text)
-        x = history.lines[y].text.index("only")
+        y = next(
+            y for y, line in enumerate(history.buffer.lines) if "copy only this text" in line.text
+        )
+        x = history.buffer.lines[y].text.index("only")
         await pilot.mouse_down(history, offset=(x, y))
         await pilot.hover(history, offset=(x + 3, y))
         await pilot.mouse_up(history, offset=(x + 3, y))
@@ -282,15 +283,15 @@ async def test_message_hover_and_right_click_copy_preserve_selection_priority(ki
         await pilot.pause()
 
         message_y = next(
-            y for y, line in enumerate(history.lines) if "copy this exact" in line.text
+            y for y, line in enumerate(history.buffer.lines) if "copy this exact" in line.text
         )
-        message_x = history.lines[message_y].text.index("copy this exact")
-        prepared = history.lines[message_y]
+        message_x = history.buffer.lines[message_y].text.index("copy this exact")
+        prepared = history.buffer.lines[message_y]
 
         await pilot.hover(history, offset=(message_x, message_y))
         await pilot.pause()
 
-        assert history.lines[message_y] is prepared
+        assert history.buffer.lines[message_y] is prepared
 
         await pilot.click(history, offset=(message_x, message_y))
         await pilot.pause()
@@ -301,7 +302,7 @@ async def test_message_hover_and_right_click_copy_preserve_selection_priority(ki
 
         assert copied == [source]
         toast = app.screen.query_one("#textual-toastrack").query_one("Toast")
-        assert "Copied to clipboard" in toast.render().plain
+        assert "Copied to clipboard" in visible_label(toast)
 
         selection_x = message_x + len("copy this ")
         await pilot.mouse_down(history, offset=(selection_x, message_y))

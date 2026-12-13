@@ -6,7 +6,7 @@ import pytest
 
 from ouro.cli.main import main
 from ouro.config.permissions import PermissionConfigManager
-from ouro.core.errors import ConfigError
+from ouro.kernel.errors import ConfigError
 
 
 def test_config_permissions_default_json(tmp_path, capsys) -> None:

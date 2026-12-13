@@ -1,58 +1,28 @@
-from __future__ import annotations
-
-import hashlib
-import json
+"""Private credential export, resolution and package activation."""
 
 import pytest
-from pydantic import SecretStr
 
-from ouro.application.plugins.service import PluginService
-from ouro.core.redaction import SensitiveValueRedactor
-from ouro.plugins.credentials import InlinePluginCredential, parse_credential_bindings
-from ouro.plugins.inprocess.context import BoundCredentialResolver
-from ouro.plugins.installation.package import validate_plugin_package
-from ouro.plugins.mcp import PluginMCPResource
-from ouro.plugins.models import PluginConfigurationRevision, create_configuration_revision
-from tests.plugins.test_plugin_system import _runtime, _write_native_plugin
-
-
-def test_environment_configuration_keeps_its_existing_revision_digest():
-    payload = {"schema_version": 1, "values": {}, "credential_refs": {"api": "env:API_KEY"}}
-    expected = hashlib.sha256(
-        json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
-    ).hexdigest()
-    revision = create_configuration_revision(
-        credential_refs=payload["credential_refs"], schema_version=1
-    )
-    assert revision.revision_id == expected
+from ouro.bootstrap import build_engine
+from ouro.config.plugin_settings import PluginConfigurationCandidate, PluginConfigurationView
+from ouro.kernel.errors import ConfigError
+from ouro.kernel.session import SessionMeta, SessionUiMeta
+from ouro.serialization import (
+    InlinePluginCredential,
+    credential_bindings_payload,
+    parse_credential_bindings,
+    resolve_credential_binding,
+)
+from tests.plugins.test_configuration import OWNER, package_source
 
 
-def test_inline_credentials_serialize_safely_and_round_trip_exact_values():
-    secret = "env:THIS_IS_THE_LITERAL_KEY"
-    bindings = parse_credential_bindings({"api": {"type": "inline", "value": secret}})
-    revision = create_configuration_revision(credential_refs=bindings)
-    assert secret not in repr(revision)
-    assert secret not in revision.model_dump_json()
-    stored = revision.model_dump_json(context={"include_secrets": True})
-    restored = PluginConfigurationRevision.model_validate_json(stored)
-    assert restored == revision
-    assert restored.credential_refs["api"].value.get_secret_value() == secret
-    changed = create_configuration_revision(
-        credential_refs={"api": InlinePluginCredential(value=SecretStr("different-key"))}
-    )
-    assert changed.revision_id != revision.revision_id
-
-
-def test_inline_credentials_resolve_without_an_environment_resolver_and_are_redacted():
+def test_inline_credentials_round_trip_through_explicit_export():
     secret = "env:LITERAL_KEY"
-    redactor = SensitiveValueRedactor()
-    resolver = BoundCredentialResolver(
-        {"api": InlinePluginCredential(value=SecretStr(secret))}, None, redactor
-    )
-    assert resolver.resolve("api") == secret
-    assert secret not in redactor.redact(f"Failed with {secret}")
-    with pytest.raises(PermissionError, match="not bound"):
-        resolver.resolve("other")
+    bindings = parse_credential_bindings({"api": {"type": "inline", "value": secret}})
+    binding = bindings["api"]
+    assert isinstance(binding, InlinePluginCredential)
+    assert secret not in repr(binding) and secret not in binding.model_dump_json()
+    assert resolve_credential_binding(binding, None) == secret
+    assert parse_credential_bindings(credential_bindings_payload(bindings)) == bindings
 
 
 @pytest.mark.parametrize("binding", [{"type": "other", "value": "PRIVATE"}, {"value": ["PRIVATE"]}])
@@ -62,41 +32,44 @@ def test_invalid_credential_shapes_do_not_echo_values(binding):
     assert "PRIVATE" not in str(error.value)
 
 
-def test_plugin_mcp_resolves_inline_slots_without_a_host_resolver(tmp_path):
-    _write_native_plugin(
-        tmp_path,
-        extra={"permissions": [{"id": "credentials.use", "scopes": ["api"], "reason": "Test"}]},
-    )
-    manifest = validate_plugin_package(tmp_path).manifest
-    resource = PluginMCPResource(
-        manifest,
-        tmp_path,
-        credential_bindings={"api": InlinePluginCredential(value=SecretStr("env:literal-key"))},
-    )
-    assert resource._resolve_plugin_credential("slot:api") == "env:literal-key"
-    with pytest.raises(PermissionError):
-        resource._resolve_plugin_credential("slot:undeclared")
-
-
-async def test_required_inline_key_activates_and_restarts_without_environment_access(tmp_path):
-    source = tmp_path / "plugin"
-    _write_native_plugin(
-        source,
-        extra={
-            "configuration": {"credentials": {"api": {"required": True}}},
-            "permissions": [{"id": "credentials.use", "scopes": ["api"], "reason": "Test"}],
-        },
-    )
-    runtime, *_ = _runtime(tmp_path / "home")
-    service = PluginService(runtime.store, runtime=runtime)
-    service.install(source)
-    await service.configure(
-        service.configuration("dev.ouro.echo").candidate(
-            credential_refs={"api": InlinePluginCredential(value=SecretStr("saved-api-key"))}
+async def test_required_credentials_are_resolved_on_each_activation(tmp_path, monkeypatch):
+    literal = "env:LITERAL_KEY"
+    module = """from ouro.sdk.plugins import Capabilities, Command, PluginRegistration, Result
+def register(ctx):
+    expected = (ctx.package_dir / "expected.txt").read_text()
+    async def verify(session, arg):
+        matched = ctx.credential("api") == expected and ctx.credential("other") is None
+        return Result("matched" if matched else "incorrect")
+    return PluginRegistration(Capabilities(commands=(Command("verify", "Check binding", verify),)))
+"""
+    package = package_source(tmp_path / "plugin", module, slots={"api": {"required": True}})
+    (package / "expected.txt").write_text(literal)
+    home = tmp_path / "home"
+    binding = {"api": {"type": "inline", "value": literal}}
+    monkeypatch.delenv("OURO_TEST_REQUIRED_KEY", raising=False)
+    async with build_engine(home) as engine:
+        host = engine.plugins.host
+        host.install(package, OWNER)
+        with pytest.raises(ConfigError, match="cannot be resolved"):
+            await host.configure(
+                OWNER, enabled=True, credentials={"api": "env:OURO_TEST_REQUIRED_KEY"}
+            )
+        assert not host.configuration(OWNER)["enabled"]
+        await host.configure(OWNER, enabled=True, credentials=binding)
+        sid = engine.sessions.create(SessionMeta(), SessionUiMeta()).meta.session_id
+        assert (await engine.plugins.command(sid, "verify"))["content"] == "matched"
+        view = PluginConfigurationView.model_validate(host.configuration(OWNER))
+        assert literal not in repr(view) and literal not in view.model_dump_json()
+        exported = view.candidate().model_dump_json(context={"include_secrets": True})
+        assert (
+            PluginConfigurationCandidate.model_validate_json(exported).credential_refs
+            == view.credential_refs
         )
-    )
-    try:
-        assert (await service.enable("dev.ouro.echo")).status == "active"
-        assert (await service.restart("dev.ouro.echo")).status == "active"
-    finally:
-        await runtime.close()
+    async with build_engine(home) as engine:
+        await engine.plugins.host.restart(OWNER)
+        assert (await engine.plugins.command(sid, "verify"))["content"] == "matched"
+        monkeypatch.setenv("OURO_TEST_REQUIRED_KEY", literal)
+        assert await engine.plugins.configure(
+            OWNER, credentials={"api": "env:OURO_TEST_REQUIRED_KEY"}
+        )
+        assert (await engine.plugins.command(sid, "verify"))["content"] == "matched"

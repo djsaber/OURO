@@ -6,10 +6,10 @@ import os
 from collections import deque
 from collections.abc import AsyncGenerator, Iterable
 from contextlib import suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
-from ouro.core.base import utc_now
-from ouro.core.redaction import redact_text
+from ouro.kernel.redaction import redact_text
+from ouro.kernel.values import now as utc_now
 from ouro.mcp.client import CredentialResolver, MCPClientFactory, MCPClientSession
 from ouro.mcp.errors import (
     MCPConnectionError,
@@ -312,14 +312,14 @@ class MCPManager:
         tools: builtins.list[Tool],
         registry: ToolRegistry,
     ) -> builtins.list[str]:
-        """Register explicit MCP tools for compatibility with custom adapters."""
+        """Publish the tool set provided by a configured MCP server."""
 
         self.get(server_id)
         adapted: builtins.list[Tool] = []
         for tool in tools:
             metadata = dict(tool.definition.metadata)
             metadata["mcp_server_id"] = server_id
-            definition = tool.definition.model_copy(update={"source": "mcp", "metadata": metadata})
+            definition = replace(tool.definition, source="mcp", metadata=metadata)
             adapted.append(
                 Tool(
                     definition=definition,

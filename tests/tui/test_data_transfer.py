@@ -1,30 +1,24 @@
-from __future__ import annotations
-
 import asyncio
 
 import pytest
 from textual.widgets import Input, OptionList
 
-from ouro.application.transfer.service import DataTransferRequest
+from ouro.adapters.sqlite import SQLiteStore
 from ouro.cli.main import main
 from ouro.config.prompts import PromptConfigManager, PromptDraft
-from ouro.core.harness import HarnessState
-from ouro.core.messages import MessageRecord
-from ouro.core.session_commits import SessionCommit, SessionCommitStep
-from ouro.core.session_controls import SessionControlActivation, SessionControlState
-from ouro.core.state import RunRecord, SessionRecord
-from ouro.core.tools import ToolCallRequest
-from ouro.local_application import build_local_data_transfer_service, build_local_session_services
+from ouro.kernel.message import MessageRecord
+from ouro.kernel.run import RunRecord
+from ouro.kernel.session import ActiveMode, ModeMutation, SessionMeta, SessionUiMeta
 from ouro.transfer.archive import DataTransferError, read_archive
+from ouro.transfer.service import DataTransferRequest, DataTransferService
 from ouro.tui.app import OuroTuiApp
-from ouro.tui.commands import resolve_command
-from ouro.tui.composer.input import Composer
-from ouro.tui.conversation.history import ConversationHistory
-from ouro.tui.features.transfer.paths import ArchivePathScreen
-from ouro.tui.features.transfer.workflows import DataTransferScreen
-from ouro.tui.menus.choice import ChoiceScreen
-from ouro.tui.menus.multiple import MultiChoiceScreen
-from tests.tool_batches import seed_tool_messages
+from ouro.tui.ui.editors import MultiChoiceScreen
+from ouro.tui.ui.menu import ChoiceScreen
+from ouro.tui.workflows.transfer import ArchivePathScreen, DataTransferScreen
+from ouro.tui.workspace.composer.catalog import resolve_command
+from ouro.tui.workspace.composer.input import Composer
+from ouro.tui.workspace.conversation.history import ConversationHistory
+from tests.transfer.transfer_data import create_session, session_titles
 from tests.tui.helpers import (
     run_ready_app,
     wait_for_menu_action,
@@ -82,7 +76,7 @@ async def test_tui_data_form_and_command_use_application_service(tmp_path, capsy
             == 0
         )
         capsys.readouterr()
-        result = await app._controller.transfer_data(
+        result = await app.client.config.transfer_data(
             DataTransferRequest(
                 action="import",
                 kind="providers",
@@ -93,66 +87,59 @@ async def test_tui_data_form_and_command_use_application_service(tmp_path, capsy
         assert result.kind == "providers"
         assert result.restart_required
         assert "__ouro_system_setting__:data.transfer" in {
-            choice.value for choice in app._action_choices()
+            choice.value for choice in app.workspace.actions.action_choices()
         }
         assert not {"/import", "/export"}.intersection(
-            choice.value for choice in app._action_choices()
+            choice.value for choice in app.workspace.actions.action_choices()
         )
 
 
 @pytest.mark.asyncio
 async def test_imported_history_opens_with_missing_dependencies_in_live_sqlite_host(tmp_path):
     source, target = tmp_path / "source", tmp_path / "target"
-    store = build_local_session_services(source)._store
-    session = SessionRecord(current_model="missing-provider/missing-model")
-    store.create_session(session)
-    activation = SessionControlActivation(
-        controller_id="dev.missing/session_controllers/mode",
-        plugin_id="dev.missing",
-        controller_local_id="mode",
-        plugin_class="user",
-        release_id="missing-release",
-        generation_id="missing-generation",
-        execution_contract_hash="missing-contract",
-    )
-    run = RunRecord(session_id=session.session_id, status="completed")
+    session = SessionMeta(model_route="missing-provider/missing-model")
+    sid = session.session_id
+    mode = ActiveMode("review", "dev.missing", "a")
     message = MessageRecord(
-        session_id=session.session_id,
-        run_id=run.run_id,
-        role="assistant",
-        tool_calls=[ToolCallRequest(name="missing_tool", arguments={})],
+        "assistant",
+        [
+            {
+                "type": "tool_call",
+                "tool_call_id": "call",
+                "name": "missing_tool",
+                "arguments": {},
+            }
+        ],
     )
-    seed_tool_messages(store, message, [], run=run)
-    store.commit_session(
-        SessionCommit(
-            before=store.load_session_record(session.session_id),
-            steps=(
-                SessionCommitStep(
-                    message=message,
-                    harness=HarnessState(controls=SessionControlState(activations=[activation])),
-                ),
-            ),
+    with SQLiteStore(source) as store:
+        store.ledger.create_session(session, SessionUiMeta())
+        run = store.ledger.start_run(sid, RunRecord(sid, 0), consumed_input_ids=(), messages=())
+        store.ledger.commit_turn_step(
+            sid, run, messages=(message,), mode_updates=(ModeMutation("review", None, mode),)
         )
-    )
-    before = store.load_session(session.session_id)
+        store.ledger.finish_run(sid, run.transition("completed"))
+        before = store.query.get_session(sid)
     archive = tmp_path / "sessions.zip"
-    build_local_data_transfer_service(source).transfer(
+    DataTransferService(source).transfer(
         DataTransferRequest(action="export", kind="sessions", path=archive)
     )
-    app = OuroTuiApp(home=target, session_backend="sqlite")
+    app = OuroTuiApp(home=target)
     async with run_ready_app(app, size=(100, 35)):
-        result = await app._controller.transfer_data(
+        result = await app.client.config.transfer_data(
             DataTransferRequest(action="import", kind="sessions", path=archive)
         )
         assert result.count == 1
-        loaded = await app._controller.load_session(session.session_id)
-        assert loaded.snapshot.messages == tuple(before.messages)
-        assert loaded.session_controls[0].controller_id == activation.controller_id
+        loaded = await app.client.load_session(session.session_id)
+        [restored_message] = loaded.snapshot.messages
+        assert restored_message.message_id == message.message_id
+        assert restored_message.content[0]["name"] == "missing_tool"
+        assert loaded.session_controls[0].mode_id == mode.mode_id
         async with asyncio.timeout(10):
-            await app._open_session(session.session_id)
-        assert app._visible_session_id() == session.session_id
-        assert app._active_model == "Unavailable model"
-        assert app._controller._runtime().store.load_session(session.session_id) == before
+            await app.workspace.sessions.open_session(session.session_id)
+        assert app.state.session.visible_id == session.session_id
+        assert app.state.status.model == "Unavailable model"
+        with SQLiteStore(target) as store:
+            assert store.query.get_session(sid) == before
         assert not (target / "sessions" / session.session_id).exists()
 
 
@@ -184,7 +171,7 @@ async def _choose_menu_row(app, pilot, identity):
 
 
 async def _open_data_menu(app, pilot, action, kind=None):
-    await app._choose_action()
+    await app.workspace.actions.choose_action()
     await wait_for_screen(app, ChoiceScreen, title="ACTIONS")
     menu = app.screen
     await _choose_menu_row(app, pilot, "__ouro_system_setting__:data.transfer")
@@ -238,7 +225,7 @@ async def test_tui_exports_personal_prompt_configuration(tmp_path, monkeypatch):
         assert form._path is not None
         payload = read_archive(form._path, "prompts").manifest.data
         assert payload["prompts"]["additions"][0]["text"] == "Keep answers concise"
-        assert not app._data_transfer.progress.result.restart_required
+        assert not app.workspace.actions.data_transfer.progress.result.restart_required
 
 
 @pytest.mark.asyncio
@@ -247,12 +234,12 @@ async def test_session_import_selection_uses_archive_titles_and_file_browser(
     tmp_path, monkeypatch, select_all
 ):
     monkeypatch.chdir(tmp_path)
-    source = build_local_session_services(tmp_path / "source")
-    source.sessions.create(session_id="ses_alpha", title="Alpha conversation")
-    source.sessions.create(session_id="ses_beta", title="Beta conversation")
-    source.sessions.create(session_id="ses_gamma", title="Gamma conversation")
+    source = tmp_path / "source"
+    create_session(source, session_id="ses_alpha", title="Alpha conversation")
+    create_session(source, session_id="ses_beta", title="Beta conversation")
+    create_session(source, session_id="ses_gamma", title="Gamma conversation")
     archive = tmp_path / "all sessions.zip"
-    build_local_data_transfer_service(tmp_path / "source").transfer(
+    DataTransferService(tmp_path / "source").transfer(
         DataTransferRequest(action="export", kind="sessions", path=archive)
     )
     target = tmp_path / "target"
@@ -302,10 +289,9 @@ async def test_session_import_selection_uses_archive_titles_and_file_browser(
         assert next(row for row in form._choices if row.value == "replace").trailing_badge == "Skip"
         await _choose_menu_row(app, pilot, "submit")
         await wait_for_worker_group(app, pilot, group="data-transfer-operation")
-        assert {
-            record.session_id
-            for record in build_local_session_services(target)._store.list_sessions()
-        } == ({"ses_alpha", "ses_beta", "ses_gamma"} if select_all else {"ses_alpha", "ses_beta"})
+        assert set(session_titles(target)) == (
+            {"ses_alpha", "ses_beta", "ses_gamma"} if select_all else {"ses_alpha", "ses_beta"}
+        )
 
 
 @pytest.mark.asyncio
@@ -348,7 +334,7 @@ async def test_transfer_progress_stays_in_menu_and_outlives_picker(
     entered, release = asyncio.Event(), asyncio.Event()
     calls = []
     notices = []
-    original = app._controller.transfer_data
+    original = app.client.config.transfer_data
 
     async def delayed(request):
         calls.append(request)
@@ -358,10 +344,10 @@ async def test_transfer_progress_stays_in_menu_and_outlives_picker(
             raise DataTransferError("Archive cannot be written")
         return await original(request)
 
-    monkeypatch.setattr(app._controller, "transfer_data", delayed)
+    monkeypatch.setattr(app.client.config, "transfer_data", delayed)
     async with run_ready_app(app, size=(100, 35)) as pilot:
         monkeypatch.setattr(
-            app._data_transfer,
+            app.workspace.actions.data_transfer,
             "_notify",
             lambda message, **kwargs: notices.append((message, kwargs)),
         )
@@ -377,10 +363,10 @@ async def test_transfer_progress_stays_in_menu_and_outlives_picker(
             assert app.screen is form
             assert any(row.loading for row in form._choices)
             assert next(row for row in form._choices if row.value == "submit").disabled
-            app._data_transfer.submit(form._request())
+            app.workspace.actions.data_transfer.submit(form._request())
             assert len(calls) == 1
             await _choose_menu_row(app, pilot, "replace")
-            assert form._replace
+            assert form.toggles["replace"]
             assert not calls[0].replace
             await pilot.press("escape", "escape", "escape", "escape")
             await pilot.pause()
@@ -417,18 +403,17 @@ async def test_export_command_pins_current_session_and_rejects_empty_or_argument
 ):
     monkeypatch.chdir(tmp_path)
     home = tmp_path / "home"
-    services = build_local_session_services(home)
-    services.sessions.create(session_id="ses_current", title="Current")
-    services.sessions.create(session_id="ses_other", title="Other")
+    create_session(home, session_id="ses_current", title="Current")
+    create_session(home, session_id="ses_other", title="Other")
     app = OuroTuiApp(home=home)
     async with run_ready_app(app, size=(100, 35)) as pilot:
         welcome = app.screen
-        await app._dispatch_command("/export")
+        await app.workspace.commands.dispatch_command("/export")
         await pilot.pause()
         assert app.screen is welcome
-        assert app._data_transfer.progress is None
-        await app._open_session("ses_current")
-        await app._dispatch_command("/export sessions")
+        assert app.workspace.actions.data_transfer.progress is None
+        await app.workspace.sessions.open_session("ses_current")
+        await app.workspace.commands.dispatch_command("/export sessions")
         assert app.screen is welcome
         await pilot.press("slash", *"export", "enter")
         await pilot.pause()
@@ -440,13 +425,12 @@ async def test_export_command_pins_current_session_and_rejects_empty_or_argument
         assert next(row for row in form._choices if row.value == "kind").disabled
         await _choose_menu_row(app, pilot, "submit")
         async with asyncio.timeout(10):
-            while app._data_transfer.progress.running:
+            while app.workspace.actions.data_transfer.progress.running:
                 await pilot.pause()
-        assert app._data_transfer.progress.result.count == 1
-        target = build_local_data_transfer_service(tmp_path / "target")
+        assert app.workspace.actions.data_transfer.progress.result.count == 1
+        target = DataTransferService(tmp_path / "target")
         target.transfer(DataTransferRequest(action="import", kind="sessions", path=form._path))
-        records = build_local_session_services(tmp_path / "target")._store.list_sessions()
-        assert [record.session_id for record in records] == ["ses_current"]
+        assert list(session_titles(tmp_path / "target")) == ["ses_current"]
 
 
 @pytest.mark.asyncio
@@ -476,9 +460,8 @@ async def test_data_menu_returns_through_pages_without_changing_conversation(tmp
 async def test_export_session_selection_displays_identity_as_trailing_label(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     home = tmp_path / "home"
-    services = build_local_session_services(home)
-    services.sessions.create(session_id="ses_alpha", title="Conversation")
-    services.sessions.create(session_id="ses_beta", title="Conversation")
+    create_session(home, session_id="ses_alpha", title="Conversation")
+    create_session(home, session_id="ses_beta", title="Conversation")
     app = OuroTuiApp(home=home)
     async with run_ready_app(app, size=(100, 35)) as pilot:
         await _open_data_menu(app, pilot, "export", "sessions")
@@ -503,7 +486,7 @@ async def test_export_session_selection_displays_identity_as_trailing_label(tmp_
         assert form._identities == ("ses_beta",)
         await _choose_menu_row(app, pilot, "submit")
         await wait_for_worker_group(app, pilot, group="data-transfer-operation")
-        assert app._data_transfer.progress.result.count == 1
+        assert app.workspace.actions.data_transfer.progress.result.count == 1
 
 
 @pytest.mark.asyncio
@@ -512,9 +495,8 @@ async def test_import_detects_file_type_resets_options_and_recovers_from_invalid
 ):
     monkeypatch.chdir(tmp_path)
     source = tmp_path / "source"
-    services = build_local_session_services(source)
-    services.sessions.create(session_id="ses_source", title="Source")
-    transfer = build_local_data_transfer_service(source)
+    create_session(source, session_id="ses_source", title="Source")
+    transfer = DataTransferService(source)
     config = tmp_path / "one.zip"
     sessions = tmp_path / "two.zip"
     invalid = tmp_path / "three.zip"
@@ -535,9 +517,9 @@ async def test_import_detects_file_type_resets_options_and_recovers_from_invalid
         await choose_file(config)
         assert form._kind == "providers"
         await _choose_menu_row(app, pilot, "replace")
-        assert form._replace
+        assert form.toggles["replace"]
         await choose_file(sessions)
-        assert form._kind == "sessions" and not form._replace
+        assert form._kind == "sessions" and not form.toggles["replace"]
         await _choose_menu_row(app, pilot, "selection")
         await _choose_menu_row(app, pilot, "selected")
         await pilot.press("space", "enter")
@@ -547,13 +529,13 @@ async def test_import_detects_file_type_resets_options_and_recovers_from_invalid
         assert form._kind is None and not form._identities
         assert any(row.value == "archive-status" and row.description for row in form._choices)
         assert next(row for row in form._choices if row.value == "submit").disabled
-        assert app._data_transfer.progress.request is None
+        assert app.workspace.actions.data_transfer.progress.request is None
         invalid.write_bytes(config.read_bytes())
         await choose_file(invalid)
         assert form._kind == "providers" and form._archive_error is None
         await _choose_menu_row(app, pilot, "submit")
         await wait_for_worker_group(app, pilot, group="data-transfer-operation")
-        assert app._data_transfer.progress.result.kind == "providers"
+        assert app.workspace.actions.data_transfer.progress.result.kind == "providers"
         assert (tmp_path / "target" / "config" / "providers.json").is_file()
 
 
@@ -562,13 +544,13 @@ async def test_archive_detection_keeps_navigation_responsive_and_discards_replac
     tmp_path, monkeypatch
 ):
     monkeypatch.chdir(tmp_path)
-    transfer = build_local_data_transfer_service(tmp_path / "source")
+    transfer = DataTransferService(tmp_path / "source")
     first, second = tmp_path / "one.zip", tmp_path / "two.zip"
     transfer.transfer(DataTransferRequest(action="export", kind="providers", path=first))
     transfer.transfer(DataTransferRequest(action="export", kind="mcp", path=second))
     app = OuroTuiApp(home=tmp_path / "target")
     entered, release = asyncio.Event(), asyncio.Event()
-    identify = app._controller.data_archive_kind
+    identify = app.client.config.data_archive_kind
 
     async def delayed(path):
         if path == first:
@@ -576,7 +558,7 @@ async def test_archive_detection_keeps_navigation_responsive_and_discards_replac
             await release.wait()
         return await identify(path)
 
-    monkeypatch.setattr(app._controller, "data_archive_kind", delayed)
+    monkeypatch.setattr(app.client.config, "data_archive_kind", delayed)
     async with run_ready_app(app, size=(100, 35)) as pilot:
         await _open_data_menu(app, pilot, "import")
         form = app.screen
@@ -597,7 +579,7 @@ async def test_archive_detection_keeps_navigation_responsive_and_discards_replac
             release.set()
         await pilot.pause()
         assert form._kind == "mcp"
-        assert app._data_transfer.progress.request is None
+        assert app.workspace.actions.data_transfer.progress.request is None
 
 
 @pytest.mark.asyncio
@@ -607,11 +589,11 @@ async def test_selection_loading_can_be_cancelled_without_reopening_picker(
 ):
     monkeypatch.chdir(tmp_path)
     home = tmp_path / "home"
-    build_local_session_services(home).sessions.create(session_id="ses_one")
+    create_session(home, session_id="ses_one")
     app = OuroTuiApp(home=home)
     entered, release = asyncio.Event(), asyncio.Event()
     load_items = (
-        app._controller.data_transfer_items
+        app.client.config.data_transfer_items
         if picker == "selection"
         else ArchivePathScreen._path_choices
     )
@@ -622,7 +604,7 @@ async def test_selection_loading_can_be_cancelled_without_reopening_picker(
         return await load_items(request)
 
     if picker == "selection":
-        monkeypatch.setattr(app._controller, "data_transfer_items", delayed)
+        monkeypatch.setattr(app.client.config, "data_transfer_items", delayed)
     else:
         monkeypatch.setattr(ArchivePathScreen, "_path_choices", delayed)
     async with run_ready_app(app, size=(100, 35)) as pilot:
@@ -650,10 +632,10 @@ async def test_selection_loading_can_be_cancelled_without_reopening_picker(
 async def test_import_form_applies_existing_session_policy(tmp_path, monkeypatch, replace):
     monkeypatch.chdir(tmp_path)
     source, target = tmp_path / "source", tmp_path / "target"
-    build_local_session_services(source).sessions.create(session_id="ses_one", title="Incoming")
-    build_local_session_services(target).sessions.create(session_id="ses_one", title="Original")
+    create_session(source, session_id="ses_one", title="Incoming")
+    create_session(target, session_id="ses_one", title="Original")
     archive = tmp_path / "sessions.zip"
-    build_local_data_transfer_service(source).transfer(
+    DataTransferService(source).transfer(
         DataTransferRequest(action="export", kind="sessions", path=archive)
     )
     app = OuroTuiApp(home=target)
@@ -673,11 +655,9 @@ async def test_import_form_applies_existing_session_policy(tmp_path, monkeypatch
             )
         await _choose_menu_row(app, pilot, "submit")
         await wait_for_worker_group(app, pilot, group="data-transfer-operation")
-        result = app._data_transfer.progress.result
+        result = app.workspace.actions.data_transfer.progress.result
         assert result is not None
         assert (result.count, result.skipped, result.replaced) == (
             (1, 0, 1) if replace else (0, 1, 0)
         )
-        assert build_local_session_services(target)._store.load_session_record("ses_one").title == (
-            "Incoming" if replace else "Original"
-        )
+        assert session_titles(target)["ses_one"] == ("Incoming" if replace else "Original")

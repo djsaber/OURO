@@ -6,10 +6,10 @@ from pathlib import Path
 
 import pytest
 
+from ouro.bootstrap import build_configuration
 from ouro.config.skills import SkillConfigManager
-from ouro.core.errors import ConfigError
-from ouro.core.input_content import SkillPackageId
-from ouro.local_configuration import build_local_configuration
+from ouro.kernel.errors import ConfigError
+from ouro.kernel.skill import SkillPackageId
 from ouro.skills import SkillDirectory
 
 
@@ -19,7 +19,7 @@ def test_package_preference_survives_source_toggle_and_document_rename(tmp_path)
     personal = home / "skills" / "personal-review"
     _write_skill(target, "review", "Team.")
     _write_skill(personal, "review", "Personal.")
-    manager = build_local_configuration(home, workspace=tmp_path).skills
+    manager = build_configuration(home, workspace=tmp_path).skills
     manager.set_enabled(SkillPackageId(scope="ouro.user", folder="team-review"), enabled=False)
     manager.policy(domains={"ouro": False})
     assert not manager.catalog().skills
@@ -34,7 +34,7 @@ def test_package_preference_survives_source_toggle_and_document_rename(tmp_path)
 
 
 def test_management_recognizes_equivalent_document_paths(tmp_path):
-    facade = build_local_configuration(tmp_path / "home")
+    facade = build_configuration(tmp_path / "home")
     target = facade.skills.config.root / "skills" / "team-review"
     _write_skill(target, "review", "Team review.")
     location = target / "SKILL.md"
@@ -66,7 +66,7 @@ def test_catalog_for_a_linked_document_keeps_its_package_location(tmp_path):
         manifest.symlink_to(source)
     except OSError:
         pytest.skip("file symlinks are unavailable")
-    manager = build_local_configuration(tmp_path / "home", workspace=tmp_path).skills
+    manager = build_configuration(tmp_path / "home", workspace=tmp_path).skills
     assert manager.validate(path=manifest) == manager.validate(path=package)
     assert manager.validate(path=manifest).skills[0].location == str(manifest)
 
@@ -75,7 +75,7 @@ def test_disable_and_enable_are_central_config_overrides(tmp_path) -> None:
     home = tmp_path / "home"
     source = home / "skills" / "pdf"
     _write_skill(source, "pdf", "Work with PDFs.")
-    manager = build_local_configuration(home, workspace=tmp_path / "workspace").skills
+    manager = build_configuration(home, workspace=tmp_path / "workspace").skills
 
     manager.set_enabled(SkillPackageId(scope="ouro.user", folder="pdf"), enabled=False)
 
@@ -94,7 +94,7 @@ def test_disable_and_enable_are_central_config_overrides(tmp_path) -> None:
 
 
 def test_newly_discovered_packages_are_enabled_without_writing_defaults(tmp_path):
-    manager = build_local_configuration(tmp_path, workspace=tmp_path / "project").skills
+    manager = build_configuration(tmp_path, workspace=tmp_path / "project").skills
     assert all(manager.policy().domains.values()) and all(manager.policy().granularities.values())
     assert not manager.catalog().skills
     _write_skill(tmp_path / "skills" / "one", "review", "One")
@@ -127,15 +127,15 @@ def test_discovery_source_updates_are_sparse_and_atomic(tmp_path) -> None:
     assert manager.load_raw()["skills"] == {}
     before = manager.config_path.read_bytes()
     with pytest.raises(ConfigError, match="unknown skill loading switch"):
-        build_local_configuration(tmp_path).skills.policy(
+        build_configuration(tmp_path).skills.policy(
             domains={"ouro": False}, granularities={"unknown": False}
         )
     assert manager.config_path.read_bytes() == before
 
 
 def test_validating_a_root_checks_conflicting_declarations_in_the_same_scope(tmp_path):
-    from ouro.application.configuration.skills import SkillManagement
     from ouro.skills import SkillPackage
+    from ouro.skills.management import SkillManagement
 
     root = tmp_path / "skills"
     _write_skill(root / "review", "review", "Local.")
@@ -160,7 +160,7 @@ def test_management_reports_a_directory_named_skill_md_without_hiding_valid_pack
     _write_skill(root / "valid", "valid", "Works.")
     invalid = root / "bad/SKILL.md"
     invalid.mkdir(parents=True)
-    catalog = build_local_configuration(tmp_path).skills.catalog()
+    catalog = build_configuration(tmp_path).skills.catalog()
     assert [skill.name for skill in catalog.skills] == ["valid"]
     (issue,) = catalog.diagnostics
     assert issue.path == str(invalid) and "regular file" in issue.message
@@ -179,7 +179,7 @@ Missing description.
     )
 
     home = tmp_path / "home"
-    manager = build_local_configuration(home).skills
+    manager = build_configuration(home).skills
     result = manager.validate(path=invalid)
 
     assert not result.skills
@@ -193,7 +193,7 @@ def test_concurrent_package_toggles_and_failed_write_preserve_preferences(tmp_pa
 
     from ouro.config.file import JsonConfigFile
 
-    manager = build_local_configuration(tmp_path).skills
+    manager = build_configuration(tmp_path).skills
     for name in ("one", "two"):
         _write_skill(tmp_path / "skills" / name, "same", name)
     (one, two) = manager.catalog().skills
@@ -201,7 +201,7 @@ def test_concurrent_package_toggles_and_failed_write_preserve_preferences(tmp_pa
 
     def disable(location):
         barrier.wait(timeout=10)
-        build_local_configuration(tmp_path).skills.set_enabled(location, enabled=False)
+        build_configuration(tmp_path).skills.set_enabled(location, enabled=False)
 
     with ThreadPoolExecutor(max_workers=2) as executor:
         list(executor.map(disable, (one.identity, two.identity)))
@@ -222,7 +222,7 @@ def test_same_folder_in_each_workspace_and_user_scope_toggles_independently(tmp_
     a, b, home = (tmp_path / name for name in ("A", "B", "home"))
     for root in (home, a / ".ouro", b / ".ouro"):
         _write_skill(root / "skills/review", "same", "Review.")
-    manager_a, manager_b = (build_local_configuration(home, workspace=w).skills for w in (a, b))
+    manager_a, manager_b = (build_configuration(home, workspace=w).skills for w in (a, b))
     project = next(s for s in manager_b.catalog().skills if s.source == "workspace")
     manager_b.set_enabled(project.identity, enabled=False)
     assert {s.source for s in manager_a.catalog().skills} == {"user", "workspace"}

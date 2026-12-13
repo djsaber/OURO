@@ -17,14 +17,15 @@ from ouro.config.endpoints import (
 )
 from ouro.config.provider_headers import ProviderHeaderValue, parse_provider_headers
 from ouro.config.reasoning import EndpointReasoningConfig, ReasoningProfileConfig
-from ouro.core.base import Metadata, MetadataField, OuroModel, new_id
-from ouro.core.content import MediaModality, input_modalities
-from ouro.core.provider import ProviderRetryPolicy
-from ouro.core.reasoning import (
+from ouro.kernel.content import MediaModality, input_modalities
+from ouro.kernel.reasoning import (
     ReasoningCapability,
     ReasoningRequest,
     ReasoningSummary,
 )
+from ouro.kernel.request_context import ProviderRetryPolicy
+from ouro.kernel.values import new_id
+from ouro.serialization import Metadata, MetadataField, OuroModel
 
 ProviderType = Literal[
     "faux",

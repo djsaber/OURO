@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 import asyncio
 import threading
 from pathlib import Path
@@ -8,22 +6,28 @@ import pytest
 from textual import events
 from textual.widgets import Input, OptionList, Static, TextArea
 
-import ouro.tui.conversation.markdown_stream as conversation_history_markdown_stream
-from ouro.application.contracts.events import project_runtime_event
-from ouro.core.events import EventRecord
-from ouro.local_application import LocalApplication
-from ouro.local_configuration import build_local_configuration
+import ouro.tui.workspace.conversation.markdown_stream as conversation_history_markdown_stream
+from ouro.bootstrap import build_configuration
+from ouro.config.reasoning import openai_chat_completions_effort_reasoning
+from ouro.kernel.ports.provider import StreamChunk
+from ouro.kernel.reasoning import ReasoningRequest
 from ouro.tui.app import OuroTuiApp
-from ouro.tui.composer.input import Composer
-from ouro.tui.conversation.history import ConversationHistory
-from ouro.tui.conversation.observation import event_frames
-from ouro.tui.conversation.turn import AssistantTurn
-from ouro.tui.conversation.view import ConversationView
-from ouro.tui.menus.choice import ChoiceScreen
-from ouro.tui.state import TuiSessionProjection
-from ouro.tui.widgets.activity import ActivityIndicator
-from tests.tui.app.support import _application, _persist_direct_child_session, _thinking_application
-from tests.tui.helpers import resize_terminal, run_ready_app, wait_for_workers
+from ouro.tui.ui.menu import ChoiceScreen
+from ouro.tui.ui.widgets import ActivityIndicator
+from ouro.tui.workspace.composer.input import Composer
+from ouro.tui.workspace.conversation.history import ConversationHistory
+from ouro.tui.workspace.conversation.tools import ToolActivityRow
+from ouro.tui.workspace.conversation.turn import AssistantTurn
+from ouro.tui.workspace.conversation.view import ConversationView
+from tests.app.test_engine import call
+from tests.tui.helpers import (
+    current_menu,
+    release_on_exit,
+    resize_terminal,
+    run_ready_app,
+    visible_label,
+    wait_for_workers,
+)
 from tests.tui.helpers import wait_for_screen as _wait_for_screen
 from tests.tui.helpers import wait_for_worker_group as _wait_for_worker_group
 from tests.tui.helpers import wait_until as _wait_until
@@ -31,10 +35,11 @@ from tests.tui.helpers import wait_until as _wait_until
 
 @pytest.mark.asyncio
 async def test_long_live_markdown_closes_without_blocking_the_ui_event_loop(
+    window_client,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    app = OuroTuiApp(application=_application(tmp_path))
+    app = OuroTuiApp(client=await window_client(tmp_path))
 
     async with run_ready_app(app, size=(100, 24)) as pilot:
         await pilot.pause()
@@ -73,120 +78,71 @@ async def test_long_live_markdown_closes_without_blocking_the_ui_event_loop(
         assert not conversation.query_one(AssistantTurn).display
 
 
-@pytest.mark.parametrize(
-    "kinds, sizes",
-    [
-        (("model_text_delta",) * 129, (64, 64, 1)),
-        (("model_tool_call_delta", "model_message_completed", "run_completed"), (1, 2)),
-        (("model_text_delta", "model_tool_call_delta", "model_message_completed"), (2, 1)),
-    ],
-)
-def test_observation_frames_preserve_event_order_and_tool_preview(kinds, sizes):
-    events = tuple(
-        project_runtime_event(
-            EventRecord(session_id="ses_frames", event_type=kind, sequence=index + 1)
-        )
-        for index, kind in enumerate(kinds)
-    )
-    frames = tuple(event_frames(events))
-    assert tuple(map(len, frames)) == sizes
-    assert [event.event_id for frame in frames for event in frame] == [
-        event.event_id for event in events
-    ]
-
-
 @pytest.mark.asyncio
-async def test_runtime_event_prefix_mounts_one_complete_tool_batch(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    app = OuroTuiApp(application=_application(tmp_path))
-    session_id = "ses_tool_batch_prefix"
-    run_id = "run_tool_batch_prefix"
-    app._projection = TuiSessionProjection(session_id)
-    events = (
-        EventRecord(
-            session_id=session_id,
-            run_id=run_id,
-            event_type="run_started",
-            sequence=1,
-            payload={"trigger": "user"},
-        ),
-        EventRecord(
-            session_id=session_id,
-            run_id=run_id,
-            event_type="model_request_started",
-            sequence=2,
-            payload={"turn_id": "turn_tool_batch_prefix"},
-        ),
-        EventRecord(
-            session_id=session_id,
-            run_id=run_id,
-            event_type="model_text_delta",
-            sequence=3,
-            payload={"text": "Inspecting the batch."},
-        ),
-        EventRecord(
-            session_id=session_id,
-            run_id=run_id,
-            event_type="tool_batch_planned",
-            sequence=4,
-            payload={"batch_id": "batch_prefix"},
-        ),
-        *(
-            EventRecord(
-                session_id=session_id,
-                run_id=run_id,
-                event_type="tool_call_requested",
-                sequence=5 + index,
-                payload={
-                    "tool_call_id": f"call_prefix_{index}",
-                    "tool_name": f"Tool{index}",
-                    "source_index": index,
-                    "arguments": {"index": index},
-                },
-            )
-            for index in range(4)
-        ),
-    )
+async def test_tool_batch_mounts_once_after_the_complete_streamed_text(window_client, tmp_path):
+    release = asyncio.Event()
+    prefix = "".join(f"[{i}]" for i in range(129))
 
-    async with run_ready_app(app, size=(100, 32)) as pilot:
-        await pilot.pause()
-        conversation = app.query_one(ConversationView)
-        mounted_batches: list[tuple[str, ...]] = []
-        mount_all = conversation._transcript.mount_all
+    class BatchProvider:
+        async def stream(self, request):
+            await release.wait()
+            for i in range(129):
+                yield StreamChunk("text_delta", f"[{i}]")
+            for i in range(4):
+                yield call("Read", {"path": str(tmp_path / str(i))}, i)
+            yield StreamChunk("done")
 
-        async def record_mount_all(widgets, **kwargs):
-            rows = tuple(widgets)
-            mounted_batches.append(tuple(row.tool_call_id for row in rows))
-            await mount_all(rows, **kwargs)
-
-        monkeypatch.setattr(conversation._transcript, "mount_all", record_mount_all)
-        await app._apply_runtime_event_batch(events, input_messages={})
-
-        assert mounted_batches == [tuple(f"call_prefix_{index}" for index in range(4))]
-        assert len(conversation.query(".tool-row")) == 4
+    client = await window_client(tmp_path, BatchProvider(), configured=True)
+    observer = await window_client(tmp_path)
+    sid = (await observer.request("POST", "/v1/sessions", approval_mode="approval"))["meta"][
+        "session_id"
+    ]
+    app = OuroTuiApp(home=tmp_path, client=client, resume_session_id=sid)
+    async with run_ready_app(app, size=(100, 32)) as pilot, release_on_exit(release):
+        await observer.request("POST", f"/v1/sessions/{sid}/inputs", payload={"text": "Inspect."})
+        release.set()
+        await _wait_until(
+            lambda: len(app.query(ToolActivityRow)) == 4, pilot, description="complete tool batch"
+        )
+        history = app.query_one(ConversationHistory)
+        await history.wait_until_rendered()
+        assert sum(entry.text.count(prefix) for entry in history.entries) == 1
+        assert [row.tool_call_id for row in app.query(ToolActivityRow)] == [
+            f"call-{i}" for i in range(4)
+        ]
+        result = (await observer.request("GET", f"/v1/sessions/{sid}"))["state"]["active_run_id"]
+        await observer.request("POST", f"/v1/sessions/{sid}/runs/{result}/abort")
 
 
 @pytest.mark.asyncio
 async def test_session_node_navigation_finishes_current_load_before_latest_target(
+    window_client,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    application = _application(tmp_path)
-    root_session_id, child_session_id = _persist_direct_child_session(application)
-    app = OuroTuiApp(
-        application=application,
-        resume_session_id=root_session_id,
+    client = await window_client(tmp_path, configured=True)
+    root = await client.request(
+        "POST", "/v1/sessions", input={"text": "Parent."}, input_id="parent"
     )
+    root_session_id = root["meta"]["session_id"]
+    first = await client.follow_input(root_session_id, "parent")
+    child = await client.request(
+        "POST",
+        f"/v1/agents/{root_session_id}/spawn",
+        run_id=first["run"]["run_id"],
+        request_id="child",
+        arguments={"agent_id": "general", "task": "Child.", "execution_mode": "async"},
+    )
+    child_session_id = child["child_session_id"]
+    app = OuroTuiApp(home=tmp_path, client=client, resume_session_id=root_session_id)
 
     async with run_ready_app(app, size=(100, 32)) as pilot:
         await _wait_until(
-            lambda: app._visible_session_id() == root_session_id,
+            lambda: app.state.session.visible_id == root_session_id,
             pilot,
             description="main session before switching nodes",
         )
-        show = app._show_observed_session
+        show = app.workspace.sessions.show_observed_session
         release_child = asyncio.Event()
         child_started = asyncio.Event()
         child_finished = asyncio.Event()
@@ -212,7 +168,7 @@ async def test_session_node_navigation_finishes_current_load_before_latest_targe
             finally:
                 active_loads -= 1
 
-        monkeypatch.setattr(app, "_show_observed_session", delayed_show)
+        monkeypatch.setattr(app.workspace.sessions, "show_observed_session", delayed_show)
 
         app.post_message(events.Key("alt+right", None))
         await asyncio.wait_for(child_started.wait(), timeout=2)
@@ -226,12 +182,21 @@ async def test_session_node_navigation_finishes_current_load_before_latest_targe
         assert child_finished.is_set() is True
         assert order == [child_session_id, root_session_id]
         assert peak_active_loads == 1
-        assert app._visible_session_id() == root_session_id
+        assert app.state.session.visible_id == root_session_id
 
 
 @pytest.mark.asyncio
-async def test_enabled_without_effort_shows_the_resolved_default_level(tmp_path: Path) -> None:
-    app = OuroTuiApp(application=_thinking_application(tmp_path))
+async def test_enabled_without_effort_shows_the_resolved_default_level(
+    window_client, tmp_path: Path
+) -> None:
+    reasoning = openai_chat_completions_effort_reasoning(
+        activation="toggle",
+        supported_efforts=("low", "high"),
+        default=ReasoningRequest(mode="enabled", effort="low"),
+    )
+    app = OuroTuiApp(
+        home=tmp_path, client=await window_client(tmp_path, configured=True, reasoning=reasoning)
+    )
 
     async with run_ready_app(app, size=(100, 32)) as pilot:
         await pilot.pause()
@@ -242,12 +207,14 @@ async def test_enabled_without_effort_shows_the_resolved_default_level(tmp_path:
         await pilot.pause()
         assert indicator._reasoning == "low"
         assert indicator._reasoning_peak is False
-        assert "low" in indicator.render().plain
+        assert "low" in visible_label(indicator)
 
 
 @pytest.mark.asyncio
-async def test_action_menu_remains_usable_in_a_short_terminal(tmp_path: Path) -> None:
-    app = OuroTuiApp(application=_application(tmp_path))
+async def test_action_menu_remains_usable_in_a_short_terminal(
+    window_client, tmp_path: Path
+) -> None:
+    app = OuroTuiApp(client=await window_client(tmp_path))
 
     async with run_ready_app(app, size=(100, 60)) as pilot:
         await pilot.pause()
@@ -266,9 +233,13 @@ async def test_action_menu_remains_usable_in_a_short_terminal(tmp_path: Path) ->
 
 
 @pytest.mark.asyncio
-async def test_unselected_real_model_keeps_draft_instead_of_running_faux(tmp_path: Path) -> None:
-    build_local_configuration(tmp_path).add_provider(display_name="Primary", provider_type="openai")
-    app = OuroTuiApp(application=LocalApplication.build(tmp_path))
+async def test_unselected_real_model_keeps_draft_instead_of_running_faux(
+    window_client, tmp_path: Path
+) -> None:
+    build_configuration(tmp_path).models.add_provider(
+        display_name="Primary", provider_type="openai"
+    )
+    app = OuroTuiApp(client=await window_client(tmp_path))
 
     async with run_ready_app(app, size=(100, 34)) as pilot:
         await pilot.pause()
@@ -277,16 +248,17 @@ async def test_unselected_real_model_keeps_draft_instead_of_running_faux(tmp_pat
         await pilot.press("enter")
         await _wait_for_worker_group(app, pilot, group="run")
 
-        assert app._controller.session_id is None
+        assert app.client.selection.session_id is None
         assert composer.text == "Choose a real model first"
-        assert "faux" not in app.query_one(ActivityIndicator).render().plain.casefold()
+        assert "faux" not in visible_label(app.query_one(ActivityIndicator)).casefold()
 
 
 @pytest.mark.asyncio
 async def test_alt_navigation_shortcuts_preempt_all_focused_text_inputs(
+    window_client,
     tmp_path: Path,
 ) -> None:
-    app = OuroTuiApp(home=tmp_path, application=_application(tmp_path))
+    app = OuroTuiApp(home=tmp_path, client=await window_client(tmp_path))
 
     async with run_ready_app(app, size=(100, 34)) as pilot:
         await pilot.pause()
@@ -300,9 +272,9 @@ async def test_alt_navigation_shortcuts_preempt_all_focused_text_inputs(
         app.post_message(events.Key("alt+p", "p"))
         await _wait_for_screen(app, ChoiceScreen, title="PLUGINS")
 
-        assert {choice.value for choice in app.screen._choices} >= {
-            "dev.ouro.agent_context",
-            "dev.ouro.plan",
+        assert {choice.value for choice in current_menu(app)._choices} >= {
+            "agent_context",
+            "plan",
         }
         assert composer.text == "draft"
 
@@ -325,15 +297,16 @@ async def test_alt_navigation_shortcuts_preempt_all_focused_text_inputs(
 
 @pytest.mark.asyncio
 async def test_alt_menu_shortcuts_are_idempotent_and_do_not_stack_screens(
+    window_client,
     tmp_path: Path,
 ) -> None:
-    app = OuroTuiApp(home=tmp_path, application=_application(tmp_path))
+    app = OuroTuiApp(home=tmp_path, client=await window_client(tmp_path))
 
     async with run_ready_app(app, size=(100, 34)) as pilot:
         await pilot.pause()
         await pilot.press("alt+p")
         await _wait_for_screen(app, ChoiceScreen, title="PLUGINS")
-        menu = app.screen
+        menu = current_menu(app)
 
         for _ in range(3):
             await pilot.press("alt+p")
@@ -346,24 +319,25 @@ async def test_alt_menu_shortcuts_are_idempotent_and_do_not_stack_screens(
 
 @pytest.mark.asyncio
 async def test_navigation_menu_routes_ctrl_c_to_abort_without_closing(
+    window_client,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    app = OuroTuiApp(home=tmp_path, application=_application(tmp_path))
+    app = OuroTuiApp(home=tmp_path, client=await window_client(tmp_path))
     aborted = False
 
-    def abort() -> None:
+    async def abort() -> None:
         nonlocal aborted
         aborted = True
 
-    monkeypatch.setattr(app, "_has_active_run", lambda: True)
-    monkeypatch.setattr(app, "_abort_run", abort)
+    monkeypatch.setattr(app.window, "has_active_run", lambda: True)
+    monkeypatch.setattr(app.workspace.commands, "abort_run", abort)
 
     async with run_ready_app(app, size=(100, 34)) as pilot:
         await pilot.pause()
         await pilot.press("ctrl+p")
         await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
-        menu = app.screen
+        menu = current_menu(app)
 
         copied: list[str] = []
         monkeypatch.setattr(app.screen_stack[0], "_clipboard_writer", copied.append)
@@ -383,13 +357,15 @@ async def test_navigation_menu_routes_ctrl_c_to_abort_without_closing(
 
 
 @pytest.mark.parametrize("submit", (False, True))
-async def test_model_selection_wait_does_not_block_new_input(tmp_path, monkeypatch, submit):
-    app = OuroTuiApp(application=_application(tmp_path))
+async def test_model_selection_wait_does_not_block_new_input(
+    window_client, tmp_path, monkeypatch, submit
+):
+    app = OuroTuiApp(home=tmp_path, client=await window_client(tmp_path, two_routes=True))
     entered, release = asyncio.Event(), asyncio.Event()
     submitted = asyncio.Event()
     async with run_ready_app(app) as pilot:
-        select_model = app._controller.select_model
-        submit_prompt = app._controller.submit
+        select_model = app.client.select_model
+        submit_prompt = app.client.submit
 
         async def record_submit(*args, **kwargs):
             submitted.set()
@@ -400,8 +376,8 @@ async def test_model_selection_wait_does_not_block_new_input(tmp_path, monkeypat
             await release.wait()
             return await select_model(value)
 
-        monkeypatch.setattr(app._controller, "select_model", slow_select)
-        monkeypatch.setattr(app._controller, "submit", record_submit)
+        monkeypatch.setattr(app.client, "select_model", slow_select)
+        monkeypatch.setattr(app.client, "submit", record_submit)
         await pilot.press("slash", *"model", "enter")
         pending = asyncio.create_task(pilot.press("enter"))
         await asyncio.wait_for(entered.wait(), timeout=2)
@@ -409,7 +385,7 @@ async def test_model_selection_wait_does_not_block_new_input(tmp_path, monkeypat
             await asyncio.wait_for(pending, timeout=2)
             await pilot.press(*"Next prompt")
             assert app.query_one(Composer).text == "Next prompt"
-            assert "Working" in app.query_one(ActivityIndicator).render().plain
+            assert "Working" in visible_label(app.query_one(ActivityIndicator))
             if submit:
                 await asyncio.wait_for(pilot.press("enter", *"Follow-up"), timeout=2)
                 assert not submitted.is_set()
@@ -424,16 +400,14 @@ async def test_model_selection_wait_does_not_block_new_input(tmp_path, monkeypat
             await asyncio.wait_for(submitted.wait(), timeout=2)
         await pilot.pause()
         assert app.query_one(Composer).text == ("Follow-up" if submit else "Next prompt")
-        assert "Working" not in app.query_one(ActivityIndicator).render().plain
+        assert "Working" not in visible_label(app.query_one(ActivityIndicator))
 
 
 @pytest.mark.asyncio
-async def test_plan_status_keeps_its_conversation_notice(tmp_path: Path) -> None:
-    application = _application(tmp_path)
-    await application.start()
-    assert application.plugins is not None
-    assert (await application.plugins.enable("dev.ouro.plan")).status == "active"
-    app = OuroTuiApp(application=application)
+async def test_plan_status_keeps_its_conversation_notice(window_client, tmp_path: Path) -> None:
+    client = await window_client(tmp_path, configured=True)
+    await client.request("PATCH", "/v1/plugins/plan", enabled=True)
+    app = OuroTuiApp(home=tmp_path, client=client)
 
     async with run_ready_app(app, size=(100, 32)) as pilot:
         await pilot.pause()
@@ -448,19 +422,21 @@ async def test_plan_status_keeps_its_conversation_notice(tmp_path: Path) -> None
         )
         assert notices == ("Plan mode phase: inactive.",)
         assert "Plan mode phase: inactive." in "\n".join(
-            line.text for line in app.query_one(ConversationHistory).lines
+            line.text for line in app.query_one(ConversationHistory).buffer.lines
         )
         assert app.query_one(ConversationView).showing_welcome is False
 
 
 @pytest.mark.asyncio
-async def test_noop_abort_does_not_notify_when_ready_status_is_visible(tmp_path: Path) -> None:
-    app = OuroTuiApp(application=_application(tmp_path))
+async def test_noop_abort_does_not_notify_when_ready_status_is_visible(
+    window_client, tmp_path: Path
+) -> None:
+    app = OuroTuiApp(client=await window_client(tmp_path))
 
     async with run_ready_app(app, size=(100, 32), notifications=True) as pilot:
         await pilot.pause()
         await pilot.press("ctrl+c")
         await pilot.pause()
 
-        assert "Ready" in app.query_one(ActivityIndicator).render().plain
+        assert "Ready" in visible_label(app.query_one(ActivityIndicator))
         assert not list(app.screen.query_one("#textual-toastrack").query("Toast"))

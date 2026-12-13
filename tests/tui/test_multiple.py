@@ -1,12 +1,9 @@
-from __future__ import annotations
-
 import pytest
 from textual.app import App
 from textual.widgets import Input, OptionList
 
-from ouro.tui.menus.models import Choice
-from ouro.tui.menus.multiple import MultiChoiceScreen
-from ouro.tui.theme import DEFAULT_TUI_THEME
+from ouro.tui.ui.editors import MultiChoiceScreen
+from ouro.tui.ui.menu_parts import Choice
 from tests.tui.helpers import wait_for_menu_action
 
 
@@ -31,10 +28,9 @@ async def test_select_all_respects_filter_disabled_rows_and_confirmation(
         placeholder="Filter…",
         choices=choices,
         selected_values=("c",),
-        selected_marker=DEFAULT_TUI_THEME.selected_choice_marker,
         on_confirm=confirm,
     )
-    app = App()
+    app: App[None] = App()
     async with app.run_test() as pilot:
         await app.push_screen(menu)
         field = menu.query_one(Input)

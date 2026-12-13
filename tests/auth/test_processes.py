@@ -8,7 +8,7 @@ import ouro.auth.store as credential_store
 from ouro.auth.contracts import AuthError, CredentialGrant, CredentialRecord
 from ouro.auth.credentials import CredentialService
 from ouro.auth.store import FileCredentialStore
-from ouro.core.base import new_id
+from ouro.kernel.values import new_id
 
 
 def _refresh_worker(home, credential_id, start, results, counter, contended) -> None:
@@ -121,7 +121,8 @@ def test_two_processes_exchange_refresh_token_only_once(tmp_path: Path) -> None:
         assert [results.get(timeout=10) for _ in processes] == [("revision", 2), ("revision", 2)]
         _join(processes)
         assert counter.value == 1
-        assert store.read(credential_id).revision == 2
+        saved = store.read(credential_id)
+        assert saved is not None and saved.revision == 2
     finally:
         _cleanup(processes, results)
 
@@ -144,7 +145,8 @@ def test_two_processes_cannot_commit_the_same_login_revision(tmp_path: Path) -> 
             "credential_conflict",
         ]
         _join(processes)
-        assert FileCredentialStore(tmp_path).read(credential_id).revision == 1
+        saved = FileCredentialStore(tmp_path).read(credential_id)
+        assert saved is not None and saved.revision == 1
     finally:
         _cleanup(processes, results)
 

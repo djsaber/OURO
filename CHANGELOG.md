@@ -1,220 +1,217 @@
 # Changelog
 
+Releases appear newest first. Commands, storage formats, and compatibility notes apply to the version shown.
+
 ## 0.4.12 — 2026-12-10
 
-- 终端新增 `/context`，可查看最近一次发送给模型的内容及对应的完整回复，并复制预览全文。上下文状态还可展开查看最近一次请求的缓存命中率。
-- `/btw` 可先打开旁问，再输入第一条问题。用 `Alt+←/→` 切换会话，用 `Alt+↑/↓` 浏览历史消息或翻阅当前审批。编辑旧消息时，输入框会显示所选消息的编号，并带回原文、附件和技能引用。
-- 技能按来源和文件夹管理，可分别控制个人与项目技能的加载，也可单独启停同名技能。将技能文件夹放入对应目录后，下次选择或发送消息即可使用。
-- 供应商菜单可恢复内置预设，同时保留登录凭据。改善长对话整理、切换会话和继续任务时的衔接，更可靠地保留草稿、思考内容和工具结果。
-- 第三方插件需要使用与本版兼容的发行版。
+- Added `/context` to inspect the last model request, read its full reply, and copy the preview. The context indicator now shows the request's cache hit rate.
+- Allowed `/btw` to open a side conversation before the first question. Alt+Left and Alt+Right switch sessions. Alt+Up and Alt+Down navigate messages or scroll through an approval.
+- Restored the selected message number, text, attachments, and skill references when editing history.
+- Added independent controls for user and project skill sources. Packages with the same display name can be managed by folder and source. New packages appear on the next selection or request.
+- Added a provider reset action that preserves credentials. Improved draft, reasoning, and tool result retention across compaction, session changes, and resumed work.
+- Third-party plugins require a release compatible with this version.
 
 ## 0.4.11 — 2026-11-24
 
-- 在终端输入 `/btw` 可打开旁问会话，沿用来源会话的上下文。旁问可继续追问、使用工具，并可随时切回来源会话。
-- 用 `/edit` 按编号选取历史消息，原文、附件和技能引用会一并回到输入框。提交后从该条消息起重新对话。
-- 终端菜单更清楚地提示操作结果、设置何时生效，以及遇到登录、插件或附件问题时如何继续。会话切换和草稿恢复也更可靠。
-- 模型请求遵循代理绕过设置。连接失败或长时间无响应时，可切换连接方式并重试。
-- 新增 UI Workbench 示例插件，可制作界面对比板并检查不同屏幕尺寸下的显示效果。用户插件需使用与本版本兼容的发行版。
+- Added `/btw` for side conversations that inherit context and support follow-up questions and tools.
+- Added numbered message selection to `/edit`. Resubmission starts from the selected message with its attachments and skills.
+- Clarified menu results, when settings take effect, and how to recover from login, plugin, and attachment errors. Improved draft restoration.
+- Honored proxy bypass settings and allowed retries on a different connection route after network failures or stalled responses.
+- Added the UI Workbench example for prototype comparison and viewport inspection. User plugins require compatible releases.
 
 ## 0.4.10 — 2026-11-21
 
-- 更新内置模型选项，新增 GPT-6.2、Gemini 4、Qwen4 Max 等模型，完善默认选择、图片等内容的支持与思考设置。
-- 子智能体结果和上级任务消息显示来源，可点击跳转到对应会话，更容易在协作任务间查看上下文。
-- 改善连续对话、长对话整理和切换模型后的衔接，更可靠地保留任务背景、思考内容、附件及子任务结果。
-- 改善历史浏览、会话切换与输入体验，保留阅读位置，让消息和任务进度显示更连贯。
-- 将工具执行与权限设置集中到同一页面，按内置工具、外部工具和插件分组，简化技能、提示词与数据菜单。
+- Updated model defaults and capabilities, including GPT-6.2, Gemini 4, and Qwen4 Max.
+- Added clickable session origins to delegated results and parent instructions.
+- Improved context, attachment, reasoning, and child result continuity across model changes and compaction.
+- Preserved reading position during history browsing and session changes. Improved input responsiveness and progress display.
+- Grouped tool permissions and execution settings by built-in tools, external tools, and plugins. Simplified skill, prompt, and data menus.
 
 ## 0.4.9 — 2026-11-16
 
-- 终端界面启动更快，就绪后可直接输入。切换模型或调整设置后，状态栏及时更新，工具执行进度和任务结果也更准确。
-- 简化操作菜单，返回时保留操作位置。批量处理时，可用 Ctrl+A 全选或取消选择当前筛选结果，其他选择会保留。
-- 技能按来源排列，并显示说明和完整位置。插件列表和详情可显示图标、作者及当前版本，更容易确认正在使用的版本。
-- 任务进行中可发送带技能引用、附件和文件引用的消息，调整当前任务或排队稍后处理。自定义数据目录后，仍可找到个人目录里的第三方技能。
-- 改善切换模型后继续对话的兼容性，减少因历史消息而中断的情况。
+- Reduced startup time and updated model, tool, and task status more promptly.
+- Preserved menu position on return. Ctrl+A now toggles the filtered selection without changing selections outside the filter.
+- Grouped skills by source and exposed descriptions and paths. Plugin details now include icons, authors, and installed versions where available.
+- Allowed steering and follow-up messages to include skills, attachments, and file references. Custom homes retain access to third-party user skills.
+- Improved compatibility with earlier messages when switching models.
 
 ## 0.4.8 — 2026-11-11
 
-- 切换模型或供应商后继续对话时，保留已有的思考内容。自定义模型接入可单独设置历史思考的传递方式。
-- 更新内置供应商的模型预设、默认选项和能力配置，完善 OpenCode Go 的接入选项。
-- 简化终端启动提示，在启动页显示当前版本，并精简输入框、命令菜单和待发送消息区的边框。
-- 子智能体统一由主会话派遣，任务以单层方式组织。
+- Preserved reasoning across provider and model changes. Custom connections can configure how prior reasoning is sent.
+- Updated built-in model presets, capabilities, defaults, and OpenCode Go options.
+- Added the version to startup feedback and simplified borders around input, commands, and pending messages.
+- Centralized delegation in the main session and limited child agents to one level.
 
 ## 0.4.7 — 2026-11-08
 
-- 终端启动后立即显示加载进度，欢迎页与会话之间切换更平滑。界面就绪后即可开始输入，外部工具会在后台继续连接。
-- 欢迎页可按主题包浏览，查看简介和作者，返回时保留筛选位置。新增 Quantum veil 动态主题，重新设计 Horizon，并按色系整理界面配色。
-- 会话控制选项会随当前状态及时更新。浏览子智能体的历史时，可按每次执行快速跳转，并查看嵌套子会话。
-- 加快文件查找与内容搜索，支持排除指定目录，并在对话中更清楚地展示搜索条件。
-- 工具可按统一的审批设置访问工作区外的路径，相对路径仍从当前会话的工作区解析。
-- 移除 `/clear` 命令及 Tide、Iris 欢迎页主题。
+- Added immediate startup feedback and allowed typing while external tools connect in the background.
+- Grouped welcome styles by package with descriptions, authors, and persistent filtering. Added Quantum veil, redesigned Horizon, and grouped colors by family.
+- Updated session controls as state changes and added navigation by child execution.
+- Accelerated file and content search, added directory exclusions, and displayed search conditions.
+- Applied the same approval rules to paths outside the workspace. Relative paths still resolve from the session workspace.
+- Removed `/clear` and the Tide and Iris welcome styles.
 
 ## 0.4.6 — 2026-11-06
 
-- 调整对话整理、工具权限、排队消息与任务预算等设置后，后续操作即可使用新设置，无需重启，也不打断正在进行的回复和工具操作。
-- 改善长对话与任务继续执行时的思考内容保留，让后续回复和对话整理更连贯。
-- Goal 任务仅在目标或进度状态变化时补充说明，减少重复背景信息，同时在重试、恢复与长对话整理后保留必要的任务状态。
+- Applied changes to compaction, permissions, queue handling, and budgets to subsequent operations without interrupting active work.
+- Retained reasoning more reliably during compaction and continuation.
+- Reduced repeated goal instructions while preserving objective and progress changes across retries, recovery, and compaction.
 
 ## 0.4.5 — 2026-11-04
 
-- 开启草稿记忆后，返回欢迎页或重启时会恢复新会话的模型、思考和审批设置，即使还没有输入内容。
-- 同一会话中的待处理请求按提交顺序继续执行，任务结束后能更可靠地接续下一条请求。
-- 改善终端界面的响应速度，减少连续输入时的卡顿。
+- Draft memory now restores model, reasoning, and approval choices even before the first message.
+- Improved submission order and dispatch of pending requests after a run ends.
+- Reduced pauses during continuous typing.
 
 ## 0.4.4 — 2026-11-03
 
-- 改善 Windows Terminal、VS Code 与 WSL 中的终端色彩显示，让界面配色和渐变更准确一致。
+- Improved terminal colors and gradients in Windows Terminal, VS Code, and WSL.
 
 ## 0.4.3 — 2026-11-03
 
-- 工具调用参数出错时可自动纠正并继续任务，减少对话中断，暂停或重启后仍可继续处理。
-- 支持批量归档与恢复会话，取消操作后保留筛选和选择，便于整理历史会话。
-- 供应商与模型配置按基础和高级选项分组，思考设置与状态提示更清晰。
-- 插件管理集中展示插件提供的功能与常用操作，简化帮助菜单，改善菜单加载与连续操作体验。
+- Allowed recovery from invalid tool arguments, including after a pause or restart.
+- Added bulk session archiving and restoration. Cancelling preserves the filter and selection.
+- Grouped provider and model settings into basic and advanced options. Clarified reasoning controls and status.
+- Consolidated plugin actions and capability summaries. Simplified help and improved menu loading.
 
 ## 0.4.2 — 2026-11-02
 
-- 统一附件、文件与技能引用的显示，在输入、对话和待发送消息中更清晰地呈现；编辑、撤销和恢复草稿时保留正确位置。
-- 简化子智能体的创建与管理，支持独立启停，后续对话及时使用最新设置，并统一任务交接与结果的显示。
-- 集中管理思考内容、辅助消息和执行过程的显示，草稿记忆与开关类设置可直接切换，插件安装与管理入口更清晰。
-- 会话标题变更后及时更新，改善输入框聚焦、菜单对齐及不同窗口宽度下的显示一致性。
-- 加快文件查找与内容搜索，提升大量文件场景下的响应速度。
+- Unified the display of uploads, paths, and skills across drafts, conversations, and queued messages. Preserved their positions during editing and undo.
+- Simplified child agent management and added individual enablement controls. Updated task handoff and result presentation.
+- Grouped reasoning, auxiliary messages, and execution visibility settings. Made draft memory and other switches directly editable.
+- Improved session title updates, focus, alignment, and layout at different widths.
+- Accelerated file and text searches in large directories.
 
 ## 0.4.1 — 2026-10-30
 
-- 改善多终端查看同一会话、重新进入会话及继续任务时的内容与进度同步，减少消息遗漏和重复显示。
-- 修复关闭菜单或切换页面后回复显示停滞的问题，让连续输出及时恢复。
-- 更准确地显示工具执行耗时，执行中与完成后的时间保持一致。
-- 改善连续回复中回答、思考和工具调用的显示与衔接，减少内容重复或前后不一致。
+- Reduced missing and duplicate messages across terminals, reopened sessions, and resumed tasks.
+- Fixed stalled response display after closing a menu or changing pages.
+- Kept tool duration consistent before and after completion.
+- Improved continuity between reasoning, answers, and tool calls in consecutive replies.
 
 ## 0.4.0 — 2026-10-29
 
-- 加快长会话的打开、重新进入与历史浏览，减少等待，改善滚动、窗口调整和执行过程展开时的流畅度。
-- 更可靠地保存对话、附件与工具结果，取消、重试、重启或恢复任务后保持内容和进度一致。
-- 长对话中的图片、音频与视频可按可用空间自动整理，保留当前任务所需内容和文件引用，减少超出模型容量导致的中断。
-- 改善子智能体协作与任务继续执行，及时显示子任务进展，更可靠地接收结果，减少重复执行和状态不同步。
-- 返回会话时保留历史阅读位置，改善连续输出、思考内容及工具结果的显示一致性。
-- 兼容性提示：用户插件需声明支持 0.4 及后续版本；欢迎页主题拓展同步提供 0.3.6.post2 兼容版本，后续更新无需保持与主程序版本一致。
+- Accelerated long-history loading, scrolling, resizing, and trace expansion. Preserved the reading position on return.
+- Improved persistence of conversations, attachments, and tool results across cancellation, retry, restart, and recovery.
+- Managed older image, audio, and video inputs within context limits while retaining current work and file references.
+- Improved child progress, result delivery, and task continuation. Reduced duplicate execution.
+- User plugins must declare support for the 0.4 series or later. Theme package 0.3.6.post2 added compatibility. Core and theme releases can use independent versions.
 
 ## 0.3.8 — 2026-10-22
 
-- Skills 安装、更新、删除及启停后即可在后续对话中生效，导入后无需重启，技能菜单的筛选与选择更流畅。
-- 显式引用技能时使用最新完整内容，已发送的排队输入保留原有技能内容，避免后续修改影响待处理任务。
-- 长任务执行过程中可自动整理上下文，更可靠地保留任务背景、技能指令和未完成的工具操作，继续对话或重启恢复后保持任务连贯。
-- 改善连续对话、Plan 与 Goal 任务及子智能体协作中的上下文衔接，减少重复背景信息；会话分支不再沿用原有 Goal 状态。
-- 上下文详情更完整地展示模型实际收到的内容，便于查看任务背景与摘要后的信息。
+- Applied skill installation, updates, removal, imports, and enablement changes on subsequent use without restarting.
+- Explicit skill references load the current document. Accepted queued input retains its submitted instructions.
+- Added automatic context compaction during long tasks. Preserved skills and outstanding tools across recovery.
+- Reduced repeated context in Plan, Goal, and delegation. Forks no longer inherit active goals.
+- Expanded the request preview to show the context sent after compaction.
 
 ## 0.3.7 — 2026-10-22
 
-- 菜单背景随当前终端主题统一呈现，移除侧边框，让菜单与会话界面衔接更自然。
-- 保留菜单标题与选中项的清晰区分，主题预览与多级菜单切换时外观更一致。
-- 完善欢迎页主题拓展的版本兼容，支持主题与主程序分别更新。
+- Matched menu backgrounds to the active palette and removed side borders.
+- Improved title and selection contrast across previews and nested menus.
+- Improved compatibility between independent theme and core updates.
 
 ## 0.3.6 — 2026-10-21
 
-- 提升欢迎页动态主题的播放流畅度，主题拓展可按需安装；暂不可用时保留原有选择，恢复安装后可继续使用。
-- 统一会话标题、消息、输入栏和状态区域的对齐，改善工具执行前后与历史消息的换行，进入会话时始终显示工作区。
-- 统一对话与输入栏的文本选择效果，保留原有文字颜色和强调样式，选区更准确。
-- 上下文用量进度条随当前主题呈现，改善不同配色下的显示一致性。
-- 修复从子菜单返回时父菜单显示不完整的问题，让菜单切换更连贯。
+- Improved animation smoothness and preserved the selected style when optional dependencies were unavailable.
+- Aligned session titles, messages, input, and status. Improved wrapping around tool calls and kept the workspace visible.
+- Preserved text colors and emphasis during selection. Matched the context gauge to the active palette.
+- Fixed incomplete parent menus after returning from a submenu.
 
 ## 0.3.5 — 2026-10-21
 
-- 支持折叠已完成任务的执行过程，默认保留最终回复与相关思考，可随时展开查看工具调用和中间输出。
-- 可按需显示发送给模型的辅助消息，完善命令结果的展示与复制，便于了解会话上下文。
-- 调整终端主题配色与信息层次，突出对话和输入内容，让工具、思考、状态及提示更易区分。
-- 改善欢迎页主题的加载与播放，切换页面、调整窗口和更换配色时显示更稳定，输入与浏览更流畅。
-- 修复排队输入在发送、撤回和切换会话后的显示不同步，保持待处理消息与当前会话一致。
-- 新增 DeepSeek Search 与 Tavily Search 插件示例，支持接入网页搜索、内容提取及站点探索能力。
+- Added collapsible execution traces. Completed tasks keep the final answer and related reasoning visible by default.
+- Added a display option for auxiliary messages and improved command output copying.
+- Refined terminal colors, message hierarchy, animation loading, and resize behavior.
+- Fixed stale queued input after sending, withdrawing, or switching sessions.
+- Added DeepSeek Search and Tavily Search examples for web search, extraction, and site exploration.
 
 ## 0.3.4 — 2026-10-19
 
-- 改善多会话协作，切换页面时任务继续运行，多个终端可同时查看同一会话并及时跟进进展。
-- 长会话打开后直接显示最近消息，向上滚动自动加载更早内容，翻页与消息导航直接定位。
-- 改善主页进入会话、消息发送及排队输入的呈现，减少页面闪烁、输入栏跳变和焦点丢失。
-- 完善流式回答、思考与工具结果的连续显示，切换会话或恢复任务后保持内容和状态一致。
-- 优化历史加载与后台更新，减少长会话和多任务场景中的等待，让输入与浏览更顺畅。
+- Kept tasks running across page changes and synchronized progress across terminals.
+- Opened long conversations at the latest messages and loaded older history on upward scroll.
+- Reduced flicker, input movement, and focus loss during navigation and submission.
+- Improved display of streamed text, reasoning, and tool results after session changes and recovery.
+- Reduced delays from history loading and background updates.
 
 ## 0.3.3 — 2026-10-18
 
-- 完善思考信息的接收与保留，在连续对话和工具调用后更可靠地延续模型思考，并简化思考选项。
-- 输出上限支持留空，摘要可独立设置输出额度，改善长对话的上下文整理。
-- 修正上下文用量与可用空间的显示，使模型请求和摘要压缩的预算提示更准确。
-- 统一帮助与各功能菜单的快捷切换，保留页面筛选状态，并使用 Tab 循环切换焦点。
-- 兼容性提示：用户插件需更新至当前插件接口后再使用。
+- Improved reasoning retention across turns and tool calls and simplified the available controls.
+- Made the output limit optional and added an independent summary budget.
+- Corrected context usage and remaining capacity displays.
+- Preserved menu filters during navigation and added Tab focus cycling.
+- User plugins require an update to the plugin interface shipped with this release.
 
 ## 0.3.2 — 2026-10-17
 
-- 重新梳理终端快捷键，统一发送、换行、导航与编辑的按键分工，完善文本选择与复制。
-- 完善模型提示词，帮助模型正确组合工具调用并基于证据评估风险。
+- Revised keyboard shortcuts for submission, multiline input, navigation, editing, selection, and copying.
+- Refined model instructions for combining tool calls and assessing risk from evidence.
 
 ## 0.3.1 — 2026-10-17
 
-- 完善模型思考设置，可分别选择思考强度与摘要偏好，改善连续对话和工具调用时的思考信息保留。
-- 粘贴较长文本时自动作为附件添加，统一附件、文件与 Skills 引用的展示，改善文件粘贴体验。
-- 增强附件与草稿的保存和恢复，切换页面、重启、撤销及重新编辑时保留原有输入，准备附件不再创建空白会话。
-- 改善菜单加载与异步操作的连续性，后台更新和会话运行不再意外抢占输入焦点。
-- 修复工具执行时历史正文不可见、失败后动画与参数预览残留的问题，使运行状态展示更准确。
-- 优化工具说明和错误提示，帮助模型正确组合工具调用并处理输入错误。
+- Separated reasoning effort and summary preferences. Improved reasoning retention across tool calls.
+- Converted long pastes into attachments and unified file and skill reference display.
+- Improved draft recovery across restarts, navigation, undo, and editing. Preparing attachments no longer creates empty sessions.
+- Prevented background updates from taking input focus.
+- Restored history visibility during tool execution and cleared animation and argument previews on failure.
+- Clarified tool descriptions and input errors.
 
 ## 0.3.0 — 2026-10-15
 
-- 新增 OpenCode Go 供应商预设，可直接选择不同接入方式及常用模型，减少手动配置。
-- 支持通过命令直接创建 Goal 目标任务，完善暂停、继续、更换目标与预算调整；暂停后仍可正常交流和使用工具。
-- 提升任务暂停、恢复与连续执行的可靠性，减少重复执行和状态不同步，保留已完成的工具结果。
-- 会话控制与任务状态及时更新，切换会话时展示更准确。
-- 待办清单支持与其他工具一同使用，每次展示完整列表，也可清空；过往清单保留在会话历史中。
-- 改善响应耗时统计的准确性，减少工具执行前的额外等待。
-- 兼容性提示：Goal 统一使用 `/goal cancel` 取消目标；待办更新需提供完整列表；用户插件需声明支持 0.3 系列后再使用。
+- Added OpenCode Go presets for multiple protocols and common models.
+- Added goal creation by command, pause, resume, replacement, and budget adjustment. Paused goals still allow ordinary conversation and tool use.
+- Reduced duplicate execution and retained completed tool results across pauses and recovery.
+- Updated session controls and task status more promptly. Improved response timing and reduced delays before tools start.
+- Allowed to-do lists alongside other calls. Each update supplies the full list, including an empty list to clear it. Prior lists remain in history.
+- Use `/goal cancel` to cancel a goal. User plugins must declare support for the 0.3 series.
 
 ## 0.2.4 — 2026-10-14
 
-- 基础安装提供完整 TUI 与默认 Still 欢迎页；欢迎页主题拓展通过 `ouro-agent[themes]` 按需安装。
-- TUI 根据当前环境列出可用主题；主题依赖暂不可用时显示基础页并保留原选择，恢复依赖后重启即可恢复。
-- 提供 Linux 点阵主题依赖的安装说明。
-- 修复 TUI 数据升级与失败恢复页面在启动或调整终端尺寸时的布局错误。
-- 修复插件输出非法或超长协议消息后退出时的管道资源泄漏。
+- Included the full terminal and Still welcome page in the base package. Made additional styles available through `ouro-agent[themes]`.
+- Listed styles available in the current environment and retained preferences through temporary dependency failures.
+- Added Linux installation guidance for dot-matrix dependencies.
+- Fixed layout during data upgrades and failure recovery on startup and resize.
+- Fixed a pipe leak when plugins exited after sending invalid or oversized messages.
 
 ## 0.2.3 — 2026-10-14
 
-- 加快 TUI 命令、文件与 Skills 菜单的打开和导航，大量候选项下操作更流畅。
-- 优化欢迎页图案与背景的融合效果，改善菜单定位和不同窗口尺寸下的显示。
-- 完善会话分支、撤销和重新编辑，正确保留文件附件、Skills 引用及原有输入内容。
-- 新增插件配置能力，支持常用字段与复杂配置编辑、校验、导入导出，并提供配置示例插件。
-- 插件凭据支持直接保存密钥或引用环境变量，与供应商配置统一为行内编辑，可用 Tab 切换类型。
-- 简化插件管理菜单，展示插件简介，统一删除提示和配置标签，改善长内容预览与编辑体验。
-- 完善供应商凭据设置，未配置时保持空白，预置供应商不再自动绑定环境变量。
+- Accelerated command, file, and skill menus with many candidates. Improved welcome backgrounds and menu placement.
+- Preserved original input, attachments, and skills during forks, undo, and editing.
+- Added plugin configuration editing, validation, import, export, and an example package.
+- Added inline credential editing for plugin keys and environment references. Tab changes the binding type.
+- Simplified plugin management, removal prompts, and long content previews.
+- Left unconfigured credentials blank. Provider presets no longer bind environment variables automatically.
 
 ## 0.2.2 — 2026-10-13
 
-- 统一 TUI 文件与 Skills 引用，支持通过 `@file`、`@skill` 多选添加，并完善编辑、撤销及草稿恢复。
-- 扩展旧数据升级支持，兼容历史会话上下文与提供方配置。
-- 加快历史数据升级，缩短大量会话的处理等待时间，完善进度展示。
-- 升级时独立处理不同数据项，单项失败不影响其他可升级数据；确认后仅清理失败范围，保留成功数据。
-- 完善升级与失败数据清理的中断恢复，移除 TUI 全量清空用户数据的兜底操作。
-- 修复 Responses 模型接口的缓存写入用量遗漏，使使用统计更完整。
+- Added multi-selection through `@file` and `@skill` with editing, undo, and draft recovery.
+- Extended upgrades to older session context and provider settings. Improved progress reporting and performance for large histories.
+- Isolated failures by item. Confirmed cleanup affects only failed items and preserves successful upgrades.
+- Improved interruption recovery and removed the terminal fallback that erased all user data.
+- Restored missing cache write counts for Responses models.
 
 ## 0.2.1 — 2026-10-12
 
-- 新增 `ouro-upgrade` 命令，在指定 home 内升级受支持的历史核心数据，支持检查、备份和中断恢复。
-- TUI 启动遇到数据版本错误时自动升级，显示阶段进度并复用主题加载动画，成功后重新加载主页。
-- 升级失败时提供居中、无边框的恢复菜单；清空初始化需危险确认，展示删除范围，默认取消。
-- CLI/TUI 与数据维护操作互斥，防止并发写入和使用未完成升级或初始化的数据。
-- 补充数据升级指南与规格，整理通用编码指导。
+- Introduced `ouro-upgrade` to inspect, back up, and upgrade supported data in a selected home, with interruption recovery.
+- Added automatic terminal upgrades on version mismatch and progress feedback during startup.
+- Added recovery options after a failed upgrade. Destructive initialization displays its scope and defaults to cancellation.
+- Prevented concurrent maintenance and application writes.
+- Added upgrade documentation and consolidated development guidance.
 
 ## 0.2.0 — 2026-10-12
 
-- 重构插件平台，统一插件接口为 SDK v3，支持可替换的智能体循环、模型接入、插件服务协作、代码执行与后台调度。
-- 完善插件启停、升级和卸载，增强能力组合、在途执行及恢复的一致性。
-- 优化插件启动与资源管理，减少重复初始化和无关能力的运行成本。
-- 改善 TUI 会话历史显示、会话切换和连续审批的稳定性。
-- 补充插件示例与开发规范。
-- 正式采用 MIT 开源协议，并将协议声明纳入源码与发行包。
-- 完善开源项目首页，提供 TUI 预览与快速上手说明，覆盖安装、模型配置、日常使用、数据位置与升级。
+- Introduced plugin SDK v3 with custom agent loops, providers, cooperating services, code execution, and scheduling.
+- Improved plugin activation, upgrades, removal, capability composition, and recovery of active work.
+- Reduced repeated initialization and resource use from inactive capabilities.
+- Stabilized history display, session switching, and consecutive approvals.
+- Added plugin examples and development guidance.
+- Adopted the MIT License and included it in source and distributions.
+- Expanded the public README with a terminal preview, installation, model selection, data locations, and upgrade instructions.
 
-## 0.1.0 — 历史开发版本
+## 0.1.0 — Early development
 
-- 建立本地个人智能体基础，提供 CLI / TUI、多模型接入、会话管理、工具执行和人工审批。
-- 提供插件、Skills、MCP、子智能体、Goal / Plan 与自动任务能力。
-- 支持文件与 SQLite 存储、会话恢复、数据传输及多模态附件输入。
-- 持续改进终端交互、媒体处理、资源访问与并发存储的稳定性和效率。
-- 补充架构规范，整理用户指南、领域规格和开发文档。
+- Introduced the local agent, CLI, terminal interface, multiple providers, sessions, tools, and approvals.
+- Added plugins, skills, MCP, child agents, Goal, Plan, and scheduled tasks.
+- Supported file and SQLite storage, session recovery, data transfer, and multimodal attachments.
+- Improved terminal interaction, media handling, resource access, and concurrent storage.
+- Added architecture records, user guides, specifications, and developer documentation.

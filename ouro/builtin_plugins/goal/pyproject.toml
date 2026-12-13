@@ -1,0 +1,8 @@
+[project]
+name = "goal"
+version = "2.2.0"
+description = "Maintains and advances the latest user-owned goal."
+authors = [{ name = "ouro" }]
+
+[tool.ouro]
+display-name = "Goal"

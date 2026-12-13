@@ -6,7 +6,7 @@ from pydantic import ValidationError
 
 from ouro.config.file import JsonConfigFile
 from ouro.config.prompts import PromptConfig, PromptConfigManager, PromptDraft, PromptEntry
-from ouro.core.errors import ConfigError
+from ouro.kernel.errors import ConfigError
 from ouro.prompts import DEFAULT_SYSTEM_PROMPT
 
 

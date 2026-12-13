@@ -1,0 +1,617 @@
+from __future__ import annotations
+
+import argparse
+from functools import partial
+from pathlib import Path
+from typing import TYPE_CHECKING, Unpack
+
+from ouro.cli.arguments import canonical_choice, parse_output_limit
+from ouro.cli.io import print_json, reports_ouro_errors
+from ouro.config import QueuedInputConsumptionMode
+from ouro.config.compaction import CompactionRequestChanges
+from ouro.config.skills import SKILL_DOMAINS, SKILL_GRANULARITIES
+from ouro.kernel.delegation import ExecutionMode
+from ouro.kernel.errors import ConfigError
+from ouro.kernel.permissions import PermissionMode
+from ouro.kernel.tool import ToolExecutionMode
+
+if TYPE_CHECKING:
+    from ouro.config.views import (
+        CompactionConfigView,
+        QueuedInputConfigView,
+        RunBudgetConfigView,
+        SkillPolicyView,
+        ToolExecutionConfigView,
+    )
+
+
+def add_config_parser(subparsers: argparse._SubParsersAction) -> None:
+    config_parser = subparsers.add_parser("config", help="Inspect or update configuration")
+    config_subparsers = config_parser.add_subparsers(dest="config_command", required=True)
+
+    prompt_parser = config_subparsers.add_parser("prompt", help="Manage personal system prompts")
+    prompt_parser.add_argument("--home", help="Override OURO_HOME")
+    prompt_parser.add_argument("--json", action="store_true")
+    prompt_subparsers = prompt_parser.add_subparsers(dest="prompt_command")
+    for action in ("list", "add", "edit", "remove", "enable", "disable", "move"):
+        command = prompt_subparsers.add_parser(action)
+        command.add_argument("--home", default=argparse.SUPPRESS, help="Override OURO_HOME")
+        command.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
+        if action == "list":
+            continue
+        command.add_argument("kind", choices=("replacement", "addition"))
+        if action != "add":
+            command.add_argument("number", type=int, help="Prompt number shown in the list")
+        command.add_argument(
+            "--expected-revision", type=int, help="Reject stale configuration edits"
+        )
+        if action in {"add", "edit"}:
+            command.add_argument("--description", help="Optional display-only annotation")
+            content = command.add_mutually_exclusive_group(required=action == "add")
+            content.add_argument("--text", help="Prompt content")
+            content.add_argument("--file", help="Read prompt content from a UTF-8 file")
+            enabled = command.add_mutually_exclusive_group()
+            enabled.add_argument("--enabled", dest="enabled", action="store_true", default=None)
+            enabled.add_argument("--disabled", dest="enabled", action="store_false")
+        if action == "move":
+            command.add_argument("position", type=int, help="New position, starting at 1")
+
+    permissions_parser = config_subparsers.add_parser(
+        "permissions",
+        help="Inspect or set tool and plugin permission modes",
+    )
+    permissions_parser.add_argument("--home", metavar="HOME", help="Override OURO_HOME")
+    permission_target = permissions_parser.add_mutually_exclusive_group()
+    permission_target.add_argument("--tool", help="Tool name")
+    permission_target.add_argument("--plugin", help="Plugin id")
+    permissions_parser.add_argument(
+        "--mode",
+        choices=["auto", "approval", "deny"],
+        help="Permission mode; omit it to clear the selected override",
+    )
+    permissions_parser.add_argument("--json", action="store_true", help="Print JSON")
+
+    skills_parser = config_subparsers.add_parser(
+        "skills",
+        help="Inspect or update Host skill directory discovery",
+    )
+    skills_parser.add_argument(
+        "--workspace", default=".", metavar="PATH", help="Workspace for skill sources"
+    )
+    skills_parser.add_argument("--home", metavar="HOME", help="Override OURO_HOME")
+    for action in ("enable", "disable"):
+        for group, choices in (
+            ("domain", SKILL_DOMAINS),
+            ("granularity", SKILL_GRANULARITIES),
+        ):
+            skills_parser.add_argument(
+                f"--{action}-{group}",
+                action="append",
+                choices=choices,
+                help=f"{action.title()} a skill loading {group} across all workspaces (repeatable)",
+            )
+    skills_parser.add_argument("--json", action="store_true", help="Print JSON")
+
+    tool_execution_parser = config_subparsers.add_parser(
+        "tool-execution",
+        help="Inspect or set tool batch execution policy",
+    )
+    tool_execution_parser.add_argument("--home", metavar="HOME", help="Override OURO_HOME")
+    tool_execution_parser.add_argument(
+        "--mode",
+        choices=["sequential", "parallel"],
+        help="Batch execution mode",
+    )
+    tool_execution_parser.add_argument(
+        "--max-concurrency",
+        type=int,
+        default=None,
+        help="Maximum parallel tool calls (1-64)",
+    )
+    tool_execution_parser.add_argument(
+        "--max-output-chars",
+        type=int,
+        default=None,
+        help="Maximum characters returned by tool output fields",
+    )
+    tool_execution_parser.add_argument("--json", action="store_true", help="Print JSON")
+
+    queued_inputs_parser = config_subparsers.add_parser(
+        "queued-inputs",
+        help="Inspect or set queued input consumption policy",
+    )
+    queued_inputs_parser.add_argument("--home", metavar="HOME", help="Override OURO_HOME")
+    queued_inputs_parser.add_argument(
+        "--consumption-mode",
+        type=canonical_choice({"one-by-one": "one_by_one", "all-at-once": "all_at_once"}),
+        choices=("one_by_one", "all_at_once"),
+        metavar="{one-by-one,all-at-once}",
+        help="Send one eligible input per model request or all eligible inputs together",
+    )
+    queued_inputs_parser.add_argument("--json", action="store_true", help="Print JSON")
+
+    run_budget_parser = config_subparsers.add_parser(
+        "run-budget",
+        help="Inspect or set optional per-run soft limits",
+    )
+    run_budget_parser.add_argument("--home", metavar="HOME", help="Override OURO_HOME")
+    run_budget_parser.add_argument("--max-model-rounds", type=int, default=None)
+    run_budget_parser.add_argument("--max-input-tokens", type=int, default=None)
+    run_budget_parser.add_argument("--max-output-tokens", type=int, default=None)
+    run_budget_parser.add_argument("--max-elapsed-seconds", type=float, default=None)
+    run_budget_parser.add_argument(
+        "--clear",
+        action="store_true",
+        help="Remove all run soft limits",
+    )
+    run_budget_parser.add_argument("--json", action="store_true", help="Print JSON")
+
+    agents_parser = config_subparsers.add_parser(
+        "agents",
+        help="Inspect or set first-release subagent policy",
+    )
+    agents_parser.add_argument("--home", metavar="HOME", help="Override OURO_HOME")
+    agents_parser.add_argument("--expected-revision", type=int)
+    agents_parser.add_argument(
+        "--allow-agent",
+        dest="allowed_agent_id_patterns",
+        action="append",
+        default=None,
+        help="Allowed Agent id or glob pattern (repeatable)",
+    )
+    agents_parser.add_argument(
+        "--allow-model",
+        dest="allowed_model_patterns",
+        action="append",
+        default=None,
+        help="Allowed provider/endpoint key or glob pattern (repeatable)",
+    )
+    agents_parser.add_argument(
+        "--execution-mode",
+        dest="allowed_execution_modes",
+        action="append",
+        choices=("sync", "async"),
+        default=None,
+        help="Allowed subagent execution mode (repeatable)",
+    )
+    for flag, dest, help_text in (
+        ("--write", "allow_write", "Allow state-changing tools"),
+        ("--mcp", "allow_mcp", "Allow MCP tools"),
+    ):
+        agents_parser.add_argument(
+            flag,
+            dest=dest,
+            action=argparse.BooleanOptionalAction,
+            default=None,
+            help=help_text,
+        )
+    agents_parser.add_argument("--json", action="store_true", help="Print JSON")
+
+    compaction_parser = config_subparsers.add_parser(
+        "compaction",
+        help="Inspect or set compaction model routing and request parameters",
+        description=(
+            "Inspect or update the model route and request overrides used for context "
+            "compaction.\nOmitted options retain their current values."
+        ),
+        epilog="""Examples:
+  ouro config compaction
+  ouro config compaction --provider openai --endpoint gpt-5.6 --thinking-effort low
+  ouro config compaction --runtime-endpoint
+  ouro config compaction --clear
+
+Summary request settings apply to every selected route.
+The automatic summary output limit uses the compaction target and summary model window.
+--runtime-endpoint keeps summary request settings; --clear resets the route and settings.""",
+    )
+    compaction_parser.add_argument("--home", metavar="HOME", help="Override OURO_HOME")
+    compaction_parser.add_argument("--provider", dest="provider_id", help="Provider id")
+    compaction_parser.add_argument("--endpoint", dest="endpoint_id", help="Endpoint id")
+    compaction_parser.add_argument(
+        "--default-model", action="store_true", help="Use the system default endpoint"
+    )
+    compaction_parser.add_argument(
+        "--runtime-endpoint",
+        action="store_true",
+        help="Use each Session's runtime endpoint while keeping summary request settings",
+    )
+    compaction_parser.add_argument(
+        "--temperature",
+        type=float,
+        default=None,
+        metavar="FLOAT",
+        help="Summary sampling temperature",
+    )
+    compaction_parser.add_argument(
+        "--max-output-tokens",
+        type=partial(parse_output_limit, empty="auto"),
+        default=argparse.SUPPRESS,
+        metavar="TOKENS|auto",
+        help="Summary output limit in tokens (positive integer or auto)",
+    )
+    compaction_parser.add_argument(
+        "--thinking-mode",
+        choices=("default", "enabled", "disabled"),
+        default=None,
+        help="Summary reasoning intent",
+    )
+    compaction_parser.add_argument(
+        "--thinking-effort",
+        choices=("minimal", "low", "medium", "high", "xhigh", "max"),
+        default=None,
+        help="Dedicated-model reasoning effort; implies enabled when mode is omitted",
+    )
+    compaction_parser.add_argument(
+        "--clear",
+        action="store_true",
+        help="Clear the dedicated endpoint and all compaction model overrides",
+    )
+    compaction_parser.add_argument("--json", action="store_true", help="Print JSON")
+
+
+@reports_ouro_errors
+def show_permissions_config(
+    *,
+    home: str | Path | None = None,
+    tool_name: str | None = None,
+    plugin_id: str | None = None,
+    mode: PermissionMode | None = None,
+    json_mode: bool = False,
+) -> int:
+    from ouro.bootstrap import build_configuration
+
+    facade = build_configuration(home)
+    if tool_name is not None and plugin_id is not None:
+        raise ConfigError("--tool and --plugin are mutually exclusive")
+    if mode is not None and tool_name is None and plugin_id is None:
+        raise ConfigError("--mode requires --tool or --plugin")
+    if tool_name is not None and mode is not None:
+        config = facade.execution.set_tool_permission(tool_name, mode)
+    elif tool_name is not None and mode is None:
+        config = facade.execution.clear_tool_permission(tool_name)
+    elif plugin_id is not None and mode is not None:
+        config = facade.execution.set_plugin_permission(plugin_id, mode)
+    elif plugin_id is not None:
+        config = facade.execution.clear_plugin_permission(plugin_id)
+    else:
+        config = facade.execution.permission_config()
+
+    if json_mode:
+        print_json(
+            {
+                "status": "ok",
+                **config.model_dump(exclude={"change"}),
+            }
+        )
+        return 0
+
+    if not config.tools and not config.plugins:
+        print("No tool permission overrides configured.")
+        return 0
+
+    if config.plugins:
+        print("Plugin tool permission defaults:")
+        for plugin_id, mode_value in sorted(config.plugins.items()):
+            print(f"- {plugin_id}: {mode_value}")
+    if config.tools:
+        print("Tool permission overrides:")
+        for name, mode_value in sorted(config.tools.items()):
+            print(f"- {name}: {mode_value}")
+    return 0
+
+
+@reports_ouro_errors
+def show_skill_discovery_config(
+    *,
+    home: str | Path | None = None,
+    workspace: str | Path = ".",
+    enable_domains: list[str] | None = None,
+    disable_domains: list[str] | None = None,
+    enable_granularities: list[str] | None = None,
+    disable_granularities: list[str] | None = None,
+    json_mode: bool = False,
+) -> int:
+    from ouro.bootstrap import build_configuration
+
+    def updates(on: list[str] | None, off: list[str] | None) -> dict[str, bool]:
+        enabled, disabled = set(on or ()), set(off or ())
+        conflicts = enabled & disabled
+        if conflicts:
+            raise ConfigError(
+                "skill switches cannot be enabled and disabled together: "
+                + ", ".join(sorted(conflicts))
+            )
+        return {**dict.fromkeys(enabled, True), **dict.fromkeys(disabled, False)}
+
+    config = build_configuration(home, workspace=workspace).skills.policy(
+        domains=updates(enable_domains, disable_domains),
+        granularities=updates(enable_granularities, disable_granularities),
+    )
+
+    if json_mode:
+        return _print_config_section("skills", config)
+
+    for group, switches in (("Domains", config.domains), ("Granularity", config.granularities)):
+        print(f"{group}: " + ", ".join(f"{k}={'on' if v else 'off'}" for k, v in switches.items()))
+    print("Skill directory sources:")
+    for source in config.sources:
+        state = "enabled" if source.enabled else "disabled"
+        print(f"- {source.scope}: {source.path} ({state})")
+    for issue in config.diagnostics:
+        print(f"[{issue.scope}] {issue.path}: {issue.message}")
+    print(f"Config: {config.config_path}")
+    return 0
+
+
+@reports_ouro_errors
+def show_compaction_config(
+    *,
+    home: str | Path | None = None,
+    provider_id: str | None = None,
+    endpoint_id: str | None = None,
+    runtime_endpoint: bool = False,
+    default_model: bool = False,
+    clear: bool = False,
+    json_mode: bool = False,
+    **request: Unpack[CompactionRequestChanges],
+) -> int:
+    from ouro.bootstrap import build_configuration
+
+    facade = build_configuration(home)
+    has_update = any(
+        (
+            provider_id is not None,
+            endpoint_id is not None,
+            runtime_endpoint,
+            default_model,
+            clear,
+            bool(request),
+        )
+    )
+    if has_update:
+        config = facade.execution.update_compaction_model(
+            provider_id=provider_id,
+            endpoint_id=endpoint_id,
+            use_runtime_endpoint=runtime_endpoint,
+            use_default_model=default_model,
+            clear=clear,
+            **request,
+        )
+    else:
+        config = facade.execution.compaction_config()
+
+    if json_mode:
+        return _print_config_section("compaction", config, exclude_none=True)
+
+    model = config.model
+    route = (
+        f"{model.provider_id}/{model.endpoint_id}"
+        if model.has_dedicated_endpoint
+        else "system default endpoint"
+        if model.use_default_model
+        else "session runtime endpoint"
+    )
+    thinking_mode = model.reasoning.mode if model.reasoning is not None else "Endpoint default"
+    thinking_effort = model.reasoning.effort if model.reasoning is not None else None
+    print(
+        "\n".join(
+            [
+                f"Compaction model route: {route}",
+                f"Temperature: {model.temperature if model.temperature is not None else '-'}",
+                f"Max output tokens: {model.max_output_tokens or 'auto'}",
+                f"Thinking mode: {thinking_mode}",
+                f"Thinking effort: {thinking_effort or 'Endpoint default'}",
+                f"Config: {config.config_path}",
+            ]
+        )
+    )
+    return 0
+
+
+@reports_ouro_errors
+def show_tool_execution_config(
+    *,
+    home: str | Path | None = None,
+    mode: ToolExecutionMode | None = None,
+    max_concurrency: int | None = None,
+    max_output_chars: int | None = None,
+    json_mode: bool = False,
+) -> int:
+    from ouro.bootstrap import build_configuration
+
+    facade = build_configuration(home)
+    config = (
+        facade.execution.update_tool_execution(
+            mode=mode,
+            max_concurrency=max_concurrency,
+            max_output_chars=max_output_chars,
+        )
+        if any(value is not None for value in (mode, max_concurrency, max_output_chars))
+        else facade.execution.tool_execution_config()
+    )
+
+    if json_mode:
+        return _print_config_section("tool_execution", config)
+    print(
+        "\n".join(
+            [
+                f"Tool execution mode: {config.mode}",
+                f"Max concurrency: {config.max_concurrency}",
+                f"Max output chars: {config.max_output_chars}",
+                f"Config: {config.config_path}",
+            ]
+        )
+    )
+    return 0
+
+
+@reports_ouro_errors
+def show_queued_input_config(
+    *,
+    home: str | Path | None = None,
+    consumption_mode: QueuedInputConsumptionMode | None = None,
+    json_mode: bool = False,
+) -> int:
+    from ouro.bootstrap import build_configuration
+
+    facade = build_configuration(home)
+    config = (
+        facade.execution.update_queued_inputs(consumption_mode=consumption_mode)
+        if consumption_mode is not None
+        else facade.execution.queued_input_config()
+    )
+
+    if json_mode:
+        return _print_config_section("queued_inputs", config)
+    print(
+        "\n".join(
+            [
+                f"Queued input consumption mode: {config.consumption_mode}",
+                f"Config: {config.config_path}",
+            ]
+        )
+    )
+    return 0
+
+
+@reports_ouro_errors
+def show_run_budget_config(
+    *,
+    home: str | Path | None = None,
+    max_model_rounds: int | None = None,
+    max_input_tokens: int | None = None,
+    max_output_tokens: int | None = None,
+    max_elapsed_seconds: float | None = None,
+    clear: bool = False,
+    json_mode: bool = False,
+) -> int:
+    from ouro.bootstrap import build_configuration
+
+    facade = build_configuration(home)
+    has_update = clear or any(
+        value is not None
+        for value in (
+            max_model_rounds,
+            max_input_tokens,
+            max_output_tokens,
+            max_elapsed_seconds,
+        )
+    )
+    policy = (
+        facade.execution.update_run_budget(
+            max_model_rounds=max_model_rounds,
+            max_input_tokens=max_input_tokens,
+            max_output_tokens=max_output_tokens,
+            max_elapsed_seconds=max_elapsed_seconds,
+            clear=clear,
+        )
+        if has_update
+        else facade.execution.run_budget_config()
+    )
+
+    if json_mode:
+        return _print_config_section("run_budget", policy, exclude_none=True)
+    print(
+        "\n".join(
+            [
+                "Run soft budget:",
+                f"- max model rounds: {policy.max_model_rounds or 'unlimited'}",
+                f"- max input tokens: {policy.max_input_tokens or 'unlimited'}",
+                f"- max output tokens: {policy.max_output_tokens or 'unlimited'}",
+                f"- max elapsed seconds: {policy.max_elapsed_seconds or 'unlimited'}",
+                f"Config: {policy.config_path}",
+            ]
+        )
+    )
+    return 0
+
+
+@reports_ouro_errors
+def show_agent_runtime_config(
+    *,
+    home: str | Path | None = None,
+    expected_revision: int | None = None,
+    allowed_agent_id_patterns: list[str] | None = None,
+    allowed_model_patterns: list[str] | None = None,
+    allowed_execution_modes: list[ExecutionMode] | None = None,
+    allow_write: bool | None = None,
+    allow_mcp: bool | None = None,
+    json_mode: bool = False,
+) -> int:
+    from ouro.bootstrap import build_configuration
+
+    facade = build_configuration(home)
+    has_update = any(
+        value is not None
+        for value in (
+            allowed_agent_id_patterns,
+            allowed_model_patterns,
+            allowed_execution_modes,
+            allow_write,
+            allow_mcp,
+        )
+    )
+    if has_update and expected_revision is None:
+        raise ConfigError("--expected-revision is required for Agent runtime updates")
+    config = (
+        facade.execution.update_agent_runtime(
+            expected_revision=expected_revision,
+            allowed_agent_id_patterns=(
+                tuple(allowed_agent_id_patterns) if allowed_agent_id_patterns is not None else None
+            ),
+            allowed_model_patterns=(
+                tuple(allowed_model_patterns) if allowed_model_patterns is not None else None
+            ),
+            allowed_execution_modes=(
+                tuple(allowed_execution_modes) if allowed_execution_modes is not None else None
+            ),
+            allow_write=allow_write,
+            allow_mcp=allow_mcp,
+        )
+        if has_update and expected_revision is not None
+        else facade.execution.agent_runtime_config()
+    )
+
+    if json_mode:
+        public = config.model_dump(exclude={"config_path", "change"}, exclude_none=True)
+        print_json(
+            {
+                "status": "ok",
+                "config_path": config.config_path,
+                "agents": public,
+                "change": (
+                    config.change.model_dump(mode="json") if config.change is not None else None
+                ),
+            }
+        )
+        return 0
+    print(
+        "\n".join(
+            [
+                f"Agent config revision: {config.revision}",
+                "Allowed agent ids: " + ", ".join(config.spawn_policy.allowed_agent_id_patterns),
+                "Allowed models: " + ", ".join(config.spawn_policy.allowed_model_patterns),
+                "Execution modes: " + ", ".join(config.spawn_policy.allowed_execution_modes),
+                f"Allow write: {config.spawn_policy.allow_write}",
+                f"Allow MCP: {config.spawn_policy.allow_mcp}",
+                "Root budget: inherited from config run-budget and frozen parent Run.",
+                f"Config: {config.config_path}",
+            ]
+        )
+    )
+    return 0
+
+
+def _print_config_section(
+    section: str,
+    config: SkillPolicyView
+    | CompactionConfigView
+    | ToolExecutionConfigView
+    | QueuedInputConfigView
+    | RunBudgetConfigView,
+    *,
+    exclude_none: bool = False,
+) -> int:
+    values = config.model_dump(exclude={"change", "config_path"}, exclude_none=exclude_none)
+    print_json({"status": "ok", "config_path": config.config_path, section: values})
+    return 0

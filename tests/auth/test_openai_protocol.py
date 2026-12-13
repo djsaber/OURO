@@ -11,8 +11,12 @@ import pytest
 from ouro.auth.contracts import AuthError
 from ouro.auth.drivers.openai_callback import CallbackReceiver
 from ouro.auth.drivers.openai_codex import OpenAICodexDriver
-from ouro.auth.drivers.openai_errors import OpenAIOAuthError
-from ouro.auth.drivers.openai_tokens import ISSUER, OpenAITokenClient, decode_tokens
+from ouro.auth.drivers.openai_tokens import (
+    ISSUER,
+    OpenAIOAuthError,
+    OpenAITokenClient,
+    decode_tokens,
+)
 from tests.auth.openai_fixtures import NOW, jwt, tokens
 
 CLIENT_ID = "test-client"

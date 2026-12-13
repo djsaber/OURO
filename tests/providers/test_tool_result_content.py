@@ -2,14 +2,24 @@ from copy import deepcopy
 
 import pytest
 
-from ouro.core.content import ImageContent, TextContent
-from ouro.core.context import ContextBuilder
-from ouro.core.message_frames import project_tool_exchanges
-from ouro.core.messages import MessageRecord, ModelMessage, ToolResultReference
-from ouro.core.tools import ToolCallProducer, ToolCallRequest
+from ouro.adapters.sqlite import SQLiteStore
+from ouro.app.context.inspection import inspect_request, record_input
+from ouro.kernel.content import ImageContent, TextContent
+from ouro.kernel.context import ModelRequestHeader, PreparedRequest
+from ouro.kernel.message import MessageRecord, context_frames
+from ouro.kernel.provider_input import provider_message, provider_order
+from ouro.kernel.run import RunRecord
+from ouro.kernel.session import SessionMeta, SessionUiMeta
 from ouro.providers.anthropic_messages.codec import messages_to_anthropic_messages
 from ouro.providers.openai_chat_completions.codec import messages_to_chat_completions
 from ouro.providers.openai_responses.codec import responses_input
+from ouro.serialization.messages import (
+    ModelMessage,
+    ToolCallProducer,
+    ToolCallRequest,
+    ToolResultReference,
+)
+from ouro.serialization.provider import ProviderContext
 
 URI = "data:image/png;base64,aW1hZ2U="
 
@@ -25,6 +35,41 @@ def encode(protocol, messages, *, image_input, audio_input=False, video_input=Fa
         supports_audio_input=audio_input,
         supports_video_input=video_input,
         **kwargs,
+    )
+
+
+def record(message: ModelMessage, *, turn_id: str | None = "turn") -> MessageRecord:
+    fields = message.model_dump(mode="json")
+    content = fields["content"]
+    for call in message.tool_calls:
+        content.append(
+            {
+                "type": "tool_call",
+                "name": call.name,
+                "arguments": call.arguments,
+                "tool_call_id": call.id,
+            }
+        )
+    if ref := message.tool_result:
+        content = [
+            {
+                "type": "tool_result",
+                "name": ref.tool_name,
+                "tool_call_id": ref.tool_call_id,
+                "producer": ref.producer.kind,
+                "driver_id": ref.producer.driver_id,
+                "is_error": ref.is_error,
+                "result": {"content": content},
+            }
+        ]
+    return MessageRecord(
+        message.role,
+        content,
+        turn_id=turn_id,
+        meta={
+            "semantic_tag": message.semantic_tag,
+            "semantic_attributes": dict(message.semantic_attributes),
+        },
     )
 
 
@@ -123,8 +168,7 @@ def test_chat_completions_finishes_all_tool_results_before_supplemental_messages
 def test_driver_result_preserves_media_as_input_without_fabricated_model_calls(
     protocol, image_input
 ):
-    receipt = MessageRecord(
-        session_id="session",
+    receipt = ModelMessage(
         role="tool_result",
         content=[
             TextContent(text="Rendered evidence"),
@@ -136,7 +180,7 @@ def test_driver_result_preserves_media_as_input_without_fabricated_model_calls(
             producer=ToolCallProducer(kind="driver", driver_id="example/run_drivers/review"),
         ),
     )
-    messages = [ModelMessage.from_record(receipt)]
+    messages = [ModelMessage.model_validate(provider_message(record(receipt)))]
     wire = encode(protocol, messages, image_input=image_input)
     assert ("aW1hZ2U=" in str(wire)) == image_input
     if not image_input:
@@ -163,23 +207,14 @@ def test_consecutive_requests_preserve_causal_wire_prefix(protocol, inline):
     reply = ModelMessage.text(role="assistant", text="Done")
     follow_up = ModelMessage.text(role="user", text="Continue")
     timeline = [question, notice, call, second, state, first, reply, follow_up]
-    records = [
-        MessageRecord(session_id="session", run_id="run", turn_id="turn", **m.model_dump())
-        for m in timeline
-    ]
+    records = [record(m) for m in timeline]
 
     def request(count):
-        ordered, excluded = project_tool_exchanges(records[:count])
-        assert not excluded
-        context = (
-            ContextBuilder()
-            .build(
-                messages=ordered,
-                tools=[],
-                system_prompt="Fixed instructions",
-                supports_inline_system_messages=inline,
-            )
-            .provider_context
+        ordered = provider_order(tuple(records[:count]))
+        assert len(ordered) == count
+        context = ProviderContext(
+            messages=[ModelMessage.model_validate(provider_message(m)) for m in ordered],
+            system_prompt="Fixed instructions",
         )
         options = dict(
             system_prompt=context.system_prompt,
@@ -229,20 +264,35 @@ def test_consecutive_requests_preserve_causal_wire_prefix(protocol, inline):
 
 
 @pytest.mark.parametrize("protocol", ["chat", "responses", "messages"])
-def test_inline_attachment_keeps_envelope_and_native_media_together_in_history(protocol):
-    receipt = MessageRecord(
-        session_id="session",
+def test_inline_attachment_keeps_envelope_and_native_media_together_in_history(tmp_path, protocol):
+    receipt = ModelMessage(
         role="harness",
         semantic_tag="attachments",
         content=[TextContent(text="Image"), ImageContent(uri=URI)],
     )
-    history = [MessageRecord.text(session_id="session", role="user", text="Inspect"), receipt]
-    view = ContextBuilder().build(
-        messages=history, source_messages=history, tools=[], supports_inline_system_messages=True
-    )
-    messages = view.provider_context.messages
-    assert [message.role for message in messages] == ["user", "user", "system"]
-    assert view.manifest.materialize("session", {m.message_id: m for m in history}) == messages
+    history = tuple(record(m) for m in (ModelMessage.text(role="user", text="Inspect"), receipt))
+    with SQLiteStore(tmp_path) as store:
+        sid = store.ledger.create_session(SessionMeta(), SessionUiMeta()).meta.session_id
+        run = store.ledger.start_run(
+            sid, RunRecord(sid, 0), consumed_input_ids=(), messages=history
+        )
+        history = store.query.list_messages(sid).messages
+        prepared, _, _ = record_input(
+            PreparedRequest(
+                ModelRequestHeader("req", "default", {"previous_id": None}),
+                "",
+                context_frames(history),
+            ),
+            history,
+        )
+        store.ledger.commit_turn_step(sid, run, messages=(), request_header=prepared.header)
+        saved = inspect_request(store.query, store.resources, sid, content=True)["provider_context"]
+    messages = [
+        ModelMessage.model_validate(provider_message(m))
+        for f in prepared.frames
+        for m in f.messages
+    ]
+    assert ProviderContext.model_validate(saved).messages == messages
     options = dict(
         system_prompt="",
         provider_id="p",
@@ -256,6 +306,7 @@ def test_inline_attachment_keeps_envelope_and_native_media_together_in_history(p
         wire = messages_to_anthropic_messages(messages, **options)[1]
     else:
         wire = messages_to_chat_completions(messages, **options)
+    assert [item["role"] for item in wire] == ["user", "user", "system"]
     assert wire[-2]["role"] == "user" and "aW1hZ2U=" in str(wire[-2])
     assert wire[-1]["role"] == "system"
     assert "<attachments>" in str(wire[-1]) and "</attachments>" in str(wire[-1])
@@ -266,21 +317,24 @@ def test_unidentified_turns_can_reuse_a_tool_call_id_without_rewriting_an_earlie
     for text in ("first result", "second result"):
         history.extend(
             [
-                MessageRecord(
-                    session_id="session",
-                    role="assistant",
-                    tool_calls=[ToolCallRequest(id="call", name="Lookup")],
+                record(
+                    ModelMessage(
+                        role="assistant", tool_calls=[ToolCallRequest(id="call", name="Lookup")]
+                    ),
+                    turn_id=None,
                 ),
-                MessageRecord(
-                    session_id="session",
-                    role="tool_result",
-                    content=[TextContent(text=text)],
-                    tool_result=ToolResultReference(tool_call_id="call", tool_name="Lookup"),
+                record(
+                    ModelMessage(
+                        role="tool_result",
+                        content=[TextContent(text=text)],
+                        tool_result=ToolResultReference(tool_call_id="call", tool_name="Lookup"),
+                    ),
+                    turn_id=None,
                 ),
             ]
         )
-    assert project_tool_exchanges(history[:2]) == (history[:2], ())
-    assert project_tool_exchanges(history) == (history, ())
+    assert provider_order(tuple(history[:2])) == tuple(history[:2])
+    assert provider_order(tuple(history)) == tuple(history)
 
 
 @pytest.mark.parametrize("protocol", ["chat", "responses", "messages"])

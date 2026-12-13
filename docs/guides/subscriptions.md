@@ -1,64 +1,43 @@
-# 模型订阅支持
+# Sign in with a Codex subscription
 
-OURO 通过产品连接声明、认证驱动和协议适配器组合接入订阅服务。内建产品
-`openai-codex`，使用浏览器登录、受限本地文件保存凭据和 Responses 协议；API Key 产品保持独立。
-此集成采用已验证的公开 Codex OAuth 客户端兼容流程，不表示 OpenAI 官方对 OURO 的支持承诺。
+The `openai-codex` provider uses browser authorization and the Responses protocol. It stores credentials in restricted files in the selected OURO home. This integration is independent of API key billing. Model availability depends on your account. Device login and structured output are unavailable through this provider.
 
-模型列表、默认模型、推理等级和本地预算由[预置供应商配置](../specs/provider-presets.md)统一说明。
-模板启用图像输入，OURO 使用 Responses 编码器提交图片；这不等于每个账户和模型均已完成真实验收。
-设备码与结构化输出未开放。CLI/TUI 会披露订阅服务的本地预算限制。
+## Create a provider and sign in
 
-## 创建与登录
-
-首次配置建议使用独立 home。以下 PowerShell 命令不改变已有 OURO 配置；后续所有命令使用
-同一个 home。Provider ID 由 OURO 生成，与显示名称不同；若已有实例，先用 `provider list --json` 取得其 ID，再直接登录，不要重复 add 或 replace。
+Run this example in PowerShell with `ouro` installed. It uses a separate home under the local application data directory. If the provider already exists there, obtain its ID with `ouro provider list --home "$subscriptionHome" --json` and skip creation.
 
 ```powershell
 $subscriptionHome = Join-Path $env:LOCALAPPDATA 'OURO-subscription-check'
-$subscriptionCreated = uv run --frozen ouro provider add "Personal Codex" --type openai-codex --default --home "$subscriptionHome" --json | ConvertFrom-Json
+$subscriptionCreated = ouro provider add "Personal Codex" --type openai-codex --default --home "$subscriptionHome" --json | ConvertFrom-Json
 $subscriptionProviderId = $subscriptionCreated.provider.provider_id
-uv run --frozen ouro provider auth login $subscriptionProviderId --method browser --open-browser --home "$subscriptionHome"
-uv run --frozen ouro provider auth status $subscriptionProviderId --home "$subscriptionHome" --json
-uv run --frozen ouro provider check $subscriptionProviderId --home "$subscriptionHome" --json
+ouro provider auth login $subscriptionProviderId --method browser --open-browser --home "$subscriptionHome"
+ouro provider auth status $subscriptionProviderId --home "$subscriptionHome" --json
+ouro provider check $subscriptionProviderId --home "$subscriptionHome" --json
 ```
 
-浏览器回调后等待终端显示 Login succeeded，才表示凭据已保存。成功的 status 应为 ready；status 仅查询
-本地状态，不验证账户当前权益。check 会发出模型请求，应返回 ok=true。独立探针不保存凭据，因此其
-登录成功不能代替此处正式登录。无需导入 Codex/ChatGPT 客户端缓存，也不要手工编辑凭据文件。
+Wait for the terminal to confirm that login succeeded. Status reads local credentials. A ready status alone cannot confirm access to a model. The connection check sends a real request and can consume quota. The browser flow does not require another client's token cache.
 
-## 使用、重启与续接
+## Resume a conversation
 
 ```powershell
-uv run --frozen ouro run "只回复 OURO_OK" --home "$subscriptionHome" --json
+ouro run "Reply with OURO_OK only." --home "$subscriptionHome" --json
 ```
 
-保存输出中的 session_id，重新启动命令，用该 ID 续接同一会话：
+Copy `session_id` from the result and replace the placeholder below. Use the same home even after restarting the terminal.
 
 ```powershell
-uv run --frozen ouro run "请复述刚才的回复" --session <session_id> --home "$subscriptionHome" --json
+ouro run "Repeat your last reply." --session <session_id> --home "$subscriptionHome" --json
 ```
 
-TUI 使用 `uv run --frozen ouro --home "$subscriptionHome"`。从 Manage providers 进入显示名称为 Personal Codex 的实例，再进入
-Authentication 可查看状态、登录和注销。未登录仍能启动和进入管理界面；请求时才返回认证错误。
-现有工具循环、分支、恢复、压缩和子会话路由共用该认证组合；不另外建立订阅专用执行流程。
+For interactive use, run `ouro --home "$subscriptionHome"`. Open Manage providers, select Personal Codex, and open Authentication.
 
-材料临近到期时自动刷新；模型请求首次 401 且尚未输出时，在既有重试预算内恢复认证。普通刷新保持
-账户 scope，不使历史续接失效。失效凭据要求重新登录；认证失败不会切换到 API Key 或另一计费服务。
-订阅请求仍记录实际 token，用量金额未知时不显示为零费用。
+OURO refreshes expiring credentials. It can recover once from a 401 before output starts, within the request retry budget. If authorization expires, sign in again. Failed authentication does not switch billing methods. The output limit for this route is a local budgeting value. Actual output can exceed it. Missing per-request cost remains unknown.
 
-## 注销
+## Sign out
 
 ```powershell
-uv run --frozen ouro provider auth logout $subscriptionProviderId --home "$subscriptionHome" --json
-uv run --frozen ouro provider check $subscriptionProviderId --home "$subscriptionHome" --json
+ouro provider auth logout $subscriptionProviderId --home "$subscriptionHome" --json
+ouro provider check $subscriptionProviderId --home "$subscriptionHome" --json
 ```
 
-注销清空本地材料；此后 check 应返回 authentication_required，不发出模型请求。重新执行登录命令
-即可恢复使用。注销不会退出浏览器上的 ChatGPT，也不调用远端全账户登出。
-
-## 支持范围
-
-正式登录入口提供浏览器授权。设备码属于[独立协议探针](../../dev/probes/README.md)，用于验证具体账户和模型的服务行为。
-可选模型与输入能力见[预置供应商配置](../specs/provider-presets.md)，实际可用性取决于账户、区域和服务端。
-
-非交互 Run 与自动任务缺少凭据时返回认证错误。完成登录后，可通过 `continue_run` 恢复已有 Run。
+The second command should report `authentication_required`. Logout removes local credentials and leaves your browser session open. Unattended jobs with missing credentials fail until you sign in again. Use `/continue` in the affected session if the run is eligible to resume.

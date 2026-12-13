@@ -28,8 +28,8 @@ from ouro.config.provider_templates import (
 from ouro.config.provider_templates import (
     provider_templates as inline_provider_templates,
 )
-from ouro.core.base import OuroModel
-from ouro.core.errors import ConfigError
+from ouro.kernel.errors import ConfigError
+from ouro.serialization import OuroModel
 
 SCHEMA_VERSION = 7
 

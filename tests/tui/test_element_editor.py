@@ -1,12 +1,10 @@
-from __future__ import annotations
-
 from rich.cells import cell_len
 from textual.app import App, ComposeResult
 from textual.document._document import Selection
 
-from ouro.core.input_content import InputAttachment, InputContent, InputSkillReference
-from ouro.tui.composer.element_editor import ElementTextArea
-from ouro.tui.input_presentation import ContextElement
+from ouro.serialization.input import InputAttachment, InputContent, InputSkillReference
+from ouro.tui.terminal.presentation import ContextElement
+from ouro.tui.workspace.composer.element_editor import ElementTextArea
 
 
 class EditorApp(App[None]):
@@ -54,7 +52,12 @@ async def test_partial_replace_removes_whole_attachment_and_preserves_other_span
             editor.plain_document.get_location_from_index(span.end - 1),
         )
         assert editor.input_content.text == "x yreplacement"
-        assert [item.resource_id for item in editor.input_content.attachments] == ["two"]
+        assert len(editor.input_content.attachments) == 1
+        assert [
+            item.resource_id
+            for item in editor.input_content.attachments
+            if isinstance(item, InputAttachment)
+        ] == ["two"]
         assert editor.input_content.attachments[0].text_offset == len("x y")
         editor.undo()
         assert len(editor.input_content.attachments) == 2
@@ -144,7 +147,12 @@ async def test_delayed_attachment_insertion_rebases_selection_and_retains_identi
         content, context = insert((InputAttachment(resource_id="new", name="new.txt"),))
         assert context is None
         assert content.text == "abf"
-        assert [(item.resource_id, item.text_offset) for item in content.attachments] == [
+        assert len(content.attachments) == 2
+        assert [
+            (item.resource_id, item.text_offset)
+            for item in content.attachments
+            if isinstance(item, InputAttachment)
+        ] == [
             ("new", 2),
             ("old", 3),
         ]

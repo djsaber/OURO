@@ -1,7 +1,5 @@
 """Measure Unicode wrapping, synchronous editing, and streaming flush costs."""
 
-from __future__ import annotations
-
 import argparse
 import asyncio
 import json
@@ -16,9 +14,9 @@ from time import perf_counter
 from rich.console import Console
 from textual.app import App, ComposeResult
 
-from ouro.tui.conversation.history_rendering import AssistantTailLines
-from ouro.tui.text_inputs import TuiTextArea
-from ouro.tui.text_wrapping import ProseText, wrap_offsets
+from ouro.tui.terminal.wrapping import ProseText, wrap_offsets
+from ouro.tui.ui.inputs import TuiTextArea
+from ouro.tui.workspace.conversation.renderer import AssistantTailLines
 
 
 class WrappingApp(App[None]):

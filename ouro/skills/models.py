@@ -7,8 +7,9 @@ from typing import Literal
 
 from pydantic import ConfigDict, Field
 
-from ouro.core.base import OuroModel
-from ouro.core.input_content import SkillPackageId
+from ouro.kernel.ports.extensions import SkillPackage as ExtensionSkill
+from ouro.kernel.skill import SkillPackageId
+from ouro.serialization import OuroModel
 
 SkillSource = Literal["user", "workspace", "plugin"]
 SkillOrigin = Literal[
@@ -111,8 +112,9 @@ def resolve_package_directory(directory: Path) -> Path:
     return parent.parent if directory.name == ".." else parent / directory.name
 
 
-def selected_location(selector: str) -> Path | None:
-    path = skill_document_path(selector)
-    if path is None:
-        return None
-    return resolve_package_directory(path.parent) / path.name
+def available_skills(catalog: SkillCatalog) -> tuple[ExtensionSkill, ...]:
+    return tuple(
+        ExtensionSkill(s.name, s.description, s.location, s.plugin.plugin_id if s.plugin else None)
+        for s in catalog.skills
+        if s.enabled
+    )

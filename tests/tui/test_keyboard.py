@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from textual.events import Key
 
-from ouro.tui.keyboard import normalize_windows_alt_key
+from ouro.tui.terminal.rendering import normalize_windows_alt_key
 
 
 def test_windows_alt_is_restored_when_console_reports_plain_characters() -> None:

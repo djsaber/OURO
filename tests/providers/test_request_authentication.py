@@ -5,12 +5,14 @@ import json
 import httpx
 import pytest
 
-from ouro.core.provider import ModelMetadata, ProviderRetryPolicy
+from ouro.kernel.request_context import ProviderRetryPolicy
 from ouro.providers.anthropic_messages.adapter import AnthropicMessagesProvider
 from ouro.providers.authentication import ProviderRequestPolicy
+from ouro.providers.http_provider import HTTPConnection
 from ouro.providers.http_transport import HttpxProviderHTTPTransport, ProviderTransportError
 from ouro.providers.openai_chat_completions.adapter import OpenAIChatCompletionsProvider
 from ouro.providers.openai_responses.adapter import OpenAIResponsesProvider
+from ouro.serialization.provider import ModelMetadata
 from tests.auth.test_driver_contracts import BrowserFixtureDriver, DeviceFixtureDriver
 from tests.auth.test_request_auth import authenticated
 from tests.providers.responses_fixtures import delta, message, terminal
@@ -52,14 +54,17 @@ def response(provider, streaming):
     return httpx.Response(200, text="".join(f"data: {json.dumps(chunk)}\n\n" for chunk in chunks))
 
 
-def build(provider, auth, client, **kwargs):
+def build(provider, auth, client, *, default_headers=None, request_policy=None):
     return provider(
-        base_url="https://fixture.invalid",
-        api_path="/api/messages",
+        HTTPConnection(
+            base_url="https://fixture.invalid",
+            api_path="/api/messages",
+            retry_policy=ProviderRetryPolicy(initial_backoff_seconds=0, max_backoff_seconds=0),
+            default_headers=default_headers,
+        ),
         authenticator=auth,
         transport=HttpxProviderHTTPTransport(client),
-        retry_policy=ProviderRetryPolicy(initial_backoff_seconds=0, max_backoff_seconds=0),
-        **kwargs,
+        request_policy=request_policy,
     )
 
 
@@ -274,8 +279,7 @@ async def test_partial_output_is_never_replayed_or_refreshed(tmp_path, provider)
     transport = DroppingTransport()
     try:
         adapter = provider(
-            base_url="https://fixture.invalid",
-            api_path="/api/messages",
+            HTTPConnection(base_url="https://fixture.invalid", api_path="/api/messages"),
             authenticator=auth,
             transport=transport,
         )

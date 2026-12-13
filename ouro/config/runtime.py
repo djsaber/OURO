@@ -12,16 +12,16 @@ from ouro.config.file import JsonConfigFile
 from ouro.config.permissions import PermissionConfig
 from ouro.config.queued_inputs import QueuedInputConfig
 from ouro.config.tool_execution import ToolExecutionConfig
-from ouro.core.base import OuroModel
-from ouro.core.errors import ConfigError
-from ouro.core.run_budget import RunBudgetPolicy
+from ouro.kernel.errors import ConfigError
+from ouro.kernel.run import RunBudget
+from ouro.serialization import OuroModel
 
 
 class RuntimeSettings(OuroModel):
     permissions: PermissionConfig = Field(default_factory=PermissionConfig)
     tool_execution: ToolExecutionConfig = Field(default_factory=ToolExecutionConfig)
     queued_inputs: QueuedInputConfig = Field(default_factory=QueuedInputConfig)
-    run_budget: RunBudgetPolicy = Field(default_factory=RunBudgetPolicy)
+    run_budget: RunBudget = Field(default_factory=RunBudget)
     compaction: CompactionConfig = Field(default_factory=CompactionConfig)
 
     @field_validator("permissions", "tool_execution", "queued_inputs", mode="before")
@@ -40,13 +40,7 @@ class RuntimeSettingsResolver:
 
     def snapshot(self) -> RuntimeSettings:
         with self._lock:
-            try:
-                stat = self.file.path.stat()
-                revision = (stat.st_ino, stat.st_mtime_ns, stat.st_size)
-            except FileNotFoundError:
-                revision = None
-            except OSError as exc:
-                raise ConfigError(f"could not inspect config file {self.file.path}: {exc}") from exc
+            revision = self.file.revision()
             if self._cached is not None and self._cached[0] == revision:
                 return self._cached[1]
             try:

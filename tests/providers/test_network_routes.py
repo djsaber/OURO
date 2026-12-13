@@ -10,8 +10,9 @@ from threading import Thread
 import httpx
 import pytest
 
-from ouro.core.provider import ProviderRetryPolicy
+from ouro.kernel.request_context import ProviderRetryPolicy
 from ouro.providers import OpenAIChatCompletionsProvider, http_transport
+from ouro.providers.http_provider import HTTPConnection
 from ouro.providers.http_transport import HttpxProviderHTTPTransport
 from ouro.providers.openai_responses.adapter import OpenAIResponsesProvider
 from tests.providers.responses_fixtures import delta
@@ -91,10 +92,12 @@ async def test_stalled_proxy_recovers_and_reuses_working_route(monkeypatch, stre
 
         def provider(host):
             return OpenAIChatCompletionsProvider(
-                base_url=f"https://{host}",
+                HTTPConnection(
+                    base_url=f"https://{host}",
+                    timeout=0.03,
+                    retry_policy=ProviderRetryPolicy(max_attempts=2, initial_backoff_seconds=0),
+                ),
                 transport=transport,
-                timeout=0.03,
-                retry_policy=ProviderRetryPolicy(max_attempts=2, initial_backoff_seconds=0),
             )
 
         model = provider("model.test")
@@ -134,9 +137,11 @@ async def test_network_failures_share_one_budget_and_report_the_last_error(monke
     mock_routes(monkeypatch, handle)
     async with aclosing(HttpxProviderHTTPTransport()) as transport:
         provider = OpenAIChatCompletionsProvider(
-            base_url="https://model.test",
+            HTTPConnection(
+                base_url="https://model.test",
+                retry_policy=ProviderRetryPolicy(max_attempts=attempts, initial_backoff_seconds=0),
+            ),
             transport=transport,
-            retry_policy=ProviderRetryPolicy(max_attempts=attempts, initial_backoff_seconds=0),
         )
         events = await collect(provider)
     assert calls == [PROXY, None][:attempts]
@@ -158,9 +163,11 @@ async def test_http_status_retries_on_the_same_route(monkeypatch):
     mock_routes(monkeypatch, handle)
     async with aclosing(HttpxProviderHTTPTransport()) as transport:
         provider = OpenAIChatCompletionsProvider(
-            base_url="https://model.test",
+            HTTPConnection(
+                base_url="https://model.test",
+                retry_policy=ProviderRetryPolicy(max_attempts=2, initial_backoff_seconds=0),
+            ),
             transport=transport,
-            retry_policy=ProviderRetryPolicy(max_attempts=2, initial_backoff_seconds=0),
         )
         assert (await collect(provider, True))[-1].type == "done"
     assert calls == [PROXY, PROXY]
@@ -183,8 +190,10 @@ async def test_partial_stream_failure_does_not_replay_on_another_route(monkeypat
     mock_routes(monkeypatch, handle)
     async with aclosing(HttpxProviderHTTPTransport()) as transport:
         adapter = OpenAIResponsesProvider(
-            base_url="https://model.test",
-            headers={"x-test": {"source": "literal", "value": secret}},
+            HTTPConnection(
+                base_url="https://model.test",
+                headers={"x-test": {"source": "literal", "value": secret}},
+            ),
             transport=transport,
         )
         events = await collect(adapter, True)

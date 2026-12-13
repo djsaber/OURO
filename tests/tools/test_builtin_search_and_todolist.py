@@ -3,10 +3,11 @@ from __future__ import annotations
 import os
 import shutil
 from pathlib import Path
+from typing import Any
 
 import pytest
 
-from ouro.tools import Tool, ToolExecutionContext, ToolInvocation, builtin_tools
+from ouro.tools import Tool, ToolExecutionContext, ToolInvocation, ToolResult, builtin_tools
 from ouro.tools.builtin.search import grep, registration
 
 
@@ -116,6 +117,7 @@ def test_grep_summary_does_not_materialize_content(
         ),
         context,
     )
+    assert isinstance(result, ToolResult) and isinstance(result.content, str)
     if mode == "count_matches":
         assert result.structured["total"] == 25_000
         assert result.structured["files"] == [{"path": "matches.txt", "count": 25_000}]
@@ -138,6 +140,7 @@ def test_grep_multiline_empty_file_has_no_matched_lines(context, workspace, sing
         ),
         context,
     )
+    assert isinstance(result, ToolResult) and isinstance(result.content, str)
     assert result.structured["total"] == 0
 
 
@@ -152,6 +155,7 @@ async def test_glob_bare_pattern_matches_recursively_sorted_by_mtime(
     tools = _tools()
 
     output = await tools["Glob"].execute(_call("Glob", {"pattern": "*.py"}), context=context)
+    assert isinstance(output, ToolResult) and isinstance(output.content, str)
 
     expected = "\n".join(path.relative_to(workspace).as_posix() for path in (new, old))
     assert output.content == expected
@@ -168,6 +172,7 @@ async def test_glob_anchored_pattern_matches_one_level(
     tools = _tools()
 
     output = await tools["Glob"].execute(_call("Glob", {"pattern": "src/*.py"}), context=context)
+    assert isinstance(output, ToolResult) and isinstance(output.content, str)
 
     assert output.content == "src/top.py"
 
@@ -183,6 +188,7 @@ async def test_glob_brace_expansion(
     tools = _tools()
 
     output = await tools["Glob"].execute(_call("Glob", {"pattern": "*.{ts,tsx}"}), context=context)
+    assert isinstance(output, ToolResult) and isinstance(output.content, str)
 
     assert set(output.content.splitlines()) == {"a/main.ts", "b/main.tsx"}
 
@@ -198,10 +204,12 @@ async def test_glob_respects_gitignore_and_include_ignored(
     tools = _tools()
 
     default = await tools["Glob"].execute(_call("Glob", {"pattern": "*.py"}), context=context)
+    assert isinstance(default, ToolResult) and isinstance(default.content, str)
     included = await tools["Glob"].execute(
         _call("Glob", {"pattern": "*.py", "include_ignored": True}),
         context=context,
     )
+    assert isinstance(included, ToolResult) and isinstance(included.content, str)
 
     assert default.content == "src/app.py"
     assert set(included.content.splitlines()) == {"src/app.py", "build/out.py"}
@@ -218,6 +226,7 @@ async def test_glob_respects_nested_gitignore(
     tools = _tools()
 
     output = await tools["Glob"].execute(_call("Glob", {"pattern": "*.py"}), context=context)
+    assert isinstance(output, ToolResult) and isinstance(output.content, str)
 
     assert output.content == "src/kept.py"
 
@@ -230,6 +239,7 @@ async def test_glob_ignore_file_kind_precedes_directory_depth(workspace, context
     _write(workspace, "src/kept.py", "")
     _write(workspace, "src/skipped.py", "")
     result = await _tools()["Glob"].execute(_call("Glob", {"pattern": "*.py"}), context=context)
+    assert isinstance(result, ToolResult) and isinstance(result.content, str)
     assert result.structured["matches"] == (
         ["src/kept.py"] if parent_ignore == ".gitignore" else []
     )
@@ -250,6 +260,7 @@ async def test_glob_always_excludes_sensitive_files_and_vcs_metadata(
         _call("Glob", {"pattern": "**/*", "include_ignored": True}),
         context=context,
     )
+    assert isinstance(output, ToolResult) and isinstance(output.content, str)
 
     assert output.content == "visible.txt"
 
@@ -264,6 +275,7 @@ async def test_glob_truncates_at_hundred_matches(
     tools = _tools()
 
     output = await tools["Glob"].execute(_call("Glob", {"pattern": "files/*.txt"}), context=context)
+    assert isinstance(output, ToolResult) and isinstance(output.content, str)
 
     lines = output.content.splitlines()
     assert lines[0] == "[Truncated at 100 matches — use a more specific pattern]"
@@ -282,6 +294,7 @@ async def test_glob_reports_empty_result_and_rejects_file_root(
     tools = _tools()
 
     empty = await tools["Glob"].execute(_call("Glob", {"pattern": "*.rs"}), context=context)
+    assert isinstance(empty, ToolResult) and isinstance(empty.content, str)
     assert empty.content == "No files found."
 
     with pytest.raises(ValueError, match="not a directory"):
@@ -302,6 +315,7 @@ async def test_grep_content_mode_formats_path_line_and_text(
         _call("Grep", {"pattern": "return", "output_mode": "content"}),
         context,
     )
+    assert isinstance(output, ToolResult) and isinstance(output.content, str)
 
     assert output.content == "src/main.py:2:    return 1"
     assert output.structured["total"] == 1
@@ -321,6 +335,7 @@ async def test_grep_case_insensitive_and_without_line_numbers(
         ),
         context,
     )
+    assert isinstance(output, ToolResult) and isinstance(output.content, str)
 
     assert output.content == "notes.txt:Hello World"
 
@@ -340,6 +355,7 @@ async def test_grep_context_lines_merge_and_separate_blocks(
         _call("Grep", {"pattern": "two|nine", "output_mode": "content", "-C": 1}),
         context,
     )
+    assert isinstance(output, ToolResult) and isinstance(output.content, str)
 
     assert output.content == (
         "log.txt-1-one\n"
@@ -364,10 +380,12 @@ async def test_grep_glob_filter_matches_basename_and_anchored_path(
         _call("Grep", {"pattern": "needle", "glob": "*.py"}),
         context,
     )
+    assert isinstance(basename, ToolResult) and isinstance(basename.content, str)
     anchored = tools["Grep"].handler(
         _call("Grep", {"pattern": "needle", "glob": "**/docs/**"}),
         context,
     )
+    assert isinstance(anchored, ToolResult) and isinstance(anchored.content, str)
 
     assert basename.content == "src/main.py"
     assert anchored.content == "docs/guide.md"
@@ -385,6 +403,7 @@ async def test_grep_type_filter_and_unknown_type(
         _call("Grep", {"pattern": "needle", "type": "py"}),
         context,
     )
+    assert isinstance(output, ToolResult) and isinstance(output.content, str)
     assert output.content == "src/main.py"
 
     with pytest.raises(ValueError, match="unsupported file type"):
@@ -400,6 +419,7 @@ async def test_grep_files_with_matches_sorted_by_mtime(
     tools = _tools()
 
     output = tools["Grep"].handler(_call("Grep", {"pattern": "needle"}), context)
+    assert isinstance(output, ToolResult) and isinstance(output.content, str)
 
     assert output.content == "new.py\nold.py"
 
@@ -416,6 +436,7 @@ async def test_grep_count_matches_reports_aggregate_and_per_file_counts(
         _call("Grep", {"pattern": "needle", "output_mode": "count_matches"}),
         context,
     )
+    assert isinstance(output, ToolResult) and isinstance(output.content, str)
 
     assert output.content == "Found 3 matches in 2 files.\na.py:2\nb.py:1"
 
@@ -431,6 +452,7 @@ async def test_grep_head_limit_and_offset_paginate_content(
         _call("Grep", {"pattern": "hit", "output_mode": "content", "head_limit": 3}),
         context,
     )
+    assert isinstance(first, ToolResult) and isinstance(first.content, str)
     second = tools["Grep"].handler(
         _call(
             "Grep",
@@ -438,6 +460,7 @@ async def test_grep_head_limit_and_offset_paginate_content(
         ),
         context,
     )
+    assert isinstance(second, ToolResult) and isinstance(second.content, str)
 
     assert first.content == (
         "big.txt:1:hit 0\n"
@@ -473,6 +496,7 @@ async def test_grep_skips_binary_and_sensitive_files(
         _call("Grep", {"pattern": "needle", "include_ignored": True}),
         context,
     )
+    assert isinstance(output, ToolResult) and isinstance(output.content, str)
 
     assert output.content == "text.txt"
 
@@ -491,6 +515,7 @@ async def test_grep_multiline_pattern_spans_lines(
         ),
         context,
     )
+    assert isinstance(output, ToolResult) and isinstance(output.content, str)
 
     assert output.content == "code.py:1:def f():\ncode.py:2:    pass"
 
@@ -503,6 +528,7 @@ async def test_grep_searches_hidden_files_by_default(
     tools = _tools()
 
     output = tools["Grep"].handler(_call("Grep", {"pattern": "needle"}), context)
+    assert isinstance(output, ToolResult) and isinstance(output.content, str)
 
     assert output.content == ".github/workflows/ci.yml"
 
@@ -519,12 +545,14 @@ async def test_grep_explicit_file_path_and_sensitive_refusal(
         _call("Grep", {"pattern": "needle", "path": str(target), "output_mode": "content"}),
         context,
     )
+    assert isinstance(output, ToolResult) and isinstance(output.content, str)
     assert output.content == "one.txt:1:needle"
 
     refused = tools["Grep"].handler(
         _call("Grep", {"pattern": "needle", "path": str(env)}),
         context,
     )
+    assert isinstance(refused, ToolResult) and isinstance(refused.content, str)
     assert refused.is_error is True
     assert "sensitive" in refused.content
 
@@ -537,6 +565,7 @@ async def test_grep_reports_no_matches(
     tools = _tools()
 
     output = tools["Grep"].handler(_call("Grep", {"pattern": "absent"}), context)
+    assert isinstance(output, ToolResult) and isinstance(output.content, str)
 
     assert output.content == "No matches found."
 
@@ -551,7 +580,8 @@ async def _todo(tool, arguments, *, session_id="s1"):
 async def test_todolist_renders_supplied_items_without_harness() -> None:
     tools = _tools()
     tool = tools["TodoList"]
-    item_schema = tool.definition.parameters_schema["$defs"]["TodoItem"]
+    schema: dict[str, Any] = tool.definition.parameters_schema
+    item_schema = schema["$defs"]["TodoItem"]
     assert "title" in item_schema["required"]
     assert "title" not in item_schema["properties"]["title"]
     todos = [
@@ -567,11 +597,18 @@ async def test_todolist_renders_supplied_items_without_harness() -> None:
         "  [done] 任务 C - 已完成"
     )
     assert result.structured == {"todos": todos}
-    assert result.harness_change is None
+    assert set(result.model_fields_set) <= {
+        "tool_name",
+        "tool_call_id",
+        "structured",
+        "content",
+        "is_error",
+        "ended_at",
+    }
     empty = await _todo(tool, {"todos": []})
     assert empty.content == "Todo list is empty."
     assert empty.structured == {"todos": []}
-    assert empty.harness_change is None
+    assert empty.model_fields_set == result.model_fields_set
 
 
 @pytest.mark.parametrize("session_id", ["s1", "s2"])
@@ -588,7 +625,7 @@ async def test_todolist_calls_are_independent(session_id) -> None:
     assert second.structured == second_arguments
     assert first.content == repeated.content
     assert "first" not in second.content
-    assert all(result.harness_change is None for result in (first, second, repeated))
+    assert first.model_fields_set == second.model_fields_set == repeated.model_fields_set
 
 
 async def test_todolist_rejects_invalid_items() -> None:

@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 import asyncio
 import json
 from dataclasses import replace
@@ -9,40 +7,28 @@ from rich.text import Text
 from textual import events
 from textual.widgets import OptionList, Static
 
-from ouro.application.contracts.plugin_configuration import (
-    InlinePluginCredential,
-    PluginCredentialSlotView,
+from ouro.serialization import InlinePluginCredential
+from ouro.tui.runtime.client import HostClient
+from ouro.tui.terminal.theme import DEFAULT_TUI_THEME
+from ouro.tui.ui.editors import ConfirmationScreen, EditableChoiceScreen
+from ouro.tui.ui.menu import ChoiceScreen
+from ouro.tui.workflows.plugin_schema import (
+    PluginConfigurationScreen,
+    configuration_fields,
+    schema_placeholder,
 )
-from ouro.application.plugins.service import PluginService
-from ouro.plugins.installation.store import PluginPackageStore
-from ouro.tui.features.plugins.configuration import PluginConfigurationScreen
-from ouro.tui.features.plugins.schema import configuration_fields, schema_placeholder
-from ouro.tui.menus.choice import ChoiceScreen
-from ouro.tui.menus.confirmation import ConfirmationScreen
-from ouro.tui.menus.editable import EditableChoiceScreen
-from ouro.tui.theme import DEFAULT_TUI_THEME
-from tests.plugins.test_plugin_system import _write_native_plugin
+from tests.server.test_engine_server import PausedProvider, windows
 from tests.tui.helpers import wait_for_menu_action, wait_for_screen, wait_for_workers
 from tests.tui.test_choice_menu_performance import ChoiceApp
 
 
-def _screen(tmp_path):
+@pytest.fixture
+async def screen_and_gateway(tmp_path):
     source = tmp_path / "package"
-    _write_native_plugin(
-        source,
-        extra={
-            "configuration": {
-                "schema": "./config.json",
-                "credentials": {"key": {"title": "API key"}},
-            },
-            "permissions": [
-                {
-                    "id": "credentials.use",
-                    "scopes": ["key"],
-                    "reason": "Exercise credential editing.",
-                }
-            ],
-        },
+    source.mkdir()
+    (source / "plugin.py").write_text(
+        "from ouro.sdk.plugins import PluginRegistration\n"
+        "def register(context):\n    return PluginRegistration()\n"
     )
     schema = {
         "type": "object",
@@ -65,26 +51,33 @@ def _screen(tmp_path):
         },
         "additionalProperties": True,
     }
-    (source / "config.json").write_text(json.dumps(schema), encoding="utf-8")
-    service = PluginService(PluginPackageStore(tmp_path / "home"))
-    service.install(source)
-    view = service.configuration("dev.ouro.echo")
+    schema["x-ouro-credentials"] = {"key": {"title": "API key"}}
+    (source / "configuration.schema.json").write_text(json.dumps(schema), encoding="utf-8")
+    home = tmp_path / "home"
+    async with windows(home, PausedProvider()) as (_, _, client, _):
+        owner = "dev.ouro.echo"
+        await client.publish_plugin(str(source), owner=owner)
+        host = HostClient(lambda _: None, home=home, client=client)
 
-    async def preview(candidate):
-        return service.preview_configuration(candidate)
+        async def reload():
+            return await host.sessions.plugin_configuration(owner)
 
-    async def reload():
-        return service.configuration("dev.ouro.echo", package_digest=view.package_digest)
+        yield (
+            PluginConfigurationScreen(
+                await reload(),
+                preview=host.sessions.preview_plugin_configuration,
+                apply=host.sessions.configure_plugin,
+                reload=reload,
+            ),
+            host.sessions,
+        )
 
-    screen = PluginConfigurationScreen(
-        view, preview=preview, apply=service.configure, reload=reload
-    )
-    return screen, service
 
-
-def test_schema_projection_keeps_complex_models_json_and_placeholders_bounded(tmp_path):
-    screen, _ = _screen(tmp_path)
-    fields = {field.key: field for field in screen._fields.values()}
+def test_schema_projection_keeps_complex_models_json_and_placeholders_bounded(
+    screen_and_gateway,
+):
+    screen, _ = screen_and_gateway
+    fields = {field.key: field for field in screen.schema_fields.values()}
     assert {key: field.kind for key, field in fields.items()} == {
         "name": "string",
         "count": "integer",
@@ -106,17 +99,19 @@ def test_schema_projection_keeps_complex_models_json_and_placeholders_bounded(tm
     assert configuration_fields(recursive)[0].kind == "json"
 
 
-async def test_common_controls_complex_json_and_unknown_fields_round_trip(tmp_path):
-    screen, service = _screen(tmp_path)
+async def test_common_controls_complex_json_and_unknown_fields_round_trip(screen_and_gateway):
+    screen, service = screen_and_gateway
     app = ChoiceApp()
     async with app.run_test(size=(100, 35)) as pilot:
         await app.push_screen(screen)
         assert isinstance(screen, EditableChoiceScreen)
-        field_ids = {field.key: key for key, field in screen._fields.items()}
+        field_ids = {field.key: key for key, field in screen.schema_fields.items()}
         mapping = next(choice for choice in screen._choices if choice.value == field_ids["mapping"])
         assert mapping.edit_lines == 1 and '{"sample":4}' in mapping.edit_placeholder
         worker = app.run_worker(screen._select_choice(field_ids["choice"]))
-        await wait_for_screen(app, ChoiceScreen, title=screen._fields[field_ids["choice"]].title)
+        await wait_for_screen(
+            app, ChoiceScreen, title=screen.schema_fields[field_ids["choice"]].title
+        )
         assert isinstance(app.screen, ChoiceScreen) and app.screen is not screen
         await app.screen._select_choice("2")
         await wait_for_workers(app, [worker])
@@ -130,20 +125,22 @@ async def test_common_controls_complex_json_and_unknown_fields_round_trip(tmp_pa
         assert screen._draft.values["extension"] == {"keep": [1, False]}
         await screen._select_choice("save")
         await pilot.pause()
-        saved = service.configuration("dev.ouro.echo").values
+        saved = (await service.plugin_configuration("dev.ouro.echo")).values
         assert saved["count"] == 3 and saved["mapping"] == {"custom": 5}
         assert saved["extension"] == {"keep": [1, False]}
         assert saved["choice"] == {"key": 1}
 
 
-def test_configuration_rows_hide_absent_values_and_keep_explicit_empty_values(tmp_path):
-    screen, _ = _screen(tmp_path)
-    screen._view.credential_slots = (
-        PluginCredentialSlotView(slot="key", title="API key", required=True),
-    )
-    field_ids = {field.key: key for key, field in screen._fields.items()}
-    screen._fields = {key: replace(field, required=True) for key, field in screen._fields.items()}
-    choices = {choice.value: choice for choice in screen._configuration_choices()}
+def test_configuration_rows_hide_absent_values_and_keep_explicit_empty_values(
+    screen_and_gateway,
+):
+    screen, _ = screen_and_gateway
+    screen._view.schema_document["x-ouro-credentials"]["key"]["required"] = True
+    field_ids = {field.key: key for key, field in screen.schema_fields.items()}
+    screen.schema_fields = {
+        key: replace(field, required=True) for key, field in screen.schema_fields.items()
+    }
+    choices = {choice.value: choice for choice in screen.rows()}
     for name in ("name", "nullable", "mapping", "branch"):
         assert choices[field_ids[name]].trailing == ""
         assert choices[field_ids[name]].trailing_badge == "required"
@@ -152,7 +149,7 @@ def test_configuration_rows_hide_absent_values_and_keep_explicit_empty_values(tm
     assert choices["credential:key"].trailing_badge == "required"
     screen._draft.values.update(name="", nullable=None, toggle=False, mapping={}, count=0)
     screen._draft.credential_refs["key"] = "env:EXAMPLE_API_KEY"
-    choices = {choice.value: choice for choice in screen._configuration_choices()}
+    choices = {choice.value: choice for choice in screen.rows()}
     assert choices[field_ids["name"]].trailing == '""'
     assert choices[field_ids["nullable"]].trailing == "null"
     assert choices[field_ids["toggle"]].enabled_state is False
@@ -163,14 +160,14 @@ def test_configuration_rows_hide_absent_values_and_keep_explicit_empty_values(tm
     assert choices["credential:key"].trailing_badge == ""
     screen._draft.values.pop("name")
     screen._draft.credential_refs.clear()
-    choices = {choice.value: choice for choice in screen._configuration_choices()}
+    choices = {choice.value: choice for choice in screen.rows()}
     assert choices[field_ids["name"]].trailing_badge == "required"
     assert choices["credential:key"].trailing_badge == "required"
 
 
 @pytest.mark.parametrize("action", ("type", "source", "close"))
-async def test_plugin_credential_validation_preserves_pending_edits(tmp_path, action):
-    screen, _ = _screen(tmp_path)
+async def test_plugin_credential_validation_preserves_pending_edits(screen_and_gateway, action):
+    screen, _ = screen_and_gateway
     preview = screen._preview
     entered, release = asyncio.Event(), asyncio.Event()
 
@@ -207,19 +204,21 @@ async def test_plugin_credential_validation_preserves_pending_edits(tmp_path, ac
             assert app.screen is not screen
         else:
             assert screen._editing_value == "credential:key"
-            assert screen._credential_source == ("env" if action == "source" else "inline")
-            assert screen._edit_text == ("saved" if action == "source" else "saved later")
+            assert screen.credential.source == ("env" if action == "source" else "inline")
+            assert screen.editor.text == ("saved" if action == "source" else "saved later")
             assert "saved" not in options.get_option("credential:key").prompt.plain
 
 
 @pytest.mark.parametrize("source", ("env", "inline"))
-async def test_plugin_credentials_are_masked_without_changing_saved_values(tmp_path, source):
-    screen, service = _screen(tmp_path)
+async def test_plugin_credentials_are_masked_without_changing_saved_values(
+    screen_and_gateway, source
+):
+    screen, service = screen_and_gateway
     screen._initial_tui_theme = replace(DEFAULT_TUI_THEME, mask_character="*")
     original = "env:ORIGINAL_API_KEY"
     updated = "env:UPDATED_API_KEY" if source == "env" else "env:literal-key-with-prefix"
     screen._draft.credential_refs["key"] = original
-    screen._choices = screen._configuration_choices()
+    screen._choices = screen.rows()
     app = ChoiceApp()
     async with app.run_test(size=(80, 30)) as pilot:
         await app.push_screen(screen)
@@ -235,12 +234,12 @@ async def test_plugin_credentials_are_masked_without_changing_saved_values(tmp_p
             await pilot.press("enter")
             await pilot.pause()
             assert app.screen is screen
-            if screen._credential_source != source:
+            if screen.credential.source != source:
                 await pilot.press("tab")
             return screen, options
 
         editor, fields = await open_source()
-        assert editor._edit_text == (original if source == "env" else "")
+        assert editor.editor.text == (original if source == "env" else "")
         await pilot.press("ctrl+u")
         editor.post_message(events.Paste(updated))
         await pilot.pause()
@@ -269,7 +268,7 @@ async def test_plugin_credentials_are_masked_without_changing_saved_values(tmp_p
         await pilot.pause()
         await pilot.press("enter")
         await pilot.pause()
-        name_id = next(key for key, field in screen._fields.items() if field.key == "name")
+        name_id = next(key for key, field in screen.schema_fields.items() if field.key == "name")
         options.highlighted = options.get_option_index(name_id)
         await pilot.press("enter")
         await pilot.press(*"Visible")
@@ -277,14 +276,16 @@ async def test_plugin_credentials_are_masked_without_changing_saved_values(tmp_p
         await pilot.press("enter")
         await screen._select_choice("save")
         await pilot.pause()
-        saved = service.configuration("dev.ouro.echo")
+        saved = await service.plugin_configuration("dev.ouro.echo")
         assert saved.credential_refs == {"key": binding}
         assert saved.values["name"] == "Visible"
 
 
-async def test_plugin_json_editing_stays_single_line_and_preserves_full_values(tmp_path):
-    screen, _ = _screen(tmp_path)
-    mapping_id = next(key for key, field in screen._fields.items() if field.key == "mapping")
+async def test_plugin_json_editing_stays_single_line_and_preserves_full_values(
+    screen_and_gateway,
+):
+    screen, _ = screen_and_gateway
+    mapping_id = next(key for key, field in screen.schema_fields.items() if field.key == "mapping")
     value = {f"key_{index}": index for index in range(30)}
     app = ChoiceApp()
     async with app.run_test(size=(80, 30)) as pilot:
@@ -298,12 +299,12 @@ async def test_plugin_json_editing_stays_single_line_and_preserves_full_values(t
         assert isinstance(prompt, Text) and prompt.cell_len <= screen._editor_width()
         screen.post_message(events.Paste(json.dumps(value, indent=2)))
         await pilot.pause()
-        assert "\n" not in screen._edit_text
+        assert "\n" not in screen.editor.text
         assert options.get_option(mapping_id).prompt.cell_len <= screen._editor_width()
         await pilot.press("enter")
         assert screen._draft.values["mapping"] == value
         await pilot.press("enter")
-        assert json.loads(screen._edit_text) == value
+        assert json.loads(screen.editor.text) == value
         await pilot.press("escape")
         for field_id, label in ((mapping_id, "mapping"), ("values-json", "Settings (JSON)")):
             lines = app.console.render_lines(
@@ -313,26 +314,28 @@ async def test_plugin_json_editing_stays_single_line_and_preserves_full_values(t
             assert "".join(segment.text for segment in lines[0]).startswith(label)
 
 
-async def test_validation_and_conflict_keep_draft_until_explicit_reload(tmp_path):
-    screen, service = _screen(tmp_path)
+async def test_validation_and_conflict_keep_draft_until_explicit_reload(screen_and_gateway):
+    screen, service = screen_and_gateway
     app = ChoiceApp()
     async with app.run_test(size=(80, 28)):
         await app.push_screen(screen)
-        count_id = next(key for key, field in screen._fields.items() if field.key == "count")
+        count_id = next(key for key, field in screen.schema_fields.items() if field.key == "count")
         await screen._save_field(count_id, "0")
         await screen._select_choice("save")
         assert app.screen is screen and screen._draft.values["count"] == 0
         assert screen._issues[0].path == "/values/count"
-        branch_id = next(key for key, field in screen._fields.items() if field.key == "branch")
+        branch_id = next(
+            key for key, field in screen.schema_fields.items() if field.key == "branch"
+        )
         await screen._save_field(branch_id, "false")
-        rows = screen._configuration_choices()
+        rows = screen.rows()
         assert any(row.trailing == "oneOf" and row.label == "/values/branch" for row in rows)
         assert any(row.trailing == "type" and row.label == "/values/branch" for row in rows)
         await screen._save_field(branch_id, '"accepted"')
         await screen._save_field(count_id, "4")
-        await service.configure(
-            service.configuration("dev.ouro.echo").candidate(values={"count": 6})
-        )
+        competing = (await service.plugin_configuration("dev.ouro.echo")).candidate()
+        competing.values = {"count": 6}
+        await service.configure_plugin(competing)
         await screen._select_choice("save")
         assert app.screen is screen and screen._draft.values["count"] == 4
         assert screen._issues[-1].code == "configuration_conflict"
@@ -347,26 +350,25 @@ async def test_validation_and_conflict_keep_draft_until_explicit_reload(tmp_path
         await wait_for_workers(app, [worker])
         assert screen._draft.values["count"] == 6
         assert (
-            screen._draft.expected_configuration_revision_id
-            == service.configuration("dev.ouro.echo").configuration_revision_id
+            screen._draft.revision == (await service.plugin_configuration("dev.ouro.echo")).revision
         )
 
 
 @pytest.mark.parametrize("value", ["NaN", "Infinity", "1e9999", "[1, NaN]"])
-async def test_nonfinite_json_never_replaces_the_editable_draft(tmp_path, value):
-    screen, _ = _screen(tmp_path)
+async def test_nonfinite_json_never_replaces_the_editable_draft(screen_and_gateway, value):
+    screen, _ = screen_and_gateway
     app = ChoiceApp()
     async with app.run_test():
         await app.push_screen(screen)
         before = screen._draft.model_dump()
-        field = next(key for key, field in screen._fields.items() if field.key == "mapping")
+        field = next(key for key, field in screen.schema_fields.items() if field.key == "mapping")
         assert await screen._save_field(field, value) is None
         assert screen._draft.model_dump() == before
 
 
-async def test_boolean_setting_toggles_in_place_with_status_badge(tmp_path):
-    screen, _ = _screen(tmp_path)
-    field_id = next(key for key, field in screen._fields.items() if field.key == "toggle")
+async def test_boolean_setting_toggles_in_place_with_status_badge(screen_and_gateway):
+    screen, _ = screen_and_gateway
+    field_id = next(key for key, field in screen.schema_fields.items() if field.key == "toggle")
     app = ChoiceApp()
     async with app.run_test(size=(80, 30)) as pilot:
         await app.push_screen(screen)

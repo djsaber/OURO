@@ -13,7 +13,7 @@ import pytest
 
 from dev.probes import openai_codex
 from dev.probes.codex_oauth import ProbeError
-from ouro.auth.drivers.openai_errors import OpenAIOAuthError
+from ouro.auth.drivers.openai_tokens import OpenAIOAuthError
 
 
 def test_live_network_requires_explicit_opt_in_method_and_model():

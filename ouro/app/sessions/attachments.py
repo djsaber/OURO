@@ -1,0 +1,269 @@
+"""Publish uploaded files and workspace references as one canonical input frame."""
+
+import asyncio
+import base64
+import json
+import mimetypes
+from collections.abc import Callable
+from contextlib import AbstractContextManager
+from dataclasses import replace
+from pathlib import Path
+from typing import BinaryIO
+
+from ouro.kernel.attachment_projection import decode_slice, file_media_type, text_encoding
+from ouro.kernel.errors import ConflictError
+from ouro.kernel.message import MessageRecord
+from ouro.kernel.ports.storage import ResourceStorePort
+from ouro.kernel.session import QueuedInput
+from ouro.kernel.values import JsonObject
+
+from .inputs import input_message
+
+
+def describe(
+    stream: BinaryIO,
+    name: str,
+    size: int,
+    media_type: str,
+    location: str,
+    budget: int,
+    *,
+    resource_id: str | None = None,
+) -> tuple[list[JsonObject], int]:
+    head = stream.read(min(size, max(512, budget)))
+    media = file_media_type(head)
+    mime = media or media_type
+    header = (
+        f"File: {json.dumps(name, ensure_ascii=False)}\n{location}\n"
+        f"Media type: {mime}; size: {size} bytes\n"
+    )
+    if media:
+        block: JsonObject = {"type": media.partition("/")[0], "media_type": media}
+        if resource_id:
+            block["resource_id"] = resource_id
+        elif size <= 20 * 1024 * 1024:
+            stream.seek(0)
+            block["capture_name"] = name
+            block["uri"] = f"data:{media};base64," + base64.b64encode(stream.read(size)).decode(
+                "ascii"
+            )
+        else:
+            return [
+                {
+                    "type": "text",
+                    "text": header + "Provide a smaller media file.",
+                    "oversized_media": media.partition("/")[0],
+                    "media_type": media,
+                    "observed_size": size,
+                }
+            ], 0
+        return [{"type": "text", "text": header}, block], 0
+    encoding = text_encoding(head)
+    if media_type.partition("/")[0] in {"image", "audio", "video"} or encoding is None:
+        return [{"type": "text", "text": header + "Representation: reference only"}], 0
+    if budget < 1024 and size > budget:
+        return [{"type": "text", "text": header + "Text preview budget exhausted."}], 0
+    full = size <= budget
+    edge = budget // (3 if encoding.startswith("utf-16") else 2)
+    windows = [(0, head)] if full else [(0, head[:edge])]
+    if not full:
+        stream.seek(size - edge)
+        windows.append((stream.tell(), stream.read(edge)))
+    try:
+        slices = [
+            decode_slice(value, encoding, offset=offset, final=offset + len(value) == size)
+            for offset, value in windows
+        ]
+    except UnicodeDecodeError:
+        return [{"type": "text", "text": header + "Unsupported text encoding"}], 0
+    used = sum(len(text.encode("utf-8")) for text, _, _ in slices)
+    if used > budget and full:
+        windows = [(0, head[:edge]), (len(head) - edge, head[-edge:])]
+        slices = [
+            decode_slice(value, encoding, offset=offset, final=offset + len(value) == size)
+            for offset, value in windows
+        ]
+        used = sum(len(text.encode("utf-8")) for text, _, _ in slices)
+        full = False
+    parts = [
+        header
+        + f"Encoding: {encoding}\nRepresentation: "
+        + ("full text" if full else "head/tail preview")
+    ]
+    for i, (text, start, end) in enumerate(slices):
+        if i:
+            parts.append(
+                f"[omitted bytes {slices[i - 1][2]}..{start}; read the file path for more]"
+            )
+        parts.append(f"[bytes {start}..{end}, end exclusive]\n{text}")
+    return [{"type": "text", "text": "\n".join(parts)}], used
+
+
+def project_uploads(
+    resources: ResourceStorePort, sid: str, message: MessageRecord
+) -> MessageRecord:
+    """Resolve upload previews and local paths for the session making the request."""
+    uploads = message.meta.get("upload_blocks")
+    if not isinstance(uploads, dict) or not isinstance(message.content, list):
+        return message
+    remaining = int(str(message.meta["upload_budget"]))
+    blocks: list[JsonObject] = []
+    for index, block in enumerate(message.content):
+        entry = uploads.get(str(index))
+        if not isinstance(entry, dict):
+            blocks.append(block)
+            continue
+        rid = str(entry["resource_id"])
+        try:
+            with resources.open(sid, rid) as stream:
+                location = f"Source: Session attachment\nResource: {rid}\nPath: {stream.name}"
+                size = stream.seek(0, 2)
+                stream.seek(0)
+                parts, used = describe(
+                    stream,
+                    str(entry["name"]),
+                    size,
+                    str(entry["media_type"]),
+                    location,
+                    remaining,
+                    resource_id=rid,
+                )
+        except OSError as exc:
+            blocks.append({"type": "text", "text": f"{block['text']}\nRead failed: {exc}"})
+            continue
+        blocks.extend(parts)
+        remaining -= used
+    return replace(message, content=blocks)
+
+
+class InputFiles:
+    def __init__(
+        self,
+        resources: ResourceStorePort,
+        open_reference: Callable[[Path], AbstractContextManager[BinaryIO]],
+    ) -> None:
+        self.resources = resources
+        self.open_reference = open_reference
+
+    def admit(self, sid: str, workspace: str | None, item: QueuedInput, *, prepared: bool) -> None:
+        message = input_message(item)
+        if message.resource_ids:
+            owned = {r.resource_id for r in self.resources.list(sid, prepared=prepared)}
+            if missing := set(message.resource_ids) - owned:
+                raise ConflictError(f"resource does not belong to this session: {min(missing)}")
+        attachments = item.payload.get("attachments", [])
+        if not isinstance(attachments, list):
+            raise ValueError("attachments must be a list")
+        for file in attachments:
+            if not isinstance(file, dict):
+                raise ValueError("invalid file item")
+            if file.get("kind") == "reference":
+                path, bound = file.get("path"), file.get("workspace")
+                if not isinstance(path, str) or not Path(path).is_absolute():
+                    raise ValueError("file reference requires an absolute path")
+                if bound is not None and (not workspace or bound != workspace):
+                    raise ConflictError("file reference belongs to a different workspace")
+            elif (
+                file.get("kind") != "upload" or file.get("resource_id") not in message.resource_ids
+            ):
+                raise ValueError("upload requires an attached resource identity")
+
+    async def messages(self, sid: str, entries: list[QueuedInput]) -> tuple[MessageRecord, ...]:
+        result: list[MessageRecord] = []
+        for item in entries:
+            body = input_message(item)
+            if body.resource_ids or item.payload.get("attachments"):
+                result.extend(await asyncio.to_thread(self._frame, sid, item, body))
+            else:
+                result.append(body)
+        return tuple(result)
+
+    def _frame(self, sid: str, item: QueuedInput, body: MessageRecord) -> tuple[MessageRecord, ...]:
+        inventory = (
+            {r.resource_id: r for r in self.resources.list(sid)} if body.resource_ids else {}
+        )
+        attachments = item.payload.get("attachments", [])
+        files = (
+            [f for f in attachments if isinstance(f, dict)] if isinstance(attachments, list) else []
+        )
+        represented = (
+            {
+                b.get("resource_id", b.get("ref"))
+                for b in body.content
+                if isinstance(b, dict) and isinstance(b.get("resource_id", b.get("ref")), str)
+            }
+            if isinstance(body.content, list)
+            else set()
+        )
+        listed = [f.get("resource_id") for f in files]
+        files.extend(
+            {"kind": "upload", "resource_id": rid}
+            for rid in body.resource_ids
+            if rid not in represented and rid not in listed
+        )
+        if not files:
+            return (body,)
+        receipt: list[JsonObject] = []
+        uploads: JsonObject = {}
+        left = 8192
+        for file in files:
+            if file["kind"] == "reference":
+                path = Path(str(file["path"]))
+                location = f"Source: File reference\nPath: {path}"
+                try:
+                    with self.open_reference(path) as stream:
+                        size = stream.seek(0, 2)
+                        stream.seek(0)
+                        parts, used = describe(
+                            stream,
+                            str(file.get("name") or path.name),
+                            size,
+                            mimetypes.guess_file_type(path)[0] or "application/octet-stream",
+                            location,
+                            left,
+                        )
+                except OSError as exc:
+                    parts, used = [{"type": "text", "text": f"{location}\nRead failed: {exc}"}], 0
+            else:
+                rid = str(file["resource_id"])
+                ref = inventory[rid]
+                uploads[str(len(receipt))] = {
+                    "resource_id": rid,
+                    "name": ref.name,
+                    "media_type": ref.media_type,
+                }
+                parts = [
+                    {
+                        "type": "text",
+                        "text": f"File: {ref.name}\nSource: Session attachment\nResource: {rid}",
+                    }
+                ]
+                used = 0
+            receipt.extend(parts)
+            left -= used
+
+        batch = item.payload.get("session_input_batch_id") or item.input_id
+        meta = body.meta | {"session_input_batch_id": batch}
+        has_body = bool(body.text.strip()) or (
+            isinstance(body.content, list) and any(b.get("type") != "text" for b in body.content)
+        )
+        meta["session_input_batch_size"] = 2 if has_body else 1
+        frame = MessageRecord(
+            "harness",
+            receipt,
+            input_id=None if has_body else item.input_id,
+            resource_ids=body.resource_ids,
+            meta=meta
+            | {
+                **({"upload_blocks": uploads, "upload_budget": left} if uploads else {}),
+                "semantic_tag": "attachments",
+                "attachment_receipt_for": item.input_id,
+            },
+        )
+        if not has_body:
+            return (frame,)
+        return frame, replace(
+            body,
+            meta=meta,
+            resource_ids=tuple(rid for rid in body.resource_ids if rid in represented),
+        )

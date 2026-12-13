@@ -1,0 +1,6 @@
+[project]
+name = "dev.ouro.configuration_playground"
+version = "1.0.0"
+
+[tool.ouro]
+display-name = "Configuration Playground"

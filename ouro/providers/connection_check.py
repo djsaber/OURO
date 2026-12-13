@@ -2,8 +2,8 @@
 
 from collections.abc import AsyncIterator
 
-from ouro.core.model_completion import model_completion_failure
-from ouro.core.provider import ModelMetadata, ProviderCheckResult, ProviderStreamEvent
+from ouro.kernel.model_completion import model_completion_failure
+from ouro.serialization.provider import ModelMetadata, ProviderCheckResult, ProviderStreamEvent
 
 
 async def check_connection_events(
@@ -38,10 +38,10 @@ async def check_connection_events(
             error = "provider stream ended without a completion event"
         else:
             failure = model_completion_failure(
-                completion,
+                completion.finish_reason,
                 has_text=has_text,
                 has_tool_calls=has_tool_calls,
-                has_reasoning=has_reasoning,
+                has_reasoning=completion.has_reasoning or has_reasoning,
             )
             if failure is not None and failure.code not in {
                 "model_output_limit",

@@ -8,10 +8,10 @@ from pydantic import ConfigDict, Field, field_validator, model_validator
 
 from ouro.config.file import JsonConfigFile
 from ouro.config.providers.manager import ProviderConfigManager
-from ouro.core.base import OuroModel
-from ouro.core.compaction import CompactionPolicy
-from ouro.core.errors import ConfigError
-from ouro.core.reasoning import ReasoningRequest
+from ouro.kernel.context import CompactionPolicy
+from ouro.kernel.errors import ConfigError
+from ouro.kernel.reasoning import ReasoningRequest
+from ouro.serialization import OuroModel
 
 
 class CompactionModelConfig(OuroModel):

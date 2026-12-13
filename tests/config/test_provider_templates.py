@@ -12,13 +12,13 @@ from ouro.config import (
     provider_templates,
 )
 from ouro.config.provider_models import INTEGRATED_PROVIDER_TYPES
-from ouro.core.errors import ConfigError
-from ouro.core.reasoning import ReasoningRequest, resolve_reasoning
+from ouro.kernel.errors import ConfigError
+from ouro.kernel.reasoning import ReasoningRequest, resolve_reasoning
 
 
 def _template(**updates: object) -> ProviderTemplate:
     endpoint = ProviderEndpointConfig(endpoint_id="default", model_id="model")
-    values = {
+    values: dict[str, object] = {
         "template_id": "example",
         "display_name": "Example",
         "description": "Example provider template.",

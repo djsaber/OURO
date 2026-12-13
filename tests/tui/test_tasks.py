@@ -1,6 +1,8 @@
-from __future__ import annotations
-
 import asyncio
+import os
+import sqlite3
+from contextlib import asynccontextmanager, closing
+from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 
@@ -9,33 +11,29 @@ from rich.text import Text
 from textual import events
 from textual.widgets import Input, OptionList, Static
 
-from ouro.application.contracts.models import AvailableModel
-from ouro.application.runtime.environment import RuntimeEnvironment
-from ouro.application.runtime.service import RuntimeService
-from ouro.automation.schedule import next_occurrence
-from ouro.core.adapter import RuntimeAdapter
-from ouro.core.provider import ModelMetadata, ProviderStreamEvent
-from ouro.core.reasoning import ReasoningCapability, ReasoningRequest
-from ouro.core.tasks import AgentTaskTarget, TaskConfiguration, TaskCounts, TaskSchedule
-from ouro.local_application import LocalApplication
-from ouro.local_configuration import build_local_configuration
-from ouro.sessions.backends.files.store import LocalSessionStore
-from ouro.sessions.backends.sqlite.store import SQLiteSessionStore
-from ouro.tools import ToolRegistry
+from ouro.bootstrap import build_configuration
+from ouro.config.models import AvailableModel
+from ouro.kernel.reasoning import ReasoningCapability, ReasoningRequest
+from ouro.kernel.schedule import TaskSchedule, next_occurrence
+from ouro.kernel.task import AgentTaskTarget
+from ouro.kernel.task import AgentTaskTarget as ScheduledTarget
+from ouro.providers.engine import EngineProvider
+from ouro.serialization.provider import ModelMetadata, ProviderStreamEvent, RuntimeAdapter
+from ouro.server.discovery import Endpoint, publish
 from ouro.tui.app import OuroTuiApp
-from ouro.tui.commands import resolve_command
-from ouro.tui.composer.input import Composer
-from ouro.tui.composer.queue import QueuedInputPanel
-from ouro.tui.composer.surface import WelcomePanel
-from ouro.tui.conversation.history import ConversationHistory
-from ouro.tui.conversation.turn import AssistantTurn
-from ouro.tui.conversation.view import ConversationView
-from ouro.tui.features.tasks.screens import TaskConfigurationScreen
-from ouro.tui.menus.choice import ChoiceScreen
-from ouro.tui.menus.confirmation import ConfirmationScreen
-from ouro.tui.theme import theme_for
-from ouro.tui.view_models import TuiSystemStatus
-from tests.tui.app.support import _application
+from ouro.tui.runtime.models import TaskConfiguration, TaskCounts, TuiSystemStatus
+from ouro.tui.terminal.theme import theme_for
+from ouro.tui.ui.editors import ConfirmationScreen
+from ouro.tui.ui.menu import ChoiceScreen
+from ouro.tui.workflows.tasks import TaskConfigurationScreen
+from ouro.tui.workspace.composer.catalog import resolve_command
+from ouro.tui.workspace.composer.input import Composer
+from ouro.tui.workspace.composer.queue import QueuedInputPanel
+from ouro.tui.workspace.composer.surface import WelcomePanel
+from ouro.tui.workspace.conversation.history import ConversationHistory
+from ouro.tui.workspace.conversation.turn import AssistantTurn
+from ouro.tui.workspace.conversation.view import ConversationView
+from tests.server.test_engine_server import windows
 from tests.tui.helpers import (
     choose_menu,
     release_on_exit,
@@ -52,56 +50,6 @@ async def choose(pilot, app, value, *, identity=None):
     await pilot.pause()
 
 
-async def test_plugin_task_editor_and_history_use_service_arguments_and_result(tmp_path):
-    from tests.application.test_plugin_tasks import NOW, PLUGIN, configuration, package, settle
-
-    application = _application(tmp_path)
-    application.plugins.install(package(tmp_path / "package", "python-inprocess"))
-    app = OuroTuiApp(application=application)
-    async with run_ready_app(app, size=(120, 40)) as pilot:
-        await application.task_scheduler.stop()
-        assert (await application.plugins.enable(PLUGIN)).status == "active"
-        application.tasks.clock = lambda: NOW
-        task = await application.tasks.create(configuration(value="original"))
-        await application.task_scheduler.execution.tick()
-        receipt = await settle(
-            application.tasks, application.task_scheduler.execution, task.task_id
-        )
-        assert receipt.status == "completed", receipt.error
-        await pilot.press("ctrl+t")
-        await _wait_for_screen(app, ChoiceScreen, title="Tasks")
-        menu = app.screen
-        await choose(pilot, app, task.configuration.display_title)
-        await _wait_for_screen(
-            app,
-            ChoiceScreen,
-            title=theme_for(app).section_separator.join(("TASK", task.configuration.display_title)),
-        )
-        await choose(pilot, app, "History")
-        await _wait_for_screen(
-            app,
-            ChoiceScreen,
-            title=theme_for(app).section_separator.join(("TASK EXECUTIONS", "LATEST 50")),
-        )
-        await pilot.press("enter")
-        await _wait_for_screen(app, ChoiceScreen, title="TASK EXECUTION")
-        assert next(item for item in app.screen._choices if item.value == "result").description
-        assert app._controller.session_id is None
-        await pilot.press("escape", "escape")
-        await choose(pilot, app, "Edit")
-        await _wait_for_screen(app, TaskConfigurationScreen, title="EDIT TASK")
-        screen = app.screen
-        assert {item.value for item in screen._choices}.isdisjoint(
-            {"model", "workspace", "session", "approval"}
-        )
-        await screen._save_field("arguments", '{"value": "edited"}')
-        await choose(pilot, app, "Save", identity="save")
-        await wait_for_menu_action(pilot, menu)
-        assert (await application.tasks.get(task.task_id)).configuration.target.arguments == {
-            "value": "edited"
-        }
-
-
 @pytest.mark.parametrize(
     ("timezone", "expected"),
     [
@@ -115,7 +63,7 @@ def test_new_task_uses_system_wall_time_and_edit_preserves_explicit_zone(
     timezone,
     expected,
 ):
-    monkeypatch.setattr("ouro.tui.features.tasks.screens.get_localzone_name", lambda: timezone)
+    monkeypatch.setattr("ouro.tui.workflows.tasks.get_localzone_name", lambda: timezone)
     model = AvailableModel(
         key="test/plain",
         provider_id="test",
@@ -125,7 +73,7 @@ def test_new_task_uses_system_wall_time_and_edit_preserves_explicit_zone(
     screen = TaskConfigurationScreen(
         models=(model,), workspace=str(tmp_path), default_model=model.key
     )
-    screen._values.update(
+    screen.values.update(
         {
             "description": "Run at local 03:50",
             "starts": "2026-09-06 03:44:28",
@@ -137,14 +85,10 @@ def test_new_task_uses_system_wall_time_and_edit_preserves_explicit_zone(
     assert next_occurrence(config.schedule, config.schedule.starts_at) == datetime.fromisoformat(
         expected
     )
-    explicit = config.model_copy(
-        update={
-            "schedule": config.schedule.model_copy(update={"timezone": "UTC"}),
-        }
-    )
+    explicit = replace(config, schedule=replace(config.schedule, timezone="UTC"))
     edited = TaskConfigurationScreen(models=(model,), workspace=None, configuration=explicit)
     assert edited.draft().schedule.timezone == "UTC"
-    screen._values["model"] = "default"
+    screen.values["model"] = "default"
     with pytest.raises(ValueError, match="set a default model first"):
         screen.draft()
     screen._system_default_model = model
@@ -155,26 +99,27 @@ def test_new_task_uses_system_wall_time_and_edit_preserves_explicit_zone(
         default_model="default",
         system_default_model=model,
     )
-    assert with_default._values["model"] == "default"
+    assert with_default.values["model"] == "default"
 
 
-async def test_new_task_preselects_configured_system_default_model(tmp_path, monkeypatch):
+async def test_new_task_preselects_configured_system_default_model(
+    window_client, tmp_path, monkeypatch
+):
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
-    build_local_configuration(tmp_path).add_provider(
+    build_configuration(tmp_path).models.add_provider(
         display_name="Primary", provider_type="openai", make_default=True
     )
-    app = OuroTuiApp(application=LocalApplication.build(tmp_path))
+    app = OuroTuiApp(client=await window_client(tmp_path))
     async with run_ready_app(app, size=(120, 40)) as pilot:
         await pilot.pause()
         await pilot.press("ctrl+p")
         await choose(pilot, app, "+ task")
         await _wait_for_screen(app, TaskConfigurationScreen, title="CREATE TASK")
-        assert app.screen._values["model"] == "default"
+        assert app.screen.values["model"] == "default"
 
 
-async def test_task_menu_saves_multiline_instructions_and_pauses_schedule(tmp_path):
-    application = _application(tmp_path)
-    app = OuroTuiApp(application=application)
+async def test_task_menu_saves_multiline_instructions_and_pauses_schedule(window_client, tmp_path):
+    app = OuroTuiApp(client=await window_client(tmp_path, configured=True))
     async with run_ready_app(app, size=(120, 40)) as pilot:
         await pilot.pause()
         await pilot.press("ctrl+p")
@@ -197,10 +142,10 @@ async def test_task_menu_saves_multiline_instructions_and_pauses_schedule(tmp_pa
         await pilot.press("ctrl+enter")
         form.post_message(events.Paste("Include tests and open questions."))
         await pilot.pause()
-        assert form._edit_text == description
+        assert form.editor.text == description
         await pilot.press("enter")
         assert form._editing_value is None
-        assert form._values["description"] == description
+        assert form.values["description"] == description
         row = next(row for row in form._choices if row.value == "description")
         assert row.trailing == "Summarize the repository."
         assert len(app.console.render_lines(options.get_option("description").prompt)) == 1
@@ -208,12 +153,12 @@ async def test_task_menu_saves_multiline_instructions_and_pauses_schedule(tmp_pa
         await pilot.press("ctrl+u")
         form.post_message(events.Paste("Cancelled\r\npaste\nthird\nfourth"))
         await pilot.pause()
-        assert form._edit_text == "Cancelled\npaste\nthird\nfourth"
+        assert form.editor.text == "Cancelled\npaste\nthird\nfourth"
         prompt = options.get_option("description").prompt
         assert isinstance(prompt, Text) and len(prompt.plain.split("\n")) == 3
         await pilot.press("up", "home", "X", "escape")
-        assert form._values["description"] == description
-        initial_timezone = form._values["timezone"]
+        assert form.values["description"] == description
+        initial_timezone = form.values["timezone"]
         await choose(pilot, app, "Time zone")
         await _wait_for_screen(app, ChoiceScreen, title="TASK TIME ZONE")
         options = app.screen.query_one(OptionList)
@@ -223,7 +168,7 @@ async def test_task_menu_saves_multiline_instructions_and_pauses_schedule(tmp_pa
         ]
         await pilot.press("escape")
         await _wait_for_screen(app, TaskConfigurationScreen, title="CREATE TASK")
-        assert form._values["timezone"] == initial_timezone
+        assert form.values["timezone"] == initial_timezone
         await choose(pilot, app, "Time zone")
         await _wait_for_screen(app, ChoiceScreen, title="TASK TIME ZONE")
         await choose(pilot, app, "Shanghai")
@@ -231,32 +176,31 @@ async def test_task_menu_saves_multiline_instructions_and_pauses_schedule(tmp_pa
         await choose(pilot, app, "Save", identity="save")
         await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
         await wait_for_menu_action(pilot, menu)
-        tasks = await application.tasks.list()
+        tasks = await app.client.sessions.tasks()
         assert len(tasks) == 1
         task = tasks[0]
-        assert task.configuration.target.prompt == description
-        assert task.configuration.target.approval_mode == "afk"
-        assert task.configuration.target.session_mode == "new"
-        assert task.configuration.schedule.timezone == "Asia/Shanghai"
+        assert task.target.prompt == description
+        assert task.target.approval_mode == "afk"
+        assert task.target.session_mode == "new"
+        assert task.schedule.timezone == "Asia/Shanghai"
         await choose(pilot, app, "Manage tasks")
         await _wait_for_screen(app, ChoiceScreen, title="Tasks")
         assert [row.value for row in app.screen._choices] == [task.task_id]
         await choose(pilot, app, "Summarize")
         await choose(pilot, app, "Pause")
-        assert not (await application.tasks.get(task.task_id)).enabled
+        assert not (await app.client.sessions.task(task.task_id)).enabled
         await wait_for_menu_action(pilot, app.screen)
-        assert app._system_status.task_counts.paused == 1
+        assert app.state.status.system.task_counts.paused == 1
         await pilot.press("escape", "escape", "escape")
         rendered = str(app.query_one("#welcome-task-counts", Static).content)
         assert rendered == "0/0 completed"
 
 
-async def test_task_delete_and_status_actions_stay_on_shared_menu(tmp_path):
-    application = _application(tmp_path)
-    app = OuroTuiApp(application=application)
+async def test_task_delete_and_status_actions_stay_on_shared_menu(window_client, tmp_path):
+    app = OuroTuiApp(client=await window_client(tmp_path, configured=True))
     async with run_ready_app(app, size=(100, 34)) as pilot:
-        model = (await app._controller.models())[0]
-        task = await application.tasks.create(
+        model = (await app.client.config.models())[0]
+        task = await app.client.sessions.save_task(
             TaskConfiguration(
                 schedule=TaskSchedule(
                     frequency="daily", starts_at=datetime.now(UTC) + timedelta(days=1)
@@ -267,16 +211,16 @@ async def test_task_delete_and_status_actions_stay_on_shared_menu(tmp_path):
             )
         )
         await pilot.pause()
-        assert app._system_status.task_counts.waiting == 0
+        assert app.state.status.system.task_counts.waiting == 0
         await pilot.press("ctrl+p")
         await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
         await choose(pilot, app, "Update status")
         await wait_until(
-            lambda: app._system_status.task_counts.waiting == 1,
+            lambda: app.state.status.system.task_counts.waiting == 1,
             pilot,
             description="task status refreshed",
         )
-        assert app._system_status.task_counts.waiting == 1
+        assert app.state.status.system.task_counts.waiting == 1
         await choose(pilot, app, "Manage tasks")
         await _wait_for_screen(app, ChoiceScreen, title="Tasks")
         await choose(pilot, app, "Delete this scheduled task")
@@ -299,21 +243,20 @@ async def test_task_delete_and_status_actions_stay_on_shared_menu(tmp_path):
         await _wait_for_screen(app, ConfirmationScreen, title="CONFIRM DELETE TASK")
         await pilot.press("escape")
         await wait_for_menu_action(pilot, menu)
-        assert await application.tasks.get(task.task_id)
+        assert await app.client.sessions.task(task.task_id)
         await choose(pilot, app, "Delete")
         await _wait_for_screen(app, ConfirmationScreen, title="CONFIRM DELETE TASK")
         await choose(pilot, app, "Delete")
         await _wait_for_screen(app, ChoiceScreen, title="Tasks")
-        assert not await application.tasks.list()
-        assert app._system_status.task_counts.waiting == 0
+        assert not await app.client.sessions.tasks()
+        assert app.state.status.system.task_counts.waiting == 0
         assert app.screen._choices[0].label == "No tasks yet"
 
 
-async def test_task_queries_refresh_on_page_entry_and_explicit_refresh(tmp_path):
-    application = _application(tmp_path)
-    app = OuroTuiApp(application=application)
+async def test_task_queries_refresh_on_page_entry_and_explicit_refresh(window_client, tmp_path):
+    app = OuroTuiApp(client=await window_client(tmp_path, configured=True))
     async with run_ready_app(app, size=(100, 34)) as pilot:
-        task = await application.tasks.create(
+        task = await app.client.sessions.save_task(
             TaskConfiguration(
                 schedule=TaskSchedule(
                     frequency="daily", starts_at=datetime.now(UTC) + timedelta(days=1)
@@ -321,29 +264,28 @@ async def test_task_queries_refresh_on_page_entry_and_explicit_refresh(tmp_path)
                 target=AgentTaskTarget(
                     prompt="Review task",
                     workspace=str(tmp_path),
-                    model=(await app._controller.models())[0].key,
+                    model=(await app.client.config.models())[0].key,
                 ),
             )
         )
         await pilot.press("ctrl+t")
         await _wait_for_screen(app, ChoiceScreen, title="Tasks")
-        assert app._system_status.task_counts.waiting == 1
+        assert app.state.status.system.task_counts.waiting == 1
         menu = app.screen
         before = menu._choices
-        await application.tasks.set_enabled(task.task_id, False, expected_revision=task.revision)
+        await app.client.sessions.set_task_enabled(task, False)
         await pilot.pause()
         assert menu._choices == before
-        assert app._system_status.task_counts.paused == 0
+        assert app.state.status.system.task_counts.paused == 0
         await menu.refresh_choices()
-        assert app._system_status.task_counts.paused == 1
+        assert app.state.status.system.task_counts.paused == 1
         assert next(row for row in menu._choices if row.value == task.task_id).trailing == "Paused"
 
 
-async def test_task_list_keeps_inactive_tasks_selectable(tmp_path, monkeypatch):
-    application = _application(tmp_path)
-    app = OuroTuiApp(application=application)
+async def test_task_list_keeps_inactive_tasks_selectable(window_client, tmp_path, monkeypatch):
+    app = OuroTuiApp(client=await window_client(tmp_path, configured=True))
     async with run_ready_app(app, size=(100, 34)) as pilot:
-        task = await application.tasks.create(
+        task = await app.client.sessions.save_task(
             TaskConfiguration(
                 schedule=TaskSchedule(
                     frequency="daily", starts_at=datetime.now(UTC) + timedelta(days=1)
@@ -351,17 +293,17 @@ async def test_task_list_keeps_inactive_tasks_selectable(tmp_path, monkeypatch):
                 target=AgentTaskTarget(
                     prompt="Paused task",
                     workspace=str(tmp_path),
-                    model=(await app._controller.models())[0].key,
+                    model=(await app.client.config.models())[0].key,
                 ),
             )
         )
-        await application.tasks.set_enabled(task.task_id, False, expected_revision=task.revision)
-        paused = await application.tasks.get(task.task_id)
+        await app.client.sessions.set_task_enabled(task, False)
+        paused = await app.client.sessions.task(task.task_id)
         records = [paused] + [
-            task.model_copy(update={"task_id": status, "status": status})
+            replace(task, task_id=status, status=status)
             for status in ("waiting", "running", "completed", "failed", "interrupted")
         ]
-        monkeypatch.setattr(app._controller, "tasks", AsyncMock(return_value=records))
+        monkeypatch.setattr(app.client.sessions, "tasks", AsyncMock(return_value=records))
         await pilot.press("ctrl+t")
         await _wait_for_screen(app, ChoiceScreen, title="Tasks")
         assert len(app.screen._choices) == len(records)
@@ -370,13 +312,13 @@ async def test_task_list_keeps_inactive_tasks_selectable(tmp_path, monkeypatch):
         await choose(pilot, app, "Paused task")
         assert next(row for row in app.screen._choices if row.value == "toggle").label == "Enable"
         await choose(pilot, app, "Enable")
-        assert (await application.tasks.get(task.task_id)).enabled
+        assert (await app.client.sessions.task(task.task_id)).enabled
         await choose(pilot, app, "Refresh")
         assert next(row for row in app.screen._choices if row.value == "toggle").label == "Pause"
 
 
-async def test_welcome_task_counts_show_only_actionable_activity(tmp_path):
-    app = OuroTuiApp(application=_application(tmp_path))
+async def test_welcome_task_counts_show_only_actionable_activity(window_client, tmp_path):
+    app = OuroTuiApp(client=await window_client(tmp_path))
     async with run_ready_app(app, size=(140, 34)) as pilot:
         welcome = app.query_one(WelcomePanel)
         counts = TaskCounts(
@@ -401,27 +343,29 @@ async def test_welcome_task_counts_show_only_actionable_activity(tmp_path):
         assert app.query_one("#welcome-task-counts", Static).content.plain == "8/11 completed"
 
 
-async def test_task_status_refresh_discards_result_after_host_closes(tmp_path, monkeypatch):
-    app = OuroTuiApp(application=_application(tmp_path))
+async def test_task_status_refresh_discards_result_after_host_closes(
+    window_client, tmp_path, monkeypatch
+):
+    app = OuroTuiApp(client=await window_client(tmp_path))
     entered, release = asyncio.Event(), asyncio.Event()
     refresh = None
     try:
         async with run_ready_app(app):
-            previous = app._system_status
+            previous = app.state.status.system
 
             async def delayed_status():
                 entered.set()
                 await release.wait()
                 return TaskCounts(waiting=1), None
 
-            monkeypatch.setattr(app._controller, "task_status", delayed_status)
-            refresh = asyncio.create_task(app._sync_task_status())
+            monkeypatch.setattr(app.client.sessions, "task_status", delayed_status)
+            refresh = asyncio.create_task(app.window.sync_task_status())
             await asyncio.wait_for(entered.wait(), 2)
     finally:
         release.set()
         if refresh is not None:
             await refresh
-    assert app._system_status == previous
+    assert app.state.status.system == previous
 
 
 @pytest.mark.parametrize(
@@ -433,9 +377,10 @@ async def test_task_status_refresh_discards_result_after_host_closes(tmp_path, m
         ("Repeat unit", "TASK UNIT", "days"),
     ],
 )
-async def test_task_picker_marks_and_focuses_selected_option(tmp_path, field, title, current):
-    application = _application(tmp_path)
-    app = OuroTuiApp(application=application)
+async def test_task_picker_marks_and_focuses_selected_option(
+    window_client, tmp_path, field, title, current
+):
+    app = OuroTuiApp(client=await window_client(tmp_path, configured=True))
     async with run_ready_app(app, size=(100, 34)) as pilot:
         await pilot.press("ctrl+p")
         await choose(pilot, app, "+ task")
@@ -464,11 +409,13 @@ async def test_task_picker_marks_and_focuses_selected_option(tmp_path, field, ti
             ]
 
 
-async def test_new_task_uses_symbolic_default_independently_of_session_model(tmp_path):
-    configuration = build_local_configuration(tmp_path)
+async def test_new_task_uses_symbolic_default_independently_of_session_model(
+    window_client, tmp_path
+):
+    configuration = build_configuration(tmp_path)
     routes = {}
     for provider_name in ("alpha", "zeta"):
-        created = configuration.add_provider(
+        created = configuration.models.add_provider(
             display_name=provider_name.title(),
             provider_type="custom",
             protocol="openai-chat-completions",
@@ -477,40 +424,41 @@ async def test_new_task_uses_symbolic_default_independently_of_session_model(tmp
         )
         provider_id = created.changed_provider_id
         assert provider_id is not None
-        endpoints = configuration.add_endpoint(
+        endpoints = configuration.models.add_endpoint(
             provider_id, display_name="Chat", model=f"{provider_name}-model"
         )
         endpoint_id = endpoints.changed_endpoint_id
         assert endpoint_id is not None
         routes[provider_name] = f"{provider_id}/{endpoint_id}"
     zeta_provider, zeta_endpoint = routes["zeta"].split("/", 1)
-    configuration.use_endpoint(zeta_provider, zeta_endpoint)
-    application = LocalApplication.build(tmp_path)
-    app = OuroTuiApp(application=application)
+    configuration.models.use_endpoint(zeta_provider, zeta_endpoint)
+    app = OuroTuiApp(client=await window_client(tmp_path))
     async with run_ready_app(app, size=(100, 34)) as pilot:
-        assert {model.key for model in await app._controller.models()} == set(routes.values())
-        await app._controller.select_model(routes["alpha"])
+        assert {model.key for model in await app.client.config.models()} == set(routes.values())
+        await app.client.select_model(routes["alpha"])
         await pilot.press("ctrl+p")
         await choose(pilot, app, "+ task")
         await _wait_for_screen(app, TaskConfigurationScreen, title="CREATE TASK")
-        assert app.screen._values["model"] == "default"
+        assert app.screen.values["model"] == "default"
         assert app.screen._system_default_model.key == routes["zeta"]
         model_row = next(choice for choice in app.screen._choices if choice.value == "model")
         assert model_row.trailing == "Default model"
         await pilot.press("escape")
         alpha_provider, alpha_endpoint = routes["alpha"].split("/", 1)
-        configuration.use_endpoint(alpha_provider, alpha_endpoint)
+        configuration.models.use_endpoint(alpha_provider, alpha_endpoint)
         await choose(pilot, app, "+ task")
         await _wait_for_screen(app, TaskConfigurationScreen, title="CREATE TASK")
-        assert app.screen._values["model"] == "default"
+        assert app.screen.values["model"] == "default"
         assert app.screen._system_default_model.key == routes["alpha"]
         model_row = next(choice for choice in app.screen._choices if choice.value == "model")
         assert model_row.trailing == "Default model"
         await pilot.press("escape")
 
 
-async def test_ctrl_t_uses_shared_task_navigation_without_stacking_or_replacing_editor(tmp_path):
-    app = OuroTuiApp(application=_application(tmp_path))
+async def test_ctrl_t_uses_shared_task_navigation_without_stacking_or_replacing_editor(
+    window_client, tmp_path
+):
+    app = OuroTuiApp(client=await window_client(tmp_path))
     async with run_ready_app(app, size=(100, 34)) as pilot:
         await pilot.press("ctrl+t")
         await _wait_for_screen(app, ChoiceScreen, title="Tasks")
@@ -531,29 +479,31 @@ async def test_ctrl_t_uses_shared_task_navigation_without_stacking_or_replacing_
         form = app.screen
         await choose(pilot, app, "Instruction")
         await pilot.press("a", "ctrl+t")
-        assert app.screen is form and form._edit_text == "a"
+        assert app.screen is form and form.editor.text == "a"
         await pilot.press("escape", "escape")
 
 
-@pytest.mark.parametrize("task_backend", ["files", "sqlite"])
-async def test_tui_composes_selected_task_backend_without_changing_file_sessions(
-    tmp_path, task_backend
-):
-    app = OuroTuiApp(home=tmp_path, task_backend=task_backend, session_backend="files")
+async def test_task_menu_reads_the_shared_session_and_task_database(tmp_path):
+    app = OuroTuiApp(home=tmp_path)
     async with run_ready_app(app, size=(100, 34)) as pilot:
         await pilot.press("ctrl+t")
         await _wait_for_screen(app, ChoiceScreen, title="Tasks")
         assert app.screen._choices[0].label == "No tasks yet"
-        assert (tmp_path / "tasks.sqlite3").exists() == (task_backend == "sqlite")
-        assert (tmp_path / "tasks" / "layout.json").exists() == (task_backend == "files")
+        with closing(sqlite3.connect(tmp_path / "ouro.db")) as db:
+            tables = {row[0] for row in db.execute("SELECT name FROM sqlite_schema")}
+        assert {"sessions", "tasks"} <= tables
+        assert not (tmp_path / "tasks.sqlite3").exists()
+        assert not (tmp_path / "tasks" / "layout.json").exists()
         assert not (tmp_path / "sessions.sqlite3").exists()
 
 
-async def test_tab_cycles_session_domains_even_when_some_are_empty(tmp_path):
-    application = _application(tmp_path)
-    task_session = application.runtime.sessions.create(title="Background", namespace="task").session
-    app = OuroTuiApp(application=application)
+async def test_tab_cycles_session_domains_even_when_some_are_empty(window_client, tmp_path):
+    app = OuroTuiApp(client=await window_client(tmp_path, configured=True))
     async with run_ready_app(app, size=(100, 34)) as pilot:
+        client = app.client.sessions.engine
+        task_session = await client.request(
+            "POST", "/v1/sessions", title="Background", namespace="task"
+        )
         await pilot.pause()
         await pilot.press("ctrl+o")
         await _wait_for_screen(app, ChoiceScreen, title="SESSION • USER")
@@ -561,7 +511,9 @@ async def test_tab_cycles_session_domains_even_when_some_are_empty(tmp_path):
         assert not app.screen._choices
         await pilot.press("tab")
         await _wait_for_screen(app, ChoiceScreen, title="SESSION • TASK")
-        assert [choice.value for choice in app.screen._choices] == [task_session.session_id]
+        assert [choice.value for choice in app.screen._choices] == [
+            task_session["meta"]["session_id"]
+        ]
         await pilot.press("tab")
         await _wait_for_screen(app, ChoiceScreen, title="SESSION • SUBAGENT")
         assert not app.screen._choices
@@ -603,54 +555,49 @@ class StreamingTaskProvider:
         yield ProviderStreamEvent(type="done")
 
 
-def streaming_application(tmp_path, provider, *, backend="files", model=None):
-    store = (
-        LocalSessionStore(tmp_path)
-        if backend == "files"
-        else SQLiteSessionStore(tmp_path / "sessions.sqlite3")
+@asynccontextmanager
+async def task_windows(tmp_path, provider):
+    wire = EngineProvider(
+        RuntimeAdapter(provider, ModelMetadata(model_id="faux", provider_id="faux"))
     )
-    store.initialize()
-    runtime = RuntimeService(
-        store=store,
-        tools=ToolRegistry(),
-        default_workspace=tmp_path,
-        adapter=RuntimeAdapter(
-            provider, model or ModelMetadata(model_id="faux", provider_id="faux")
-        ),
-        environment=RuntimeEnvironment.local(tmp_path),
+    async with windows(tmp_path, wire) as (engine, server, client, _):
+        publish(
+            tmp_path / "engine.json",
+            Endpoint(os.getpid(), "127.0.0.1", server.port, server.token, ""),
+        )
+        yield engine, client
+
+
+def schedule_now(engine, tmp_path, prompt, *, title=None):
+    instant = datetime.now(UTC)
+    task = engine.tasks.create(
+        title or prompt,
+        TaskSchedule("custom", instant, unit="minutes"),
+        ScheduledTarget(prompt, str(tmp_path), "default"),
+        at=instant,
     )
-    return LocalApplication.from_runtime(runtime)
+    assert engine.tasks.dispatch_due(instant) == 1
+    return engine.tasks.store.get_task(task.task_id)
 
 
 @pytest.mark.parametrize("entry", ["sessions", "history"])
-async def test_background_run_stays_silent_and_attaching_restores_live_stream(
-    tmp_path, entry, monkeypatch
-):
+async def test_background_run_stays_silent_and_attaching_restores_live_stream(tmp_path, entry):
     provider = StreamingTaskProvider()
-    application = streaming_application(tmp_path, provider)
-    runtime = application.runtime
-    app = OuroTuiApp(application=application)
+    build_configuration(tmp_path).models.add_provider(
+        display_name="Primary", provider_type="openai", make_default=True
+    )
+    app = OuroTuiApp(home=tmp_path)
     async with (
+        task_windows(tmp_path, provider) as (engine, _),
         run_ready_app(app, size=(120, 40)) as pilot,
         release_on_exit(provider.release),
     ):
-        await pilot.pause()
-        now = datetime.now(UTC)
-        monkeypatch.setattr(application.tasks, "clock", lambda: now)
-        task = await application.tasks.create(
-            TaskConfiguration(
-                title="Background stream",
-                schedule=TaskSchedule(frequency="custom", unit="minutes", starts_at=now),
-                target=AgentTaskTarget(
-                    prompt="Describe the workspace", workspace=str(tmp_path), model="faux/faux"
-                ),
-            )
-        )
+        task = schedule_now(engine, tmp_path, "Describe the workspace", title="Background stream")
         await wait_for_events(provider.started, pilot=pilot, description="background model stream")
         await pilot.pause()
-        assert app._controller.session_id is None
+        assert app.client.selection.session_id is None
         assert app.query_one(ConversationView).showing_welcome
-        current = await application.tasks.get(task.task_id)
+        current = engine.tasks.store.get_task(task.task_id)
         if entry == "sessions":
             await pilot.press("ctrl+o", "tab")
             await _wait_for_screen(app, ChoiceScreen, title="SESSION • TASK")
@@ -673,12 +620,13 @@ async def test_background_run_stays_silent_and_attaching_restores_live_stream(
             await pilot.press("enter")
         await wait_until(
             lambda: (
-                app._projection is not None and app._projection.session_id == current.session_id
+                app.state.session.projection is not None
+                and app.state.session.projection.session_id == current.session_id
             ),
             pilot,
             description="attached task Session",
         )
-        assert not app._visible_read_only
+        assert not app.state.session.read_only
 
         def transcript():
             return (
@@ -699,7 +647,7 @@ async def test_background_run_stays_silent_and_attaching_restores_live_stream(
         provider.release.set()
         await wait_until(
             lambda: (
-                app._projection.activity.status == "completed"
+                app.state.session.projection.activity.status == "completed"
                 and "Follow up from the task session" in provider.prompts
                 and all(
                     text in transcript() for text in ("Before attachment.", "After attachment.")
@@ -709,92 +657,68 @@ async def test_background_run_stays_silent_and_attaching_restores_live_stream(
             pilot,
             description="completed task follow-up and transcript",
         )
-        assert app._controller.session_id == current.session_id
-        snapshot = runtime.store.load_session(current.session_id)
-        assert any(
-            message.text_content == "Follow up from the task session"
-            for message in snapshot.messages
-        )
-        assert len(await application.tasks.executions(task.task_id)) == 1
+        assert app.client.selection.session_id == current.session_id
+        messages = engine.sessions.query.list_messages(current.session_id).messages
+        assert any(message.text == "Follow up from the task session" for message in messages)
+        assert len(engine.tasks.store.list_executions(task.task_id)) == 1
 
 
 @pytest.mark.parametrize("entry", ["session", "menu"])
-async def test_tui_cancels_a_queued_task_before_it_can_start(tmp_path, entry, monkeypatch):
+async def test_tui_cancels_a_queued_task_before_it_can_start(tmp_path, entry):
     provider = StreamingTaskProvider()
-    application = streaming_application(tmp_path, provider)
-    application.supervisor.max_concurrency = 1
-    now = datetime.now(UTC)
-    monkeypatch.setattr(application.tasks, "clock", lambda: now)
-    queued, settled = asyncio.Event(), asyncio.Event()
-    submit_prepared = application.supervisor.submit_prepared
-    record_execution = application.tasks.record_execution
-
-    async def observed_submission(*args, **kwargs):
-        handle = await submit_prepared(*args, **kwargs)
-        queued.set()
-        return handle
-
-    async def observed_settlement(execution):
-        await record_execution(execution)
-        if execution.status == "interrupted":
-            settled.set()
-
-    monkeypatch.setattr(application.supervisor, "submit_prepared", observed_submission)
-    monkeypatch.setattr(application.tasks, "record_execution", observed_settlement)
-    app = OuroTuiApp(application=application)
-    async with run_ready_app(app, size=(100, 34)) as pilot:
-        try:
-            async with asyncio.timeout(30):
-                occupying = await application.supervisor.submit("Occupy the worker")
-                await provider.started.wait()
-                task = await application.tasks.create(
-                    TaskConfiguration(
-                        schedule=TaskSchedule(frequency="custom", unit="minutes", starts_at=now),
-                        target=AgentTaskTarget(
-                            prompt="Task must never reach the model",
-                            workspace=str(tmp_path),
-                            model="faux/faux",
-                        ),
-                    )
+    app = OuroTuiApp(home=tmp_path)
+    async with (
+        task_windows(tmp_path, provider) as (engine, client),
+        run_ready_app(app, size=(100, 34)) as pilot,
+        release_on_exit(provider.release),
+    ):
+        async with asyncio.timeout(30):
+            occupying = await client.request(
+                "POST", "/v1/sessions", input={"text": "Occupy the worker"}, input_id="first"
+            )
+            await provider.started.wait()
+            task = schedule_now(engine, tmp_path, "Task must never reach the model")
+            assert task.active_execution_id is not None
+            run = engine.sessions.query.get_run(
+                task.session_id, engine.tasks.store.list_executions(task.task_id)[0].run_id
+            )
+            assert run.status == "queued"
+            if entry == "session":
+                await app.workspace.sessions.open_session(task.session_id)
+                assert app.state.session.projection.activity.status == "queued", (
+                    app.state.session.projection
                 )
-                await queued.wait()
-                task = await application.tasks.get(task.task_id)
-                assert task.active_execution_id is not None
-                assert application.supervisor.status(task.session_id).status == "queued"
-                if entry == "session":
-                    await app._open_session(task.session_id)
-                    assert app._projection.activity.status == "queued", app._projection
-                    app.action_abort()
-                else:
-                    await pilot.press("ctrl+t")
-                    await _wait_for_screen(app, ChoiceScreen, title="Tasks")
-                    await choose(pilot, app, "Task must never reach the model")
-                    await _wait_for_screen(
-                        app,
-                        ChoiceScreen,
-                        title=theme_for(app).section_separator.join(
-                            ("TASK", "Task must never reach the model")
-                        ),
-                    )
-                    rows = {row.value: row for row in app.screen._choices}
-                    assert rows["delete"].disabled
-                    assert not rows["interrupt"].disabled
-                    await choose(pilot, app, "Interrupt")
-                await settled.wait()
-                task = await application.tasks.get(task.task_id)
-                assert task.active_execution_id is None
-                assert task.status == "waiting"
-                assert (await application.tasks.executions(task.task_id))[0].status == "interrupted"
-                provider.release.set()
-                await application.supervisor.wait(occupying)
-                application.supervisor.release_handle(occupying)
-                assert provider.prompts == ["Occupy the worker"]
-        finally:
+                app.workspace.commands.action_abort()
+            else:
+                await pilot.press("ctrl+t")
+                await _wait_for_screen(app, ChoiceScreen, title="Tasks")
+                await choose(pilot, app, "Task must never reach the model")
+                await _wait_for_screen(
+                    app,
+                    ChoiceScreen,
+                    title=theme_for(app).section_separator.join(
+                        ("TASK", "Task must never reach the model")
+                    ),
+                )
+                rows = {row.value: row for row in app.screen._choices}
+                assert rows["delete"].disabled
+                assert not rows["interrupt"].disabled
+                await choose(pilot, app, "Interrupt")
+            await wait_until(
+                lambda: engine.tasks.store.get_task(task.task_id).active_execution_id is None,
+                pilot,
+                description="cancelled task execution",
+            )
+            task = engine.tasks.store.get_task(task.task_id)
+            assert task.active_execution_id is None
+            assert task.status == "waiting"
+            assert engine.tasks.store.list_executions(task.task_id)[0].status == "interrupted"
             provider.release.set()
+            await client.follow_input(occupying["meta"]["session_id"], "first")
+            assert provider.prompts == ["Occupy the worker"]
 
 
-async def test_task_model_change_resets_and_validates_thinking(tmp_path):
-    application = _application(tmp_path)
+async def test_task_model_change_resets_and_validates_thinking(window_client, tmp_path):
     plain = AvailableModel(
         key="test/plain",
         provider_id="test",
@@ -820,14 +744,14 @@ async def test_task_model_change_resets_and_validates_thinking(tmp_path):
             prompt="Do the scheduled work",
             workspace=str(tmp_path),
             model=thinking.key,
-            reasoning=ReasoningRequest(mode="enabled", effort="high"),
+            reasoning=asdict(ReasoningRequest(mode="enabled", effort="high")),
         ),
     )
     screen = TaskConfigurationScreen(models=(thinking, plain), workspace=None, configuration=config)
     assert screen.draft() == config
-    assert "high" in screen.reasoning_options()
-    assert "disabled" not in screen.reasoning_options()
-    app = OuroTuiApp(application=application)
+    assert "high" in {row.value for row in screen.reasoning_options()}
+    assert "disabled" not in {row.value for row in screen.reasoning_options()}
+    app = OuroTuiApp(client=await window_client(tmp_path, configured=True))
     async with run_ready_app(app, size=(100, 34)) as pilot:
         app.push_screen(screen)
         await pilot.pause()
@@ -837,7 +761,7 @@ async def test_task_model_change_resets_and_validates_thinking(tmp_path):
         assert [choice.value for choice in app.screen._choices if choice.marker] == ["high"]
         await choose(pilot, app, "Low")
         await _wait_for_screen(app, TaskConfigurationScreen, title="EDIT TASK")
-        assert screen.draft().target.reasoning.effort == "low"
+        assert screen.draft().target.reasoning["effort"] == "low"
         screen.query_one("#choice-filter", Input).value = ""
         await pilot.pause()
         options = screen.query_one(OptionList)
@@ -847,10 +771,10 @@ async def test_task_model_change_resets_and_validates_thinking(tmp_path):
         assert [choice.value for choice in app.screen._choices if choice.marker] == [thinking.key]
         await choose(pilot, app, "plain")
         await _wait_for_screen(app, TaskConfigurationScreen, title="EDIT TASK")
-        assert screen.draft().target.reasoning == ReasoningRequest()
-        assert "high" not in screen.reasoning_options()
+        assert screen.draft().target.reasoning == asdict(ReasoningRequest())
+        assert "high" not in {row.value for row in screen.reasoning_options()}
         assert next(row for row in screen._choices if row.value == "reasoning").disabled
         screen._reasoning = ReasoningRequest(mode="enabled", effort="high")
         with pytest.raises(ValueError):
             screen.draft()
-        assert next(row for row in screen._task_choices() if row.value == "save").disabled
+        assert next(row for row in screen.rows() if row.value == "save").disabled

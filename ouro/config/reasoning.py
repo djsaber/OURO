@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import replace
 
-from pydantic import ConfigDict, Field, field_validator, model_validator
+from pydantic import ConfigDict, Field, TypeAdapter, field_validator, model_validator
 
-from ouro.core.base import Metadata, OuroModel
-from ouro.core.reasoning import (
+from ouro.kernel.reasoning import (
     REASONING_EFFORTS,
     ReasoningActivation,
     ReasoningCapability,
@@ -14,6 +14,9 @@ from ouro.core.reasoning import (
     ReasoningRequest,
     ReasoningSummary,
 )
+from ouro.serialization import Metadata, OuroModel
+
+REASONING_REQUEST = TypeAdapter(ReasoningRequest)
 
 REASONING_EFFORT_PRESETS: tuple[str, ...] = (
     "none",
@@ -189,13 +192,11 @@ def mapped_reasoning(
 ) -> EndpointReasoningConfig:
     """Build a validated profile for templates and custom endpoint config."""
 
-    capability = ReasoningCapability.model_validate(
-        {
-            "activation": activation,
-            "supported_efforts": supported_efforts,
-            "default": default or ReasoningRequest(),
-            "supported_summaries": supported_summaries,
-        }
+    capability = ReasoningCapability(
+        activation=activation,
+        supported_efforts=supported_efforts,
+        default=default or ReasoningRequest(),
+        supported_summaries=supported_summaries,
     )
     profile = ReasoningProfileConfig.model_validate(
         {
@@ -214,7 +215,7 @@ def openai_chat_completions_effort_reasoning(
     activation: ReasoningActivation = "toggle",
 ) -> EndpointReasoningConfig:
     default = default or ReasoningRequest(mode="enabled")
-    default = default.model_copy(update={"effort": default.effort or "medium"})
+    default = replace(default, effort=default.effort or "medium")
     effort_variants: dict[ReasoningEffortVariant, Mapping[str, object]] = {
         # An empty payload may inherit a disabled provider default.
         "enabled": {"reasoning_effort": default.effort},
@@ -240,7 +241,7 @@ def openai_responses_effort_reasoning(
 ) -> EndpointReasoningConfig:
     """Declare native Responses effort and summary request controls."""
     default = default or ReasoningRequest()
-    default = default.model_copy(update={"effort": default.effort or "medium"})
+    default = replace(default, effort=default.effort or "medium")
     effort_variants: dict[ReasoningEffortVariant, Mapping[str, object]] = {
         "enabled": {"reasoning": {"effort": default.effort}},
         **{effort: {"reasoning": {"effort": effort}} for effort in supported_efforts},

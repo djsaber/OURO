@@ -1,28 +1,26 @@
+import asyncio
 import json
 import sys
+from contextlib import aclosing
 from pathlib import Path
 from typing import Any, cast
 
 import pytest
 
-from ouro.application.context.summary import LLMSummaryCompactionStrategy
-from ouro.application.runtime.environment import RuntimeEnvironment
-from ouro.application.runtime.service import RuntimeService
+from ouro.bootstrap import build_configuration, build_engine
+from ouro.cli.commands.run import run_prompt
 from ouro.cli.main import main
-from ouro.cli.run import run_prompt
 from ouro.config import ProviderConfigManager, openai_chat_completions_effort_reasoning
 from ouro.config.provider_models import ProviderRuntimeOptions
-from ouro.core.adapter import RuntimeAdapter
-from ouro.core.provider import ModelMetadata, ProviderStreamEvent
-from ouro.core.reasoning import ReasoningRequest
-from ouro.local_application import LocalApplication, build_local_runtime
-from ouro.local_configuration import build_local_configuration
+from ouro.kernel.reasoning import ReasoningRequest
+from ouro.kernel.session import QueuedInput, SessionListQuery, SessionMeta, SessionUiMeta
 from ouro.mcp import MCPConfigStore, MCPServerConfigUpdate
 from ouro.prompts import DEFAULT_SYSTEM_PROMPT
-from ouro.providers import FauxProvider, OpenAIChatCompletionsProvider
-from ouro.sessions.backends.files.store import LocalSessionStore
-from ouro.tools import ToolRegistry, builtin_tools
+from ouro.providers import FauxProvider, OpenAIChatCompletionsProvider, build_runtime_adapter
+from ouro.providers.engine import EngineProvider
+from ouro.serialization.provider import ModelMetadata, ProviderStreamEvent, RuntimeAdapter
 from ouro.tools.builtin.shell import detect_command_shell
+from tests.cli.engine_host import engine_host
 
 MCP_ECHO_SERVER = Path(__file__).parents[1] / "mcp" / "fixtures" / "echo_server.py"
 
@@ -55,6 +53,9 @@ class CapturingProvider:
         self.messages: list[Any] = []
         self.system_prompt = ""
 
+    async def check_connection(self, model, *, request_context=None):
+        raise AssertionError("A local run must not probe the provider")
+
     async def stream(self, *, model, system_prompt="", messages, tools=None, request_context=None):
         del model, tools
         self.system_prompt = system_prompt
@@ -63,22 +64,13 @@ class CapturingProvider:
         yield ProviderStreamEvent(type="done")
 
 
-def _runtime(tmp_path, event_batches) -> RuntimeService:
-    store = LocalSessionStore(tmp_path)
-    store.initialize()
-    registry = ToolRegistry()
-    for tool in builtin_tools():
-        registry.register(tool)
-    return RuntimeService(
-        store=store,
-        adapter=RuntimeAdapter(
-            FauxProvider(event_batches=event_batches),
-            ModelMetadata(model_id="faux", provider_id="faux"),
-        ),
-        tools=registry,
-        default_workspace=tmp_path,
-        environment=RuntimeEnvironment.local(tmp_path),
+def configured_adapter(
+    home: Path, provider_options: ProviderRuntimeOptions | None = None
+) -> RuntimeAdapter:
+    options = ProviderConfigManager(home).resolve_runtime_options(
+        provider_options or ProviderRuntimeOptions()
     )
+    return build_runtime_adapter(options)
 
 
 def test_run_print_mode_outputs_final_text(tmp_path, capsys) -> None:
@@ -109,15 +101,10 @@ def test_run_json_mode_outputs_machine_readable_result(tmp_path, capsys) -> None
     assert payload["startup_diagnostics"] == []
 
 
-async def test_run_print_reports_invalid_live_prompt_configuration(tmp_path, capsys, monkeypatch):
-    runtime = build_local_runtime(tmp_path)
+async def test_run_print_reports_invalid_live_prompt_configuration(tmp_path, capsys):
     path = tmp_path / "config" / "prompts.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("{broken-json", encoding="utf-8")
-    monkeypatch.setattr(
-        "ouro.cli.run.LocalApplication.build",
-        lambda home, **kwargs: LocalApplication.from_runtime(runtime, home=home),
-    )
 
     code = await run_prompt("hello", home=tmp_path)
 
@@ -130,10 +117,10 @@ async def test_run_print_reports_invalid_live_prompt_configuration(tmp_path, cap
 
 
 def test_run_print_surfaces_plugin_state_recovery_before_running(tmp_path, capsys) -> None:
-    plugin_root = tmp_path / "plugins"
+    plugin_root = tmp_path / "extensions"
     plugin_root.mkdir()
-    (plugin_root / "state.json").write_text(
-        json.dumps({"schema_version": 1, "plugins": {}}),
+    (plugin_root / "settings.json").write_text(
+        "{broken",
         encoding="utf-8",
     )
 
@@ -142,17 +129,17 @@ def test_run_print_surfaces_plugin_state_recovery_before_running(tmp_path, capsy
     captured = capsys.readouterr()
     assert code == 0
     assert captured.out.strip() == "Hello from OURO."
-    assert "Warning: plugin state was unreadable and has been quarantined" in captured.err
+    assert "Warning: Plugin state was unreadable and has been quarantined" in captured.err
     assert "Action: Inspect" in captured.err
-    assert not (plugin_root / "state.json").exists()
-    assert len(list(plugin_root.glob("state.invalid-*.json"))) == 1
+    assert not (plugin_root / "settings.json").exists()
+    assert len(list(plugin_root.glob("settings.invalid-*.json"))) == 1
 
 
 def test_run_json_includes_plugin_state_recovery_diagnostic(tmp_path, capsys) -> None:
-    plugin_root = tmp_path / "plugins"
+    plugin_root = tmp_path / "extensions"
     plugin_root.mkdir()
-    (plugin_root / "state.json").write_text(
-        json.dumps({"schema_version": 1, "plugins": {}}),
+    (plugin_root / "settings.json").write_text(
+        "{broken",
         encoding="utf-8",
     )
 
@@ -168,29 +155,9 @@ def test_run_json_includes_plugin_state_recovery_diagnostic(tmp_path, capsys) ->
     assert payload["startup_diagnostics"][0]["recoverable"] is True
 
 
-async def test_run_print_reports_failed_runtime_result(
-    tmp_path,
-    monkeypatch,
-    capsys,
-) -> None:
-    def fake_application(
-        home=None,
-        *,
-        provider_options=None,
-        system_prompt=None,
-        session_backend=None,
-        task_backend=None,
-    ):
-        del provider_options, system_prompt, session_backend
-        return LocalApplication.from_runtime(
-            _runtime(home or tmp_path, [[ProviderStreamEvent(type="done")]]),
-            home=home,
-            task_backend=task_backend,
-        )
-
-    monkeypatch.setattr("ouro.cli.run.LocalApplication.build", fake_application)
-
-    code = await run_prompt("hello", home=tmp_path)
+async def test_run_print_reports_failed_runtime_result(tmp_path, capsys) -> None:
+    async with engine_host(tmp_path, [[ProviderStreamEvent(type="done")]]):
+        code = await run_prompt("hello", home=tmp_path)
 
     captured = capsys.readouterr()
     assert code == 1
@@ -200,7 +167,6 @@ async def test_run_print_reports_failed_runtime_result(
 
 async def test_run_print_does_not_wait_for_configured_mcp_tool(
     tmp_path,
-    monkeypatch,
     capsys,
 ) -> None:
     config = MCPConfigStore(tmp_path).update(
@@ -214,49 +180,40 @@ async def test_run_print_does_not_wait_for_configured_mcp_tool(
             timeout_seconds=5,
         ),
     )
-    runtime = _runtime(
-        tmp_path,
+    batches = [
         [
-            [
-                ProviderStreamEvent.from_tool_call(
-                    {
-                        "id": "mcp_call",
-                        "name": f"{config.server_id}__echo",
-                        "arguments": {"value": "assembled"},
-                    },
-                ),
-                ProviderStreamEvent(type="done"),
-            ],
-            [
-                ProviderStreamEvent(type="text_delta", text="MCP completed."),
-                ProviderStreamEvent(type="done"),
-            ],
+            ProviderStreamEvent.from_tool_call(
+                {
+                    "id": "mcp_call",
+                    "name": f"{config.server_id}__echo",
+                    "arguments": {"value": "assembled"},
+                },
+            ),
+            ProviderStreamEvent(type="done"),
         ],
-    )
+        [
+            ProviderStreamEvent(type="text_delta", text="MCP completed."),
+            ProviderStreamEvent(type="done"),
+        ],
+    ]
 
-    monkeypatch.setattr(
-        "ouro.cli.run.LocalApplication.build",
-        lambda home, **kwargs: LocalApplication.from_runtime(runtime, home=home),
-    )
-
-    code = await run_prompt("use MCP", home=tmp_path)
+    async with engine_host(tmp_path, batches) as engine:
+        code = await run_prompt("use MCP", home=tmp_path)
+        [session] = engine.sessions.list(SessionListQuery())
+        messages = engine.sessions.query.list_messages(session.session_id).messages
+        [result] = [m.content[0] for m in messages if m.role == "tool_result"]
 
     captured = capsys.readouterr()
     assert code == 0
     assert captured.out.strip() == "MCP completed."
-    assert runtime.tools.names() == _expected_builtin_tool_names()
-    session = runtime.store.list_sessions()[0]
-    snapshot = runtime.store.load_session(session.session_id)
-    tool_message = next(message for message in snapshot.messages if message.role == "tool_result")
-    assert tool_message.tool_result is not None
-    assert tool_message.tool_result.tool_name == f"{config.server_id}__echo"
-    assert tool_message.tool_result.is_error is True
-    assert f"unknown tool: {config.server_id}__echo" in tool_message.text_content
+    assert isinstance(result, dict)
+    assert result["name"] == f"{config.server_id}__echo"
+    assert result["is_error"] is True
+    assert f"unknown tool: {config.server_id}__echo" in str(result["result"])
 
 
 async def test_run_json_composes_mcp_without_corrupting_machine_output(
     tmp_path,
-    monkeypatch,
     capsys,
 ) -> None:
     config = MCPConfigStore(tmp_path).update(
@@ -270,31 +227,29 @@ async def test_run_json_composes_mcp_without_corrupting_machine_output(
             timeout_seconds=5,
         ),
     )
-    runtime = _runtime(
-        tmp_path,
+    batches = [
         [
-            [
-                ProviderStreamEvent.from_tool_call(
-                    {
-                        "id": "json_mcp_call",
-                        "name": f"{config.server_id}__echo",
-                        "arguments": {"value": "json"},
-                    },
-                ),
-                ProviderStreamEvent(type="done"),
-            ],
-            [
-                ProviderStreamEvent(type="text_delta", text="JSON MCP done."),
-                ProviderStreamEvent(type="done"),
-            ],
+            ProviderStreamEvent.from_tool_call(
+                {
+                    "id": "json_mcp_call",
+                    "name": f"{config.server_id}__echo",
+                    "arguments": {"value": "json"},
+                },
+            ),
+            ProviderStreamEvent(type="done"),
         ],
-    )
-    monkeypatch.setattr(
-        "ouro.cli.run.LocalApplication.build",
-        lambda home, **kwargs: LocalApplication.from_runtime(runtime, home=home),
-    )
+        [
+            ProviderStreamEvent(type="text_delta", text="JSON MCP done."),
+            ProviderStreamEvent(type="done"),
+        ],
+    ]
 
-    code = await run_prompt("use MCP", home=tmp_path, json_mode=True)
+    async with engine_host(tmp_path, batches) as engine:
+        async with asyncio.timeout(10), aclosing(engine.settings.mcp.status_changes()) as updates:
+            async for servers in updates:
+                if servers[0]["status"] == "connected":
+                    break
+        code = await run_prompt("use MCP", home=tmp_path, json_mode=True)
 
     captured = capsys.readouterr()
     payload = json.loads(captured.out)
@@ -302,12 +257,11 @@ async def test_run_json_composes_mcp_without_corrupting_machine_output(
     assert payload["status"] == "completed"
     assert payload["final_text"] == "JSON MCP done."
     assert captured.err == ""
-    assert runtime.tools.names() == _expected_builtin_tool_names()
+    assert payload["had_tool_error"] is False
 
 
 async def test_run_print_isolates_mcp_start_failure(
     tmp_path,
-    monkeypatch,
     capsys,
 ) -> None:
     MCPConfigStore(tmp_path).update(
@@ -321,21 +275,15 @@ async def test_run_print_isolates_mcp_start_failure(
             timeout_seconds=1,
         ),
     )
-    runtime = _runtime(
-        tmp_path,
+    batches = [
         [
-            [
-                ProviderStreamEvent(type="text_delta", text="still running"),
-                ProviderStreamEvent(type="done"),
-            ]
-        ],
-    )
-    monkeypatch.setattr(
-        "ouro.cli.run.LocalApplication.build",
-        lambda home, **kwargs: LocalApplication.from_runtime(runtime, home=home),
-    )
+            ProviderStreamEvent(type="text_delta", text="still running"),
+            ProviderStreamEvent(type="done"),
+        ]
+    ]
 
-    code = await run_prompt("hello", home=tmp_path)
+    async with engine_host(tmp_path, batches):
+        code = await run_prompt("hello", home=tmp_path)
 
     captured = capsys.readouterr()
     assert code == 0
@@ -373,7 +321,7 @@ def test_run_mode_passes_system_prompt_override(monkeypatch) -> None:
         calls.append((prompt, kwargs["system_prompt"]))
         return 0
 
-    monkeypatch.setattr("ouro.cli.run.run_prompt", fake_run_prompt)
+    monkeypatch.setattr("ouro.cli.commands.run.run_prompt", fake_run_prompt)
 
     code = main(["run", "--system-prompt", "Custom", "hello"])
 
@@ -388,7 +336,7 @@ def test_run_mode_passes_repeatable_resource_references(monkeypatch) -> None:
         calls.append((prompt, kwargs["session_id"], kwargs["resource_refs"]))
         return 0
 
-    monkeypatch.setattr("ouro.cli.run.run_prompt", fake_run_prompt)
+    monkeypatch.setattr("ouro.cli.commands.run.run_prompt", fake_run_prompt)
 
     code = main(
         [
@@ -421,7 +369,7 @@ def test_run_mode_passes_endpoint_capability_overrides(monkeypatch) -> None:
         calls.append((prompt, kwargs["provider_options"]))
         return 0
 
-    monkeypatch.setattr("ouro.cli.run.run_prompt", fake_run_prompt)
+    monkeypatch.setattr("ouro.cli.commands.run.run_prompt", fake_run_prompt)
 
     code = main(
         [
@@ -487,7 +435,7 @@ def test_build_runtime_with_openai_chat_completions_provider_options(
 ) -> None:
     monkeypatch.setenv("OURO_TEST_KEY", "secret")
 
-    runtime = build_local_runtime(
+    adapter = configured_adapter(
         tmp_path,
         provider_options=ProviderRuntimeOptions(
             protocol="openai-chat-completions",
@@ -499,10 +447,10 @@ def test_build_runtime_with_openai_chat_completions_provider_options(
         ),
     )
 
-    provider = runtime.adapter.provider
+    provider = adapter.provider
     assert isinstance(provider, OpenAIChatCompletionsProvider)
-    assert runtime.adapter.model.model_id == "glm-test"
-    assert runtime.adapter.model.provider_id == "glm"
+    assert adapter.model.model_id == "glm-test"
+    assert adapter.model.provider_id == "glm"
     assert provider.base_url == "https://example.test/v1"
     assert provider.api_key == "secret"
     assert provider.timeout == 12.0
@@ -539,12 +487,12 @@ def test_build_runtime_reads_local_config_file(tmp_path, monkeypatch) -> None:
         encoding="utf-8",
     )
 
-    runtime = build_local_runtime(tmp_path)
+    adapter = configured_adapter(tmp_path)
 
-    provider = runtime.adapter.provider
+    provider = adapter.provider
     assert isinstance(provider, OpenAIChatCompletionsProvider)
-    assert runtime.adapter.model.model_id == "configured-model"
-    assert runtime.adapter.model.provider_id == "provider_generated"
+    assert adapter.model.model_id == "configured-model"
+    assert adapter.model.provider_id == "provider_generated"
     assert provider.base_url == "https://configured.test/v1"
     assert provider.timeout == 9.0
 
@@ -568,7 +516,10 @@ def test_config_prompt_command_persists_system_prompt(tmp_path, capsys) -> None:
 
     assert set_code == 0
     assert set_payload["effective_system_prompt"] == "Custom prompt."
-    assert build_local_runtime(tmp_path).system_prompt == "Custom prompt."
+    assert (
+        build_configuration(tmp_path).execution.system_prompt().effective_system_prompt
+        == "Custom prompt."
+    )
 
     show_code = main(["config", "prompt", "--home", str(tmp_path), "--json"])
     show_payload = json.loads(capsys.readouterr().out)
@@ -583,7 +534,10 @@ def test_config_prompt_command_persists_system_prompt(tmp_path, capsys) -> None:
 
     assert clear_code == 0
     assert clear_payload["effective_system_prompt"] == DEFAULT_SYSTEM_PROMPT
-    assert build_local_runtime(tmp_path).system_prompt == DEFAULT_SYSTEM_PROMPT
+    assert (
+        build_configuration(tmp_path).execution.system_prompt().effective_system_prompt
+        == DEFAULT_SYSTEM_PROMPT
+    )
 
 
 async def test_build_runtime_injects_available_skills_from_home_and_workspace(
@@ -598,18 +552,18 @@ async def test_build_runtime_injects_available_skills_from_home_and_workspace(
     monkeypatch.chdir(workspace)
     provider = CapturingProvider()
 
-    def fake_adapter(_options, *, plugin_provider=None):
-        return RuntimeAdapter(
-            provider,
-            ModelMetadata(model_id="capture", provider_id="capture"),
+    model = EngineProvider(
+        RuntimeAdapter(provider, ModelMetadata(model_id="capture", provider_id="capture"))
+    )
+    async with build_engine(home, providers={"default": lambda _: model}) as engine:
+        await engine.sessions.create_with_input(
+            SessionMeta(workspace=str(workspace)),
+            SessionUiMeta(),
+            QueuedInput({"text": "help me with files"}),
         )
-
-    monkeypatch.setattr("ouro.local_application.build_runtime_adapter", fake_adapter)
-    runtime = build_local_runtime(home)
-
-    assert runtime.observers.registered() == []
-
-    await runtime.run("help me with files")
+        run = await engine.serve_one()
+        assert run is not None
+        assert run.status == "completed", run.error
 
     assert provider.system_prompt.startswith(DEFAULT_SYSTEM_PROMPT.strip())
     assert "<skills_instructions>" in provider.system_prompt
@@ -835,13 +789,13 @@ def test_provider_commands_manage_config_and_runtime_default(
     assert show_payload["provider"]["base_url"] == "https://example.test/v1"
     assert show_payload["provider"]["provider_options"]["top_p"] == 0.8
 
-    runtime = build_local_runtime(tmp_path)
+    adapter = configured_adapter(tmp_path)
 
-    provider = runtime.adapter.provider
+    provider = adapter.provider
     assert isinstance(provider, OpenAIChatCompletionsProvider)
-    assert runtime.adapter.model.provider_id == provider_id
-    assert runtime.adapter.model.endpoint_id == endpoint_id
-    assert runtime.adapter.model.model_id == "glm-test"
+    assert adapter.model.provider_id == provider_id
+    assert adapter.model.endpoint_id == endpoint_id
+    assert adapter.model.model_id == "glm-test"
     assert provider.base_url == "https://example.test/v1"
     assert provider.api_key == "secret"
     assert provider.timeout == 7
@@ -972,21 +926,21 @@ def test_provider_endpoint_commands_manage_capabilities(tmp_path, monkeypatch, c
     assert use_code == 0
     assert use_payload["default"] == provider_id
 
-    runtime = build_local_runtime(tmp_path)
-    assert runtime.adapter.model.endpoint_id == endpoint_id
-    assert runtime.adapter.model.temperature == 0.2
-    assert runtime.adapter.model.context_window == 200_000
-    assert runtime.adapter.model.max_output_tokens == 16_000
-    assert runtime.adapter.model.supports_tools is False
-    assert runtime.adapter.model.supports_image_input is True
-    assert runtime.adapter.model.supports_streaming is False
-    assert runtime.adapter.model.supports_structured_output is True
-    assert runtime.adapter.model.reasoning == reasoning.capability
-    assert runtime.adapter.model.reasoning_request == ReasoningRequest()
-    assert runtime.adapter.model.reasoning_resolution.effective == ReasoningRequest(
+    adapter = configured_adapter(tmp_path)
+    assert adapter.model.endpoint_id == endpoint_id
+    assert adapter.model.temperature == 0.2
+    assert adapter.model.context_window == 200_000
+    assert adapter.model.max_output_tokens == 16_000
+    assert adapter.model.supports_tools is False
+    assert adapter.model.supports_image_input is True
+    assert adapter.model.supports_streaming is False
+    assert adapter.model.supports_structured_output is True
+    assert adapter.model.reasoning == reasoning.capability
+    assert adapter.model.reasoning_request == ReasoningRequest()
+    assert adapter.model.reasoning_resolution.effective == ReasoningRequest(
         mode="enabled", effort="high"
     )
-    provider = cast(OpenAIChatCompletionsProvider, runtime.adapter.provider)
+    provider = cast(OpenAIChatCompletionsProvider, adapter.provider)
     assert provider.api_path == "/chat/completions"
     assert provider.request_options == {"seed": 7}
 
@@ -1005,7 +959,9 @@ def test_provider_endpoint_commands_manage_capabilities(tmp_path, monkeypatch, c
     remove_payload = json.loads(capsys.readouterr().out)
     assert remove_code != 0
     assert "cannot remove the default endpoint" in remove_payload["error"]
-    assert build_local_configuration(tmp_path).provider_catalog().default_provider_id == provider_id
+    assert (
+        build_configuration(tmp_path).models.provider_catalog().default_provider_id == provider_id
+    )
 
 
 @pytest.mark.parametrize(
@@ -1076,8 +1032,8 @@ def test_provider_endpoint_reasoning_effort_preset_configures_custom_model(
     assert reasoning["capability"]["activation"] == "toggle"
     assert reasoning["profile"]["effort"]["enabled"] == enabled_payload
     assert (
-        build_local_configuration(tmp_path)
-        .endpoint(provider_id, endpoint_id)
+        build_configuration(tmp_path)
+        .models.endpoint(provider_id, endpoint_id)
         .reasoning.model_dump(mode="json", exclude_none=True)
         == reasoning
     )
@@ -1143,7 +1099,9 @@ def test_provider_remove_rejects_user_visible_default(tmp_path, capsys) -> None:
 
     assert remove_code != 0
     assert "cannot remove the default provider" in remove_payload["error"]
-    assert build_local_configuration(tmp_path).provider_catalog().default_provider_id == provider_id
+    assert (
+        build_configuration(tmp_path).models.provider_catalog().default_provider_id == provider_id
+    )
 
 
 def _write_skill(root, skill_name: str, name: str, description: str) -> None:
@@ -1229,8 +1187,8 @@ def test_provider_add_api_path_defaults_and_endpoint_inherits(
 
     assert main(["provider", "use", provider_id, "--home", str(tmp_path)]) == 0
 
-    runtime = build_local_runtime(tmp_path)
-    provider = cast(OpenAIChatCompletionsProvider, runtime.adapter.provider)
+    adapter = configured_adapter(tmp_path)
+    provider = cast(OpenAIChatCompletionsProvider, adapter.provider)
     assert provider.api_path == "/responses/chat"
 
 
@@ -1306,8 +1264,8 @@ def test_provider_endpoint_set_api_path_overrides_provider_default(
 
     assert main(["provider", "use", provider_id, "--home", str(tmp_path)]) == 0
 
-    runtime = build_local_runtime(tmp_path)
-    provider = cast(OpenAIChatCompletionsProvider, runtime.adapter.provider)
+    adapter = configured_adapter(tmp_path)
+    provider = cast(OpenAIChatCompletionsProvider, adapter.provider)
     assert provider.api_path == "/chat/completions"
 
 
@@ -1371,7 +1329,7 @@ def test_provider_add_and_update_configure_validated_retry_policy(tmp_path, caps
     )
     payload = json.loads(capsys.readouterr().out)
     provider_id = payload["provider"]["provider_id"]
-    provider = build_local_configuration(tmp_path).provider(provider_id)
+    provider = build_configuration(tmp_path).models.provider(provider_id)
 
     assert code == 0
     assert provider_id.startswith("provider_")
@@ -1396,7 +1354,7 @@ def test_provider_add_and_update_configure_validated_retry_policy(tmp_path, caps
 
     assert code == 2
     assert error["error_type"] == "ConfigError"
-    assert build_local_configuration(tmp_path).provider(provider_id) == provider
+    assert build_configuration(tmp_path).models.provider(provider_id) == provider
 
 
 def test_provider_endpoint_add_default_selects_generated_endpoint(
@@ -1464,46 +1422,23 @@ def test_provider_endpoint_add_default_selects_generated_endpoint(
 
     assert main(["provider", "use", provider_id, "--home", str(tmp_path)]) == 0
 
-    runtime = build_local_runtime(tmp_path)
-    assert runtime.adapter.model.endpoint_id == second_endpoint_id
-    provider = cast(OpenAIChatCompletionsProvider, runtime.adapter.provider)
+    adapter = configured_adapter(tmp_path)
+    assert adapter.model.endpoint_id == second_endpoint_id
+    provider = cast(OpenAIChatCompletionsProvider, adapter.provider)
     assert provider.base_url == "https://second.example.test/v1"
 
 
-def test_run_print_mode_shows_reasoning_deltas_and_answer(
-    tmp_path,
-    monkeypatch,
-    capsys,
-) -> None:
-    runtime = _runtime(
-        tmp_path,
+async def test_run_print_mode_shows_reasoning_deltas_and_answer(tmp_path, capsys) -> None:
+    events = [
         [
-            [
-                ProviderStreamEvent(type="reasoning_delta", reasoning_content="Let me think"),
-                ProviderStreamEvent(type="reasoning_delta", reasoning_content="..."),
-                ProviderStreamEvent(type="text_delta", text="Answer"),
-                ProviderStreamEvent(type="done"),
-            ]
-        ],
-    )
-
-    def fake_application(
-        home=None,
-        *,
-        provider_options=None,
-        system_prompt=None,
-        event_sink=None,
-        session_backend=None,
-        task_backend=None,
-    ):
-        del session_backend
-        if event_sink is not None:
-            runtime.add_event_sink(event_sink)
-        return LocalApplication.from_runtime(runtime, home=home, task_backend=task_backend)
-
-    monkeypatch.setattr("ouro.cli.run.LocalApplication.build", fake_application)
-
-    code = main(["run", "--print", "--home", str(tmp_path), "hello"])
+            ProviderStreamEvent(type="reasoning_delta", reasoning_content="Let me think"),
+            ProviderStreamEvent(type="reasoning_delta", reasoning_content="..."),
+            ProviderStreamEvent(type="text_delta", text="Answer"),
+            ProviderStreamEvent(type="done"),
+        ]
+    ]
+    async with engine_host(tmp_path, events):
+        code = await asyncio.to_thread(main, ["run", "--print", "--home", str(tmp_path), "hello"])
     captured = capsys.readouterr()
 
     assert code == 0
@@ -1511,7 +1446,7 @@ def test_run_print_mode_shows_reasoning_deltas_and_answer(
     assert "Answer" in captured.out
 
 
-def test_runtime_composes_configured_compaction_endpoint(tmp_path) -> None:
+async def test_runtime_composes_configured_compaction_endpoint(tmp_path) -> None:
     config_dir = tmp_path / "config"
     config_dir.mkdir()
     (config_dir / "providers.json").write_text(
@@ -1555,17 +1490,51 @@ def test_runtime_composes_configured_compaction_endpoint(tmp_path) -> None:
         encoding="utf-8",
     )
 
-    runtime = build_local_runtime(tmp_path)
-    strategy = runtime.compaction_strategies.get("builtin.llm_summary")
+    seen = []
 
-    assert isinstance(strategy, LLMSummaryCompactionStrategy)
-    assert runtime.adapter.model.provider_id == "faux"
-    assert strategy.configured_adapter is not None
-    assert strategy.configured_adapter.model.provider_id == "provider_generated"
-    assert strategy.configured_adapter.model.endpoint_id == "endpoint_generated"
+    def summary(options):
+        seen.append(options)
+        return EngineProvider(
+            RuntimeAdapter(
+                FauxProvider(
+                    events=[
+                        ProviderStreamEvent(
+                            type="text_delta", text="<summary>Earlier work</summary>"
+                        ),
+                        ProviderStreamEvent(type="done"),
+                    ]
+                ),
+                ModelMetadata(
+                    model_id="summary-model",
+                    provider_id="provider_generated",
+                    endpoint_id="endpoint_generated",
+                ),
+            )
+        )
+
+    async with build_engine(
+        tmp_path, providers={"provider_generated/endpoint_generated": summary}
+    ) as engine:
+        session = await engine.sessions.create_with_input(
+            SessionMeta(), SessionUiMeta(), QueuedInput({"text": "First question"})
+        )
+        sid = session.meta.session_id
+        completed = await engine.serve_one()
+        assert completed is not None and completed.status == "completed"
+        await engine.sessions.enqueue(sid, QueuedInput({"text": "Next question"}))
+        completed = await engine.serve_one()
+        assert completed is not None and completed.status == "completed"
+        run, record = await engine.runs.compact(sid)
+        assert run.status == "completed", run.error
+        assert record is not None
+        assert record.model_route == "provider_generated/endpoint_generated"
+        assert record.summary == "Earlier work"
+        assert seen == [
+            {"model_route": record.model_route, "purpose": "compaction", "temperature": 0.1}
+        ]
 
 
-def test_missing_compaction_endpoint_does_not_break_runtime_composition(tmp_path) -> None:
+async def test_missing_compaction_endpoint_does_not_break_runtime_composition(tmp_path) -> None:
     config_dir = tmp_path / "config"
     config_dir.mkdir()
     (config_dir / "config.json").write_text(
@@ -1582,9 +1551,16 @@ def test_missing_compaction_endpoint_does_not_break_runtime_composition(tmp_path
         encoding="utf-8",
     )
 
-    runtime = build_local_runtime(tmp_path)
-    strategy = runtime.compaction_strategies.get("builtin.llm_summary")
-
-    assert isinstance(strategy, LLMSummaryCompactionStrategy)
-    assert strategy.configured_adapter is None
-    assert "provider not found" in (strategy.configured_adapter_error or "")
+    async with build_engine(tmp_path) as engine:
+        session = await engine.sessions.create_with_input(
+            SessionMeta(), SessionUiMeta(), QueuedInput({"text": "Hello"})
+        )
+        sid = session.meta.session_id
+        completed = await engine.serve_one()
+        assert completed is not None and completed.status == "completed"
+        await engine.sessions.enqueue(sid, QueuedInput({"text": "More"}))
+        completed = await engine.serve_one()
+        assert completed is not None and completed.status == "completed"
+        run, record = await engine.runs.compact(sid)
+        assert record is None
+        assert run.error is not None and "provider not found" in run.error

@@ -5,7 +5,7 @@ import json
 import pytest
 from pydantic import ValidationError
 
-from ouro.core.errors import ConfigError
+from ouro.kernel.errors import ConfigError
 from ouro.mcp import (
     MCPConfigStore,
     MCPManager,

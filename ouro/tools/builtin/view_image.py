@@ -13,8 +13,8 @@ from typing import Literal
 
 from pydantic import Field
 
-from ouro.core.base import utc_now
-from ouro.core.content import ImageContent, TextContent
+from ouro.kernel.content import ImageContent, TextContent
+from ouro.kernel.values import now as utc_now
 from ouro.tools.base import Tool, ToolDefinition, ToolExecutionContext, ToolInvocation, ToolResult
 from ouro.tools.builtin.common import BuiltinArguments, tool_parameters
 

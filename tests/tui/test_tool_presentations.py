@@ -1,20 +1,23 @@
-from __future__ import annotations
-
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from typing import Literal
 
 import pytest
 from rich.cells import cell_len
 from rich.console import Console
 from textual.app import App, ComposeResult
 
-from ouro.application.contracts.agents import AgentTreeNode
-from ouro.application.contracts.execution import RuntimeActivitySnapshot, RuntimeToolCallActivity
-from ouro.tui.conversation.history import ConversationHistory
-from ouro.tui.conversation.history_models import TranscriptEntry
-from ouro.tui.conversation.tools import _tool_activity_text
-from ouro.tui.theme import DEFAULT_TUI_THEME
-from ouro.tui.tool_presentations import present_tool
+from ouro.tui.runtime.models import (
+    AgentTreeNode,
+    RuntimeActivitySnapshot,
+    RuntimeToolCallActivity,
+    RuntimeToolCallStatus,
+)
+from ouro.tui.terminal.presentation import present_tool
+from ouro.tui.terminal.theme import DEFAULT_TUI_THEME
+from ouro.tui.workspace.conversation.history import ConversationHistory
+from ouro.tui.workspace.conversation.history_models import TranscriptEntry
+from ouro.tui.workspace.conversation.tools import _tool_activity_text
 
 
 def _tool(
@@ -22,17 +25,15 @@ def _tool(
     *,
     arguments: dict[str, object] | None = None,
     result: dict[str, object] | None = None,
-    status: str = "completed",
+    status: RuntimeToolCallStatus = "completed",
 ) -> RuntimeToolCallActivity:
-    return RuntimeToolCallActivity.model_validate(
-        {
-            "tool_call_id": "call_1",
-            "tool_name": name,
-            "status": status,
-            "source_index": 0,
-            "arguments": arguments or {},
-            "result_data": result or {},
-        }
+    return RuntimeToolCallActivity(
+        id="call_1",
+        name=name,
+        status=status,
+        index=0,
+        arguments=arguments or {},
+        result_data=result or {},
     )
 
 
@@ -40,7 +41,7 @@ def _agent(
     activity: RuntimeActivitySnapshot,
     *,
     nickname: str | None = "Scout",
-    execution_mode: str = "async",
+    execution_mode: Literal["sync", "async"] = "async",
 ) -> AgentTreeNode:
     return AgentTreeNode(
         revision=1,
@@ -133,7 +134,9 @@ def test_search_presentation_omits_missing_arguments(name: str) -> None:
 
 @pytest.mark.parametrize("name", ["Glob", "Grep"])
 @pytest.mark.parametrize("status", ["running", "completed", "failed"])
-def test_search_detail_stays_on_one_line_and_uses_available_width(name: str, status: str) -> None:
+def test_search_detail_stays_on_one_line_and_uses_available_width(
+    name: str, status: RuntimeToolCallStatus
+) -> None:
     theme = replace(DEFAULT_TUI_THEME, inline_separator_mark="|")
     tool = _tool(
         name,
@@ -246,7 +249,7 @@ def test_spawn_agent_uses_agent_identity_and_places_task_below_header() -> None:
     (("sync", "working"), ("async", "background")),
 )
 def test_spawn_agent_first_frame_uses_request_for_complete_preview(
-    execution_mode: str,
+    execution_mode: Literal["sync", "async"],
     expected_status: str,
 ) -> None:
     tool = _tool(
@@ -287,11 +290,14 @@ def test_spawn_agent_first_frame_uses_request_for_complete_preview(
 
 def test_streaming_tool_fills_argument_window_without_execution_details() -> None:
     preview = 'prefix:{"content":"实时参数流"}'
-    tool = _tool(
-        "Write",
-        arguments={"path": "should-not-render.txt", "content": "hidden"},
-        status="streaming",
-    ).model_copy(update={"argument_stream_tail": preview})
+    tool = replace(
+        _tool(
+            "Write",
+            arguments={"path": "should-not-render.txt", "content": "hidden"},
+            status="streaming",
+        ),
+        argument_stream_tail=preview,
+    )
 
     rendered_text = _tool_activity_text(
         tool,
@@ -305,9 +311,7 @@ def test_streaming_tool_fills_argument_window_without_execution_details() -> Non
 
 
 def test_streaming_tool_window_keeps_the_latest_fixed_width_tail() -> None:
-    tool = _tool("Write", status="streaming").model_copy(
-        update={"argument_stream_tail": f"discard-{'x' * 48}"}
-    )
+    tool = replace(_tool("Write", status="streaming"), argument_stream_tail=f"discard-{'x' * 48}")
     overflow_window = _tool_activity_text(
         tool,
         frame=0,
@@ -326,18 +330,12 @@ def test_tool_elapsed_time_omits_zero_and_uses_shared_duration_format(
     tool_name: str, seconds: float, expected: str
 ) -> None:
     started_at = datetime(2026, 8, 28, tzinfo=UTC)
-    zero = _tool("Read").model_copy(update={"started_at": started_at, "ended_at": started_at})
-    submillisecond = _tool("Read").model_copy(
-        update={
-            "started_at": started_at,
-            "ended_at": started_at + timedelta(microseconds=1),
-        }
+    zero = replace(_tool("Read"), started_at=started_at, ended_at=started_at)
+    submillisecond = replace(
+        _tool("Read"), started_at=started_at, ended_at=started_at + timedelta(microseconds=1)
     )
-    elapsed = _tool(tool_name).model_copy(
-        update={
-            "started_at": started_at,
-            "ended_at": started_at + timedelta(seconds=seconds),
-        }
+    elapsed = replace(
+        _tool(tool_name), started_at=started_at, ended_at=started_at + timedelta(seconds=seconds)
     )
 
     zero_text = _tool_activity_text(
@@ -389,7 +387,7 @@ def test_spawn_agent_uses_dispatching_as_its_initial_detail_status() -> None:
         status="queued",
         activity="queued",
     )
-    agent = _agent(activity).model_copy(update={"status": "queued", "activity": None})
+    agent = replace(_agent(activity), status="queued", activity=None)
 
     rendered = _tool_activity_text(
         _tool("SpawnAgent", status="waiting_child"),
@@ -438,7 +436,7 @@ def test_spawn_agent_uses_task_outcome_status(
         status="idle",
         activity="idle",
     )
-    agent = _agent(activity).model_copy(update={"status": agent_status, "activity": None})
+    agent = replace(_agent(activity), status=agent_status, activity=None)
 
     rendered_text = _tool_activity_text(
         _tool("SpawnAgent", status="completed"),
@@ -472,7 +470,7 @@ async def test_subagent_status_replaces_only_its_indexed_history_piece() -> None
         app.history.append(TranscriptEntry(kind="tool", run_id="run_root", tool=tool))
         app.history.append(TranscriptEntry(kind="assistant", text="Later history."))
         await app.history.wait_until_rendered()
-        line_buffer = app.history.lines
+        line_buffer = app.history.buffer.lines
         unaffected_line = line_buffer[0]
 
         first = RuntimeActivitySnapshot(
@@ -483,13 +481,13 @@ async def test_subagent_status_replaces_only_its_indexed_history_piece() -> None
         )
         app.history.update_agents((_agent(first),))
 
-        assert app.history.lines is line_buffer
-        assert app.history.lines[0] is unaffected_line
+        assert app.history.buffer.lines is line_buffer
+        assert app.history.buffer.lines[0] is unaffected_line
         assert "└ Responding • Inspect the event pipeline" in app.history.rendered_text
 
-        second = first.model_copy(update={"activity": "streaming_reasoning"})
+        second = replace(first, activity="streaming_reasoning")
         app.history.update_agents((_agent(second),))
 
-        assert app.history.lines is line_buffer
-        assert app.history.lines[0] is unaffected_line
+        assert app.history.buffer.lines is line_buffer
+        assert app.history.buffer.lines[0] is unaffected_line
         assert "└ Thinking • Inspect the event pipeline" in app.history.rendered_text

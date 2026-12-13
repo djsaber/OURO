@@ -1,26 +1,27 @@
 import json
+from dataclasses import asdict
 
 import httpx
 import pytest
 
-from ouro.application.runtime.service import RuntimeService
-from ouro.core.adapter import RuntimeAdapter
-from ouro.core.provider import ModelMetadata
+from ouro.adapters.sqlite import SQLiteStore
+from ouro.kernel.session import QueuedInput
+from ouro.kernel.tool import ToolDefinition
 from ouro.providers import (
     AnthropicMessagesProvider,
     OpenAIChatCompletionsProvider,
     OpenAIResponsesProvider,
 )
+from ouro.providers.engine import EngineProvider
+from ouro.providers.http_provider import HTTPConnection
 from ouro.providers.http_transport import HttpxProviderHTTPTransport
-from ouro.sessions.backends.files.store import LocalSessionStore
-from ouro.sessions.backends.sqlite.store import SQLiteSessionStore
-from ouro.tools import Tool, ToolDefinition, ToolRegistry
+from ouro.serialization.provider import ModelMetadata, RuntimeAdapter
+from tests.app.support import Harness, Host, Runtime
 from tests.providers.responses_fixtures import message, terminal
 
 
-@pytest.mark.parametrize("backend", ["file", "sqlite"])
 @pytest.mark.parametrize("protocol", ["responses", "chat_completions", "messages"])
-async def test_protocols_send_and_persist_the_same_host_tool_contract(tmp_path, backend, protocol):
+async def test_protocols_send_and_persist_the_same_host_tool_contract(tmp_path, protocol):
     requests = []
     responses = {
         "responses": terminal([message("done")])["response"],
@@ -40,30 +41,16 @@ async def test_protocols_send_and_persist_the_same_host_tool_contract(tmp_path, 
         requests.append(json.loads(request.content))
         return httpx.Response(200, json=responses[protocol])
 
-    def unexpected_execution(invocation, context):
-        raise AssertionError("the model did not request tool execution")
-
-    registry = ToolRegistry()
-    for source in ("builtin", "user_plugin", "mcp"):
-        registry.register(
-            Tool(
-                definition=ToolDefinition(
-                    name=f"Boundary_{source}",
-                    description="Original description.",
-                    parameters_schema={"type": "object", "properties": {}},
-                    source=source,
-                    batch_behavior="exclusive",
-                ),
-                handler=unexpected_execution,
-            )
+    definitions = {
+        name: ToolDefinition(
+            name,
+            "Original description.",
+            {"type": "object", "properties": {}},
+            batch_behavior="exclusive",
         )
-    originals = [definition.model_dump() for definition in registry.definitions()]
-    store = (
-        LocalSessionStore(tmp_path / "sessions")
-        if backend == "file"
-        else SQLiteSessionStore(tmp_path / "sessions.db")
-    )
-    store.initialize()
+        for name in ("Boundary_builtin", "Boundary_user_plugin", "Boundary_mcp")
+    }
+    originals = [asdict(tool) for tool in definitions.values()]
     provider_type = {
         "responses": OpenAIResponsesProvider,
         "chat_completions": OpenAIChatCompletionsProvider,
@@ -71,25 +58,31 @@ async def test_protocols_send_and_persist_the_same_host_tool_contract(tmp_path, 
     }[protocol]
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
-        runtime = RuntimeService(
-            store=store,
-            adapter=RuntimeAdapter(
-                provider_type(
-                    base_url="https://provider.invalid",
-                    transport=HttpxProviderHTTPTransport(client),
-                ),
-                ModelMetadata(
-                    max_output_tokens=8192,
-                    model_id="test",
-                    provider_id="test",
-                    supports_streaming=False,
-                ),
+        adapter = RuntimeAdapter(
+            provider_type(
+                HTTPConnection(base_url="https://provider.invalid"),
+                transport=HttpxProviderHTTPTransport(client),
             ),
-            tools=registry,
+            ModelMetadata(
+                max_output_tokens=8192,
+                model_id="test",
+                provider_id="test",
+                supports_streaming=False,
+            ),
         )
-        result = await runtime.run("Describe the available tools.")
+        with SQLiteStore(tmp_path) as store:
+            host = Host(EngineProvider(adapter))
+            host.tools = definitions
+            harness = Harness(store, host, Runtime())
+            sid = harness.create()
+            await harness.sessions.enqueue(
+                sid, QueuedInput({"text": "Describe the available tools."})
+            )
+            run = await harness.engine.serve_one()
+            assert run.status == "completed"
+            saved = store.query.get_latest_request(sid)
+            assert saved == store.query.get_latest_request(sid)
 
-    assert result.run.status == "completed"
     assert len(requests) == 1
     wire_tools = requests[0]["tools"]
     if protocol == "chat_completions":
@@ -101,9 +94,8 @@ async def test_protocols_send_and_persist_the_same_host_tool_contract(tmp_path, 
     assert [tool["name"] for tool in wire_tools] == [tool["name"] for tool in originals]
     assert all(tool["description"] == description for tool in wire_tools)
     assert all(tool[schema_key] == originals[0]["parameters_schema"] for tool in wire_tools)
-    assert [definition.model_dump() for definition in registry.definitions()] == originals
-
-    saved = runtime.sessions.context(result.session.session_id)
+    assert [asdict(tool) for tool in definitions.values()] == originals
     assert saved is not None
-    assert all(tool["description"] == description for tool in saved.provider_context.tools)
-    assert runtime.sessions.context(result.session.session_id) == saved
+    assert all(
+        tool["description"] == description for tool in saved.header.context["manifest"]["tools"]
+    )

@@ -4,15 +4,15 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from ouro.core.content import (
+from ouro.kernel.content import (
     ContentPart,
     MediaContent,
     TextContent,
     media_format_omission,
     unsupported_content_text,
 )
-from ouro.core.messages import ModelMessage
-from ouro.core.tool_result_projection import ToolResultPresentation
+from ouro.providers.tool_results import ToolResultPresentation
+from ouro.serialization.messages import ModelMessage
 
 
 @dataclass(frozen=True)

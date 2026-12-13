@@ -7,10 +7,12 @@ from contextlib import aclosing
 import httpx
 import pytest
 
-from ouro.core.provider import ModelMetadata, ProviderRetryPolicy
+from ouro.kernel.request_context import ProviderRetryPolicy
+from ouro.providers.http_provider import HTTPConnection
 from ouro.providers.http_transport import HttpxProviderHTTPTransport, ProviderResponseTimeout
 from ouro.providers.openai_chat_completions.adapter import OpenAIChatCompletionsProvider
 from ouro.providers.openai_responses.adapter import OpenAIResponsesProvider
+from ouro.serialization.provider import ModelMetadata
 from tests.providers.responses_fixtures import call, delta, item_event, message, reasoning, terminal
 from tests.providers.test_request_authentication import PROVIDERS
 
@@ -172,10 +174,12 @@ async def test_active_stream_can_exceed_timeout_regardless_of_display_lane(provi
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
         provider = provider_class(
-            base_url="https://fixture.invalid",
+            HTTPConnection(
+                base_url="https://fixture.invalid",
+                timeout=TIMEOUT,
+                retry_policy=ProviderRetryPolicy(max_attempts=1),
+            ),
             transport=HttpxProviderHTTPTransport(client),
-            timeout=TIMEOUT,
-            retry_policy=ProviderRetryPolicy(max_attempts=1),
         )
         events = [event async for event in provider.stream(model=model, messages=[])]
         assert events[-1].type == "done", events[-1]
@@ -199,9 +203,8 @@ async def test_consumer_pause_does_not_spend_next_event_wait_budget(provider_cla
         transport=httpx.MockTransport(lambda request: httpx.Response(200, stream=body))
     ) as client:
         provider = provider_class(
-            base_url="https://fixture.invalid",
+            HTTPConnection(base_url="https://fixture.invalid", timeout=TIMEOUT),
             transport=HttpxProviderHTTPTransport(client),
-            timeout=TIMEOUT,
         )
         async with aclosing(provider.stream(model=MODEL, messages=[])) as stream:
             assert (await anext(stream)).text == "h"
@@ -232,10 +235,12 @@ async def test_stall_after_long_tool_stream_closes_without_execution_boundary_or
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
         provider = OpenAIResponsesProvider(
-            base_url="https://fixture.invalid",
+            HTTPConnection(
+                base_url="https://fixture.invalid",
+                timeout=TIMEOUT,
+                retry_policy=ProviderRetryPolicy(max_attempts=2, initial_backoff_seconds=0),
+            ),
             transport=HttpxProviderHTTPTransport(client),
-            timeout=TIMEOUT,
-            retry_policy=ProviderRetryPolicy(max_attempts=2, initial_backoff_seconds=0),
         )
         events = await asyncio.wait_for(_collect(provider), 3)
     assert body.sent == len(chunks)
@@ -256,10 +261,12 @@ async def test_no_response_times_out_and_retries_with_a_fresh_budget(streaming, 
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
         provider = provider_class(
-            base_url="https://fixture.invalid",
+            HTTPConnection(
+                base_url="https://fixture.invalid",
+                timeout=0.03,
+                retry_policy=ProviderRetryPolicy(max_attempts=2, initial_backoff_seconds=0),
+            ),
             transport=HttpxProviderHTTPTransport(client),
-            timeout=0.03,
-            retry_policy=ProviderRetryPolicy(max_attempts=2, initial_backoff_seconds=0),
         )
         events = await asyncio.wait_for(
             _collect(provider, MODEL.model_copy(update={"supports_streaming": streaming})), 2
@@ -284,13 +291,15 @@ async def test_stalled_output_has_common_safe_error_without_replay(
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
         provider = provider_class(
-            base_url="https://fixture.invalid",
+            HTTPConnection(
+                base_url="https://fixture.invalid",
+                timeout=0.03,
+                headers={"x-private": {"source": "literal", "value": "secret"}}
+                if private_headers
+                else None,
+                retry_policy=ProviderRetryPolicy(max_attempts=2, initial_backoff_seconds=0),
+            ),
             transport=HttpxProviderHTTPTransport(client),
-            timeout=0.03,
-            headers={"x-private": {"source": "literal", "value": "secret"}}
-            if private_headers
-            else None,
-            retry_policy=ProviderRetryPolicy(max_attempts=2, initial_backoff_seconds=0),
         )
         events = await asyncio.wait_for(_collect(provider), 2)
     assert events[-1].error == "Model response timed out after 0.03 seconds of inactivity."
@@ -308,9 +317,8 @@ async def test_cancelling_or_closing_stream_releases_response_immediately(provid
         transport=httpx.MockTransport(lambda request: httpx.Response(200, stream=body))
     ) as client:
         provider = provider_class(
-            base_url="https://fixture.invalid",
+            HTTPConnection(base_url="https://fixture.invalid", timeout=10),
             transport=HttpxProviderHTTPTransport(client),
-            timeout=10,
         )
         if cancel:
             task = asyncio.create_task(_collect(provider))
@@ -338,10 +346,12 @@ async def test_wait_for_response_headers_uses_common_timeout(provider_class, str
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
         provider = provider_class(
-            base_url="https://fixture.invalid",
+            HTTPConnection(
+                base_url="https://fixture.invalid",
+                timeout=0.03,
+                retry_policy=ProviderRetryPolicy(max_attempts=1),
+            ),
             transport=HttpxProviderHTTPTransport(client),
-            timeout=0.03,
-            retry_policy=ProviderRetryPolicy(max_attempts=1),
         )
         events = await asyncio.wait_for(
             _collect(provider, MODEL.model_copy(update={"supports_streaming": streaming})), 2

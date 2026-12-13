@@ -1,36 +1,37 @@
-from __future__ import annotations
-
 import asyncio
 import threading
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import cast
 
 import pytest
 from textual.widgets import Static
 
-import ouro.tui.app as tui_app
-from ouro.core.compaction import CompactionRecord
-from ouro.core.context import ContextMetrics
-from ouro.core.context_budget import ContextBudget
-from ouro.core.events import EventRecord
-from ouro.core.messages import MessageRecord, ModelResponseRecord, TextContent
-from ouro.core.state import RunRecord
+import ouro.tui.workspace.history_flow as history_flow
+from ouro.kernel.context import ContextBudget
+from ouro.kernel.message import MessageRecord, MessageRole
+from ouro.kernel.message import MessageRecord as StoredMessage
+from ouro.kernel.ports.provider import StreamChunk
+from ouro.kernel.run import RunRecord
 from ouro.tui.app import OuroTuiApp
-from ouro.tui.composer.input import Composer
-from ouro.tui.conversation.history import ConversationHistory
-from ouro.tui.conversation.history_models import CompactionPresentation
-from ouro.tui.conversation.transcript import project_transcript_entries
-from ouro.tui.conversation.turn import AssistantTurn
-from ouro.tui.conversation.view import ConversationView
-from ouro.tui.menus.choice import ChoiceScreen
-from ouro.tui.preferences import TuiPreferences, TuiPreferencesStore
-from ouro.tui.state import TuiSessionProjection, project_run_presentation
-from ouro.tui.theme import DEFAULT_TUI_THEME
-from ouro.tui.widgets.activity import ActivityIndicator
-from ouro.tui.widgets.status import StatusLine
-from tests.tui.app.support import _application
+from ouro.tui.runtime.models import CompactionRecord
+from ouro.tui.runtime.preferences import TuiPreferences, TuiPreferencesStore
+from ouro.tui.runtime.status import project_run_presentation
+from ouro.tui.terminal.theme import DEFAULT_TUI_THEME, TUI_THEMES
+from ouro.tui.ui.menu import ChoiceScreen
+from ouro.tui.ui.widgets import ActivityIndicator, StatusLine
+from ouro.tui.workspace.composer.input import Composer
+from ouro.tui.workspace.conversation.history import ConversationHistory
+from ouro.tui.workspace.conversation.history_models import CompactionPresentation
+from ouro.tui.workspace.conversation.transcript import project_transcript_entries
+from ouro.tui.workspace.conversation.turn import AssistantTurn
+from ouro.tui.workspace.conversation.view import ConversationView
 from tests.tui.helpers import (
+    current_menu,
     run_ready_app,
+    seed_history,
+    visible_label,
     wait_for_events,
     wait_for_history_render,
     wait_for_menu_action,
@@ -41,17 +42,21 @@ from tests.tui.helpers import wait_until as _wait_until
 
 
 @pytest.mark.asyncio
-async def test_assistant_history_restores_reasoning_separately(tmp_path: Path) -> None:
-    app = OuroTuiApp(application=_application(tmp_path))
+async def test_assistant_history_restores_reasoning_separately(
+    window_client, tmp_path: Path
+) -> None:
+    app = OuroTuiApp(client=await window_client(tmp_path))
     reasoning_text = (
         'Prior reasoning with [data-theme=" remains plain text across wrapping. '
         + "wrapped reasoning " * 8
     )
     message = MessageRecord(
-        session_id="ses_history",
+        message_id="message-1",
+        created_at=datetime.now(UTC),
         role="assistant",
-        content=[TextContent(text="Final answer")],
-        reasoning_content=reasoning_text,
+        content="Final answer",
+        seq=1,
+        reasoning_text=reasoning_text,
     )
 
     async with run_ready_app(app, size=(100, 32)) as pilot:
@@ -85,35 +90,44 @@ async def test_assistant_history_restores_reasoning_separately(tmp_path: Path) -
 @pytest.mark.asyncio
 @pytest.mark.parametrize("collapse_traces", [True, False])
 async def test_history_restores_each_model_call_timing_with_one_run_summary(
+    window_client,
     tmp_path: Path,
     collapse_traces: bool,
 ) -> None:
-    TuiPreferencesStore(tmp_path).save(TuiPreferences(collapse_traces=collapse_traces))
-    app = OuroTuiApp(home=tmp_path, application=_application(tmp_path))
+    TuiPreferencesStore(tmp_path, themes=TUI_THEMES).save(
+        TuiPreferences(collapse_traces=collapse_traces)
+    )
+    app = OuroTuiApp(home=tmp_path, client=await window_client(tmp_path))
     started_at = datetime(2026, 8, 11, tzinfo=UTC)
     run = RunRecord(
         session_id="ses_multi_model",
         run_id="run_multi_model",
         status="completed",
-        started_at=started_at,
-        ended_at=started_at + timedelta(seconds=3),
-        model="provider-model",
+        created_at=started_at,
+        updated_at=started_at + timedelta(seconds=3),
+        history_epoch=0,
+        checkpoint={"model_id": "provider-model"},
     )
     messages = tuple(
         MessageRecord(
-            session_id=run.session_id,
+            message_id=f"message-{index}",
+            created_at=datetime.now(UTC),
             run_id=run.run_id,
             role="assistant",
-            content=[TextContent(text=f"Answer {index}")],
-            reasoning_content=f"Thought {index}",
-            model_response=ModelResponseRecord(
-                provider_id="supplier",
-                endpoint_id="chat-endpoint",
-                model_id="provider-model",
-                started_at=started_at + timedelta(seconds=index),
-                reasoning_ended_at=started_at + timedelta(seconds=index, milliseconds=500),
-                ended_at=started_at + timedelta(seconds=index, milliseconds=700),
-            ),
+            content=f"Answer {index}",
+            seq=index + 1,
+            reasoning_text=f"Thought {index}",
+            meta={
+                "model_response": {
+                    "provider_id": "supplier",
+                    "endpoint_id": "chat-endpoint",
+                    "model_id": "provider-model",
+                    "started_at": (started_at + timedelta(seconds=index)).isoformat(),
+                    "reasoning_ended_at": (
+                        started_at + timedelta(seconds=index, milliseconds=500)
+                    ).isoformat(),
+                }
+            },
         )
         for index in (0, 1)
     )
@@ -150,24 +164,30 @@ async def test_history_restores_each_model_call_timing_with_one_run_summary(
 
 
 @pytest.mark.asyncio
-async def test_history_loads_failed_run_summary_with_failure_semantics(tmp_path: Path) -> None:
+async def test_history_loads_failed_run_summary_with_failure_semantics(
+    window_client, tmp_path: Path
+) -> None:
     started_at = datetime(2026, 8, 11, tzinfo=UTC)
     run = RunRecord(
         session_id="ses_failed_run",
         run_id="run_failed",
-        status="failed",
-        started_at=started_at,
-        ended_at=started_at + timedelta(seconds=316.4),
-        model="deepseek-v4-flash",
+        status="terminated",
         error="provider returned an empty assistant message",
+        created_at=started_at,
+        updated_at=started_at + timedelta(seconds=316.4),
+        history_epoch=0,
+        checkpoint={"model_id": "deepseek-v4-flash"},
+        termination_reason="failed",
     )
-    message = MessageRecord.text(
-        session_id=run.session_id,
+    message = MessageRecord(
+        message_id="message-1",
+        created_at=datetime.now(UTC),
         run_id=run.run_id,
         role="assistant",
-        text="Partial answer",
+        content="Partial answer",
+        seq=1,
     )
-    app = OuroTuiApp(application=_application(tmp_path))
+    app = OuroTuiApp(client=await window_client(tmp_path))
 
     async with run_ready_app(app, size=(100, 32)) as pilot:
         await pilot.pause()
@@ -193,6 +213,7 @@ async def test_history_loads_failed_run_summary_with_failure_semantics(tmp_path:
 
 @pytest.mark.asyncio
 async def test_reloaded_history_renders_identically_to_streamed_output(
+    window_client,
     tmp_path: Path,
 ) -> None:
     answer = (
@@ -202,12 +223,13 @@ async def test_reloaded_history_renders_identically_to_streamed_output(
     )
     fragments = answer.split("\n\n")
     question = MessageRecord(
-        session_id="ses_consistency",
+        message_id="message-1",
         role="user",
-        content=[TextContent(text="Question")],
+        content="Question",
         created_at=datetime(2025, 1, 1, 12, 34, tzinfo=UTC),
+        seq=1,
     )
-    app = OuroTuiApp(application=_application(tmp_path))
+    app = OuroTuiApp(client=await window_client(tmp_path))
 
     async with run_ready_app(app, size=(100, 40)) as pilot:
         await pilot.pause()
@@ -227,10 +249,12 @@ async def test_reloaded_history_renders_identically_to_streamed_output(
         messages = (
             question,
             MessageRecord(
-                session_id=question.session_id,
+                message_id="message-2",
+                created_at=datetime.now(UTC),
                 role="assistant",
-                content=[TextContent(text=answer)],
+                content=answer,
                 run_id="run_consistency",
+                seq=2,
             ),
         )
         await conversation.load_transcript(project_transcript_entries(messages))
@@ -241,19 +265,23 @@ async def test_reloaded_history_renders_identically_to_streamed_output(
 
 
 @pytest.mark.asyncio
-async def test_history_batch_mount_preserves_dialogue_order(tmp_path: Path) -> None:
-    app = OuroTuiApp(application=_application(tmp_path))
+async def test_history_batch_mount_preserves_dialogue_order(window_client, tmp_path: Path) -> None:
+    app = OuroTuiApp(client=await window_client(tmp_path))
     messages = tuple(
         MessageRecord(
-            session_id="ses_history_order",
-            role=role,
-            content=[TextContent(text=text)],
+            message_id=text,
+            created_at=datetime.now(UTC),
+            role=cast(MessageRole, role),
+            content=text,
+            seq=index + 1,
         )
-        for role, text in (
-            ("user", "First question"),
-            ("assistant", "First answer"),
-            ("user", "Second question"),
-            ("assistant", "Second answer"),
+        for index, (role, text) in enumerate(
+            (
+                ("user", "First question"),
+                ("assistant", "First answer"),
+                ("user", "Second question"),
+                ("assistant", "Second answer"),
+            )
         )
     )
 
@@ -276,53 +304,58 @@ async def test_history_batch_mount_preserves_dialogue_order(tmp_path: Path) -> N
 
 @pytest.mark.asyncio
 async def test_history_restores_compaction_boundaries_in_chronological_order(
+    window_client,
     tmp_path: Path,
 ) -> None:
-    app = OuroTuiApp(application=_application(tmp_path))
-    session_id = "ses_compacted_history"
+    app = OuroTuiApp(client=await window_client(tmp_path))
     messages = (
-        MessageRecord.text(
-            session_id=session_id,
-            role="user",
-            text="First question",
-        ).model_copy(update={"created_at": datetime(2026, 1, 1, 10, 0, tzinfo=UTC)}),
-        MessageRecord.text(
-            session_id=session_id,
-            role="assistant",
-            text="First answer",
-        ).model_copy(update={"created_at": datetime(2026, 1, 1, 10, 2, tzinfo=UTC)}),
-        MessageRecord.text(
-            session_id=session_id,
-            role="user",
-            text="Second question",
-        ).model_copy(update={"created_at": datetime(2026, 1, 1, 10, 4, tzinfo=UTC)}),
+        replace(
+            MessageRecord(
+                message_id="message-1",
+                created_at=datetime.now(UTC),
+                role="user",
+                content="First question",
+                seq=1,
+            ),
+            created_at=datetime(2026, 1, 1, 10, 0, tzinfo=UTC),
+        ),
+        replace(
+            MessageRecord(
+                message_id="message-2",
+                created_at=datetime.now(UTC),
+                role="assistant",
+                content="First answer",
+                seq=2,
+            ),
+            created_at=datetime(2026, 1, 1, 10, 2, tzinfo=UTC),
+        ),
+        replace(
+            MessageRecord(
+                message_id="message-3",
+                created_at=datetime.now(UTC),
+                role="user",
+                content="Second question",
+                seq=3,
+            ),
+            created_at=datetime(2026, 1, 1, 10, 4, tzinfo=UTC),
+        ),
     )
     compactions = (
         CompactionRecord(
-            session_id=session_id,
-            strategy_id="test",
-            trigger="auto",
-            summary="first summary",
+            compaction_id="first",
             covered_message_count=1,
-            covered_end_message_id=messages[0].message_id,
-            history_boundary_message_id=messages[0].message_id,
             estimated_tokens_before=800,
-            estimated_tokens_after=300,
-            duration_seconds=3_425.4,
-            created_at=datetime(2026, 1, 1, 11, 0, tzinfo=UTC),
+            duration_seconds=3425.4,
+            through_message_id=messages[0].message_id,
+            metrics_after={"estimated_input_tokens": 300},
         ),
         CompactionRecord(
-            session_id=session_id,
-            strategy_id="test",
-            trigger="manual",
-            summary="second summary",
+            compaction_id="second",
             covered_message_count=2,
-            covered_end_message_id=messages[1].message_id,
-            history_boundary_message_id=messages[1].message_id,
-            estimated_tokens_before=1_500,
-            estimated_tokens_after=500,
+            estimated_tokens_before=1500,
             duration_seconds=5.4,
-            created_at=datetime(2026, 1, 1, 9, 0, tzinfo=UTC),
+            through_message_id=messages[1].message_id,
+            metrics_after={"estimated_input_tokens": 500},
         ),
     )
 
@@ -347,7 +380,7 @@ async def test_history_restores_compaction_boundaries_in_chronological_order(
             f"{DEFAULT_TUI_THEME.section_separator}57m 05.4s"
         ) in history.rendered_text
 
-        hidden = messages[0].model_copy(update={"role": "harness"})
+        hidden = replace(messages[0], role="harness")
         await conversation.load_transcript(
             project_transcript_entries((hidden, *messages[1:]), compactions)
         )
@@ -358,69 +391,83 @@ async def test_history_restores_compaction_boundaries_in_chronological_order(
             "user",
         ]
 
-        invalid = compactions[0].model_copy(update={"history_boundary_message_id": "msg_missing"})
+        invalid = replace(compactions[0], through_message_id="msg_missing")
         with pytest.raises(ValueError, match="references missing history boundary"):
             await conversation.load_transcript(project_transcript_entries(messages, (invalid,)))
 
 
 @pytest.mark.asyncio
 async def test_compaction_completion_updates_context_and_transcript_without_next_request(
+    window_client,
     tmp_path: Path,
 ) -> None:
-    app = OuroTuiApp(application=_application(tmp_path))
-    metrics = ContextMetrics(
-        estimated_input_tokens=250,
-        estimated_fixed_tokens=100,
-        budget=ContextBudget(context_window=1000, max_output_tokens=100),
+
+    class Summary:
+        context_budget = ContextBudget(100000, 1000)
+
+        async def stream(self, request):
+            yield StreamChunk("text_delta", "<summary>The first exchange.</summary>")
+            yield StreamChunk("done")
+
+    history = tuple(
+        StoredMessage(cast(MessageRole, role), text)
+        for role, text in (
+            ("user", "First question. " * 64),
+            ("assistant", "First answer. " * 64),
+            ("user", "Keep this question."),
+            ("assistant", "Keep this answer."),
+        )
     )
-
+    sid = seed_history(tmp_path, "Compaction", history)
+    client = await window_client(tmp_path, provider=Summary())
+    app = OuroTuiApp(client=client, resume_session_id=sid)
     async with run_ready_app(app, size=(100, 32)) as pilot:
-        await pilot.pause()
-        session_id = "ses_live_compaction"
-        app._projection = TuiSessionProjection(session_id)
-        completed = EventRecord(
-            session_id=session_id,
-            run_id="run_compaction",
-            event_type="compaction_completed",
-            sequence=1,
-            payload={
-                "compaction_id": "cmp_live",
-                "covered_message_count": 4,
-                "tokens_before": 800,
-                "tokens_after": 250,
-                "duration_seconds": 65.4,
-                "context_metrics_after": metrics.model_dump(mode="json"),
-            },
+        result = await client.request("POST", f"/v1/sessions/{sid}/compact")
+        assert result["run"]["status"] == "completed", result
+        record = result["compaction"]
+        transcript = app.query_one(ConversationHistory)
+        await _wait_until(
+            lambda: any(entry.compaction for entry in transcript.entries),
+            pilot,
+            description="completed compaction in the transcript",
         )
-        await app._apply_runtime_event_batch((completed,), input_messages={})
-        await pilot.pause()
-
-        history = app.query_one(ConversationHistory)
-        assert history.entries[-1].kind == "compaction"
-        assert history.entries[-1].compaction == CompactionPresentation(
-            compaction_id="cmp_live",
-            covered_message_count=4,
-            tokens_reduced=550,
-            duration_seconds=65.4,
+        [entry] = [entry for entry in transcript.entries if entry.compaction]
+        tokens = record["metrics_after"]["estimated_input_tokens"]
+        saved = record["estimated_tokens_before"] - tokens
+        assert saved > 0
+        assert entry.compaction == CompactionPresentation(
+            compaction_id=record["compaction_id"],
+            covered_message_count=record["covered_message_count"],
+            tokens_reduced=saved,
+            duration_seconds=record["duration_seconds"],
         )
+        await transcript.wait_until_rendered()
+        assert "Context compacted" in transcript.rendered_text
+        assert f"{saved} tokens" in transcript.rendered_text
+        assert app.state.session.projection is not None
+        assert app.state.session.projection.activity.effective_context_metrics is not None
         assert (
-            f"{DEFAULT_TUI_THEME.brand_mark} Context compacted"
-            f"{DEFAULT_TUI_THEME.section_separator}4 messages"
-            f"{DEFAULT_TUI_THEME.section_separator}550 tokens"
-            f"{DEFAULT_TUI_THEME.section_separator}1m 05.4s"
-        ) in history.rendered_text
-        assert app.query_one("#context-detail", Static).render().plain.startswith("+ 250 ")
+            app.state.session.projection.activity.effective_context_metrics.estimated_input_tokens
+            == tokens
+        )
+        from ouro.tui.terminal.presentation import format_compact_count
+
+        assert format_compact_count(tokens) in visible_label(
+            app.query_one("#context-detail", Static)
+        )
 
 
 @pytest.mark.asyncio
-async def test_persisted_history_uses_a_bounded_widget_tree(tmp_path: Path) -> None:
-    app = OuroTuiApp(application=_application(tmp_path))
+async def test_persisted_history_uses_a_bounded_widget_tree(window_client, tmp_path: Path) -> None:
+    app = OuroTuiApp(client=await window_client(tmp_path))
     messages = tuple(
         MessageRecord(
-            session_id="ses_large_history",
+            message_id=f"message-{index}",
+            created_at=datetime.now(UTC),
             role="user" if index % 2 == 0 else "assistant",
-            content=[TextContent(text=f"Message {index}")],
-            reasoning_content=(f"Reasoning {index}" if index % 2 else ""),
+            content=f"Message {index}",
+            seq=index + 1,
+            reasoning_text=f"Reasoning {index}" if index % 2 else "",
         )
         for index in range(400)
     )
@@ -441,23 +488,18 @@ async def test_persisted_history_uses_a_bounded_widget_tree(tmp_path: Path) -> N
 
 @pytest.mark.asyncio
 async def test_history_projection_does_not_block_the_event_loop(
+    window_client,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    application = _application(tmp_path)
-    session = application.runtime.sessions.create(title="Long session").session
-    message = MessageRecord.text(
-        session_id=session.session_id,
-        role="assistant",
-        text="Projected in a worker " * 4096,
-        sequence=1,
+    sid = seed_history(
+        tmp_path, "Long session", (StoredMessage("assistant", "Projected in a worker " * 4096),)
     )
-    application.runtime.store.append_message(message)
-    app = OuroTuiApp(application=application)
+    app = OuroTuiApp(client=await window_client(tmp_path))
 
     async with run_ready_app(app) as pilot:
         entered, release = threading.Event(), threading.Event()
-        project = tui_app.project_transcript_entries
+        project = history_flow.project_transcript_entries
         ui_thread = threading.get_ident()
 
         def blocking_projection(*args, **kwargs):
@@ -466,8 +508,8 @@ async def test_history_projection_does_not_block_the_event_loop(
             release.wait()
             return project(*args, **kwargs)
 
-        monkeypatch.setattr(tui_app, "project_transcript_entries", blocking_projection)
-        loading = asyncio.create_task(app._open_session(session.session_id))
+        monkeypatch.setattr(history_flow, "project_transcript_entries", blocking_projection)
+        loading = asyncio.create_task(app.workspace.sessions.open_session(sid))
         try:
             assert await asyncio.to_thread(entered.wait, 15)
             assert not loading.done()
@@ -479,8 +521,10 @@ async def test_history_projection_does_not_block_the_event_loop(
 
 
 @pytest.mark.asyncio
-async def test_completed_live_turns_keep_the_widget_tree_bounded(tmp_path: Path) -> None:
-    app = OuroTuiApp(application=_application(tmp_path))
+async def test_completed_live_turns_keep_the_widget_tree_bounded(
+    window_client, tmp_path: Path
+) -> None:
+    app = OuroTuiApp(client=await window_client(tmp_path))
 
     async with run_ready_app(app, size=(100, 32)) as pilot:
         await pilot.pause()
@@ -504,8 +548,15 @@ async def test_completed_live_turns_keep_the_widget_tree_bounded(tmp_path: Path)
 
 
 @pytest.mark.asyncio
-async def test_submitted_response_appears_once_in_the_transcript(tmp_path: Path) -> None:
-    app = OuroTuiApp(application=_application(tmp_path, "Observed response"))
+async def test_submitted_response_appears_once_in_the_transcript(
+    window_client, tmp_path: Path
+) -> None:
+    class Answer:
+        async def stream(self, request):
+            yield StreamChunk("text_delta", "Observed response")
+            yield StreamChunk("done")
+
+    app = OuroTuiApp(client=await window_client(tmp_path, provider=Answer(), configured=True))
 
     async with run_ready_app(app, size=(100, 32)) as pilot:
         await pilot.click("#composer")
@@ -524,143 +575,134 @@ async def test_submitted_response_appears_once_in_the_transcript(tmp_path: Path)
 
 @pytest.mark.asyncio
 async def test_session_picker_closes_modal_before_rendering_selected_history(
+    window_client,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    application = _application(tmp_path)
-    session = application.runtime.sessions.create(title="Readable session").session
-    application.runtime.store.append_message(
-        MessageRecord.text(
-            session_id=session.session_id,
-            role="user",
-            text="Persisted user message",
-            sequence=1,
-        )
+    sid = seed_history(
+        tmp_path, "Readable session", (StoredMessage("user", "Persisted user message"),)
     )
-    app = OuroTuiApp(application=application)
+    app = OuroTuiApp(client=await window_client(tmp_path))
 
     async with run_ready_app(app, size=(100, 32)) as pilot:
         await pilot.pause()
         await pilot.press("ctrl+o")
         await _wait_for_screen(app, ChoiceScreen, title="SESSION • USER")
-        session_menu = app.screen
+        session_menu = current_menu(app)
 
         loading, release = asyncio.Event(), asyncio.Event()
-        prepare = app._controller.prepare_session_selection
+        prepare = app.client.observe_session
 
         async def held_selection(session_id, **kwargs):
             loading.set()
             await release.wait()
             return await prepare(session_id, **kwargs)
 
-        monkeypatch.setattr(app._controller, "prepare_session_selection", held_selection)
+        monkeypatch.setattr(app.client, "observe_session", held_selection)
         try:
             await pilot.press("enter")
             await wait_for_events(loading, pilot=pilot, description="selected Session loading")
             assert session_menu not in app.screen_stack
-            assert app._controller.session_id is None
-            assert app.query_one(ConversationHistory).user_turns == ()
+            assert app.client.selection.session_id is None
+            assert app.query_one(ConversationHistory).buffer.user_turns == ()
         finally:
             release.set()
             await wait_for_menu_action(pilot, session_menu)
 
-        assert app._controller.session_id == session.session_id
-        assert app.query_one(ConversationHistory).user_turns == ("Persisted user message",)
+        assert app.client.selection.session_id == sid
+        assert app.query_one(ConversationHistory).buffer.user_turns == ("Persisted user message",)
 
 
 @pytest.mark.asyncio
 async def test_session_picker_restores_history_after_returning_to_welcome(
+    window_client,
     tmp_path: Path,
 ) -> None:
-    application = _application(tmp_path)
     workspace = tmp_path / "reusable-workspace"
     workspace.mkdir()
-    session = application.runtime.sessions.create(
-        title="Reusable session",
-        workspace=str(workspace),
-    ).session
-    application.runtime.store.append_message(
-        MessageRecord.text(
-            session_id=session.session_id,
-            role="user",
-            text="Persisted user message",
-            sequence=1,
-        )
+    sid = seed_history(
+        tmp_path,
+        "Reusable session",
+        (StoredMessage("user", "Persisted user message"),),
+        workspace=workspace,
     )
-    app = OuroTuiApp(application=application)
+    app = OuroTuiApp(client=await window_client(tmp_path))
 
     async with run_ready_app(app, size=(100, 32)) as pilot:
         await pilot.pause()
         await pilot.press("ctrl+o")
         await _wait_for_screen(app, ChoiceScreen, title="SESSION • USER")
-        session_menu = app.screen
+        session_menu = current_menu(app)
         await pilot.press("enter")
         await wait_for_menu_action(pilot, session_menu)
-        assert app._controller.session_id == session.session_id
-        assert app.query_one(ConversationHistory).user_turns == ("Persisted user message",)
-        assert app._active_workspace == str(workspace.resolve())
+        assert app.client.selection.session_id == sid
+        assert app.query_one(ConversationHistory).buffer.user_turns == ("Persisted user message",)
+        assert app.state.status.workspace == str(workspace.resolve())
 
         await pilot.press("ctrl+n")
         await _wait_for_worker_group(app, pilot, group="navigation")
         assert app.query_one(ConversationView).showing_welcome
-        assert app._controller.draft_workspace == str(workspace.resolve())
-        assert app._active_workspace == str(workspace.resolve())
+        assert app.client.selection.workspace == str(workspace.resolve())
+        assert app.state.status.workspace == str(workspace.resolve())
         await pilot.press("ctrl+o")
         await _wait_for_screen(app, ChoiceScreen, title="SESSION • USER")
-        session_menu = app.screen
+        session_menu = current_menu(app)
         await pilot.press("enter")
         await wait_for_menu_action(pilot, session_menu)
-        assert app._controller.session_id == session.session_id
+        assert app.client.selection.session_id == sid
         await wait_for_history_render(pilot)
 
         history = app.query_one(ConversationHistory)
-        assert history.user_turns == ("Persisted user message",)
+        assert history.buffer.user_turns == ("Persisted user message",)
         assert "Persisted user message" in history.rendered_text
-        assert app._active_workspace == str(workspace.resolve())
+        assert app.state.status.workspace == str(workspace.resolve())
 
 
 @pytest.mark.asyncio
 async def test_session_load_projects_loading_activity_until_history_is_ready(
+    window_client,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    application = _application(tmp_path)
-    session = application.runtime.sessions.create(title="Long session").session
-    app = OuroTuiApp(application=application)
+    sid = seed_history(tmp_path, "Long session", ())
+    app = OuroTuiApp(client=await window_client(tmp_path))
 
     async with run_ready_app(app, size=(100, 32)) as pilot:
         await pilot.pause()
         load_started = asyncio.Event()
         release_load = asyncio.Event()
-        load_session = app._controller.prepare_session_selection
+        load_session = app.client.observe_session
 
         async def slow_load(session_id: str):
             load_started.set()
             await release_load.wait()
             return await load_session(session_id)
 
-        monkeypatch.setattr(app._controller, "prepare_session_selection", slow_load)
-        loading = asyncio.create_task(app._open_session(session.session_id))
+        monkeypatch.setattr(app.client, "observe_session", slow_load)
+        loading = asyncio.create_task(app.workspace.sessions.open_session(sid))
         await asyncio.wait_for(load_started.wait(), timeout=1)
         await pilot.pause()
 
         indicator = app.query_one(StatusLine).query_one(ActivityIndicator)
-        assert "Loading session" in indicator.render().plain
+        assert "Loading session" in visible_label(indicator)
 
         release_load.set()
         await asyncio.wait_for(loading, timeout=2)
         await pilot.pause()
-        assert "Ready" in indicator.render().plain
+        assert "Ready" in visible_label(indicator)
 
 
 @pytest.mark.asyncio
 async def test_workspace_history_records_startup_directory_and_keeps_twenty(
+    window_client,
+    monkeypatch,
     tmp_path: Path,
 ) -> None:
-    preferences = TuiPreferencesStore(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    preferences = TuiPreferencesStore(tmp_path, themes=TUI_THEMES)
     previous = tuple(f"C:/workspace/{index}" for index in range(20))
     preferences.save(TuiPreferences(recent_workspaces=previous))
-    app = OuroTuiApp(home=tmp_path, application=_application(tmp_path))
+    app = OuroTuiApp(home=tmp_path, client=await window_client(tmp_path))
 
     async with run_ready_app(app, size=(100, 32)) as pilot:
         await pilot.pause()
@@ -670,17 +712,18 @@ async def test_workspace_history_records_startup_directory_and_keeps_twenty(
 
 @pytest.mark.asyncio
 async def test_workspace_clear_argument_forgets_saved_history_without_changing_workspace(
+    window_client,
     tmp_path: Path,
 ) -> None:
     historical = tmp_path / "historical"
     historical.mkdir()
-    preferences = TuiPreferencesStore(tmp_path)
+    preferences = TuiPreferencesStore(tmp_path, themes=TUI_THEMES)
     preferences.save(TuiPreferences(recent_workspaces=(str(historical.resolve()),)))
-    app = OuroTuiApp(home=tmp_path, application=_application(tmp_path))
+    app = OuroTuiApp(home=tmp_path, client=await window_client(tmp_path))
 
     async with run_ready_app(app, size=(100, 32), notifications=True) as pilot:
         await pilot.pause()
-        active_workspace = app._active_workspace
+        active_workspace = app.state.status.workspace
         composer = app.query_one(Composer)
         composer.load_text("/workspace clear")
         composer.move_cursor((0, len(composer.document.lines[0])))
@@ -689,8 +732,8 @@ async def test_workspace_clear_argument_forgets_saved_history_without_changing_w
         await _wait_for_worker_group(app, pilot, group="composer-command", timeout=15)
 
         assert preferences.load().recent_workspaces == ()
-        assert app._active_workspace == active_workspace
+        assert app.state.status.workspace == active_workspace
         assert "Cleared your recent workspace list." in {
-            toast.render().plain
+            visible_label(toast)
             for toast in app.screen.query_one("#textual-toastrack").query("Toast")
         }

@@ -1,0 +1,243 @@
+import json
+import sqlite3
+from collections import defaultdict
+from dataclasses import asdict
+
+from ouro.kernel.context import CompactionRecord
+from ouro.kernel.errors import ConflictError, MissingRecordError
+from ouro.kernel.message import MessageRecord
+from ouro.kernel.session import (
+    ActiveMode,
+    ModeMutation,
+    SessionModeState,
+    TruncationResult,
+    input_title,
+)
+from ouro.kernel.values import now
+
+from . import records
+from .database import encode, stamp
+from .tools import abort_batch
+
+
+def install_modes(db: sqlite3.Connection, sid: str, state: SessionModeState) -> None:
+    db.execute("DELETE FROM session_modes WHERE session_id=?", (sid,))
+    db.executemany(
+        "INSERT INTO session_modes VALUES (?,?,?,?,?,?,?,?,?)",
+        (
+            (
+                sid,
+                m.mode_id,
+                m.owner_id,
+                m.activation_id,
+                m.exclusive_domain,
+                encode(m.state),
+                m.revision,
+                m.branch_policy,
+                encode(m.projection_tags),
+            )
+            for m in state.modes
+        ),
+    )
+
+
+def change_modes(
+    db: sqlite3.Connection, sid: str, changes: tuple[ModeMutation, ...]
+) -> SessionModeState:
+    before = records.modes(db, sid)
+    after = before.apply(changes)
+    if before != after:
+        released = {m.release_activation for m in changes if m.release_activation}
+        db.executemany(
+            "UPDATE queued_inputs SET status='cancelled' WHERE session_id=? "
+            "AND owner_activation_id=? AND status='pending'",
+            ((sid, identity) for identity in released),
+        )
+        install_modes(db, sid, after)
+        version = db.execute(
+            "SELECT MAX(version)+1 FROM mode_versions WHERE session_id=?", (sid,)
+        ).fetchone()[0]
+        db.execute(
+            "INSERT INTO mode_versions VALUES (?,?,?)",
+            (sid, version, encode([asdict(m) for m in after.modes])),
+        )
+        db.execute(
+            "UPDATE sessions SET mode_version=?,updated_at=? WHERE session_id=?",
+            (version, stamp(now()), sid),
+        )
+    return after
+
+
+def append_step(
+    db: sqlite3.Connection,
+    sid: str,
+    rid: str,
+    messages: tuple[MessageRecord, ...],
+    changes: tuple[ModeMutation, ...],
+) -> None:
+    by_message = defaultdict(list)
+    for mutation in changes:
+        by_message[mutation.after_message_id].append(mutation)
+    if messages:
+        seq, version, title, title_source = db.execute(
+            "SELECT (SELECT COALESCE(MAX(seq),0) FROM messages WHERE session_id=?),"
+            "mode_version,title,title_source FROM sessions WHERE session_id=?",
+            (sid, sid),
+        ).fetchone()
+        for msg in messages:
+            seq += 1
+            if msg.run_id not in (None, rid) or msg.seq not in (0, seq):
+                raise ConflictError("message does not belong to this run or sequence")
+            if (
+                msg.input_id is not None
+                and not db.execute(
+                    "SELECT 1 FROM queued_inputs WHERE input_id=? AND session_id=? "
+                    "AND consumed_by_run_id=?",
+                    (msg.input_id, sid, rid),
+                ).fetchone()
+            ):
+                raise ConflictError("message input was not consumed by this run")
+            text = isinstance(msg.content, str)
+            db.execute(
+                "INSERT INTO messages VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    sid,
+                    seq,
+                    msg.message_id,
+                    rid,
+                    msg.turn_id,
+                    msg.role,
+                    msg.kind,
+                    msg.content if text else None,
+                    None if text else encode(msg.content),
+                    msg.reasoning_text,
+                    encode(msg.continuation) if msg.continuation is not None else None,
+                    encode(msg.meta) if msg.meta else None,
+                    msg.input_id,
+                    version,
+                    stamp(msg.created_at),
+                ),
+            )
+            if msg.resource_ids:
+                db.executemany(
+                    "INSERT INTO message_resources VALUES (?,?,?,?)",
+                    ((sid, msg.message_id, i, key) for i, key in enumerate(msg.resource_ids)),
+                )
+            if msg.message_id in by_message:
+                change_modes(db, sid, tuple(by_message.pop(msg.message_id)))
+                version = db.execute(
+                    "SELECT mode_version FROM sessions WHERE session_id=?", (sid,)
+                ).fetchone()[0]
+        if title_source == "placeholder" and (derived := input_title(messages)):
+            title, title_source = derived, "fallback"
+        db.execute(
+            "UPDATE sessions SET last_message_id=?,last_activity_at=?,title=?,title_source=? "
+            "WHERE session_id=?",
+            (messages[-1].message_id, stamp(now()), title, title_source, sid),
+        )
+    if trailing := by_message.pop(None, []):
+        change_modes(db, sid, tuple(trailing))
+    if by_message:
+        raise ConflictError("mode change references a message outside this step")
+
+
+def truncate(db: sqlite3.Connection, sid: str, before: str, expected: str) -> TruncationResult:
+    session = records.session_row(db, sid)
+    if session["last_message_id"] != expected or session["status"] == "running":
+        raise ConflictError("history head changed or execution is active")
+    target = db.execute(
+        "SELECT seq,before_mode_version,input_id FROM messages WHERE session_id=? AND message_id=?",
+        (sid, before),
+    ).fetchone()
+    if target is None:
+        raise MissingRecordError(before)
+    cut, version, input_id = target
+    if input_id:
+        receipt = db.execute(
+            "SELECT seq,before_mode_version,message_id FROM messages WHERE session_id=? AND seq=? "
+            "AND json_extract(meta_json,'$.attachment_receipt_for')=?",
+            (sid, cut - 1, input_id),
+        ).fetchone()
+        if receipt:
+            cut, version, before = receipt
+    removed = db.execute("DELETE FROM messages WHERE session_id=? AND seq>=?", (sid, cut)).rowcount
+    last = db.execute(
+        "SELECT message_id FROM messages WHERE session_id=? ORDER BY seq DESC LIMIT 1", (sid,)
+    ).fetchone()
+    head = last[0] if last else None
+    saved = db.execute(
+        "SELECT modes_json FROM mode_versions WHERE session_id=? AND version=?", (sid, version)
+    ).fetchone()[0]
+    state = SessionModeState(tuple(ActiveMode(**m) for m in json.loads(saved)))
+    install_modes(db, sid, state)
+    active = db.execute(
+        "WITH RECURSIVE lineage(id,depth) AS (SELECT ?,0 UNION ALL "
+        "SELECT c.previous_id,depth+1 FROM lineage JOIN compactions c ON c.compaction_id=id "
+        "WHERE c.previous_id IS NOT NULL) SELECT id FROM lineage JOIN compactions c "
+        "ON c.compaction_id=id JOIN messages m ON m.session_id=c.session_id AND "
+        "m.message_id=c.through_message_id WHERE m.session_id=? ORDER BY depth LIMIT 1",
+        (session["active_compaction_id"], sid),
+    ).fetchone()
+    epoch = session["history_epoch"] + 1
+    at = stamp(now())
+    if session["active_run_id"]:
+        abort_batch(db, session["active_run_id"])
+    db.execute(
+        "UPDATE runs SET status='terminated',termination_reason='aborted',"
+        "suspend_reason=NULL,updated_at=? WHERE session_id=? "
+        "AND run_id=? AND status='suspended'",
+        (at, sid, session["active_run_id"]),
+    )
+    db.execute(
+        "UPDATE sessions SET queue_paused=1,history_epoch=?,mode_version=?,last_message_id=?,"
+        "active_compaction_id=?,media_elided_through_seq=MIN(media_elided_through_seq,?),"
+        "status='idle',active_run_id=NULL,updated_at=?,last_activity_at=? WHERE session_id=?",
+        (epoch, version, head, active[0] if active else None, cut - 1, at, at, sid),
+    )
+    db.execute(
+        "UPDATE queued_inputs SET status='cancelled' WHERE session_id=? "
+        "AND status IN ('pending','held') AND "
+        "(history_epoch IS NOT NULL OR source IN ('plugin','delegation') OR "
+        "owner_activation_id IS NOT NULL)",
+        (sid,),
+    )
+    return TruncationResult(before, head, removed, epoch, state)
+
+
+def compact(db: sqlite3.Connection, sid: str, item: CompactionRecord) -> None:
+    s = records.session_row(db, sid)
+    if (sid, s["history_epoch"], s["active_compaction_id"]) != (
+        item.session_id,
+        item.history_epoch,
+        item.previous_id,
+    ):
+        raise ConflictError("stale compaction lineage")
+    if not db.execute(
+        "SELECT 1 FROM messages WHERE session_id=? AND message_id=?", (sid, item.through_message_id)
+    ).fetchone():
+        raise MissingRecordError(item.through_message_id)
+    db.execute(
+        "INSERT INTO compactions VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (
+            item.compaction_id,
+            sid,
+            item.history_epoch,
+            item.through_message_id,
+            item.previous_id,
+            item.summary,
+            stamp(item.created_at),
+            item.media_elided_through_seq,
+            item.trigger,
+            item.strategy_id,
+            item.model_route,
+            item.covered_message_count,
+            item.estimated_tokens_before,
+            json.dumps(item.metrics_after) if item.metrics_after is not None else None,
+            item.duration_seconds,
+        ),
+    )
+    db.execute(
+        "UPDATE sessions SET active_compaction_id=?,media_elided_through_seq=?,updated_at=? "
+        "WHERE session_id=?",
+        (item.compaction_id, item.media_elided_through_seq, stamp(now()), sid),
+    )

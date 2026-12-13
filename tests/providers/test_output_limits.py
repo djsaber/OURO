@@ -5,10 +5,11 @@ import json
 import httpx
 import pytest
 
-from ouro.core.provider import ModelMetadata
+from ouro.providers.http_provider import HTTPConnection
 from ouro.providers.http_transport import HttpxProviderHTTPTransport
 from ouro.providers.openai_chat_completions.adapter import OpenAIChatCompletionsProvider
 from ouro.providers.openai_responses.adapter import OpenAIResponsesProvider
+from ouro.serialization.provider import ModelMetadata
 from tests.providers.test_request_authentication import response
 
 
@@ -24,7 +25,7 @@ async def test_output_limit_is_encoded_only_when_configured(provider, limit, str
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
         adapter = provider(
-            base_url="https://example.test",
+            HTTPConnection(base_url="https://example.test"),
             transport=HttpxProviderHTTPTransport(client),
         )
         events = [

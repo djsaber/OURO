@@ -5,7 +5,7 @@ from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from pydantic import TypeAdapter, ValidationError
+from pydantic import AnyUrl, TypeAdapter, ValidationError
 
 from ouro.auth.authorization import TaskAuthorizationAttempt
 from ouro.auth.contracts import AuthError, CredentialGrant
@@ -23,7 +23,7 @@ NOW = datetime(2026, 9, 16, tzinfo=UTC)
 
 def challenge(seconds: float = 30) -> BrowserAuthorizationChallenge:
     return BrowserAuthorizationChallenge(
-        authorization_url="https://fixture.invalid/authorize?state=fixture-secret",
+        authorization_url=AnyUrl("https://fixture.invalid/authorize?state=fixture-secret"),
         expires_at=NOW + timedelta(seconds=seconds),
     )
 
@@ -33,12 +33,12 @@ def grant() -> CredentialGrant:
 
 
 def test_closed_challenges_round_trip_without_secret_repr() -> None:
-    adapter = TypeAdapter(AuthorizationChallenge)
+    adapter: TypeAdapter[AuthorizationChallenge] = TypeAdapter(AuthorizationChallenge)
     values = (
         challenge(),
         DeviceAuthorizationChallenge(
-            verification_uri="https://fixture.invalid/activate",
-            verification_uri_complete="https://fixture.invalid/activate?code=fixture-code",
+            verification_uri=AnyUrl("https://fixture.invalid/activate"),
+            verification_uri_complete=AnyUrl("https://fixture.invalid/activate?code=fixture-code"),
             user_code="fixture-code",
             expires_at=NOW,
         ),
@@ -303,6 +303,7 @@ async def test_late_grant_after_driver_suppresses_cancellation_is_not_accepted(
         started.set()
         try:
             await asyncio.Event().wait()
+            raise AssertionError("Authorization must be cancelled")
         except asyncio.CancelledError:
             returned = True
             return grant()

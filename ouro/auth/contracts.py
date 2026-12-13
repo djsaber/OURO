@@ -1,14 +1,16 @@
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, AbstractContextManager
-from threading import Event
+from threading import Event, Lock
+from time import monotonic
 from typing import Literal, Protocol, Self
 
 from pydantic import AwareDatetime, ConfigDict, Field, JsonValue, field_validator, model_validator
 
-from ouro.core.base import OuroModel
-from ouro.core.errors import CredentialError
+from ouro.kernel.errors import CredentialError
+from ouro.serialization import OuroModel
 
 CREDENTIAL_ID_PATTERN = r"^cred_[0-9a-f]{32}$"
 AUTH_ID_PATTERN = r"^[a-z][a-z0-9-]*$"
@@ -159,3 +161,39 @@ class CommitGuard(Protocol):
     """
 
     def __call__(self, *, timeout: float, cancel_event: Event) -> AbstractContextManager[None]: ...
+
+
+class CommitAdmission:
+    """Arbitrate cancellation/closure against the start of one synchronous save."""
+
+    def __init__(self, deadline: float) -> None:
+        self.deadline = deadline
+        self.cancel_event = Event()
+        self._lock = Lock()
+        self._started = False
+        self._reason: AuthErrorCode | None = None
+
+    def cancel(self, reason: AuthErrorCode | None = None) -> None:
+        with self._lock:
+            if not self._started and not self.cancel_event.is_set():
+                self._reason = reason
+                self.cancel_event.set()
+
+    def check(self) -> float:
+        with self._lock:
+            return self._remaining()
+
+    def start(self) -> None:
+        with self._lock:
+            self._remaining()
+            self._started = True
+
+    def _remaining(self) -> float:
+        if self.cancel_event.is_set():
+            if self._reason is not None:
+                raise AuthError(self._reason)
+            raise asyncio.CancelledError
+        remaining = self.deadline - monotonic()
+        if remaining <= 0:
+            raise AuthError("credential_lock_timeout")
+        return remaining

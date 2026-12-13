@@ -1,0 +1,6 @@
+[project]
+name = "dev.ouro.examples.deepseek_search"
+version = "1.0.0"
+
+[tool.ouro]
+display-name = "DeepSeek Search"

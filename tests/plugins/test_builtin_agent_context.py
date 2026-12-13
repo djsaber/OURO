@@ -1,82 +1,32 @@
-from __future__ import annotations
-
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 
-from ouro.application.runtime.environment import RuntimeEnvironment
-from ouro.application.runtime.service import RuntimeService
-from ouro.builtin_plugins import LOCAL_BUILTIN_PLUGINS
-from ouro.builtin_plugins.agent_context import AGENT_CONTEXT_PLUGIN
-from ouro.builtin_plugins.agent_context.agent_context_plugin import (
-    AgentContextPlugin,
-    RuntimeFacts,
+from ouro.adapters.plugins.instructions import (
+    AgentInstructionError,
+    AgentInstructionLoader,
+    render_agent_instructions,
 )
-from ouro.builtin_plugins.agent_context.instructions import render_agent_instructions
-from ouro.core.adapter import RuntimeAdapter
-from ouro.core.provider import ModelMetadata, ProviderStreamEvent
-from ouro.local_application import LocalApplication
-from ouro.plugins.catalog.gates import GenerationGate
-from ouro.plugins.environment import PluginEnvironmentService
-from ouro.plugins.instructions import AgentInstructionError, AgentInstructionLoader
-from ouro.providers import FauxProvider
+from ouro.bootstrap import build_engine
+from ouro.builtin_plugins.agent_context.plugin import RuntimeFacts, system_information
+from ouro.kernel.provider_input import provider_message
+from ouro.kernel.session import QueuedInput
 from ouro.providers.anthropic_messages.codec import messages_to_anthropic_messages
 from ouro.providers.openai_chat_completions.codec import messages_to_chat_completions
 from ouro.providers.openai_responses.codec import responses_input
-from ouro.sdk.plugins import v8 as sdk
-from ouro.sessions.backends.files.store import LocalSessionStore
-from ouro.tools import ToolRegistry
-
-PLUGIN_ID = "dev.ouro.agent_context"
-
-
-def test_agent_context_declares_two_default_enabled_system_prompt_providers() -> None:
-    manifest = AGENT_CONTEXT_PLUGIN.manifest
-
-    assert manifest.plugin_id == PLUGIN_ID
-    assert manifest.name == "Agent Context"
-    assert [item.id for item in manifest.contributes.system_prompt_providers] == [
-        "agent-instructions",
-        "runtime-facts",
-    ]
-    assert [item.priority for item in manifest.contributes.system_prompt_providers] == [
-        9_000,
-        10_000,
-    ]
-    assert all(item.failure_mode == "omit" for item in manifest.contributes.system_prompt_providers)
-    assert not manifest.contributes.context_providers
-    assert manifest.permissions == []
-    assert AGENT_CONTEXT_PLUGIN.default_enabled is True
-    assert LOCAL_BUILTIN_PLUGINS.get(PLUGIN_ID) is AGENT_CONTEXT_PLUGIN
+from ouro.serialization.messages import ModelMessage
+from tests.app.support import Script
+from tests.app.test_engine import reply
+from tests.app.test_engine_extensions import session
 
 
-def test_system_information_is_tagged_prompt_tail_with_day_precision() -> None:
+def test_system_information_changes_only_at_the_local_day_boundary():
     day = datetime(2026, 7, 31, tzinfo=timezone(timedelta(hours=8), name="CST"))
-    times = iter((day, day.replace(hour=23, minute=59, second=58), day + timedelta(days=1)))
-    plugin = AgentContextPlugin(
-        environment=PluginEnvironmentService(
-            AgentInstructionLoader(ouro_home="/missing", user_home="/missing"),
-            GenerationGate("test-environment"),
-        ),
-        facts=RuntimeFacts(
-            platform="Test OS <1>",
-            architecture="test64",
-            runtime="OURO test; CPython test",
-            shell="/bin/test & tools",
-            preferred_encoding="UTF-8",
-            path_style="POSIX",
-        ),
-        clock=times.__next__,
-        fallback_working_directory="/fallback",
+    facts = RuntimeFacts(
+        "Test OS <1>", "test64", "OURO test; CPython test", "/bin/test & tools", "UTF-8", "POSIX"
     )
-
-    call = sdk.SystemPromptCall(workspace="/work & project")
-    fragment = plugin.system_information(call)
-
-    assert isinstance(fragment, sdk.SystemPromptFragment)
-    assert fragment.semantic_tag == "ouro-system-information"
-    assert fragment.text == (
+    expected = (
         "System platform: Test OS <1>\n"
         "Architecture: test64\n"
         "Runtime environment: OURO test; CPython test\n"
@@ -88,32 +38,11 @@ def test_system_information_is_tagged_prompt_tail_with_day_precision() -> None:
         "System preferred encoding: UTF-8\n"
         "Command tools may use a different shell or encoding; follow their descriptions."
     )
-    assert plugin.system_information(call) == fragment
-    assert plugin.system_information(call).text == fragment.text.replace("2026-07-31", "2026-08-01")
-
-
-def test_system_information_uses_process_directory_when_session_has_no_workspace() -> None:
-    plugin = AgentContextPlugin(
-        environment=PluginEnvironmentService(
-            AgentInstructionLoader(ouro_home="/missing", user_home="/missing"),
-            GenerationGate("test-environment"),
-        ),
-        facts=RuntimeFacts(
-            platform="Test OS",
-            architecture="test64",
-            runtime="OURO test",
-            shell="test",
-            preferred_encoding="UTF-8",
-            path_style="POSIX",
-        ),
-        clock=lambda: datetime(2026, 7, 31, tzinfo=UTC),
-        fallback_working_directory="/fallback",
-    )
-
-    fragment = plugin.system_information(sdk.SystemPromptCall())
-
-    assert isinstance(fragment, sdk.SystemPromptFragment)
-    assert "Workspace: /fallback" in fragment.text
+    assert system_information(facts, "/work & project", day) == expected
+    assert system_information(facts, "/work & project", day.replace(hour=23, minute=59)) == expected
+    assert system_information(
+        facts, "/work & project", day + timedelta(days=1)
+    ) == expected.replace("2026-07-31", "2026-08-01")
 
 
 def test_instruction_loader_merges_user_and_project_documents_from_broad_to_specific(
@@ -241,114 +170,74 @@ def test_instruction_loader_rejects_invalid_encoding_and_combined_size(tmp_path:
         loader.load(workspace)
 
 
-async def test_agent_instructions_keep_nested_discovery_contract_without_current_documents(
-    tmp_path: Path,
-) -> None:
-    workspace = tmp_path / "workspace"
-    workspace.mkdir()
-    plugin = AgentContextPlugin(
-        environment=PluginEnvironmentService(
-            AgentInstructionLoader(
-                ouro_home=tmp_path / "home",
-                user_home=tmp_path / "profile",
-            ),
-            GenerationGate("test-environment"),
-        )
-    )
-
-    fragment = await plugin.agent_instructions(sdk.SystemPromptCall(workspace=str(workspace)))
-
-    assert isinstance(fragment, sdk.SystemPromptFragment)
-    assert fragment.semantic_tag == "ouro-agent-instructions"
-    assert "check for a more specific AGENTS.md" in fragment.text
+async def test_empty_workspace_receives_nested_discovery_guidance_and_runtime_facts(
+    tmp_path, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+    provider = Script(reply("Ready."))
+    async with build_engine(tmp_path / "home", providers={"default": lambda _: provider}) as engine:
+        await session(engine, "Inspect the environment.")
+        assert (await engine.serve_one()).status == "completed"
+    prompt = provider.requests[0].system_prompt
+    assert "check for a more specific AGENTS.md" in prompt
+    assert f"Workspace: {tmp_path}" in prompt
 
 
-@pytest.mark.asyncio
-async def test_default_builtin_composes_instructions_and_runtime_facts_in_the_system_prompt(
-    tmp_path: Path,
-) -> None:
+async def test_agent_instructions_and_runtime_facts_reach_all_three_wire_protocols(tmp_path):
     home = tmp_path / "home"
     workspace = tmp_path / "workspace"
     (workspace / ".git").mkdir(parents=True)
     _write(home / "AGENTS.md", "Always validate the final result.")
     _write(workspace / "AGENTS.md", "Run the workspace tests.")
-    store = LocalSessionStore(home)
-    store.initialize()
-    provider = FauxProvider(
-        [
-            ProviderStreamEvent(type="text_delta", text="ok"),
-            ProviderStreamEvent(type="done"),
+    provider = Script(reply("Ok."), reply("Still available."))
+    async with build_engine(home, providers={"default": lambda _: provider}) as engine:
+        sid = await session(engine, "Inspect the environment", workspace=str(workspace))
+        assert (await engine.serve_one()).status == "completed"
+        prepared = provider.requests[0]
+        prompt = prepared.system_prompt
+        assert (
+            "Always validate the final result." in prompt and "Run the workspace tests." in prompt
+        )
+        assert (
+            prompt.count("<ouro-agent-instructions>")
+            == prompt.count("<ouro-system-information>")
+            == 1
+        )
+        assert "</ouro-agent-instructions>\n\n<ouro-system-information>" in prompt
+        assert f"Workspace: {workspace}" in prompt and prompt.endswith("</ouro-system-information>")
+        assert [m.role for m in engine.sessions.query.list_messages(sid).messages] == [
+            "user",
+            "assistant",
         ]
-    )
-    system_prompts: list[str] = []
-    original_stream = provider.stream
-
-    async def recording_stream(**kwargs):
-        system_prompts.append(kwargs["system_prompt"])
-        async for event in original_stream(**kwargs):
-            yield event
-
-    provider.stream = recording_stream  # type: ignore[method-assign]
-    runtime = RuntimeService(
-        store=store,
-        adapter=RuntimeAdapter(
-            provider,
-            ModelMetadata(model_id="faux", provider_id="faux"),
-        ),
-        tools=ToolRegistry(),
-        default_workspace=workspace,
-        environment=RuntimeEnvironment.local(home),
-    )
-    application = LocalApplication.from_runtime(runtime, home=home)
-
-    async with application:
-        assert application.plugins is not None
-        assert application.plugins.show(PLUGIN_ID).status == "active"
-        result = await runtime.run("Inspect the environment")
-        context = runtime.sessions.context(result.session.session_id)
-        snapshot = store.load_session(result.session.session_id)
-
         (workspace / "AGENTS.md").write_bytes(b"\xff")
-        continued = await runtime.run("Continue", session_id=result.session.session_id)
-        assert continued.run.status == "completed"
-        assert "<ouro-agent-instructions>" not in system_prompts[1]
-        assert f"Workspace: {workspace}" in system_prompts[1]
-
-    prompt = system_prompts[0]
-    assert "Always validate the final result." in prompt
-    assert "Run the workspace tests." in prompt
-    assert (
-        prompt.count("<ouro-agent-instructions>") == prompt.count("<ouro-system-information>") == 1
-    )
-    assert "</ouro-agent-instructions>\n\n<ouro-system-information>" in prompt
-    assert f"Workspace: {workspace}" in prompt
-    assert prompt.endswith("</ouro-system-information>")
-    assert [m.role for m in snapshot.messages] == ["user", "assistant"]
-    assert context is not None
-    prepared = context.provider_context
-    assert prepared.system_prompt == prompt
-    assert [m.text_content for m in prepared.messages] == ["Inspect the environment"]
+        await engine.sessions.enqueue(sid, QueuedInput({"text": "Continue"}))
+        assert (await engine.serve_one()).status == "completed"
+        assert "<ouro-agent-instructions>" not in provider.requests[1].system_prompt
+        assert f"Workspace: {workspace}" in provider.requests[1].system_prompt
+    messages = [
+        ModelMessage.model_validate(provider_message(m))
+        for f in prepared.frames
+        for m in f.messages
+    ]
     dialogue = [{"role": "user", "content": "Inspect the environment"}]
     arguments = {
-        "system_prompt": prepared.system_prompt,
+        "system_prompt": prompt,
         "provider_id": "faux",
         "model_id": "faux",
     }
-    responses = responses_input(prepared.messages, scope=(), **arguments)
+    responses = responses_input(messages, scope=(), **arguments)
     assert responses["instructions"] == prompt
     assert responses["input"] == dialogue
-    chat = messages_to_chat_completions(prepared.messages, supports_image_input=False, **arguments)
+    chat = messages_to_chat_completions(messages, supports_image_input=False, **arguments)
     assert chat == [{"role": "system", "content": prompt}, *dialogue]
-    system, messages = messages_to_anthropic_messages(
-        prepared.messages, supports_image_input=False, **arguments
-    )
+    system, wire = messages_to_anthropic_messages(messages, supports_image_input=False, **arguments)
     assert system == prompt
-    assert messages == [
+    assert wire == [
         {
             "role": "user",
             "content": [{"type": "text", "text": part.text} for part in message.content],
         }
-        for message in prepared.messages
+        for message in messages
     ]
 
 

@@ -1,0 +1,130 @@
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Literal
+
+from .values import JsonObject, new_id, now
+
+type ContentBlock = JsonObject
+
+
+MessageRole = Literal["system", "user", "assistant", "tool_result", "harness"]
+RunMessageKind = Literal["input", "assistant_response", "tool_result"]
+
+
+def run_message_kind(role: MessageRole, *, supplied: bool) -> RunMessageKind:
+    """An accepted input or context delivery can present any native role."""
+    if supplied:
+        return "input"
+    if role == "assistant":
+        return "assistant_response"
+    if role == "tool_result":
+        return "tool_result"
+    return "input"
+
+
+@dataclass(frozen=True, slots=True)
+class MessageRecord:
+    role: MessageRole
+    content: str | list[ContentBlock]
+    message_id: str = field(default_factory=new_id)
+    seq: int = 0
+    run_id: str | None = None
+    turn_id: str | None = None
+    kind: str = "text"
+    reasoning_text: str | None = None
+    continuation: JsonObject | None = None
+    meta: JsonObject = field(default_factory=dict)
+    input_id: str | None = None
+    resource_ids: tuple[str, ...] = ()
+    created_at: datetime = field(default_factory=now)
+
+    def __post_init__(self) -> None:
+        if (
+            self.role != "user"
+            and isinstance(self.content, list)
+            and any(block.get("type") == "skill_activation" for block in self.content)
+        ):
+            raise ValueError("skill activations are only valid on user messages")
+
+    @property
+    def text(self) -> str:
+        content = self.content
+        if isinstance(content, str):
+            return content
+        return "".join(
+            value
+            for block in content
+            if block.get("type") == "text" and isinstance(value := block.get("text"), str)
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class RunResult:
+    message_id: str | None
+    resource_ids: tuple[str, ...]
+    had_tool_error: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class MessagePage:
+    messages: tuple[MessageRecord, ...]
+    next_before_seq: int | None
+    history_epoch: int
+    next_after_seq: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ResourceRef:
+    resource_id: str
+    size: int
+    name: str
+    media_type: str
+    created_at: datetime = field(default_factory=now)
+    internal: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class AtomicFrame:
+    """Messages that must survive context window selection together."""
+
+    messages: tuple[MessageRecord, ...]
+
+
+def context_frames(messages: tuple[MessageRecord, ...]) -> tuple[AtomicFrame, ...]:
+    frames: list[list[MessageRecord]] = []
+    pending: set[tuple[str | None, str | None, str]] = set()
+    for msg in messages:
+        previous = frames[-1][-1] if frames else None
+        batch = msg.meta.get("session_input_batch_id")
+        user_boundary = (
+            msg.role == "user"
+            or msg.role == "harness"
+            and (msg.input_id is not None or "attachment_receipt_for" in msg.meta)
+        ) and (
+            not batch or previous is None or batch != previous.meta.get("session_input_batch_id")
+        )
+        if (
+            previous is None
+            or not pending
+            and (
+                previous.turn_id is not None
+                and previous.turn_id != msg.turn_id
+                or msg.turn_id is None
+                and user_boundary
+            )
+        ):
+            frames.append([])
+        frames[-1].append(msg)
+        if isinstance(msg.content, list):
+            for block in msg.content:
+                call_id = block.get("tool_call_id")
+                if isinstance(call_id, str):
+                    identity = (msg.run_id, msg.turn_id, call_id)
+                    if block.get("type") == "tool_call":
+                        pending.add(identity)
+                    elif (
+                        block.get("type") == "tool_result"
+                        and block.get("producer", "model") == "model"
+                    ):
+                        pending.discard(identity)
+    return tuple(AtomicFrame(tuple(frame)) for frame in frames)

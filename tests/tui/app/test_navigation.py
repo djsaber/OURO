@@ -1,27 +1,33 @@
-from __future__ import annotations
-
 from pathlib import Path
+from typing import cast
 
 import pytest
 
-from ouro.core.messages import MessageRecord, TextContent
+from ouro.kernel.message import MessageRecord, MessageRole
+from ouro.kernel.values import now
 from ouro.tui.app import OuroTuiApp
-from ouro.tui.composer.input import Composer
-from ouro.tui.composer.popup import CommandPopup
-from ouro.tui.conversation.history import ConversationHistory
-from ouro.tui.conversation.transcript import project_transcript_entries
-from ouro.tui.conversation.view import ConversationView
-from ouro.tui.menus.choice import ChoiceScreen
-from tests.tui.app.support import _application
-from tests.tui.helpers import command_popup_text, run_ready_app, wait_for_history_render
+from ouro.tui.ui.menu import ChoiceScreen
+from ouro.tui.workspace.composer.input import Composer
+from ouro.tui.workspace.composer.popup import CommandPopup
+from ouro.tui.workspace.conversation.history import ConversationHistory
+from ouro.tui.workspace.conversation.transcript import project_transcript_entries
+from ouro.tui.workspace.conversation.view import ConversationView
+from tests.tui.helpers import (
+    command_popup_text,
+    current_menu,
+    run_ready_app,
+    seed_child,
+    wait_for_history_render,
+)
 from tests.tui.helpers import wait_for_screen as _wait_for_screen
 
 
 @pytest.mark.asyncio
 async def test_stream_updates_follow_only_while_conversation_is_at_bottom(
+    window_client,
     tmp_path: Path,
 ) -> None:
-    app = OuroTuiApp(application=_application(tmp_path))
+    app = OuroTuiApp(client=await window_client(tmp_path))
 
     async with run_ready_app(app, size=(100, 24)) as pilot:
         await pilot.pause()
@@ -55,9 +61,10 @@ async def test_stream_updates_follow_only_while_conversation_is_at_bottom(
 
 @pytest.mark.asyncio
 async def test_short_conversation_starts_at_top_while_following_latest_message(
+    window_client,
     tmp_path: Path,
 ) -> None:
-    app = OuroTuiApp(application=_application(tmp_path))
+    app = OuroTuiApp(client=await window_client(tmp_path))
 
     async with run_ready_app(app, size=(100, 32)) as pilot:
         await pilot.pause()
@@ -68,7 +75,7 @@ async def test_short_conversation_starts_at_top_while_following_latest_message(
 
         history = conversation.query_one(ConversationHistory)
         assert conversation.scroll_y == 0
-        assert history.user_lines == (0,)
+        assert history.buffer.user_lines == [0]
         assert conversation.is_vertical_scroll_end is True
 
 
@@ -76,9 +83,11 @@ def _scrollable_messages() -> tuple[MessageRecord, ...]:
     """Build a transcript tall enough to scroll inside a small terminal."""
     return tuple(
         MessageRecord(
-            session_id="ses_nav",
-            role=role,
-            content=[TextContent(text=text)],
+            message_id=f"nav-{i}-{role}",
+            seq=i * 2 + (1 if role == "user" else 2),
+            created_at=now(),
+            role=cast(MessageRole, role),
+            content=text,
         )
         for i in range(15)
         for role, text in (
@@ -89,8 +98,8 @@ def _scrollable_messages() -> tuple[MessageRecord, ...]:
 
 
 @pytest.mark.asyncio
-async def test_navigate_to_top_scrolls_to_first_message(tmp_path: Path) -> None:
-    app = OuroTuiApp(application=_application(tmp_path))
+async def test_navigate_to_top_scrolls_to_first_message(window_client, tmp_path: Path) -> None:
+    app = OuroTuiApp(client=await window_client(tmp_path))
 
     async with run_ready_app(app, size=(80, 12)) as pilot:
         await pilot.pause()
@@ -100,14 +109,14 @@ async def test_navigate_to_top_scrolls_to_first_message(tmp_path: Path) -> None:
         await pilot.pause()
         assert conversation.scroll_y > 0
 
-        await app._dispatch_command("/navigate top")
+        await app.workspace.commands.dispatch_command("/navigate top")
         await pilot.pause()
         assert conversation.scroll_y == 0
 
 
 @pytest.mark.asyncio
-async def test_navigate_to_bottom_scrolls_to_latest(tmp_path: Path) -> None:
-    app = OuroTuiApp(application=_application(tmp_path))
+async def test_navigate_to_bottom_scrolls_to_latest(window_client, tmp_path: Path) -> None:
+    app = OuroTuiApp(client=await window_client(tmp_path))
 
     async with run_ready_app(app, size=(80, 12)) as pilot:
         await pilot.pause()
@@ -120,16 +129,17 @@ async def test_navigate_to_bottom_scrolls_to_latest(tmp_path: Path) -> None:
         await pilot.pause()
         assert conversation.scroll_y == 0
 
-        await app._dispatch_command("/navigate bottom")
+        await app.workspace.commands.dispatch_command("/navigate bottom")
         await pilot.pause()
         assert conversation.scroll_y == conversation.max_scroll_y
 
 
 @pytest.mark.asyncio
 async def test_conversation_shortcuts_navigate_adjacent_user_messages(
+    window_client,
     tmp_path: Path,
 ) -> None:
-    app = OuroTuiApp(application=_application(tmp_path))
+    app = OuroTuiApp(client=await window_client(tmp_path))
 
     async with run_ready_app(app, size=(80, 12)) as pilot:
         await pilot.pause()
@@ -145,22 +155,22 @@ async def test_conversation_shortcuts_navigate_adjacent_user_messages(
         await pilot.pause()
         await pilot.press("alt+up")
         await pilot.pause()
-        assert conversation.scroll_y == history.user_lines[0]
+        assert conversation.scroll_y == history.buffer.user_lines[0]
 
         await pilot.press("alt+down")
         await pilot.pause()
-        assert conversation.scroll_y == history.user_lines[1]
+        assert conversation.scroll_y == history.buffer.user_lines[1]
 
         await pilot.press("alt+down")
         await pilot.pause()
-        assert conversation.scroll_y == history.user_lines[2]
+        assert conversation.scroll_y == history.buffer.user_lines[2]
 
         await pilot.press("alt+up")
         await pilot.pause()
-        assert conversation.scroll_y == history.user_lines[1]
+        assert conversation.scroll_y == history.buffer.user_lines[1]
         assert composer.text == "draft"
 
-        conversation.scroll_to_user_turn(len(history.user_lines) - 1)
+        conversation.scroll_to_user_turn(len(history.buffer.user_lines) - 1)
         await pilot.pause()
         await pilot.press("alt+down")
         await pilot.pause()
@@ -172,8 +182,8 @@ async def test_conversation_shortcuts_navigate_adjacent_user_messages(
 
 
 @pytest.mark.asyncio
-async def test_navigate_to_user_message_scrolls_to_target(tmp_path: Path) -> None:
-    app = OuroTuiApp(application=_application(tmp_path))
+async def test_navigate_to_user_message_scrolls_to_target(window_client, tmp_path: Path) -> None:
+    app = OuroTuiApp(client=await window_client(tmp_path))
 
     async with run_ready_app(app, size=(80, 12)) as pilot:
         await pilot.pause()
@@ -183,17 +193,17 @@ async def test_navigate_to_user_message_scrolls_to_target(tmp_path: Path) -> Non
         await pilot.pause()
         assert conversation.scroll_y > 0
 
-        await app._dispatch_command("/navigate #1")
+        await app.workspace.commands.dispatch_command("/navigate #1")
         await pilot.pause()
 
         history = conversation.query_one(ConversationHistory)
-        assert history.user_lines[0] == 0
-        assert conversation.scroll_y == history.user_lines[0]
+        assert history.buffer.user_lines[0] == 0
+        assert conversation.scroll_y == history.buffer.user_lines[0]
 
 
 @pytest.mark.asyncio
-async def test_navigate_options_list_user_messages(tmp_path: Path) -> None:
-    app = OuroTuiApp(application=_application(tmp_path))
+async def test_navigate_options_list_user_messages(window_client, tmp_path: Path) -> None:
+    app = OuroTuiApp(client=await window_client(tmp_path))
 
     async with run_ready_app(app, size=(80, 12)) as pilot:
         await pilot.pause()
@@ -201,7 +211,7 @@ async def test_navigate_options_list_user_messages(tmp_path: Path) -> None:
         await conversation.load_transcript(project_transcript_entries(_scrollable_messages()))
         await pilot.pause()
 
-        options = app._navigate_options()
+        options = app.workspace.completion.navigate_options()
         values = [opt.value for opt in options]
         assert values[:2] == ["top", "bottom"]
         assert values[2:] == [f"#{i}" for i in range(1, 16)]
@@ -209,15 +219,16 @@ async def test_navigate_options_list_user_messages(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_plugin_shortcut_navigates_beneath_actions_without_stacking(
+    window_client,
     tmp_path: Path,
 ) -> None:
-    app = OuroTuiApp(home=tmp_path, application=_application(tmp_path))
+    app = OuroTuiApp(home=tmp_path, client=await window_client(tmp_path))
 
     async with run_ready_app(app, size=(100, 34)) as pilot:
         await pilot.pause()
         await pilot.press("ctrl+p")
         await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
-        menu = app.screen
+        menu = current_menu(app)
 
         for key, title in (
             ("alt+p", "PLUGINS"),
@@ -235,8 +246,10 @@ async def test_plugin_shortcut_navigates_beneath_actions_without_stacking(
 
 
 @pytest.mark.asyncio
-async def test_slash_opens_filters_navigates_and_executes_command_popup(tmp_path: Path) -> None:
-    app = OuroTuiApp(application=_application(tmp_path))
+async def test_slash_opens_filters_navigates_and_executes_command_popup(
+    window_client, tmp_path: Path
+) -> None:
+    app = OuroTuiApp(client=await window_client(tmp_path))
 
     async with run_ready_app(app, size=(100, 32)) as pilot:
         await pilot.pause()
@@ -276,22 +289,23 @@ async def test_slash_opens_filters_navigates_and_executes_command_popup(tmp_path
 
 
 @pytest.mark.parametrize("harness_visible", [False, True])
-async def test_child_shortcuts_navigate_runs_without_user_messages(tmp_path, harness_visible):
-    from tests.tui.app.support import _persist_direct_child_session
-
-    application = _application(tmp_path)
-    _, child_id = _persist_direct_child_session(application)
-    app = OuroTuiApp(application=application)
+async def test_child_shortcuts_navigate_runs_without_user_messages(
+    tmp_path, harness_visible, window_client
+):
+    _, child_id = seed_child(tmp_path)
+    app = OuroTuiApp(client=await window_client(tmp_path))
     async with run_ready_app(app, size=(80, 12)) as pilot:
-        await app._open_session(child_id)
-        await app._set_harness_messages(harness_visible)
+        await app.workspace.sessions.open_session(child_id)
+        await app.workspace.sessions.set_harness_messages(harness_visible)
         conversation = app.query_one(ConversationView)
         messages = tuple(
             MessageRecord(
-                session_id=child_id,
+                message_id=f"child-{index}-{role}",
+                seq=index * 2 + (1 if role == "user" else 2),
+                created_at=now(),
                 run_id=f"run_child_{index}",
                 role=role,
-                content=[TextContent(text=text)],
+                content=text,
             )
             for index in range(4)
             for role, text in (

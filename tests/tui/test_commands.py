@@ -1,6 +1,4 @@
-from __future__ import annotations
-
-from ouro.tui.commands import (
+from ouro.tui.workspace.composer.catalog import (
     REFERENCE_COMMANDS,
     TUI_COMMANDS,
     TuiCommand,

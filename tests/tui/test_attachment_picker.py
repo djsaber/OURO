@@ -1,10 +1,8 @@
-from __future__ import annotations
-
 from pathlib import Path
 
 import pytest
 
-from ouro.tui.composer.attachment_picker import AttachmentEntry, AttachmentPicker
+from ouro.tui.workspace.composer.attachment_picker import AttachmentEntry, AttachmentPicker
 
 
 def test_directory_scan_reuses_entry_metadata_and_sorts_directories_first(tmp_path, monkeypatch):

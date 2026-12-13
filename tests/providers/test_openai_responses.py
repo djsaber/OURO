@@ -14,14 +14,16 @@ from ouro.config.reasoning import (
     openai_chat_completions_effort_reasoning,
     openai_responses_effort_reasoning,
 )
-from ouro.core.context import ContextBuilder
-from ouro.core.errors import ConfigError
-from ouro.core.messages import ModelMessage, TextContent
-from ouro.core.provider import ModelMetadata, ProviderRetryPolicy
-from ouro.core.reasoning import ReasoningRequest
+from ouro.kernel.content import TextContent
+from ouro.kernel.errors import ConfigError
+from ouro.kernel.reasoning import ReasoningRequest
+from ouro.kernel.request_context import ProviderRetryPolicy
 from ouro.providers.factory import build_runtime_adapter
+from ouro.providers.http_provider import HTTPConnection
 from ouro.providers.http_transport import HttpxProviderHTTPTransport, ProviderTransportError
 from ouro.providers.openai_responses.adapter import OpenAIResponsesProvider
+from ouro.serialization.messages import ModelMessage
+from ouro.serialization.provider import ModelMetadata, ProviderContext
 from tests.auth.test_request_auth import authenticated
 from tests.providers.responses_fixtures import delta, message, reasoning, terminal
 
@@ -70,7 +72,7 @@ async def test_service_rejecting_explicit_truncation_receives_protocol_default_a
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
         provider = OpenAIResponsesProvider(
-            base_url="https://fixture.invalid",
+            HTTPConnection(base_url="https://fixture.invalid"),
             transport=HttpxProviderHTTPTransport(client),
         )
         model = MODEL.model_copy(
@@ -85,7 +87,9 @@ async def test_service_rejecting_explicit_truncation_receives_protocol_default_a
 
 async def test_closing_outer_stream_immediately_releases_transport():
     transport = StreamTransport([PARTIAL, terminal([message("partial")])])
-    provider = OpenAIResponsesProvider(base_url="https://fixture.invalid", transport=transport)
+    provider = OpenAIResponsesProvider(
+        HTTPConnection(base_url="https://fixture.invalid"), transport=transport
+    )
     async with aclosing(provider.stream(model=MODEL, messages=[])) as events:
         assert (await anext(events)).text == "partial"
         assert not transport.closed
@@ -96,9 +100,7 @@ async def test_static_authorization_lifetime_binds_opaque_state_without_key_deri
     auth = StaticRequestAuthenticator({"x-api-key": "private-test-key"})
     transport = StreamTransport([terminal([reasoning(), message()])])
     provider = OpenAIResponsesProvider(
-        base_url="https://fixture.invalid",
-        authenticator=auth,
-        transport=transport,
+        HTTPConnection(base_url="https://fixture.invalid"), authenticator=auth, transport=transport
     )
     events = await collect(provider)
     artifact = next(event.continuation for event in events if event.type == "continuation")
@@ -133,9 +135,11 @@ async def test_managed_refresh_replays_native_items_and_account_change_uses_cano
     try:
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
             provider = OpenAIResponsesProvider(
-                base_url="https://fixture.invalid",
-                api_path="/api/responses",
-                provider_id="fixture",
+                HTTPConnection(
+                    base_url="https://fixture.invalid",
+                    api_path="/api/responses",
+                    provider_id="fixture",
+                ),
                 authenticator=auth,
                 transport=HttpxProviderHTTPTransport(client),
             )
@@ -201,8 +205,7 @@ async def test_in_flight_account_replacement_does_not_relabel_response_scope(tmp
     try:
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
             provider = OpenAIResponsesProvider(
-                base_url="https://fixture.invalid",
-                api_path="/api/responses",
+                HTTPConnection(base_url="https://fixture.invalid", api_path="/api/responses"),
                 authenticator=auth,
                 transport=HttpxProviderHTTPTransport(client),
             )
@@ -234,7 +237,7 @@ async def test_owned_controls_rejected_before_acquiring_credentials(options):
             pytest.fail("invalid config must not acquire credentials")
 
     provider = OpenAIResponsesProvider(
-        base_url="https://fixture.invalid",
+        HTTPConnection(base_url="https://fixture.invalid"),
         authenticator=UnusedAuth(),
         request_options=options,
         transport=StreamTransport([]),
@@ -284,7 +287,7 @@ async def test_compatible_config_factory_encodes_native_reasoning_without_produc
         events = [
             event
             async for event in adapter.stream(
-                ContextBuilder().build(
+                ProviderContext(
                     tools=[],
                     system_prompt="instructions",
                     messages=[ModelMessage.text(role="user", text="hello")],
@@ -379,9 +382,7 @@ async def test_responses_preset_roundtrips_config_and_encodes_requested_effort(
         events = [
             event
             async for event in adapter.stream(
-                ContextBuilder().build(
-                    tools=[], messages=[ModelMessage.text(role="user", text="hello")]
-                )
+                ProviderContext(tools=[], messages=[ModelMessage.text(role="user", text="hello")])
             )
         ]
     assert events[-1].type == "done"
@@ -451,7 +452,7 @@ async def test_responses_visible_reasoning_reaches_adapter_without_becoming_answ
             events = [
                 event
                 async for event in adapter.stream(
-                    ContextBuilder().build(
+                    ProviderContext(
                         tools=[], messages=[ModelMessage.text(role="user", text="hello")]
                     )
                 )
@@ -497,9 +498,11 @@ async def test_network_failure_after_reasoning_does_not_replay_response(lane, co
 
     transport = DroppingTransport([])
     provider = OpenAIResponsesProvider(
-        base_url="https://fixture.invalid",
+        HTTPConnection(
+            base_url="https://fixture.invalid",
+            retry_policy=ProviderRetryPolicy(max_attempts=2, initial_backoff_seconds=0),
+        ),
         transport=transport,
-        retry_policy=ProviderRetryPolicy(max_attempts=2, initial_backoff_seconds=0),
     )
     events = await collect(provider)
     assert [event.type for event in events] == ["reasoning_delta", "error"]

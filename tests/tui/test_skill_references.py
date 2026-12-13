@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 import asyncio
 import json
 import threading
@@ -7,29 +5,21 @@ from pathlib import Path
 
 import pytest
 
-from ouro.application.inputs.skills import resolve_user_activation
-from ouro.core.input_content import (
-    InputContent,
-    InputFileReference,
-    InputSkillReference,
-    SkillPackageId,
-)
-from ouro.core.prompt_policies import (
-    PromptPolicyDecision,
-    PromptPolicyRegistration,
-    PromptPolicyRegistry,
-)
-from ouro.skills import SkillCatalog, SkillDirectory
+from ouro.kernel.skill import SkillPackageId
+from ouro.serialization.input import InputContent, InputFileReference, InputSkillReference
+from ouro.serialization.messages import SkillActivationContent
+from ouro.skills import SkillDirectory
 from ouro.tui.app import OuroTuiApp
-from ouro.tui.composer.drafts import TuiInputDraftStore
-from ouro.tui.composer.input import Composer
-from ouro.tui.composer.popup import CommandPopup
-from tests.input_facts import queued_input
+from ouro.tui.runtime.decoders import read_message
+from ouro.tui.workspace.composer.drafts import TuiInputDraftStore
+from ouro.tui.workspace.composer.input import Composer
+from ouro.tui.workspace.composer.popup import CommandPopup
+from ouro.tui.workspace.conversation.transcript import attachments_for, blocks
+from tests.tui.app.providers import BlockingStreamProvider
 from tests.tui.helpers import run_ready_app, wait_for_worker_group, wait_for_workers
-from tests.tui.test_history_commands import application_at
 
 
-def application_with_skills(home, *, prompt_policies=None):
+def write_skills(home):
     for name in ("reviewer", "writer"):
         path = home / "skills" / name / "SKILL.md"
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -37,12 +27,18 @@ def application_with_skills(home, *, prompt_policies=None):
             f"---\nname: {name}\ndescription: Use {name}.\n---\nInstructions for {name}.\n",
             encoding="utf-8",
         )
-    application = application_at(home, prompt_policies=prompt_policies)
-    application.runtime.default_workspace = str(home)
-    return application
 
 
-async def test_skill_multiselect_is_inline_atomic_and_preserves_the_draft(tmp_path):
+async def messages(client, sid):
+    result = await client.request("GET", f"/v1/sessions/{sid}/messages")
+    return [read_message(row) for row in result["messages"]]
+
+
+def activations(message):
+    return [SkillActivationContent(**b) for b in blocks(message, "skill_activation")]
+
+
+async def test_skill_multiselect_is_inline_atomic_and_preserves_the_draft(window_client, tmp_path):
     paths = [
         tmp_path / "skills" / folder / "SKILL.md" for folder in ("personal-review", "team-review")
     ]
@@ -51,7 +47,7 @@ async def test_skill_multiselect_is_inline_atomic_and_preserves_the_draft(tmp_pa
         path.write_text(
             f"---\nname: review\ndescription: Use {path.parent.name}.\n---\n", encoding="utf-8"
         )
-    app = OuroTuiApp(application=application_at(tmp_path))
+    app = OuroTuiApp(client=await window_client(tmp_path, configured=True))
     async with run_ready_app(app, size=(80, 28)) as pilot:
         composer = app.query_one(Composer)
         composer.load_text("before after")
@@ -74,7 +70,7 @@ async def test_skill_multiselect_is_inline_atomic_and_preserves_the_draft(tmp_pa
             ("review", SkillPackageId(scope="ouro.user", folder=path.parent.name)) for path in paths
         ]
         assert [item.text_offset for item in content.skills] == [0, 0]
-        assert not popup.display and app._controller.session_id is None
+        assert not popup.display and app.client.selection.session_id is None
         composer.move_cursor(composer.document.end)
         await pilot.press("backspace")
         assert [item.package.folder for item in composer.input_content.skills] == [
@@ -88,17 +84,17 @@ async def test_skill_multiselect_is_inline_atomic_and_preserves_the_draft(tmp_pa
         composer.move_cursor((0, 0))
         await pilot.press("@", *"skill", "enter")
         await wait_for_worker_group(app, pilot, group="skill-options")
-        assert not app._skill_picker.options
+        assert not app.window.skill_picker.options
         await pilot.press("escape")
         assert composer.input_content == content
 
 
 async def test_skill_menu_discovers_external_install_and_filters_without_rescanning(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, window_client
 ):
     home = tmp_path / "home"
-    application = application_at(home)
-    app = OuroTuiApp(application=application)
+    client = await window_client(home, configured=True)
+    app = OuroTuiApp(client=client)
     async with run_ready_app(app) as pilot:
         installed = home / "skills" / "reviewer" / "SKILL.md"
         installed.parent.mkdir(parents=True)
@@ -119,7 +115,9 @@ async def test_skill_menu_discovers_external_install_and_filters_without_rescann
         workers = [worker for worker in app.workers if worker.group == "skill-options"]
         await wait_for_workers(app, workers)
         await pilot.pause()
-        assert [skill.location for skill in app._skill_picker.options.values()] == [str(installed)]
+        assert [skill.location for skill in app.window.skill_picker.options.values()] == [
+            str(installed)
+        ]
         assert len(reads) == 1
         await pilot.press(*"rev", "backspace", "space")
         assert len(reads) == 1
@@ -131,16 +129,17 @@ async def test_skill_menu_discovers_external_install_and_filters_without_rescann
         )
         await pilot.press("enter")
         await wait_for_workers(app, [worker for worker in app.workers if worker.group == "run"])
-        snapshot = application.runtime.store.load_session(app._controller.session_id)
-        activation = next(item for item in snapshot.messages if item.skill_activations)
-        assert activation.skill_activations[0].instructions == installed.read_text(encoding="utf-8")
+        history = await messages(client, app.client.selection.session_id)
+        [activation] = [block for item in history for block in activations(item)]
+        assert activation.instructions == installed.read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("discard", ("close", "switch_workspace"))
 async def test_skill_menu_loading_keeps_composer_responsive_and_discards_stale_results(
-    tmp_path, monkeypatch, discard
+    tmp_path, monkeypatch, window_client, discard
 ):
-    app = OuroTuiApp(application=application_with_skills(tmp_path))
+    write_skills(tmp_path)
+    app = OuroTuiApp(client=await window_client(tmp_path, configured=True))
     async with run_ready_app(app) as pilot:
         read_directory = SkillDirectory.inspect
         started = threading.Event()
@@ -160,12 +159,12 @@ async def test_skill_menu_loading_keeps_composer_responsive_and_discards_stale_r
             await pilot.press("@", *"skill", "enter")
             assert await asyncio.to_thread(started.wait, 3)
             await pilot.press(*"rev", "enter")
-            assert app._skill_picker.loading
-            assert app._controller.session_id is None
+            assert app.window.skill_picker.loading
+            assert app.client.selection.session_id is None
             if discard == "switch_workspace":
                 project = tmp_path / "other-project"
                 project.mkdir()
-                await app._controller.set_workspace(str(project))
+                await app.client.selection.set_workspace(str(project))
             else:
                 await pilot.press("escape")
                 assert composer.text == "draft"
@@ -174,14 +173,14 @@ async def test_skill_menu_loading_keeps_composer_responsive_and_discards_stale_r
             release.set()
             workers = [worker for worker in app.workers if worker.group == "skill-options"]
             await wait_for_workers(app, workers)
-        assert app._skill_picker is None
+        assert app.window.skill_picker is None
         assert composer.text == "draft"
         assert not app.query_one(CommandPopup).display
 
 
 @pytest.mark.parametrize(("submit_key", "legacy"), [("enter", False), ("ctrl+g", True)])
 async def test_mixed_references_survive_restart_and_form_one_complete_attachment_harness(
-    tmp_path, monkeypatch, submit_key, legacy
+    tmp_path, monkeypatch, window_client, submit_key, legacy
 ):
     project = tmp_path / "project"
     roots = (tmp_path / "skills", project / ".ouro" / "skills")
@@ -193,15 +192,11 @@ async def test_mixed_references_survive_restart_and_form_one_complete_attachment
             encoding="utf-8",
         )
 
-    def application():
-        app = application_at(tmp_path)
-        app.runtime.default_workspace = str(project)
-        return app
-
-    app = OuroTuiApp(application=application())
+    monkeypatch.chdir(project)
+    app = OuroTuiApp(client=await window_client(tmp_path, configured=True))
     async with run_ready_app(app) as pilot:
         composer = app.query_one(Composer)
-        entries = sorted(await app._controller.skill_invocation_options(), key=lambda s: s.source)
+        entries = sorted(await app.client.config.skill_invocation_options(), key=lambda s: s.source)
         refs = [
             InputSkillReference(name=s.name, location=s.location)
             if legacy
@@ -227,8 +222,8 @@ async def test_mixed_references_survive_restart_and_form_one_complete_attachment
         drafts.path.write_text(json.dumps(saved), encoding="utf-8")
     assert drafts.load().content_for(None) == original
 
-    restored = application()
-    restarted = OuroTuiApp(application=restored)
+    client = await window_client(tmp_path)
+    restarted = OuroTuiApp(client=client)
     errors = []
     monkeypatch.setattr(restarted, "notify", lambda message, **kwargs: errors.append(message))
     async with run_ready_app(restarted) as pilot:
@@ -249,28 +244,31 @@ async def test_mixed_references_survive_restart_and_form_one_complete_attachment
         )
         await pilot.pause()
         assert not errors
-        snapshot = restored.runtime.store.load_session(restarted._controller.session_id)
-        [receipt] = [item for item in snapshot.messages if item.semantic_tag == "attachments"]
-        assert receipt.role == "harness" and len(receipt.input_attachments) == 2
+        history = await messages(client, restarted.client.selection.session_id)
+        [receipt] = [item for item in history if item.meta.get("semantic_tag") == "attachments"]
+        assert receipt.role == "harness" and len(attachments_for(receipt)) == 2
         for directory in ("one", "two"):
-            assert f"Contents from {directory}." in receipt.text_content
-        [body] = [item for item in snapshot.messages if item.role == "user"]
-        assert body.text_content == "inspect"
-        assert [item.package for item in body.skill_activations] == [s.identity for s in entries]
-        assert [item.instructions for item in body.skill_activations] == [
+            assert f"Contents from {directory}." in receipt.text
+        [body] = [item for item in history if item.role == "user"]
+        assert body.text == "inspect"
+        assert [item.package for item in activations(body)] == [s.identity for s in entries]
+        assert [item.instructions for item in activations(body)] == [
             Path(s.location).read_text(encoding="utf-8") for s in entries
         ]
-        assert len({item.path for item in body.input_attachments}) == 2
-        await restarted._edit_message("#1")
+        assert len({item["path"] for item in attachments_for(body)}) == 2
+        await restarted.workspace.commands.edit_message("#1")
         await pilot.pause()
         assert composer.input_content == expected
         assert "Edit Message" in composer.text
 
 
-async def test_legacy_draft_binds_the_original_real_path_of_a_linked_package(tmp_path):
+async def test_legacy_draft_binds_the_original_real_path_of_a_linked_package(
+    tmp_path, window_client
+):
     import sys
 
-    app = application_with_skills(tmp_path)
+    write_skills(tmp_path)
+    client = await window_client(tmp_path, configured=True)
     external = tmp_path / "external/review"
     external.mkdir(parents=True)
     doc = external / "SKILL.md"
@@ -284,21 +282,25 @@ async def test_legacy_draft_binds_the_original_real_path_of_a_linked_package(tmp
         _winapi.CreateJunction(str(external), str(link))
     else:
         link.symlink_to(external, target_is_directory=True)
-    session = app.runtime.create_session(title="linked draft")
+    sid = (await client.request("POST", "/v1/sessions", title="linked draft"))["meta"]["session_id"]
     drafts = TuiInputDraftStore(tmp_path)
     draft = InputContent(
         text="Use this", skills=(InputSkillReference(name="review", location=str(doc)),)
     )
-    drafts.save(drafts.load().remember(session.session_id, draft))
-    ui = OuroTuiApp(application=app, resume_session_id=session.session_id)
+    drafts.save(drafts.load().remember(sid, draft))
+    ui = OuroTuiApp(client=client, resume_session_id=sid)
     async with run_ready_app(ui):
         (ref,) = ui.query_one(Composer).input_content.skills
         assert ref.package == SkillPackageId(scope="ouro.user", folder="team-review")
 
 
-async def test_legacy_draft_keeps_unresolvable_references_editable(tmp_path, monkeypatch):
-    app = application_at(tmp_path)
-    session = app.runtime.create_session(workspace=tmp_path)
+async def test_legacy_draft_keeps_unresolvable_references_editable(
+    tmp_path, monkeypatch, window_client
+):
+    client = await window_client(tmp_path, configured=True)
+    sid = (await client.request("POST", "/v1/sessions", workspace=str(tmp_path)))["meta"][
+        "session_id"
+    ]
     documents = []
     for root in (tmp_path / "skills", tmp_path / ".ouro" / "skills"):
         doc = root / "review" / "SKILL.md"
@@ -317,8 +319,8 @@ async def test_legacy_draft_keeps_unresolvable_references_editable(tmp_path, mon
         ),
     )
     drafts = TuiInputDraftStore(tmp_path)
-    drafts.save(drafts.load().remember(session.session_id, legacy))
-    ui = OuroTuiApp(application=app, resume_session_id=session.session_id)
+    drafts.save(drafts.load().remember(sid, legacy))
+    ui = OuroTuiApp(client=client, resume_session_id=sid)
     notices = []
     monkeypatch.setattr(ui, "notify", lambda message, **kwargs: notices.append(str(message)))
     async with run_ready_app(ui) as pilot:
@@ -332,21 +334,18 @@ async def test_legacy_draft_keeps_unresolvable_references_editable(tmp_path, mon
         await pilot.press("enter")
         await wait_for_workers(ui, [w for w in ui.workers if w.group == "run"])
         assert composer.input_content == original
-        assert not app.runtime.pending_user_inputs(session.session_id)
+        assert not await client.request("GET", f"/v1/sessions/{sid}/inputs")
         composer.load_input(InputContent(text="draft", skills=(rebound,)))
         await pilot.press("enter")
         await wait_for_workers(ui, [w for w in ui.workers if w.group == "run"])
-        (body,) = [
-            m
-            for m in app.runtime.store.load_session(session.session_id).messages
-            if m.skill_activations
-        ]
-        assert [s.package for s in body.skill_activations] == [rebound.package]
+        [body] = [m for m in await messages(client, sid) if activations(m)]
+        assert [s.package for s in activations(body)] == [rebound.package]
 
 
 @pytest.mark.parametrize("key", ("escape", "ctrl+a"))
-async def test_cancel_skill_menu_preserves_existing_elements(tmp_path, key):
-    app = OuroTuiApp(application=application_with_skills(tmp_path))
+async def test_cancel_skill_menu_preserves_existing_elements(tmp_path, key, window_client):
+    write_skills(tmp_path)
+    app = OuroTuiApp(client=await window_client(tmp_path, configured=True))
     async with run_ready_app(app) as pilot:
         composer = app.query_one(Composer)
         composer.load_input(
@@ -365,25 +364,32 @@ async def test_cancel_skill_menu_preserves_existing_elements(tmp_path, key):
 
 
 @pytest.mark.parametrize("failure", ("disabled", "source_off", "missing", "bad_header", "policy"))
-async def test_rejected_skill_submission_keeps_the_mixed_session_draft(tmp_path, failure):
-    policies = PromptPolicyRegistry()
+async def test_rejected_skill_submission_keeps_the_mixed_session_draft(
+    tmp_path, failure, window_client
+):
+    write_skills(tmp_path)
+    client = await window_client(tmp_path, configured=True)
     if failure == "policy":
-
-        def deny_writer(call):
-            if call.skill_activation and call.skill_activation.name == "writer":
-                return PromptPolicyDecision(action="deny", reason="Writer unavailable")
-            return PromptPolicyDecision()
-
-        policies.register(PromptPolicyRegistration("test", "review", deny_writer))
-    application = application_with_skills(tmp_path, prompt_policies=policies)
-    runtime = application.runtime
-    session = runtime.create_session(title="draft")
-    app = OuroTuiApp(application=application, resume_session_id=session.session_id)
+        package = tmp_path / "review-policy"
+        package.mkdir()
+        (package / "plugin.py").write_text(
+            "from ouro.sdk.plugins import Hook, PluginRegistration\n"
+            "async def policy(session, payload):\n"
+            "    if any(s['name'] == 'writer' for s in payload.get('skills', ())):\n"
+            "        return {'deny': 'Writer unavailable'}\n"
+            "def register(ctx):\n"
+            "    return PluginRegistration(hooks=(Hook('on_input', policy),))\n",
+            encoding="utf-8",
+        )
+        await client.publish_plugin(str(package), owner="review-policy")
+        await client.request("PATCH", "/v1/plugins/review-policy", enabled=True)
+    sid = (await client.request("POST", "/v1/sessions", title="draft"))["meta"]["session_id"]
+    app = OuroTuiApp(client=client, resume_session_id=sid)
     async with run_ready_app(app) as pilot:
         composer = app.query_one(Composer)
         refs = [
             InputSkillReference(name=entry.name, package=entry.identity)
-            for entry in await app._controller.skill_invocation_options()
+            for entry in await app.client.config.skill_invocation_options()
         ]
         path = tmp_path / "notes.txt"
         path.write_text("notes", encoding="utf-8")
@@ -394,9 +400,9 @@ async def test_rejected_skill_submission_keeps_the_mixed_session_draft(tmp_path,
         original = composer.input_content
         target = tmp_path / "skills" / "writer" / "SKILL.md"
         if failure == "disabled":
-            await app._controller.set_skill_enabled(refs[1].package, enabled=False)
+            await app.client.config.set_skill_enabled(refs[1].package, enabled=False)
         elif failure == "source_off":
-            await app._controller.update_skill_discovery(granularities={"global": False})
+            await app.client.config.update_skill_discovery(granularities={"global": False})
         elif failure == "missing":
             target.unlink()
         elif failure == "bad_header":
@@ -407,8 +413,8 @@ async def test_rejected_skill_submission_keeps_the_mixed_session_draft(tmp_path,
         await wait_for_workers(app, [w for w in app.workers if w.group == "run"], timeout=10)
         await pilot.pause()
         assert composer.input_content == original
-        assert not runtime.pending_user_inputs(session.session_id)
-        assert not runtime.store.load_session(session.session_id).messages
+        assert not await client.request("GET", f"/v1/sessions/{sid}/inputs")
+        assert not await messages(client, sid)
         expected = {
             "disabled": "ouro.user/writer",
             "source_off": "ouro.user/reviewer",
@@ -419,12 +425,22 @@ async def test_rejected_skill_submission_keeps_the_mixed_session_draft(tmp_path,
         assert any(expected[failure] in error for error in errors)
 
 
-async def test_unqueue_restores_multiple_skills_and_files_after_an_existing_draft(tmp_path):
-    application = application_with_skills(tmp_path)
-    runtime = application.runtime
-    session = runtime.create_session(title="queued references")
-    app = OuroTuiApp(application=application, resume_session_id=session.session_id)
-    async with run_ready_app(app) as pilot:
+async def test_unqueue_restores_multiple_skills_and_files_after_an_existing_draft(
+    tmp_path, window_client
+):
+    from tests.tui.helpers import release_on_exit
+
+    write_skills(tmp_path)
+    provider = BlockingStreamProvider()
+    client = await window_client(tmp_path, configured=True, wire=provider)
+    sid = (
+        await client.request(
+            "POST", "/v1/sessions", title="queued references", input={"text": "Hold the run."}
+        )
+    )["meta"]["session_id"]
+    await asyncio.wait_for(provider.first_chunk_sent.wait(), 5)
+    app = OuroTuiApp(client=client, resume_session_id=sid)
+    async with run_ready_app(app) as pilot, release_on_exit(provider.release):
         composer = app.query_one(Composer)
         composer.insert_skills(
             tuple(
@@ -439,22 +455,17 @@ async def test_unqueue_restores_multiple_skills_and_files_after_an_existing_draf
         )
         composer.insert_plain_paste("task")
         original = composer.input_content
-        entries = await runtime.available_skills()
-        activations = tuple(
-            resolve_user_activation(SkillCatalog(skills=list(entries)), ref)
-            for ref in original.skills
-        )
-        _, queued, _ = runtime.queued_inputs.enqueue(
-            session_id=session.session_id,
-            item=queued_input(
-                runtime.store.load_runtime_session(session.session_id).session,
-                prompt=original.text,
-                skill_activations=activations,
-                attachments=original.attachments,
-            ),
+        queued = await client.request(
+            "POST",
+            f"/v1/sessions/{sid}/inputs",
+            payload={
+                "text": original.text,
+                "skills": [f.model_dump(mode="json") for f in original.skills],
+                "attachments": [f.model_dump(mode="json") for f in original.attachments],
+            },
         )
         composer.load_text("draft")
         await pilot.pause()
-        await app._unqueue_message(queued.queue_id)
+        await app.workspace.commands.unqueue_message(queued["input_id"])
         assert composer.input_content == InputContent(text="draft").followed_by(original)
-        assert not runtime.pending_user_inputs(session.session_id)
+        assert not await client.request("GET", f"/v1/sessions/{sid}/inputs")

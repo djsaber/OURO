@@ -7,9 +7,9 @@ from contextlib import nullcontext
 from time import monotonic
 from typing import Any
 
-from ouro.auth.commit import CommitAdmission
 from ouro.auth.contracts import (
     AuthError,
+    CommitAdmission,
     CommitGuard,
     CredentialGrant,
     CredentialRecord,

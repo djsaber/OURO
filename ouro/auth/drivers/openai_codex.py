@@ -23,7 +23,7 @@ from ouro.auth.driver_contracts import (
 )
 from ouro.auth.drivers.openai_callback import CallbackReceiver
 from ouro.auth.drivers.openai_tokens import ISSUER, OpenAITokenClient, read_payload
-from ouro.core.base import utc_now
+from ouro.kernel.values import now as utc_now
 
 SCOPES = "openid profile email offline_access"
 

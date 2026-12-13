@@ -1,12 +1,10 @@
 """Public wire contract for presenting and answering a plan confirmation."""
 
-from __future__ import annotations
-
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Literal, cast
 
-from .state import JsonValue
+from . import JsonValue
 
 type PlanConfirmationAction = Literal["accept", "revise", "reject"]
 

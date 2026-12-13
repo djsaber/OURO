@@ -9,10 +9,22 @@ from pydantic import Field, ValidationError, model_validator
 
 from ouro.config.file import JsonConfigFile, atomic_config_update
 from ouro.config.providers.manager import ProviderConfigManager
-from ouro.core.agents import AgentDefinition, AgentSpawnPolicy
-from ouro.core.base import OuroModel
-from ouro.core.errors import ConfigError, InvalidConfigDataError
-from ouro.core.model_selection import DEFAULT_MODEL
+from ouro.kernel.delegation import AgentProfile, SpawnPolicy, ToolSelection
+from ouro.kernel.errors import ConfigError, InvalidConfigDataError
+from ouro.kernel.session import DEFAULT_MODEL
+from ouro.serialization import OuroModel
+
+GENERAL_AGENT_DEFINITION = AgentProfile(
+    agent_id="general",
+    name="General",
+    description="A general-purpose subagent for a bounded delegated task.",
+    system_prompt=(
+        "Work independently on the delegated task. Use only the available tools and return "
+        "a concise result with evidence, verification, and unresolved questions."
+    ),
+    tool_selection=ToolSelection(mode="all"),
+)
+
 
 MAX_USER_AGENT_DEFINITIONS = 32
 RESERVED_AGENT_IDS = frozenset({"general"})
@@ -21,14 +33,14 @@ RESERVED_AGENT_IDS = frozenset({"general"})
 class AgentRuntimeConfig(OuroModel):
     """Process-start policy for subagent dispatch."""
 
-    spawn_policy: AgentSpawnPolicy = Field(default_factory=AgentSpawnPolicy)
+    spawn_policy: SpawnPolicy = Field(default_factory=SpawnPolicy)
 
 
 class AgentDefinitionsConfig(OuroModel):
     revision: int = Field(default=0, ge=0)
     runtime: AgentRuntimeConfig = Field(default_factory=AgentRuntimeConfig)
     disabled_agent_ids: tuple[str, ...] = ()
-    definitions: tuple[AgentDefinition, ...] = Field(
+    definitions: tuple[AgentProfile, ...] = Field(
         default=(),
         max_length=MAX_USER_AGENT_DEFINITIONS,
     )
@@ -71,7 +83,7 @@ class AgentDefinitionsConfigManager:
     @atomic_config_update
     def create(
         self,
-        definition: AgentDefinition,
+        definition: AgentProfile,
         *,
         expected_revision: int,
     ) -> AgentDefinitionsConfig:
@@ -94,7 +106,7 @@ class AgentDefinitionsConfigManager:
     @atomic_config_update
     def update(
         self,
-        definition: AgentDefinition,
+        definition: AgentProfile,
         *,
         expected_revision: int,
     ) -> AgentDefinitionsConfig:

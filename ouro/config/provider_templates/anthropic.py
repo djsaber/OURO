@@ -5,7 +5,7 @@ from __future__ import annotations
 from ouro.config.endpoints import endpoint_config_from_mapping
 from ouro.config.provider_templates.schema import ProviderTemplate
 from ouro.config.reasoning import mapped_reasoning
-from ouro.core.reasoning import ReasoningRequest
+from ouro.kernel.reasoning import ReasoningRequest
 
 _VERIFIED_ON = "2026-11-19"
 _DEFAULT_MODEL = "claude-sonnet-5-5"

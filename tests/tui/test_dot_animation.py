@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 import asyncio
 import threading
 import weakref
@@ -21,7 +19,7 @@ from textual.strip import Strip
 from textual.widgets import TextArea
 from textual.worker import WorkerFailed
 
-from ouro.tui.welcome import welcome_catalog
+from ouro.tui.workspace.welcome import welcome_catalog
 from tests.tui.helpers import wait_until
 
 WELCOME_STYLES = welcome_catalog(PACKAGES)

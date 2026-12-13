@@ -1,18 +1,15 @@
-from __future__ import annotations
-
 from dataclasses import replace
 
 import pytest
 from textual.widgets import Static
 
-from ouro.core.billing import UsageFilter
-from ouro.core.usage_queries import UsageSummary, UsageSummaryGroup, UsageTotals
+from ouro.kernel.usage import UsageReport, UsageSummary
 from ouro.tui.app import OuroTuiApp
-from ouro.tui.composer.surface import WelcomePanel
-from ouro.tui.status import project_usage_system_status
-from ouro.tui.view_models import TuiSystemStatus
-from ouro.tui.welcome.components import WelcomeUsage
-from tests.tui.helpers import run_ready_app, two_route_application
+from ouro.tui.runtime.client import project_usage_system_status
+from ouro.tui.runtime.models import TuiSystemStatus
+from ouro.tui.workspace.composer.surface import WelcomePanel
+from ouro.tui.workspace.welcome.components import WelcomeUsage
+from tests.tui.helpers import run_ready_app
 
 
 @pytest.mark.parametrize(
@@ -26,16 +23,16 @@ from tests.tui.helpers import run_ready_app, two_route_application
     ],
 )
 def test_welcome_usage_totals_are_independent_of_pricing(count, priced, cost, modes):
-    totals = UsageTotals(
-        request_count=count,
-        priced_request_count=priced,
-        estimated_cost=cost,
+    totals = UsageSummary(
+        requests=count,
+        priced_requests=priced,
+        cost_microusd=round(1_000_000 * (cost)),
         billing_modes=modes,
         input_tokens=30,
         output_tokens=4,
         cache_read_tokens=10,
     )
-    summary = UsageSummary(usage_filter=UsageFilter(), totals=totals)
+    summary = UsageReport(totals=totals)
     status = project_usage_system_status(TuiSystemStatus(), summary)
     assert status == replace(
         TuiSystemStatus(),
@@ -46,33 +43,27 @@ def test_welcome_usage_totals_are_independent_of_pricing(count, priced, cost, mo
     )
 
 
-async def test_hovered_day_shows_request_count_without_cost_or_billing_information(tmp_path):
-    summary = UsageSummary(
-        usage_filter=UsageFilter(),
-        group_by=("date",),
-        totals=UsageTotals(
-            request_count=2,
-            priced_request_count=1,
-            estimated_cost=0.1,
+async def test_hovered_day_shows_request_count_without_cost_or_billing_information(
+    window_client, tmp_path
+):
+    summary = UsageReport(
+        totals=UsageSummary(
+            requests=2,
+            priced_requests=1,
+            cost_microusd=round(1_000_000 * (0.1)),
             billing_modes=("subscription", "usage_based"),
         ),
-        groups=(
-            UsageSummaryGroup(
-                key=("2026-09-16",),
-                totals=UsageTotals(request_count=1, billing_modes=("subscription",)),
+        by_day={
+            "2026-09-16": UsageSummary(requests=1, billing_modes=("subscription",)),
+            "2026-09-17": UsageSummary(
+                requests=1,
+                priced_requests=1,
+                cost_microusd=round(1000000 * 0.1),
+                billing_modes=("usage_based",),
             ),
-            UsageSummaryGroup(
-                key=("2026-09-17",),
-                totals=UsageTotals(
-                    request_count=1,
-                    priced_request_count=1,
-                    estimated_cost=0.1,
-                    billing_modes=("usage_based",),
-                ),
-            ),
-        ),
+        },
     )
-    app = OuroTuiApp(application=two_route_application(tmp_path))
+    app = OuroTuiApp(client=await window_client(tmp_path, two_routes=True))
     async with run_ready_app(app, size=(120, 40)) as pilot:
         block = app.query_one(WelcomeUsage)
         app.query_one(WelcomePanel).set_system_status(

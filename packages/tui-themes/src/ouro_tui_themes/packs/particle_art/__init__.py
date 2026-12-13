@@ -1,6 +1,6 @@
 """Particle Art metadata and lazy page factories."""
 
-from ouro.tui.welcome.model import ThemePackage, WelcomePage, WelcomeStyle
+from ouro.tui.workspace.welcome.model import ThemePackage, WelcomePage, WelcomeStyle
 from ouro_tui_themes.tools.dot_matrix.requirements import check_requirements
 
 

@@ -9,8 +9,8 @@ from xml.etree import ElementTree as ET
 import pytest
 
 from ouro.config.skills import SkillDiscoveryConfig
-from ouro.core.errors import ConfigError
-from ouro.prompts import render_agent_skills_prompt
+from ouro.kernel.errors import ConfigError
+from ouro.kernel.skill import render_agent_skills_prompt
 from ouro.skills import (
     SkillDirectory,
     SkillLoader,
@@ -369,7 +369,7 @@ def test_removed_coarse_scan_fields_fail_with_migration_guidance(tmp_path) -> No
         encoding="utf-8",
     )
 
-    with pytest.raises(ConfigError, match="ouro-upgrade"):
+    with pytest.raises(ConfigError, match="skill"):
         SkillDirectory(tmp_path).inspect(".", include_disabled=False)
 
 

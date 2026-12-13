@@ -8,21 +8,18 @@ import httpx
 import pytest
 
 from ouro.config import EndpointReasoningConfig, openai_chat_completions_effort_reasoning
-from ouro.core.messages import (
-    ImageContent,
-    MessageRecord,
-    TextContent,
-    ToolResultReference,
-)
-from ouro.core.provider import ModelMetadata, ProviderRetryPolicy, Usage
-from ouro.core.reasoning import ReasoningRequest
-from ouro.core.tools import ToolCallRequest
+from ouro.kernel.content import ImageContent, TextContent
+from ouro.kernel.reasoning import ReasoningRequest
+from ouro.kernel.request_context import ProviderRetryPolicy
 from ouro.providers import OpenAIChatCompletionsProvider
+from ouro.providers.http_provider import HTTPConnection
 from ouro.providers.http_transport import (
     HttpxProviderHTTPTransport,
     ProviderTransportError,
 )
 from ouro.providers.reasoning import ReasoningPayloadEncoder
+from ouro.serialization.messages import ModelMessage, ToolCallRequest, ToolResultReference
+from ouro.serialization.provider import ModelMetadata, Usage
 
 _OPENAI_REASONING = openai_chat_completions_effort_reasoning()
 
@@ -243,9 +240,7 @@ async def test_chat_completions_streams_text_response() -> None:
         }
     )
     provider = OpenAIChatCompletionsProvider(
-        base_url="https://example.test/v1",
-        api_key="secret",
-        transport=transport,
+        HTTPConnection(base_url="https://example.test/v1"), api_key="secret", transport=transport
     )
 
     events = [
@@ -253,7 +248,7 @@ async def test_chat_completions_streams_text_response() -> None:
         async for event in provider.stream(
             model=ModelMetadata(model_id="glm-test", provider_id="glm"),
             messages=[
-                MessageRecord.text(session_id="ses_1", role="user", text="say hello"),
+                ModelMessage.text(role="user", text="say hello"),
             ],
         )
     ]
@@ -283,10 +278,10 @@ async def test_openai_endpoint_options_and_system_prompt_shape_request() -> None
     )
     reasoning.capability.supported_summaries = ("auto",)
     reasoning.capability.default.summary = "auto"
+    assert reasoning.profile is not None
     reasoning.profile.summary = {"auto": {"summary_format": "brief"}}
     provider = OpenAIChatCompletionsProvider(
-        base_url="https://example.test/v1",
-        api_path="responses/chat",
+        HTTPConnection(base_url="https://example.test/v1", api_path="responses/chat"),
         request_options={
             "seed": 7,
             "model": "wrong-model",
@@ -316,13 +311,12 @@ async def test_openai_endpoint_options_and_system_prompt_shape_request() -> None
             model=model,
             system_prompt="System instructions.",
             messages=[
-                MessageRecord.text(
-                    session_id="ses_1",
+                ModelMessage.text(
                     role="harness",
                     text="Compacted conversation.",
                     semantic_tag="conversation-summary",
                 ),
-                MessageRecord.text(session_id="ses_1", role="user", text="hello"),
+                ModelMessage.text(role="user", text="hello"),
             ],
         )
     ]
@@ -352,11 +346,9 @@ async def test_openai_endpoint_options_and_system_prompt_shape_request() -> None
 async def test_openai_endpoint_capabilities_gate_tools_and_encode_images() -> None:
     transport = FakeTransport({"choices": [{"message": {"role": "assistant", "content": "ok"}}]})
     provider = OpenAIChatCompletionsProvider(
-        base_url="https://example.test/v1",
-        transport=transport,
+        HTTPConnection(base_url="https://example.test/v1"), transport=transport
     )
-    message = MessageRecord(
-        session_id="ses_1",
+    message = ModelMessage(
         role="user",
         content=[
             TextContent(text="describe"),
@@ -395,11 +387,9 @@ async def test_openai_endpoint_capabilities_gate_tools_and_encode_images() -> No
 async def test_openai_endpoint_rejects_images_when_multimodal_is_disabled() -> None:
     transport = FakeTransport({"choices": [{"message": {"role": "assistant", "content": "ok"}}]})
     provider = OpenAIChatCompletionsProvider(
-        base_url="https://example.test/v1",
-        transport=transport,
+        HTTPConnection(base_url="https://example.test/v1"), transport=transport
     )
-    message = MessageRecord(
-        session_id="ses_1",
+    message = ModelMessage(
         role="user",
         content=[ImageContent(uri="data:image/png;base64,abc", media_type="image/png")],
     )
@@ -452,14 +442,12 @@ async def test_tool_support_stays_fixed_while_consuming_a_response(streaming: bo
             }
         )
     provider = OpenAIChatCompletionsProvider(
-        base_url="https://example.test/v1", transport=transport
+        HTTPConnection(base_url="https://example.test/v1"), transport=transport
     )
     model = ModelMetadata(
         model_id="text-model", provider_id="glm", supports_tools=False, supports_streaming=streaming
     )
-    events = provider.stream(
-        model=model, messages=[MessageRecord.text(session_id="ses_1", role="user", text="hello")]
-    )
+    events = provider.stream(model=model, messages=[ModelMessage.text(role="user", text="hello")])
     assert (await anext(events)).text == "hello"
     model.supports_tools = True
     remaining = [event async for event in events]
@@ -477,16 +465,14 @@ async def test_chat_completions_streams_text_chunks() -> None:
         ]
     )
     provider = OpenAIChatCompletionsProvider(
-        base_url="https://example.test/v1",
-        api_key="secret",
-        transport=transport,
+        HTTPConnection(base_url="https://example.test/v1"), api_key="secret", transport=transport
     )
 
     events = [
         event
         async for event in provider.stream(
             model=ModelMetadata(model_id="glm-test", provider_id="glm"),
-            messages=[MessageRecord.text(session_id="ses_1", role="user", text="say hello")],
+            messages=[ModelMessage.text(role="user", text="say hello")],
         )
     ]
 
@@ -536,7 +522,7 @@ async def test_chat_completions_reads_cache_usage_from_json(
         }
     )
     provider = OpenAIChatCompletionsProvider(
-        base_url="https://example.test/v1", transport=transport
+        HTTPConnection(base_url="https://example.test/v1"), transport=transport
     )
 
     events = [
@@ -691,7 +677,7 @@ async def test_chat_completions_collects_cache_usage_across_stream_chunks(
         ]
     )
     provider = OpenAIChatCompletionsProvider(
-        base_url="https://example.test/v1", transport=transport
+        HTTPConnection(base_url="https://example.test/v1"), transport=transport
     )
 
     events = [
@@ -719,7 +705,7 @@ async def test_chat_completions_leaves_unreported_usage_unknown(streaming: bool)
         )
     )
     provider = OpenAIChatCompletionsProvider(
-        base_url="https://example.test/v1", transport=transport
+        HTTPConnection(base_url="https://example.test/v1"), transport=transport
     )
 
     events = [
@@ -742,15 +728,14 @@ async def test_chat_completions_rejects_text_stream_without_finish_reason() -> N
         ]
     )
     provider = OpenAIChatCompletionsProvider(
-        base_url="https://example.test/v1",
-        transport=transport,
+        HTTPConnection(base_url="https://example.test/v1"), transport=transport
     )
 
     events = [
         event
         async for event in provider.stream(
             model=ModelMetadata(model_id="glm-test", provider_id="glm"),
-            messages=[MessageRecord.text(session_id="ses_1", role="user", text="say hello")],
+            messages=[ModelMessage.text(role="user", text="say hello")],
         )
     ]
 
@@ -766,8 +751,7 @@ async def test_chat_completions_rejects_reasoning_stream_without_finish_reason()
         ]
     )
     provider = OpenAIChatCompletionsProvider(
-        base_url="https://example.test/v1",
-        transport=transport,
+        HTTPConnection(base_url="https://example.test/v1"), transport=transport
     )
 
     events = [
@@ -778,7 +762,7 @@ async def test_chat_completions_rejects_reasoning_stream_without_finish_reason()
                 provider_id="glm",
                 reasoning=_OPENAI_REASONING.capability,
             ),
-            messages=[MessageRecord.text(session_id="ses_1", role="user", text="think")],
+            messages=[ModelMessage.text(role="user", text="think")],
         )
     ]
 
@@ -819,14 +803,14 @@ async def test_chat_completions_maps_tool_calls_and_schemas() -> None:
         }
     )
     provider = OpenAIChatCompletionsProvider(
-        base_url="http://localhost:8000/v1", transport=transport
+        HTTPConnection(base_url="http://localhost:8000/v1"), transport=transport
     )
 
     events = [
         event
         async for event in provider.stream(
             model=ModelMetadata(model_id="local", provider_id="local"),
-            messages=[MessageRecord.text(session_id="ses_1", role="user", text="read")],
+            messages=[ModelMessage.text(role="user", text="read")],
             tools=[
                 {
                     "name": "Read",
@@ -938,14 +922,14 @@ async def test_chat_completions_streams_tool_call_chunks() -> None:
         ]
     )
     provider = OpenAIChatCompletionsProvider(
-        base_url="http://localhost:8000/v1", transport=transport
+        HTTPConnection(base_url="http://localhost:8000/v1"), transport=transport
     )
 
     events = [
         event
         async for event in provider.stream(
             model=ModelMetadata(model_id="local", provider_id="local"),
-            messages=[MessageRecord.text(session_id="ses_1", role="user", text="read")],
+            messages=[ModelMessage.text(role="user", text="read")],
         )
     ]
 
@@ -1008,7 +992,7 @@ async def test_chat_completions_preserves_empty_response_completion() -> None:
         }
     )
     provider = OpenAIChatCompletionsProvider(
-        base_url="https://example.test/v1", transport=transport
+        HTTPConnection(base_url="https://example.test/v1"), transport=transport
     )
 
     events = [
@@ -1016,7 +1000,7 @@ async def test_chat_completions_preserves_empty_response_completion() -> None:
         async for event in provider.stream(
             model=ModelMetadata(model_id="glm-test", provider_id="glm"),
             messages=[
-                MessageRecord.text(session_id="ses_1", role="user", text="say hello"),
+                ModelMessage.text(role="user", text="say hello"),
             ],
         )
     ]
@@ -1056,7 +1040,9 @@ async def test_chat_completion_terminal_facts_survive_empty_or_unusable_output(
         if streaming
         else FakeTransport(response)
     )
-    provider = OpenAIChatCompletionsProvider(base_url="https://example.test", transport=transport)
+    provider = OpenAIChatCompletionsProvider(
+        HTTPConnection(base_url="https://example.test"), transport=transport
+    )
     events = [
         event
         async for event in provider.stream(
@@ -1064,6 +1050,7 @@ async def test_chat_completion_terminal_facts_survive_empty_or_unusable_output(
         )
     ]
     assert events[-1].type == "done"
+    assert events[-1].completion is not None and events[-1].usage is not None
     assert events[-1].completion.finish_reason == normalized_reason
     assert events[-1].completion.provider_finish_reason == reason
     assert events[-1].completion.has_reasoning is has_reasoning
@@ -1084,7 +1071,7 @@ async def test_chat_completions_reports_error_response_body() -> None:
         }
     )
     provider = OpenAIChatCompletionsProvider(
-        base_url="https://example.test/v1", transport=transport
+        HTTPConnection(base_url="https://example.test/v1"), transport=transport
     )
 
     events = [
@@ -1092,7 +1079,7 @@ async def test_chat_completions_reports_error_response_body() -> None:
         async for event in provider.stream(
             model=ModelMetadata(model_id="missing-model", provider_id="glm"),
             messages=[
-                MessageRecord.text(session_id="ses_1", role="user", text="say hello"),
+                ModelMessage.text(role="user", text="say hello"),
             ],
         )
     ]
@@ -1105,9 +1092,9 @@ async def test_chat_completions_reports_error_response_body() -> None:
 async def test_chat_completions_sends_assistant_tool_call_history() -> None:
     transport = FakeTransport({"choices": [{"message": {"role": "assistant", "content": "done"}}]})
     provider = OpenAIChatCompletionsProvider(
-        base_url="http://localhost:8000/v1", transport=transport
+        HTTPConnection(base_url="http://localhost:8000/v1"), transport=transport
     )
-    assistant = MessageRecord.text(session_id="ses_1", role="assistant", text="").model_copy(
+    assistant = ModelMessage.text(role="assistant", text="").model_copy(
         update={
             "tool_calls": [
                 ToolCallRequest(
@@ -1118,8 +1105,7 @@ async def test_chat_completions_sends_assistant_tool_call_history() -> None:
             ]
         }
     )
-    tool_result = MessageRecord.text(
-        session_id="ses_1",
+    tool_result = ModelMessage.text(
         role="tool_result",
         text="contents",
     ).model_copy(
@@ -1131,7 +1117,7 @@ async def test_chat_completions_sends_assistant_tool_call_history() -> None:
         async for event in provider.stream(
             model=ModelMetadata(model_id="local", provider_id="local"),
             messages=[
-                MessageRecord.text(session_id="ses_1", role="user", text="read"),
+                ModelMessage.text(role="user", text="read"),
                 assistant,
                 tool_result,
             ],
@@ -1163,8 +1149,7 @@ async def test_chat_completions_sends_assistant_tool_call_history() -> None:
 async def test_chat_completions_connection_check_reports_status() -> None:
     success_transport = FakeTransport({"choices": [{"message": {"content": "ok"}}]})
     provider = OpenAIChatCompletionsProvider(
-        base_url="https://example.test/v1",
-        provider_id="glm",
+        HTTPConnection(base_url="https://example.test/v1", provider_id="glm"),
         transport=success_transport,
     )
 
@@ -1176,8 +1161,7 @@ async def test_chat_completions_connection_check_reports_status() -> None:
 
     failed_transport = FakeTransport(RuntimeError("network down"))
     failed_provider = OpenAIChatCompletionsProvider(
-        base_url="https://example.test/v1",
-        provider_id="glm",
+        HTTPConnection(base_url="https://example.test/v1", provider_id="glm"),
         transport=failed_transport,
     )
 
@@ -1199,8 +1183,7 @@ async def test_chat_completions_connection_check_reports_status() -> None:
         }
     )
     empty_provider = OpenAIChatCompletionsProvider(
-        base_url="https://example.test/v1",
-        provider_id="glm",
+        HTTPConnection(base_url="https://example.test/v1", provider_id="glm"),
         transport=empty_transport,
     )
 
@@ -1230,9 +1213,7 @@ async def test_chat_completions_emits_reasoning_delta_from_response() -> None:
         }
     )
     provider = OpenAIChatCompletionsProvider(
-        base_url="https://example.test/v1",
-        api_key="secret",
-        transport=transport,
+        HTTPConnection(base_url="https://example.test/v1"), api_key="secret", transport=transport
     )
 
     events = [
@@ -1243,7 +1224,7 @@ async def test_chat_completions_emits_reasoning_delta_from_response() -> None:
                 provider_id="glm",
                 reasoning=_OPENAI_REASONING.capability,
             ),
-            messages=[MessageRecord.text(session_id="ses_1", role="user", text="2+2")],
+            messages=[ModelMessage.text(role="user", text="2+2")],
         )
     ]
 
@@ -1267,9 +1248,7 @@ async def test_chat_completions_emits_reasoning_delta_from_stream_chunks() -> No
         ]
     )
     provider = OpenAIChatCompletionsProvider(
-        base_url="https://example.test/v1",
-        api_key="secret",
-        transport=transport,
+        HTTPConnection(base_url="https://example.test/v1"), api_key="secret", transport=transport
     )
 
     events = [
@@ -1280,7 +1259,7 @@ async def test_chat_completions_emits_reasoning_delta_from_stream_chunks() -> No
                 provider_id="glm",
                 reasoning=_OPENAI_REASONING.capability,
             ),
-            messages=[MessageRecord.text(session_id="ses_1", role="user", text="go")],
+            messages=[ModelMessage.text(role="user", text="go")],
         )
     ]
 
@@ -1311,7 +1290,7 @@ async def test_reasoning_response_and_replay_are_independent_of_request_controls
         else FakeTransport({"choices": [{"message": response, "finish_reason": "stop"}]})
     )
     provider = OpenAIChatCompletionsProvider(
-        base_url="https://example.test",
+        HTTPConnection(base_url="https://example.test"),
         transport=transport,
         reasoning_encoder=ReasoningPayloadEncoder(reasoning.profile),
         reasoning_text_field="reasoning_content",
@@ -1332,8 +1311,7 @@ async def test_reasoning_response_and_replay_are_independent_of_request_controls
     assert transport.requests[0]["payload"].get("reasoning_effort") == (
         "max" if configured else None
     )
-    assistant = MessageRecord(
-        session_id="ses_1",
+    assistant = ModelMessage(
         role="assistant",
         content=[TextContent(text="4")],
         reasoning_content=response["reasoning_content"],
@@ -1366,9 +1344,7 @@ async def test_chat_completions_reasoning_only_response_is_not_empty() -> None:
         }
     )
     provider = OpenAIChatCompletionsProvider(
-        base_url="https://example.test/v1",
-        api_key="secret",
-        transport=transport,
+        HTTPConnection(base_url="https://example.test/v1"), api_key="secret", transport=transport
     )
 
     events = [
@@ -1379,7 +1355,7 @@ async def test_chat_completions_reasoning_only_response_is_not_empty() -> None:
                 provider_id="glm",
                 reasoning=_OPENAI_REASONING.capability,
             ),
-            messages=[MessageRecord.text(session_id="ses_1", role="user", text="think")],
+            messages=[ModelMessage.text(role="user", text="think")],
         )
     ]
 
@@ -1418,8 +1394,7 @@ async def test_openai_chat_completions_preserves_reasoning_for_display_and_tool_
         }
     )
     provider = OpenAIChatCompletionsProvider(
-        base_url="https://example.test/v1",
-        transport=transport,
+        HTTPConnection(base_url="https://example.test/v1"), transport=transport
     )
 
     events = [
@@ -1430,7 +1405,7 @@ async def test_openai_chat_completions_preserves_reasoning_for_display_and_tool_
                 provider_id="glm",
                 reasoning=_OPENAI_REASONING.capability,
             ),
-            messages=[MessageRecord.text(session_id="ses_1", role="user", text="read")],
+            messages=[ModelMessage.text(role="user", text="read")],
         )
     ]
 
@@ -1458,9 +1433,7 @@ async def test_chat_completions_emits_reasoning_delta_from_bare_reasoning_field(
         }
     )
     provider = OpenAIChatCompletionsProvider(
-        base_url="https://example.test/v1",
-        api_key="secret",
-        transport=transport,
+        HTTPConnection(base_url="https://example.test/v1"), api_key="secret", transport=transport
     )
 
     events = [
@@ -1471,7 +1444,7 @@ async def test_chat_completions_emits_reasoning_delta_from_bare_reasoning_field(
                 provider_id="glm",
                 reasoning=_OPENAI_REASONING.capability,
             ),
-            messages=[MessageRecord.text(session_id="ses_1", role="user", text="2+2")],
+            messages=[ModelMessage.text(role="user", text="2+2")],
         )
     ]
 
@@ -1500,8 +1473,7 @@ async def test_chat_completions_extracts_bare_reasoning_block_array() -> None:
         }
     )
     provider = OpenAIChatCompletionsProvider(
-        base_url="https://example.test/v1",
-        transport=transport,
+        HTTPConnection(base_url="https://example.test/v1"), transport=transport
     )
 
     events = [
@@ -1512,7 +1484,7 @@ async def test_chat_completions_extracts_bare_reasoning_block_array() -> None:
                 provider_id="glm",
                 reasoning=_OPENAI_REASONING.capability,
             ),
-            messages=[MessageRecord.text(session_id="ses_1", role="user", text="go")],
+            messages=[ModelMessage.text(role="user", text="go")],
         )
     ]
 
@@ -1541,8 +1513,7 @@ async def test_chat_completions_prefers_reasoning_content_over_bare_reasoning() 
         }
     )
     provider = OpenAIChatCompletionsProvider(
-        base_url="https://example.test/v1",
-        transport=transport,
+        HTTPConnection(base_url="https://example.test/v1"), transport=transport
     )
 
     events = [
@@ -1553,7 +1524,7 @@ async def test_chat_completions_prefers_reasoning_content_over_bare_reasoning() 
                 provider_id="glm",
                 reasoning=_OPENAI_REASONING.capability,
             ),
-            messages=[MessageRecord.text(session_id="ses_1", role="user", text="go")],
+            messages=[ModelMessage.text(role="user", text="go")],
         )
     ]
 
@@ -1575,9 +1546,7 @@ async def test_chat_completions_emits_bare_reasoning_stream_delta() -> None:
         ]
     )
     provider = OpenAIChatCompletionsProvider(
-        base_url="https://example.test/v1",
-        api_key="secret",
-        transport=transport,
+        HTTPConnection(base_url="https://example.test/v1"), api_key="secret", transport=transport
     )
 
     events = [
@@ -1588,7 +1557,7 @@ async def test_chat_completions_emits_bare_reasoning_stream_delta() -> None:
                 provider_id="glm",
                 reasoning=_OPENAI_REASONING.capability,
             ),
-            messages=[MessageRecord.text(session_id="ses_1", role="user", text="go")],
+            messages=[ModelMessage.text(role="user", text="go")],
         )
     ]
 
@@ -1627,8 +1596,7 @@ async def test_openai_chat_completions_preserves_bare_reasoning_for_tool_continu
         ]
     )
     provider = OpenAIChatCompletionsProvider(
-        base_url="https://example.test/v1",
-        transport=transport,
+        HTTPConnection(base_url="https://example.test/v1"), transport=transport
     )
 
     events = [
@@ -1639,7 +1607,7 @@ async def test_openai_chat_completions_preserves_bare_reasoning_for_tool_continu
                 provider_id="glm",
                 reasoning=_OPENAI_REASONING.capability,
             ),
-            messages=[MessageRecord.text(session_id="ses_1", role="user", text="read")],
+            messages=[ModelMessage.text(role="user", text="read")],
         )
     ]
 
@@ -1655,11 +1623,11 @@ async def test_openai_chat_completions_preserves_bare_reasoning_for_tool_continu
 async def test_empty_reasoning_tool_history_uses_target_field(field) -> None:
     transport = FakeTransport({"choices": [{"message": {"role": "assistant", "content": "ok"}}]})
     provider = OpenAIChatCompletionsProvider(
-        base_url="https://example.test/v1",
+        HTTPConnection(base_url="https://example.test/v1"),
         transport=transport,
         reasoning_text_field=field,
     )
-    assistant = MessageRecord.text(session_id="ses_1", role="assistant", text="").model_copy(
+    assistant = ModelMessage.text(role="assistant", text="").model_copy(
         update={
             "tool_calls": [
                 ToolCallRequest(
@@ -1670,17 +1638,15 @@ async def test_empty_reasoning_tool_history_uses_target_field(field) -> None:
             ],
         }
     )
-    result = MessageRecord.text(
-        session_id="ses_1", role="tool_result", text="File contents."
-    ).model_copy(
+    result = ModelMessage.text(role="tool_result", text="File contents.").model_copy(
         update={"tool_result": ToolResultReference(tool_call_id="call_1", tool_name="Read")}
     )
     history = [
-        MessageRecord.text(session_id="ses_1", role="user", text="read"),
+        ModelMessage.text(role="user", text="read"),
         assistant,
         result,
     ]
-    history = [MessageRecord.model_validate_json(m.model_dump_json()) for m in history]
+    history = [ModelMessage.model_validate_json(m.model_dump_json()) for m in history]
     before = [m.model_dump_json() for m in history]
 
     events = [
@@ -1724,13 +1690,15 @@ async def test_provider_retries_transient_failure_before_any_response_event() ->
         ]
     )
     provider = OpenAIChatCompletionsProvider(
-        base_url="https://example.test/v1",
-        transport=transport,
-        retry_policy=ProviderRetryPolicy(
-            max_attempts=2,
-            initial_backoff_seconds=0,
-            max_backoff_seconds=0,
+        HTTPConnection(
+            base_url="https://example.test/v1",
+            retry_policy=ProviderRetryPolicy(
+                max_attempts=2,
+                initial_backoff_seconds=0,
+                max_backoff_seconds=0,
+            ),
         ),
+        transport=transport,
     )
 
     events = [
@@ -1741,7 +1709,7 @@ async def test_provider_retries_transient_failure_before_any_response_event() ->
                 provider_id="glm",
                 supports_streaming=False,
             ),
-            messages=[MessageRecord.text(session_id="ses_1", role="user", text="hello")],
+            messages=[ModelMessage.text(role="user", text="hello")],
         )
     ]
 
@@ -1755,20 +1723,22 @@ async def test_provider_retries_transient_failure_before_any_response_event() ->
 async def test_provider_does_not_retry_after_partial_stream_output() -> None:
     transport = PartialFailureStreamingTransport([])
     provider = OpenAIChatCompletionsProvider(
-        base_url="https://example.test/v1",
-        transport=transport,
-        retry_policy=ProviderRetryPolicy(
-            max_attempts=3,
-            initial_backoff_seconds=0,
-            max_backoff_seconds=0,
+        HTTPConnection(
+            base_url="https://example.test/v1",
+            retry_policy=ProviderRetryPolicy(
+                max_attempts=3,
+                initial_backoff_seconds=0,
+                max_backoff_seconds=0,
+            ),
         ),
+        transport=transport,
     )
 
     events = [
         event
         async for event in provider.stream(
             model=ModelMetadata(model_id="glm-test", provider_id="glm"),
-            messages=[MessageRecord.text(session_id="ses_1", role="user", text="hello")],
+            messages=[ModelMessage.text(role="user", text="hello")],
         )
     ]
 
@@ -1781,11 +1751,11 @@ async def test_structured_output_request_is_gated_by_endpoint_capability() -> No
     response = {"choices": [{"message": {"role": "assistant", "content": '{"ok":true}'}}]}
     transport = FakeTransport(response)
     provider = OpenAIChatCompletionsProvider(
-        base_url="https://example.test/v1",
+        HTTPConnection(base_url="https://example.test/v1"),
         transport=transport,
         request_options={"response_format": {"type": "json_object"}},
     )
-    message = MessageRecord.text(session_id="ses_1", role="user", text="hello")
+    message = ModelMessage.text(role="user", text="hello")
 
     rejected = [
         event

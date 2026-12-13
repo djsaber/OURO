@@ -10,15 +10,15 @@ import pytest
 from ouro.auth.contracts import AuthError
 from ouro.auth.driver_contracts import AuthDriverDescriptor, AuthorizationMethod
 from ouro.auth.store import FileCredentialStore
-from ouro.cli import provider_auth_commands
+from ouro.bootstrap import open_provider_auth
+from ouro.cli.commands import provider_auth
 from ouro.cli.main import main
 from ouro.cli.parser import build_parser
 from ouro.config import provider_models
 from ouro.config.provider_models import ProviderConnectionSpec, ProviderTypeSpec
 from ouro.config.providers.manager import ProviderConfigManager
-from ouro.local_application import open_local_provider_auth
-from tests.application.test_provider_auth import ControlledDriver
 from tests.auth.test_driver_contracts import drivers
+from tests.auth.test_provider_auth import ControlledDriver
 
 
 @pytest.fixture
@@ -34,7 +34,7 @@ def configured_auth(tmp_path, monkeypatch):
     monkeypatch.setitem(provider_models._PROVIDER_TYPE_SPECS, spec.provider_type, spec)
     opened = []
     monkeypatch.setattr(
-        provider_auth_commands.webbrowser, "open", lambda url, **kwargs: opened.append(url) or True
+        provider_auth.webbrowser, "open", lambda url, **kwargs: opened.append(url) or True
     )
 
     def configure(driver):
@@ -49,9 +49,9 @@ def configured_auth(tmp_path, monkeypatch):
             base_url="https://fixture.invalid/v1",
         )
         monkeypatch.setattr(
-            provider_auth_commands,
-            "open_local_provider_auth",
-            partial(open_local_provider_auth, drivers=(driver,)),
+            provider_auth,
+            "open_provider_auth",
+            partial(open_provider_auth, drivers=(driver,)),
         )
         return config, opened
 
@@ -114,9 +114,7 @@ def test_both_driver_kinds_work_through_real_cli_and_lightweight_composition(
         "config",
         "locks",
         "credentials",
-        ".upgrade",
     }
-    assert {item.name for item in (tmp_path / ".upgrade").iterdir()} == {"lock"}
 
 
 def test_empty_home_and_static_provider_need_no_runtime_or_secret_directory(tmp_path, capsys):
@@ -128,8 +126,7 @@ def test_empty_home_and_static_provider_need_no_runtime_or_secret_directory(tmp_
     assert json.loads(capsys.readouterr().out)["authentication"]["state"] == "static"
     assert main(command(tmp_path, "login", "faux")) == 3
     assert json.loads(capsys.readouterr().out)["error_code"] == "authorization_unsupported"
-    assert {item.name for item in tmp_path.iterdir()} == {".upgrade"}
-    assert {item.name for item in (tmp_path / ".upgrade").iterdir()} == {"lock"}
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_home_precedence_and_auth_help(tmp_path, capsys):
@@ -166,7 +163,7 @@ def test_browser_failure_keeps_manual_login_available_without_raw_error(
     def unavailable(*args, **kwargs):
         raise OSError("fixture-secret-browser-error")
 
-    monkeypatch.setattr(provider_auth_commands.webbrowser, "open", unavailable)
+    monkeypatch.setattr(provider_auth.webbrowser, "open", unavailable)
     assert main(command(tmp_path, "login", _provider_id(config), "--open-browser")) == 0
     output = capsys.readouterr()
     assert "Could not open a browser" in output.err
@@ -223,16 +220,16 @@ async def test_cancelling_command_cleans_attempt_and_returns_cancelled_result(
     driver = ControlledDriver()
     config, _ = configured_auth(driver)
     shown = asyncio.Event()
-    show_challenge = provider_auth_commands._show_challenge
+    show_challenge = provider_auth._show_challenge
 
     def show(started):
         url = show_challenge(started)
         shown.set()
         return url
 
-    monkeypatch.setattr(provider_auth_commands, "_show_challenge", show)
+    monkeypatch.setattr(provider_auth, "_show_challenge", show)
     args = build_parser().parse_args(command(tmp_path, "login", _provider_id(config)))
-    task = asyncio.create_task(provider_auth_commands.run_provider_auth_command(args))
+    task = asyncio.create_task(provider_auth.run_provider_auth_command(args))
     await shown.wait()
     task.cancel()
     assert await task == 5
@@ -263,7 +260,7 @@ async def test_cancelling_command_after_save_starts_reports_saved_result(
 
     monkeypatch.setattr(FileCredentialStore, "write", slow_write)
     args = build_parser().parse_args(command(tmp_path, "login", _provider_id(config)))
-    task = asyncio.create_task(provider_auth_commands.run_provider_auth_command(args))
+    task = asyncio.create_task(provider_auth.run_provider_auth_command(args))
     assert await asyncio.to_thread(entered.wait, 5)
     task.cancel()
     await asyncio.sleep(0)
@@ -282,7 +279,7 @@ def test_unavailable_status_and_orphan_management_without_registered_driver(
     assert main(command(tmp_path, "login", provider_id)) == 0
     capsys.readouterr()
     monkeypatch.setattr(
-        provider_auth_commands, "open_local_provider_auth", open_local_provider_auth
+        provider_auth, "open_provider_auth", open_provider_auth
     )
     assert main(command(tmp_path, "status", provider_id)) == 3
     assert (
@@ -320,7 +317,7 @@ async def test_cancel_before_challenge_handoff_returns_safe_error(
     driver = BeginningDriver()
     config, _ = configured_auth(driver)
     args = build_parser().parse_args(command(tmp_path, "login", _provider_id(config)))
-    task = asyncio.create_task(provider_auth_commands.run_provider_auth_command(args))
+    task = asyncio.create_task(provider_auth.run_provider_auth_command(args))
     await driver.started.wait()
     task.cancel()
     assert await task == 5

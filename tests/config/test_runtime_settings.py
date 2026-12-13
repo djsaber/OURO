@@ -5,8 +5,8 @@ import pytest
 from ouro.config.compaction import CompactionConfig, CompactionConfigManager
 from ouro.config.file import JsonConfigFile
 from ouro.config.runtime import RuntimeSettingsResolver
-from ouro.core.compaction import CompactionPolicy
-from ouro.core.errors import ConfigError
+from ouro.kernel.context import CompactionPolicy
+from ouro.kernel.errors import ConfigError
 
 
 def test_settings_reuse_unchanged_file_and_reload_external_updates(tmp_path, monkeypatch):

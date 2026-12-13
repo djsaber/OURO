@@ -4,8 +4,8 @@ import pytest
 from textual.app import App
 from textual.worker import WorkerFailed
 
-from ouro.tui.menus.choice import ChoiceScreen
-from ouro.tui.menus.models import Choice
+from ouro.tui.ui.menu import ChoiceScreen
+from ouro.tui.ui.menu_parts import Choice
 from tests.tui.helpers import wait_for_screen, wait_for_worker_group, wait_for_workers
 
 

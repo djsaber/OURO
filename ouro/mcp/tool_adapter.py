@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 from collections.abc import Awaitable, Callable
 
-from ouro.core.base import utc_now
+from ouro.kernel.values import now as utc_now
 from ouro.mcp.models import MCPRemoteTool, MCPRemoteToolResult, MCPServerConfig
 from ouro.tools import (
     Tool,

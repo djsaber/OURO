@@ -20,7 +20,7 @@ from ouro.auth.driver_contracts import (
 )
 from ouro.auth.drivers.openai_codex import OpenAICodexDriver
 from ouro.auth.drivers.openai_tokens import ISSUER, OpenAITokenClient
-from ouro.core.base import utc_now
+from ouro.kernel.values import now as utc_now
 
 CODEX_REVISION = "04581f96044a9fe6062593c4d557036477aee961"
 OPENCODE_REVISION = "e03db9bc6908f75c9334d8aa997deeaac81c0298"

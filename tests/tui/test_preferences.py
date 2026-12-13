@@ -1,18 +1,12 @@
-from __future__ import annotations
-
 import json
 from dataclasses import FrozenInstanceError, replace
 from pathlib import Path
 
 import pytest
 
-from ouro.core.errors import ConfigError
-from ouro.tui.preferences import (
-    MAX_RECENT_WORKSPACES,
-    TuiPreferences,
-    TuiPreferencesStore,
-)
-from ouro.tui.theme import (
+from ouro.kernel.errors import ConfigError
+from ouro.tui.runtime.preferences import MAX_RECENT_WORKSPACES, TuiPreferences, TuiPreferencesStore
+from ouro.tui.terminal.theme import (
     DEFAULT_TUI_THEME,
     THEME_SATURATION_LEVELS,
     TUI_THEMES,
@@ -74,7 +68,7 @@ def test_tui_theme_rejects_invalid_token_values(
 
 @pytest.mark.parametrize("theme_id", TUI_THEMES)
 def test_tui_preferences_round_trip_in_frontend_owned_file(tmp_path: Path, theme_id: str) -> None:
-    store = TuiPreferencesStore(tmp_path)
+    store = TuiPreferencesStore(tmp_path, themes=TUI_THEMES)
 
     assert TuiPreferences().session_grouping == "date"
     assert TuiPreferences().reasoning_expanded is False
@@ -143,7 +137,7 @@ def test_tui_preferences_round_trip_in_frontend_owned_file(tmp_path: Path, theme
     ),
 )
 def test_tui_preferences_reject_invalid_values(tmp_path: Path, raw: dict[str, object]) -> None:
-    store = TuiPreferencesStore(tmp_path)
+    store = TuiPreferencesStore(tmp_path, themes=TUI_THEMES)
     store.path.parent.mkdir(parents=True)
     store.path.write_text(json.dumps(raw), encoding="utf-8")
 

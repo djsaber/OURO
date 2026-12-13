@@ -1,10 +1,9 @@
-from __future__ import annotations
-
 import pytest
 from textual.app import App, ComposeResult
 
-from ouro.tui.interactions.forms import project_question_form
-from ouro.tui.interactions.questions import AskUserPanel
+from ouro.tui.workspace.interactions.forms import project_question_form
+from ouro.tui.workspace.interactions.questions import AskUserPanel
+from tests.tui.helpers import visible_label
 
 
 class _QuestionPanelApp(App[None]):
@@ -129,30 +128,30 @@ async def test_multi_question_panel_navigates_back_and_updates_previous_answer()
         panel.show_request(form)
         await pilot.pause()
 
-        assert panel.render().plain.startswith("FIRST  1/3")
-        assert "←/→ questions • ↑/↓ move • Enter choose" in panel.render().plain
+        assert visible_label(panel).startswith("FIRST  1/3")
+        assert "←/→ questions • ↑/↓ move • Enter choose" in visible_label(panel)
 
         await pilot.press("right")
-        assert panel.render().plain.startswith("FIRST  1/3")
+        assert visible_label(panel).startswith("FIRST  1/3")
 
         await pilot.press("2")
-        assert panel.render().plain.startswith("SECOND  2/3")
+        assert visible_label(panel).startswith("SECOND  2/3")
 
         await pilot.press("left")
-        first_b = next(line for line in panel.render().plain.splitlines() if "First B" in line)
+        first_b = next(line for line in visible_label(panel).splitlines() if "First B" in line)
         assert first_b.startswith("› 2. ●")
 
         await pilot.press("up", "enter")
-        assert panel.render().plain.startswith("SECOND  2/3")
+        assert visible_label(panel).startswith("SECOND  2/3")
 
         await pilot.press("right")
-        assert panel.render().plain.startswith("SECOND  2/3")
+        assert visible_label(panel).startswith("SECOND  2/3")
 
         await pilot.press("2")
-        assert panel.render().plain.startswith("THIRD  3/3")
+        assert visible_label(panel).startswith("THIRD  3/3")
 
         await pilot.press("left")
-        second_b = next(line for line in panel.render().plain.splitlines() if "Second B" in line)
+        second_b = next(line for line in visible_label(panel).splitlines() if "Second B" in line)
         assert second_b.startswith("› 2. ●")
 
         await pilot.press("right", "1")
@@ -167,3 +166,85 @@ async def test_multi_question_panel_navigates_back_and_updates_previous_answer()
                 }
             }
         ]
+
+
+async def test_multiple_answers_restore_checkmarks_and_combine_with_freeform_text():
+    form = project_question_form(
+        "Survey",
+        {
+            "questions": [
+                {
+                    "id": "sites",
+                    "question": "Where?",
+                    "options": ["Here", "There"],
+                    "multi_select": True,
+                },
+                {"id": "why", "question": "Why?", "options": ["Cost", "Distance"]},
+            ]
+        },
+    )
+    app = _QuestionPanelApp()
+    async with app.run_test() as pilot:
+        panel = app.query_one(AskUserPanel)
+        panel.show_request(form)
+        await pilot.press("5", "1", "2", "1", "enter", "left")
+        assert "Where?" in visible_label(panel)
+        await pilot.press("1", "up", "space")
+        assert panel.awaiting_freeform
+        panel.accept_freeform(" ")
+        assert panel.awaiting_freeform and not app.answers
+        panel.accept_freeform("  Anywhere  ")
+        await pilot.press("left", "enter")
+        assert panel.awaiting_freeform
+        panel.accept_freeform("Other")
+        await pilot.press("1")
+        assert app.answers == [{"answers": {"sites": ["Here", "There", "Other"], "why": ["Cost"]}}]
+
+
+async def test_question_panel_resumes_a_freeform_prompt_and_uses_current_choice_by_default():
+    app = _QuestionPanelApp()
+    async with app.run_test() as pilot:
+        panel = app.query_one(AskUserPanel)
+        panel.show_request(project_question_form("Name", "Your name"))
+        assert panel.awaiting_freeform
+        panel.resume()
+        panel.accept_freeform("  Ada ")
+        panel.accept_freeform("Duplicate")
+        await pilot.pause()
+        assert app.answers == ["Ada"]
+        panel.show_request(
+            project_question_form(
+                "Survey",
+                {
+                    "question": "Which?",
+                    "options": ["A", "B"],
+                    "multi_select": True,
+                },
+            )
+        )
+        await pilot.press("down", "enter")
+        assert app.answers[-1] == ["B"]
+        panel.hide_panel()
+        panel.resume()
+        assert not panel.display
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        None,
+        [],
+        [{"question": "Which?", "options": ["A", None]}],
+        [{"question": "Which?", "options": [{"label": ""}, "OK"]}],
+        [False],
+    ],
+)
+def test_unusable_plugin_options_offer_a_text_answer(bad):
+    form = project_question_form("Survey", {"questions": bad})
+    assert len(form.questions) == 1 and not form.questions[0].options
+    field = form.questions[0]
+    assert field.prompt and field.header
+    answer = form.encode({field.question_id: ["Text"]})
+    assert answer == (
+        {"answers": {field.question_id: ["Text"]}} if form.answer_mode == "mapping" else "Text"
+    )

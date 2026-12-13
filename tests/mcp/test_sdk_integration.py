@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from ouro.mcp import MCPManager, MCPServerConfig
-from ouro.tools import ToolInvocation, ToolRegistry
+from ouro.tools import ToolInvocation, ToolRegistry, ToolResult
 
 SERVER_SCRIPT = Path(__file__).parent / "fixtures" / "echo_server.py"
 
@@ -39,6 +39,7 @@ async def test_stdio_server_full_lifecycle() -> None:
             arguments={"value": "hello"},
         )
     )
+    assert isinstance(result, ToolResult)
     assert result.is_error is False
     assert result.structured == {"value": "hello"}
 
@@ -84,6 +85,7 @@ async def test_streamable_http_server_full_lifecycle() -> None:
                 arguments={"value": "hello"},
             )
         )
+        assert isinstance(result, ToolResult)
         assert result.structured == {"value": "hello"}
         await manager.close()
         assert registry.names() == []
@@ -136,6 +138,7 @@ async def test_legacy_sse_server_remains_usable_while_interactive_host_is_idle()
                 arguments={"value": "still connected"},
             )
         )
+        assert isinstance(result, ToolResult)
         assert result.structured == {"value": "still connected"}
     finally:
         await manager.close()
@@ -151,55 +154,60 @@ def _unused_tcp_port() -> int:
 
 
 async def test_model_batch_preserves_builtin_plugin_and_stdio_result_ownership(tmp_path):
-    from ouro.core.provider import ProviderStreamEvent
-    from ouro.local_application import LocalApplication
-    from ouro.providers import FauxProvider
-    from tests.plugins.test_builtin_plan import _runtime
+    from contextlib import closing
+
+    from ouro.bootstrap import build_engine
+    from ouro.kernel.ports.provider import StreamChunk
+    from ouro.kernel.session import QueuedInput, SessionMeta, SessionUiMeta
+    from tests.app.support import Script
+    from tests.app.test_engine import call, reply
 
     note = tmp_path / "note.txt"
     note.write_text("local content", encoding="utf-8")
-    group = [("Read", {"path": str(note)}), ("GetGoal", {}), ("stdio__echo", {"value": "remote"})]
-    provider = FauxProvider(
-        event_batches=[
-            [
-                *(
-                    ProviderStreamEvent.from_tool_call(
-                        {"id": f"id_{i}", "name": name, "arguments": args}, index=i
-                    )
-                    for i, (name, args) in enumerate(group)
-                ),
-                ProviderStreamEvent(type="done"),
-            ],
-            [ProviderStreamEvent(type="text_delta", text="done"), ProviderStreamEvent(type="done")],
-        ]
-    )
-    home = tmp_path / "home"
-    runtime, store = _runtime(home, tmp_path, provider)
-    async with LocalApplication.from_runtime(runtime, home=home) as app:
-        assert (await app.plugins.enable("dev.ouro.goal")).status == "active"
-        app.mcp.apply_config(
-            MCPServerConfig(
-                server_id="stdio",
-                name="Echo",
-                command=sys.executable,
-                args=[str(SERVER_SCRIPT), "--transport", "stdio"],
-                auto_start=False,
-            )
+    provider = Script()
+    async with build_engine(tmp_path, providers={"default": lambda _: provider}) as engine:
+        mcp = engine.settings.mcp
+        config = await mcp.save(
+            None,
+            {
+                "name": "Stdio",
+                "command": sys.executable,
+                "args": [str(SERVER_SCRIPT), "--transport", "stdio"],
+                "auto_start": False,
+            },
         )
-        server = await app.mcp.start_server("stdio")
-        assert server.status == "connected", server.error
-        done = await runtime.run("read, get goal and echo", approval_mode="auto")
-        assert done.run.status == "completed", done.run.error
-        snapshot = store.load_session(done.session.session_id)
-        starts = {item.identity.tool_call_id: item for item in snapshot.tool_facts.starts}
-        receipts = [m for m in snapshot.messages if m.tool_result]
-        assert [m.tool_result.tool_call_id for m in receipts] == ["id_0", "id_1", "id_2"]
-        assert all(m.tool_result.producer.kind == "model" for m in receipts)
-        assert [starts[m.tool_result.tool_call_id].binding.source for m in receipts] == [
-            "builtin",
-            "builtin_plugin",
-            "mcp",
-        ]
-        assert len({m.outcome_ref.identity.batch_id for m in receipts}) == 1
-        assert [m.tool_result.is_error for m in receipts] == [False, True, False]
-        assert "local content" in receipts[0].text_content and "remote" in receipts[2].text_content
+        connected = await mcp.control(config["server_id"], "start")
+        assert connected["status"] == "connected", connected
+        with closing(engine.plugins.host.snapshot()) as snapshot:
+            [echo] = [name for name in snapshot.tools if name.endswith("__echo")]
+            names = ("Read", "GetGoal", echo)
+            bindings = [snapshot.tools[name].binding for name in names]
+        arguments = ({"path": str(note)}, {}, {"value": "remote"})
+        provider.rounds.extend(
+            [
+                [
+                    *(call(n, a, i) for i, (n, a) in enumerate(zip(names, arguments, strict=True))),
+                    StreamChunk("done"),
+                ],
+                reply("done"),
+            ]
+        )
+        session = await engine.sessions.create_with_input(
+            SessionMeta(approval_mode="auto", workspace=str(tmp_path)),
+            SessionUiMeta(),
+            QueuedInput({"text": "Read the note, get the goal and echo."}),
+        )
+        run = await engine.serve_one()
+        assert run and run.status == "completed", run
+        messages = engine.sessions.query.list_messages(session.meta.session_id).messages
+        [frame] = [m for m in messages if m.role == "assistant" and isinstance(m.content, list)]
+        assert [b["admission"]["binding"] for b in frame.content] == bindings
+        assert len({b["identity"] for b in bindings}) == 3
+        receipts = [m for m in messages if m.role == "tool_result"]
+        assert {m.turn_id for m in receipts} == {frame.turn_id}
+        results = [m.content[0] for m in receipts]
+        assert [r["tool_call_id"] for r in results] == ["call-0", "call-1", "call-2"]
+        assert all(r["producer"] == "model" and r["started_at"] for r in results)
+        assert [r["is_error"] for r in results] == [False, True, False]
+        assert "local content" in str(results[0]["result"])
+        assert "remote" in str(results[2]["result"])

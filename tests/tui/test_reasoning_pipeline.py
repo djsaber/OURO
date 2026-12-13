@@ -4,26 +4,23 @@ from pathlib import Path
 import httpx
 import pytest
 
-from ouro.application.runtime.service import RuntimeService
+from ouro.bootstrap import build_engine
 from ouro.config.reasoning import reasoning_effort_preset
-from ouro.core.adapter import RuntimeAdapter
-from ouro.core.provider import ModelMetadata
-from ouro.core.reasoning import ReasoningRequest
+from ouro.kernel.reasoning import ReasoningRequest
+from ouro.kernel.session import QueuedInput, SessionMeta, SessionUiMeta
 from ouro.providers import OpenAIChatCompletionsProvider
+from ouro.providers.engine import EngineProvider
+from ouro.providers.http_provider import HTTPConnection
 from ouro.providers.http_transport import HttpxProviderHTTPTransport
 from ouro.providers.reasoning import ReasoningPayloadEncoder
-from ouro.sessions.backends.files.store import LocalSessionStore
-from ouro.sessions.backends.sqlite.store import SQLiteSessionStore
-from ouro.tools import ToolRegistry
-from ouro.tui.conversation.transcript import project_transcript_entries
+from ouro.serialization.provider import ModelMetadata, RuntimeAdapter
+from ouro.tui.workspace.conversation.transcript import project_transcript_entries
 
 
-@pytest.mark.parametrize("store_type", [LocalSessionStore, SQLiteSessionStore])
 @pytest.mark.parametrize("streaming", [False, True])
 @pytest.mark.parametrize("reasoning_field", ["reasoning_content", "reasoning_details"])
 async def test_max_effort_response_reaches_persisted_conversation_history(
     tmp_path: Path,
-    store_type: type[LocalSessionStore] | type[SQLiteSessionStore],
     streaming: bool,
     reasoning_field: str,
 ) -> None:
@@ -57,50 +54,49 @@ async def test_max_effort_response_reaches_persisted_conversation_history(
             )
         return httpx.Response(200, json=body)
 
-    store = store_type(
-        tmp_path / "sessions.sqlite3" if store_type is SQLiteSessionStore else tmp_path
-    )
-    store.initialize()
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
         provider = OpenAIChatCompletionsProvider(
-            base_url="https://example.test",
+            HTTPConnection(base_url="https://example.test", provider_id="test"),
             reasoning_text_field="reasoning_content",
-            provider_id="test",
             transport=HttpxProviderHTTPTransport(client=client),
             reasoning_encoder=ReasoningPayloadEncoder(reasoning.profile),
         )
-        runtime = RuntimeService(
-            store=store,
-            adapter=RuntimeAdapter(
-                provider,
-                ModelMetadata(
-                    model_id="test-model",
-                    provider_id="test",
-                    supports_streaming=streaming,
-                    reasoning=reasoning.capability,
-                ),
+        adapter = RuntimeAdapter(
+            provider,
+            ModelMetadata(
+                model_id="test-model",
+                provider_id="test",
+                supports_streaming=streaming,
+                reasoning=reasoning.capability,
             ),
-            tools=ToolRegistry(),
         )
-        try:
-            result = await runtime.run(
-                "answer", initial_reasoning_request=ReasoningRequest(effort="max")
+
+        def configured(options):
+            return EngineProvider(
+                adapter.with_reasoning(ReasoningRequest(**(options.get("reasoning") or {})))
             )
-            assert result.run.status == "completed"
+
+        async with build_engine(tmp_path, providers={"default": configured}) as engine:
+            session = await engine.sessions.create_with_input(
+                SessionMeta(reasoning={"effort": "max"}),
+                SessionUiMeta(),
+                QueuedInput({"text": "answer"}),
+            )
+            sid = session.meta.session_id
+            run = await engine.serve_one()
+            assert run is not None and run.status == "completed", run.error if run else None
             assert len(requests) == 1
             assert requests[0]["reasoning_effort"] == "max"
-            snapshot = store.load_session(result.session.session_id)
-            assistant = snapshot.messages[-1]
-            assert assistant.reasoning_content == "Checking the evidence."
-            assert (assistant.provider_continuation is not None) == (
-                reasoning_field == "reasoning_details"
-            )
-            header = runtime.observation_snapshot(snapshot.session.session_id).current_request
-            assert header is not None
-            assert header.response_message_id == assistant.message_id
-            assert header.response_closed_at is not None
+            messages = engine.sessions.query.list_messages(sid).messages
+            assistant = messages[-1]
+            assert assistant.reasoning_text == "Checking the evidence."
+            assert (assistant.continuation is not None) == (reasoning_field == "reasoning_details")
+            current = engine.sessions.query.get_latest_request(sid)
+            assert current and current.settlement and not current.settlement.interrupted
+            assert current.settlement.response_id == assistant.message_id
+            assert current.settlement.at >= current.header.created_at
             entries = project_transcript_entries(
-                snapshot.messages,
+                tuple(messages),
                 (),
                 (),
                 mutable_tool_call_keys=frozenset(),
@@ -109,12 +105,11 @@ async def test_max_effort_response_reaches_persisted_conversation_history(
                 "Checking the evidence."
             ]
             assert entries[-1].text == "The answer."
-            continued = await runtime.run("continue", session_id=result.session.session_id)
-            assert continued.run.status == "completed", continued.run.error
+            await engine.sessions.enqueue(sid, QueuedInput({"text": "continue"}))
+            continued = await engine.serve_one()
+            assert continued is not None and continued.status == "completed", continued
             assert (
                 requests[1]["messages"][: len(requests[0]["messages"])] == requests[0]["messages"]
             )
             replayed = next(m for m in requests[1]["messages"] if m["role"] == "assistant")
             assert replayed[reasoning_field] == native_reasoning
-        finally:
-            await runtime.close()

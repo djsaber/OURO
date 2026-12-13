@@ -1,9 +1,7 @@
-from __future__ import annotations
-
 import pytest
 from textual.app import App, ComposeResult
 
-from ouro.tui.text_inputs import TuiInput, TuiTextArea
+from ouro.tui.ui.inputs import TuiInput, TuiTextArea
 
 
 class _InitiallyHiddenTextInputApp(App[None]):
@@ -57,6 +55,7 @@ async def test_text_area_keeps_cursor_visible_in_same_edit_cycle() -> None:
     async with app.run_test(size=(80, 24)) as pilot:
         app.text_input.display = True
         app.text_input.focus()
+        assert isinstance(app.text_input, TuiTextArea)
         app.text_input.load_text("first")
         app.text_input.move_cursor((0, len("first")))
         await pilot.pause()

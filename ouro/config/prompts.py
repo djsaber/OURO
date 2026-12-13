@@ -9,10 +9,11 @@ from typing import Literal, Self
 from pydantic import ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from ouro.config.file import JsonConfigFile, atomic_config_update
-from ouro.core.base import OuroModel, new_id
-from ouro.core.context import compose_system_prompt
-from ouro.core.errors import ConfigError
+from ouro.kernel.context import compose_system_prompt
+from ouro.kernel.errors import ConfigError
+from ouro.kernel.values import new_id
 from ouro.prompts import DEFAULT_SYSTEM_PROMPT
+from ouro.serialization import OuroModel
 
 PromptKind = Literal["replacement", "addition"]
 

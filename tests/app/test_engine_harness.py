@@ -1,0 +1,218 @@
+from pathlib import Path
+
+import pytest
+
+from ouro.bootstrap import build_engine
+from ouro.kernel.ports.provider import StreamChunk
+from ouro.kernel.session import SessionMeta, SessionUiMeta
+
+from .support import Script
+from .test_engine import call, reply
+from .test_engine_extensions import measured, session
+
+
+@pytest.mark.asyncio
+async def test_plan_denies_outside_write_and_resolves_unattended_review(tmp_path):
+    provider = Script()
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "AGENTS.md").write_text("Use the offline fixture.", encoding="utf-8")
+    async with build_engine(tmp_path, providers={"default": lambda _: provider}) as engine:
+        sid = await session(
+            engine, "Prepare a plan.", workspace=str(project), interaction_mode="unattended"
+        )
+        path = Path((await engine.plugins.command(sid, "plan", "on"))["data"]["plan_path"])
+        path.parent.mkdir(parents=True, exist_ok=True)
+        outside = project / "outside.txt"
+        provider.rounds.extend(
+            [
+                [call("Write", {"path": str(outside), "content": "blocked"}), StreamChunk("done")],
+                [
+                    call("Write", {"path": str(path), "content": "Verify the schedule."}),
+                    StreamChunk("done"),
+                ],
+                [call("ExitPlanMode"), StreamChunk("done")],
+                reply("Ready."),
+            ]
+        )
+        run = await engine.serve_one()
+        assert run.status == "completed", run.error
+        assert not outside.exists() and path.read_text(encoding="utf-8") == "Verify the schedule."
+        assert "Use the offline fixture." in provider.requests[0].system_prompt
+        messages = engine.sessions.query.list_messages(sid).messages
+        results = [m.content[0] for m in messages if m.role == "tool_result"]
+        assert results[0]["is_error"] and "plan" in str(results[0]["result"]).lower()
+        assert results[2]["result"]["structured"]["resolved_by"] == "host_policy"
+        assert "unattended" in results[2]["result"]["content"]
+        assert not engine.sessions.get(sid).modes.modes
+
+
+@pytest.mark.asyncio
+async def test_model_goal_completion_releases_exclusivity_and_keeps_evidence(tmp_path):
+    provider = Script(
+        measured(call("UpdateGoal", {"status": "complete", "report": "The checks passed."})),
+        reply("Delivered."),
+    )
+    async with build_engine(tmp_path, providers={"default": lambda _: provider}) as engine:
+        sid = engine.sessions.create(SessionMeta(), SessionUiMeta()).meta.session_id
+        await engine.plugins.command(sid, "goal", "Verify the checks")
+        run = await engine.serve_one()
+        assert run.status == "completed", run.error
+        goal = (await engine.plugins.command(sid, "goal", "status"))["data"]["goal"]
+        assert (goal["status"], goal["report"], goal["tokens_used"]) == (
+            "complete",
+            "The checks passed.",
+            5,
+        )
+        assert not engine.sessions.query.list_queued_inputs(sid)
+        await engine.plugins.command(sid, "plan", "on")
+        assert {m.mode_id for m in engine.sessions.get(sid).modes.modes} == {"goal", "plan"}
+
+
+@pytest.mark.asyncio
+async def test_dynamic_tool_invalidates_next_model_decision_and_passive_observer(tmp_path):
+    pkg = tmp_path / "inventory"
+    pkg.mkdir()
+    (pkg / "plugin.py").write_text(
+        "from ouro.sdk.plugins import *\n"
+        "def register(ctx):\n"
+        "    visible=True\n"
+        "    async def withdraw(call):\n"
+        "        nonlocal visible\n"
+        "        visible=False\n"
+        "        ctx.invalidate_tools()\n"
+        "        return Result('Withdrawn.')\n"
+        "    async def observe(session,event):\n"
+        "        if event['kind']=='state': (ctx.data_dir/'observed').touch()\n"
+        "    def tools():\n"
+        "        return (Tool('Withdraw','Remove this tool.',withdraw),) if visible else ()\n"
+        "    return PluginRegistration(Capabilities(dynamic_tools=tools),\n"
+        "        hooks=(Hook('on_event',observe),))\n",
+        encoding="utf-8",
+    )
+    provider = Script([call("Withdraw"), StreamChunk("done")], reply("Done."))
+    async with build_engine(tmp_path, providers={"default": lambda _: provider}) as engine:
+        engine.plugins.host.install(pkg, "inventory")
+        await engine.plugins.host.configure("inventory", enabled=True)
+        sid = await session(engine, "Refresh the inventory.")
+        assert (await engine.serve_one()).status == "completed"
+        assert "Withdraw" in {t.name for t in provider.requests[0].tools}
+        assert "Withdraw" not in {t.name for t in provider.requests[1].tools}
+        assert (tmp_path / "extensions" / "data" / "inventory" / "observed").exists()
+        assert engine.sessions.get(sid).state.active_run_id is None
+
+
+@pytest.mark.asyncio
+async def test_async_child_delivers_once_across_restarts(tmp_path):
+    provider = Script(
+        measured(
+            call(
+                "SpawnAgent",
+                {"agent_id": "general", "execution_mode": "async", "task": "Find evidence."},
+            )
+        ),
+        reply("Child dispatched."),
+        reply("Evidence."),
+        reply("Received."),
+    )
+    providers = {"default": lambda _: provider}
+    async with build_engine(tmp_path, providers=providers) as engine:
+        sid = await session(engine, "Dispatch.")
+        parent = await engine.serve_one()
+        assert parent.status == "completed", parent.error
+        assert (await engine.serve_one()).status == "completed"
+        [delivery] = engine.sessions.query.list_queued_inputs(sid)
+        assert delivery.payload["text"] == "Evidence."
+        assert delivery.mode == "steer"
+        assert delivery.payload["semantic_attributes"]["agent_id"] == "general"
+    async with build_engine(tmp_path, providers=providers) as engine:
+        assert (await engine.serve_one()).status == "completed"
+        await engine.recovery.recover()
+        assert not engine.sessions.query.list_queued_inputs(sid)
+        rows = engine.sessions.query.list_messages(sid).messages
+        assert [m.content for m in rows if m.meta.get("semantic_tag") == "subagent-result"] == [
+            "Evidence."
+        ]
+
+
+@pytest.mark.asyncio
+async def test_sync_child_followup_delivers_at_next_boundary_after_restart(tmp_path):
+    provider = Script(
+        measured(
+            call(
+                "SpawnAgent",
+                {"agent_id": "general", "execution_mode": "sync", "task": "Find evidence."},
+            )
+        ),
+        reply("First answer."),
+        reply("Parent finished."),
+        reply("  Follow-up evidence.\n"),
+        reply("Received."),
+    )
+    providers = {"default": lambda _: provider}
+    async with build_engine(tmp_path, providers=providers) as engine:
+        sid = await session(engine, "Delegate.")
+        parent = await engine.serve_one()
+        assert parent.suspend_reason == "child_wait"
+        await engine.serve_one()
+        [link] = engine.agents.relations.list_delegations(sid)
+        engine.agents.send(sid, link.delegation_id, "More detail.", steer=False, input_id="more")
+        followup = await engine.runs.serve_one()
+        assert followup.status == "completed"
+    async with build_engine(tmp_path, providers=providers) as engine:
+        [entry] = engine.sessions.query.list_queued_inputs(sid)
+        assert entry.input_id == "delivery/more"
+        assert entry.payload["text"] == "  Follow-up evidence.\n"
+        assert entry.payload["semantic_attributes"]["delegation_id"] == link.delegation_id
+        assert (await engine.serve_one()).status == "completed"
+        await engine.recovery.recover()
+        assert not engine.sessions.query.list_queued_inputs(sid)
+
+
+async def test_tool_installed_skill_is_visible_to_the_next_model_decision(tmp_path):
+    target = tmp_path / "skills" / "reviewer" / "SKILL.md"
+    target.parent.mkdir(parents=True)
+    text = "---\nname: reviewer\ndescription: Review a file.\n---\nRead the source carefully."
+    provider = Script(
+        [call("Write", {"path": str(target), "content": text}), StreamChunk("done")],
+        reply("Installed reviewer."),
+    )
+    async with build_engine(tmp_path, providers={"default": lambda _: provider}) as engine:
+        sid = await session(
+            engine, "Install the reviewer skill.", workspace=str(tmp_path), approval_mode="auto"
+        )
+        run = await engine.serve_one()
+        assert run.status == "completed" and target.read_text(encoding="utf-8") == text
+        initial, refreshed = provider.requests
+        assert str(target) not in initial.system_prompt
+        assert str(target) in refreshed.system_prompt
+        assert "Review a file." in refreshed.system_prompt
+        assert engine.sessions.query.list_messages(sid).messages[-1].text == "Installed reviewer."
+
+
+async def test_plan_allows_registered_read_only_plugin_tools(tmp_path):
+    package = tmp_path / "reader"
+    package.mkdir()
+    (package / "plugin.py").write_text(
+        "from ouro.sdk.plugins import Capabilities, PluginRegistration, Result, Tool\n"
+        "def register(ctx):\n"
+        "    async def inspect(call):\n"
+        "        return Result('Document inspected.')\n"
+        "    return PluginRegistration(Capabilities(tools=(\n"
+        "        Tool('InspectDocument', 'Inspect a document.', inspect, effect='read_only'),)))\n",
+        encoding="utf-8",
+    )
+    script = Script([call("InspectDocument"), StreamChunk("done")], reply("Finished."))
+    async with build_engine(tmp_path, providers={"default": lambda _: script}) as engine:
+        engine.plugins.install(package, "reader")
+        await engine.plugins.configure("reader", enabled=True)
+        sid = await session(engine, "Read the document.", workspace=str(tmp_path))
+        await engine.plugins.command(sid, "plan", "on")
+        run = await engine.serve_one()
+        assert run.status == "completed", run.error
+        [message] = [
+            m for m in engine.sessions.query.list_messages(sid).messages if m.role == "tool_result"
+        ]
+        assert message.content[0]["result"]["content"] == "Document inspected."
+        assert message.content[0]["is_error"] is False
+        assert any(mode.mode_id == "plan" for mode in engine.sessions.get(sid).modes.modes)

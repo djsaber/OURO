@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 import asyncio
 import json
 import subprocess
@@ -10,7 +8,7 @@ import pytest
 from rich.control import Control
 from rich.segment import Segment
 from textual import events
-from textual._compositor import LayoutUpdate
+from textual._compositor import Compositor, LayoutUpdate
 from textual._xterm_parser import XTermParser
 from textual.app import App
 from textual.geometry import Offset, Region, Size
@@ -25,7 +23,7 @@ async def test_terminal_negotiates_atomic_frames_and_restores_cursor_before_publ
 ):
     from textual.drivers.windows_driver import WindowsDriver
 
-    from ouro.tui.windows_driver import OuroWindowsDriver
+    from ouro.tui.terminal.driver import terminal_driver
 
     writes = []
 
@@ -36,20 +34,22 @@ async def test_terminal_negotiates_atomic_frames_and_restores_cursor_before_publ
     monkeypatch.setattr(WindowsDriver, "start_application_mode", start)
     monkeypatch.setattr(WindowsDriver, "stop_application_mode", lambda _: None)
     monkeypatch.setattr(WindowsDriver, "write", lambda _, data: writes.append(data))
-    app = App(driver_class=OuroWindowsDriver)
+    app = App(driver_class=terminal_driver(WindowsDriver))
     async with app.run_test(headless=False, size=(120, 40)) as pilot:
         assert "\x1b[?2026$p" in writes
         parser = XTermParser()
         for message in parser.feed(f"\x1b[?2026;{mode}$y"):
             app.post_message(message)
         await pilot.pause()
-        assert app._sync_available is bool(mode)
         app.cursor_position = Offset(9, 32)
         update = LayoutUpdate(
             [[Strip([Segment("\x1b[38;2;70;80;90m⣿" * 1200)])]], Region(0, 0, 120, 1)
         )
         writes.clear()
-        app._display(app.screen, update)
+        with monkeypatch.context() as frame:
+            frame.setattr(Compositor, "render_update", lambda *args, **kwargs: update)
+            app.screen.refresh()
+            await app.screen.wait_for_refresh()
         assert len(writes) == 1
         sequence = "".join(writes)
         restore = Control.move_to(9, 32).segment.text
@@ -64,12 +64,12 @@ async def test_terminal_negotiates_atomic_frames_and_restores_cursor_before_publ
 async def test_driver_drains_standalone_controls_and_pending_output_on_close(monkeypatch):
     from textual.drivers.windows_driver import WindowsDriver
 
-    from ouro.tui.windows_driver import OuroWindowsDriver
+    from ouro.tui.terminal.driver import terminal_driver
 
     writes = []
     monkeypatch.setattr(WindowsDriver, "write", lambda _, data: writes.append(data))
     monkeypatch.setattr(WindowsDriver, "close", lambda _: writes.append("closed"))
-    driver = OuroWindowsDriver(App())
+    driver = terminal_driver(WindowsDriver)(App())
     driver.write("\a")
     await asyncio.sleep(0)
     assert writes == ["\a"]
@@ -81,7 +81,7 @@ async def test_driver_drains_standalone_controls_and_pending_output_on_close(mon
 
 
 def test_redirected_console_output_preserves_the_borrowed_stream(tmp_path):
-    from ouro.tui.windows_console import ConsoleOutput
+    from ouro.tui.terminal.driver import ConsoleOutput
 
     path = tmp_path / "terminal.txt"
     with path.open("w", encoding="utf-8") as stream:
@@ -98,17 +98,17 @@ def test_redirected_console_output_preserves_the_borrowed_stream(tmp_path):
 def test_failed_or_incomplete_native_frame_is_reported(monkeypatch, tmp_path, succeeds):
     import ctypes
 
-    from ouro.tui import windows_console
+    from ouro.tui.terminal import driver
 
-    monkeypatch.setattr(windows_console, "_GET_CONSOLE_MODE", lambda *_: True)
+    monkeypatch.setattr(driver, "_GET_CONSOLE_MODE", lambda *_: True)
 
     def native_write(*_):
         ctypes.set_last_error(5)
         return succeeds
 
-    monkeypatch.setattr(windows_console, "_WRITE_CONSOLE", native_write)
+    monkeypatch.setattr(driver, "_WRITE_CONSOLE", native_write)
     with (tmp_path / "output").open("w") as stream:
-        output = windows_console.ConsoleOutput(stream)
+        output = driver.ConsoleOutput(stream)
         assert output.write("") == 0
         with pytest.raises(OSError):
             output.write("汉字🙂⣿")

@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import json
 
+from ouro.bootstrap import build_configuration
 from ouro.cli.main import main
 from ouro.config import CompactionConfigManager
-from ouro.local_configuration import build_local_configuration
 
 
 def test_config_compaction_command_persists_and_displays_model_options(
@@ -84,7 +84,7 @@ def test_config_compaction_runtime_endpoint_preserves_request_settings(
     assert model.provider_id is None
     assert model.endpoint_id is None
     assert model.temperature == 0.2
-    assert model.reasoning.mode == "enabled"
+    assert model.reasoning is not None and model.reasoning.mode == "enabled"
     assert "provider_id" not in payload["compaction"]["model"]
     assert payload["compaction"]["model"]["reasoning"]["mode"] == "enabled"
 
@@ -161,7 +161,7 @@ def test_config_compaction_default_model_requires_a_selected_system_endpoint(
     assert code != 0
     assert "system default endpoint is not configured" in capsys.readouterr().err
 
-    build_local_configuration(tmp_path).add_provider(
+    build_configuration(tmp_path).models.add_provider(
         display_name="Primary", provider_type="openai", make_default=True
     )
     code = main(["config", "compaction", "--home", str(tmp_path), "--default-model"])

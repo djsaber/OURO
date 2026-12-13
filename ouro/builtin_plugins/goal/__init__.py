@@ -1,3 +1,1 @@
-from .definition import GOAL_PLUGIN
-
-__all__ = ["GOAL_PLUGIN"]
+"""Built-in Python capabilities loaded by the engine."""

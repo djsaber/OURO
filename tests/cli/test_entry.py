@@ -5,7 +5,7 @@ import pytest
 from ouro import __version__
 from ouro.cli.main import main
 from ouro.cli.parser import build_parser
-from ouro.tui.startup import TerminalStartup
+from ouro.tui.terminal.startup import TerminalStartup
 
 
 def test_default_command_starts_tui_with_host_options(monkeypatch, tmp_path) -> None:
@@ -32,8 +32,6 @@ def test_default_command_starts_tui_with_host_options(monkeypatch, tmp_path) -> 
     assert captured == {
         "home": str(tmp_path),
         "system_prompt": None,
-        "session_backend": None,
-        "task_backend": None,
         "approval_mode": "auto",
         "interaction_mode": "unattended",
         "resume_session_id": "ses_saved",

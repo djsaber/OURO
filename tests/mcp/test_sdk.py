@@ -9,8 +9,7 @@ import pytest
 from mcp import types
 from mcp.shared.exceptions import McpError
 
-from ouro.core.content import AudioContent, ImageContent, TextContent
-from ouro.core.tools import ToolInvocation
+from ouro.kernel.content import AudioContent, ImageContent, TextContent
 from ouro.mcp import (
     MCPDisconnectedError,
     MCPProtocolError,
@@ -20,6 +19,7 @@ from ouro.mcp import (
 )
 from ouro.mcp.sdk import SDKMCPClientSession, _remote_result
 from ouro.mcp.tool_adapter import mcp_tool_result
+from ouro.tools.base import ToolInvocation
 
 
 def test_mcp_content_preserves_order_and_media_without_stringifying_pixels():
@@ -64,8 +64,8 @@ async def test_sdk_tool_call_classifies_response_by_protocol_code(code, message,
 
 @pytest.mark.asyncio
 async def test_sse_adapter_owns_liveness_and_reports_reader_disconnect(monkeypatch) -> None:
-    read_writer, read_stream = anyio.create_memory_object_stream(1)
-    write_stream, write_reader = anyio.create_memory_object_stream(1)
+    read_writer, read_stream = anyio.create_memory_object_stream[object](1)
+    write_stream, write_reader = anyio.create_memory_object_stream[object](1)
     observed_clients: list[object] = []
     observed_timeouts: list[float] = []
 

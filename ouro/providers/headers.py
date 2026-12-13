@@ -12,8 +12,8 @@ from ouro.config.provider_headers import (
     configured_provider_headers,
     validate_header_value,
 )
-from ouro.core.errors import ConfigError
-from ouro.core.request_context import ProviderRequestContext
+from ouro.kernel.errors import ConfigError
+from ouro.kernel.request_context import ProviderRequestContext
 
 
 class ProviderHeaderResolver:

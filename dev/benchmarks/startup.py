@@ -1,7 +1,5 @@
 """Measure fresh-process imports and a ready headless TUI without user data or network."""
 
-from __future__ import annotations
-
 import argparse
 import json
 import platform
@@ -20,37 +18,21 @@ from time import perf_counter
 started = perf_counter()
 import ouro.cli.main
 from ouro.tui.app import OuroTuiApp
-from ouro.tui.composer.input import Composer
-from ouro.local_application import LocalApplication
+from ouro.tui.workspace.composer.input import Composer
+from ouro.server.client import EngineClient
 imported = perf_counter()
 phases = {}
-build_application = LocalApplication.build
-start_application = LocalApplication.start
-
-def build(*args, **kwargs):
-    began = perf_counter()
-    try:
-        return build_application(*args, **kwargs)
-    finally:
-        phases["application_build_ms"] = (perf_counter() - began) * 1000
-
-async def start(self):
-    began = perf_counter()
-    try:
-        return await start_application(self)
-    finally:
-        phases["application_start_ms"] = (perf_counter() - began) * 1000
-
-LocalApplication.build = staticmethod(build)
-LocalApplication.start = start
 
 async def sample():
     with tempfile.TemporaryDirectory(prefix="ouro-startup-") as home:
         began = perf_counter()
-        app = OuroTuiApp(home=home, session_backend="files", task_backend="files")
+        client = await EngineClient.connect(Path(home), idle_timeout=0.2)
+        connected = perf_counter()
+        phases["engine_connect_ms"] = (connected - began) * 1000
+        app = OuroTuiApp(home=home, client=client)
         constructed = perf_counter()
-        phases["app_construct_ms"] = (constructed - began) * 1000
-        bootstrap = app._controller.start
+        phases["app_construct_ms"] = (constructed - connected) * 1000
+        bootstrap = app.client.start
 
         async def measured_bootstrap():
             began = perf_counter()
@@ -59,8 +41,8 @@ async def sample():
             finally:
                 phases["bootstrap_ms"] = (perf_counter() - began) * 1000
 
-        app._controller.start = measured_bootstrap
-        async with app.run_test(size=(120, 40)):
+        app.client.start = measured_bootstrap
+        async with client, app.run_test(size=(120, 40)):
             await app.workers.wait_for_complete(
                 [worker for worker in app.workers if worker.name == "tui-start"]
             )
@@ -69,6 +51,9 @@ async def sample():
             interactive = perf_counter()
             await app.screen.wait_for_refresh()
             ready = perf_counter()
+        async with asyncio.timeout(10):
+            while (Path(home) / "engine.json").exists():
+                await asyncio.sleep(0.025)
     return {
         "source_root": str(Path(ouro.__file__).resolve().parent.parent),
         **phases,

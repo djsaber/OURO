@@ -1,8 +1,6 @@
 """Model-facing Goal instructions, status projections, and stop reports."""
 
-from __future__ import annotations
-
-from .state import GoalRecord
+from .record import GoalRecord
 
 GET_GOAL_DESCRIPTION = (
     "Get the current goal's objective, status, report, timestamps, token budget and usage. "

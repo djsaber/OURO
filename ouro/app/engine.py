@@ -1,0 +1,311 @@
+"""In-process entry point for session, execution and configuration use cases."""
+
+import asyncio
+import logging
+from collections.abc import AsyncGenerator, Awaitable, Callable
+from contextlib import AsyncExitStack, closing, suppress
+from time import monotonic
+from typing import Any, Self
+
+from ouro.app.agents import PendingInteraction
+from ouro.app.agents.recovery import Recovery
+from ouro.app.context.inspection import inspect_request
+from ouro.app.execution.engine import RunEngine
+from ouro.app.plugins import Plugins
+from ouro.app.sessions import Sessions
+from ouro.app.settings import Settings
+from ouro.app.tasks import Tasks
+from ouro.kernel.errors import ConflictError, MissingRecordError, TreeMembershipChanged
+from ouro.kernel.run import RunRecord
+from ouro.kernel.session import SessionCatalogIssue, SessionListQuery, SessionTreeQuery, TrashedTree
+from ouro.kernel.usage import UsageQuery, UsageReport
+from ouro.kernel.values import DomainEvent, JsonObject
+
+
+class OuroEngine:
+    def __init__(
+        self,
+        sessions: Sessions,
+        runs: RunEngine,
+        plugins: Plugins,
+        recovery: Recovery,
+        tasks: Tasks,
+        settings: Settings,
+        close_resources: Callable[[], Awaitable[None]],
+        start_resources: Callable[[], Awaitable[None]],
+    ) -> None:
+        self.sessions = sessions
+        self.runs = runs
+        self.plugins = plugins
+        self.recovery = recovery
+        self.agents = recovery.agents
+        self.tasks = tasks
+        self.settings = settings
+        self.events = runs.events
+        self.close_resources = close_resources
+        self.start_resources = start_resources
+        self.workers: list[asyncio.Task[None]] = []
+        self.last_work = monotonic()
+        self.closing = False
+        self.observer: asyncio.Task[None] | None = None
+
+    async def __aenter__(self) -> Self:
+        try:
+            await self.start_resources()
+            await self.plugins.host.start()
+            self.plugins.release_disabled(
+                {str(p["name"]) for p in self.plugins.installed() if not p["enabled"]}
+            )
+            self.observer = asyncio.create_task(self.sessions.observe_hooks())
+            await asyncio.sleep(0)
+            await self.recovery.recover()
+            await self.tasks.start()
+            self.runs.recover_queue()
+        except BaseException:
+            await self.close()
+            raise
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        await self.close()
+
+    @property
+    def busy(self) -> bool:
+        return self.runs.scheduler.pending or self.events.running
+
+    def daily_usage(self) -> UsageReport:
+        return self.agents.usage.query_period_usage(UsageQuery(group_by="date"))
+
+    def start_workers(self, concurrency: int = 4) -> None:
+        if self.workers or concurrency < 1 or self.closing:
+            raise ValueError("invalid scheduler startup")
+        self.workers = [asyncio.create_task(self._work()) for _ in range(concurrency)]
+
+    async def _work(self) -> None:
+        while not self.closing:
+            try:
+                await asyncio.create_task(self.serve_one())
+            except asyncio.CancelledError:
+                if self.closing:
+                    raise
+            except Exception:
+                logging.getLogger(__name__).exception("Session execution failed")
+            finally:
+                self.last_work = monotonic()
+
+    async def close(self) -> None:
+        self.closing = True
+        for worker in self.workers:
+            worker.cancel()
+        await asyncio.gather(*self.workers, return_exceptions=True)
+        self.workers.clear()
+        try:
+            try:
+                if self.observer:
+                    self.observer.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await self.observer
+                await self.tasks.close()
+            finally:
+                await self.plugins.host.close()
+        finally:
+            await self.close_resources()
+
+    async def _settle(self, run: RunRecord) -> RunRecord:
+        self.tasks.settle(run)
+        root = self.sessions.get(run.session_id).meta.root_session_id
+        for parent in await self.recovery.reconcile(root):
+            self.tasks.settle(parent)
+        if root != run.session_id:
+            self.agents.changed(root)
+        return run
+
+    async def serve_one(self) -> RunRecord | None:
+        run = await self.runs.serve_one(on_start=self.tasks.settle)
+        return await self._settle(run) if run else None
+
+    async def resolve_interaction(
+        self, root: str, pending: PendingInteraction, answer: JsonObject
+    ) -> RunRecord:
+        link = self.agents.owned(root, pending.delegation_id)
+        if (
+            link.closed
+            or pending.session_id != link.child_session_id
+            or pending.call.status not in {"waiting_user", "waiting_approval"}
+        ):
+            raise ConflictError("interaction is outside the active delegation")
+        run = await self.runs.resume(
+            pending.session_id,
+            pending.run_id,
+            answers={pending.call.tool_call_id: answer},
+            expected_call=pending.call,
+        )
+        return await self._settle(run)
+
+    async def answer_call(
+        self,
+        session_id: str,
+        run_id: str,
+        batch_id: str,
+        call_id: str,
+        attempt: int,
+        answer: JsonObject,
+    ) -> RunRecord:
+        batch = self.sessions.query.get_active_tool_batch(session_id, run_id)
+        call = (
+            next(
+                (
+                    c
+                    for c in batch.calls
+                    if (c.batch_id, c.tool_call_id, c.attempt) == (batch_id, call_id, attempt)
+                ),
+                None,
+            )
+            if batch
+            else None
+        )
+        if call is None or call.status not in {"waiting_user", "waiting_approval"}:
+            raise ConflictError("interaction is no longer pending")
+        return await self._settle(
+            await self.runs.resume(
+                session_id, run_id, answers={call_id: answer}, expected_call=call
+            )
+        )
+
+    def capabilities(self) -> dict[str, Any]:
+        with closing(self.plugins.host.snapshot()) as capabilities:
+            return {
+                "tools": list(capabilities.tools.values()),
+                "compaction_strategies": [
+                    "builtin.llm_summary",
+                    *capabilities.compaction_strategies,
+                ],
+                "spawn_policy": self.agents.config.spawn_policy,
+                "builtin_packages": [p["name"] for p in self.plugins.installed() if p["builtin"]],
+            }
+
+    def run_result(self, sid: str, rid: str) -> dict[str, Any]:
+        sessions = self.sessions
+        run = sessions.query.get_run(sid, rid)
+        result = sessions.query.run_result(sid, rid)
+        final = None
+        if result.message_id:
+            page = sessions.query.list_messages(sid, message_id=result.message_id, limit=1)
+            if page.messages:
+                final = page.messages[0]
+        return {
+            "run": run,
+            "final_text": final.text if final else "",
+            "final_reasoning": final.reasoning_text if final else None,
+            "final_request_id": final.turn_id if final else None,
+            "resource_ids": result.resource_ids,
+            "had_tool_error": result.had_tool_error,
+            "usage": self.agents.usage.query_run_usage(rid),
+        }
+
+    def inspect_context(self, session_id: str, *, content: bool = True) -> dict[str, Any]:
+        value = inspect_request(
+            self.sessions.query, self.sessions.resources, session_id, content=content
+        )
+        status = value["context_status"]
+        if content and status and (mid := status.get("response_message_id")):
+            page = self.sessions.query.list_messages(session_id, message_id=mid, limit=1)
+            if page.messages:
+                value["response"] = page.messages[0]
+        return value
+
+    def _view(self, event: DomainEvent, view: str | None) -> dict[str, Any]:
+        sid = event.session_id
+        conversation = view == "conversation"
+        payload: dict[str, Any] = dict(event.payload)
+        if view == "agents" and event.kind == "snapshot":
+            payload = self.agents.tree_snapshot(sid)
+        elif event.kind == "snapshot":
+            sessions = self.sessions
+            page = sessions.query.list_messages(sid, limit=200 if conversation else 100)
+            payload.update(session=sessions.get(sid), history=page)
+            if conversation:
+                [summary] = sessions.list(SessionListQuery(session_id=sid, archived=None))
+                if isinstance(summary, SessionCatalogIssue):
+                    raise ValueError(summary.catalog_error)
+                ids = {m.run_id for m in page.messages} | {
+                    summary.recent_run_id,
+                    summary.active_run_id,
+                }
+                payload.update(
+                    summary=summary,
+                    context_status=self.inspect_context(sid, content=False)["context_status"],
+                    runs=[sessions.query.get_run(sid, rid) for rid in ids if rid],
+                    inputs=sessions.query.list_queued_inputs(sid),
+                    compactions=sessions.query.list_compactions(sid),
+                )
+        return {"kind": event.kind, "session_id": sid, "run_id": event.run_id, "payload": payload}
+
+    async def observe(
+        self, session_id: str, view: str | None = None
+    ) -> AsyncGenerator[dict[str, Any]]:
+        with self.sessions.observe(session_id, include_deltas=view != "agents") as sub:
+            yield self._view(sub.get_nowait(), view)
+            while True:
+                event = await sub.get()
+                if view == "agents" and event.kind not in {
+                    "snapshot",
+                    "agents",
+                    "state",
+                    "removed",
+                }:
+                    continue
+                if (view == "conversation" and event.kind in {"state", "input", "modes"}) or (
+                    view == "agents" and event.kind in {"state", "agents"}
+                ):
+                    event = sub.current_snapshot()
+                try:
+                    yield self._view(event, view)
+                except MissingRecordError:
+                    return
+
+    async def trash_tree(
+        self, session_id: str, confirmed: tuple[str, ...], *, from_catalog: bool = False
+    ) -> TrashedTree:
+        rows = self.sessions.query.list_sessions(SessionTreeQuery(session_id, from_catalog))
+        members = tuple(row.session_id for row in rows)
+        if members != tuple(sorted(confirmed)):
+            raise TreeMembershipChanged("Session tree changed. Review its current members.")
+        async with asyncio.timeout(10), AsyncExitStack() as locks:
+            active = [(row.session_id, row.active_run_id) for row in rows if row.active_run_id]
+            for sid, rid in active:
+                if rid:
+                    self.events.abort(sid, rid)
+            for sid, rid in active:
+                if rid:
+                    await self.abort(sid, rid, "Session moved to trash")
+            for sid in members:
+                channel = locks.enter_context(self.events.session(sid))
+                await locks.enter_async_context(channel.lock)
+            result = self.sessions.ledger.trash_tree(
+                session_id, confirmed, from_catalog=from_catalog
+            )
+            for sid in members:
+                self.runs.scheduler.discard(sid)
+                with self.events.session(sid) as channel:
+                    channel.publish("removed", {"trash_id": result.trash_id})
+            return result
+
+    async def continue_session(self, session_id: str) -> RunRecord:
+        epoch = self.sessions.get(session_id).state.history_epoch
+        with self.events.session(session_id) as activity:
+            if activity.lock.locked():
+                raise ConflictError("Session already has an active execution")
+            run = await self.runs.run_next(
+                session_id, continuation_epoch=epoch, on_start=self.tasks.settle
+            )
+        assert run is not None
+        return await self._settle(run)
+
+    async def resume(
+        self, session_id: str, run_id: str, answers: dict[str, JsonObject] | None = None
+    ) -> RunRecord:
+        return await self._settle(await self.runs.resume(session_id, run_id, answers=answers))
+
+    async def abort(self, session_id: str, run_id: str, reason: str | None = None) -> RunRecord:
+        return await self._settle(await self.runs.abort(session_id, run_id, reason))

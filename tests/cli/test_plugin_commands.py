@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 import json
+import os
 import sqlite3
 import sys
 from contextlib import closing
@@ -8,13 +10,14 @@ from pathlib import Path
 
 import pytest
 
-from ouro.billing import LocalUsageLedger
+from ouro.bootstrap import build_engine
 from ouro.cli.main import main
 from ouro.config import ProviderConfigManager
-from ouro.core.adapter import RuntimeAdapter
-from ouro.core.billing import UsageFilter
-from ouro.core.provider import ModelMetadata
+from ouro.kernel.usage import UsageSelection
 from ouro.providers import FauxProvider
+from ouro.serialization.provider import ModelMetadata, RuntimeAdapter
+from ouro.server.discovery import Endpoint, publish
+from ouro.server.http import EngineServer
 
 
 @pytest.mark.parametrize("exit_code", [0, 9])
@@ -22,7 +25,7 @@ def test_maintenance_cli_uses_private_directory_and_reports_command_status(
     tmp_path, capsys, exit_code
 ):
     plugin_id = "dev.ouro.removed"
-    private = tmp_path / "plugins/data" / plugin_id
+    private = tmp_path / "extensions/data" / plugin_id
     private.mkdir(parents=True)
     result = main(
         [
@@ -46,12 +49,12 @@ def test_maintenance_cli_uses_private_directory_and_reports_command_status(
 
 def test_purge_cli_removes_orphan_private_data_and_preserves_other_facts(tmp_path, capsys):
     plugin = "dev.ouro.removed"
-    private = tmp_path / "plugins/data" / plugin
+    private = tmp_path / "extensions/data" / plugin
     private.mkdir(parents=True)
     (private / "owned.txt").write_text("private", encoding="utf-8")
     preserved = [
         tmp_path / "artifacts/report.txt",
-        tmp_path / "plugins/data/dev.ouro.other/owned.txt",
+        tmp_path / "extensions/data/dev.ouro.other/owned.txt",
     ]
     for path in preserved:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -69,18 +72,20 @@ def test_purge_cli_removes_orphan_private_data_and_preserves_other_facts(tmp_pat
 
 
 def test_package_validation_does_not_open_unrelated_usage_database(tmp_path, capsys):
-    ledger = LocalUsageLedger(tmp_path)
-    ledger.initialize()
-    with closing(sqlite3.connect(ledger.path)) as connection:
-        connection.execute("PRAGMA user_version=1")
-    original = ledger.path.read_bytes()
-    source = Path(__file__).parents[2] / "examples/plugins/model-review"
+    database = tmp_path / "ouro.db"
+    with closing(sqlite3.connect(database)) as connection:
+        connection.execute("PRAGMA user_version=88")
+    original = database.read_bytes()
+    source = Path(__file__).parents[2] / "examples/plugins/inprocess-command"
     assert main(["plugin", "validate", str(source), "--home", str(tmp_path), "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["valid"] is True
-    assert ledger.path.read_bytes() == original
+    assert database.read_bytes() == original
+    assert not (tmp_path / "engine.json").exists()
 
 
-def test_model_command_cli_uses_configured_route_and_closes_provider(tmp_path, capsys, monkeypatch):
+async def test_model_command_cli_uses_configured_route_and_closes_provider(
+    tmp_path, capsys, monkeypatch
+):
     configs = ProviderConfigManager(tmp_path)
     provider_id = configs.create_provider(
         display_name="Test",
@@ -111,46 +116,40 @@ def test_model_command_cli_uses_configured_route_and_closes_provider(tmp_path, c
         )
 
     monkeypatch.setattr(
-        "ouro.local_application._authenticated_adapter_builder",
+        "ouro.bootstrap.authenticated_adapter_builder",
         lambda *args, provider_binder=None: build,
     )
     source = Path(__file__).parents[2] / "examples/plugins/model-review"
     args = ["--home", str(tmp_path), "--json"]
     plugin = "dev.ouro.examples.model_review"
-    assert main(["plugin", "install", str(source), *args]) == 0
-    capsys.readouterr()
-    assert main(["plugin", "enable", plugin, *args]) == 0
-    capsys.readouterr()
-    assert not opened
-    assert (
-        main(["plugin", "run-command", f"{plugin}:model-review", "default Review this", *args]) == 0
-    )
-    result = json.loads(capsys.readouterr().out)
-    assert result["output"] == "Hello from OURO."
+    async with build_engine(tmp_path) as engine, EngineServer(engine) as server:
+        publish(
+            tmp_path / "engine.json",
+            Endpoint(os.getpid(), "127.0.0.1", server.port, server.token, ""),
+        )
+        for command in (["install", str(source)], ["enable", plugin]):
+            assert await asyncio.to_thread(main, ["plugin", *command, *args]) == 0
+            capsys.readouterr()
+        assert not opened
+        assert (
+            await asyncio.to_thread(
+                main,
+                ["plugin", "run-command", f"{plugin}:model-review", "default Review this", *args],
+            )
+            == 0
+        )
+        assert json.loads(capsys.readouterr().out)["output"] == "Hello from OURO."
+        selection = UsageSelection(matches={"plugin": (plugin,)})
+        [row] = engine.agents.usage.list_entries(selection, 10, None).rows
+        assert row.entry.endpoint_id == endpoint_id and row.entry.run_id is None
+        assert row.entry.session_id is None and row.entry.input_tokens == 1
     assert len(opened) == 1 and opened == closed
-    (entry,) = LocalUsageLedger(tmp_path).list_entries(UsageFilter(plugin_ids={plugin})).entries
-    assert entry.endpoint_id == endpoint_id and entry.run_id is None
 
 
 def test_plugin_cli_full_lifecycle_without_model_provider(tmp_path, capsys) -> None:
     source = tmp_path / "plugin"
-    manifest_dir = source / ".ouro-plugin"
-    manifest_dir.mkdir(parents=True)
-    manifest = {
-        "schema_version": 3,
-        "plugin_id": "dev.ouro.cli",
-        "name": "CLI plugin",
-        "version": "1.0.0",
-        "namespace": "cli_plugin",
-        "engines": {"ouro": ">=0.4.0", "plugin_api": "^8.0.0"},
-        "runtime": {"kind": "python-inprocess", "entrypoint": "cli_plugin:create_plugin"},
-        "contributes": {"commands": [{"id": "hello", "description": "Say hello."}]},
-        "permissions": [],
-        "configuration": {"schema": "./configuration.schema.json", "version": 1},
-        "dependencies": {"plugins": []},
-        "metadata": {},
-    }
-    (manifest_dir / "plugin.json").write_text(json.dumps(manifest), encoding="utf-8")
+    source.mkdir()
+    (source / "pyproject.toml").write_text('[project]\nname = "dev.ouro.cli"\n')
     (source / "configuration.schema.json").write_text(
         json.dumps(
             {
@@ -161,20 +160,8 @@ def test_plugin_cli_full_lifecycle_without_model_provider(tmp_path, capsys) -> N
         ),
         encoding="utf-8",
     )
-    (source / "cli_plugin.py").write_text(
-        """from ouro.sdk.plugins.v8 import CommandContribution, ContributionSet
-class Plugin:
-    async def prepare(self):
-        async def hello(call): return 'hello ' + call.argument
-        return ContributionSet(commands=[CommandContribution(
-            id='hello', description='Say hello.', handler=hello,
-        )])
-    async def start(self): print('plugin-start-noise')
-    async def stop(self, reason, deadline): print('plugin-stop-noise')
-def create_plugin(context): return Plugin()
-""",
-        encoding="utf-8",
-    )
+    example = Path(__file__).parents[2] / "examples/plugins/inprocess-command/plugin.py"
+    (source / "plugin.py").write_bytes(example.read_bytes())
     home = tmp_path / "home"
 
     assert main(["plugin", "validate", str(source), "--home", str(home), "--json"]) == 0
@@ -184,19 +171,25 @@ def create_plugin(context): return Plugin()
     assert installed["status"] == "disabled"
 
     assert main(["plugin", "list", "--home", str(home), "--json"]) == 0
-    listed = json.loads(capsys.readouterr().out)[0]
+    listed = next(p for p in json.loads(capsys.readouterr().out) if not p["builtin"])
     assert listed["plugin_id"] == "dev.ouro.cli"
-    assert listed["plugin_class"] == "user"
+    assert not listed["builtin"]
     assert "scope" not in listed
     assert main(["plugin", "show", "dev.ouro.cli", "--home", str(home), "--json"]) == 0
     detail = json.loads(capsys.readouterr().out)
-    assert detail["runtime_kind"] == "python-inprocess"
+    assert not detail["enabled"]
     assert "trust" not in detail
     assert main(["plugin", "enable", "dev.ouro.cli", "--home", str(home), "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["status"] == "active"
 
     assert main(["plugin", "commands", "--home", str(home), "--json"]) == 0
-    assert json.loads(capsys.readouterr().out)[0]["command_id"] == "dev.ouro.cli:hello"
+    assert "dev.ouro.cli:hello" in {c["command_id"] for c in json.loads(capsys.readouterr().out)}
+    from ouro.server.client import EngineClient
+
+    async def new_session():
+        async with await EngineClient.connect(home) as client:
+            return (await client.request("POST", "/v1/sessions"))["meta"]["session_id"]
+
     assert (
         main(
             [
@@ -204,6 +197,8 @@ def create_plugin(context): return Plugin()
                 "run-command",
                 "dev.ouro.cli:hello",
                 "world",
+                "--session",
+                asyncio.run(new_session()),
                 "--home",
                 str(home),
                 "--json",
@@ -211,7 +206,7 @@ def create_plugin(context): return Plugin()
         )
         == 0
     )
-    assert json.loads(capsys.readouterr().out)["output"] == "hello world"
+    assert json.loads(capsys.readouterr().out)["output"] == "Hello, world!"
 
     assert (
         main(
@@ -235,7 +230,7 @@ def create_plugin(context): return Plugin()
     assert main(["plugin", "disable", "dev.ouro.cli", "--home", str(home), "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["status"] == "disabled"
     assert main(["plugin", "remove", "dev.ouro.cli", "--home", str(home), "--json"]) == 0
-    assert json.loads(capsys.readouterr().out)["action"] == "remove"
+    assert json.loads(capsys.readouterr().out)["removed"] is True
     assert main(["plugin", "gc", "--home", str(home), "--json"]) == 0
     assert "removed" in json.loads(capsys.readouterr().out)
 
@@ -255,20 +250,18 @@ def test_plugin_cli_has_no_workspace_install_scope(tmp_path) -> None:
         )
 
 
-def test_plugin_cli_strict_state_error_is_typed_and_does_not_quarantine(tmp_path, capsys) -> None:
-    plugin_root = tmp_path / "home" / "plugins"
-    plugin_root.mkdir(parents=True)
-    state = plugin_root / "state.json"
-    state.write_text(json.dumps({"schema_version": 1, "plugins": {}}), encoding="utf-8")
-
-    code = main(["plugin", "list", "--home", str(tmp_path / "home"), "--json"])
-
-    payload = json.loads(capsys.readouterr().out)
-    assert code == 7
-    assert payload["status"] == "failed"
-    assert payload["error_type"] == "PluginStateFormatError"
-    assert state.exists()
-    assert not list(plugin_root.glob("state.invalid-*.json"))
+def test_inspecting_unreadable_package_settings_preserves_the_index(tmp_path, capsys):
+    home = tmp_path / "home"
+    root = home / "extensions"
+    root.mkdir(parents=True)
+    index = root / "settings.json"
+    index.write_text("corrupt package index")
+    assert main(["plugin", "list", "--home", str(home), "--json"]) == 7
+    report = json.loads(capsys.readouterr().out)
+    assert report["status"] == "failed" and report["error_type"] == "PluginStateFormatError"
+    assert index.read_text() == "corrupt package index"
+    assert not list(root.glob("settings.invalid-*.json"))
+    assert not (home / "engine.json").exists()
 
 
 def test_plugin_cli_reports_validation_and_compatibility(tmp_path, capsys) -> None:
@@ -305,17 +298,33 @@ def test_plugin_cli_scaffold_and_explicit_reload_flow(tmp_path, capsys) -> None:
     assert main(scaffold) == 0
     created = json.loads(capsys.readouterr().out)
     assert created["plugin_id"] == "dev.ouro.starter"
-    assert created["runtime_kind"] == "python-inprocess"
-    assert ".ouro-plugin/plugin.json" in created["files"]
+    assert (source / "plugin.py").is_file() and (source / "pyproject.toml").is_file()
     assert main(["plugin", "validate", str(source), "--home", str(home), "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["valid"] is True
     assert main(["plugin", "install", str(source), "--home", str(home), "--json"]) == 0
-    first_digest = json.loads(capsys.readouterr().out)["package_digest"]
+    assert not json.loads(capsys.readouterr().out)["enabled"]
     assert main(["plugin", "enable", "dev.ouro.starter", "--home", str(home), "--json"]) == 0
-    capsys.readouterr()
+    assert json.loads(capsys.readouterr().out)["status"] == "active"
+    assert main(["plugin", "show", "dev.ouro.starter", "--home", str(home), "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["display_name"] == "Starter plugin"
+    assert (
+        main(
+            [
+                "plugin",
+                "run-command",
+                "dev.ouro.starter:hello",
+                "world",
+                "--home",
+                str(home),
+                "--json",
+            ]
+        )
+        == 0
+    )
+    assert json.loads(capsys.readouterr().out)["output"] == "Hello, world!"
 
-    module = source / "starter_plugin.py"
-    module.write_text(module.read_text(encoding="utf-8") + "\n# local reload\n", encoding="utf-8")
+    project = source / "pyproject.toml"
+    project.write_text(project.read_text("utf-8").replace("0.1.0", "2.0.0"), encoding="utf-8")
     assert (
         main(
             [
@@ -331,9 +340,8 @@ def test_plugin_cli_scaffold_and_explicit_reload_flow(tmp_path, capsys) -> None:
         == 0
     )
     reloaded = json.loads(capsys.readouterr().out)
-    assert reloaded["action"] == "reload"
     assert reloaded["status"] == "active"
-    assert reloaded["package_digest"] != first_digest
+    assert reloaded["version"] == "2.0.0"
 
 
 def test_plugin_compatibility_report_categorizes_each_outcome(tmp_path, capsys) -> None:
@@ -368,5 +376,5 @@ def test_plugin_compatibility_report_categorizes_each_outcome(tmp_path, capsys) 
     }
     targets = [item.get("ouro_target") for item in report["items"]]
     skill = next(item for item in report["items"] if item["kind"] == "skill")
-    assert skill["identity"] == "skills/review" and "contributes.skills" in skill["ouro_target"]
-    assert any(target and "stdio worker or MCP" in target for target in targets)
+    assert skill["identity"] == "skills/review" and "Capabilities.skills" in skill["ouro_target"]
+    assert any(target and "Capabilities.mcp" in target for target in targets)

@@ -1,6 +1,4 @@
-"""Shared TUI test fixtures built outside the single-adapter faux default."""
-
-from __future__ import annotations
+"""Shared terminal interaction helpers."""
 
 import asyncio
 from collections.abc import Callable, Iterable
@@ -10,24 +8,95 @@ from threading import Event
 
 from rich.text import Text
 from textual.app import App
+from textual.content import Content
 from textual.geometry import Size
-from textual.widgets import Input, OptionList
+from textual.widget import Widget
+from textual.widgets import Input, OptionList, Static
 from textual.worker import Worker
 
-from ouro.application.contracts.models import AvailableModel
-from ouro.application.models.catalog import close_runtime_adapters
-from ouro.application.runtime.environment import RuntimeEnvironment
-from ouro.application.runtime.service import RuntimeService
-from ouro.core.adapter import RuntimeAdapter
-from ouro.core.errors import ConfigError
-from ouro.core.provider import ModelMetadata
-from ouro.local_application import LocalApplication
-from ouro.providers import FauxProvider
-from ouro.sessions.backends.files.store import LocalSessionStore
-from ouro.tools import ToolRegistry
-from ouro.tui.composer.popup import CommandPopup
-from ouro.tui.conversation.history import ConversationHistory
-from ouro.tui.menus.choice import ChoiceScreen
+from ouro.tui.app import OuroTuiApp
+from ouro.tui.ui.menu import ChoiceScreen
+from ouro.tui.workspace.composer.input import Composer
+from ouro.tui.workspace.composer.popup import CommandPopup
+from ouro.tui.workspace.composer.surface import WelcomePanel
+from ouro.tui.workspace.conversation.history import ConversationHistory
+from ouro.tui.workspace.interactions.bar import InteractionBar
+
+
+class StreamInput:
+    def __init__(self):
+        self.chunks = asyncio.Queue()
+
+    async def stream(self, request):
+        while True:
+            chunk = await self.chunks.get()
+            yield chunk
+            if chunk.kind == "done":
+                return
+
+
+def seed_history(home, title, messages, *, workspace=None):
+    from ouro.adapters.sqlite import SQLiteStore
+    from ouro.kernel.run import RunRecord
+    from ouro.kernel.session import SessionMeta, SessionUiMeta
+
+    with SQLiteStore(home) as store:
+        session = store.ledger.create_session(
+            SessionMeta(workspace=str(workspace or home)), SessionUiMeta(title)
+        )
+        sid = session.meta.session_id
+        if messages:
+            run = store.ledger.start_run(
+                sid, RunRecord(sid, 0), consumed_input_ids=(), messages=messages
+            )
+            store.ledger.finish_run(sid, run.transition("completed"))
+        return sid
+
+
+def seed_child(home, *, workspace=None, namespace="default"):
+    from ouro.adapters.sqlite import SQLiteStore
+    from ouro.kernel.delegation import DelegationRecord
+    from ouro.kernel.run import RunRecord
+    from ouro.kernel.session import SessionMeta, SessionUiMeta
+
+    with SQLiteStore(home) as store:
+        root = store.ledger.create_session(
+            SessionMeta(workspace=workspace), SessionUiMeta("Picker root")
+        ).meta.session_id
+        run = store.ledger.start_run(root, RunRecord(root, 0), consumed_input_ids=(), messages=())
+        child_id = "ses_picker_child"
+        link = store.delegations.create_delegation(
+            DelegationRecord(
+                root,
+                root,
+                run.run_id,
+                "picker",
+                "Read the notes",
+                {"agent_id": "reader", "name": "Reader", "description": "Read the notes"},
+                child_session_id=child_id,
+            )
+        )
+        store.ledger.create_session(
+            SessionMeta(
+                child_id,
+                "subagent",
+                root,
+                root,
+                link.delegation_id,
+                workspace=workspace,
+                namespace=namespace,
+            ),
+            SessionUiMeta("Picker child"),
+        )
+        store.ledger.finish_run(root, run.transition("completed"))
+        return root, child_id
+
+
+async def run_conversation(client, text, **metadata):
+    sid = (await client.request("POST", "/v1/sessions", **metadata))["meta"]["session_id"]
+    receipt = await client.request("POST", f"/v1/sessions/{sid}/inputs", payload={"text": text})
+    await client.follow_input(sid, receipt["input_id"])
+    return sid
 
 
 def surface_state(app: App) -> str:
@@ -35,8 +104,9 @@ def surface_state(app: App) -> str:
 
     workers = [(worker.name, worker.group, worker.state.name) for worker in app.workers]
     focused = app.focused
-    projection = getattr(app, "_projection", None)
-    observation = getattr(app, "_observation_subscription", None)
+    session = getattr(getattr(app, "state", None), "session", None)
+    projection = getattr(session, "projection", None)
+    observation = getattr(session, "observation", None)
     activity = getattr(projection, "activity", None)
     pending = [item.tool_call_id for item in getattr(projection, "pending_interactions", ())]
     bound = getattr(focused, "_interaction", None)
@@ -91,6 +161,18 @@ async def wait_for_events(*events: asyncio.Event, pilot, description: str) -> No
         ) from None
 
 
+def current_menu(app: App) -> ChoiceScreen:
+    screen = app.screen
+    assert isinstance(screen, ChoiceScreen)
+    return screen
+
+
+def visible_label(widget: Widget) -> str:
+    rendered = widget.render()
+    assert isinstance(rendered, (Text, Content)), type(rendered)
+    return rendered.plain
+
+
 async def wait_for_screen(
     app: App,
     screen_type: type[ChoiceScreen],
@@ -115,7 +197,7 @@ async def wait_for_screen(
                     and len(screen.query("#choice-filter")) == 1
                 ):
                     await screen.wait_for_refresh()
-                    if app.screen is screen and screen.page_title == title:
+                    if screen.page_title == title and app.screen is screen:
                         return
                 await asyncio.sleep(0.01)
     except TimeoutError:
@@ -186,23 +268,27 @@ async def wait_for_observed_status(pilot, *, status: str) -> None:
     """
 
     app = pilot.app
-    subscription = app._observation_subscription
+    subscription = app.state.session.observation
     assert subscription is not None
 
-    session = await app._controller.session_view(subscription.session_id)
+    session = next(
+        item
+        for item in await app.client.sessions.list_sessions(include_subagents=True)
+        if item.session_id == subscription.session_id
+    )
     history = app.query_one(ConversationHistory)
 
     def applied() -> bool:
-        projection = app._projection
+        projection = app.state.session.projection
         return (
             projection is not None
             and projection.session_id == subscription.session_id
-            and app._observation_subscription is subscription
+            and app.state.session.observation is subscription
             and projection.activity.status == status
-            and subscription.applied_position.message_sequence >= session.message_count
+            and projection.message_sequence >= session.message_count
             and any(
                 entry.run is not None
-                and entry.run_id == session.last_run_id
+                and entry.run_id == session.recent_run_id
                 and entry.run.status == status
                 for entry in history.entries
             )
@@ -281,7 +367,7 @@ async def choose_menu(
         identity = next(
             choice.value
             for choice in menu._choices
-            if not choice.disabled and menu._matches_filter(choice, label.casefold())
+            if not choice.disabled and menu._list.matches(choice, label.casefold())
         )
     if identity is not None:
         options = menu.query_one(OptionList)
@@ -297,7 +383,12 @@ async def choose_menu(
 def command_popup_text(popup: CommandPopup) -> Text:
     """Inspect logical menu rows through the same per-line renderer as the screen."""
     rows = (
-        Text.assemble(*((segment.text, segment.style) for segment in popup._content.render_line(y)))
+        Text.assemble(
+            *(
+                (segment.text, segment.style) if segment.style is not None else segment.text
+                for segment in popup._content.render_line(y)
+            )
+        )
         for y in range(popup._content.row_count)
     )
     return Text("\n").join(rows)
@@ -320,88 +411,123 @@ async def run_ready_app(app, **options):
         yield pilot
 
 
-class StaticRouteCatalog:
-    """Protocol-compliant catalog over fixed faux routes for interface tests."""
-
-    def __init__(
-        self,
-        adapters: dict[str, RuntimeAdapter],
-        *,
-        default_key: str,
-    ) -> None:
-        self._adapters = adapters
-        self._default_key = default_key
-        self._models = {
-            key: AvailableModel(
-                key=key,
-                provider_id=adapter.model.provider_id,
-                endpoint_id=adapter.model.endpoint_id or adapter.model.model_id,
-                model_id=adapter.model.model_id,
-                context_window=adapter.model.context_window,
-                max_output_tokens=adapter.model.max_output_tokens,
-                reasoning=adapter.model.reasoning,
-            )
-            for key, adapter in adapters.items()
-        }
-
-    def list_models(self) -> list[AvailableModel]:
-        return sorted(self._models.values(), key=lambda item: item.key)
-
-    def default_model(self) -> AvailableModel:
-        return self._models[self._default_key]
-
-    def resolve(self, selector: str) -> AvailableModel:
-        normalized = selector.strip()
-        if normalized not in self._models:
-            raise ConfigError(f"model not found: {selector}")
-        return self._models[normalized]
-
-    def adapter_for(self, selector: str) -> RuntimeAdapter:
-        return self._adapters[self.resolve(selector).key]
-
-    async def close(self) -> None:
-        await close_runtime_adapters(tuple(self._adapters.values()))
-
-
-def two_route_application(
-    tmp_path: Path,
+async def _wait_for_active_session(
+    app: OuroTuiApp,
+    pilot,
+    session_id: str,
     *,
-    provider_id: str = "faux",
-    default_endpoint_id: str = "default",
-    recent_endpoint_id: str = "recent",
-) -> LocalApplication:
-    """One faux runtime exposing a default and a separately selectable route."""
+    timeout: float = 5.0,
+) -> None:
+    deadline = asyncio.get_running_loop().time() + timeout
+    while (
+        app.client.selection.session_id != session_id
+        or app.state.session.projection is None
+        or app.state.session.projection.session_id != session_id
+        or app.query_one(Composer).disabled
+    ):
+        if asyncio.get_running_loop().time() >= deadline:
+            raise AssertionError(f"Timed out waiting for active Session {session_id}")
+        await asyncio.sleep(0.01)
+    await pilot._wait_for_screen()
 
-    default_adapter = RuntimeAdapter(
-        FauxProvider(),
-        ModelMetadata(
-            model_id="default-model",
-            provider_id=provider_id,
-            endpoint_id=default_endpoint_id,
-        ),
+
+async def _wait_for_tool_approval(
+    app: OuroTuiApp,
+    pilot,
+    *,
+    tool_call_id: str,
+    pending_count: int | None = None,
+) -> InteractionBar:
+    panel = app.query_one(InteractionBar)
+
+    def ready() -> bool:
+        projection = app.state.session.projection
+        pending = app.state.interaction.pending
+        return (
+            pending is not None
+            and pending.kind == "approval"
+            and pending.tool_call_id == tool_call_id
+            and (
+                pending_count is None
+                or (
+                    projection is not None and len(projection.pending_interactions) == pending_count
+                )
+            )
+            and panel._interaction == pending
+            and panel.display
+            and not panel.disabled
+            and panel.has_focus
+        )
+
+    await wait_until(ready, pilot, description=f"interactive approval for {tool_call_id}")
+    await app.screen.wait_for_refresh()
+    return panel
+
+
+async def _wait_for_welcome_render(
+    app: OuroTuiApp,
+    pilot,
+    *,
+    contains: str,
+    timeout: float = 15.0,
+) -> WelcomePanel:
+    def ready() -> bool:
+        matches = list(app.query(WelcomePanel))
+        welcome = matches[0] if matches else None
+        return (
+            welcome is not None
+            and welcome.has_class("welcome-page")
+            and welcome.page.region.width > 0
+            and contains in _welcome_plain_text(welcome)
+        )
+
+    await wait_until(ready, pilot, description=f"welcome content: {contains}", timeout=timeout)
+    return app.query_one(WelcomePanel)
+
+
+def _welcome_plain_text(welcome: WelcomePanel) -> str:
+    return "\n".join(getattr(widget.render(), "plain", "") for widget in welcome.query(Static))
+
+
+def _write_skill_plugin(source: Path) -> None:
+    skill_dir = source / "skills" / "calendar"
+    skill_dir.mkdir(parents=True)
+    (source / "pyproject.toml").write_text(
+        '[project]\nname = "dev.ouro.tui_skill"\nversion = "1.0.0"\n'
+        '[tool.ouro]\ndisplay-name = "TUI Skill"\n',
+        encoding="utf-8",
     )
-    recent_adapter = RuntimeAdapter(
-        FauxProvider(),
-        ModelMetadata(
-            model_id="recent-model",
-            provider_id=provider_id,
-            endpoint_id=recent_endpoint_id,
-        ),
+    (source / "plugin.py").write_text(
+        "from ouro.sdk.plugins import Capabilities, PluginRegistration, Skill\n"
+        "def register(context):\n"
+        "    path = context.package_dir / 'skills' / 'calendar'\n"
+        "    skill = Skill('calendar', 'Manage calendars.', str(path))\n"
+        "    return PluginRegistration(Capabilities(skills=(skill,)))\n",
+        encoding="utf-8",
     )
-    store = LocalSessionStore(tmp_path)
-    store.initialize()
-    runtime = RuntimeService(
-        store=store,
-        adapter=default_adapter,
-        model_catalog=StaticRouteCatalog(
+    (skill_dir / "SKILL.md").write_text(
+        "---\nname: calendar\ndescription: Manage calendars.\n---\n\nUse calendars.\n",
+        encoding="utf-8",
+    )
+
+
+async def attachment_history(home, prompt, name):
+    from contextlib import nullcontext
+    from io import BytesIO
+
+    from ouro.adapters.sqlite import SQLiteStore
+    from ouro.app.sessions.attachments import InputFiles
+    from ouro.kernel.session import QueuedInput
+
+    sid = seed_history(home, "Attachments", ())
+    with SQLiteStore(home) as store:
+        ref = store.resources.put(sid, BytesIO(b"notes"), name=name, media_type="text/plain")
+        item = QueuedInput(
             {
-                f"{provider_id}/{default_endpoint_id}": default_adapter,
-                f"{provider_id}/{recent_endpoint_id}": recent_adapter,
-            },
-            default_key=f"{provider_id}/{default_endpoint_id}",
-        ),
-        tools=ToolRegistry(),
-        default_workspace=tmp_path,
-        environment=RuntimeEnvironment.local(tmp_path),
-    )
-    return LocalApplication.from_runtime(runtime)
+                "text": prompt,
+                "resource_ids": [ref.resource_id],
+                "attachments": [{"kind": "upload", "resource_id": ref.resource_id, "name": name}],
+            }
+        )
+        messages = await InputFiles(store.resources, nullcontext).messages(sid, [item])
+    return tuple(messages)

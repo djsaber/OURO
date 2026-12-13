@@ -1,18 +1,23 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncGenerator
+from contextlib import aclosing
 from pathlib import Path
 
-from ouro.mcp.configuration import MCPConfigStore
+from ouro.kernel.values import JsonObject
+from ouro.mcp.configuration import MCPConfigStore, MCPServerConfigUpdate, mcp_config_to_public_dict
 from ouro.mcp.manager import MCPManager
 from ouro.mcp.models import MCPServerConfig, MCPServerRecord
 from ouro.tools import ToolRegistry
 
 
 class MCPRuntimeResource:
-    """Adapt MCPManager to RuntimeSupervisor's process-resource lifecycle."""
+    """Own the configured MCP connections for the lifetime of the engine."""
 
-    def __init__(self, manager: MCPManager) -> None:
+    def __init__(self, manager: MCPManager, config: MCPConfigStore | None = None) -> None:
+        self.edit_lock = asyncio.Lock()
+        self.config = config
         self.manager = manager
         self._startup_server_ids: tuple[str, ...] = ()
 
@@ -23,8 +28,9 @@ class MCPRuntimeResource:
         registry: ToolRegistry,
     ) -> MCPRuntimeResource:
         manager = MCPManager(registry=registry)
-        manager.configure_many(MCPConfigStore(root).snapshot().servers)
-        return cls(manager)
+        config = MCPConfigStore(root)
+        manager.configure_many(config.snapshot().servers)
+        return cls(manager, config)
 
     async def __aenter__(self) -> MCPRuntimeResource:
         await self.start()
@@ -91,3 +97,67 @@ class MCPRuntimeResource:
             for record in self.manager.list()
             if record.config.enabled and record.config.auto_start
         )
+
+    @staticmethod
+    def _status(record: MCPServerRecord) -> JsonObject:
+        return {
+            "server_id": record.config.server_id,
+            "name": record.config.name,
+            "transport": record.config.transport,
+            "status": record.status,
+            "tool_count": len(record.tool_names),
+            "error": record.error,
+        }
+
+    def statuses(self) -> list[JsonObject]:
+        return [self._status(record) for record in self.records]
+
+    async def status_changes(self) -> AsyncGenerator[list[JsonObject]]:
+        async with aclosing(self.manager.server_changes()) as changes:
+            async for _ in changes:
+                yield self.statuses()
+
+    async def control(self, server_id: str, action: str) -> JsonObject:
+        operations = {
+            "start": self.start_server,
+            "stop": self.stop_server,
+            "restart": self.restart_server,
+            "refresh": self.refresh_server_tools,
+        }
+        if action not in operations:
+            raise ValueError("Unknown MCP action")
+        return self._status(await operations[action](server_id))
+
+    async def save(
+        self, server_id: str | None, update: JsonObject, *, by_name: bool = False
+    ) -> JsonObject:
+        if self.config is None:
+            raise ValueError("MCP configuration is unavailable")
+        change = MCPServerConfigUpdate.model_validate(update)
+        async with self.edit_lock:
+            previous, saved = await asyncio.to_thread(
+                self.config.update_with_previous, server_id, change, by_name=by_name
+            )
+            try:
+                await self.reconcile_config(saved)
+            except Exception:
+                restored = await asyncio.to_thread(self.config.restore_update, previous, saved)
+                if restored is not None:
+                    await self.reconcile_config(restored)
+                raise
+            return mcp_config_to_public_dict(saved) | {"server_id": saved.server_id}
+
+    async def remove(self, server_id: str, *, by_name: bool = False) -> None:
+        if self.config is None:
+            raise ValueError("MCP configuration is unavailable")
+        async with self.edit_lock:
+            if by_name:
+                server_id = self.config.require_name(server_id).server_id
+            if any(row.config.server_id == server_id for row in self.records):
+                await self.manager.remove(server_id)
+            try:
+                await asyncio.to_thread(self.config.remove, server_id)
+            except Exception:
+                if current := self.config.get(server_id):
+                    await self.reconcile_config(current)
+                raise

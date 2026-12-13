@@ -1,7 +1,5 @@
 """Measure directory reads and popup paint latency without taking over the terminal."""
 
-from __future__ import annotations
-
 import argparse
 import asyncio
 import json
@@ -13,10 +11,10 @@ from time import perf_counter
 
 from textual.app import App
 
-from ouro.tui.commands import TuiCommand
-from ouro.tui.composer.attachment_picker import AttachmentPicker
-from ouro.tui.composer.popup import CommandPopup
-from ouro.tui.theme import DEFAULT_TUI_THEME
+from ouro.tui.terminal.theme import DEFAULT_TUI_THEME
+from ouro.tui.workspace.composer.attachment_picker import AttachmentPicker
+from ouro.tui.workspace.composer.catalog import TuiCommand
+from ouro.tui.workspace.composer.popup import CommandPopup
 
 
 class MenuApp(App):

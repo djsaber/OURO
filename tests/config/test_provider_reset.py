@@ -2,7 +2,7 @@ import pytest
 
 from ouro.config import ProviderConfigManager
 from ouro.config.provider_templates import get_provider_template
-from ouro.core.errors import ConfigError
+from ouro.kernel.errors import ConfigError
 
 
 def test_reset_restores_codex_settings_and_routes_with_stable_identities(tmp_path):

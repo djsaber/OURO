@@ -5,11 +5,12 @@ import json
 import pytest
 from pydantic import ValidationError
 
-from ouro.application.configuration.views import provider_view
 from ouro.auth.contracts import AuthError, CredentialRecord
+from ouro.bootstrap import build_configuration
 from ouro.config import provider_models
 from ouro.config.credentials import CredentialRef, CredentialResolver
 from ouro.config.endpoints import ProviderEndpointConfig
+from ouro.config.presentation import provider_view
 from ouro.config.provider_models import (
     ProviderConnectionSpec,
     ProviderRuntimeOptions,
@@ -20,9 +21,8 @@ from ouro.config.provider_templates import ProviderTemplate, get_provider_templa
 from ouro.config.providers.codec import provider_config_from_mapping, provider_config_to_public_dict
 from ouro.config.providers.manager import ProviderConfigManager
 from ouro.config.providers.template_store import SCHEMA_VERSION, ProviderTemplateStore
-from ouro.core.base import new_id
-from ouro.core.errors import ConfigError, CredentialError
-from ouro.local_configuration import build_local_configuration
+from ouro.kernel.errors import ConfigError, CredentialError
+from ouro.kernel.values import new_id
 from ouro.providers.factory import build_runtime_adapter
 
 
@@ -339,8 +339,8 @@ def test_ad_hoc_managed_auth_is_rejected(tmp_path):
 def test_facade_creates_and_replaces_managed_config_without_resolving_credentials(
     tmp_path, fixture_product
 ):
-    facade = build_local_configuration(tmp_path)
-    first = facade.add_provider(
+    facade = build_configuration(tmp_path)
+    first = facade.models.add_provider(
         display_name="Subscription",
         provider_type="custom",
         protocol="openai-chat-completions",
@@ -349,17 +349,17 @@ def test_facade_creates_and_replaces_managed_config_without_resolving_credential
     assert first.providers[0].auth_driver == "browser-fixture"
     provider_id = first.changed_provider_id
     assert provider_id is not None
-    previous = facade.provider(provider_id).credential.reference
-    facade.update_provider(provider_id, timeout=42)
-    assert facade.provider(provider_id).credential.reference == previous
-    facade.replace_provider(
+    previous = facade.models.provider(provider_id).credential.reference
+    facade.models.update_provider(provider_id, timeout=42)
+    assert facade.models.provider(provider_id).credential.reference == previous
+    facade.models.replace_provider(
         provider_id,
         display_name="Subscription",
         provider_type="custom",
         protocol="openai-chat-completions",
         auth_driver="browser-fixture",
     )
-    assert facade.provider(provider_id).credential.reference != previous
+    assert facade.models.provider(provider_id).credential.reference != previous
 
 
 def subscription_template(**overrides) -> ProviderTemplate:

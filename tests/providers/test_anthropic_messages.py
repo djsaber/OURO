@@ -7,22 +7,22 @@ import pytest
 
 from ouro import __version__
 from ouro.config import get_provider_template
-from ouro.core.messages import (
-    ImageContent,
-    MessageRecord,
-    ProviderContinuationArtifact,
-    TextContent,
-    ToolResultReference,
-)
-from ouro.core.provider import ModelMetadata, Usage
-from ouro.core.reasoning import ReasoningCapability, ReasoningRequest
-from ouro.core.tools import ToolCallRequest
+from ouro.kernel.content import ImageContent, TextContent
+from ouro.kernel.reasoning import ReasoningCapability, ReasoningRequest
 from ouro.providers import AnthropicMessagesProvider
 from ouro.providers.anthropic_messages.codec import (
     content_blocks_from_response,
     messages_to_anthropic_messages,
 )
+from ouro.providers.http_provider import HTTPConnection
 from ouro.providers.reasoning import ReasoningPayloadEncoder
+from ouro.serialization.messages import (
+    ModelMessage,
+    ProviderContinuationArtifact,
+    ToolCallRequest,
+    ToolResultReference,
+)
+from ouro.serialization.provider import ModelMetadata, Usage
 
 
 class FakeTransport:
@@ -62,7 +62,7 @@ def test_complete_tool_blocks_distinguish_missing_input_from_json_values():
 
 
 def test_native_replay_requires_complete_response_content():
-    message = MessageRecord.text(session_id="test", role="assistant", text="answer")
+    message = ModelMessage.text(role="assistant", text="answer")
     message.provider_continuation = ProviderContinuationArtifact(
         provider_id="test",
         protocol="anthropic-messages",
@@ -83,8 +83,7 @@ def test_legacy_tool_continuation_replays_committed_arguments_and_signed_content
     thinking = {"type": "thinking", "thinking": "check", "signature": "sig"}
     old_call = {"type": "tool_use", "id": "old", "name": "Read", "input": []}
     dropped = {"type": "tool_use", "id": "", "name": "Read", "input": {}}
-    message = MessageRecord(
-        session_id="test",
+    message = ModelMessage(
         role="assistant",
         tool_calls=[ToolCallRequest(id="old", name="Read", arguments={})],
         provider_continuation=ProviderContinuationArtifact(
@@ -145,7 +144,9 @@ async def test_messages_tool_support_stays_fixed_while_consuming_a_stream() -> N
             },
         ]
     )
-    provider = AnthropicMessagesProvider(base_url="https://example.test", transport=transport)
+    provider = AnthropicMessagesProvider(
+        HTTPConnection(base_url="https://example.test"), transport=transport
+    )
     model = ModelMetadata(
         model_id="test", provider_id="test", max_output_tokens=64, supports_tools=False
     )
@@ -159,7 +160,9 @@ async def test_messages_tool_support_stays_fixed_while_consuming_a_stream() -> N
 
 async def test_messages_requires_output_limit_before_transport() -> None:
     transport = FakeTransport({})
-    provider = AnthropicMessagesProvider(base_url="https://example.test", transport=transport)
+    provider = AnthropicMessagesProvider(
+        HTTPConnection(base_url="https://example.test"), transport=transport
+    )
     events = [
         event
         async for event in provider.stream(
@@ -168,6 +171,7 @@ async def test_messages_requires_output_limit_before_transport() -> None:
     ]
     assert len(events) == 1
     assert events[0].type == "error"
+    assert events[0].error is not None
     assert "requires an explicit max_output_tokens" in events[0].error
     assert transport.requests == []
 
@@ -209,7 +213,9 @@ async def test_invalid_tool_json_reaches_core_with_completion_and_usage(argument
             {"type": "message_stop"},
         ]
     )
-    provider = AnthropicMessagesProvider(base_url="https://example.test", transport=transport)
+    provider = AnthropicMessagesProvider(
+        HTTPConnection(base_url="https://example.test"), transport=transport
+    )
     events = [
         event
         async for event in provider.stream(
@@ -221,6 +227,7 @@ async def test_invalid_tool_json_reaches_core_with_completion_and_usage(argument
     if arguments:
         assert not any(event.type == "continuation" for event in events)
     assert events[-1].type == "done"
+    assert events[-1].usage is not None and events[-1].completion is not None
     assert events[-1].usage.output_tokens == 7
     assert events[-1].completion.finish_reason == "tool_call"
     assert [event.tool_call_delta.arguments_delta for event in events if event.tool_call_delta] == [
@@ -266,7 +273,9 @@ async def test_anthropic_terminal_facts_survive_empty_or_hidden_output(
             }
         )
     )
-    provider = AnthropicMessagesProvider(base_url="https://example.test", transport=transport)
+    provider = AnthropicMessagesProvider(
+        HTTPConnection(base_url="https://example.test"), transport=transport
+    )
     events = [
         event
         async for event in provider.stream(
@@ -281,7 +290,9 @@ async def test_anthropic_terminal_facts_survive_empty_or_hidden_output(
     ]
     assert [event.type for event in events] == (["continuation", "done"] if thinking else ["done"])
     if thinking:
+        assert events[0].continuation is not None
         assert events[0].continuation.blocks == ({"content": content},)
+    assert events[-1].completion is not None and events[-1].usage is not None
     assert events[-1].completion.finish_reason == normalized_reason
     assert events[-1].completion.provider_finish_reason == reason
     assert events[-1].completion.has_reasoning is thinking
@@ -291,7 +302,7 @@ async def test_anthropic_terminal_facts_survive_empty_or_hidden_output(
 
 async def test_anthropic_empty_stream_without_terminal_is_an_interruption() -> None:
     provider = AnthropicMessagesProvider(
-        base_url="https://example.test", transport=FakeStreamingTransport([])
+        HTTPConnection(base_url="https://example.test"), transport=FakeStreamingTransport([])
     )
     events = [
         event
@@ -334,14 +345,12 @@ async def test_anthropic_provider_maps_messages_tools_and_response_blocks() -> N
     )
     reasoning = get_provider_template("anthropic").endpoint().reasoning
     provider = AnthropicMessagesProvider(
-        base_url="https://api.example.test",
+        HTTPConnection(base_url="https://api.example.test"),
         api_key="secret",
         transport=transport,
         reasoning_encoder=ReasoningPayloadEncoder(reasoning.profile),
     )
-    assistant = MessageRecord.text(
-        session_id="ses_1", role="assistant", text="I'll inspect it."
-    ).model_copy(
+    assistant = ModelMessage.text(role="assistant", text="I'll inspect it.").model_copy(
         update={
             "tool_calls": [
                 ToolCallRequest(
@@ -352,9 +361,7 @@ async def test_anthropic_provider_maps_messages_tools_and_response_blocks() -> N
             ]
         }
     )
-    tool_result = MessageRecord.text(
-        session_id="ses_1", role="tool_result", text="contents"
-    ).model_copy(
+    tool_result = ModelMessage.text(role="tool_result", text="contents").model_copy(
         update={
             "tool_result": ToolResultReference(
                 tool_call_id="call_1",
@@ -362,8 +369,7 @@ async def test_anthropic_provider_maps_messages_tools_and_response_blocks() -> N
             )
         }
     )
-    user = MessageRecord(
-        session_id="ses_1",
+    user = ModelMessage(
         role="user",
         content=[
             TextContent(text="Read this image too."),
@@ -386,8 +392,7 @@ async def test_anthropic_provider_maps_messages_tools_and_response_blocks() -> N
             model=model,
             system_prompt="Be precise.",
             messages=[
-                MessageRecord.text(
-                    session_id="ses_1",
+                ModelMessage.text(
                     role="system",
                     text="Workspace policy.",
                     semantic_tag="system-reminder",
@@ -528,8 +533,7 @@ async def test_anthropic_provider_streams_text_tool_deltas_and_usage() -> None:
         ]
     )
     provider = AnthropicMessagesProvider(
-        base_url="https://api.example.test",
-        transport=transport,
+        HTTPConnection(base_url="https://api.example.test"), transport=transport
     )
 
     events = [
@@ -541,7 +545,7 @@ async def test_anthropic_provider_streams_text_tool_deltas_and_usage() -> None:
                 provider_id="anthropic",
                 reasoning=ReasoningCapability(),
             ),
-            messages=[MessageRecord.text(session_id="ses_1", role="user", text="hello")],
+            messages=[ModelMessage.text(role="user", text="hello")],
         )
     ]
 
@@ -608,7 +612,9 @@ async def test_anthropic_stream_merges_reported_counters_before_computing_total(
             {"type": "message_stop"},
         ]
     )
-    provider = AnthropicMessagesProvider(base_url="https://example.test", transport=transport)
+    provider = AnthropicMessagesProvider(
+        HTTPConnection(base_url="https://example.test"), transport=transport
+    )
 
     events = [
         event
@@ -637,7 +643,9 @@ async def test_anthropic_leaves_unreported_usage_unknown(streaming: bool) -> Non
             {"content": [{"type": "text", "text": "hello"}], "stop_reason": "end_turn"}
         )
     )
-    provider = AnthropicMessagesProvider(base_url="https://example.test", transport=transport)
+    provider = AnthropicMessagesProvider(
+        HTTPConnection(base_url="https://example.test"), transport=transport
+    )
 
     events = [
         event
@@ -676,8 +684,7 @@ async def test_anthropic_stream_rejects_tool_input_without_a_started_tool_block(
         ]
     )
     provider = AnthropicMessagesProvider(
-        base_url="https://api.example.test",
-        transport=transport,
+        HTTPConnection(base_url="https://api.example.test"), transport=transport
     )
 
     events = [
@@ -686,7 +693,7 @@ async def test_anthropic_stream_rejects_tool_input_without_a_started_tool_block(
             model=ModelMetadata(
                 max_output_tokens=1024, model_id="claude-test", provider_id="anthropic"
             ),
-            messages=[MessageRecord.text(session_id="ses_1", role="user", text="read")],
+            messages=[ModelMessage.text(role="user", text="read")],
         )
     ]
 
@@ -763,8 +770,7 @@ async def test_anthropic_stream_preserves_signed_thinking_for_same_route_only() 
     )
     reasoning = get_provider_template("anthropic").endpoint("claude-opus-5-5").reasoning
     provider = AnthropicMessagesProvider(
-        base_url="https://api.example.test",
-        provider_id="anthropic",
+        HTTPConnection(base_url="https://api.example.test", provider_id="anthropic"),
         transport=transport,
         reasoning_encoder=ReasoningPayloadEncoder(reasoning.profile),
     )
@@ -780,7 +786,7 @@ async def test_anthropic_stream_preserves_signed_thinking_for_same_route_only() 
         event
         async for event in provider.stream(
             model=model,
-            messages=[MessageRecord.text(session_id="ses_1", role="user", text="think")],
+            messages=[ModelMessage.text(role="user", text="think")],
         )
     ]
 
@@ -808,7 +814,7 @@ async def test_anthropic_stream_preserves_signed_thinking_for_same_route_only() 
         {"type": "message", "content": [{"type": "text", "text": "ok"}]}
     )
     provider.transport = replay_transport
-    matching = MessageRecord.text(session_id="ses_1", role="assistant", text="checking").model_copy(
+    matching = ModelMessage.text(role="assistant", text="checking").model_copy(
         update={
             "reasoning_content": "check",
             "provider_continuation": continuation,
@@ -847,11 +853,9 @@ async def test_anthropic_stream_preserves_signed_thinking_for_same_route_only() 
 async def test_anthropic_provider_rejects_unsupported_image_without_request() -> None:
     transport = FakeTransport({})
     provider = AnthropicMessagesProvider(
-        base_url="https://api.example.test",
-        transport=transport,
+        HTTPConnection(base_url="https://api.example.test"), transport=transport
     )
-    message = MessageRecord(
-        session_id="ses_1",
+    message = ModelMessage(
         role="user",
         content=[ImageContent(uri="https://example.test/image.png")],
     )

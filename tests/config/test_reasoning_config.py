@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import pytest
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 
 from ouro.config import (
     EndpointReasoningConfig,
@@ -14,9 +14,9 @@ from ouro.config import (
     reasoning_summary_preset,
 )
 from ouro.config.provider_models import validate_reasoning_protocol_compatibility
-from ouro.core.provider import ModelMetadata
-from ouro.core.reasoning import ReasoningCapability, ReasoningRequest, resolve_reasoning
+from ouro.kernel.reasoning import ReasoningCapability, ReasoningRequest, resolve_reasoning
 from ouro.providers.reasoning import ReasoningPayloadEncoder
+from ouro.serialization.provider import ModelMetadata
 
 
 @pytest.mark.parametrize("path", [(), ("capability",), ("profile",)])
@@ -26,8 +26,9 @@ def test_reasoning_contract_rejects_undeclared_fields(path):
     target["undeclared_field"] = None
     with pytest.raises(ValidationError) as error:
         EndpointReasoningConfig.model_validate(raw)
+    error_code = "unexpected_keyword_argument" if path == ("capability",) else "extra_forbidden"
     assert [(item["loc"], item["type"]) for item in error.value.errors()] == [
-        ((*path, "undeclared_field"), "extra_forbidden")
+        ((*path, "undeclared_field"), error_code)
     ]
 
 
@@ -38,7 +39,7 @@ def test_reasoning_text_field_is_independent_of_generation_controls(field):
         endpoint.reasoning = endpoint.reasoning.with_effort_preset(preset)
         assert endpoint.reasoning_text_field == field
     endpoint.reasoning = endpoint.reasoning.with_summary_preset("none")
-    payload = {}
+    payload: dict[str, object] = {}
     ReasoningPayloadEncoder(endpoint.reasoning.profile).apply(
         payload, ModelMetadata(provider_id="p", model_id="m")
     )
@@ -176,6 +177,7 @@ def test_reasoning_encoder_owns_exact_native_payload_variant() -> None:
         "thinking": {"type": "enabled", "explanation": "verbose"},
         "native_effort": "m",
     }
+    assert reasoning.profile is not None
     assert reasoning.profile.effort["max"]["thinking"] == {"type": "enabled"}
     with pytest.raises(ValueError, match="reasoning-owned fields: thinking"):
         ReasoningPayloadEncoder(reasoning.profile).apply({"thinking": {}}, model)
@@ -245,7 +247,7 @@ def test_always_on_preset_declares_no_level_or_toggle_parameters() -> None:
     reasoning = reasoning_effort_preset("always-on")
     model = ModelMetadata(provider_id="fixture", model_id="model", reasoning=reasoning.capability)
     assert model.reasoning_resolution.effective == ReasoningRequest(mode="enabled")
-    payload = {}
+    payload: dict[str, object] = {}
     ReasoningPayloadEncoder(reasoning.profile).apply(payload, model)
     assert payload == {}
     with pytest.raises(ValueError, match="always on"):
@@ -263,6 +265,7 @@ def test_effort_and_summary_presets_are_independent(effort: str, summary: str) -
     expected = reasoning_summary_preset(summary)
     assert summary_only.capability == expected.capability
     if expected.profile is not None:
+        assert summary_only.profile is not None
         assert summary_only.profile.effort == {}
         assert summary_only.profile.summary == expected.profile.summary
     else:
@@ -272,7 +275,7 @@ def test_effort_and_summary_presets_are_independent(effort: str, summary: str) -
 
 def test_serialized_reasoning_only_contains_request_controls() -> None:
     reasoning = reasoning_effort_preset("openai-chat-completions-effort")
-    assert set(reasoning.capability.model_dump()) == {
+    assert set(TypeAdapter(ReasoningCapability).dump_python(reasoning.capability)) == {
         "activation",
         "supported_efforts",
         "supported_summaries",
@@ -320,15 +323,17 @@ def test_responses_summary_request_is_explicit_and_applies_to_provider_default()
     assert requested.profile.effort["high"] == {"reasoning": {"effort": "high"}}
     assert requested.profile.effort["disabled"] == {"reasoning": {"effort": "none"}}
     summary_only = reasoning_summary_preset("openai-responses")
+    assert summary_only.profile is not None
     assert summary_only.profile.effort == {}
     assert resolve_reasoning(summary_only.capability).effective.summary == "auto"
-    payload = {}
+    payload: dict[str, object] = {}
     ReasoningPayloadEncoder(summary_only.profile).apply(
         payload,
         ModelMetadata(model_id="summary", provider_id="custom", reasoning=summary_only.capability),
     )
     assert payload == {"reasoning": {"summary": "auto"}}
     combined = summary_only.with_effort_preset("openai-responses-effort")
+    assert combined.profile is not None and native.profile is not None
     assert combined == native.with_summary_preset("openai-responses")
     assert combined.profile.effort == native.profile.effort
     assert combined.profile.summary == summary_only.profile.summary

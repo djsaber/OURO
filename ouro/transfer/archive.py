@@ -4,6 +4,8 @@ import os
 import re
 import stat
 import zlib
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from tempfile import NamedTemporaryFile
@@ -12,8 +14,8 @@ from zipfile import ZIP_DEFLATED, BadZipFile, ZipFile, ZipInfo
 
 from pydantic import ConfigDict, ValidationError, field_validator
 
-from ouro.core.base import OuroModel
-from ouro.core.errors import OuroError
+from ouro.kernel.errors import OuroError
+from ouro.serialization import OuroModel
 
 DataKind = Literal[
     "providers",
@@ -186,14 +188,20 @@ def write_archive(path: Path, data: DataArchive, *, replace: bool) -> None:
         if name.casefold() in names:
             raise DataTransferError("archive contains case-insensitive path collisions")
         names.add(name.casefold())
+    with archive_output(path, replace=replace) as temporary:
+        with ZipFile(temporary, "w", compression=ZIP_DEFLATED) as archive:
+            for name, content in sorted(entries.items()):
+                archive.writestr(name, content)
+
+
+@contextmanager
+def archive_output(path: Path, *, replace: bool) -> Iterator[Path]:
     temporary: Path | None = None
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         with NamedTemporaryFile(dir=path.parent, delete=False) as stream:
             temporary = Path(stream.name)
-        with ZipFile(temporary, "w", compression=ZIP_DEFLATED) as archive:
-            for name, content in sorted(entries.items()):
-                archive.writestr(name, content)
+        yield temporary
         if replace:
             temporary.replace(path)
         elif os.name == "nt":

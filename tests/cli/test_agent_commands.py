@@ -2,21 +2,21 @@ from __future__ import annotations
 
 import asyncio
 import json
+from pathlib import Path
+from typing import Any
 
+from ouro.bootstrap import build_configuration, build_engine
 from ouro.cli.main import main
-from ouro.local_application import LocalApplication
-from ouro.local_configuration import build_local_configuration
 
 
-def _json_command(args: list[str], capsys) -> tuple[int, dict[str, object]]:
+def _json_command(args: list[str], capsys) -> tuple[int, dict[str, Any]]:
     code = main(args)
     return code, json.loads(capsys.readouterr().out)
 
 
-async def _host_tree(home: str, root_session_id: str) -> dict[str, object]:
-    async with LocalApplication.build(home) as application:
-        assert application.agents is not None
-        return application.agents.agent_tree_snapshot(root_session_id).model_dump(mode="json")
+async def _host_tree(home: str, root_session_id: str) -> dict[str, Any]:
+    async with build_engine(Path(home)) as engine:
+        return engine.agents.tree_snapshot(root_session_id)
 
 
 def test_agent_definition_cli_default_model_requires_system_route(tmp_path, capsys) -> None:
@@ -42,7 +42,7 @@ def test_agent_definition_cli_default_model_requires_system_route(tmp_path, caps
     assert code != 0
     assert "system default endpoint is not configured" in failed["error"]
 
-    build_local_configuration(tmp_path).add_provider(
+    build_configuration(tmp_path).models.add_provider(
         display_name="Primary", provider_type="openai", make_default=True
     )
     code, created = _json_command(command, capsys)
@@ -62,15 +62,15 @@ def test_agent_definition_cli_crud_and_tool_compatibility_without_provider(
     )
     assert code == 0
     assert listed["status"] == "ok"
-    assert listed["catalog"]["revision"] == 0  # type: ignore[index]
-    assert listed["catalog"]["definitions"][0]["agent_id"] == "general"  # type: ignore[index]
+    assert listed["catalog"]["revision"] == 0
+    assert listed["catalog"]["definitions"][0]["agent_id"] == "general"
 
     code, tools = _json_command(
         ["agent", "definition", "tools", "--home", home, "--json"],
         capsys,
     )
     assert code == 0
-    assert "Read" in {item["name"] for item in tools["tools"]}  # type: ignore[union-attr]
+    assert "Read" in {item["name"] for item in tools["tools"]}
 
     code, created = _json_command(
         [
@@ -94,8 +94,8 @@ def test_agent_definition_cli_crud_and_tool_compatibility_without_provider(
         capsys,
     )
     assert code == 0
-    assert created["catalog"]["revision"] == 1  # type: ignore[index]
-    assert created["catalog"]["effective_from"] == "next_decision"  # type: ignore[index]
+    assert created["catalog"]["revision"] == 1
+    assert created["catalog"]["effective_from"] == "next_decision"
 
     reader_id = created["catalog"]["definitions"][1]["agent_id"]
 
@@ -104,8 +104,8 @@ def test_agent_definition_cli_crud_and_tool_compatibility_without_provider(
         capsys,
     )
     assert code == 0
-    assert shown["definition"]["system_prompt"] == "Read only."  # type: ignore[index]
-    assert shown["definition"]["editable"] is True  # type: ignore[index]
+    assert shown["definition"]["system_prompt"] == "Read only."
+    assert shown["definition"]["editable"] is True
 
     code, updated = _json_command(
         [
@@ -129,7 +129,7 @@ def test_agent_definition_cli_crud_and_tool_compatibility_without_provider(
         capsys,
     )
     assert code == 0
-    assert updated["catalog"]["revision"] == 2  # type: ignore[index]
+    assert updated["catalog"]["revision"] == 2
 
     code, copied = _json_command(
         [
@@ -148,7 +148,7 @@ def test_agent_definition_cli_crud_and_tool_compatibility_without_provider(
         capsys,
     )
     assert code == 0
-    assert copied["catalog"]["revision"] == 3  # type: ignore[index]
+    assert copied["catalog"]["revision"] == 3
 
     code, deleted = _json_command(
         [
@@ -165,7 +165,7 @@ def test_agent_definition_cli_crud_and_tool_compatibility_without_provider(
         capsys,
     )
     assert code == 0
-    assert deleted["catalog"]["revision"] == 4  # type: ignore[index]
+    assert deleted["catalog"]["revision"] == 4
 
     code, rejected = _json_command(
         [
@@ -215,23 +215,23 @@ def test_agent_runtime_cli_uses_application_services_and_stable_dtos(tmp_path, c
     )
     assert code == 0
     child = spawned["agent"]
-    assert child["status"] == "completed"  # type: ignore[index]
-    assert child["revision"] >= 1  # type: ignore[index,operator]
-    delegation_id = str(child["delegation_id"])  # type: ignore[index]
+    assert child["status"] == "completed"
+    assert child["revision"] >= 1
+    delegation_id = str(child["delegation_id"])
 
     code, listed = _json_command(
         ["agent", "list", str(parent["session_id"]), "--home", home, "--json"],
         capsys,
     )
     assert code == 0
-    assert [item["delegation_id"] for item in listed["agents"]] == [delegation_id]  # type: ignore[union-attr]
+    assert [item["delegation_id"] for item in listed["agents"]] == [delegation_id]
 
     code, shown = _json_command(
         ["agent", "show", delegation_id, "--home", home, "--json"],
         capsys,
     )
     assert code == 0
-    assert shown["agent"]["final_text"] == "Hello from OURO."  # type: ignore[index]
+    assert shown["agent"]["final_text"] == "Hello from OURO."
 
     code, followed = _json_command(
         [
@@ -248,15 +248,15 @@ def test_agent_runtime_cli_uses_application_services_and_stable_dtos(tmp_path, c
         capsys,
     )
     assert code == 0
-    assert followed["agent"]["status"] == "completed"  # type: ignore[index]
-    assert followed["agent"]["revision"] > child["revision"]  # type: ignore[index,operator]
+    assert followed["agent"]["status"] == "completed"
+    assert followed["agent"]["revision"] > child["revision"]
 
     code, waited = _json_command(
         ["agent", "wait", delegation_id, "--home", home, "--json"],
         capsys,
     )
     assert code == 0
-    assert waited["wait"]["completed"] is True  # type: ignore[index]
+    assert waited["wait"]["completed"] is True
 
     code, interactions = _json_command(
         [
@@ -277,21 +277,21 @@ def test_agent_runtime_cli_uses_application_services_and_stable_dtos(tmp_path, c
         capsys,
     )
     assert code == 0
-    assert interrupted["agent"]["status"] == "completed"  # type: ignore[index]
+    assert interrupted["agent"]["status"] == "completed"
 
     code, closed = _json_command(
         ["agent", "close", delegation_id, "--home", home, "--json"],
         capsys,
     )
     assert code == 0
-    assert closed["agent"]["control_state"] == "closed"  # type: ignore[index]
+    assert closed["agent"]["control_state"] == "closed"
 
     code, tree = _json_command(
         ["agent", "tree", str(parent["session_id"]), "--home", home, "--json"],
         capsys,
     )
     assert code == 0
-    assert tree["tree"]["nodes"][0]["control_state"] == "closed"  # type: ignore[index]
+    assert tree["tree"]["nodes"][0]["control_state"] == "closed"
     assert tree["tree"] == asyncio.run(_host_tree(home, str(parent["session_id"])))
 
 
@@ -302,7 +302,7 @@ def test_agent_runtime_config_cli_is_revisioned_and_typed(tmp_path, capsys) -> N
         capsys,
     )
     assert code == 0
-    assert initial["agents"]["revision"] == 0  # type: ignore[index]
+    assert initial["agents"]["revision"] == 0
 
     code, missing_revision = _json_command(
         ["config", "agents", "--allow-agent", "general", "--home", home, "--json"],
@@ -335,14 +335,14 @@ def test_agent_runtime_config_cli_is_revisioned_and_typed(tmp_path, capsys) -> N
         capsys,
     )
     assert code == 0
-    assert updated["agents"]["revision"] == 1  # type: ignore[index]
-    assert updated["agents"]["spawn_policy"]["allowed_agent_id_patterns"] == [  # type: ignore[index]
+    assert updated["agents"]["revision"] == 1
+    assert updated["agents"]["spawn_policy"]["allowed_agent_id_patterns"] == [
         "general",
         "review-*",
     ]
-    policy = updated["agents"]["spawn_policy"]  # type: ignore[index]
-    assert policy["allowed_model_patterns"] == ["openai/*"]  # type: ignore[index]
-    assert policy["allowed_execution_modes"] == ["sync"]  # type: ignore[index]
-    assert policy["allow_write"] is False  # type: ignore[index]
-    assert policy["allow_mcp"] is False  # type: ignore[index]
-    assert updated["change"]["effective_from"] == "next_runtime"  # type: ignore[index]
+    policy = updated["agents"]["spawn_policy"]
+    assert policy["allowed_model_patterns"] == ["openai/*"]
+    assert policy["allowed_execution_modes"] == ["sync"]
+    assert policy["allow_write"] is False
+    assert policy["allow_mcp"] is False
+    assert updated["change"]["effective_from"] == "next_runtime"

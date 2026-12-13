@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from ouro.core.cancellation import AbortSignal
+from ouro.kernel.cancellation import AbortSignal
 from ouro.tools import ProcessResult, ToolExecutionAborted, ToolExecutionContext, ToolInvocation
 from ouro.tools.builtin.search import builtin_search_tools
 from ouro.tools.builtin.search.glob import search_glob

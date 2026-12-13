@@ -7,15 +7,14 @@ import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from ouro.core.messages import ModelMessage
-from ouro.core.provider import (
+from ouro.mcp import MCPRemoteTool, MCPRemoteToolResult, MCPServerCapabilities, MCPServerInfo
+from ouro.serialization.messages import ModelMessage, ToolCallRequest
+from ouro.serialization.provider import (
     ModelMetadata,
     ProviderCheckResult,
     ProviderRetryNotice,
     ProviderStreamEvent,
 )
-from ouro.core.tools import ToolCallRequest
-from ouro.mcp import MCPRemoteTool, MCPRemoteToolResult, MCPServerCapabilities, MCPServerInfo
 
 
 class BlockingStreamProvider:
@@ -461,7 +460,9 @@ class TuiPlanConfirmationProvider:
             call = ToolCallRequest(
                 id="call_exit_plan",
                 name="ExitPlanMode",
-                arguments={"options": self.options} if self.options else {},
+                arguments={"options": [dict(option) for option in self.options]}
+                if self.options
+                else {},
             )
         else:
             self.stream_count += 1

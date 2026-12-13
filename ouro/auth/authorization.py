@@ -7,7 +7,7 @@ from datetime import datetime
 
 from ouro.auth.contracts import AuthError, CredentialGrant
 from ouro.auth.driver_contracts import AuthorizationChallenge
-from ouro.core.base import utc_now
+from ouro.kernel.values import now as utc_now
 
 
 class TaskAuthorizationAttempt:

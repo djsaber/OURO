@@ -16,17 +16,20 @@ from ouro.auth.contracts import AuthError, CredentialGrant, CredentialRecord
 from ouro.auth.drivers.openai_codex import OpenAICodexDriver
 from ouro.auth.request_auth import RequestAuthSnapshot
 from ouro.config.provider_templates import get_provider_template
-from ouro.core.adapter import RuntimeAdapter
-from ouro.core.base import new_id
-from ouro.core.cancellation import AbortSignal
-from ouro.core.context import ContextView, ProviderContext
-from ouro.core.messages import ModelMessage, ToolResultReference
-from ouro.core.model_execution import ModelExecutionEvent, execute_model_request
-from ouro.core.provider import ModelMetadata, ProviderRetryPolicy
-from ouro.core.request_context import ProviderRequestContext
+from ouro.kernel.model_completion import model_completion_failure
+from ouro.kernel.request_context import ProviderRequestContext, ProviderRetryPolicy
+from ouro.kernel.values import new_id
 from ouro.providers.authentication import ProviderRequestPolicy
+from ouro.providers.http_provider import HTTPConnection
 from ouro.providers.http_transport import HttpxProviderHTTPTransport, ProviderTransportError
 from ouro.providers.openai_responses.adapter import OpenAIResponsesProvider
+from ouro.serialization.messages import ModelMessage, ToolCallRequest, ToolResultReference
+from ouro.serialization.provider import (
+    ModelMetadata,
+    ProviderContext,
+    ProviderStreamEvent,
+    RuntimeAdapter,
+)
 
 CODEX_REQUEST_POLICY = ProviderRequestPolicy(
     billing_mode="subscription",
@@ -211,40 +214,70 @@ async def _request(
             "parallel_tool_calls": False,
         }
 
-    async def observe(output: ModelExecutionEvent) -> None:
-        kind = output.event.type
-        counts[kind] = counts.get(kind, 0) + 1
-
-    response = await execute_model_request(
-        RuntimeAdapter(provider, model),
-        ContextView(
-            provider_context=ProviderContext(
-                system_prompt="Follow the user's verification instructions precisely.",
-                messages=history,
-                tools=tools,
-            )
-        ),
-        request_context=request_context,
-        signal=AbortSignal(),
-        on_event=observe,
+    context = ProviderContext(
+        system_prompt="Follow the user's verification instructions precisely.",
+        messages=history,
+        tools=tools,
     )
-    if response.error is not None:
-        report["request_error"] = dict(transport.request_error)
-        raise ProbeError(response.error_code or "adapter_request_failed", status=transport.status)
-    if response.usage is None:
+    events = RuntimeAdapter(provider, model).stream(context, request_context=request_context)
+    text_parts: list[str] = []
+    reasoning: list[str] = []
+    parts: dict[int, list[str]] = {}
+    artifact = None
+    usage = None
+    async with aclosing(cast(AsyncGenerator[ProviderStreamEvent], events)) as stream:
+        async for event in stream:
+            counts[event.type] = counts.get(event.type, 0) + 1
+            if event.type == "error":
+                report["request_error"] = dict(transport.request_error)
+                raise ProbeError(
+                    event.error_code or "adapter_request_failed", status=transport.status
+                )
+            if event.type == "text_delta" and event.text:
+                text_parts.append(event.text)
+            elif event.type == "reasoning_delta" and event.reasoning_content:
+                reasoning.append(event.reasoning_content)
+            elif event.type == "continuation":
+                artifact = event.continuation
+            elif event.tool_call_delta:
+                delta = event.tool_call_delta
+                part = parts.setdefault(delta.index, ["", "", ""])
+                part[0] += delta.id_delta
+                part[1] += delta.name_delta
+                part[2] += delta.arguments_delta or ""
+            elif event.type == "done":
+                failure = model_completion_failure(
+                    event.completion.finish_reason if event.completion else "unknown",
+                    has_text=bool(text_parts),
+                    has_tool_calls=bool(parts),
+                    has_reasoning=bool(reasoning),
+                )
+                if failure:
+                    raise ProbeError(failure.code)
+                usage = event.usage
+                break
+        else:
+            raise ProbeError("incomplete_response")
+    if usage is None:
         raise ProbeError("missing_usage")
-    report["usage"] = response.usage.model_dump(exclude_none=True)
-    artifact = response.continuation
+    report["usage"] = usage.model_dump(exclude_none=True)
+    text = "".join(text_parts)
     items = artifact.blocks[0]["items"] if artifact is not None else []
     report.update(
-        text_characters=len(response.text),
+        text_characters=len(text),
         encrypted_reasoning=any(
             item.get("type") == "reasoning" and bool(item.get("encrypted_content"))
             for item in items
         ),
         item_types=[item["type"] for item in items],
     )
-    calls = response.tool_calls
+    try:
+        calls = [
+            ToolCallRequest(id=cid, name=name, arguments=json.loads(args), source_index=index)
+            for index, (cid, name, args) in sorted(parts.items())
+        ]
+    except ValueError as error:
+        raise ProbeError("unexpected_tool_arguments") from error
     if tool_round is not None:
         if len(calls) != 1 or calls[0].name != "ouro_probe_echo":
             raise ProbeError("unexpected_tool_identity")
@@ -255,12 +288,12 @@ async def _request(
             raise ProbeError("unexpected_tool_arguments")
     else:
         marker = "OURO_OK" if scenario == "adapter_text" else "OURO_TOOLS_OK"
-        if calls or re.search(r"(?<!\w)" + marker + r"(?!\w)", response.text) is None:
+        if calls or re.search(r"(?<!\w)" + marker + r"(?!\w)", text) is None:
             raise ProbeError("unexpected_text_result")
     report["validated"] = True
-    return ModelMessage.text(role="assistant", text=response.text).model_copy(
+    return ModelMessage.text(role="assistant", text=text).model_copy(
         update={
-            "reasoning_content": response.reasoning,
+            "reasoning_content": "".join(reasoning),
             "tool_calls": list(calls),
             "provider_continuation": artifact,
         }
@@ -284,14 +317,16 @@ async def verify_adapter(
         None,
     )
     provider = OpenAIResponsesProvider(
-        base_url=RESPONSES_URL.removesuffix("/responses"),
+        connection=HTTPConnection(
+            base_url=RESPONSES_URL.removesuffix("/responses"),
+            headers=template.headers,
+            default_headers={"originator": "ouro-auth-probe"},
+            retry_policy=ProviderRetryPolicy(max_attempts=1),
+        ),
         authenticator=auth,
         request_policy=CODEX_REQUEST_POLICY,
-        headers=template.headers,
         system_prompt_message_role=prompt_role,
         transport=transport,
-        default_headers={"originator": "ouro-auth-probe"},
-        retry_policy=ProviderRetryPolicy(max_attempts=1),
     )
     metadata = ModelMetadata(
         model_id=model,

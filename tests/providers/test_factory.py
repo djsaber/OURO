@@ -13,10 +13,8 @@ from ouro.config import (
     openai_chat_completions_effort_reasoning,
     reasoning_effort_preset,
 )
-from ouro.core.context import ContextBuilder
-from ouro.core.errors import ConfigError
-from ouro.core.messages import ModelMessage
-from ouro.core.reasoning import ReasoningRequest
+from ouro.kernel.errors import ConfigError
+from ouro.kernel.reasoning import ReasoningRequest
 from ouro.providers import (
     AnthropicMessagesProvider,
     OpenAIChatCompletionsProvider,
@@ -24,6 +22,8 @@ from ouro.providers import (
 )
 from ouro.providers.authentication import ProviderRequestPolicy
 from ouro.providers.http_transport import HttpxProviderHTTPTransport
+from ouro.serialization.messages import ModelMessage
+from ouro.serialization.provider import ProviderContext
 from tests.providers.responses_fixtures import message, terminal
 
 
@@ -111,7 +111,7 @@ async def test_output_limit_follows_service_capability_not_billing_or_auth(
                 events = [
                     event
                     async for event in adapter.with_output_limit(override).stream(
-                        ContextBuilder().build(
+                        ProviderContext(
                             tools=[], messages=[ModelMessage.text(role="user", text="hello")]
                         ),
                     )
@@ -243,8 +243,8 @@ def test_runtime_credential_override_wins_over_configured_reference(
     )
     adapter = build_runtime_adapter(options)
 
-    provider = cast(OpenAIChatCompletionsProvider, adapter.provider)
-    assert provider.api_key == "runtime"
+    assert isinstance(adapter.provider, OpenAIChatCompletionsProvider)
+    assert adapter.provider.api_key == "runtime"
 
 
 @pytest.mark.parametrize(
@@ -309,7 +309,7 @@ async def test_configured_endpoint_drives_model_metadata_and_provider_request(tm
     events = [
         event
         async for event in adapter.stream(
-            ContextBuilder().build(
+            ProviderContext(
                 tools=[],
                 system_prompt="System instructions.",
                 messages=[ModelMessage.text(role="user", text="hello")],
@@ -390,6 +390,7 @@ async def test_custom_compatible_endpoint_encodes_declared_reasoning_profile(
         )
     )
     provider = adapter.provider
+    assert isinstance(provider, (AnthropicMessagesProvider, OpenAIChatCompletionsProvider))
     transport = (
         AnthropicCapturingTransport()
         if isinstance(provider, AnthropicMessagesProvider)
@@ -400,7 +401,7 @@ async def test_custom_compatible_endpoint_encodes_declared_reasoning_profile(
     events = [
         event
         async for event in adapter.stream(
-            ContextBuilder().build(
+            ProviderContext(
                 tools=[], messages=[ModelMessage.text(role="user", text="hello")]
             )
         )

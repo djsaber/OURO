@@ -12,7 +12,7 @@ import pytest
 from ouro.auth.contracts import AuthError, CredentialGrant, CredentialIdentity, CredentialRecord
 from ouro.auth.credentials import CredentialService
 from ouro.auth.store import FileCredentialStore
-from ouro.core.base import new_id
+from ouro.kernel.values import new_id
 from tests.concurrency import wait_until
 
 
@@ -274,7 +274,8 @@ async def test_shutdown_drains_exchange_after_request_cancellation(tmp_path: Pat
     closing.cancel()
     finish.set()
     await closing
-    assert FileCredentialStore(tmp_path).read(record.credential_id).revision == 2
+    saved = FileCredentialStore(tmp_path).read(record.credential_id)
+    assert saved is not None and saved.revision == 2
     with pytest.raises(AuthError) as failure:
         await service.status(record.credential_id)
     assert failure.value.code == "auth_closed"
@@ -360,7 +361,8 @@ async def test_close_waits_for_atomic_commit_and_lock_release(tmp_path, monkeypa
         await close
         assert (await commit).revision == 1
         async with store.lock(credential_id, timeout=0.1):
-            assert store.read(credential_id).revision == 1
+            saved = store.read(credential_id)
+            assert saved is not None and saved.revision == 1
     finally:
         finish.set()
         await asyncio.gather(commit, *([close] if close else []), return_exceptions=True)
@@ -518,7 +520,7 @@ async def test_queued_commit_worker_cannot_write_after_cancellation_or_deadline(
     service = CredentialService(store, lock_timeout=30)
     clock = [100.0]
     monkeypatch.setattr("ouro.auth.credentials.monotonic", lambda: clock[0])
-    monkeypatch.setattr("ouro.auth.commit.monotonic", lambda: clock[0])
+    monkeypatch.setattr("ouro.auth.contracts.monotonic", lambda: clock[0])
     loop = asyncio.get_running_loop()
     acquired = asyncio.Event()
     busy, release = threading.Event(), threading.Event()

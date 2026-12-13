@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 from dataclasses import replace
 
 import pytest
@@ -7,8 +5,8 @@ from rich.table import Table
 from textual.app import App
 from textual.widgets import OptionList
 
-from ouro.tui.menus.choice import ChoiceScreen
-from ouro.tui.menus.models import Choice
+from ouro.tui.ui.menu import ChoiceScreen
+from ouro.tui.ui.menu_parts import Choice
 from tests.tui.helpers import resize_terminal
 
 
@@ -22,7 +20,7 @@ class ChoiceApp(App):
     """
 
 
-@pytest.mark.parametrize("operation", ("open", "update", "resize"))
+@pytest.mark.parametrize("operation", ("open", "update", "resize", "filter"))
 async def test_large_status_menu_renders_only_visible_tables(monkeypatch, operation):
     choices = tuple(
         Choice(str(index), f"Entry {index}", trailing="Ready", group=f"Group {index // 100}")
@@ -34,6 +32,17 @@ async def test_large_status_menu_renders_only_visible_tables(monkeypatch, operat
         if operation != "open":
             await app.push_screen(menu)
             await pilot.pause()
+        import ouro.tui.ui.menu_parts as parts
+
+        builds = 0
+        build = parts._choice_prompt
+
+        def counted_build(*args, **kwargs):
+            nonlocal builds
+            builds += 1
+            return build(*args, **kwargs)
+
+        monkeypatch.setattr(parts, "_choice_prompt", counted_build)
         renders = 0
         original = Table.__rich_console__
 
@@ -47,10 +56,17 @@ async def test_large_status_menu_renders_only_visible_tables(monkeypatch, operat
             await app.push_screen(menu)
         elif operation == "update":
             menu.update_choices((replace(choices[0], trailing="Changed"), *choices[1:]))
+        elif operation == "filter":
+            await pilot.press("1")
         else:
             await resize_terminal(pilot, 60, 24)
         await pilot.pause()
-        assert menu.query_one(OptionList).option_count > len(choices)
+        count = menu.query_one(OptionList).option_count
+        if operation == "filter":
+            assert 200 < count < len(choices)
+        else:
+            assert count > len(choices)
+        assert builds < 100
         assert renders < 150
 
 

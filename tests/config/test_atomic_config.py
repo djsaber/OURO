@@ -5,11 +5,11 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-import ouro.local_locks as local_locks
+import ouro.local.locks as local_locks
 from ouro.config.file import DOMAIN_CONFIG_FILES, JsonConfigFile
 from ouro.config.permissions import PermissionConfigManager
 from ouro.config.queued_inputs import QueuedInputConfigManager
-from ouro.core.errors import ConfigError
+from ouro.kernel.errors import ConfigError
 
 
 @pytest.mark.parametrize("name", sorted(set(DOMAIN_CONFIG_FILES.values())))
@@ -38,7 +38,7 @@ def test_config_write_retries_sharing_conflict_and_preserves_data_on_sync_failur
 ):
     from pathlib import Path
 
-    import ouro.local_io as local_io
+    import ouro.local.io as local_io
 
     config = JsonConfigFile(tmp_path)
     config.write({"original": True})

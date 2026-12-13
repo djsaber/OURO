@@ -1,29 +1,25 @@
-from __future__ import annotations
-
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 
-import ouro.tui.conversation.history_rendering as history_rendering
-import ouro.tui.conversation.reasoning as tui_reasoning
-import ouro.tui.conversation.tools as tui_widgets_tools
-from ouro.core.events import EventRecord
+import ouro.tui.workspace.conversation.reasoning as tui_reasoning
+import ouro.tui.workspace.conversation.renderer as history_rendering
+import ouro.tui.workspace.conversation.tools as tui_widgets_tools
+from ouro.kernel.ports.provider import StreamChunk
 from ouro.tui.app import OuroTuiApp
-from ouro.tui.conversation.history import ConversationHistory
-from ouro.tui.conversation.history_rendering import (
+from ouro.tui.workspace.conversation.history import ConversationHistory
+from ouro.tui.workspace.conversation.renderer import (
     AssistantTailLines,
 )
-from ouro.tui.conversation.turn import AssistantTurn
-from ouro.tui.conversation.view import ConversationView
-from ouro.tui.state import TuiSessionProjection
-from tests.tui.app.support import _application
-from tests.tui.helpers import run_ready_app
+from ouro.tui.workspace.conversation.turn import AssistantTurn
+from ouro.tui.workspace.conversation.view import ConversationView
+from tests.tui.helpers import StreamInput, run_ready_app
 from tests.tui.helpers import wait_until as _wait_until
 
 
-async def test_reasoning_freeze_and_reexpand_reuse_live_body(tmp_path, monkeypatch):
-    app = OuroTuiApp(application=_application(tmp_path))
+async def test_reasoning_freeze_and_reexpand_reuse_live_body(window_client, tmp_path, monkeypatch):
+    app = OuroTuiApp(client=await window_client(tmp_path))
     async with run_ready_app(app, size=(100, 32)) as pilot:
         conversation = app.query_one(ConversationView)
         await conversation.set_reasoning_expanded(True)
@@ -47,6 +43,7 @@ async def test_reasoning_freeze_and_reexpand_reuse_live_body(tmp_path, monkeypat
 
 @pytest.mark.asyncio
 async def test_streaming_assistant_renders_completed_source_lines_once(
+    window_client,
     tmp_path: Path,
     monkeypatch,
 ) -> None:
@@ -59,7 +56,7 @@ async def test_streaming_assistant_renders_completed_source_lines_once(
         return real_render(line, **kwargs)
 
     monkeypatch.setattr(history_rendering, "_render_stream_line", counting_render)
-    app = OuroTuiApp(application=_application(tmp_path))
+    app = OuroTuiApp(client=await window_client(tmp_path))
 
     async with run_ready_app(app, size=(80, 24)) as pilot:
         await pilot.pause()
@@ -101,10 +98,11 @@ async def test_streaming_assistant_renders_completed_source_lines_once(
 
 @pytest.mark.asyncio
 async def test_first_assistant_chunk_uses_the_mounted_live_surface(
+    window_client,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    app = OuroTuiApp(application=_application(tmp_path))
+    app = OuroTuiApp(client=await window_client(tmp_path))
 
     async with run_ready_app(app, size=(80, 24)) as pilot:
         await pilot.pause()
@@ -132,10 +130,11 @@ async def test_first_assistant_chunk_uses_the_mounted_live_surface(
 
 @pytest.mark.asyncio
 async def test_streaming_tail_skips_layout_when_visual_height_is_unchanged(
+    window_client,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    app = OuroTuiApp(application=_application(tmp_path))
+    app = OuroTuiApp(client=await window_client(tmp_path))
 
     async with run_ready_app(app, size=(100, 24)) as pilot:
         await pilot.pause()
@@ -160,39 +159,37 @@ async def test_streaming_tail_skips_layout_when_visual_height_is_unchanged(
         assert tail.text == "prefix suffix"
 
 
+async def streaming_window(window_client, home):
+    source = StreamInput()
+    client = await window_client(home, provider=source)
+    session = await client.request(
+        "POST",
+        "/v1/sessions",
+        workspace=str(home),
+        approval_mode="approval",
+        input={"text": "Begin"},
+    )
+    sid = session["meta"]["session_id"]
+    return OuroTuiApp(client=client, resume_session_id=sid), source.chunks
+
+
 @pytest.mark.asyncio
-async def test_reasoning_stream_renders_markup_syntax_as_plain_text(tmp_path: Path) -> None:
-    app = OuroTuiApp(application=_application(tmp_path))
+async def test_reasoning_stream_renders_markup_syntax_as_plain_text(
+    window_client, tmp_path: Path
+) -> None:
+    app, chunks = await streaming_window(window_client, tmp_path)
 
     async with run_ready_app(app, size=(100, 32)) as pilot:
         await pilot.pause()
         await app.query_one(ConversationView).set_reasoning_expanded(True)
-        session_id = "ses_reasoning_markup"
-        app._projection = TuiSessionProjection(session_id)
         fragments = (" [", "data", '-theme="')
-        events = (
-            EventRecord(
-                session_id=session_id,
-                run_id="run_reasoning_markup",
-                event_type="run_started",
-                sequence=1,
-                payload={"trigger": "user"},
-            ),
-            *(
-                EventRecord(
-                    session_id=session_id,
-                    run_id="run_reasoning_markup",
-                    event_type="model_reasoning_delta",
-                    sequence=sequence,
-                    payload={"reasoning_content": fragment},
-                )
-                for sequence, fragment in enumerate(fragments, start=2)
-            ),
+        for fragment in fragments:
+            chunks.put_nowait(StreamChunk("reasoning_delta", fragment))
+        await _wait_until(
+            lambda: app.state.session.projection.reasoning_text == "".join(fragments),
+            pilot,
+            description="reasoning fragments delivered",
         )
-
-        await app._apply_runtime_event_batch(events, input_messages={})
-        await pilot.pause()
-
         expected = "".join(fragments)
         turn = app.query_one(AssistantTurn)
         reasoning = turn.reasoning
@@ -205,46 +202,18 @@ async def test_reasoning_stream_renders_markup_syntax_as_plain_text(tmp_path: Pa
         assert "Thinking" in reasoning.label.render_line(0).text
 
 
-def _reasoning_delta_events(
-    session_id: str,
-    run_id: str,
-    fragments: tuple[str, ...],
-) -> tuple[EventRecord, ...]:
-    return (
-        EventRecord(
-            session_id=session_id,
-            run_id=run_id,
-            event_type="run_started",
-            sequence=1,
-            payload={"trigger": "user"},
-        ),
-        *(
-            EventRecord(
-                session_id=session_id,
-                run_id=run_id,
-                event_type="model_reasoning_delta",
-                sequence=sequence,
-                payload={"reasoning_content": fragment},
-            )
-            for sequence, fragment in enumerate(fragments, start=2)
-        ),
-    )
-
-
 @pytest.mark.asyncio
 async def test_reasoning_stream_renders_each_completed_line_once(
+    window_client,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    app = OuroTuiApp(application=_application(tmp_path))
+    app, chunks = await streaming_window(window_client, tmp_path)
 
     async with run_ready_app(app, size=(100, 32)) as pilot:
         await pilot.pause()
         await app.query_one(ConversationView).set_reasoning_expanded(True)
-        session_id = "ses_reasoning_bounded_work"
-        app._projection = TuiSessionProjection(session_id)
         fragments = tuple(f"thought {number}\n" for number in range(40))
-        events = _reasoning_delta_events(session_id, "run_reasoning_bounded", fragments)
 
         rendered: list[str] = []
         original_render = history_rendering._render_stream_line
@@ -255,9 +224,13 @@ async def test_reasoning_stream_renders_each_completed_line_once(
             return original_render(line, **kwargs)
 
         monkeypatch.setattr(history_rendering, "_render_stream_line", counting_render)
-        for event in events:
-            await app._apply_runtime_event_batch((event,), input_messages={})
-        await pilot.pause()
+        for fragment in fragments:
+            chunks.put_nowait(StreamChunk("reasoning_delta", fragment))
+        await _wait_until(
+            lambda: app.state.session.projection.reasoning_text == "".join(fragments),
+            pilot,
+            description="reasoning fragments delivered",
+        )
 
         expected_lines = [f"thought {number}" for number in range(40)]
         body = app.query_one(AssistantTurn).reasoning._content
@@ -271,22 +244,25 @@ async def test_reasoning_stream_renders_each_completed_line_once(
 
 
 @pytest.mark.asyncio
-async def test_reasoning_stream_lines_match_whole_block_rendering(tmp_path: Path) -> None:
-    app = OuroTuiApp(application=_application(tmp_path))
+async def test_reasoning_stream_lines_match_whole_block_rendering(
+    window_client, tmp_path: Path
+) -> None:
+    app, chunks = await streaming_window(window_client, tmp_path)
 
     async with run_ready_app(app, size=(100, 32)) as pilot:
         await pilot.pause()
         await app.query_one(ConversationView).set_reasoning_expanded(True)
-        session_id = "ses_reasoning_parity"
-        app._projection = TuiSessionProjection(session_id)
         long_line = " ".join(f"word{number}" for number in range(40))
         text = f'first thought\n\n{long_line}\nmarkup [data-theme=" stays literal\ntrailing partial'
         fragments = tuple(text[index : index + 7] for index in range(0, len(text), 7))
-        events = _reasoning_delta_events(session_id, "run_reasoning_parity", fragments)
 
-        for event in events:
-            await app._apply_runtime_event_batch((event,), input_messages={})
-        await pilot.pause()
+        for fragment in fragments:
+            chunks.put_nowait(StreamChunk("reasoning_delta", fragment))
+        await _wait_until(
+            lambda: app.state.session.projection.reasoning_text == "".join(fragments),
+            pilot,
+            description="reasoning fragments delivered",
+        )
 
         body = app.query_one(AssistantTurn).reasoning._content
         assert body.text == text
@@ -296,7 +272,7 @@ async def test_reasoning_stream_lines_match_whole_block_rendering(tmp_path: Path
             await pilot.pause(0.05)
         console = app.console
         options = console.options.update_width(body._render_width)
-        from ouro.tui.text_wrapping import ProseText
+        from ouro.tui.terminal.wrapping import ProseText
 
         lines = console.render_lines(
             ProseText(text), options.update_width(body._render_width - 2), pad=False
@@ -310,7 +286,7 @@ async def test_reasoning_stream_lines_match_whole_block_rendering(tmp_path: Path
 
 @pytest.mark.asyncio
 async def test_live_surface_resets_round_content_and_reasoning_clock(
-    tmp_path: Path, monkeypatch
+    window_client, tmp_path: Path, monkeypatch
 ) -> None:
     now = datetime(2026, 1, 1, tzinfo=UTC)
     clock = [100.0]
@@ -322,7 +298,7 @@ async def test_live_surface_resets_round_content_and_reasoning_clock(
 
     monkeypatch.setattr(tui_reasoning, "datetime", FixedDateTime)
     monkeypatch.setattr(tui_reasoning, "monotonic", lambda: clock[0])
-    app = OuroTuiApp(application=_application(tmp_path))
+    app = OuroTuiApp(client=await window_client(tmp_path))
     async with run_ready_app(app) as pilot:
         conversation = app.query_one(ConversationView)
         conversation.begin_model_request(run_id="previous_run")
@@ -331,6 +307,7 @@ async def test_live_surface_resets_round_content_and_reasoning_clock(
         )
         await conversation.append_assistant("Previous answer")
         turn = conversation.query_one(AssistantTurn)
+        assert turn.reasoning.duration_seconds is not None
         assert turn.reasoning.duration_seconds >= 30
 
         await conversation.show_welcome()
@@ -356,44 +333,19 @@ async def test_live_surface_resets_round_content_and_reasoning_clock(
 
 @pytest.mark.asyncio
 async def test_streaming_tool_row_mounts_after_its_name_and_updates_in_place_on_start(
+    window_client,
     tmp_path: Path,
 ) -> None:
-    app = OuroTuiApp(application=_application(tmp_path))
-    session_id = "ses_streaming_tool"
-    run_id = "run_streaming_tool"
-    app._projection = TuiSessionProjection(session_id)
-
+    app, chunks = await streaming_window(window_client, tmp_path)
     async with run_ready_app(app, size=(100, 32)) as pilot:
-        await pilot.pause()
         conversation = app.query_one(ConversationView)
-        await app._apply_runtime_event_batch(
-            (
-                EventRecord(
-                    session_id=session_id,
-                    run_id=run_id,
-                    event_type="run_started",
-                    sequence=1,
-                ),
-                EventRecord(
-                    session_id=session_id,
-                    run_id=run_id,
-                    event_type="model_request_started",
-                    sequence=2,
-                    payload={"turn_id": "turn_streaming_tool"},
-                ),
-                EventRecord(
-                    session_id=session_id,
-                    run_id=run_id,
-                    event_type="model_tool_call_delta",
-                    sequence=3,
-                    payload={
-                        "turn_id": "turn_streaming_tool",
-                        "index": 0,
-                        "name_delta": "Write",
-                    },
-                ),
-            ),
-            input_messages={},
+        chunks.put_nowait(
+            StreamChunk("tool_call_delta", detail={"index": 0, "name_delta": "Write"})
+        )
+        await _wait_until(
+            lambda: len(conversation.query(".tool-row")) == 1,
+            pilot,
+            description="streamed tool name",
         )
         row = conversation.query_one(tui_widgets_tools.ToolActivityRow)
         assert row.tool.status == "streaming"
@@ -401,70 +353,35 @@ async def test_streaming_tool_row_mounts_after_its_name_and_updates_in_place_on_
         assert "Write" in str(row.render())
         provisional_id = row.tool_call_id
 
-        await app._apply_runtime_event_batch(
-            (
-                EventRecord(
-                    session_id=session_id,
-                    run_id=run_id,
-                    event_type="model_tool_call_delta",
-                    sequence=4,
-                    payload={
-                        "turn_id": "turn_streaming_tool",
-                        "index": 0,
-                        "arguments_delta": '{"path":"out',
-                    },
-                ),
-            ),
-            input_messages={},
+        chunks.put_nowait(
+            StreamChunk("tool_call_delta", detail={"index": 0, "arguments_delta": '{"path":"out'})
+        )
+        await _wait_until(
+            lambda: row.tool.argument_stream_tail == '{"path":"out',
+            pilot,
+            description="argument fragment",
         )
         assert conversation.query_one(tui_widgets_tools.ToolActivityRow) is row
         assert row.tool.status == "streaming"
         assert row.tool.argument_stream_tail == '{"path":"out'
         assert '{"path":"out' in str(row.render())
 
-        await app._apply_runtime_event_batch(
-            (
-                EventRecord(
-                    session_id=session_id,
-                    run_id=run_id,
-                    event_type="model_message_completed",
-                    sequence=5,
-                    payload={"tool_call_count": 1},
-                ),
-                EventRecord(
-                    session_id=session_id,
-                    run_id=run_id,
-                    event_type="tool_batch_planned",
-                    sequence=6,
-                    payload={"batch_id": "batch_streaming_tool"},
-                ),
-                EventRecord(
-                    session_id=session_id,
-                    run_id=run_id,
-                    event_type="tool_call_requested",
-                    sequence=7,
-                    payload={
-                        "tool_call_id": "call_streaming_tool",
-                        "tool_name": "Write",
-                        "source_index": 0,
-                        "arguments": {"path": "out.txt", "content": "hello"},
-                    },
-                ),
-                EventRecord(
-                    session_id=session_id,
-                    run_id=run_id,
-                    event_type="tool_call_started",
-                    sequence=8,
-                    payload={
-                        "tool_call_id": "call_streaming_tool",
-                        "tool_name": "Write",
-                        "source_index": 0,
-                    },
-                ),
-            ),
-            input_messages={},
+        chunks.put_nowait(
+            StreamChunk(
+                "tool_call_delta",
+                detail={
+                    "index": 0,
+                    "id_delta": "call_streaming_tool",
+                    "arguments_delta": '.txt","content":"hello"}',
+                },
+            )
         )
-
+        chunks.put_nowait(StreamChunk("done"))
+        await _wait_until(
+            lambda: bool(app.state.session.projection.pending_interactions),
+            pilot,
+            description="persisted tool approval",
+        )
         assert conversation.query_one(tui_widgets_tools.ToolActivityRow) is row
         assert len(conversation.query(".tool-row")) == 1
         assert provisional_id not in conversation._tools

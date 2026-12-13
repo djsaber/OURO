@@ -1,30 +1,7 @@
-# Review Driver
+# Review driver
 
-This plugin owns a Run algorithm: review without tools, request an action, then execute the
-model's tool batch through the native port. An approval or interaction wait stores a small
-checkpoint; the resumed invocation receives the settled native results without rerunning the review.
+Install `examples/plugins/review-driver` and enable `dev.ouro.examples.review_driver` in a home with a working model. In a session, use `/review <request>` to queue work for the `review` driver.
 
-The manifest selects the in-process entry point. To run the same algorithm in a worker, set:
+The driver first asks for a review with tools disabled. It then asks the model to act on the review. The engine executes any proposed calls under the session's permissions. A suspended batch preserves the review notes in a checkpoint. On resume, the driver uses the settled results to finish its response.
 
-```json
-{
-  "runtime": {"kind": "worker", "command": ["{python}", "worker.py"], "protocol": "5.0"}
-}
-```
-
-After installing and enabling the plugin, use `/review <request>` in a Host that supports
-plugin commands. The command returns a public SDK `SessionInput` selecting this Driver;
-OURO accepts it into the Session queue and binds the installed implementation and dependencies.
-An upgrade does not change an already accepted input's algorithm. Busy Sessions consume it
-as a follow-up Run. A Host can also select the algorithm directly:
-
-```python
-await runtime.run(
-    "Review and carry out this request",
-    driver_id="dev.ouro.examples.review_driver/run_drivers/review",
-)
-```
-
-The plugin imports only the public SDK. Model routing, context, budgets, tool permissions,
-waiting state and Run settlement remain owned by OURO. The worker uses `WorkerRunDrivers`
-and supports Host callbacks while its single business slot is occupied by the Driver.
+The package also registers the `review-notes` compaction strategy. Both extensions are defined in [plugin.py](plugin.py).

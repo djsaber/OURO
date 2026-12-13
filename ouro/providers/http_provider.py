@@ -5,47 +5,47 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import AsyncGenerator, Mapping
 from contextlib import aclosing
+from dataclasses import dataclass
 from typing import Any
 
 from ouro.auth.request_auth import RequestAuthenticator, StaticRequestAuthenticator
 from ouro.config.provider_headers import ProviderHeaderValue
-from ouro.core.messages import ModelMessage
-from ouro.core.provider import (
-    ModelMetadata,
-    ProviderRetryPolicy,
-    ProviderStreamEvent,
-)
-from ouro.core.request_context import ProviderRequestContext
+from ouro.kernel.request_context import ProviderRequestContext, ProviderRetryPolicy
 from ouro.providers.headers import ProviderHeaderResolver
 from ouro.providers.http_transport import HttpxProviderHTTPTransport, ProviderHTTPTransport
 from ouro.providers.request_context import model_request_context
 from ouro.providers.retrying import stream_with_retries
+from ouro.serialization.messages import ModelMessage
+from ouro.serialization.provider import ModelMetadata, ProviderStreamEvent
+
+
+@dataclass(frozen=True, slots=True)
+class HTTPConnection:
+    base_url: str
+    api_path: str | None = None
+    provider_id: str | None = None
+    timeout: float = 60.0
+    default_headers: Mapping[str, str] | None = None
+    headers: Mapping[str, ProviderHeaderValue] | None = None
+    retry_policy: ProviderRetryPolicy | None = None
 
 
 class HTTPModelProvider(ABC):
     provider_id: str
 
-    def __init__(
-        self,
-        *,
-        base_url: str,
-        api_path: str,
-        provider_id: str | None,
-        timeout: float,
-        transport: ProviderHTTPTransport | None,
-        default_headers: Mapping[str, str] | None,
-        headers: Mapping[str, ProviderHeaderValue] | None,
-        retry_policy: ProviderRetryPolicy | None,
-    ) -> None:
-        self.provider_id = provider_id or self.provider_id
-        self.base_url = base_url.rstrip("/")
-        self.api_path = api_path if api_path.startswith("/") else f"/{api_path}"
-        self.timeout = timeout
+    default_api_path: str
+
+    def __init__(self, connection: HTTPConnection, transport: ProviderHTTPTransport | None) -> None:
+        self.provider_id = connection.provider_id or self.provider_id
+        self.base_url = connection.base_url.rstrip("/")
+        path = self.default_api_path if connection.api_path is None else connection.api_path
+        self.api_path = path if path.startswith("/") else f"/{path}"
+        self.timeout = connection.timeout
         self.transport = transport or HttpxProviderHTTPTransport()
-        self.default_headers = dict(default_headers or {})
-        self.header_resolver = ProviderHeaderResolver(headers)
-        self.redact_errors = bool(headers)
-        self.retry_policy = retry_policy or ProviderRetryPolicy()
+        self.default_headers = dict(connection.default_headers or {})
+        self.header_resolver = ProviderHeaderResolver(connection.headers)
+        self.redact_errors = bool(connection.headers)
+        self.retry_policy = connection.retry_policy or ProviderRetryPolicy()
 
     def _request_authenticator(
         self, api_key: str | None, authenticator: RequestAuthenticator | None

@@ -7,8 +7,8 @@ from collections.abc import Mapping
 from pydantic import ValidationError
 
 from ouro.config.file import JsonConfigFile
-from ouro.core.base import OuroModel
-from ouro.core.errors import ConfigError
+from ouro.kernel.errors import ConfigError
+from ouro.serialization import OuroModel
 
 
 def optional_section[T: OuroModel](name: str, value: object, model: type[T]) -> T:

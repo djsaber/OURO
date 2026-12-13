@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+from ouro.kernel.errors import OuroError
 
-class MCPError(Exception):
+
+class MCPError(OuroError):
     """Base error exposed by OURO's MCP boundary."""
 
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import asdict
 from typing import Any
 
 from ouro.config.credentials import CredentialRef
@@ -16,8 +17,8 @@ from ouro.config.provider_models import (
     ProviderConfig,
     normalize_provider_config,
 )
-from ouro.core.errors import ConfigError
-from ouro.core.provider import ProviderRetryPolicy
+from ouro.kernel.errors import ConfigError
+from ouro.kernel.request_context import ProviderRetryPolicy
 
 
 def provider_config_to_public_dict(
@@ -106,7 +107,7 @@ def provider_config_to_raw(provider: ProviderConfig) -> dict[str, Any]:
     if provider.api_path:
         raw["api_path"] = provider.api_path
     if provider.retry_policy != ProviderRetryPolicy():
-        raw["retry_policy"] = provider.retry_policy.model_dump(mode="json")
+        raw["retry_policy"] = asdict(provider.retry_policy)
     if provider.headers:
         raw["headers"] = {name: item.model_dump() for name, item in provider.headers.items()}
     if provider.extra:

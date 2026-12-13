@@ -1,17 +1,18 @@
 from __future__ import annotations
 
 import json
+from zipfile import ZipFile
 
-from ouro.application.sessions.service import SessionService
+from ouro.adapters.sqlite import SQLiteStore
 from ouro.cli.main import main
-from ouro.sessions.backends.files.store import LocalSessionStore
-from ouro.transfer.archive import read_archive
+from ouro.kernel.session import SessionMeta, SessionUiMeta
 
 
 def test_resource_cli_round_trip_and_session_export_manifest(tmp_path, capsys) -> None:
-    store = LocalSessionStore(tmp_path)
-    store.initialize()
-    session = SessionService(store).create(title="CLI resources").session
+    with SQLiteStore(tmp_path) as store:
+        session = store.ledger.create_session(
+            SessionMeta(), SessionUiMeta(title="CLI resources")
+        ).meta
     source = tmp_path / "source.txt"
     source.write_text("resource body", encoding="utf-8")
 
@@ -89,13 +90,18 @@ def test_resource_cli_round_trip_and_session_export_manifest(tmp_path, capsys) -
         == 0
     )
     assert json.loads(capsys.readouterr().out)["status"] == "ok"
-    exported = read_archive(archive, "sessions")
-    exported_session = exported.manifest.data["bundle"]["sessions"][0]
-    assert exported_session["resources"][0]["resource_id"] == resource_id
-    assert "path" not in exported_session["resources"][0]["source"]
-    assert exported.files == {
-        f"sessions/{session.session_id}/resources/files/source.txt": b"resource body"
-    }
+    with ZipFile(archive) as exported:
+        [resource] = json.loads(exported.read("manifest.json"))["data"]["records"][
+            "session_resources"
+        ]
+        assert resource["resource_id"] == resource_id
+        assert resource["name"] == source.name
+        assert str(source.parent) not in json.dumps(resource)
+        content = f"resources/{session.session_id}/{resource_id}"
+        assert set(exported.namelist()) == {"manifest.json", "index.json", content}
+        index = json.loads(exported.read("index.json"))
+        assert index["format"] == "ouro-data-index" and index["version"] == 1
+        assert exported.read(content) == b"resource body"
 
     assert (
         main(

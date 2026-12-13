@@ -12,7 +12,7 @@ from ouro.config.providers.template_store import (
     ProviderTemplateStore,
     template_fingerprint,
 )
-from ouro.core.errors import ConfigError
+from ouro.kernel.errors import ConfigError
 
 _INLINE_BY_ID = {template.template_id: template for template in provider_templates()}
 

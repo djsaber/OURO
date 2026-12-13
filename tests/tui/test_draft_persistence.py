@@ -1,13 +1,11 @@
-from __future__ import annotations
-
 import asyncio
 import threading
 
 import pytest
 
-from ouro.core.errors import ConfigError, OuroError, PersistenceError
-from ouro.tui.composer.draft_persistence import InputDraftPersistence
-from ouro.tui.composer.drafts import TuiInputDrafts, TuiInputDraftStore
+from ouro.kernel.errors import ConfigError, OuroError, PersistenceError
+from ouro.tui.workspace.composer.draft_persistence import InputDraftPersistence
+from ouro.tui.workspace.composer.drafts import TuiInputDrafts, TuiInputDraftStore
 
 
 async def test_flush_includes_edits_made_during_a_pending_disk_write(tmp_path, monkeypatch):

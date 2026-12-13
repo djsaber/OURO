@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 import ctypes
 import struct
 import sys
@@ -7,11 +5,11 @@ import sys
 import pyperclip
 import pytest
 
+from ouro.adapters.sqlite import SQLiteStore
 from ouro.tui.app import OuroTuiApp
-from ouro.tui.clipboard import ClipboardReadError, read_system_clipboard
-from ouro.tui.composer.input import Composer
+from ouro.tui.terminal.driver import ClipboardReadError, read_system_clipboard
+from ouro.tui.workspace.composer.input import Composer
 from tests.tui.helpers import run_ready_app, wait_for_workers
-from tests.tui.test_history_commands import application_at
 
 pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="Native Windows file clipboard")
 
@@ -85,12 +83,15 @@ def test_unreadable_native_file_data_closes_clipboard_and_reports_failure(file_c
 
 @pytest.mark.parametrize("existing", (False, True))
 async def test_right_click_files_use_normal_upload_on_both_pages(
-    tmp_path, file_clipboard, existing
+    tmp_path, file_clipboard, existing, window_client
 ):
     paths, _api, _closed = file_clipboard
-    application = application_at(tmp_path / "home")
-    origin = application.runtime.create_session().session_id if existing else None
-    app = OuroTuiApp(application=application, resume_session_id=origin)
+    home = tmp_path / "home"
+    client = await window_client(home)
+    origin = (
+        (await client.request("POST", "/v1/sessions"))["meta"]["session_id"] if existing else None
+    )
+    app = OuroTuiApp(client=client, resume_session_id=origin)
     async with run_ready_app(app) as pilot:
         composer = app.query_one(Composer)
         composer.load_text("draft")
@@ -104,9 +105,14 @@ async def test_right_click_files_use_normal_upload_on_both_pages(
         assert content.text == "draft"
         assert [item.name for item in content.attachments] == [path.name for path in paths]
         assert all(item.kind == "upload" for item in content.attachments)
-        assert app._controller.session_id == origin
-        assert len(application.runtime.store.list_sessions()) == int(existing)
-        identity = origin or app._input_drafts.welcome_resource_id
-        for item in content.attachments:
-            saved = application.runtime.resources.directory_for(identity) / item.name
-            assert saved.read_text(encoding="utf-8") == item.name
+        assert app.client.selection.session_id == origin
+        assert len(await app.client.sessions.list_sessions()) == int(existing)
+        identity = origin or app.workspace.inputs.drafts.welcome_resource_id
+        with SQLiteStore(home) as store:
+            saved = store.resources.list(identity, prepared=not existing)
+            assert {resource.name for resource in saved} == {path.name for path in paths}
+            for resource in saved:
+                with store.resources.open(
+                    identity, resource.resource_id, prepared=not existing
+                ) as source:
+                    assert source.read().decode("utf-8") == resource.name

@@ -5,13 +5,15 @@ import threading
 from collections.abc import AsyncGenerator
 from contextlib import aclosing, asynccontextmanager
 from dataclasses import dataclass, field
+from typing import Any
 
 import pytest
 
-from ouro.application.runtime.service import RuntimeService
-from ouro.core.adapter import RuntimeAdapter
-from ouro.core.cancellation import AbortSignal
-from ouro.core.provider import ModelMetadata, ProviderStreamEvent
+from ouro.adapters.sqlite import SQLiteStore
+from ouro.kernel.cancellation import AbortSignal
+from ouro.kernel.errors import UnknownToolOutcome
+from ouro.kernel.session import QueuedInput, SessionMeta, SessionUiMeta
+from ouro.kernel.tool import ToolCallRecord
 from ouro.mcp import (
     MCPDisconnectedError,
     MCPManager,
@@ -27,15 +29,12 @@ from ouro.mcp import (
     MCPToolCallError,
 )
 from ouro.providers import FauxProvider
-from ouro.sessions.backends.files.store import LocalSessionStore
-from ouro.tools import (
-    Tool,
-    ToolDefinition,
-    ToolExecutor,
-    ToolInvocation,
-    ToolRegistry,
-    ToolResult,
-)
+from ouro.providers.engine import EngineProvider
+from ouro.serialization.provider import ModelMetadata, ProviderStreamEvent, RuntimeAdapter
+from ouro.tools import Tool, ToolDefinition, ToolInvocation, ToolRegistry, ToolResult
+from ouro.tools.base import ToolExecutionContext
+from ouro.tools.engine import EngineTools, invoke_native
+from tests.app.support import Harness, Host
 from tests.concurrency import wait_until
 
 
@@ -109,7 +108,7 @@ class FakeFactory:
 
 
 def _config(**changes) -> MCPServerConfig:
-    values = {
+    values: dict[str, Any] = {
         "server_id": "fs",
         "name": "Filesystem",
         "command": "unused-in-fake",
@@ -243,6 +242,7 @@ async def test_manager_owns_connection_discovery_invocation_and_cleanup() -> Non
         )
     )
 
+    assert isinstance(result, ToolResult)
     assert result.content == "done"
     assert result.structured == {"size": 3}
     assert session.calls == [("read", {"path": "README.md"})]
@@ -368,21 +368,21 @@ async def test_mcp_effect_normalization_prefers_user_override_and_keeps_unknown(
 
 
 @pytest.mark.asyncio
-async def test_tool_policy_update_reprojects_connected_tools_without_restarting() -> None:
+async def test_tool_policy_update_reprojects_connected_tools_without_restarting(tmp_path) -> None:
     session = FakeSession(tools=[_remote_tool()])
     factory = FakeFactory(session)
     registry = ToolRegistry()
     manager = MCPManager(registry=registry, client_factory=factory)
     manager.configure(_config(permission_mode="auto"))
     await manager.start("fs")
-    executor = ToolExecutor(registry)
-    invocation = ToolInvocation(
-        session_id="session",
-        run_id="run",
-        tool_name="fs__read",
-        arguments={"path": "README.md"},
+    executor = EngineTools(registry, lambda session, definition: definition.permission_mode)
+    with SQLiteStore(tmp_path) as store:
+        durable = store.ledger.create_session(SessionMeta(), SessionUiMeta())
+    invocation = ToolCallRecord("batch", "call", 0, "fs__read", {"path": "README.md"})
+    assert (
+        executor.permission(durable, invocation, registry.get(invocation.tool_name).definition)
+        == "auto"
     )
-    assert executor.preflight(invocation).status == "ready"
 
     before_revision = registry.revision
     updated = manager.apply_config(
@@ -402,7 +402,10 @@ async def test_tool_policy_update_reprojects_connected_tools_without_restarting(
     assert definition.effect == "state_changing"
     assert definition.metadata["effect_source"] == "user_override"
     assert registry.revision == before_revision + 1
-    assert executor.preflight(invocation).status == "approval_required"
+    assert (
+        executor.permission(durable, invocation, registry.get(invocation.tool_name).definition)
+        == "approval"
+    )
     assert manager.get("fs").status == "connected"
     assert factory.open_count == 1
     assert factory.opened_configs[0].name == "Filesystem"
@@ -504,6 +507,7 @@ async def test_remote_disconnect_recycles_session_and_restores_tools() -> None:
     assert len(failing.calls) == 1 and recovered.calls == []
     assert registry.names() == ["fs__read"]
     result = await registry.get("fs__read").execute(invocation)
+    assert isinstance(result, ToolResult)
     assert result.content == "ok"
     await manager.close()
 
@@ -545,22 +549,33 @@ async def test_remote_request_error_keeps_connection_and_never_replays(tmp_path,
                 ],
             ]
         )
-        store = LocalSessionStore(tmp_path)
-        store.initialize()
         model = ModelMetadata(model_id="test", provider_id="test")
-        async with RuntimeService(
-            store=store, tools=registry, adapter=RuntimeAdapter(provider, model)
-        ) as runtime:
-            result = await runtime.run("Read the file.")
-        assert result.run.status == "completed"
-        history = store.load_session(result.session.session_id)
-        (feedback,) = (message for message in history.messages if message.role == "tool_result")
-        state = store.load_tool_call_state(result.session.session_id, feedback.outcome_ref.identity)
-        assert state.status == ("unknown_outcome" if unknown else "failed")
-        assert (feedback.outcome_ref.outcome_attempt is None) == unknown
-        assert ("remote outcome is unknown" in feedback.text_content) == unknown
-        assert len(history.tool_facts.starts) == len(session.calls) == 1
-        assert len(history.tool_facts.outcomes) == (0 if unknown else 1)
+        with SQLiteStore(tmp_path) as store:
+            runtime = EngineTools(registry, lambda session, definition: definition.permission_mode)
+            host = Host(EngineProvider(RuntimeAdapter(provider, model)))
+            host.tools = runtime.definitions()
+            harness = Harness(store, host, runtime)
+            sid = harness.create()
+            await harness.sessions.enqueue(sid, QueuedInput({"text": "Read the file."}))
+            run = await harness.engine.serve_one()
+            assert run.status == "completed", run.error
+            [feedback] = [
+                m for m in store.query.list_messages(sid).messages if m.role == "tool_result"
+            ]
+            [block] = feedback.content
+            assert ("remote outcome is unknown" in block["result"]["content"]) == unknown
+            with store._db.transaction() as db:
+                assert db.execute("SELECT status FROM tool_calls").fetchone()[0] == (
+                    "unknown_outcome" if unknown else "failed"
+                )
+                assert (
+                    db.execute("SELECT count(*) FROM tool_starts").fetchone()[0]
+                    == len(session.calls)
+                    == 1
+                )
+                assert db.execute("SELECT count(*) FROM tool_outcomes").fetchone()[0] == (
+                    0 if unknown else 1
+                )
         assert any(str(error) in entry.message for entry in manager.diagnostics("fs"))
         session.call_error = None
         assert (await tool.execute(invocation)).content == "ok"
@@ -719,27 +734,20 @@ async def test_remote_tool_call_cooperates_with_abort_signal() -> None:
         arguments={"path": "README.md"},
     )
     execution = asyncio.create_task(
-        ToolExecutor(registry).execute(
-            invocation,
-            approved=True,
-            signal=signal,
-        )
+        invoke_native(registry, invocation, context=ToolExecutionContext(signal=signal))
     )
     try:
         await asyncio.wait_for(session.call_started.wait(), 30)
         signal.abort("cancelled by test")
-        outcome = await asyncio.wait_for(execution, 30)
+        with pytest.raises(UnknownToolOutcome, match="cancelled by test"):
+            await asyncio.wait_for(execution, 30)
     finally:
+        assert session.call_gate is not None
         session.call_gate.set()
         execution.cancel()
         await asyncio.gather(execution, return_exceptions=True)
         await manager.close()
-    assert outcome.status == "unknown_outcome"
-    assert outcome.result is not None
-    assert outcome.result.structured == {
-        "unknown_outcome": True,
-        "reason": "cancelled by test",
-    }
+    assert len(session.calls) == 1
 
 
 @pytest.mark.asyncio

@@ -5,7 +5,7 @@ import pytest
 from textual.app import App
 from textual.widgets import OptionList
 
-from ouro.tui.features.transfer.paths import ArchivePathScreen
+from ouro.tui.workflows.transfer import ArchivePathScreen
 from tests.tui.helpers import wait_for_menu_action, wait_until
 
 
@@ -73,9 +73,9 @@ async def test_invalid_path_warns_and_preserves_editor_until_corrected(
         assert app.screen is screen
         assert notices == [message]
         assert screen._editing_value == field
-        assert screen._edit_text == invalid
+        assert screen.editor.text == invalid
         assert screen._directory == tmp_path
-        assert screen._filename == "original.zip"
+        assert screen.values["filename"] == "original.zip"
         listing_started = asyncio.Event()
         release_listing = asyncio.Event()
         path_choices = screen._path_choices
@@ -90,13 +90,15 @@ async def test_invalid_path_warns_and_preserves_editor_until_corrected(
             await pilot.press("ctrl+u", *valid, "enter")
             await wait_until(listing_started.is_set, pilot, description="corrected path listing")
             assert screen._editing_value == field
-            assert screen._edit_text == valid
+            assert screen.editor.text == valid
         finally:
             release_listing.set()
         await wait_for_menu_action(pilot, screen)
         assert screen._editing_value is None
         assert screen._directory == (tmp_path / valid if field == "location" else tmp_path)
-        assert screen._filename == ("backup.zip" if field == "filename" else "original.zip")
+        assert screen.values["filename"] == (
+            "backup.zip" if field == "filename" else "original.zip"
+        )
 
 
 async def test_folder_access_error_warns_and_allows_cancel(tmp_path, monkeypatch):

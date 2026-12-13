@@ -1,50 +1,33 @@
-from __future__ import annotations
-
 from pathlib import Path
 
 import pytest
-from textual import events
 from textual.app import App
 from textual.widgets import Input, OptionList
 
-from ouro.application.contracts.agents import AgentToolOptionView
-from ouro.core.input_content import InputContent
-from ouro.core.messages import MessageRecord, TextContent
+from ouro.config.agent_profiles import AgentToolOptionView
+from ouro.kernel.message import MessageRecord
+from ouro.kernel.values import now
 from ouro.tui.app import OuroTuiApp
-from ouro.tui.composer.input import Composer
-from ouro.tui.composer.popup import CommandPopup
-from ouro.tui.conversation.history import ConversationHistory
-from ouro.tui.conversation.messages import ToolNavigationRequested
-from ouro.tui.conversation.transcript import project_transcript_entries
-from ouro.tui.conversation.turn import AssistantTurn
-from ouro.tui.conversation.view import ConversationView
-from ouro.tui.features.configuration.agents import (
+from ouro.tui.runtime.models import TuiAgentRuntimeConfiguration
+from ouro.tui.terminal.theme import DEFAULT_TUI_THEME
+from ouro.tui.ui.editors import EditableChoiceScreen
+from ouro.tui.ui.menu import ChoiceScreen
+from ouro.tui.ui.menu_parts import Choice
+from ouro.tui.workflows.agent_forms import (
     AgentDefinitionConfigurationScreen,
     AgentDispatchPolicyScreen,
 )
-from ouro.tui.features.configuration.compaction import CompactionConfigurationScreen
-from ouro.tui.menus.choice import ChoiceScreen
-from ouro.tui.menus.editable import EditableChoiceScreen
-from ouro.tui.menus.models import Choice
-from ouro.tui.preferences import TuiPreferences, TuiPreferencesStore
-from ouro.tui.session_navigation import SessionNavigationPanel
-from ouro.tui.theme import DEFAULT_TUI_THEME
-from ouro.tui.widgets.brand import BrandHeader
-from tests.tui.app.providers import MultiChildStreamingProvider
-from tests.tui.app.support import (
-    _application,
-    _multi_child_streaming_application,
-    _persist_direct_child_session,
-)
-from tests.tui.helpers import release_on_exit, run_ready_app, wait_for_events, wait_for_menu_action
+from ouro.tui.workflows.settings_forms import CompactionConfigurationScreen
+from ouro.tui.workspace.conversation.history import ConversationHistory
+from ouro.tui.workspace.conversation.transcript import project_transcript_entries
+from ouro.tui.workspace.conversation.view import ConversationView
+from tests.tui.helpers import current_menu, run_ready_app, wait_for_menu_action
 from tests.tui.helpers import wait_for_screen as _wait_for_screen
-from tests.tui.helpers import wait_for_worker_group as _wait_for_worker_group
-from tests.tui.helpers import wait_until as _wait_until
 
 
 @pytest.mark.asyncio
 async def test_choice_page_refreshes_in_place_after_a_child_operation() -> None:
-    app = App()
+    app: App[None] = App()
     label = "Before"
 
     async def refresh_choices() -> tuple[Choice, ...]:
@@ -73,369 +56,42 @@ async def test_choice_page_refreshes_in_place_after_a_child_operation() -> None:
         await pilot.pause()
 
         assert app.screen.query_one(OptionList) is options
-        assert app.screen._choices == (Choice("item", "After"),)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("collapse_traces", [True, False])
-async def test_tui_switches_between_root_and_multiple_read_only_child_streams(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    collapse_traces: bool,
-) -> None:
-    TuiPreferencesStore(tmp_path).save(
-        TuiPreferences(collapse_traces=collapse_traces, show_harness_messages=True)
-    )
-    provider = MultiChildStreamingProvider()
-    application = _multi_child_streaming_application(tmp_path, provider)
-    app = OuroTuiApp(home=tmp_path, application=application)
-
-    async with (
-        run_ready_app(app, size=(100, 38)) as pilot,
-        release_on_exit(provider.release_root, *provider.releases.values()),
-    ):
-        await pilot.pause()
-        await pilot.click("#composer")
-        await pilot.press(*"start two children", "enter")
-        await wait_for_events(
-            provider.root_stream_started,
-            *provider.first_chunks.values(),
-            pilot=pilot,
-            description="root and both child streams started",
-        )
-        root_session_id = app._controller.session_id
-        assert root_session_id is not None
-        assert application.agents is not None
-        tree = application.agents.agent_tree_snapshot(root_session_id)
-        by_call = {node.parent_tool_call_id: node for node in tree.nodes}
-        first = by_call["spawn_child_1"]
-        second = by_call["spawn_child_2"]
-        root_history = app.query_one(ConversationHistory)
-
-        def child_entry(call_id: str):
-            return next(
-                (
-                    entry
-                    for entry in root_history.entries
-                    if entry.tool is not None and entry.tool.tool_call_id == call_id
-                ),
-                None,
-            )
-
-        await _wait_until(
-            lambda: all(
-                (entry := child_entry(call_id)) is not None
-                and entry.agent is not None
-                and entry.agent.activity is not None
-                and entry.agent.activity.activity == "streaming_text"
-                for call_id in ("spawn_child_1", "spawn_child_2")
-            ),
-            pilot,
-            description="root subagent previews",
-        )
-        for index, call_id in enumerate(("spawn_child_1", "spawn_child_2"), start=1):
-            entry = child_entry(call_id)
-            assert entry is not None
-            assert entry.agent is not None
-            assert entry.agent.task_description == f"Observe child {index}"
-        session_panel = app.query_one(SessionNavigationPanel)
-        assert session_panel.display is True
-        assert session_panel.current_session_id == root_session_id
-        assert session_panel.visible_related_session_ids == (first.session_id, second.session_id)
-        await pilot.press("f1")
-        await _wait_for_screen(app, ChoiceScreen, title="KEYBOARD HELP")
-        app.post_message(events.Key("alt+right", None))
-        await pilot.pause()
-        assert app._visible_session_id() == root_session_id
-        await pilot.press("escape")
-        await pilot.click("#composer")
-        await pilot.press("slash")
-        await _wait_until(
-            lambda: app.query_one(CommandPopup).display,
-            pilot,
-            description="command popup above composer",
-        )
-        command_popup = app.query_one(CommandPopup)
-        await pilot.press("escape")
-        await _wait_until(
-            lambda: not command_popup.display,
-            pilot,
-            description="dismissed command popup",
-        )
-        app.query_one(Composer).load_text("pending root draft")
-        root_conversation = app.query_one(ConversationView)
-        await pilot.pause()
-        assert root_conversation.max_scroll_y > 0
-        root_conversation.scroll_to(
-            y=root_conversation.max_scroll_y - 2,
-            animate=False,
-            immediate=True,
-        )
-        await pilot.pause()
-        held_root_scroll_y = root_conversation.scroll_y
-        assert held_root_scroll_y > 3
-        assert held_root_scroll_y < root_conversation.max_scroll_y
-
-        app.post_message(
-            ToolNavigationRequested(
-                parent_run_id=first.parent_run_id,
-                parent_tool_call_id="spawn_child_1",
-            )
-        )
-        await _wait_until(
-            lambda: app._visible_session_id() == first.session_id,
-            pilot,
-            description="first child view",
-        )
-        await _wait_for_worker_group(app, pilot, group="navigation")
-        assert app._controller.session_id == root_session_id
-        assert app._visible_read_only is True
-        assert app.query_one(Composer).disabled is True
-        assert app._projection is not None
-        assert app._projection.assistant_text == provider.child_prefixes["first child task"]
-        child_history = app.query_one(ConversationHistory)
-        frozen_text = "".join(
-            entry.text for entry in child_history.entries if entry.kind == "assistant"
-        )
-        assert (
-            frozen_text + app.query_one(AssistantTurn).source
-            == provider.child_prefixes["first child task"]
-        )
-        assert app.query_one(BrandHeader)._session_detail == first.task_description
-        await app._refresh_session_status()
-        composer = app.query_one(Composer)
-        assert composer.disabled is True
-        assert composer.text == ""
-        assert app._input_drafts.draft_for(root_session_id) == "pending root draft"
-        assert any(
-            entry.kind == "harness" and entry.text == "first child task"
-            for entry in app.query_one(ConversationHistory).entries
-        )
-
-        writes: list[str] = []
-
-        async def reject_submit(prompt: str, **_kwargs):
-            writes.append(f"submit:{prompt}")
-            raise AssertionError("read-only child view submitted input")
-
-        async def reject_abort():
-            writes.append("abort")
-            raise AssertionError("read-only child view aborted a Run")
-
-        monkeypatch.setattr(app._controller, "submit", reject_submit)
-        monkeypatch.setattr(app._controller, "abort", reject_abort)
-        app.post_message(Composer.Submitted(InputContent(text="must not submit"), "follow_up"))
-        app.action_abort()
-        await pilot.pause()
-        assert writes == []
-
-        provider.release_root.set()
-        await _wait_for_worker_group(app, pilot, group="run")
-        assert app._visible_session_id() == first.session_id
-        assert app._visible_read_only is True
-        assert app.query_one(Composer).disabled is True
-
-        provider.releases["first child task"].set()
-        await _wait_until(
-            lambda: app._projection is not None and app._projection.activity.status == "completed",
-            pilot,
-            description="first child stream completion",
-        )
-        child_history = app.query_one(ConversationHistory)
-        await _wait_until(
-            lambda: bool(child_history.entries) and child_history.entries[-1].kind == "run",
-            pilot,
-            description="first child completion summary",
-        )
-        await child_history.wait_until_rendered()
-        await pilot._wait_for_screen()
-        first_child_text = "\n".join(
-            entry.text for entry in child_history.entries if entry.kind == "assistant"
-        )
-        assert "first child paragraph 0" in first_child_text
-        assert " + first child suffix" in first_child_text
-
-        child_conversation = app.query_one(ConversationView)
-        assert child_conversation.max_scroll_y > 3
-        assert held_root_scroll_y > child_conversation.max_scroll_y
-        child_conversation.scroll_to(
-            y=child_conversation.max_scroll_y - 2,
-            animate=False,
-            immediate=True,
-        )
-        await pilot.pause()
-        held_child_scroll_y = child_conversation.scroll_y
-        assert held_child_scroll_y < child_conversation.max_scroll_y
-
-        app._navigate_to_session_node(root_session_id)
-        await _wait_for_worker_group(app, pilot, group="navigation")
-        await root_history.wait_until_rendered()
-        await app.screen.wait_for_refresh()
-        assert app._visible_session_id() == root_session_id
-        restored_root_scroll_y = min(held_root_scroll_y, root_conversation.max_scroll_y)
-        assert root_conversation.scroll_y == restored_root_scroll_y
-        assert app._visible_read_only is False
-        composer = app.query_one(Composer)
-        assert composer.disabled is False
-        assert composer.text == "pending root draft"
-        assert "Root history paragraph 0" in "\n".join(
-            entry.text
-            for entry in app.query_one(ConversationHistory).entries
-            if entry.kind == "assistant"
-        )
-        assert " + root suffix" in "\n".join(
-            entry.text
-            for entry in app.query_one(ConversationHistory).entries
-            if entry.kind == "assistant"
-        )
-        root_history = app.query_one(ConversationHistory)
-        await _wait_until(
-            lambda: (
-                (entry := child_entry("spawn_child_1")) is not None
-                and entry.agent is not None
-                and entry.agent.status == "completed"
-            ),
-            pilot,
-            description="completed first child preview",
-        )
-
-        rendered_during_cached_switch: list[int] = []
-        write_entry = ConversationHistory._write_entry
-
-        def capture_cached_switch_render(
-            history: ConversationHistory,
-            *args,
-            entry_index: int,
-            **kwargs,
-        ) -> None:
-            if history.entries and history.entries[0].text == "first child task":
-                rendered_during_cached_switch.append(entry_index)
-            write_entry(history, *args, entry_index=entry_index, **kwargs)
-
-        monkeypatch.setattr(
-            ConversationHistory,
-            "_write_entry",
-            capture_cached_switch_render,
-        )
-
-        app.post_message(
-            ToolNavigationRequested(
-                parent_run_id=first.parent_run_id,
-                parent_tool_call_id="spawn_child_1",
-            )
-        )
-        await _wait_until(
-            lambda: app._visible_session_id() == first.session_id,
-            pilot,
-            description="reopened first child view",
-        )
-        await _wait_for_worker_group(app, pilot, group="navigation")
-        assert app.query_one(ConversationView).scroll_y == held_child_scroll_y
-        assert app.query_one(ConversationHistory).entries[-1].kind == "run"
-        assert rendered_during_cached_switch == []
-        rendered_during_cached_switch.clear()
-        app.post_message(events.Key("alt+right", None))
-        await _wait_until(
-            lambda: app._visible_session_id() == second.session_id,
-            pilot,
-            description="direct sibling child view",
-        )
-        await _wait_for_worker_group(app, pilot, group="navigation")
-        assert app._controller.session_id == root_session_id
-        assert session_panel.current_session_id == second.session_id
-        assert "Observe child 2" in session_panel.render_content(80).plain
-        rendered_during_cached_switch.clear()
-
-        app._navigate_to_session_node(root_session_id)
-        await _wait_until(
-            lambda: app._visible_session_id() == root_session_id,
-            pilot,
-            description="return from sibling child view",
-        )
-        await _wait_for_worker_group(app, pilot, group="navigation")
-        assert rendered_during_cached_switch == []
-
-        app.post_message(
-            ToolNavigationRequested(
-                parent_run_id=second.parent_run_id,
-                parent_tool_call_id="spawn_child_2",
-            )
-        )
-        await _wait_until(
-            lambda: app._visible_session_id() == second.session_id,
-            pilot,
-            description="second child view",
-        )
-        await _wait_for_worker_group(app, pilot, group="navigation")
-        assert app._controller.session_id == root_session_id
-        assert app._projection is not None
-        assert app._projection.assistant_text == provider.child_prefixes["second child task"]
-
-        app._navigate_to_session_node(root_session_id)
-        await _wait_until(
-            lambda: app._visible_session_id() == root_session_id,
-            pilot,
-            description="leave second child while it is streaming",
-        )
-        await _wait_for_worker_group(app, pilot, group="navigation")
-        provider.releases["second child task"].set()
-        await _wait_until(
-            lambda: (
-                (node := app._agent_nodes.get(second.delegation_id)) is not None
-                and node.status == "completed"
-            ),
-            pilot,
-            description="invisible second child completion",
-        )
-        app.post_message(
-            ToolNavigationRequested(
-                parent_run_id=second.parent_run_id,
-                parent_tool_call_id="spawn_child_2",
-            )
-        )
-        await _wait_until(
-            lambda: (
-                app._visible_session_id() == second.session_id
-                and app._projection is not None
-                and app._projection.activity.status == "completed"
-            ),
-            pilot,
-            description="reloaded completed second child",
-        )
-        await _wait_for_worker_group(app, pilot, group="navigation")
-        second_child_text = "\n".join(
-            entry.text
-            for entry in app.query_one(ConversationHistory).entries
-            if entry.kind == "assistant"
-        )
-        assert "second child paragraph 0" in second_child_text
-        assert " + second child suffix" in second_child_text
+        assert current_menu(app)._choices == (Choice("item", "After"),)
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("enabled", [False, True])
-async def test_child_communication_uses_shared_harness_visibility(tmp_path: Path, enabled: bool):
-    app = OuroTuiApp(application=_application(tmp_path))
+async def test_child_communication_uses_shared_harness_visibility(
+    window_client, tmp_path: Path, enabled: bool
+):
+    app = OuroTuiApp(client=await window_client(tmp_path, configured=True))
     delegated = MessageRecord(
-        session_id="ses_child",
+        message_id="task",
+        created_at=now(),
         role="harness",
-        content=[TextContent(text="Inspect the delegated target")],
-        semantic_tag="subagent-task",
-        metadata={"session_input_source": "delegation", "delegation_id": "dlg_child"},
+        content="Inspect the delegated target",
+        seq=1,
+        meta={
+            "session_input_source": "delegation",
+            "delegation_id": "dlg_child",
+            "semantic_tag": "subagent-task",
+        },
     )
     follow_up = MessageRecord(
-        session_id="ses_child",
+        message_id="follow",
+        created_at=now(),
         role="harness",
-        content=[TextContent(text="Check one more file")],
-        semantic_tag="subagent-message",
-        metadata={
+        content="Check one more file",
+        seq=2,
+        meta={
             "session_input_source": "host",
             "host_source_id": "ouro.subagents/dlg_child/messages/request_follow_up",
+            "semantic_tag": "subagent-message",
         },
     )
 
     async with run_ready_app(app):
-        await app._set_harness_messages(enabled)
+        await app.workspace.sessions.set_harness_messages(enabled)
         conversation = app.query_one(ConversationView)
         await conversation.load_transcript(
             project_transcript_entries(
@@ -444,11 +100,7 @@ async def test_child_communication_uses_shared_harness_visibility(tmp_path: Path
         )
         await conversation.add_input_message(follow_up)
         history = conversation.query_one(ConversationHistory)
-        expected = (
-            [("harness", delegated.text_content), ("harness", follow_up.text_content)]
-            if enabled
-            else []
-        )
+        expected = [("harness", delegated.text), ("harness", follow_up.text)] if enabled else []
         assert [(entry.kind, entry.text) for entry in history.entries] == expected
         await conversation.load_transcript(
             project_transcript_entries(
@@ -459,131 +111,17 @@ async def test_child_communication_uses_shared_harness_visibility(tmp_path: Path
 
 
 @pytest.mark.asyncio
-async def test_session_picker_groups_child_and_agent_tree_keeps_it_navigable(
-    tmp_path: Path,
-) -> None:
-    application = _application(tmp_path)
-    root_session_id, child_session_id = _persist_direct_child_session(application)
-    side = application.sessions.create_side_conversation(root_session_id).session.session_id
-    app = OuroTuiApp(application=application)
-
-    async with run_ready_app(app, size=(100, 32)) as pilot:
-        await _wait_until(
-            lambda: app._controller._started,
-            pilot,
-            description="TUI startup with persisted Agent tree",
-        )
-        await pilot.press("ctrl+o")
-        await _wait_for_screen(app, ChoiceScreen, title="SESSION • USER")
-        assert [choice.value for choice in app.screen._choices] == [root_session_id]
-        await pilot.press("tab")
-        await _wait_for_screen(app, ChoiceScreen, title="SESSION • TASK")
-        assert not app.screen._choices
-        await pilot.press("tab")
-        await _wait_for_screen(app, ChoiceScreen, title="SESSION • SUBAGENT")
-        assert [choice.value for choice in app.screen._choices] == [child_session_id]
-        await pilot.press("enter")
-        await _wait_until(
-            lambda: app._visible_session_id() == child_session_id,
-            pilot,
-            description="direct child session surface from session picker",
-        )
-
-        panel = app.query_one(SessionNavigationPanel)
-        composer = app.query_one(Composer)
-        assert app._controller.session_id == root_session_id
-        assert app._visible_read_only is True
-        assert app._visible_agent is not None
-        assert app._visible_agent.session_id == child_session_id
-        assert composer.disabled is True
-        assert panel.display is True
-        assert panel.current_session_id == child_session_id
-        assert panel.visible_related_session_ids == (child_session_id,)
-        await pilot.press("ctrl+o")
-        await _wait_for_screen(app, ChoiceScreen, title="SESSION • SUBAGENT")
-        assert app.screen._choices[0].marker == DEFAULT_TUI_THEME.selected_choice_marker
-        await pilot.press("escape")
-
-        app.post_message(events.Key("alt+left", None))
-        await _wait_until(
-            lambda: app._visible_session_id() == root_session_id,
-            pilot,
-            description="root surface after direct child entry",
-        )
-        await _wait_for_worker_group(app, pilot, group="navigation")
-        await pilot.pause()
-
-        assert app._visible_read_only is False
-        assert composer.disabled is False
-        assert panel.current_session_id == root_session_id
-        assert panel.visible_related_session_ids == (side, child_session_id)
-
-        rendered_panel = panel.render_content(panel.content_region.width).plain
-        child_node_x = rendered_panel.rfind("■")
-        await pilot.hover(panel, offset=(child_node_x, 0))
-        await pilot.pause()
-        hovered_panel = panel.render_content(panel.content_region.width).plain
-        assert "General" in hovered_panel
-        assert "Inspect direct child navigation." in hovered_panel
-        assert panel.selected_session_id == root_session_id
-
-        await pilot.click(panel, offset=(child_node_x, 0))
-        await _wait_until(
-            lambda: app._visible_session_id() == child_session_id,
-            pilot,
-            description="child surface after clicking its navigation node",
-        )
-        await _wait_for_worker_group(app, pilot, group="navigation")
-        await pilot.pause()
-
-        rendered_panel = panel.render_content(panel.content_region.width).plain
-        root_node_x = rendered_panel.rfind("■ | ")
-        await pilot.click(panel, offset=(root_node_x, 0))
-        await _wait_until(
-            lambda: app._visible_session_id() == root_session_id,
-            pilot,
-            description="root surface after clicking its navigation node",
-        )
-
-
-@pytest.mark.asyncio
-async def test_startup_resume_preserves_canonical_child_read_only_state(
-    tmp_path: Path,
-) -> None:
-    application = _application(tmp_path)
-    root_session_id, child_session_id = _persist_direct_child_session(application)
-    app = OuroTuiApp(
-        application=application,
-        resume_session_id=child_session_id,
-    )
-
-    async with run_ready_app(app, size=(100, 32)) as pilot:
-        await _wait_until(
-            lambda: app._visible_session_id() == child_session_id,
-            pilot,
-            description="startup child session surface",
-        )
-
-        composer = app.query_one(Composer)
-        panel = app.query_one(SessionNavigationPanel)
-        assert app._controller.session_id == root_session_id
-        assert app._visible_read_only is True
-        assert composer.disabled is True
-        assert panel.display is True
-        assert panel.current_session_id == child_session_id
-
-
-@pytest.mark.asyncio
 async def test_actions_opens_subagent_dispatch_policy(
+    window_client,
     tmp_path: Path,
 ) -> None:
-    app = OuroTuiApp(application=_application(tmp_path))
+    app = OuroTuiApp(client=await window_client(tmp_path, configured=True))
 
     async with run_ready_app(app, size=(100, 34)) as pilot:
         await pilot.pause()
         await pilot.press("ctrl+p")
         await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
-        menu = app.screen
+        menu = current_menu(app)
 
         app.screen.query_one("#choice-filter", Input).value = "Subagent permissions"
         await pilot.pause()
@@ -595,11 +133,7 @@ async def test_actions_opens_subagent_dispatch_policy(
         )
         screen = app.screen
         assert isinstance(screen, AgentDispatchPolicyScreen)
-        screen._replace_choices(
-            screen._policy_choices(),
-            selected="agent-policy-save",
-        )
-        await pilot.press("enter")
+        await screen._select_choice("agent-policy-save")
         await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
         await wait_for_menu_action(pilot, menu)
         assert not list(app.query("Toast"))
@@ -608,9 +142,10 @@ async def test_actions_opens_subagent_dispatch_policy(
 
 @pytest.mark.asyncio
 async def test_alt_menu_shortcuts_do_not_replace_transient_choice_children(
+    window_client,
     tmp_path: Path,
 ) -> None:
-    app = OuroTuiApp(home=tmp_path, application=_application(tmp_path))
+    app = OuroTuiApp(home=tmp_path, client=await window_client(tmp_path, configured=True))
 
     async with run_ready_app(app, size=(100, 42)) as pilot:
         await pilot.pause()
@@ -626,7 +161,7 @@ async def test_alt_menu_shortcuts_do_not_replace_transient_choice_children(
         options.highlighted = options.get_option_index("compaction-model")
         await pilot.press("enter")
         await _wait_for_screen(app, ChoiceScreen, title="COMPACTION MODEL")
-        transient = app.screen
+        transient = current_menu(app)
 
         for key in ("alt+p", "f1", "ctrl+p", "ctrl+o", "ctrl+s", "ctrl+t"):
             await pilot.press(key)
@@ -642,14 +177,16 @@ async def test_alt_menu_shortcuts_do_not_replace_transient_choice_children(
 
 
 @pytest.mark.asyncio
-async def test_subagent_policy_uses_shared_grouped_inline_menu(tmp_path: Path) -> None:
-    app = OuroTuiApp(application=_application(tmp_path))
-    results = []
+async def test_subagent_policy_uses_shared_grouped_inline_menu(
+    window_client, tmp_path: Path
+) -> None:
+    app = OuroTuiApp(client=await window_client(tmp_path, configured=True))
+    results: list[object] = []
 
     async with run_ready_app(app, size=(100, 34)) as pilot:
         await pilot.pause()
-        current = await app._controller.agent_runtime_configuration()
-        models = await app._controller.models()
+        current = await app.client.config.agent_runtime_configuration()
+        models = await app.client.config.models()
         screen = AgentDispatchPolicyScreen(
             current,
             models=models,
@@ -670,7 +207,9 @@ async def test_subagent_policy_uses_shared_grouped_inline_menu(tmp_path: Path) -
         await pilot.press("enter")
         await _wait_for_screen(app, ChoiceScreen, title="ALLOWED SUBAGENT MODELS")
         assert (
-            next(choice for choice in app.screen._choices if choice.value == models[0].key).marker
+            next(
+                choice for choice in current_menu(app)._choices if choice.value == models[0].key
+            ).marker
             == DEFAULT_TUI_THEME.selected_choice_marker
         )
         await pilot.press("escape")
@@ -681,23 +220,25 @@ async def test_subagent_policy_uses_shared_grouped_inline_menu(tmp_path: Path) -
         )
 
         await screen._select_choice("agent-policy-write")
-        screen._replace_choices(
-            screen._policy_choices(),
-            selected="agent-policy-save",
+        screen.update_choices(
+            screen.rows(),
+            preferred_value="agent-policy-save",
         )
         await pilot.press("enter")
         await pilot.pause()
 
         assert len(results) == 1
+        assert isinstance(results[0], TuiAgentRuntimeConfiguration)
         assert results[0].allowed_model_patterns == (models[0].key,)
         assert results[0].allow_write is False
 
 
 @pytest.mark.asyncio
 async def test_subagent_definition_editor_does_not_limit_selected_tool_count(
+    window_client,
     tmp_path: Path,
 ) -> None:
-    app = OuroTuiApp(application=_application(tmp_path))
+    app = OuroTuiApp(client=await window_client(tmp_path, configured=True))
     tools = tuple(
         AgentToolOptionView(
             name=f"tool_{index}",
@@ -710,7 +251,7 @@ async def test_subagent_definition_editor_does_not_limit_selected_tool_count(
 
     async with run_ready_app(app, size=(100, 34)) as pilot:
         await pilot.pause()
-        models = await app._controller.models()
+        models = await app.client.config.models()
         screen = AgentDefinitionConfigurationScreen(tools, models)
         app.push_screen(screen)
         await pilot.pause()
@@ -730,12 +271,16 @@ async def test_subagent_definition_editor_does_not_limit_selected_tool_count(
         await _wait_for_screen(app, ChoiceScreen, title="SUBAGENT MODEL")
         assert (
             next(
-                choice for choice in app.screen._choices if choice.value == "__ouro_runtime_model__"
+                choice
+                for choice in current_menu(app)._choices
+                if choice.value == "__ouro_runtime_model__"
             ).marker
             == DEFAULT_TUI_THEME.selected_choice_marker
         )
         assert (
-            next(choice for choice in app.screen._choices if choice.value == "default").disabled
+            next(
+                choice for choice in current_menu(app)._choices if choice.value == "default"
+            ).disabled
             is True
         )
         screen._system_default_model = models[0]
@@ -752,21 +297,19 @@ async def test_subagent_definition_editor_does_not_limit_selected_tool_count(
             AgentDefinitionConfigurationScreen,
             title="CREATE SUBAGENT",
         )
-        screen._values.update(
+        screen.values.update(
             {
                 "agent-definition-name": "Tool reviewer",
                 "agent-definition-description": "Review tool contracts.",
                 "agent-definition-prompt": "Review every selected tool contract.",
             }
         )
-        screen._tool_mode = "selected"
+        screen.values["agent-definition-tool-mode"] = "selected"
         screen._selected_tools = set(screen._tools)
 
-        draft = screen._draft()
+        draft = screen.draft()
         tool_choices = tuple(
-            choice
-            for choice in screen._definition_choices()
-            if choice.value.startswith("agent-definition-tool:")
+            choice for choice in screen.rows() if choice.value.startswith("agent-definition-tool:")
         )
 
         assert draft.model == models[0].key
@@ -775,34 +318,3 @@ async def test_subagent_definition_editor_does_not_limit_selected_tool_count(
         assert all(choice.trailing == "read only" for choice in tool_choices)
         assert all("selected" not in choice.trailing for choice in tool_choices)
         await pilot.press("escape")
-
-
-async def test_child_view_keeps_browsing_actions_and_nested_tool_navigation(tmp_path, monkeypatch):
-    from unittest.mock import AsyncMock
-
-    application = _application(tmp_path)
-    _, child_id = _persist_direct_child_session(application)
-    app = OuroTuiApp(application=application)
-    async with run_ready_app(app) as pilot:
-        await app._open_session(child_id)
-        choices = {choice.value for choice in app._action_choices()}
-        assert {"/new", "/sessions", "/help"} <= choices
-        assert not {"/model", "/fork", "/edit", "/continue"} & choices
-        resolve = AsyncMock(return_value=None)
-        monkeypatch.setattr(app._controller, "resolve_agent_navigation", resolve)
-        await app.on_tool_navigation_requested(
-            ToolNavigationRequested(
-                parent_run_id="run_nested",
-                parent_tool_call_id="call_nested",
-                parent_batch_id=None,
-            )
-        )
-        resolve.assert_awaited_once_with(
-            parent_session_id=child_id,
-            parent_run_id="run_nested",
-            parent_tool_call_id="call_nested",
-            parent_batch_id=None,
-        )
-        await pilot.press("ctrl+p")
-        await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
-        assert app.query_one(Composer).disabled

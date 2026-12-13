@@ -1,0 +1,244 @@
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import replace
+from time import monotonic
+from typing import cast
+
+from ouro.app.extensions import HookRunner
+from ouro.app.sessions.attachments import project_uploads
+from ouro.kernel.context import CompactionRecord, ModelRequestHeader, PreparedRequest
+from ouro.kernel.errors import ConfigError, ContextBlockedError
+from ouro.kernel.message import MessageRecord, context_frames
+from ouro.kernel.ports.extensions import CapabilitySnapshot, SkillPackage
+from ouro.kernel.ports.storage import SessionLedgerPort, SessionQueryPort
+from ouro.kernel.session import SessionSnapshot
+from ouro.kernel.skill import render_agent_skills_prompt
+from ouro.kernel.tool import ToolDefinition
+from ouro.kernel.values import JsonObject, new_id
+
+from .inspection import record_input
+from .media import MediaProjection
+from .summary import CompactionSettings, summarize
+
+
+class ContextBuilder:
+    def __init__(
+        self,
+        ledger: SessionLedgerPort,
+        query: SessionQueryPort,
+        agent_prompt: str | Callable[[SessionSnapshot], str],
+        media: MediaProjection,
+        needs_compaction: Callable[[PreparedRequest], bool] | None = None,
+        compaction: Callable[[], CompactionSettings] = CompactionSettings,
+        available: Callable[
+            [SessionSnapshot, Mapping[str, ToolDefinition]], Iterable[ToolDefinition]
+        ] = lambda session, tools: tools.values(),
+        workspace_skills: Callable[
+            [str | None, tuple[SkillPackage, ...]], tuple[SkillPackage, ...]
+        ] = lambda workspace, declared: declared,
+    ) -> None:
+        self.ledger = ledger
+        self.query = query
+        self.agent_prompt = agent_prompt
+        self.media = media
+        self.available = available
+        self.workspace_skills = workspace_skills
+        self.needs_compaction = needs_compaction
+        self.compaction = compaction
+
+    def history(self, session_id: str) -> tuple[MessageRecord, ...]:
+        pages = []
+        cursor = None
+        while True:
+            page = self.query.list_messages(session_id, before_seq=cursor)
+            pages.append(page.messages)
+            cursor = page.next_before_seq
+            if cursor is None:
+                return tuple(m for part in reversed(pages) for m in part)
+
+    async def prepare(
+        self,
+        session: SessionSnapshot,
+        snapshot: CapabilitySnapshot,
+        *,
+        prompt: str = "",
+        tools: tuple[str, ...] | None = None,
+        compact: bool = False,
+    ) -> PreparedRequest:
+        session_id = session.meta.session_id
+        messages = self.history(session_id)
+        try:
+            instructions = (
+                self.agent_prompt(session) if callable(self.agent_prompt) else self.agent_prompt
+            )
+        except ConfigError as exc:
+            raise ContextBlockedError(f"Cannot prepare system instructions: {exc}") from exc
+        skills = self.workspace_skills(session.meta.workspace, snapshot.skills)
+        prefix = "\n\n".join(filter(None, (instructions, render_agent_skills_prompt(skills))))
+        projected = []
+        async for hook, decision in HookRunner().decisions(
+            snapshot, "before_model_request", session, {"system_prompt": prefix}
+        ):
+            addition = decision.get("prefix")
+            if isinstance(addition, str) and addition:
+                prefix = "\n\n".join(filter(None, (prefix, addition)))
+            text = decision.get("context")
+            if isinstance(text, str) and hook.when_mode and not compact:
+                mode = next(m for m in session.modes.modes if m.mode_id == hook.when_mode)
+                stamp = f"{mode.activation_id}/{mode.revision}"
+                if not any(m.meta.get("mode_context") == stamp for m in messages):
+                    projected.append(
+                        MessageRecord(
+                            "harness",
+                            text,
+                            meta={
+                                "mode_context": stamp,
+                                "owner_id": hook.owner_id,
+                                "semantic_tag": decision.get("semantic_tag"),
+                            },
+                        )
+                    )
+        if projected and session.state.active_run_id and not compact:
+            run = self.query.get_run(session_id, session.state.active_run_id)
+            self.ledger.commit_turn_step(session_id, run, messages=tuple(projected))
+            messages += tuple(projected)
+        previous = session.state.active_compaction_id
+        if previous:
+            record = next(
+                r for r in self.query.list_compactions(session_id) if r.compaction_id == previous
+            )
+            end = next(
+                i for i, m in enumerate(messages) if m.message_id == record.through_message_id
+            )
+            messages = (
+                MessageRecord("system", record.summary, kind="summary"),
+                *messages[end + 1 :],
+            )
+        messages = tuple(project_uploads(self.media.resources, session_id, m) for m in messages)
+        frames, boundary = self.media.prepare(
+            session_id,
+            session.meta.model_route or "default",
+            context_frames(messages),
+            session.state.media_elided_through_seq,
+        )
+
+        header = ModelRequestHeader(
+            new_id("ctx"),
+            session.meta.model_route or "default",
+            {
+                "session_id": session_id,
+                "epoch": session.state.history_epoch,
+                "run_id": session.state.active_run_id,
+                "previous_id": previous,
+                "mode_activations": [m.activation_id for m in session.modes.modes],
+                "usage_bindings": [
+                    key
+                    for mode in session.modes.modes
+                    if isinstance(key := mode.state.get("usage_key"), str)
+                ],
+                "media_elided_through_seq": boundary,
+            },
+        )
+        prepared = PreparedRequest(
+            header,
+            prefix,
+            frames,
+            tuple(
+                tool
+                for tool in self.available(session, snapshot.tools)
+                if tools is None or tool.name in tools
+            ),
+            restrict_tools=tools is not None,
+        )
+        settings = self.compaction()
+        model = snapshot.get_provider(header.model_route)({"model_route": header.model_route})
+        budget = getattr(model, "context_budget", None)
+        prepared, fixed, sizes = record_input(prepared, messages, budget)
+        total = fixed + sum(sizes)
+        automatic = (
+            budget
+            and settings.policy.auto_enabled
+            and (total >= int(budget.input_tokens * settings.policy.trigger_ratio))
+        )
+        if compact or automatic or self.needs_compaction and self.needs_compaction(prepared):
+            end = len(frames) - 1
+            if budget and end > 1:
+                target = int(budget.input_tokens * settings.policy.target_ratio) - fixed
+                retained = sizes[-1]
+                minimum = 2 if frames[0].messages[0].kind == "summary" else 1
+                while end > minimum and retained + sizes[end - 1] <= target:
+                    end -= 1
+                    retained += sizes[end]
+            eligible = frames[: max(0, end)]
+            if eligible and eligible[-1].messages[-1].kind != "summary":
+                through = eligible[-1].messages[-1].message_id
+                prefix_request = replace(prepared, frames=eligible)
+                started = monotonic()
+                tokens_before = total
+                failures = []
+                for strategy in (settings.strategy, settings.fallback):
+                    if strategy is None:
+                        continue
+                    try:
+                        if strategy == "builtin.llm_summary":
+                            if session.state.active_run_id is None:
+                                raise ContextBlockedError(
+                                    "summary generation requires an active run"
+                                )
+                            draft = await summarize(
+                                snapshot,
+                                prefix_request,
+                                session.meta,
+                                self.query.get_run(session_id, session.state.active_run_id),
+                                self.ledger,
+                                messages,
+                                settings,
+                            )
+                        else:
+                            draft = await snapshot.get_compaction(strategy)(prefix_request)
+                        if not draft.summary.strip():
+                            raise ValueError("compaction returned an empty summary")
+                        break
+                    except (ValueError, KeyError) as exc:
+                        failures.append(f"{strategy}: {exc}")
+                else:
+                    raise ContextBlockedError("; ".join(failures))
+                record = CompactionRecord(
+                    session_id,
+                    session.state.history_epoch,
+                    through,
+                    draft.summary,
+                    previous_id=previous,
+                    media_elided_through_seq=boundary,
+                    trigger="manual" if compact else "auto",
+                    model_route=draft.model_route or header.model_route,
+                    strategy_id=strategy,
+                    covered_message_count=eligible[-1].messages[-1].seq,
+                )
+                summary = context_frames((MessageRecord("system", record.summary, kind="summary"),))
+                prepared = replace(
+                    prepared,
+                    frames=summary + frames[len(eligible) :],
+                    header=replace(
+                        header, context=header.context | {"previous_id": record.compaction_id}
+                    ),
+                )
+                prepared, fixed, sizes = record_input(prepared, messages, budget)
+                total = fixed + sum(sizes)
+                if budget and total > budget.input_tokens:
+                    raise ContextBlockedError("Compacted context exceeds the model input budget")
+                self.ledger.commit_compaction(
+                    session_id,
+                    replace(
+                        record,
+                        estimated_tokens_before=tokens_before,
+                        metrics_after=cast(JsonObject, prepared.header.context["metrics"]),
+                        duration_seconds=monotonic() - started,
+                    ),
+                )
+        if prompt:
+            prepared = replace(prepared, system_prompt="\n\n".join(filter(None, (prefix, prompt))))
+            prepared, fixed, sizes = record_input(prepared, messages, budget)
+            total = fixed + sum(sizes)
+        if budget and total > budget.input_tokens:
+            raise ContextBlockedError("Context exceeds the model input budget")
+        return prepared

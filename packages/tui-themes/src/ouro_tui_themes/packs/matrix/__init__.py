@@ -1,6 +1,6 @@
 """The Matrix metadata; glyph rain does not require the particle engine."""
 
-from ouro.tui.welcome.model import ThemePackage, WelcomePage, WelcomeStyle
+from ouro.tui.workspace.welcome.model import ThemePackage, WelcomePage, WelcomeStyle
 
 
 def _matrix() -> WelcomePage:

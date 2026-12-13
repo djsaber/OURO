@@ -2,15 +2,15 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Iterable, Sequence
 
-from ouro.core.messages import ModelMessage
-from ouro.core.provider import (
+from ouro.kernel.request_context import ProviderRequestContext
+from ouro.serialization.messages import ModelMessage
+from ouro.serialization.provider import (
     ModelMetadata,
     ProviderCheckResult,
     ProviderCompletion,
     ProviderStreamEvent,
     Usage,
 )
-from ouro.core.request_context import ProviderRequestContext
 
 
 class FauxProvider:

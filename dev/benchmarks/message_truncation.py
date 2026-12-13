@@ -8,38 +8,29 @@ import tempfile
 from pathlib import Path
 from time import perf_counter
 
-from ouro.core.messages import MessageRecord
-from ouro.core.state import SessionRecord
-from ouro.sessions.backends.files.store import LocalSessionStore
-from ouro.sessions.backends.sqlite.store import SQLiteSessionStore
+from ouro.adapters.sqlite import SQLiteStore
+from ouro.kernel.message import MessageRecord
+from ouro.kernel.run import RunRecord
+from ouro.kernel.session import SessionMeta, SessionUiMeta
 
 
-def measure(store, *, prefix_count: int, repeat: int = 5) -> dict[str, object]:
+def measure(store: SQLiteStore, *, prefix_count: int, repeat: int = 5) -> dict[str, object]:
     timings = []
     for _ in range(repeat):
-        session = SessionRecord()
-        messages = [
-            MessageRecord.text(
-                session_id=session.session_id,
-                role="user" if index % 2 == 0 else "assistant",
-                text="Synthetic evidence. " * 20,
-                sequence=index + 1,
-            )
+        sid = store.ledger.create_session(SessionMeta(), SessionUiMeta()).meta.session_id
+        messages = tuple(
+            MessageRecord("user" if index % 2 == 0 else "assistant", "Synthetic evidence. " * 20)
             for index in range(prefix_count + 2)
-        ]
-        session = session.model_copy(
-            update={
-                "message_count": len(messages),
-                "last_message_id": messages[-1].message_id,
-            }
         )
-        store.create_session(session)
-        store.append_messages(messages)
+        run = store.ledger.start_run(
+            sid, RunRecord(sid, 0), messages=messages, consumed_input_ids=()
+        )
+        store.ledger.finish_run(sid, run.transition("completed"))
         start = perf_counter()
-        cut = store.truncate_messages(
-            session.session_id,
+        cut = store.ledger.truncate_history(
+            sid,
             before_message_id=messages[-2].message_id,
-            expected_last_message_id=messages[-1].message_id,
+            expected_last_id=messages[-1].message_id,
         )
         timings.append((perf_counter() - start) * 1000)
         assert cut.removed_count == 2
@@ -53,14 +44,9 @@ def measure(store, *, prefix_count: int, repeat: int = 5) -> dict[str, object]:
 
 def main() -> None:
     with tempfile.TemporaryDirectory(prefix="ouro-truncation-") as directory:
-        root = Path(directory)
-        for backend, store in (
-            ("files", LocalSessionStore(root / "files")),
-            ("sqlite", SQLiteSessionStore(root / "sessions.sqlite")),
-        ):
-            store.initialize()
+        with SQLiteStore(Path(directory)) as store:
             for size in (100, 10000):
-                print(json.dumps({"backend": backend, **measure(store, prefix_count=size)}))
+                print(json.dumps(measure(store, prefix_count=size)))
 
 
 if __name__ == "__main__":

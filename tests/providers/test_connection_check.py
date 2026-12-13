@@ -1,7 +1,7 @@
 import pytest
 
-from ouro.core.provider import ModelMetadata, ProviderCompletion, ProviderStreamEvent
 from ouro.providers.connection_check import check_connection_events
+from ouro.serialization.provider import ModelMetadata, ProviderCompletion, ProviderStreamEvent
 
 
 @pytest.mark.parametrize(

@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from ouro.core.cancellation import AbortSignal
+from ouro.kernel.cancellation import AbortSignal
 from ouro.tools import (
     ProcessResult,
     ToolExecutionAborted,

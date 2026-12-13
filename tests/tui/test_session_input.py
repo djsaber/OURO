@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 import asyncio
 import re
 import sys
@@ -11,58 +9,58 @@ from textual import events
 from textual.geometry import Size
 from textual.widgets import Input, Static
 
-import ouro.tui.conversation.history as conversation_history
-import ouro.tui.conversation.markdown_stream as conversation_history_markdown_stream
-from ouro.application.contracts.events import project_runtime_event
-from ouro.application.contracts.sessions import SessionObservationBatch
-from ouro.core.events import EventRecord
+import ouro.tui.workspace.conversation.layout as conversation_history
+import ouro.tui.workspace.conversation.markdown_stream as conversation_history_markdown_stream
+from ouro.kernel.ports.provider import StreamChunk
 from ouro.tui.app import OuroTuiApp
-from ouro.tui.composer.input import Composer
-from ouro.tui.conversation.view import ConversationView
-from ouro.tui.menus.choice import ChoiceScreen
-from ouro.tui.widgets.status import StatusLine
-from tests.tui.helpers import run_ready_app, two_route_application, wait_until
+from ouro.tui.ui.menu import ChoiceScreen
+from ouro.tui.ui.widgets import StatusLine
+from ouro.tui.workspace.composer.input import Composer
+from ouro.tui.workspace.conversation.history import ConversationHistory
+from ouro.tui.workspace.conversation.view import ConversationView
+from tests.tui.helpers import run_ready_app, wait_until
 
 
-async def present_events(app: OuroTuiApp, *records: EventRecord) -> None:
-    subscription = app._observation_subscription
-    assert subscription is not None
-    await app._present_observation_events(
-        subscription,
-        SessionObservationBatch(
-            session_id=subscription.session_id,
-            history_epoch=records[0].history_epoch,
-            events=tuple(project_runtime_event(record) for record in records),
-        ),
+class OpenStream:
+    def __init__(self):
+        self.started = asyncio.Event()
+        self.chunks = asyncio.Queue()
+
+    async def stream(self, request):
+        self.started.set()
+        while True:
+            chunk = await self.chunks.get()
+            yield chunk
+            if chunk.kind == "done":
+                return
+
+    def text(self, text):
+        self.chunks.put_nowait(StreamChunk("text_delta", text))
+
+
+async def open_window(window_client, home, title):
+    provider = OpenStream()
+    client = await window_client(home, provider, two_routes=True)
+    session = await client.request(
+        "POST", "/v1/sessions", title=title, input={"text": "Existing conversation"}
     )
+    await asyncio.wait_for(provider.started.wait(), 5)
+    return OuroTuiApp(client=client, resume_session_id=session["meta"]["session_id"]), provider
 
 
 @pytest.mark.parametrize("target", ("message", "blank", "composer"))
-async def test_stream_refresh_preserves_pointer_focus_and_terminal_blur(tmp_path, target):
-    application = two_route_application(tmp_path)
-    session = application.runtime.create_session()
-    app = OuroTuiApp(application=application, resume_session_id=session.session_id)
+async def test_stream_refresh_preserves_pointer_focus_and_terminal_blur(
+    window_client, tmp_path, target
+):
+    app, provider = await open_window(window_client, tmp_path, "Pointer focus")
     async with run_ready_app(app, size=(100, 30)) as pilot:
         conversation = app.query_one(ConversationView)
         composer = app.query_one(Composer)
         composer.load_text("unsent draft")
-        await conversation.add_user("Existing conversation")
-        await app._apply_runtime_event_batch(
-            [
-                EventRecord(
-                    session_id=session.session_id,
-                    run_id="focus",
-                    sequence=1,
-                    event_type="run_started",
-                    payload={"trigger": "user"},
-                )
-            ],
-            input_messages={},
-        )
         await pilot.pause()
         if target == "message":
             await pilot.click(
-                conversation.query_one(conversation_history.ConversationHistory),
+                conversation.query_one(ConversationHistory),
                 offset=(3, 0),
             )
         elif target == "blank":
@@ -71,17 +69,11 @@ async def test_stream_refresh_preserves_pointer_focus_and_terminal_blur(tmp_path
         assert app.focused is expected
 
         async def stream(sequence):
-            await app._apply_runtime_event_batch(
-                [
-                    EventRecord(
-                        session_id=session.session_id,
-                        run_id="focus",
-                        sequence=sequence,
-                        event_type="model_text_delta",
-                        payload={"text": "More text. "},
-                    )
-                ],
-                input_messages={},
+            provider.text(f"More text {sequence}. ")
+            await wait_until(
+                lambda: f"More text {sequence}." in app.state.session.projection.assistant_text,
+                pilot,
+                description="streamed text",
             )
             await pilot.pause()
 
@@ -101,11 +93,9 @@ async def test_stream_refresh_preserves_pointer_focus_and_terminal_blur(tmp_path
 
 @pytest.mark.parametrize("operation", ["_block_starts", "_render_entry_requests"])
 async def test_session_dispatches_input_while_stream_rendering_is_pending(
-    tmp_path, monkeypatch, operation
+    window_client, tmp_path, monkeypatch, operation
 ):
-    application = two_route_application(tmp_path)
-    session = application.runtime.sessions.create(title="Typing while streaming").session
-    app = OuroTuiApp(application=application, resume_session_id=session.session_id)
+    app, provider = await open_window(window_client, tmp_path, "Typing while streaming")
     async with run_ready_app(app, size=(120, 40)) as pilot:
         await app.query_one(ConversationView).add_user("Existing conversation")
         await pilot.pause()
@@ -129,32 +119,12 @@ async def test_session_dispatches_input_while_stream_rendering_is_pending(
             return original(*args, **kwargs)
 
         monkeypatch.setattr(render_module, operation, slow_render)
-        monkeypatch.setattr("ouro.tui.conversation.observation.EVENTS_PER_FRAME", 2)
-        records = tuple(
-            EventRecord(
-                session_id=session.session_id,
-                run_id="run_input",
-                sequence=sequence,
-                event_type=kind,
-                payload=payload,
-            )
-            for sequence, (kind, payload) in enumerate(
-                (
-                    ("run_started", {"trigger": "user"}),
-                    (
-                        "model_text_delta",
-                        {"text": "```python\n" + "print(1)\n" * 350 + "```\n\nNext"},
-                    ),
-                    ("model_text_delta", {"text": " continuation"}),
-                ),
-                start=1,
-            )
-        )
-        presenting = asyncio.create_task(present_events(app, *records))
+        provider.text("```python\n" + "print(1)\n" * 350 + "```\n\nNext")
+        provider.text(" continuation")
         try:
             assert await asyncio.to_thread(started.wait, 2)
             expected = ""
-            for key in ("你", "好", "backspace", "界"):
+            for key in ("\u4f60", "\u597d", "backspace", "\u754c"):
                 deleting = key == "backspace"
                 expected = expected[:-1] if deleting else expected + key
                 app.post_message(events.Key(key, None if deleting else key))
@@ -164,24 +134,21 @@ async def test_session_dispatches_input_while_stream_rendering_is_pending(
             assert composer.region == bounds
             assert app.focused is composer
             assert app.cursor_position == composer.cursor_screen_offset
-            draining = asyncio.create_task(app._flush_pending_runtime_events())
-            await asyncio.sleep(0)
-            assert not draining.done()
-            assert app._projection is not None and app._projection.last_sequence == 2
+            assert not release.is_set()
         finally:
             release.set()
-            await pilot.pause()
-        await draining
-        await presenting
-        assert app._projection.assistant_text.endswith("Next continuation")
-        assert app._projection.last_sequence == 3
-        assert composer.text == "你界"
+        await wait_until(
+            lambda: app.state.session.projection.assistant_text.endswith("Next continuation"),
+            pilot,
+            description="complete streamed content",
+        )
+        assert composer.text == "\u4f60\u754c"
 
 
-async def test_session_status_query_does_not_block_input_dispatch(tmp_path, monkeypatch):
-    application = two_route_application(tmp_path)
-    session = application.runtime.sessions.create(title="Status refresh").session
-    app = OuroTuiApp(application=application, resume_session_id=session.session_id)
+async def test_session_status_query_does_not_block_input_dispatch(
+    window_client, tmp_path, monkeypatch
+):
+    app, provider = await open_window(window_client, tmp_path, "Status refresh")
     async with run_ready_app(app, size=(100, 30)) as pilot:
         await app.query_one(ConversationView).add_user("Existing conversation")
         await pilot.pause()
@@ -192,25 +159,16 @@ async def test_session_status_query_does_not_block_input_dispatch(tmp_path, monk
             await release.wait()
             return ()
 
-        monkeypatch.setattr(app._controller, "agent_interactions", read_interactions)
-        presenting = asyncio.create_task(
-            present_events(
-                app,
-                EventRecord(
-                    session_id=session.session_id,
-                    run_id="run_status",
-                    sequence=1,
-                    event_type="agent_wait_requested",
-                    payload={},
-                ),
-            )
-        )
+        monkeypatch.setattr(app.client.sessions, "agent_interactions", read_interactions)
+        app.workspace.interactions.request_agent_interactions()
+        presenting = app.workspace.interactions.runner.wait()
+        assert presenting is not None
         try:
             await asyncio.wait_for(entered.wait(), 2)
             composer = app.query_one(Composer)
-            app.post_message(events.Key("你", "你"))
+            app.post_message(events.Key("\u4f60", "\u4f60"))
             async with asyncio.timeout(1):
-                while composer.text != "你":
+                while composer.text != "\u4f60":
                     await asyncio.sleep(0.01)
             assert app.focused is composer
             assert app.cursor_position == composer.cursor_screen_offset
@@ -222,11 +180,11 @@ async def test_session_status_query_does_not_block_input_dispatch(tmp_path, monk
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows terminal output adapter")
 async def test_session_frames_preserve_editor_and_menu_cursor_during_live_updates(
-    tmp_path, monkeypatch
+    window_client, tmp_path, monkeypatch
 ):
     from textual.drivers.windows_driver import WindowsDriver
 
-    from ouro.tui.windows_driver import OuroWindowsDriver
+    from ouro.tui.terminal.driver import terminal_driver
 
     writes = []
 
@@ -244,10 +202,8 @@ async def test_session_frames_preserve_editor_and_menu_cursor_during_live_update
     monkeypatch.setattr(WindowsDriver, "start_application_mode", start)
     monkeypatch.setattr(WindowsDriver, "stop_application_mode", lambda _: None)
     monkeypatch.setattr(WindowsDriver, "write", write)
-    application = two_route_application(tmp_path)
-    session = application.runtime.sessions.create(title="Concurrent presentation").session
-    app = OuroTuiApp(application=application, resume_session_id=session.session_id)
-    monkeypatch.setattr(app, "get_driver_class", lambda: OuroWindowsDriver)
+    app, provider = await open_window(window_client, tmp_path, "Concurrent presentation")
+    monkeypatch.setattr(app, "get_driver_class", lambda: terminal_driver(WindowsDriver))
     async with run_ready_app(app, headless=False, size=(120, 40)) as pilot:
         conversation = app.query_one(ConversationView)
         await conversation.add_user("Existing conversation")
@@ -261,32 +217,16 @@ async def test_session_frames_preserve_editor_and_menu_cursor_during_live_update
         stop = asyncio.Event()
 
         async def stream():
-            sequence = 1
-            await present_events(
-                app,
-                EventRecord(
-                    session_id=session.session_id,
-                    run_id="run_frames",
-                    sequence=sequence,
-                    event_type="run_started",
-                    payload={"trigger": "user"},
-                ),
-            )
+            sequence = 0
             while not stop.is_set():
                 sequence += 1
-                reasoning = sequence < 6
-                text = f"Evidence {sequence} 中文 **answer**.\n\n"
-                await present_events(
-                    app,
-                    EventRecord(
-                        session_id=session.session_id,
-                        run_id="run_frames",
-                        sequence=sequence,
-                        event_type="model_reasoning_delta" if reasoning else "model_text_delta",
-                        payload={"reasoning_content" if reasoning else "text": text},
-                    ),
+                text = f"Evidence {sequence} \u4e2d\u6587 **answer**.\n\n"
+                provider.chunks.put_nowait(
+                    StreamChunk("reasoning_delta" if sequence < 6 else "text_delta", text)
                 )
-                app.query_one(StatusLine).set_session_controls(("Plan",) if sequence % 2 else ())
+                app.query_one(StatusLine).indicator.set_session_controls(
+                    ("Plan",) if sequence % 2 else ()
+                )
                 await asyncio.sleep(0.02)
             return sequence
 
@@ -294,7 +234,7 @@ async def test_session_frames_preserve_editor_and_menu_cursor_during_live_update
         producing = asyncio.create_task(stream())
         expected = ""
         try:
-            for key in ("你", "好", "x", "backspace") * 3:
+            for key in ("\u4f60", "\u597d", "x", "backspace") * 3:
                 deleting = key == "backspace"
                 expected = expected[:-1] if deleting else expected + key
                 app.post_message(events.Key(key, None if deleting else key))
@@ -305,7 +245,7 @@ async def test_session_frames_preserve_editor_and_menu_cursor_during_live_update
                 assert app.cursor_position == composer.cursor_screen_offset
                 assert app.focused is composer
                 assert conversation.scroll_y == held_scroll
-            app.action_actions()
+            app.action_menu("actions")
             async with asyncio.timeout(2):
                 while not isinstance(app.screen, ChoiceScreen):
                     await asyncio.sleep(0.01)
@@ -313,11 +253,17 @@ async def test_session_frames_preserve_editor_and_menu_cursor_during_live_update
             menu = app.screen
             menu_input = menu.query_one(Input)
             assert app.focused is menu_input
-            assert app._projection is not None
-            previous_sequence = app._projection.last_sequence
+            assert app.state.session.projection is not None
+            previous_sequence = len(app.state.session.projection.assistant_text) + len(
+                app.state.session.projection.reasoning_text
+            )
             app.refresh(layout=True)
             await wait_until(
-                lambda: app._projection.last_sequence > previous_sequence,
+                lambda: (
+                    len(app.state.session.projection.assistant_text)
+                    + len(app.state.session.projection.reasoning_text)
+                    > previous_sequence
+                ),
                 pilot,
                 description="stream projection advancing while the menu has focus",
             )
@@ -328,8 +274,11 @@ async def test_session_frames_preserve_editor_and_menu_cursor_during_live_update
         finally:
             stop.set()
             last_sequence = await producing
-        await app._flush_pending_runtime_events()
-        assert app._projection is not None and app._projection.last_sequence == last_sequence
+        await wait_until(
+            lambda: f"Evidence {last_sequence} " in app.state.session.projection.assistant_text,
+            pilot,
+            description="all frames delivered",
+        )
         frames = [(data, cursor) for data, cursor in writes if re.search(r"\x1b\[\d+;\d+H", data)]
         assert len(frames) > 5
         assert all(data.endswith(cursor) for data, cursor in frames), [
@@ -337,7 +286,7 @@ async def test_session_frames_preserve_editor_and_menu_cursor_during_live_update
         ]
 
 
-async def test_cancelling_transcript_removal_preserves_widget_teardown(tmp_path):
+async def test_cancelling_transcript_removal_preserves_widget_teardown(window_client, tmp_path):
     entered, release, finished = asyncio.Event(), asyncio.Event(), asyncio.Event()
 
     class SlowUnmount(Static):
@@ -346,7 +295,7 @@ async def test_cancelling_transcript_removal_preserves_widget_teardown(tmp_path)
             await release.wait()
             finished.set()
 
-    app = OuroTuiApp(application=two_route_application(tmp_path))
+    app = OuroTuiApp(client=await window_client(tmp_path, two_routes=True))
     async with run_ready_app(app) as pilot:
         conversation = app.query_one(ConversationView)
         child = SlowUnmount("Live output")
@@ -365,11 +314,9 @@ async def test_cancelling_transcript_removal_preserves_widget_teardown(tmp_path)
 
 
 async def test_closing_session_cancels_pending_presentation_without_waiting_for_render(
-    tmp_path, monkeypatch
+    window_client, tmp_path, monkeypatch
 ):
-    application = two_route_application(tmp_path)
-    session = application.runtime.sessions.create(title="Close during render").session
-    app = OuroTuiApp(application=application, resume_session_id=session.session_id)
+    app, provider = await open_window(window_client, tmp_path, "Close during render")
     started, release, finished = threading.Event(), threading.Event(), threading.Event()
     original = conversation_history_markdown_stream._block_starts
 
@@ -384,24 +331,12 @@ async def test_closing_session_cancels_pending_presentation_without_waiting_for_
     try:
         async with run_ready_app(app, size=(100, 30)):
             monkeypatch.setattr(conversation_history_markdown_stream, "_block_starts", slow_parse)
-            worker = app.run_worker(
-                present_events(
-                    app,
-                    EventRecord(
-                        session_id=session.session_id,
-                        run_id="run_close",
-                        sequence=1,
-                        event_type="model_text_delta",
-                        payload={"text": "```\n" + "code\n" * 500},
-                    ),
-                )
-            )
+            provider.text("```\n" + "code\n" * 500)
             assert await asyncio.to_thread(started.wait, 2)
             app.exit()
         assert not finished.is_set()
-        assert worker.is_cancelled
-        assert app._observation_frame is None
-        assert not app._session_surface_lock.locked()
+        assert app.state.session.observation is None or app.state.session.observation.closed
+        assert not app.state.session.surface_lock.locked()
     finally:
         release.set()
         assert await asyncio.to_thread(finished.wait, 2)

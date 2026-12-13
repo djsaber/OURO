@@ -1,0 +1,570 @@
+import asyncio
+import os
+import sqlite3
+from contextlib import asynccontextmanager, closing
+from dataclasses import replace
+from pathlib import Path
+
+import httpx
+import pytest
+
+from ouro.bootstrap import build_engine
+from ouro.cli.main import main
+from ouro.kernel.ports.provider import StreamChunk
+from ouro.server.client import EngineClient
+from ouro.server.discovery import Endpoint, discover, publish
+from ouro.server.http import EngineServer
+
+
+class PausedProvider:
+    def __init__(self):
+        self.advance = asyncio.Event()
+        self.finish = asyncio.Event()
+        self.started = asyncio.Event()
+        self.calls = 0
+        self.requests = []
+
+    async def stream(self, request):
+        self.requests.append(request)
+        self.calls += 1
+        if self.calls == 1:
+            yield StreamChunk("reasoning_delta", "Thinking")
+            yield StreamChunk("text_delta", "First")
+            self.started.set()
+            await self.advance.wait()
+            yield StreamChunk("text_delta", " second")
+            await self.finish.wait()
+            yield StreamChunk("text_delta", " third")
+        elif self.calls == 2:
+            yield StreamChunk(
+                "tool_call_delta",
+                detail={
+                    "index": 0,
+                    "id_delta": "goal",
+                    "name_delta": "GetGoal",
+                    "arguments_delta": "{}",
+                },
+            )
+        else:
+            yield StreamChunk("text_delta", "Approved")
+        yield StreamChunk("done")
+
+
+@asynccontextmanager
+async def windows(home: Path, provider):
+    async with build_engine(home, providers={"default": lambda _: provider}) as engine:
+        async with EngineServer(engine, idle_timeout=0.12, concurrency=1) as server:
+            address = Endpoint(os.getpid(), "127.0.0.1", server.port, server.token, "")
+            async with EngineClient(address) as a, EngineClient(address) as b:
+                yield engine, server, a, b
+
+
+async def until(events, kind, **fields):
+    async with asyncio.timeout(5):
+        async for event in events:
+            if event["kind"] == kind and all(
+                event["payload"].get(k) == v for k, v in fields.items()
+            ):
+                return event
+    raise AssertionError("stream ended before expected event")
+
+
+async def test_second_window_attaches_to_live_buffer_and_approves(tmp_path, monkeypatch):
+    sql = []
+    connect = sqlite3.connect
+
+    def traced(*args, **kwargs):
+        db = connect(*args, **kwargs)
+        db.set_trace_callback(sql.append)
+        return db
+
+    monkeypatch.setattr(sqlite3, "connect", traced)
+    provider = PausedProvider()
+    async with windows(tmp_path, provider) as (engine, server, a, b):
+        sid = (await a.request("POST", "/v1/sessions", approval_mode="approval"))["meta"][
+            "session_id"
+        ]
+        url = "/v1/sessions/" + sid
+        async with a.stream(sid) as first:
+            assert (await anext(first))["kind"] == "snapshot"
+            await a.request("POST", url + "/inputs", payload={"text": "Begin."})
+            await until(first, "text_delta", text="First")
+            start = len(sql)
+            async with b.stream(sid) as second:
+                snapshot = await anext(second)
+                assert snapshot["payload"]["stream"]["text"] == "First"
+                assert snapshot["payload"]["stream"]["reasoning"] == "Thinking"
+                assert snapshot["payload"]["status"] == "running"
+                assert not any(
+                    q.lstrip().upper().startswith(("INSERT", "UPDATE", "DELETE", "REPLACE"))
+                    for q in sql[start:]
+                )
+                provider.advance.set()
+                assert (await until(second, "text_delta"))["payload"]["text"] == " second"
+                await until(first, "text_delta", text=" second")
+                assert not any(
+                    q.lstrip().upper().startswith(("INSERT", "UPDATE", "DELETE", "REPLACE"))
+                    for q in sql[start:]
+                )
+                provider.finish.set()
+                await until(first, "state", status="idle")
+                await a.request("POST", url + "/inputs", payload={"text": "Use the tool."})
+                await until(first, "state", status="suspended")
+            async with b.stream(sid) as second:
+                head = await anext(second)
+                [tool] = head["payload"]["tools"]
+                assert tool["status"] == "waiting_approval"
+                await b.request(
+                    "POST",
+                    url + "/interactions/goal/resolve",
+                    run_id=head["run_id"],
+                    batch_id=tool["batch_id"],
+                    attempt=tool["attempt"],
+                    answer={"approved": True},
+                )
+                await until(first, "state", status="idle")
+                assert (await a.request("GET", url + "/messages"))["messages"][-1][
+                    "content"
+                ] == "Approved"
+        assert not any(
+            "draft" in q.lower()
+            for q in sql
+            if q.lstrip().upper().startswith(("INSERT", "UPDATE", "REPLACE"))
+        )
+        assert engine.busy is False
+        await asyncio.wait_for(server.wait_idle(), 2)
+
+
+async def test_disconnect_keeps_run_alive_and_other_window_can_abort(tmp_path):
+    provider = PausedProvider()
+    async with windows(tmp_path, provider) as (engine, server, a, b):
+        sid = (await a.request("POST", "/v1/sessions", input={"text": "Begin"}))["meta"][
+            "session_id"
+        ]
+        await asyncio.wait_for(provider.started.wait(), 5)
+        async with a.stream(sid) as first:
+            rid = (await anext(first))["run_id"]
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(server.wait_idle(), 0.25)
+        async with a.stream(sid) as watching, b.stream(sid) as second:
+            assert (await anext(watching))["run_id"] == rid
+            assert (await anext(second))["payload"]["stream"]["text"] == "First"
+            ended = await b.request("POST", f"/v1/sessions/{sid}/runs/{rid}/abort")
+            assert ended["termination_reason"] == "aborted"
+            await until(watching, "state", status="idle")
+            await until(second, "state", status="idle")
+        again = (await a.request("POST", "/v1/sessions", input={"text": "Next"}))["meta"][
+            "session_id"
+        ]
+        async with a.stream(again) as stream:
+            while (await asyncio.wait_for(anext(stream), 5))["payload"].get("status") not in {
+                "idle",
+                "suspended",
+            }:
+                pass
+        await asyncio.wait_for(server.wait_idle(), 2)
+
+
+async def test_auto_start_single_owner_authentication_and_idle_exit(tmp_path):
+    (tmp_path / "engine.json").write_text('{"stale":true}')
+    a, b = await asyncio.gather(*(discover(tmp_path, idle_timeout=1) for _ in range(2)))
+    assert a == b
+    assert len(bytes.fromhex(a.token)) == 32 and a.pid != os.getpid()
+    async with httpx.AsyncClient(trust_env=False) as client:
+        assert (await client.get(a.url + "/health")).status_code == 401
+        assert (await client.get(a.url + "/health", headers=a.headers)).status_code == 200
+    if os.name != "nt":
+        assert (tmp_path / "engine.json").stat().st_mode & 0o777 == 0o600
+    async with asyncio.timeout(8):
+        while (tmp_path / "engine.json").exists():
+            await asyncio.sleep(0.05)
+
+
+async def test_tree_removal_stops_running_provider_and_closes_window_view(tmp_path):
+    from ouro.kernel.errors import MissingRecordError
+
+    provider = PausedProvider()
+    async with windows(tmp_path, provider) as (_, _, first, second):
+        response = await first.request("POST", "/v1/sessions", input={"text": "Working"})
+        sid = response["meta"]["session_id"]
+        base = "/v1/sessions/" + sid
+        await asyncio.wait_for(provider.started.wait(), timeout=5)
+        async with first.stream(sid) as stream:
+            head = await anext(stream)
+            assert head["payload"]["status"] == "running"
+            scope = await second.request("GET", base + "/tree-members")
+            result = await second.request("POST", base + "/trash", confirmed=scope["members"])
+            assert result["session_ids"] == [sid]
+            await until(stream, "removed", trash_id=result["trash_id"])
+        with pytest.raises(MissingRecordError):
+            await second.request("GET", base)
+        with closing(sqlite3.connect(tmp_path / "ouro.db", isolation_level=None)) as db:
+            run = db.execute(
+                "SELECT json_extract(record_json,'$.termination_reason') "
+                "FROM trash_records WHERE trash_id=? AND table_name='runs'",
+                (result["trash_id"],),
+            ).fetchone()
+            assert run == ("aborted",)
+
+
+async def test_cached_client_can_open_a_window_after_the_engine_exits(tmp_path):
+    async with await EngineClient.connect(tmp_path, idle_timeout=0.3) as client:
+        created = await client.request("POST", "/v1/sessions")
+        sid = created["meta"]["session_id"]
+        first_token = client.endpoint.token
+        async with asyncio.timeout(10):
+            while (tmp_path / "engine.json").exists():
+                await asyncio.sleep(0.025)
+        async with client.stream(sid) as events:
+            assert (await anext(events))["kind"] == "snapshot"
+        assert client.endpoint.token != first_token
+        assert (await client.request("GET", "/v1/sessions/" + sid))["meta"]["session_id"] == sid
+
+
+async def test_lost_response_header_reopens_reads_without_replaying_writes(tmp_path):
+    requests = []
+
+    async def drop_response(reader, writer):
+        header = await reader.readuntil(b"\r\n\r\n")
+        requests.append(header.split(b" ", 1)[0])
+        writer.close()
+        await writer.wait_closed()
+
+    async with windows(tmp_path, PausedProvider()) as (_, _, live, _):
+        publish(tmp_path / "engine.json", live.endpoint)
+        async with await asyncio.start_server(drop_response, "127.0.0.1", 0) as stale:
+            expired = replace(live.endpoint, port=stale.sockets[0].getsockname()[1])
+            async with EngineClient(expired, home=tmp_path) as client:
+                with pytest.raises(ConnectionError):
+                    await client.request("POST", "/v1/sessions")
+                assert client.endpoint == expired
+                assert await client.request("GET", "/health") == {"version": 1}
+                assert client.endpoint == live.endpoint
+        assert requests == [b"POST", b"GET"]
+
+
+async def test_welcome_upload_is_admitted_with_the_first_input(tmp_path):
+    from io import BytesIO
+
+    from ouro.adapters.sqlite import SQLiteStore
+
+    provider = PausedProvider()
+    async with windows(tmp_path, provider) as (_, _, client, _):
+        with SQLiteStore(tmp_path) as store:
+            ref = store.resources.put(
+                "draft",
+                BytesIO(b"transcript notes"),
+                name="notes.txt",
+                media_type="text/plain",
+                prepared=True,
+            )
+        session = await client.request(
+            "POST",
+            "/v1/sessions",
+            session_id="draft",
+            input={"text": "Read the file", "resource_ids": [ref.resource_id]},
+        )
+        assert session["meta"]["session_id"] == "draft"
+        await asyncio.wait_for(provider.started.wait(), 5)
+        msgs = (await client.request("GET", "/v1/sessions/draft/messages"))["messages"]
+        assert msgs[0]["resource_ids"] == [ref.resource_id]
+        assert "notes.txt" in msgs[0]["content"][-1]["text"]
+        receipt = provider.requests[0].frames[0].messages[0]
+        assert receipt.message_id == msgs[0]["message_id"]
+        assert "transcript notes" in receipt.text
+        assert str(tmp_path / "resources" / "draft" / ref.resource_id) in receipt.text
+        provider.advance.set()
+        provider.finish.set()
+
+
+async def test_catalog_removal_preserves_unreadable_text_and_binary_columns(tmp_path):
+    import json
+
+    from ouro.tui.runtime.client import HostClient
+    from ouro.tui.workflows.sessions import _session_choices
+
+    async with windows(tmp_path, PausedProvider()) as (_, _, client, _):
+        created = await client.request("POST", "/v1/sessions")
+        sid = created["meta"]["session_id"]
+        good = await client.request("POST", "/v1/sessions", title="Healthy neighbor")
+        neighbor = good["meta"]["session_id"]
+        with closing(sqlite3.connect(tmp_path / "ouro.db", isolation_level=None)) as db:
+            db.execute(
+                "UPDATE sessions SET title=CAST(x'ff' AS TEXT),tags_json=x'80' WHERE session_id=?",
+                (sid,),
+            )
+            host = HostClient(lambda *_: None, home=tmp_path, client=client)
+            entries = {entry.session_id: entry for entry in await host.sessions.list_sessions()}
+            assert (
+                entries[neighbor].title == "Healthy neighbor"
+                and entries[neighbor].catalog_error is None
+            )
+            issue = entries[sid]
+            assert issue.kind == "primary" and issue.catalog_error is not None
+            assert issue.root_session_id == sid and "title" in issue.catalog_error
+            [choice] = _session_choices((issue,))
+            assert choice.value == sid and choice.trailing == "index error"
+            assert await client.tree_members(sid, from_catalog=True) == (sid,)
+            result = await client.request(
+                "POST", f"/v1/sessions/{sid}/trash", from_catalog=True, confirmed=[sid]
+            )
+            record = db.execute(
+                "SELECT record_json FROM trash_records WHERE table_name='sessions' AND trash_id=?",
+                (result["trash_id"],),
+            ).fetchone()
+            row = json.loads(record[0])
+            assert row["title"] == {"text_hex": "ff"}
+            assert row["tags_json"] == {"blob_hex": "80"}
+            assert db.execute(
+                "SELECT count(*) FROM sessions WHERE session_id=?", (sid,)
+            ).fetchone() == (0,)
+
+
+async def test_task_editor_reads_shared_schedule_and_rejects_stale_writes(tmp_path):
+    from ouro.kernel.errors import ConflictError
+    from ouro.tui.runtime.decoders import read_task
+
+    async with windows(tmp_path, PausedProvider()) as (_, _, a, b):
+        target = {
+            "kind": "agent",
+            "model": "default",
+            "workspace": str(tmp_path),
+            "prompt": "Read this",
+        }
+        saved = await a.request(
+            "POST",
+            "/v1/tasks",
+            target=target,
+            schedule={"frequency": "daily", "starts_at": "2099-01-01T00:00:00+00:00"},
+        )
+        task = read_task(saved)
+        url = "/v1/tasks/" + task.task_id
+        assert task.title == "Read this"
+        assert task.revision == saved["revision"]
+        assert (await b.request("GET", "/v1/tasks?limit=1&offset=0")) == [saved]
+        assert (await b.request("GET", "/v1/tasks/counts"))["waiting"] == 1
+        paused = await b.request("PATCH", url, revision=saved["revision"], enabled=False)
+        assert read_task(paused).status == "paused"
+        with pytest.raises(ConflictError):
+            await a.request("DELETE", url, revision=saved["revision"])
+        with pytest.raises(ConflictError):
+            await a.request("POST", url + "/interrupt", execution_id="earlier-occurrence")
+        assert (await a.request("GET", url)) == paused
+        await b.request("DELETE", url, revision=paused["revision"])
+        assert await a.request("GET", "/v1/tasks") == []
+
+
+async def test_mcp_status_and_edits_are_shared_across_windows(tmp_path):
+    async with windows(tmp_path, PausedProvider()) as (_, server, a, b):
+        async with a.events("/v1/mcp/stream") as changes:
+            assert await anext(changes) == {"servers": []}
+            sid = await b.request(
+                "POST",
+                "/v1/mcp",
+                update={
+                    "name": "Review",
+                    "transport": "stdio",
+                    "command": "example",
+                    "auto_start": False,
+                    "env": {"API_KEY": "private"},
+                },
+            )
+            rows = (await asyncio.wait_for(anext(changes), 2))["servers"]
+            assert rows == await b.request("GET", "/v1/mcp")
+            assert rows == [
+                {
+                    "server_id": sid,
+                    "name": "Review",
+                    "transport": "stdio",
+                    "status": "configured",
+                    "tool_count": 0,
+                    "error": None,
+                }
+            ]
+            await b.request("POST", "/v1/mcp", server_id=sid, update={"enabled": False})
+            assert (await asyncio.wait_for(anext(changes), 2))["servers"][0]["status"] == "disabled"
+            await b.request("DELETE", f"/v1/mcp/{sid}")
+            async with asyncio.timeout(2):
+                while (await anext(changes))["servers"]:
+                    pass
+        await asyncio.wait_for(server.wait_idle(), 2)
+
+
+async def test_cli_mcp_edits_reach_attached_windows(tmp_path, capsys):
+    common = ["--home", str(tmp_path), "--json"]
+    assert main(["mcp", "set", "team", "--command", "example", "--no-auto-start", *common]) == 0
+    assert not (tmp_path / "engine.json").exists()
+    capsys.readouterr()
+    async with await EngineClient.connect(tmp_path, idle_timeout=0.3) as client:
+        async with client.events("/v1/mcp/stream") as changes:
+            row = (await anext(changes))["servers"][0]
+            assert row["name"] == "team"
+            rename = ["mcp", "set", "team", "--name", "review", *common]
+            code = await asyncio.to_thread(main, rename)
+            assert code == 0
+            assert row["server_id"] not in capsys.readouterr().out
+            async with asyncio.timeout(5):
+                while (updates := (await anext(changes))["servers"])[0]["name"] != "review":
+                    pass
+            assert updates[0]["server_id"] == row["server_id"]
+            assert await asyncio.to_thread(main, ["mcp", "remove", "review", *common]) == 0
+            async with asyncio.timeout(5):
+                while (await anext(changes))["servers"]:
+                    pass
+    async with asyncio.timeout(5):
+        while (tmp_path / "engine.json").exists():
+            await asyncio.sleep(0.05)
+
+
+async def test_skill_preference_applies_to_attached_windows_and_model_context(tmp_path):
+    from ouro.config.skills import SkillConfigManager
+    from ouro.kernel.skill import SkillPackageId
+
+    example = Path(__file__).resolve().parents[2] / "examples/plugins/configuration-playground"
+    async with windows(tmp_path, PausedProvider()) as (engine, _, first, second):
+        engine.plugins.install(example, "example.settings")
+        await engine.plugins.configure(
+            "example.settings",
+            enabled=True,
+            config={"label": "Guide", "mode": "basic"},
+            credentials={"example_key": {"type": "inline", "value": "test-key"}},
+        )
+        declarations = await first.declared_skills()
+        assert declarations == await second.declared_skills()
+        (guide,) = [s for s in declarations if s.owner_id == "example.settings"]
+        assert guide.name == "configuration-guide"
+        assert guide.location in {s.location for s in engine.settings.skills()}
+        scope = SkillPackageId(scope="plugin:example.settings", folder=guide.name)
+        preferences = SkillConfigManager(tmp_path)
+        preferences.set_package_enabled(scope, enabled=False)
+        assert guide.location not in {s.location for s in engine.settings.skills()}
+        assert guide in await second.declared_skills()
+        preferences.set_package_enabled(scope, enabled=True)
+        assert guide.location in {s.location for s in engine.settings.skills()}
+
+
+async def test_delegation_owner_controls_work_across_windows_and_files_are_private(tmp_path):
+    from ouro.kernel.errors import ConflictError
+
+    class ChildProvider:
+        def __init__(self):
+            self.started = asyncio.Event()
+            self.count = 0
+
+        async def stream(self, request):
+            self.count += 1
+            if self.count == 2:
+                self.started.set()
+                await asyncio.Event().wait()
+            yield StreamChunk("text_delta", "Recorded response")
+            yield StreamChunk("done")
+
+    provider = ChildProvider()
+    async with windows(tmp_path, provider) as (_, _, a, b), asyncio.timeout(15):
+        root = await a.request("POST", "/v1/sessions", input={"text": "Begin"}, input_id="start")
+        sid = root["meta"]["session_id"]
+        run = (await a.follow_input(sid, "start"))["run"]
+        sessions = f"/v1/sessions/{sid}"
+        agents = f"/v1/agents/{sid}"
+        async with a.stream(sid):
+            source = tmp_path / "report.txt"
+            source.write_bytes(b"private")
+            ref = await a.request("POST", sessions + "/resources/import", path=str(source))
+            assert await b.request("GET", sessions + "/resources") == [ref]
+            with pytest.raises(ValueError, match="regular file"):
+                await b.request("POST", sessions + "/resources/import", path=str(tmp_path))
+            rid = ref["resource_id"]
+            arguments = {"agent_id": "general", "task": "Review", "resource_refs": [rid]}
+            spawn = {"run_id": run["run_id"], "request_id": "review", "arguments": arguments}
+            link = await a.request("POST", agents + "/spawn", **spawn)
+            await provider.started.wait()
+            identity = link["delegation_id"]
+            child = link["child_session_id"]
+            url = f"/v1/delegations/{identity}"
+            repeated = await b.request("POST", agents + "/spawn", **spawn)
+            assert repeated["delegation_id"] == identity
+            assert await b.request("GET", agents + "/handles?parent=" + sid) == [repeated]
+            assert await b.request("GET", agents + "/handles?parent=" + child) == []
+            assert await a.request("GET", agents + "/interactions") == []
+            assert await a.request("GET", agents + "/navigation?run=unknown&call=unknown") is None
+            child_path = tmp_path / "resources" / child / rid
+            assert child_path.read_bytes() == b"private"
+            child_path.write_bytes(b"annotated")
+            assert (tmp_path / "resources" / sid / rid).read_bytes() == b"private"
+            with pytest.raises(ValueError, match="primary"):
+                await b.request("GET", f"/v1/agents/{child}/tree")
+            with pytest.raises(ConflictError, match="primary"):
+                await b.request("POST", f"/v1/agents/{child}/spawn", **spawn)
+            with pytest.raises(ConflictError, match="arguments changed"):
+                await b.request(
+                    "POST",
+                    agents + "/spawn",
+                    **(spawn | {"arguments": arguments | {"task": "Other"}}),
+                )
+            with pytest.raises(ConflictError, match="interrupted"):
+                await b.request("POST", url + "/close")
+            await b.request("POST", url + "/interrupt", reason="Stopped by user")
+            assert (await a.request("POST", url + "/wait"))["status"] == "aborted"
+            assert (await a.request("GET", url))["terminal_status"] == "aborted"
+            await a.request(
+                "POST", url + "/send", mode="follow_up", message="Retry", request_id="again"
+            )
+            await b.request("POST", url + "/wait")
+            assert (await a.request("GET", url))["final_text"] == "Recorded response"
+            closed = await b.request("POST", url + "/close")
+            assert closed["control_state"] == "closed"
+            assert await a.request("POST", url + "/close") == closed
+            with pytest.raises(ConflictError, match="unavailable"):
+                await a.request(
+                    "POST", url + "/send", mode="steer", message="More", request_id="later"
+                )
+
+
+async def test_rejected_spawn_preserves_an_empty_agent_tree(tmp_path):
+    async with windows(tmp_path, PausedProvider()) as (_, _, a, b):
+        sid = (await a.request("POST", "/v1/sessions"))["meta"]["session_id"]
+        url = f"/v1/agents/{sid}"
+        base = {"agent_id": "general", "task": "Inspect"}
+        for identity, changes, reason in (
+            (" ", {}, "request_id"),
+            ("1", {"scope": "unknown"}, "unsupported delegation"),
+            ("2", {"task": " "}, "task are required"),
+            ("3", {"execution_mode": "later"}, "sync or async"),
+            ("4", {"agent_id": "missing"}, "known agent"),
+            ("5", {"resource_refs": [1]}, "invalid resource"),
+            ("6", {"resource_refs": ["foreign"]}, "does not own"),
+        ):
+            with pytest.raises(ValueError, match=reason):
+                await a.request(
+                    "POST",
+                    url + "/spawn",
+                    request_id=identity,
+                    run_id="run",
+                    arguments=base | changes,
+                )
+        assert await b.request("GET", url + "/handles") == []
+        with pytest.raises(ValueError, match="fork kind"):
+            await a.request("POST", f"/v1/sessions/{sid}/fork", kind="nested")
+
+
+async def test_plugin_install_update_and_removal_have_one_visible_identity(tmp_path):
+    from ouro.kernel.errors import MissingRecordError
+    from tests.app.test_engine import EXAMPLES
+
+    async with windows(tmp_path, PausedProvider()) as (_, _, a, b):
+        url = "/v1/plugins/commands-example"
+        source = str(EXAMPLES / "inprocess-command")
+        await a.request("POST", url, path=source)
+        initial = await b.request("GET", url)
+        assert not initial["enabled"]
+        assert (await a.request("PATCH", url, enabled=True))["enabled"]
+        await b.request("PUT", url, path=source)
+        assert (await b.request("POST", url + "/restart"))["enabled"]
+        packages = await a.request("GET", "/v1/plugins")
+        assert [p for p in packages if p["name"] == "commands-example"] == [
+            await b.request("GET", url)
+        ]
+        assert (await b.request("DELETE", url))["removed"]
+        await a.request("POST", "/v1/plugins/collect")
+        with pytest.raises(MissingRecordError):
+            await a.request("GET", url)

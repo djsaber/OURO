@@ -47,7 +47,12 @@
       "type": "string",
       "title": "Default search depth",
       "description": "Search depth used when the search tool omits search_depth. Advanced uses more credits and latency.",
-      "enum": ["advanced", "basic", "fast", "ultra-fast"],
+      "enum": [
+        "advanced",
+        "basic",
+        "fast",
+        "ultra-fast"
+      ],
       "default": "basic"
     },
     "chunks_per_source": {
@@ -62,16 +67,28 @@
       "type": "string",
       "title": "Default extraction depth",
       "description": "Extraction depth used when the extract tool omits extract_depth. Advanced uses more credits and latency.",
-      "enum": ["basic", "advanced"],
+      "enum": [
+        "basic",
+        "advanced"
+      ],
       "default": "basic"
     },
     "default_format": {
       "type": "string",
       "title": "Default extraction format",
       "description": "Format used when the extract tool omits format.",
-      "enum": ["markdown", "text"],
+      "enum": [
+        "markdown",
+        "text"
+      ],
       "default": "markdown"
     }
   },
-  "additionalProperties": false
+  "additionalProperties": false,
+  "x-ouro-credentials": {
+    "tavily_api_key": {
+      "required": true,
+      "title": "Tavily API key"
+    }
+  }
 }

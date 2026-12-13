@@ -21,9 +21,9 @@ def imported_modules(path):
 
 def test_core_welcome_contracts_and_preferences_do_not_import_extensions():
     paths = [
-        *ROOT.glob("ouro/tui/welcome/**/*.py"),
-        ROOT / "ouro/tui/preferences.py",
-        ROOT / "ouro/tui/rendering.py",
+        *ROOT.glob("ouro/tui/workspace/welcome/**/*.py"),
+        ROOT / "ouro/tui/runtime/preferences.py",
+        ROOT / "ouro/tui/terminal/rendering.py",
     ]
     for path in paths:
         for module in imported_modules(path):

@@ -9,8 +9,8 @@ import os
 from ctypes import wintypes
 from threading import Event, Thread
 
-from ouro.tui import windows_console
-from ouro.tui.windows_console import ConsoleOutput
+from ouro.tui.terminal import driver
+from ouro.tui.terminal.driver import ConsoleOutput
 
 
 class Coord(ctypes.Structure):
@@ -92,7 +92,7 @@ def main() -> None:
             fragmented.add(position())
         assert position() == expected_cursor
 
-        native_write = windows_console._WRITE_CONSOLE
+        native_write = driver._WRITE_CONSOLE
         native_writes = 0
 
         def record_write(handle, data, units, written, reserved):
@@ -103,7 +103,7 @@ def main() -> None:
             native_writes += 1
             return native_write(handle, data, units, written, reserved)
 
-        windows_console._WRITE_CONSOLE = record_write
+        vars(driver)["_WRITE_CONSOLE"] = record_write
         ready, stop = Event(), Event()
         positions = []
 
@@ -121,7 +121,7 @@ def main() -> None:
         finally:
             stop.set()
             sampler.join(timeout=2)
-            windows_console._WRITE_CONSOLE = native_write
+            driver._WRITE_CONSOLE = native_write
         assert not sampler.is_alive()
         line = ctypes.create_unicode_buffer(columns)
         count = wintypes.DWORD()

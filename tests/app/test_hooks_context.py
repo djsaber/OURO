@@ -1,0 +1,202 @@
+import asyncio
+
+import pytest
+
+from ouro.app.extensions import SessionMode
+from ouro.kernel.driver import DriverFinished, DriverSuspended
+from ouro.kernel.errors import ConflictError
+from ouro.kernel.ports.extensions import HookRegistration, SessionModeSpec
+from ouro.kernel.ports.provider import StreamChunk
+from ouro.kernel.run import RunBudget, RunRecord
+from ouro.kernel.session import QueuedInput
+from ouro.kernel.tool import ToolCallRecord, ToolDefinition
+from ouro.kernel.values import now
+
+from .support import Script, reply, tool_call
+
+
+async def test_modes_hook_order_and_single_prefix_for_model_and_compaction(home):
+    async def prefix(session, payload):
+        return {"prefix": "mode instructions"}
+
+    async def update(session, payload):
+        return {"mode_id": "goal", "state": {"steps": 1}}
+
+    async def input_hook(session, payload):
+        return {"payload": payload | {"text": "accepted input"}}
+
+    async def next_input(session, payload):
+        return {"next_input": {"text": "follow up"}}
+
+    with home(Script([tool_call("Check"), StreamChunk("done")], reply(), reply())) as h:
+        h.host.tools["Check"] = ToolDefinition("Check", "check")
+        h.host.modes["goal"] = SessionModeSpec("goal", "owner", "primary")
+        h.host.modes["plan"] = SessionModeSpec("plan", "other", "primary")
+        sid = h.create()
+        session = h.store.query.get_session(sid)
+        with h.engine.events.session(sid):
+            async with h.engine.open_attempt(sid) as attempt:
+                mode = SessionMode.mutation(attempt.snapshot, session, "owner", "goal", {})
+                SessionMode.commit(h.store.ledger, h.store.query, session, (mode,))
+                with pytest.raises(ConflictError):
+                    SessionMode.commit(h.store.ledger, h.store.query, session, (mode,))
+                with pytest.raises(ConflictError):
+                    SessionMode.mutation(attempt.snapshot, session, "other", "goal", None)
+                with pytest.raises(ConflictError):
+                    SessionMode.commit(
+                        h.store.ledger,
+                        h.store.query,
+                        h.store.query.get_session(sid),
+                        (SessionMode.mutation(attempt.snapshot, session, "other", "plan", {}),),
+                    )
+        h.host.hooks = [
+            HookRegistration("before_model_request", "owner", prefix, when_mode="goal"),
+            HookRegistration("after_tool_call", "owner", update, when_mode="goal"),
+            HookRegistration("on_input", "owner", input_hook),
+            HookRegistration("on_run_finished", "owner", next_input),
+        ]
+        await h.sessions.enqueue(sid, QueuedInput({"text": "original"}))
+        done = await h.engine.serve_one()
+        assert done.status == "completed", done.error
+        assert h.store.query.get_session(sid).modes.modes[0].state == {"steps": 1}
+        assert h.store.query.list_messages(sid).messages[0].content == "accepted input"
+        assert h.store.query.list_queued_inputs(sid)[0].payload["text"] == "follow up"
+        expected = h.host.provider.requests[0].system_prompt
+        assert "mode instructions" in expected and "Review code" in expected
+        h.context.needs_compaction = lambda request: True
+        h.host.hooks.pop()
+        assert (await h.engine.serve_one()).status == "completed"
+        (auto,) = h.host.compactions
+        assert auto.system_prompt == expected
+        h.context.needs_compaction = None
+        h.host.provider.rounds.append(reply("Latest reply"))
+        await h.sessions.enqueue(sid, QueuedInput({"text": "Current question"}))
+        assert (await h.engine.serve_one()).status == "completed"
+        await h.engine.compact(sid)
+        assert h.host.compactions[-1].system_prompt == expected
+        assert len(h.store.query.list_compactions(sid)) == 2
+
+
+async def test_driver_checkpoint_budget_and_approved_programmatic_call(home):
+    async def driver(context, resume):
+        if resume:
+            assert resume.checkpoint == {"step": "after"}
+            assert resume.results[0].result == {"content": "Act"}
+            return DriverFinished("finished")
+        result = await context.execute_tools(
+            (ToolCallRecord("batch", "one", 0, "Act"),), checkpoint={"step": "after"}
+        )
+        assert result.suspended
+        return DriverSuspended()
+
+    with home(Script()) as h:
+        sid = h.create()
+        h.host.drivers["workflow"] = driver
+        h.host.tools["Act"] = ToolDefinition("Act", "act")
+        h.runtime.policy = "approval"
+        await h.sessions.enqueue(sid, QueuedInput({"text": "go"}))
+        run = await h.engine.run_next(sid, driver_id="workflow")
+        assert run.suspend_reason == "approval"
+        complete = await h.engine.resume(sid, run.run_id, answers={"one": {"approved": True}})
+        assert complete.status == "completed", complete.error
+
+        async def continue_turn(session, payload):
+            return {"allow_finish": False}
+
+        h.host.hooks = [HookRegistration("on_turn_complete", "owner", continue_turn)]
+        h.host.provider = Script(reply())
+        await h.sessions.enqueue(sid, QueuedInput({"text": "budget"}))
+        stopped = await h.engine.run_next(sid, budget=RunBudget(max_model_rounds=1))
+        assert stopped.termination_reason == "paused" and stopped.error == "model_rounds"
+
+
+async def test_crash_after_start_never_replays_tool(home):
+    with home(Script()) as h:
+        sid = h.create()
+        run = h.store.ledger.start_run(sid, RunRecord(sid, 0), consumed_input_ids=(), messages=())
+        call = ToolCallRecord("batch", "id", 0, "Write", status="running", started_at=now())
+        h.store.ledger.commit_tool_batch(sid, run, calls=(call,), outcomes=())
+    with home(Script()) as h:
+        h.host.tools["Write"] = ToolDefinition("Write", "write")
+        end = await h.engine.resume(sid, run.run_id)
+        assert end.termination_reason == "failed" and "unknown outcome" in end.error
+        assert not h.runtime.invocations
+        batch = h.store.query.get_active_tool_batch(sid, run.run_id)
+        assert batch.recovery_state(batch.calls[0]) == "unknown_outcome"
+
+
+async def test_session_fifo_is_serial_while_other_sessions_make_progress(home):
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    seen = []
+
+    class Provider:
+        async def stream(self, request):
+            text = request.frames[-1].messages[-1].content
+            seen.append(text)
+            if text == "first":
+                entered.set()
+                await release.wait()
+            yield StreamChunk("text_delta", str(text))
+            yield StreamChunk("done")
+
+    with home(Provider()) as h:
+        sid, other = h.create(), h.create()
+        await h.sessions.enqueue(sid, QueuedInput({"text": "first"}))
+        active = asyncio.create_task(h.engine.serve_one())
+        await asyncio.wait_for(entered.wait(), 5)
+        await h.sessions.enqueue(sid, QueuedInput({"text": "second"}))
+        await h.sessions.enqueue(other, QueuedInput({"text": "other"}))
+        assert (await asyncio.wait_for(h.engine.serve_one(), 5)).status == "completed"
+        assert seen == ["first", "other"]
+        queued = asyncio.create_task(h.engine.serve_one())
+        release.set()
+        assert all(run.status == "completed" for run in await asyncio.gather(active, queued))
+        assert seen == ["first", "other", "second"]
+
+
+async def test_read_only_observer_is_independent_of_execution(home):
+    entered = asyncio.Event()
+
+    async def observe(session, payload):
+        entered.set()
+        await asyncio.Event().wait()
+
+    with home(Script(reply())) as h:
+        sid = h.create()
+        h.host.hooks = [HookRegistration("on_event", "auditor", observe)]
+        observer = asyncio.create_task(h.sessions.observe_hooks(sid))
+        await asyncio.wait_for(entered.wait(), 5)
+        try:
+            await h.sessions.enqueue(sid, QueuedInput({"text": "go"}))
+            assert (await asyncio.wait_for(h.engine.serve_one(), 5)).status == "completed"
+        finally:
+            observer.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await observer
+
+
+@pytest.mark.parametrize("invoke_tool", [False, True])
+async def test_driver_final_handle_identifies_the_current_text_reply(home, invoke_tool):
+    async def driver(context, resume):
+        response = await context.request_model()
+        if invoke_tool:
+            await context.execute_tools(
+                (ToolCallRecord("batch", "id", 0, "Read"),), checkpoint="next"
+            )
+        return DriverFinished(response.text, response.response_id)
+
+    with home(Script(reply("selected"))) as h:
+        sid = h.create()
+        h.host.drivers["workflow"] = driver
+        h.host.tools["Read"] = ToolDefinition("Read", "read")
+        await h.sessions.enqueue(sid, QueuedInput({"text": "go"}))
+        run = await h.engine.run_next(sid, driver_id="workflow")
+        messages = h.store.query.list_messages(sid).messages
+        assert [m.content for m in messages if m.role == "assistant"] == ["selected"]
+        if invoke_tool:
+            assert run.termination_reason == "failed"
+            assert messages[-1].content[0]["producer"] == "driver"
+            assert messages[-1].content[0]["driver_id"] == "workflow"
+        else:
+            assert run.status == "completed", run.error

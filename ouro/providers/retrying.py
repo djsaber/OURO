@@ -4,9 +4,10 @@ import asyncio
 from collections.abc import AsyncGenerator, AsyncIterator, Callable
 
 from ouro.auth.request_auth import AuthError
-from ouro.core.provider import ProviderRetryNotice, ProviderRetryPolicy, ProviderStreamEvent
+from ouro.kernel.request_context import ProviderRetryPolicy
 from ouro.providers.authentication import ProviderRequestError
 from ouro.providers.http_transport import ProviderTransportError
+from ouro.serialization.provider import ProviderRetryNotice, ProviderStreamEvent
 
 ProviderStreamFactory = Callable[[], AsyncIterator[ProviderStreamEvent]]
 

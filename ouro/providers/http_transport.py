@@ -13,6 +13,8 @@ from urllib.request import getproxies, proxy_bypass
 
 import httpx
 
+from ouro.kernel.errors import OuroError
+
 _RETRYABLE_STATUS_CODES = frozenset({408, 429, 500, 502, 503, 504})
 _ROUTE_FAILURES = (
     TimeoutError,
@@ -23,7 +25,7 @@ _ROUTE_FAILURES = (
 )
 
 
-class ProviderTransportError(RuntimeError):
+class ProviderTransportError(OuroError, RuntimeError):
     """HTTP provider failure with an explicit retry classification."""
 
     def __init__(

@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 from collections.abc import Callable
 from pathlib import Path
 
@@ -7,19 +5,20 @@ import pytest
 from textual.containers import Vertical
 from textual.widgets import Input, OptionList
 
-from ouro.local_configuration import build_local_configuration
+from ouro.bootstrap import build_configuration
 from ouro.tui.app import OuroTuiApp
-from ouro.tui.features.configuration.compaction import CompactionConfigurationScreen
-from ouro.tui.menus.choice import ChoiceScreen
-from ouro.tui.menus.editable import EditableChoiceScreen
-from tests.tui.app.support import _application
-from tests.tui.helpers import run_ready_app
+from ouro.tui.ui.editors import EditableChoiceScreen
+from ouro.tui.ui.menu import ChoiceScreen
+from ouro.tui.workflows.settings_forms import CompactionConfigurationScreen
+from tests.tui.helpers import current_menu, run_ready_app
 from tests.tui.helpers import wait_for_screen as _wait_for_screen
 
 
 @pytest.mark.asyncio
-async def test_configuration_editor_restores_retained_action_menu(tmp_path: Path) -> None:
-    app = OuroTuiApp(home=tmp_path, application=_application(tmp_path))
+async def test_configuration_editor_restores_retained_action_menu(
+    window_client, tmp_path: Path
+) -> None:
+    app = OuroTuiApp(home=tmp_path, client=await window_client(tmp_path))
 
     async with run_ready_app(app, size=(100, 34)) as pilot:
         await pilot.pause()
@@ -42,11 +41,12 @@ async def test_configuration_editor_restores_retained_action_menu(tmp_path: Path
 
 @pytest.mark.asyncio
 async def test_action_list_and_help_pages_render_once_on_the_shared_surface(
+    window_client,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    configuration = build_local_configuration(tmp_path)
-    configuration.add_provider(
+    configuration = build_configuration(tmp_path)
+    configuration.models.add_provider(
         display_name="Custom",
         provider_type="custom",
         protocol="openai-chat-completions",
@@ -58,13 +58,13 @@ async def test_action_list_and_help_pages_render_once_on_the_shared_surface(
         "---\nname: demo\ndescription: Demo skill.\n---\n",
         encoding="utf-8",
     )
-    app = OuroTuiApp(home=tmp_path, application=_application(tmp_path))
+    app = OuroTuiApp(home=tmp_path, client=await window_client(tmp_path))
 
     async with run_ready_app(app, size=(100, 34)) as pilot:
         await pilot.pause()
         await pilot.press("ctrl+p")
         await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
-        menu = app.screen
+        menu = current_menu(app)
         options = menu.query_one(OptionList)
 
         for action_label, title in (
@@ -115,9 +115,10 @@ async def test_action_list_and_help_pages_render_once_on_the_shared_surface(
 
 @pytest.mark.asyncio
 async def test_configuration_editors_replace_visible_parent_at_every_depth(
+    window_client,
     tmp_path: Path,
 ) -> None:
-    app = OuroTuiApp(home=tmp_path, application=_application(tmp_path))
+    app = OuroTuiApp(home=tmp_path, client=await window_client(tmp_path))
 
     async with run_ready_app(app, size=(100, 42)) as pilot:
         await pilot.pause()

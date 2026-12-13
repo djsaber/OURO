@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 import subprocess
 import sys
 import textwrap
@@ -9,12 +7,13 @@ from types import SimpleNamespace
 
 import pytest
 
-import ouro.tui.welcome_packages as theme_packages
+import ouro.tui.workspace.welcome.packages as theme_packages
 from ouro.tui.app import OuroTuiApp
-from ouro.tui.composer.surface import WelcomePanel
-from ouro.tui.preferences import TuiPreferencesStore
-from ouro.tui.welcome import WELCOME_STYLES, ThemePackage, WelcomeRequirements
-from tests.tui.helpers import run_ready_app, two_route_application
+from ouro.tui.runtime.preferences import TuiPreferencesStore
+from ouro.tui.terminal.theme import TUI_THEMES
+from ouro.tui.workspace.composer.surface import WelcomePanel
+from ouro.tui.workspace.welcome import WELCOME_STYLES, ThemePackage, WelcomeRequirements
+from tests.tui.helpers import run_ready_app
 
 
 @pytest.mark.parametrize("block_extension", [False, True])
@@ -37,8 +36,8 @@ def test_tui_import_and_basic_page_do_not_require_extensions(block_extension):
 
             sys.meta_path.insert(0, NoExtensions())
             from ouro.tui.app import OuroTuiApp
-            from ouro.tui.preferences import TuiPreferences
-            from ouro.tui.welcome import DEFAULT_WELCOME_STYLE, WELCOME_STYLES
+            from ouro.tui.runtime.preferences import TuiPreferences
+            from ouro.tui.workspace.welcome import DEFAULT_WELCOME_STYLE, WELCOME_STYLES
 
             assert DEFAULT_WELCOME_STYLE == "basic"
             assert TuiPreferences().welcome_style == "basic"
@@ -47,7 +46,7 @@ def test_tui_import_and_basic_page_do_not_require_extensions(block_extension):
             assert not any(name.startswith("ouro_tui_themes") for name in sys.modules)
             with tempfile.TemporaryDirectory() as home:
                 app = OuroTuiApp(home=home)
-                assert app._welcome_style.style_id == "basic"
+                assert app.window.welcome_style.style_id == "basic"
                 assert "numpy" not in sys.modules
         """),
         ],
@@ -126,7 +125,9 @@ def test_shared_requirements_are_checked_once_and_do_not_change_known_identities
     assert tuple(styles) == ("basic", "first", "second")
 
 
-async def test_restarting_after_dependency_install_restores_the_saved_theme(tmp_path):
+async def test_restarting_after_dependency_install_restores_the_saved_theme(
+    window_client, tmp_path
+):
     installed = False
 
     def check():
@@ -134,11 +135,13 @@ async def test_restarting_after_dependency_install_restores_the_saved_theme(tmp_
 
     style = replace(WELCOME_STYLES["basic"], style_id="optional-scene", check_requirements=check)
     package = ThemePackage("optional", "Optional", "Optional themes.", "Tests", (style,))
-    store = TuiPreferencesStore(tmp_path)
+    store = TuiPreferencesStore(tmp_path, themes=TUI_THEMES)
     store.save(store.validate({"welcome_style": style.style_id}))
     for available in (False, True):
         installed = available
-        app = OuroTuiApp(application=two_route_application(tmp_path), welcome_packages=(package,))
+        app = OuroTuiApp(
+            client=await window_client(tmp_path, two_routes=True), welcome_packages=(package,)
+        )
         async with run_ready_app(app):
             assert app.query_one(WelcomePanel).welcome_style.style_id == (
                 style.style_id if available else "basic"
@@ -146,11 +149,11 @@ async def test_restarting_after_dependency_install_restores_the_saved_theme(tmp_
             assert store.load().welcome_style == style.style_id
 
 
-async def test_installing_theme_dependencies_does_not_change_the_default(tmp_path):
-    app = OuroTuiApp(application=two_route_application(tmp_path))
+async def test_installing_theme_dependencies_does_not_change_the_default(window_client, tmp_path):
+    app = OuroTuiApp(client=await window_client(tmp_path, two_routes=True))
     async with run_ready_app(app):
         assert app.query_one(WelcomePanel).welcome_style.style_id == "basic"
-        assert app._preferences.welcome_style == "basic"
+        assert app.state.display.preferences.welcome_style == "basic"
 
 
 def test_basic_startup_does_not_probe_unselected_theme_dependencies(tmp_path):
@@ -163,9 +166,12 @@ def test_basic_startup_does_not_probe_unselected_theme_dependencies(tmp_path):
     style = replace(WELCOME_STYLES["basic"], style_id="optional", check_requirements=check)
     package = ThemePackage("optional", "Optional", "Optional themes.", "Tests", (style,))
     app = OuroTuiApp(home=tmp_path, welcome_packages=(package,))
-    assert app._welcome_style.style_id == "basic"
+    assert app.window.welcome_style.style_id == "basic"
     assert calls == []
-    assert any(choice.value == "welcome-package:optional" for choice in app._theme_choices())
+    assert any(
+        choice.value == "welcome-package:optional"
+        for choice in app.workspace.actions.themes.theme_choices()
+    )
     assert calls == [True]
-    app._theme_choices()
+    app.workspace.actions.themes.theme_choices()
     assert calls == [True]

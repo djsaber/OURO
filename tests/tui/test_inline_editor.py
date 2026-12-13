@@ -8,10 +8,10 @@ from textual._xterm_parser import XTermParser
 from textual.app import App
 from textual.widgets import Input, OptionList, Static
 
-from ouro.tui.menus.editable import EditableChoiceScreen
-from ouro.tui.menus.inline_editor import MultilineEditableChoiceScreen, multiline_edit_prompt
-from ouro.tui.menus.models import Choice
-from ouro.tui.theme import DEFAULT_TUI_THEME
+from ouro.tui.terminal.theme import DEFAULT_TUI_THEME
+from ouro.tui.ui.editors import EditableChoiceScreen
+from ouro.tui.ui.inputs import multiline_edit_prompt
+from ouro.tui.ui.menu_parts import Choice
 from tests.tui.helpers import resize_terminal, wait_for_menu_action, wait_until
 
 
@@ -35,7 +35,7 @@ async def test_pending_inline_save_preserves_new_edits_and_respects_close(action
         await pilot.press("enter", *"saved", "enter")
         await asyncio.wait_for(entered.wait(), timeout=2)
         try:
-            assert form._spinner_timer is None
+            assert form.progress.timer is None
             assert not form.query_one("#choice-hint", Static).content.startswith(
                 DEFAULT_TUI_THEME.spinner_frames
             )
@@ -52,13 +52,13 @@ async def test_pending_inline_save_preserves_new_edits_and_respects_close(action
         else:
             assert form._choices[0].edit_value == "saved"
             if action == "type":
-                assert form._edit_text == "saved later"
+                assert form.editor.text == "saved later"
                 assert form._editing_value == "name"
                 await pilot.press("escape")
             else:
                 assert form._editing_value is None
             await pilot.press("enter")
-            assert form._edit_text == "saved"
+            assert form.editor.text == "saved"
 
 
 async def test_long_inline_value_remains_editable_after_resize():
@@ -153,32 +153,32 @@ async def test_reusable_multiline_form_preserves_newlines_across_save_reopen_and
 
     app = App()
     async with app.run_test(size=(80, 24)) as pilot:
-        form = MultilineEditableChoiceScreen(
+        form = EditableChoiceScreen(
             title="INLINE FORM", placeholder="Filter fields…", choices=choices, on_save=save
         )
         app.push_screen(form)
         await pilot.pause()
         await pilot.press("enter", "a", "ctrl+enter", "b")
-        assert form._edit_text == "a\nb"
+        assert form.editor.text == "a\nb"
         for event in XTermParser().feed("\n"):
             app.post_message(event)
         await pilot.pause()
         await pilot.press("c")
-        assert form._edit_text == "a\nb\nc"
+        assert form.editor.text == "a\nb\nc"
         options = form.query_one(OptionList)
         prompt = options.get_option("instruction").prompt
         assert [line.rstrip() for line in prompt.plain.splitlines()] == ["a", "b", "c"]
         await pilot.press("home", "backspace")
-        assert form._edit_text == "a\nbc"
+        assert form.editor.text == "a\nbc"
         await pilot.press("ctrl+enter", "enter")
         assert saved == {"instruction": "a\nb\nc"}
         assert form._editing_value is None
         assert len(app.console.render_lines(options.get_option("instruction").prompt)) == 1
         await pilot.press("enter")
-        assert form._edit_text == saved["instruction"]
+        assert form.editor.text == saved["instruction"]
         form.post_message(events.Paste("\r\nd\ne\nf"))
         await pilot.pause()
-        assert form._edit_text == "a\nb\nc\nd\ne\nf"
+        assert form.editor.text == "a\nb\nc\nd\ne\nf"
         assert len(options.get_option("instruction").prompt.plain.split("\n")) == 3
         await resize_terminal(pilot, 42, 18)
         await pilot.pause()
@@ -191,7 +191,7 @@ async def test_reusable_multiline_form_preserves_newlines_across_save_reopen_and
         form.post_message(events.Paste("one\r\ntwo"))
         await pilot.pause()
         await pilot.press("ctrl+enter", "ctrl+j")
-        assert form._edit_text == "one two"
+        assert form.editor.text == "one two"
         assert "title" not in saved
         await pilot.press("enter")
         assert saved["title"] == "one two"

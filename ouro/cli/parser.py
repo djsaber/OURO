@@ -6,24 +6,19 @@ import argparse
 from typing import Any
 
 from ouro import __version__
-from ouro.cli.parsers.agents import add_agent_parser
-from ouro.cli.parsers.approvals import add_approval_parsers
-from ouro.cli.parsers.arguments import (
-    add_command_options,
-    add_session_backend_arg,
-    add_task_backend_arg,
-)
-from ouro.cli.parsers.configuration import add_config_parser
-from ouro.cli.parsers.mcp import add_mcp_parser
-from ouro.cli.parsers.plugins import add_plugin_parser
-from ouro.cli.parsers.providers import add_provider_parser
-from ouro.cli.parsers.resources import add_resource_parser
-from ouro.cli.parsers.run import add_run_parser
-from ouro.cli.parsers.sessions import add_session_parser
-from ouro.cli.parsers.skills import add_skills_parser
-from ouro.cli.parsers.usage import add_usage_parser
-from ouro.core.approvals import SESSION_APPROVAL_MODES
-from ouro.data_commands import add_data_arguments
+from ouro.cli.commands.agents import add_agent_parser
+from ouro.cli.commands.approvals import add_approval_parsers
+from ouro.cli.commands.config import add_config_parser
+from ouro.cli.commands.data import add_data_parser
+from ouro.cli.commands.mcp import add_mcp_parser
+from ouro.cli.commands.plugins import add_plugin_parser
+from ouro.cli.commands.provider_parser import add_provider_parser
+from ouro.cli.commands.resources import add_resource_parser
+from ouro.cli.commands.run import add_run_parser
+from ouro.cli.commands.sessions import add_session_parser
+from ouro.cli.commands.skills import add_skills_parser
+from ouro.cli.commands.usage import add_usage_parser
+from ouro.kernel.permissions import SESSION_APPROVAL_MODES
 
 
 class OuroArgumentParser(argparse.ArgumentParser):
@@ -50,8 +45,7 @@ def build_parser() -> argparse.ArgumentParser:
 Use 'ouro COMMAND --help' to inspect a workflow and its examples.""",
     )
     parser.add_argument("--home", metavar="HOME", help="Override OURO_HOME for the TUI")
-    add_session_backend_arg(parser, dest="session_backend")
-    add_task_backend_arg(parser, dest="task_backend")
+
     parser.add_argument("--system-prompt", help="Override the default system prompt")
     parser.add_argument("--session", dest="resume_session_id", help="Resume a durable Session")
     tui_policy = parser.add_mutually_exclusive_group()
@@ -88,20 +82,6 @@ Use 'ouro COMMAND --help' to inspect a workflow and its examples.""",
     add_plugin_parser(subparsers)
     add_skills_parser(subparsers)
     add_usage_parser(subparsers)
-    data = subparsers.add_parser(
-        "data",
-        help="Import or export OURO configuration and data",
-        description="Transfer one configuration domain, Session trees, or native skill files.",
-        epilog=(
-            "Examples:\n"
-            "  ouro data export --kind providers --path providers.zip\n"
-            "  ouro data export --kind prompts --path prompts.zip\n"
-            "  ouro data export --kind sessions --path all-sessions.zip\n"
-            "  ouro data import --kind sessions --path all-sessions.zip --id ses_example\n"
-            "  ouro data import --kind skills --path skills.zip --replace"
-        ),
-    )
-    add_data_arguments(data)
-    add_command_options(data, session_backend=True)
+    add_data_parser(subparsers)
 
     return parser

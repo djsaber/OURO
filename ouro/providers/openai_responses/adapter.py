@@ -9,64 +9,45 @@ from typing import Any
 
 from ouro.auth.request_auth import RequestAuthenticator
 from ouro.config.endpoints import SystemPromptMessageRole
-from ouro.config.provider_headers import ProviderHeaderValue
 from ouro.config.provider_models import (
     OPENAI_RESPONSES_API_PATH,
     validate_request_options,
     validate_responses_reasoning_profile,
 )
-from ouro.core.messages import ModelMessage
-from ouro.core.provider import (
-    ModelMetadata,
-    ProviderCheckResult,
-    ProviderRetryPolicy,
-    ProviderStreamEvent,
-)
-from ouro.core.request_context import ProviderRequestContext
+from ouro.kernel.request_context import ProviderRequestContext
 from ouro.providers.authentication import ProviderRequestPolicy, request_authentication
 from ouro.providers.connection_check import check_connection_events
-from ouro.providers.http_provider import HTTPModelProvider
+from ouro.providers.http_provider import HTTPConnection, HTTPModelProvider
 from ouro.providers.http_transport import ProviderHTTPTransport
 from ouro.providers.openai_responses.codec import responses_input, responses_tools
 from ouro.providers.openai_responses.errors import OpenAIResponsesError
 from ouro.providers.openai_responses.stream import responses_events
 from ouro.providers.reasoning import ReasoningPayloadEncoder
 from ouro.providers.request_context import model_request_context
+from ouro.serialization.messages import ModelMessage
+from ouro.serialization.provider import ModelMetadata, ProviderCheckResult, ProviderStreamEvent
 
 
 class OpenAIResponsesProvider(HTTPModelProvider):
     provider_id = "openai-responses"
 
+    default_api_path = OPENAI_RESPONSES_API_PATH
+
     def __init__(
         self,
+        connection: HTTPConnection,
         *,
-        base_url: str,
         api_key: str | None = None,
         authenticator: RequestAuthenticator | None = None,
         request_policy: ProviderRequestPolicy | None = None,
-        provider_id: str | None = None,
-        api_path: str = OPENAI_RESPONSES_API_PATH,
-        timeout: float = 60,
         transport: ProviderHTTPTransport | None = None,
-        default_headers: Mapping[str, str] | None = None,
-        headers: Mapping[str, ProviderHeaderValue] | None = None,
         request_options: Mapping[str, Any] | None = None,
         system_prompt_message_role: SystemPromptMessageRole | None = None,
         reasoning_encoder: ReasoningPayloadEncoder | None = None,
-        retry_policy: ProviderRetryPolicy | None = None,
     ) -> None:
         self.authenticator = self._request_authenticator(api_key, authenticator)
         self.request_policy = request_policy or ProviderRequestPolicy()
-        super().__init__(
-            base_url=base_url,
-            api_path=api_path,
-            provider_id=provider_id,
-            timeout=timeout,
-            transport=transport,
-            default_headers=default_headers,
-            headers=headers,
-            retry_policy=retry_policy,
-        )
+        super().__init__(connection, transport)
         self.request_options = deepcopy(dict(request_options or {}))
         self.reasoning_encoder = reasoning_encoder or ReasoningPayloadEncoder(None)
         self.system_prompt_message_role = system_prompt_message_role

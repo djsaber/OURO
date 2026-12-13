@@ -15,7 +15,10 @@
     "browser": {
       "title": "Browser",
       "description": "Browser matching the selected WebDriver.",
-      "enum": ["chrome", "edge"],
+      "enum": [
+        "chrome",
+        "edge"
+      ],
       "default": "chrome"
     },
     "media_enabled": {
@@ -43,16 +46,37 @@
   "allOf": [
     {
       "if": {
-        "required": ["image_api_base"],
-        "properties": {"image_api_base": {"minLength": 1}}
+        "required": [
+          "image_api_base"
+        ],
+        "properties": {
+          "image_api_base": {
+            "minLength": 1
+          }
+        }
       },
       "then": {
-        "required": ["image_model"],
-        "properties": {"image_model": {"pattern": "\\S"}}
+        "required": [
+          "image_model"
+        ],
+        "properties": {
+          "image_model": {
+            "pattern": "\\S"
+          }
+        }
       },
       "else": {
-        "properties": {"image_model": {"maxLength": 0}}
+        "properties": {
+          "image_model": {
+            "maxLength": 0
+          }
+        }
       }
     }
-  ]
+  ],
+  "x-ouro-credentials": {
+    "image_api_key": {
+      "title": "Image API key"
+    }
+  }
 }

@@ -1,42 +1,39 @@
-from __future__ import annotations
-
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from textual.notifications import Notify
 
-from ouro.application.contracts.plugins import (
-    PluginCommandArgumentView,
-    PluginCommandExecutionView,
-    PluginCommandView,
-)
+from ouro.config.plugin_settings import PluginCommandArgumentView, PluginCommandView
 from ouro.tui.app import OuroTuiApp
-from ouro.tui.commands import TuiCommand, TuiCommandArgument
-from ouro.tui.composer.input import Composer
-from ouro.tui.composer.popup import CommandPopup
-from ouro.tui.menus.choice import ChoiceScreen
-from ouro.tui.view_models import TuiPluginCommandExecution
-from tests.tui.app.support import _application
+from ouro.tui.runtime.models import TuiPluginCommandExecution
+from ouro.tui.ui.menu import ChoiceScreen
+from ouro.tui.workspace.composer.catalog import TuiCommand, TuiCommandArgument
+from ouro.tui.workspace.composer.input import Composer
+from ouro.tui.workspace.composer.popup import CommandPopup
 from tests.tui.helpers import command_popup_text, resize_terminal, run_ready_app
 
 
 @pytest.mark.asyncio
-async def test_slash_popup_loads_active_runtime_plugin_commands(tmp_path: Path) -> None:
-    application = _application(tmp_path)
-    await application.start()
-    assert application.plugins is not None
-    enabled = await application.plugins.enable("dev.ouro.goal")
-    assert enabled.status == "active"
-    goal = next(item for item in application.plugins.list_commands() if item.name == "goal")
-    assert [item.value for item in goal.argument_options] == [
+async def test_slash_popup_loads_active_runtime_plugin_commands(
+    tmp_path: Path, window_client
+) -> None:
+    client = await window_client(tmp_path)
+    await client.request("PATCH", "/v1/plugins/goal", enabled=False)
+    enabled = await client.request("PATCH", "/v1/plugins/goal", enabled=True)
+    assert enabled["status"] == "active"
+    goal = next(
+        c for c in await client.request("GET", "/v1/plugins/commands") if c["name"] == "goal"
+    )
+    assert [option["value"] for option in goal["argument_options"]] == [
         "status",
         "pause",
         "resume",
         "cancel",
         "replace",
     ]
-    app = OuroTuiApp(application=application)
+    app = OuroTuiApp(client=client)
 
     async with run_ready_app(app, size=(100, 32)) as pilot:
         await pilot.pause()
@@ -48,43 +45,50 @@ async def test_slash_popup_loads_active_runtime_plugin_commands(tmp_path: Path) 
         assert "/goal" in content
 
 
-async def test_builtin_arguments_work_when_plugin_discovery_fails(tmp_path, monkeypatch):
-    app = OuroTuiApp(application=_application(tmp_path))
+async def test_builtin_arguments_work_when_plugin_discovery_fails(
+    window_client, tmp_path, monkeypatch
+):
+    app = OuroTuiApp(client=await window_client(tmp_path))
 
     def unavailable():
         raise RuntimeError("plugin catalog unavailable")
 
-    async with run_ready_app(app, notifications=True) as pilot:
-        monkeypatch.setattr(app._controller, "plugin_commands", unavailable)
+    notes = []
+
+    def record_notification(message):
+        if isinstance(message, Notify):
+            notes.append(message.notification)
+
+    async with run_ready_app(app, notifications=True, message_hook=record_notification) as pilot:
+        monkeypatch.setattr(app.client.sessions, "plugin_commands", unavailable)
         composer = app.query_one(Composer)
         composer.load_command("/approval a")
         await pilot.pause()
         popup = app.query_one(CommandPopup)
         assert popup.selected_argument.value == "auto"
         await pilot.press("enter")
-        assert await app._controller.session_approval_preset() == "auto"
-        assert not any(
-            note.title == "Could not load plugin commands" for note in app._notifications
-        )
+        assert await app.client.session_approval_preset() == "auto"
+        assert not any(note.title == "Could not load plugin commands" for note in notes)
 
         await pilot.press("slash")
         assert "/help" in command_popup_text(popup).plain
         assert any(
             note.title == "Could not load plugin commands"
             and note.message == "plugin catalog unavailable"
-            for note in app._notifications
+            for note in notes
         )
         composer.load_command("/plan status")
         await pilot.press("enter", "ctrl+g")
         assert composer.text == "/plan status"
-        assert app._controller.session_id is None
+        assert app.client.selection.session_id is None
 
 
 @pytest.mark.asyncio
 async def test_slash_prefix_filters_new_command_text_and_restores_existing_draft(
+    window_client,
     tmp_path: Path,
 ) -> None:
-    app = OuroTuiApp(application=_application(tmp_path))
+    app = OuroTuiApp(client=await window_client(tmp_path))
 
     async with run_ready_app(app, size=(100, 32)) as pilot:
         await pilot.pause()
@@ -100,7 +104,7 @@ async def test_slash_prefix_filters_new_command_text_and_restores_existing_draft
 
         assert composer.text == f"/{draft}"
         assert popup.display is True
-        assert len(popup._commands) == len(app._command_catalog())
+        assert len(popup._commands) == len(app.workspace.completion.command_catalog())
 
         await pilot.press(*"model")
         await pilot.pause()
@@ -146,13 +150,13 @@ async def test_slash_prefix_filters_new_command_text_and_restores_existing_draft
 )
 @pytest.mark.parametrize("key, mode", (("enter", "follow_up"), ("ctrl+g", "steer")))
 async def test_command_popup_hides_when_no_commands_match(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str, key: str, mode: str
+    window_client, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str, key: str, mode: str
 ) -> None:
-    app = OuroTuiApp(application=_application(tmp_path))
+    app = OuroTuiApp(client=await window_client(tmp_path))
     submitted = []
     monkeypatch.setattr(
-        app,
-        "_submit_run",
+        app.workspace.inputs,
+        "submit_run",
         lambda content, mode, *, context: submitted.append(
             (content.text, mode, content.attachments)
         ),
@@ -173,8 +177,21 @@ async def test_command_popup_hides_when_no_commands_match(
 
 
 @pytest.mark.asyncio
-async def test_model_command_selects_from_inline_argument_menu_after_resize(tmp_path: Path) -> None:
-    app = OuroTuiApp(application=_application(tmp_path))
+async def test_model_command_selects_from_inline_argument_menu_after_resize(
+    window_client, tmp_path: Path
+) -> None:
+    from ouro.config import ProviderConfigManager
+
+    settings = ProviderConfigManager(tmp_path)
+    provider = settings.create_provider(
+        display_name="Local",
+        provider_type="custom",
+        protocol="openai-chat-completions",
+        base_url="http://localhost",
+    )
+    endpoint = settings.create_endpoint(provider.provider_id, model_id="small", make_default=True)
+    route = f"{provider.provider_id}/{endpoint.endpoint_id}"
+    app = OuroTuiApp(client=await window_client(tmp_path))
 
     async with run_ready_app(app, size=(100, 32), notifications=True) as pilot:
         await pilot.press("slash")
@@ -191,24 +208,25 @@ async def test_model_command_selects_from_inline_argument_menu_after_resize(tmp_
         assert popup.argument_command is not None
         assert popup.argument_command.name == "/model"
         assert popup.selected_argument is not None
-        assert popup.selected_argument.value == "faux/faux"
+        assert popup.selected_argument.value == route
 
         await pilot.press("enter")
         await pilot.pause()
         assert composer.text == ""
-        assert app._active_model == ""
-        assert app._controller._initial_model == "faux/faux"
+        assert app.state.status.model == endpoint.model_id
+        assert app.client.draft_configuration.model == route
         assert not list(app.screen.query_one("#textual-toastrack").query("Toast"))
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("is_suggestion", (False, True))
 async def test_command_selection_executes_complete_argument(
+    window_client,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     is_suggestion: bool,
 ) -> None:
-    app = OuroTuiApp(application=_application(tmp_path))
+    app = OuroTuiApp(client=await window_client(tmp_path))
     executed: list[tuple[str, str]] = []
 
     async def execute(
@@ -217,14 +235,12 @@ async def test_command_selection_executes_complete_argument(
         executed.append((selector, argument))
         if on_submitted is not None:
             on_submitted()
-        return TuiPluginCommandExecution(
-            execution=PluginCommandExecutionView(command_id="dev.ouro.plan:plan")
-        )
+        return TuiPluginCommandExecution("", {})
 
     async with run_ready_app(app, size=(100, 32)) as pilot:
         await pilot.pause()
         monkeypatch.setattr(
-            app._controller,
+            app.client.sessions,
             "plugin_commands",
             lambda: (
                 PluginCommandView(
@@ -241,12 +257,13 @@ async def test_command_selection_executes_complete_argument(
                 ),
             ),
         )
-        monkeypatch.setattr(app._controller, "execute_plugin_command", execute)
+        monkeypatch.setattr(app.client.sessions, "execute_plugin_command", execute)
 
-        catalog = app._plugin_commands()
+        catalog = app.workspace.completion.plugin_commands()
+        assert catalog is not None
         monkeypatch.setattr(
-            app,
-            "_plugin_commands",
+            app.workspace.completion,
+            "plugin_commands",
             lambda: tuple(
                 replace(
                     command,
@@ -293,10 +310,11 @@ async def test_command_selection_executes_complete_argument(
 
 @pytest.mark.asyncio
 async def test_parameterized_command_opens_argument_menu_and_executes_selection(
+    window_client,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    app = OuroTuiApp(application=_application(tmp_path))
+    app = OuroTuiApp(client=await window_client(tmp_path))
     executed: list[tuple[str, str]] = []
 
     async def execute(
@@ -305,14 +323,12 @@ async def test_parameterized_command_opens_argument_menu_and_executes_selection(
         executed.append((selector, argument))
         if on_submitted is not None:
             on_submitted()
-        return TuiPluginCommandExecution(
-            execution=PluginCommandExecutionView(command_id="dev.ouro.goal:goal")
-        )
+        return TuiPluginCommandExecution("", {})
 
     async with run_ready_app(app, size=(100, 32)) as pilot:
         await pilot.pause()
         monkeypatch.setattr(
-            app._controller,
+            app.client.sessions,
             "plugin_commands",
             lambda: (
                 PluginCommandView(
@@ -347,7 +363,7 @@ async def test_parameterized_command_opens_argument_menu_and_executes_selection(
                 ),
             ),
         )
-        monkeypatch.setattr(app._controller, "execute_plugin_command", execute)
+        monkeypatch.setattr(app.client.sessions, "execute_plugin_command", execute)
 
         await pilot.press("slash", "g", "o", "a", "l", "space")
         await pilot.pause()
@@ -400,17 +416,18 @@ async def test_parameterized_command_opens_argument_menu_and_executes_selection(
 
 @pytest.mark.asyncio
 async def test_deleting_command_argument_updates_suggestion_in_same_edit(
+    window_client,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    app = OuroTuiApp(application=_application(tmp_path))
+    app = OuroTuiApp(client=await window_client(tmp_path))
     hint = "--token-budget N <objective>"
 
     async with run_ready_app(app, size=(100, 32)) as pilot:
         await pilot.pause()
         monkeypatch.setattr(
-            app,
-            "_plugin_commands",
+            app.workspace.completion,
+            "plugin_commands",
             lambda: (
                 TuiCommand(
                     "/goal",

@@ -1,29 +1,29 @@
-from __future__ import annotations
-
 import json
 from collections.abc import Callable
+from dataclasses import replace
+from functools import partial
 from pathlib import Path
 
 import pytest
 from textual.widgets import Input, OptionList, Static
 
-from ouro.application.contracts.plugins import PluginCommandExecutionView, PluginCommandView
-from ouro.core.events import EventRecord
-from ouro.core.messages import MessageRecord
+from ouro.config.plugin_settings import PluginCommandView
 from ouro.tui.app import OuroTuiApp
-from ouro.tui.composer.input import Composer
-from ouro.tui.composer.popup import CommandPopup
-from ouro.tui.conversation.history import ConversationHistory
-from ouro.tui.menus.choice import ChoiceScreen
-from ouro.tui.preferences import TuiPreferences, TuiPreferencesStore
-from ouro.tui.state import TuiSessionProjection
-from ouro.tui.view_models import TuiPluginCommandExecution
-from ouro.tui.widgets.brand import BrandHeader
-from tests.tui.app.support import _application
+from ouro.tui.runtime.models import TuiPluginCommandExecution
+from ouro.tui.runtime.preferences import TuiPreferences, TuiPreferencesStore
+from ouro.tui.terminal.theme import TUI_THEMES
+from ouro.tui.ui.menu import ChoiceScreen
+from ouro.tui.ui.widgets import BrandHeader
+from ouro.tui.workspace.composer.input import Composer
+from ouro.tui.workspace.composer.popup import CommandPopup
+from ouro.tui.workspace.conversation.history import ConversationHistory
 from tests.tui.helpers import (
     command_popup_text,
+    current_menu,
     resize_terminal,
+    run_conversation,
     run_ready_app,
+    visible_label,
     wait_for_history_render,
     wait_for_menu_action,
 )
@@ -35,14 +35,14 @@ from tests.tui.helpers import wait_until as _wait_until
 @pytest.mark.asyncio
 async def test_fork_command_uses_inline_targets_for_full_and_user_boundary(
     tmp_path: Path,
+    window_client,
 ) -> None:
-    application = _application(tmp_path)
+    client = await window_client(tmp_path)
     workspace = tmp_path / "project"
     workspace.mkdir()
-    result = await application.runtime.run("fork", workspace=workspace)
-    source_session_id = result.session.session_id
-    source = application.runtime.store.load_session(source_session_id)
-    app = OuroTuiApp(application=application, resume_session_id=source_session_id)
+    source_session_id = await run_conversation(client, "fork", workspace=str(workspace))
+    source = (await client.request("GET", f"/v1/sessions/{source_session_id}/messages"))["messages"]
+    app = OuroTuiApp(client=client, resume_session_id=source_session_id)
 
     width = max(100, len(str(workspace)) + 20)
     async with run_ready_app(app, size=(width, 34), notifications=True) as pilot:
@@ -60,35 +60,35 @@ async def test_fork_command_uses_inline_targets_for_full_and_user_boundary(
         assert "Fork the complete current session" in popup_text
         assert "fork" in popup_text
         assert not isinstance(app.screen, ChoiceScreen)
-        assert app._controller.session_id == source_session_id
+        assert app.client.selection.session_id == source_session_id
 
         await pilot.press("enter")
         await _wait_until(
-            lambda: app._controller.session_id not in {None, source_session_id},
+            lambda: app.client.selection.session_id not in {None, source_session_id},
             pilot,
             description="fully forked session",
         )
-        full_session_id = app._controller.session_id
+        full_session_id = app.client.selection.session_id
         assert full_session_id is not None
-        full_branch = application.runtime.store.load_session(full_session_id)
-        assert full_branch.session.parent_session_id == source_session_id
-        assert full_branch.session.forked_from_message_id == source.messages[-1].message_id
-        assert [message.text_content for message in full_branch.messages] == [
-            message.text_content for message in source.messages
-        ]
+        full_branch = await client.request("GET", f"/v1/sessions/{full_session_id}")
+        assert full_branch["lineage"]["source_id"] == source_session_id
+        assert full_branch["lineage"]["fork_message_id"] == source[-1]["message_id"]
+        page = await client.request("GET", f"/v1/sessions/{full_session_id}/messages")
+        assert [m["content"] for m in page["messages"]] == [m["content"] for m in source]
 
         await pilot.press("slash", *"fork", "enter", "down", "enter")
         await _wait_until(
-            lambda: app._controller.session_id not in {None, full_session_id},
+            lambda: app.client.selection.session_id not in {None, full_session_id},
             pilot,
             description="user-boundary forked session",
         )
-        boundary_session_id = app._controller.session_id
+        boundary_session_id = app.client.selection.session_id
         assert boundary_session_id is not None
-        boundary_branch = application.runtime.store.load_session(boundary_session_id)
-        assert boundary_branch.session.parent_session_id == full_session_id
-        assert boundary_branch.session.forked_from_message_id is None
-        assert boundary_branch.messages == []
+        boundary_branch = await client.request("GET", f"/v1/sessions/{boundary_session_id}")
+        assert boundary_branch["lineage"]["source_id"] == full_session_id
+        assert boundary_branch["lineage"]["fork_message_id"] is None
+        page = await client.request("GET", f"/v1/sessions/{boundary_session_id}/messages")
+        assert page["messages"] == []
         await _wait_until(
             lambda: app.query_one(Composer).text == "fork",
             pilot,
@@ -96,7 +96,7 @@ async def test_fork_command_uses_inline_targets_for_full_and_user_boundary(
         )
         header = app.query_one(BrandHeader)
         assert header.display
-        assert str(workspace) in header.render().plain
+        assert str(workspace) in visible_label(header)
         assert app.query_one(Composer).has_focus is True
         assert not isinstance(app.screen, ChoiceScreen)
         assert not list(app.screen.query_one("#textual-toastrack").query("Toast"))
@@ -105,50 +105,53 @@ async def test_fork_command_uses_inline_targets_for_full_and_user_boundary(
 @pytest.mark.asyncio
 async def test_fork_command_refuses_active_tui_session(
     tmp_path: Path,
+    window_client,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    application = _application(tmp_path)
-    app = OuroTuiApp(application=application)
+    app = OuroTuiApp(client=await window_client(tmp_path, configured=True))
 
     async with run_ready_app(app, size=(100, 34)) as pilot:
         await pilot.pause()
         await pilot.press("f", "o", "r", "k", "enter")
         await _wait_until(
             lambda: (
-                app._controller.session_id is not None
-                and app._projection is not None
-                and app._projection.activity.status == "completed"
+                app.client.selection.session_id is not None
+                and app.state.session.projection is not None
+                and app.state.session.projection.activity.status == "completed"
             ),
             pilot,
             description="source session",
         )
-        source_session_id = app._controller.session_id
+        source_session_id = app.client.selection.session_id
         assert source_session_id is not None
-        assert app._projection is not None
-        app._projection.activity = app._projection.activity.model_copy(update={"status": "running"})
+        assert app.state.session.projection is not None
+        app.state.session.projection.activity = replace(
+            app.state.session.projection.activity, status="running"
+        )
 
         def unexpected_branch(_message_id: str | None = None) -> None:
             raise AssertionError("active TUI session reached the branch service")
 
-        monkeypatch.setattr(app._controller, "branch_session", unexpected_branch)
-        app._fork_session("full")
+        monkeypatch.setattr(app.client.sessions, "branch_session", unexpected_branch)
+        app.window.start(partial(app.workspace.commands.fork_session, "full"), group="session-fork")
         await pilot.pause()
 
-        assert app._controller.session_id == source_session_id
+        assert app.client.selection.session_id == source_session_id
         assert not isinstance(app.screen, ChoiceScreen)
 
 
 @pytest.mark.asyncio
 async def test_root_help_groups_runtime_plugin_commands(
+    window_client,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    app = OuroTuiApp(home=tmp_path, application=_application(tmp_path))
+    app = OuroTuiApp(home=tmp_path, client=await window_client(tmp_path))
 
     async with run_ready_app(app, size=(100, 34)) as pilot:
         await pilot.pause()
         monkeypatch.setattr(
-            app._controller,
+            app.client.sessions,
             "plugin_commands",
             lambda: (
                 PluginCommandView(
@@ -165,11 +168,11 @@ async def test_root_help_groups_runtime_plugin_commands(
         await _wait_for_screen(app, ChoiceScreen, title="KEYBOARD HELP")
 
         plugins = tuple(
-            choice for choice in app.screen._choices if choice.group == "PLUGIN COMMANDS"
+            choice for choice in current_menu(app)._choices if choice.group == "PLUGIN COMMANDS"
         )
         assert [(choice.label, choice.trailing) for choice in plugins] == [("/hello", "Say hello")]
 
-        help_screen = app.screen
+        help_screen = current_menu(app)
         help_screen.query_one("#choice-filter", Input).value = "@"
         await pilot.pause()
         options = help_screen.query_one("#choice-list", OptionList)
@@ -204,7 +207,7 @@ async def test_root_help_groups_runtime_plugin_commands(
         await pilot.press("enter")
         await wait_for_menu_action(pilot, help_screen)
         assert len(app.screen_stack) == 1
-        assert app._active_title == "New conversation"
+        assert app.state.session.title == "New conversation"
 
 
 @pytest.mark.asyncio
@@ -216,7 +219,8 @@ async def test_root_help_groups_runtime_plugin_commands(
         ("", {"objective": "检查命令内容"}, "command", '"objective": "检查命令内容"'),
     ),
 )
-async def test_plugin_commands_complete_and_execute_through_controller_boundary(
+async def test_plugin_commands_complete_and_execute_through_session_gateway(
+    window_client,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     output: str,
@@ -224,7 +228,7 @@ async def test_plugin_commands_complete_and_execute_through_controller_boundary(
     expected_kind: str,
     visible_text: str,
 ) -> None:
-    app = OuroTuiApp(application=_application(tmp_path))
+    app = OuroTuiApp(client=await window_client(tmp_path))
     executed: list[tuple[str, str]] = []
 
     async def execute(
@@ -233,16 +237,12 @@ async def test_plugin_commands_complete_and_execute_through_controller_boundary(
         executed.append((selector, argument))
         if on_submitted is not None:
             on_submitted()
-        return TuiPluginCommandExecution(
-            execution=PluginCommandExecutionView(
-                command_id="dev.ouro.demo:hello", output=output, data=data
-            )
-        )
+        return TuiPluginCommandExecution(output, data)
 
     async with run_ready_app(app, size=(100, 34)) as pilot:
         await pilot.pause()
         monkeypatch.setattr(
-            app._controller,
+            app.client.sessions,
             "plugin_commands",
             lambda: (
                 PluginCommandView(
@@ -254,7 +254,7 @@ async def test_plugin_commands_complete_and_execute_through_controller_boundary(
                 ),
             ),
         )
-        monkeypatch.setattr(app._controller, "execute_plugin_command", execute)
+        monkeypatch.setattr(app.client.sessions, "execute_plugin_command", execute)
 
         await pilot.press("slash")
         await pilot.pause()
@@ -272,61 +272,45 @@ async def test_plugin_commands_complete_and_execute_through_controller_boundary(
         assert history.entries[-1].text == (
             output or json.dumps(data, ensure_ascii=False, indent=2)
         )
-        assert visible_text in "\n".join(line.text for line in history.lines)
+        assert visible_text in "\n".join(line.text for line in history.buffer.lines)
         if expected_kind == "command":
             assert history.entries[-1].created_at is None
-            assert history.user_turns == ()
+            assert history.buffer.user_turns == ()
 
 
 @pytest.mark.asyncio
 async def test_abort_and_quit_commands_have_independent_lifecycles(
+    window_client,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    app = OuroTuiApp(application=_application(tmp_path))
-    aborted = False
+    from tests.tui.app.test_streaming import streaming_window
 
-    async def fake_abort() -> None:
-        nonlocal aborted
-        aborted = True
-
+    app, _ = await streaming_window(window_client, tmp_path)
     async with run_ready_app(app, size=(100, 32)) as pilot:
+        await _wait_until(lambda: app.window.has_active_run(), pilot, description="running session")
+        await app.workspace.commands.dispatch_command("/abort")
         await pilot.pause()
-        monkeypatch.setattr(app._controller, "abort", fake_abort)
-        app._projection = TuiSessionProjection("session_1")
-        app._projection.apply(
-            EventRecord(
-                session_id="session_1",
-                run_id="run_1",
-                event_type="run_started",
-                sequence=1,
-            )
+
+        await _wait_until(
+            lambda: app.state.session.projection.activity.status == "aborted",
+            pilot,
+            description="aborted run",
         )
-
-        await app._dispatch_command("/abort")
-        await pilot.pause()
-
-        assert aborted is True
         assert app.is_running is True
 
-        await app._dispatch_command("/quit")
+        await app.workspace.commands.dispatch_command("/quit")
         await pilot.pause()
         assert app.is_running is False
 
 
 @pytest.mark.asyncio
-async def test_command_and_approval_menus_fit_resized_terminal(tmp_path: Path) -> None:
-    application = _application(tmp_path)
-    session = application.runtime.create_session()
-    application.runtime.store.append_message(
-        MessageRecord.text(
-            session_id=session.session_id,
-            role="user",
-            text="Existing conversation",
-            sequence=1,
-        )
-    )
-    app = OuroTuiApp(application=application, resume_session_id=session.session_id)
+async def test_command_and_approval_menus_fit_resized_terminal(
+    tmp_path: Path, window_client
+) -> None:
+    client = await window_client(tmp_path)
+    sid = await run_conversation(client, "Existing conversation")
+    app = OuroTuiApp(client=client, resume_session_id=sid)
 
     async with run_ready_app(app, size=(100, 32)) as pilot:
         await wait_for_history_render(pilot)
@@ -370,16 +354,18 @@ async def test_command_and_approval_menus_fit_resized_terminal(tmp_path: Path) -
 @pytest.mark.asyncio
 async def test_workspace_command_selects_paths_only_before_session_and_keeps_clear_available(
     tmp_path: Path,
+    window_client,
+    monkeypatch,
 ) -> None:
+    monkeypatch.chdir(tmp_path)
     historical = tmp_path / "parent" / "historical"
     freeform = tmp_path / "custom workspace"
     rejected = tmp_path / "rejected"
     for workspace in (historical, freeform, rejected):
         workspace.mkdir(parents=True)
-    preferences = TuiPreferencesStore(tmp_path)
+    preferences = TuiPreferencesStore(tmp_path, themes=TUI_THEMES)
     preferences.save(TuiPreferences(recent_workspaces=(str(historical.resolve()),)))
-    application = _application(tmp_path)
-    app = OuroTuiApp(home=tmp_path, application=application)
+    app = OuroTuiApp(client=await window_client(tmp_path, configured=True))
 
     async with run_ready_app(app, size=(110, 34)) as pilot:
         await pilot.pause()
@@ -404,7 +390,7 @@ async def test_workspace_command_selects_paths_only_before_session_and_keeps_cle
 
         await pilot.press("down", "enter")
         await _wait_for_worker_group(app, pilot, group="composer-command", timeout=15)
-        assert app._active_workspace == str(historical.resolve())
+        assert app.state.status.workspace == str(historical.resolve())
         assert preferences.load().recent_workspaces[:2] == (
             str(historical.resolve()),
             str(tmp_path.resolve()),
@@ -420,7 +406,7 @@ async def test_workspace_command_selects_paths_only_before_session_and_keeps_cle
 
             await pilot.press("enter")
             await _wait_for_worker_group(app, pilot, group="composer-command", timeout=15)
-            assert app._active_workspace == str(parent.resolve())
+            assert app.state.status.workspace == str(parent.resolve())
             assert preferences.load().recent_workspaces[0] == str(parent.resolve())
 
         composer.load_text(f"/workspace {historical.parent}")
@@ -431,7 +417,7 @@ async def test_workspace_command_selects_paths_only_before_session_and_keeps_cle
         assert popup.selected_argument.value == str(historical.resolve())
         await pilot.press("enter")
         await _wait_for_worker_group(app, pilot, group="composer-command", timeout=15)
-        assert app._active_workspace == str(historical.resolve())
+        assert app.state.status.workspace == str(historical.resolve())
 
         composer.load_text(f"/workspace {historical.parent}")
         composer.move_cursor((0, len(composer.document.lines[0])))
@@ -448,14 +434,14 @@ async def test_workspace_command_selects_paths_only_before_session_and_keeps_cle
         assert popup.selected_argument is None
         await pilot.press("enter")
         await _wait_for_worker_group(app, pilot, group="composer-command", timeout=15)
-        assert app._active_workspace == str(historical.parent.resolve())
+        assert app.state.status.workspace == str(historical.parent.resolve())
 
         composer.load_text(f"/workspace {historical}")
         composer.move_cursor((0, len(composer.document.lines[0])))
         await pilot.pause()
         await pilot.press("enter")
         await _wait_for_worker_group(app, pilot, group="composer-command", timeout=15)
-        assert app._active_workspace == str(historical.resolve())
+        assert app.state.status.workspace == str(historical.resolve())
 
         composer.load_text(f"/workspace {freeform}")
         composer.move_cursor((0, len(composer.document.lines[0])))
@@ -467,7 +453,7 @@ async def test_workspace_command_selects_paths_only_before_session_and_keeps_cle
 
         await pilot.press("enter")
         await _wait_for_worker_group(app, pilot, group="composer-command", timeout=15)
-        assert app._active_workspace == str(freeform.resolve())
+        assert app.state.status.workspace == str(freeform.resolve())
         assert preferences.load().recent_workspaces[:4] == (
             str(freeform.resolve()),
             str(historical.resolve()),
@@ -478,15 +464,20 @@ async def test_workspace_command_selects_paths_only_before_session_and_keeps_cle
         composer.load_text("create the session")
         await pilot.press("enter")
         await _wait_until(
-            lambda: app._projection is not None and app._projection.activity.status == "completed",
+            lambda: (
+                app.state.session.projection is not None
+                and app.state.session.projection.activity.status == "completed"
+            ),
             pilot,
             description="workspace session ready for commands",
         )
-        session_id = app._controller.session_id
+        session_id = app.client.selection.session_id
         assert session_id is not None
-        session = application.runtime.store.load_session_record(session_id)
+        session = await app.client.sessions.session_view(session_id)
         assert session.workspace == str(freeform.resolve())
-        assert "/workspace" in {command.name for command in app._command_catalog()}
+        assert "/workspace" in {
+            command.name for command in app.workspace.completion.command_catalog()
+        }
 
         composer.load_text("/workspace ")
         composer.move_cursor((0, len(composer.document.lines[0])))
@@ -495,16 +486,18 @@ async def test_workspace_command_selects_paths_only_before_session_and_keeps_cle
         assert popup.argument_command is not None
         assert popup.argument_command.input_hint is None
 
-        await app._dispatch_command(f"/workspace {rejected}")
+        await app.workspace.commands.dispatch_command(f"/workspace {rejected}")
         await pilot.pause()
-        unchanged = application.runtime.store.load_session_record(session_id)
+        unchanged = await app.client.sessions.session_view(session_id)
         assert unchanged.workspace == str(freeform.resolve())
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("command", ("actions", "menu"))
-async def test_actions_command_opens_action_menu(tmp_path: Path, command: str) -> None:
-    app = OuroTuiApp(application=_application(tmp_path))
+async def test_actions_command_opens_action_menu(
+    window_client, tmp_path: Path, command: str
+) -> None:
+    app = OuroTuiApp(client=await window_client(tmp_path))
 
     async with run_ready_app(app, size=(100, 32)) as pilot:
         await pilot.pause()
@@ -512,4 +505,4 @@ async def test_actions_command_opens_action_menu(tmp_path: Path, command: str) -
         await pilot.pause()
 
         assert isinstance(app.screen, ChoiceScreen)
-        assert app.screen.query_one("#choice-title", Static).render().plain == "ACTIONS"
+        assert visible_label(app.screen.query_one("#choice-title", Static)) == "ACTIONS"

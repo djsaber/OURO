@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import json
 
+from ouro.adapters.sqlite import SQLiteStore
 from ouro.cli.main import main
 from ouro.cli.parser import build_parser
-from ouro.sessions.backends.files.store import LocalSessionStore
 
 
 def test_run_parser_accepts_session_approval_mode() -> None:
@@ -36,8 +36,8 @@ def test_run_cli_persists_session_approval_mode(tmp_path, capsys) -> None:
 
     assert code == 0
     assert payload["approval_mode"] == "auto"
-    store = LocalSessionStore(tmp_path)
-    session = store.load_session(payload["session_id"]).session
+    with SQLiteStore(tmp_path) as store:
+        session = store.query.get_session(payload["session_id"]).meta
     assert session.approval_mode == "auto"
 
 
@@ -48,8 +48,8 @@ def test_run_cli_persists_afk_policy_pair(tmp_path, capsys) -> None:
     assert code == 0
     assert payload["approval_mode"] == "auto"
     assert payload["interaction_mode"] == "unattended"
-    store = LocalSessionStore(tmp_path)
-    session = store.load_session_record(payload["session_id"])
+    with SQLiteStore(tmp_path) as store:
+        session = store.query.get_session(payload["session_id"]).meta
     assert session.approval_mode == "auto"
     assert session.interaction_mode == "unattended"
 

@@ -7,7 +7,7 @@ from rich.style import Style
 from textual.cache import FIFOCache
 from textual.strip import Strip
 
-from ouro.tui.rendering import RenderLineCache, _CompositorStrip
+from ouro.tui.terminal.rendering import RenderLineCache, _CompositorStrip
 
 
 @pytest.mark.parametrize("cuts", [[8], [1, 2, 3, 8], [3, 6], [0, 8, 20]])

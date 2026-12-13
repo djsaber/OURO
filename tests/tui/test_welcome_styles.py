@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 import asyncio
 import threading
 from dataclasses import replace
@@ -8,6 +6,7 @@ from pathlib import Path
 
 import pytest
 from ouro_tui_themes.packs import PACKAGES
+from ouro_tui_themes.packs.particle_art.particle_page import ParticlePage
 from ouro_tui_themes.tools.dot_matrix.widget import DotMatrix
 from rich.text import Text
 from textual.app import App
@@ -15,23 +14,23 @@ from textual.drivers.headless_driver import HeadlessDriver
 from textual.geometry import Region
 from textual.widgets import Input, OptionList, Static
 
-from ouro.core.errors import ConfigError, PersistenceError
+from ouro.kernel.errors import ConfigError, PersistenceError
 from ouro.tui.app import OuroTuiApp
-from ouro.tui.composer.input import Composer
-from ouro.tui.composer.popup import CommandPopup
-from ouro.tui.composer.surface import WelcomePanel
-from ouro.tui.menus.choice import ChoiceScreen
-from ouro.tui.preferences import TuiPreferences, TuiPreferencesStore
-from ouro.tui.startup_screen import StartupScreen
-from ouro.tui.theme import TUI_THEMES
-from ouro.tui.view_models import TuiSystemStatus
-from ouro.tui.welcome import ThemePackage, WelcomePage, WelcomeStyle, welcome_catalog
-from ouro.tui.welcome.components import WelcomeUsage
-from ouro.tui.welcome.host import WelcomeHost
+from ouro.tui.runtime.models import TuiSystemStatus
+from ouro.tui.runtime.preferences import TuiPreferences, TuiPreferencesStore
+from ouro.tui.terminal.startup import startup_screen_class
+from ouro.tui.terminal.theme import TUI_THEMES
+from ouro.tui.ui.menu import ChoiceScreen
+from ouro.tui.workspace.composer.input import Composer
+from ouro.tui.workspace.composer.popup import CommandPopup
+from ouro.tui.workspace.composer.surface import WelcomePanel
+from ouro.tui.workspace.welcome import ThemePackage, WelcomePage, WelcomeStyle, welcome_catalog
+from ouro.tui.workspace.welcome.components import WelcomeUsage
+from ouro.tui.workspace.welcome.host import WelcomeHost
 from tests.tui.helpers import (
+    current_menu,
     resize_terminal,
     run_ready_app,
-    two_route_application,
     wait_for_workers,
     wait_until,
 )
@@ -64,7 +63,9 @@ CUSTOM = WelcomeStyle("custom-scene", "Custom scene", "A custom component.", Cus
 CUSTOM_PACKAGE = ThemePackage("custom", "Custom themes", "Custom pages.", "Tests", (CUSTOM,))
 
 
-async def test_custom_page_tracks_initial_palette_saturation_and_hidden_updates(tmp_path):
+async def test_custom_page_tracks_initial_palette_saturation_and_hidden_updates(
+    window_client, tmp_path
+):
     class PalettePage(CustomPage):
         def __init__(self):
             super().__init__()
@@ -74,7 +75,7 @@ async def test_custom_page_tracks_initial_palette_saturation_and_hidden_updates(
             self.palettes.append(self.tui_theme)
 
     package = WelcomeStyle("palette-page", "Palette", "Follows TUI colors", PalettePage)
-    store = TuiPreferencesStore(tmp_path)
+    store = TuiPreferencesStore(tmp_path, themes=TUI_THEMES)
     store.save(
         store.validate(
             {
@@ -85,7 +86,7 @@ async def test_custom_page_tracks_initial_palette_saturation_and_hidden_updates(
         )
     )
     app = OuroTuiApp(
-        application=two_route_application(tmp_path),
+        client=await window_client(tmp_path, two_routes=True),
         welcome_packages=(replace(CUSTOM_PACKAGE, themes=(package,)),),
     )
     async with run_ready_app(app) as pilot:
@@ -103,7 +104,7 @@ async def test_custom_page_tracks_initial_palette_saturation_and_hidden_updates(
         assert not page.active
         for theme_id, level in (("blossom", 0), ("blossom", 20)):
             count = len(page.palettes)
-            app._request_tui_theme(theme_id, saturation_level=level)
+            app.workspace.actions.themes.request_tui_theme(theme_id, saturation_level=level)
             workers = [worker for worker in app.workers if worker.group == "theme-switch"]
             await asyncio.gather(*(worker.wait() for worker in workers))
             await pilot.pause()
@@ -219,12 +220,14 @@ class BytePage(WelcomePage):
 
 
 @pytest.mark.parametrize("top", [False, True])
-async def test_full_page_controls_viewport_input_layout_composition_and_style_scope(tmp_path, top):
+async def test_full_page_controls_viewport_input_layout_composition_and_style_scope(
+    window_client, tmp_path, top
+):
     package = WelcomeStyle(
         "byte-page", "Byte page", "Whole-page character field", partial(BytePage, top=top)
     )
     app = OuroTuiApp(
-        application=two_route_application(tmp_path),
+        client=await window_client(tmp_path, two_routes=True),
         welcome_packages=(replace(CUSTOM_PACKAGE, themes=(package,)),),
     )
     async with run_ready_app(app, size=(160, 48)) as pilot:
@@ -279,7 +282,7 @@ async def test_full_page_controls_viewport_input_layout_composition_and_style_sc
         frames = page.frames
         await pilot.pause(0.12)
         assert page.frames == frames
-        app._refresh_theme_content()
+        app.window.refresh_theme_content()
         assert page.theme_updates > 0
 
         host.set_welcome_mode(False)
@@ -295,9 +298,11 @@ async def test_full_page_controls_viewport_input_layout_composition_and_style_sc
         assert not host.has_class("welcome-style-byte-page")
 
 
-async def test_invalid_factory_keeps_the_mounted_page_and_input(tmp_path):
-    TuiPreferencesStore(tmp_path).save(TuiPreferences(welcome_style="event-horizon"))
-    app = OuroTuiApp(application=two_route_application(tmp_path))
+async def test_invalid_factory_keeps_the_mounted_page_and_input(window_client, tmp_path):
+    TuiPreferencesStore(tmp_path, themes=TUI_THEMES).save(
+        TuiPreferences(welcome_style="event-horizon")
+    )
+    app = OuroTuiApp(client=await window_client(tmp_path, two_routes=True))
     async with run_ready_app(app):
         host = app.query_one(WelcomePanel)
         page, surface = host.page, host.input_surface
@@ -359,11 +364,11 @@ def test_custom_catalog_is_immutable_isolated_and_rejects_colliding_identities()
 def test_style_persists_independently_of_color_theme_and_installed_catalog(
     tmp_path,
 ):
-    store = TuiPreferencesStore(tmp_path)
+    store = TuiPreferencesStore(tmp_path, themes=TUI_THEMES)
     preferences = store.validate({"welcome_style": CUSTOM.style_id, "theme": "coral"})
     store.save(preferences)
     assert store.load() == preferences
-    assert TuiPreferencesStore(tmp_path).load() == preferences
+    assert TuiPreferencesStore(tmp_path, themes=TUI_THEMES).load() == preferences
     with pytest.raises(ConfigError, match="String should match pattern"):
         store.save(preferences.model_copy(update={"welcome_style": "../missing"}))
 
@@ -381,25 +386,25 @@ async def open_welcome_picker(app, pilot):
     await pilot.press("ctrl+p")
     await select_menu(app, pilot, "Theme")
     assert isinstance(app.screen, ChoiceScreen)
-    assert app.screen.page_title == "THEME"
+    assert current_menu(app).page_title == "THEME"
 
 
 @pytest.mark.parametrize("standalone", [False, True])
 async def test_theme_menu_navigates_packages_and_keeps_color_settings_independent(
-    tmp_path: Path, standalone: bool
+    window_client, tmp_path: Path, standalone: bool
 ):
     package = WelcomeStyle("coral", "Ember", "A custom component.", CustomPage)
     app = OuroTuiApp(
-        application=two_route_application(tmp_path),
+        client=await window_client(tmp_path, two_routes=True),
         welcome_packages=(replace(CUSTOM_PACKAGE, themes=(package,)),),
     )
     async with run_ready_app(app, size=(80, 24)) as pilot:
         if standalone:
-            app.run_worker(app._choose_theme())
+            app.run_worker(app.workspace.actions.themes.choose_theme())
             await pilot.pause()
         else:
             await open_welcome_picker(app, pilot)
-        menu = app.screen
+        menu = current_menu(app)
         assert isinstance(menu, ChoiceScreen)
         revision = menu.page_revision
         choices = menu._choices
@@ -415,6 +420,7 @@ async def test_theme_menu_navigates_packages_and_keeps_color_settings_independen
             "welcome-package:custom",
         }
         options = menu.query_one(OptionList)
+        assert options.highlighted is not None
         assert options.get_option_at_index(options.highlighted).id == "welcome:basic"
         await select_menu(app, pilot, "Custom themes")
         assert app.screen is menu and menu.page_title == "CUSTOM THEMES"
@@ -427,7 +433,7 @@ async def test_theme_menu_navigates_packages_and_keeps_color_settings_independen
         await select_menu(app, pilot, "Ember")
         assert app.screen is menu and menu.page_revision == child_revision
         assert isinstance(app.query_one(WelcomePanel).page, CustomPage)
-        preferences = app._preferences_store.load()
+        preferences = app.state.display.store.load()
         assert preferences.welcome_style == "coral"
         assert preferences.theme == "original" and preferences.theme_saturation_level == 0
         assert next(choice for choice in menu._choices if choice.label == "Ember").marker
@@ -440,6 +446,7 @@ async def test_theme_menu_navigates_packages_and_keeps_color_settings_independen
         )
         assert parent_choice.marker and parent_choice.trailing == "Ember"
         options = menu.query_one(OptionList)
+        assert options.highlighted is not None
         assert options.get_option_at_index(options.highlighted).id == "welcome-package:custom"
         revision = menu.page_revision
         menu.query_one(Input).value = "Theme color"
@@ -452,7 +459,7 @@ async def test_theme_menu_navigates_packages_and_keeps_color_settings_independen
         await asyncio.wait_for(asyncio.gather(*(worker.wait() for worker in workers)), 3)
         await pilot.pause()
         assert app.screen is menu and menu.page_revision == revision
-        preferences = app._preferences_store.load()
+        preferences = app.state.display.store.load()
         assert preferences.theme == "coral" and preferences.theme_saturation_level == 1
         assert preferences.welcome_style == "coral"
         await pilot.press("escape")
@@ -462,15 +469,17 @@ async def test_theme_menu_navigates_packages_and_keeps_color_settings_independen
         assert app.focused is app.query_one(Composer)
 
 
-async def test_picker_mounts_arbitrary_custom_package_preserves_input_and_persists(tmp_path: Path):
+async def test_picker_mounts_arbitrary_custom_package_preserves_input_and_persists(
+    window_client, tmp_path: Path
+):
     app = OuroTuiApp(
-        application=two_route_application(tmp_path), welcome_packages=(CUSTOM_PACKAGE,)
+        client=await window_client(tmp_path, two_routes=True), welcome_packages=(CUSTOM_PACKAGE,)
     )
     async with run_ready_app(app, size=(100, 40)) as pilot:
         composer = app.query_one(Composer)
         await pilot.press("d", "r", "a", "f", "t")
         await open_welcome_picker(app, pilot)
-        menu = app.screen
+        menu = current_menu(app)
         await select_menu(app, pilot, "Custom themes")
         await select_menu(app, pilot, "Custom scene")
         slot = app.query_one(WelcomePanel)
@@ -482,17 +491,19 @@ async def test_picker_mounts_arbitrary_custom_package_preserves_input_and_persis
         assert slot.page.active
         assert composer.text == "draft"
         assert app.focused is composer
-        assert app._preferences_store.load().welcome_style == CUSTOM.style_id
-        assert app._preferences_store.load().theme == "original"
+        assert app.state.display.store.load().welcome_style == CUSTOM.style_id
+        assert app.state.display.store.load().theme == "original"
 
     restarted = OuroTuiApp(
-        application=two_route_application(tmp_path), welcome_packages=(CUSTOM_PACKAGE,)
+        client=await window_client(tmp_path, two_routes=True), welcome_packages=(CUSTOM_PACKAGE,)
     )
     async with run_ready_app(restarted):
         assert isinstance(restarted.query_one(WelcomePanel).page, CustomPage)
 
 
-async def test_package_menu_filters_unavailable_themes_without_constructing_pages(tmp_path):
+async def test_package_menu_filters_unavailable_themes_without_constructing_pages(
+    window_client, tmp_path
+):
     created = []
 
     def create():
@@ -505,10 +516,12 @@ async def test_package_menu_filters_unavailable_themes_without_constructing_page
         CUSTOM, style_id="unavailable-scene", check_requirements=lambda: "missing"
     )
     package = replace(CUSTOM_PACKAGE, themes=(available, unavailable))
-    app = OuroTuiApp(application=two_route_application(tmp_path), welcome_packages=(package,))
+    app = OuroTuiApp(
+        client=await window_client(tmp_path, two_routes=True), welcome_packages=(package,)
+    )
     async with run_ready_app(app, size=(60, 18)) as pilot:
         await open_welcome_picker(app, pilot)
-        menu = app.screen
+        menu = current_menu(app)
         entry = next(choice for choice in menu._choices if choice.value == "welcome-package:custom")
         assert entry.trailing == "1 theme"
         await select_menu(app, pilot, "Custom themes")
@@ -520,24 +533,24 @@ async def test_package_menu_filters_unavailable_themes_without_constructing_page
 
 @pytest.mark.parametrize("reenter", [False, True])
 async def test_theme_save_after_navigation_refreshes_the_current_page(
-    tmp_path, monkeypatch, reenter
+    window_client, tmp_path, monkeypatch, reenter
 ):
     app = OuroTuiApp(
-        application=two_route_application(tmp_path), welcome_packages=(CUSTOM_PACKAGE,)
+        client=await window_client(tmp_path, two_routes=True), welcome_packages=(CUSTOM_PACKAGE,)
     )
     entered, release = threading.Event(), threading.Event()
     async with run_ready_app(app) as pilot:
         await open_welcome_picker(app, pilot)
-        menu = app.screen
+        menu = current_menu(app)
         await select_menu(app, pilot, "Custom themes")
-        save = app._preferences_store.save
+        save = app.state.display.store.save
 
         def slow_save(preferences):
             entered.set()
             assert release.wait(10)
             save(preferences)
 
-        monkeypatch.setattr(app._preferences_store, "save", slow_save)
+        monkeypatch.setattr(app.state.display.store, "save", slow_save)
         try:
             await pilot.press("enter")
             await wait_until(entered.is_set, pilot, description="theme persistence started")
@@ -569,59 +582,67 @@ async def test_theme_save_after_navigation_refreshes_the_current_page(
             release.set()
 
 
-async def test_color_save_does_not_replace_an_open_package_page(tmp_path, monkeypatch):
+async def test_color_save_does_not_replace_an_open_package_page(
+    window_client, tmp_path, monkeypatch
+):
     app = OuroTuiApp(
-        application=two_route_application(tmp_path), welcome_packages=(CUSTOM_PACKAGE,)
+        client=await window_client(tmp_path, two_routes=True), welcome_packages=(CUSTOM_PACKAGE,)
     )
     entered, release = threading.Event(), threading.Event()
     async with run_ready_app(app) as pilot:
         await open_welcome_picker(app, pilot)
-        menu = app.screen
-        save = app._preferences_store.save
+        menu = current_menu(app)
+        save = app.state.display.store.save
 
         def slow_save(preferences):
             entered.set()
             assert release.wait(10)
             save(preferences)
 
-        monkeypatch.setattr(app._preferences_store, "save", slow_save)
+        monkeypatch.setattr(app.state.display.store, "save", slow_save)
         try:
             await select_menu(app, pilot, "Coral")
             await wait_until(entered.is_set, pilot, description="palette persistence started")
             await select_menu(app, pilot, "Custom themes")
             revision = menu.page_revision
             parent_refreshes = []
-            theme_choices = app._theme_choices
+            theme_choices = app.workspace.actions.themes.theme_choices
 
             def record_parent_refresh(*args, **kwargs):
                 parent_refreshes.append(True)
                 return theme_choices(*args, **kwargs)
 
-            monkeypatch.setattr(app, "_theme_choices", record_parent_refresh)
+            monkeypatch.setattr(
+                app.workspace.actions.themes, "theme_choices", record_parent_refresh
+            )
             release.set()
             await wait_until(
-                lambda: not app._theme_switch_active, pilot, description="palette saved"
+                lambda: not app.workspace.actions.themes.runner.running,
+                pilot,
+                description="palette saved",
             )
             assert app.screen is menu and menu.page_title == "CUSTOM THEMES"
             assert menu.page_revision == revision
             assert [choice.value for choice in menu._choices] == ["welcome:custom-scene"]
             assert not parent_refreshes
-            assert app._preferences_store.load().theme == "coral"
-            assert app._preferences_store.load().welcome_style == "basic"
+            assert app.state.display.store.load().theme == "coral"
+            assert app.state.display.store.load().welcome_style == "basic"
         finally:
             release.set()
 
 
 @pytest.mark.parametrize("style_id", ["event-horizon", "quantum-veil"])
 async def test_particle_theme_pauses_when_hidden_and_releases_worker_on_replacement(
+    window_client,
     tmp_path: Path,
     style_id,
 ):
-    TuiPreferencesStore(tmp_path).save(TuiPreferences(welcome_style=style_id))
-    app = OuroTuiApp(application=two_route_application(tmp_path))
+    TuiPreferencesStore(tmp_path, themes=TUI_THEMES).save(TuiPreferences(welcome_style=style_id))
+    app = OuroTuiApp(client=await window_client(tmp_path, two_routes=True))
     async with run_ready_app(app, size=(100, 40)) as pilot:
         panel = app.query_one(WelcomePanel)
         visual = panel.page
+        assert isinstance(visual, ParticlePage)
         assert visual.query_one(DotMatrix) is visual.matrix
         matrix = visual.matrix
         await wait_until(
@@ -686,12 +707,12 @@ def test_particle_input_placement_stays_in_bounds_for_short_and_full_height_draf
 
 @pytest.mark.parametrize("style_id", ["event-horizon", "quantum-veil"])
 async def test_particle_input_reuses_raster_and_workspace_follows_theme_lifecycle(
-    tmp_path, monkeypatch, style_id
+    window_client, tmp_path, monkeypatch, style_id
 ):
-    from ouro.tui.widgets.status import StatusLine
+    from ouro.tui.ui.widgets import StatusLine
 
-    TuiPreferencesStore(tmp_path).save(TuiPreferences(welcome_style=style_id))
-    app = OuroTuiApp(application=two_route_application(tmp_path))
+    TuiPreferencesStore(tmp_path, themes=TUI_THEMES).save(TuiPreferences(welcome_style=style_id))
+    app = OuroTuiApp(client=await window_client(tmp_path, two_routes=True))
     async with run_ready_app(app, size=(160, 50)) as pilot:
         panel, composer = app.query_one(WelcomePanel), app.query_one(Composer)
         page = panel.page
@@ -747,12 +768,12 @@ async def test_particle_input_reuses_raster_and_workspace_follows_theme_lifecycl
     ],
 )
 async def test_particle_mouse_target_is_coalesced_and_does_not_capture_input(
-    tmp_path, style_id, pointer
+    window_client, tmp_path, style_id, pointer
 ):
     from textual import events
 
-    TuiPreferencesStore(tmp_path).save(TuiPreferences(welcome_style=style_id))
-    app = OuroTuiApp(application=two_route_application(tmp_path))
+    TuiPreferencesStore(tmp_path, themes=TUI_THEMES).save(TuiPreferences(welcome_style=style_id))
+    app = OuroTuiApp(client=await window_client(tmp_path, two_routes=True))
     async with run_ready_app(app, size=(160, 50)) as pilot:
         page = app.query_one(WelcomePanel).page
         matrix, composer = page.matrix, app.query_one(Composer)
@@ -826,7 +847,7 @@ def test_normal_startup_keeps_saved_theme_worker_alive(tmp_path: Path, monkeypat
             self.set_interval(1 / 30, self.check_ready)
 
         def check_ready(self):
-            if isinstance(self.screen, StartupScreen):
+            if isinstance(self.screen, startup_screen_class()):
                 return
             composer = self.query_one(Composer)
             if self.focused is not composer or composer.disabled:
@@ -834,14 +855,18 @@ def test_normal_startup_keeps_saved_theme_worker_alive(tmp_path: Path, monkeypat
             matrix = self.query_one(DotMatrix)
             self.exit(any(worker.node is matrix and worker.is_running for worker in self.workers))
 
-    TuiPreferencesStore(tmp_path).save(TuiPreferences(welcome_style="event-horizon"))
-    app = StartupApp(application=two_route_application(tmp_path))
+    TuiPreferencesStore(tmp_path, themes=TUI_THEMES).save(
+        TuiPreferences(welcome_style="event-horizon")
+    )
+    app = StartupApp(home=tmp_path)
     # App.run uses production startup ordering; run_test can mask an early worker exit.
     assert app.run(size=(130, 31)), "the selected theme worker stopped before input was ready"
 
 
-async def test_failed_style_save_keeps_current_package_and_preference(tmp_path, monkeypatch):
-    app = OuroTuiApp(application=two_route_application(tmp_path))
+async def test_failed_style_save_keeps_current_package_and_preference(
+    window_client, tmp_path, monkeypatch
+):
+    app = OuroTuiApp(client=await window_client(tmp_path, two_routes=True))
     async with run_ready_app(app) as pilot:
         original = app.query_one(WelcomePanel).page
         await open_welcome_picker(app, pilot)
@@ -849,12 +874,12 @@ async def test_failed_style_save_keeps_current_package_and_preference(tmp_path, 
         def fail_save(_preferences: TuiPreferences):
             raise PersistenceError("style storage unavailable")
 
-        monkeypatch.setattr(app._preferences_store, "save", fail_save)
+        monkeypatch.setattr(app.state.display.store, "save", fail_save)
         await select_menu(app, pilot, "Particle Art")
         await select_menu(app, pilot, "Quantum veil")
         assert app.query_one(WelcomePanel).page is original
-        assert app._preferences.welcome_style == "basic"
-        assert app._preferences_store.load().welcome_style == "basic"
+        assert app.state.display.preferences.welcome_style == "basic"
+        assert app.state.display.store.load().welcome_style == "basic"
 
 
 @pytest.mark.parametrize(
@@ -862,14 +887,14 @@ async def test_failed_style_save_keeps_current_package_and_preference(tmp_path, 
     [("Horizon", "event-horizon", "original"), ("Coral", "quantum-veil", "coral")],
 )
 async def test_style_transaction_survives_reselection_and_picker_close(
-    tmp_path, monkeypatch, next_choice, style_id, theme_id
+    window_client, tmp_path, monkeypatch, next_choice, style_id, theme_id
 ):
-    app = OuroTuiApp(application=two_route_application(tmp_path))
+    app = OuroTuiApp(client=await window_client(tmp_path, two_routes=True))
     entered, release = threading.Event(), threading.Event()
     async with run_ready_app(app) as pilot:
         await open_welcome_picker(app, pilot)
         await select_menu(app, pilot, "Particle Art")
-        save = app._preferences_store.save
+        save = app.state.display.store.save
 
         def slow_save(preferences):
             if preferences.welcome_style == "quantum-veil":
@@ -877,7 +902,7 @@ async def test_style_transaction_survives_reselection_and_picker_close(
                 assert release.wait(5)
             save(preferences)
 
-        monkeypatch.setattr(app._preferences_store, "save", slow_save)
+        monkeypatch.setattr(app.state.display.store, "save", slow_save)
         try:
             app.screen.query_one("#choice-filter", Input).value = "Quantum veil"
             await pilot.pause()
@@ -896,7 +921,7 @@ async def test_style_transaction_survives_reselection_and_picker_close(
         ]
         await wait_for_workers(app, workers)
         await pilot.pause()
-        preferences = app._preferences_store.load()
+        preferences = app.state.display.store.load()
         assert preferences.welcome_style == style_id
         assert preferences.theme == theme_id
         assert not isinstance(app.screen, ChoiceScreen)

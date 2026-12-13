@@ -2,27 +2,43 @@ import json
 
 import pytest
 
+from ouro.adapters.sqlite import SQLiteStore
 from ouro.cli.main import main
-from ouro.local_application import build_local_session_services
-from tests.session_summaries import add_session_summaries
+from ouro.kernel.context import CompactionRecord
+from ouro.kernel.message import MessageRecord
+from ouro.kernel.run import RunRecord
+from ouro.kernel.session import SessionMeta, SessionUiMeta
 
 
-@pytest.mark.parametrize("backend", ["files", "sqlite"])
 @pytest.mark.parametrize("json_mode", [False, True])
-def test_summary_command_queries_all_saved_summaries(tmp_path, capsys, backend, json_mode):
-    services = build_local_session_services(tmp_path, session_backend=backend)
-    session = services.sessions.create(current_model="deleted/model").session
-    records = add_session_summaries(services._store, session.session_id)
-    args = [
-        "session",
-        "summary",
-        session.session_id,
-        "--home",
-        str(tmp_path),
-        "--session-backend",
-        backend,
-    ]
-    before = services._store.load_session(session.session_id)
+def test_summary_command_queries_all_saved_summaries(tmp_path, capsys, json_mode):
+    with SQLiteStore(tmp_path) as store:
+        session = store.ledger.create_session(
+            SessionMeta(model_route="deleted/model"), SessionUiMeta()
+        ).meta
+        sid = session.session_id
+        messages = tuple(MessageRecord("user", f"Message {i}") for i in range(5))
+        run = store.ledger.start_run(
+            sid, RunRecord(sid, 0), consumed_input_ids=(), messages=messages
+        )
+        store.ledger.finish_run(sid, run.transition("completed"))
+        records = []
+        for index, text in enumerate(
+            ("First summary\n[red]literal[/red]", "Second summary\nRetained facts.")
+        ):
+            count = 2 * (index + 1)
+            record = CompactionRecord(
+                sid,
+                0,
+                messages[count - 1].message_id,
+                text,
+                previous_id=records[-1].compaction_id if records else None,
+                covered_message_count=count,
+            )
+            store.ledger.commit_compaction(sid, record)
+            records.append(record)
+        before = store.query.get_session(sid)
+    args = ["session", "summary", sid, "--home", str(tmp_path)]
 
     assert main([*args, *(["--json"] if json_mode else [])]) == 0
     captured = capsys.readouterr()
@@ -38,13 +54,15 @@ def test_summary_command_queries_all_saved_summaries(tmp_path, capsys, backend, 
         assert f"#1 {records[0].compaction_id} [inactive]" in captured.out
         assert f"#2 {records[1].compaction_id} [active]" in captured.out
         assert all(record.summary in captured.out for record in records)
-    assert services._store.load_session(session.session_id) == before
+    with SQLiteStore(tmp_path) as store:
+        assert store.query.get_session(sid) == before
+        assert store.query.list_compactions(sid) == records
 
 
 @pytest.mark.parametrize("json_mode", [False, True])
 def test_summary_command_reports_empty_and_missing_sessions(tmp_path, capsys, json_mode):
-    services = build_local_session_services(tmp_path)
-    session = services.sessions.create().session
+    with SQLiteStore(tmp_path) as store:
+        session = store.ledger.create_session(SessionMeta(), SessionUiMeta()).meta
     options = ["--home", str(tmp_path), *(["--json"] if json_mode else [])]
 
     assert main(["session", "summary", session.session_id, *options]) == 0

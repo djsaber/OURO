@@ -16,7 +16,7 @@ from ouro.config.provider_templates.openai import TEMPLATES as _OPENAI
 from ouro.config.provider_templates.opencode_go import TEMPLATES as _OPENCODE_GO
 from ouro.config.provider_templates.qwen import TEMPLATES as _QWEN
 from ouro.config.provider_templates.schema import ProviderTemplate
-from ouro.core.errors import ConfigError
+from ouro.kernel.errors import ConfigError
 
 __all__ = ["ProviderTemplate", "get_provider_template", "provider_templates"]
 

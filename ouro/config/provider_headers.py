@@ -8,9 +8,9 @@ from typing import Annotated, Literal
 
 from pydantic import ConfigDict, Field, TypeAdapter, ValidationError, field_validator
 
-from ouro.core.base import OuroModel
-from ouro.core.errors import ConfigError
-from ouro.core.request_context import REQUEST_CONTEXT_KEYS
+from ouro.kernel.errors import ConfigError
+from ouro.kernel.request_context import REQUEST_CONTEXT_KEYS
+from ouro.serialization import OuroModel
 
 _HEADER_NAME = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+\Z")
 _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")

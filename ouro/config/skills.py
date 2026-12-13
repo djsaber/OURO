@@ -1,52 +1,31 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Literal, Self, get_args
 
-from pydantic import Field, ValidationError
+from pydantic import ConfigDict, Field, ValidationError
 
 from ouro.config.file import JsonConfigFile, atomic_config_update
-from ouro.core.base import OuroModel
-from ouro.core.errors import ConfigError, InvalidConfigDataError
-from ouro.core.input_content import SkillPackageId
+from ouro.kernel.errors import ConfigError
+from ouro.kernel.skill import SkillPackageId
+from ouro.serialization import OuroModel
 
 SkillDomain = Literal["agents", "ouro", "codex", "claude"]
 SkillGranularity = Literal["global", "project"]
 SKILL_DOMAINS = get_args(SkillDomain)
 SKILL_GRANULARITIES = get_args(SkillGranularity)
 
-LEGACY_SKILL_FIELDS = frozenset(
-    {
-        "enabled",
-        "disabled",
-        "enabled_by_location",
-        "disabled_sources",
-        "disabled_scopes",
-        "scan_agents",
-        "scan_claude",
-        "scan_codex",
-        "scan_copilot",
-        "scan_github",
-        "max_depth",
-        "max_directories",
-    }
-)
-
-
-def needs_skill_upgrade(section: Mapping[str, Any]) -> bool:
-    paths = section.get("paths")
-    return bool(LEGACY_SKILL_FIELDS.intersection(section)) or (
-        isinstance(paths, list) and any(isinstance(p, dict) and "enabled" in p for p in paths)
-    )
-
 
 class SkillPathConfig(OuroModel):
+    model_config = ConfigDict(extra="forbid")
     path: str
     source: Literal["user", "workspace"] = "user"
 
 
 class SkillDiscoveryConfig(OuroModel):
+    model_config = ConfigDict(extra="forbid")
     paths: list[SkillPathConfig] = Field(default_factory=list)
     disabled_domains: set[SkillDomain] = Field(default_factory=set)
     disabled_granularities: set[SkillGranularity] = Field(default_factory=set)
@@ -60,9 +39,8 @@ class SkillDiscoveryConfig(OuroModel):
     @classmethod
     def from_section(cls, section: Mapping[str, Any]) -> Self:
         normalized = dict(section)
+        normalized.pop("installed", None)
         paths = normalized.get("paths")
-        if needs_skill_upgrade(section):
-            raise InvalidConfigDataError("legacy skill preferences: run ouro-upgrade for this home")
         if isinstance(paths, list):
             normalized["paths"] = [
                 {"path": item, "source": "user"} if isinstance(item, str) else item
@@ -101,7 +79,7 @@ class SkillConfigManager:
             policy.disabled_packages.add(identity)
         if policy.disabled_packages:
             skills["disabled_packages"] = [
-                item.model_dump()
+                asdict(item)
                 for item in sorted(
                     policy.disabled_packages, key=lambda item: (item.scope, item.folder)
                 )

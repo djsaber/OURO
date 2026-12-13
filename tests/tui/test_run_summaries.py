@@ -1,20 +1,16 @@
-from __future__ import annotations
-
 import asyncio
 
 import pytest
 
-from ouro.core.events import EventRecord
-from ouro.core.input_content import InputContent
-from ouro.core.provider import ModelMetadata, ProviderStreamEvent
-from ouro.core.session_commits import SessionCommit
+from ouro.config import ProviderConfigManager
 from ouro.providers import FauxProvider
+from ouro.providers.engine import EngineProvider
+from ouro.serialization.input import InputContent
+from ouro.serialization.provider import ModelMetadata, ProviderStreamEvent, RuntimeAdapter
 from ouro.tui.app import OuroTuiApp
-from ouro.tui.conversation.history import ConversationHistory
-from ouro.tui.conversation.view import ConversationView
-from ouro.tui.widgets.activity import ActivityIndicator
-from tests.tui.helpers import run_ready_app, wait_for_history_render, wait_until
-from tests.tui.test_tasks import streaming_application
+from ouro.tui.workspace.conversation.history import ConversationHistory
+from ouro.tui.workspace.conversation.view import ConversationView
+from tests.tui.helpers import release_on_exit, run_ready_app, wait_for_history_render, wait_until
 
 
 class SummaryProvider:
@@ -40,160 +36,120 @@ def summaries(app):
     ]
 
 
-@pytest.mark.parametrize("backend", ["files", "sqlite"])
-@pytest.mark.parametrize("execution", ["local", "remote"])
+async def submit(client, sid, text):
+    receipt = await client.request("POST", f"/v1/sessions/{sid}/inputs", payload={"text": text})
+    return await client.follow_input(sid, receipt["input_id"])
+
+
+@pytest.mark.parametrize("execution", ["composer", "other_window"])
 @pytest.mark.parametrize("outcome", ["completed", "failed", "aborted"])
-async def test_live_run_summary_matches_reloaded_history(tmp_path, backend, execution, outcome):
-    provider = SummaryProvider(outcome)
-    model = ModelMetadata(
-        model_id="provider-model",
-        provider_id="faux",
-        endpoint_id="named-endpoint",
-        display_name="Friendly model",
-    )
-    owner = streaming_application(tmp_path, provider, backend=backend, model=model)
-    viewer = (
-        owner
-        if execution == "local"
-        else streaming_application(tmp_path, FauxProvider(), backend=backend, model=model)
-    )
-    session = owner.runtime.sessions.create(title="Summary parity").session
-    app = OuroTuiApp(application=viewer)
-    await owner.start()
-    try:
-        async with run_ready_app(app, size=(100, 30)) as pilot:
-            await app._open_session(session.session_id)
-            if execution == "local":
-                app._submit_run(InputContent(text="Show the answer"), "follow_up")
-            else:
-                await owner.supervisor.submit("Show the answer", session_id=session.session_id)
-            await asyncio.wait_for(provider.started.wait(), 5)
-            assert summaries(app) == []
-            if outcome == "aborted":
-                await owner.supervisor.abort(session.session_id, reason="Test interruption")
-            else:
-                provider.release.set()
-            async with asyncio.timeout(6):
-                while not summaries(app):
-                    await pilot.pause()
-            for worker in tuple(app.workers):
-                if worker.group == "run":
-                    await worker.wait()
-            live = summaries(app)
-            assert len(live) == 1
-            assert live[0].status == outcome
-            assert live[0].model == "Friendly model"
-            assert live[0].duration_seconds is not None
-            assert (
-                owner.runtime.sessions.run_record(
-                    session.session_id, live[0].run_id
-                ).model_endpoint_id
-                == "named-endpoint"
-            )
-            await app._open_session(session.session_id)
-            restored = summaries(app)
-            assert len(restored) == 1
-            assert (live[0].model, live[0].duration_seconds, live[0].status, live[0].error) == (
-                restored[0].model,
-                restored[0].duration_seconds,
-                restored[0].status,
-                restored[0].error,
-            )
-    finally:
-        provider.release.set()
-        await owner.close()
-
-
-async def test_observer_keeps_each_run_summary_before_the_next_runs_content(tmp_path):
-    owner = streaming_application(tmp_path, FauxProvider())
-    viewer = streaming_application(tmp_path, FauxProvider())
-    session = owner.runtime.sessions.create(title="Two completed runs").session
-    app = OuroTuiApp(application=viewer)
-    await owner.start()
-    try:
-        async with run_ready_app(app, size=(100, 30)) as pilot:
-            await app._open_session(session.session_id)
-            run_ids = []
-            async with app._session_surface_lock:
-                for prompt in ("First answer", "Second answer"):
-                    handle = await owner.supervisor.submit(prompt, session_id=session.session_id)
-                    result = await owner.supervisor.wait(handle)
-                    run_ids.append(result.run_id)
-            async with asyncio.timeout(6):
-                while len(summaries(app)) < 2:
-                    await pilot.pause()
-            entries = app.query_one(ConversationHistory).entries
-            assert [run.run_id for run in summaries(app)] == run_ids
-            for run_id in run_ids:
-                positions = [index for index, entry in enumerate(entries) if entry.run_id == run_id]
-                assert len(positions) >= 2
-                assert entries[positions[-1]].kind == "run"
-            first_summary = next(
-                index
-                for index, entry in enumerate(entries)
-                if entry.kind == "run" and entry.run_id == run_ids[0]
-            )
-            second_content = next(
-                index for index, entry in enumerate(entries) if entry.run_id == run_ids[1]
-            )
-            assert first_summary < second_content
-    finally:
-        await owner.close()
-
-
-@pytest.mark.parametrize("backend", ["files", "sqlite"])
-@pytest.mark.parametrize("delivery", ["event", "facts"])
-async def test_run_status_reconciles_existing_summary_without_reloading(
-    tmp_path, backend, delivery
+async def test_live_run_summary_matches_reloaded_history(
+    window_client, tmp_path, execution, outcome
 ):
-    application = streaming_application(tmp_path, FauxProvider(), backend=backend)
-    await application.start()
-    try:
-        result = await application.runtime.run("A saved answer")
-        store = application.runtime.store
-        paused = result.run.model_copy(update={"status": "paused"})
-        store.save_run(paused)
-        app = OuroTuiApp(application=application, resume_session_id=result.session.session_id)
-        async with run_ready_app(app, size=(100, 30)) as pilot:
-            await wait_for_history_render(pilot)
-            assert summaries(app)[0].status == "paused"
-            history = app.query_one(ConversationHistory)
-            original_entries = history.entries
-            failed = paused.model_copy(update={"status": "failed", "error": "Execution failed"})
-            committed = store.commit_session(
-                SessionCommit(
-                    before=store.load_session_record(result.session.session_id),
-                    runs=(failed,),
-                    events=(
-                        EventRecord(
-                            session_id=result.session.session_id,
-                            run_id=failed.run_id,
-                            event_type="run_status_changed",
-                            payload={"from_status": "paused", "to_status": "failed"},
-                        ),
-                    ),
-                )
+    provider = SummaryProvider(outcome)
+    settings = ProviderConfigManager(tmp_path)
+    local = settings.create_provider(
+        display_name="Local",
+        provider_type="custom",
+        protocol="openai-chat-completions",
+        base_url="http://localhost",
+    )
+    endpoint = settings.create_endpoint(
+        local.provider_id, model_id="provider-model", display_name="Friendly model"
+    )
+    settings.set_default_route(local.provider_id, endpoint.endpoint_id)
+    model = ModelMetadata(
+        model_id="provider-model", provider_id=local.provider_id, endpoint_id=endpoint.endpoint_id
+    )
+    owner = await window_client(tmp_path, EngineProvider(RuntimeAdapter(provider, model)))
+    viewer = await window_client(tmp_path)
+    sid = (await owner.request("POST", "/v1/sessions", title="Summary parity"))["meta"][
+        "session_id"
+    ]
+    app = OuroTuiApp(client=viewer)
+    async with run_ready_app(app, size=(100, 30)) as pilot, release_on_exit(provider.release):
+        await app.workspace.sessions.open_session(sid)
+        if execution == "composer":
+            app.workspace.inputs.submit_run(InputContent(text="Show the answer"), "follow_up")
+        else:
+            await owner.request(
+                "POST", f"/v1/sessions/{sid}/inputs", payload={"text": "Show the answer"}
             )
-            if delivery == "event":
-                await application.runtime.event_recorder.publish_committed(committed.events)
-            await wait_until(
-                lambda: (
-                    summaries(app)[0].status == "failed"
-                    and app._projection is not None
-                    and app._projection.activity.status == "failed"
-                ),
-                pilot,
-                description="reconciled failed run",
+        await asyncio.wait_for(provider.started.wait(), 5)
+        assert summaries(app) == []
+        rid = (await owner.request("GET", f"/v1/sessions/{sid}"))["state"]["active_run_id"]
+        if outcome == "aborted":
+            await owner.request(
+                "POST", f"/v1/sessions/{sid}/runs/{rid}/abort", reason="Test interruption"
             )
-            await wait_for_history_render(pilot)
-            assert app.query_one(ConversationHistory) is history
-            assert len(summaries(app)) == 1
-            assert summaries(app)[0].error == "Execution failed"
-            assert "Failed" in app.query_one(ActivityIndicator).render().plain
-            assert [entry for entry in history.entries if entry.kind != "run"] == [
-                entry for entry in original_entries if entry.kind != "run"
-            ]
-            await app.query_one(ConversationView).sync_run_summary(summaries(app)[0])
-            assert len(history.entries) == len(original_entries)
-    finally:
-        await application.close()
+        else:
+            provider.release.set()
+        await wait_until(lambda: bool(summaries(app)), pilot, description="terminal run summary")
+        live = summaries(app)
+        assert len(live) == 1
+        assert live[0].status == outcome
+        assert live[0].model == "Friendly model"
+        assert live[0].duration_seconds is not None
+        record = await owner.request("GET", f"/v1/sessions/{sid}/runs/{rid}")
+        assert record["checkpoint"]["endpoint_id"] == endpoint.endpoint_id
+        await app.workspace.sessions.open_session(sid)
+        assert summaries(app) == live
+
+
+async def test_observer_keeps_each_run_summary_before_the_next_runs_content(
+    window_client, tmp_path
+):
+    owner = await window_client(tmp_path, configured=True, wire=FauxProvider())
+    sid = (await owner.request("POST", "/v1/sessions", title="Two completed runs"))["meta"][
+        "session_id"
+    ]
+    app = OuroTuiApp(client=await window_client(tmp_path))
+    async with run_ready_app(app, size=(100, 30)) as pilot:
+        await app.workspace.sessions.open_session(sid)
+        run_ids = []
+        async with app.state.session.surface_lock:
+            for prompt in ("First answer", "Second answer"):
+                result = await submit(owner, sid, prompt)
+                run_ids.append(result["run"]["run_id"])
+        await wait_until(lambda: len(summaries(app)) >= 2, pilot, description="both summaries")
+        entries = app.query_one(ConversationHistory).entries
+        assert [run.run_id for run in summaries(app)] == run_ids
+        for run_id in run_ids:
+            positions = [index for index, entry in enumerate(entries) if entry.run_id == run_id]
+            assert len(positions) >= 2
+            assert entries[positions[-1]].kind == "run"
+        first_summary = next(
+            i
+            for i, entry in enumerate(entries)
+            if entry.kind == "run" and entry.run_id == run_ids[0]
+        )
+        second_content = next(i for i, entry in enumerate(entries) if entry.run_id == run_ids[1])
+        assert first_summary < second_content
+
+
+async def test_run_status_reconciles_existing_summary_without_reloading(tmp_path, window_client):
+    provider = SummaryProvider("failed")
+    provider.release.set()
+    owner = await window_client(tmp_path, configured=True, wire=provider)
+    sid = (await owner.request("POST", "/v1/sessions"))["meta"]["session_id"]
+    result = await submit(owner, sid, "A saved answer")
+    rid = result["run"]["run_id"]
+    app = OuroTuiApp(client=await window_client(tmp_path), resume_session_id=sid)
+    async with run_ready_app(app, size=(100, 30)) as pilot:
+        await wait_for_history_render(pilot)
+        assert summaries(app)[0].status == "failed"
+        history = app.query_one(ConversationHistory)
+        provider.outcome = "completed"
+        result = await owner.request("POST", f"/v1/sessions/{sid}/continue")
+        assert result["run"]["run_id"] == rid
+        await wait_until(
+            lambda: len(summaries(app)) == 1 and summaries(app)[0].status == "completed",
+            pilot,
+            description="continued run summary",
+        )
+        await wait_for_history_render(pilot)
+        assert app.query_one(ConversationHistory) is history
+        assert summaries(app)[0].error is None
+        entries = history.entries
+        await app.query_one(ConversationView).sync_run_summary(summaries(app)[0])
+        assert history.entries == entries

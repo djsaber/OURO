@@ -1,15 +1,15 @@
 import pytest
 
-from ouro.core.content import AudioContent, ImageContent, TextContent, VideoContent
+from ouro.kernel.content import AudioContent, ImageContent, TextContent, VideoContent
 from ouro.tools import (
     Tool,
     ToolDefinition,
     ToolExecutionContext,
-    ToolExecutor,
     ToolInvocation,
     ToolRegistry,
     ToolResult,
 )
+from ouro.tools.engine import invoke_native
 from ouro.tools.result_content import limit_result_content
 
 
@@ -67,11 +67,11 @@ async def test_executor_validates_and_bounds_rich_results_without_losing_structu
     registry.register(
         Tool(definition=ToolDefinition(name="Render", description="render"), handler=handler)
     )
-    result = await ToolExecutor(registry).execute(
+    result = await invoke_native(registry, 
         ToolInvocation(session_id="s", run_id="r", tool_name="Render"),
         context=ToolExecutionContext(max_output_chars=70),
     )
-    assert result.result is not None and not result.result.is_error
-    assert result.result.metadata["output_truncated"]
-    assert image in result.result.content_blocks
-    assert len(result.result.text_content) <= 70
+    assert result is not None and not result.is_error
+    assert result.metadata["output_truncated"]
+    assert image in result.content_blocks
+    assert len(result.text_content) <= 70

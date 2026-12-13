@@ -6,9 +6,8 @@ from typing import Any
 from jsonschema import ValidationError  # type: ignore[import-untyped]
 from jsonschema.exceptions import SchemaError  # type: ignore[import-untyped]
 from jsonschema.validators import validator_for  # type: ignore[import-untyped]
-from pydantic import JsonValue
 
-from ouro.core.tools import ToolDefinition
+from ouro.kernel.tool import ToolDefinition
 
 
 def validate_tool_definition(definition: ToolDefinition) -> None:
@@ -24,20 +23,6 @@ def validate_tool_definition(definition: ToolDefinition) -> None:
         tool_name=definition.name,
         schema_name="result_schema",
     )
-
-
-def argument_object_error(arguments: JsonValue) -> str | None:
-    if isinstance(arguments, dict):
-        return None
-    kind = {
-        list: "an array",
-        str: "a string",
-        type(None): "null",
-        bool: "a boolean",
-        int: "a number",
-        float: "a number",
-    }[type(arguments)]
-    return f"expected a JSON object, received {kind}."
 
 
 def tool_argument_error(
@@ -56,8 +41,8 @@ def tool_argument_error(
         location = ".".join(str(part) for part in error.absolute_path)
         subject = f"arguments.{location}" if location else "arguments"
         messages.append(f"{subject}: {error.message}")
-    properties = definition.parameters_schema.get("properties", {})
-    if properties and any(
+    properties = definition.parameters_schema.get("properties")
+    if isinstance(properties, dict) and properties and any(
         not error.absolute_path and error.validator in {"required", "additionalProperties"}
         for error in errors
     ):

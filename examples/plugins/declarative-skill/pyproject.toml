@@ -1,0 +1,6 @@
+[project]
+name = "dev.ouro.examples.declarative_skill"
+version = "0.1.0"
+
+[tool.ouro]
+display-name = "Declarative Skill Example"

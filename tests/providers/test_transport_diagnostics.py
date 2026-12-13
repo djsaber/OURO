@@ -5,8 +5,9 @@ import ssl
 import httpx
 import pytest
 
-from ouro.core.provider import ProviderRetryPolicy
+from ouro.kernel.request_context import ProviderRetryPolicy
 from ouro.providers.authentication import ProviderRequestPolicy, request_failure
+from ouro.providers.http_provider import HTTPConnection
 from ouro.providers.http_transport import HttpxProviderHTTPTransport, ProviderTransportError
 from tests.providers.test_request_authentication import PROVIDERS, collect
 
@@ -49,10 +50,12 @@ async def test_network_failures_keep_common_safe_types_through_retries(
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
         adapter = provider(
-            base_url="https://fixture.invalid",
-            headers=HEADERS if private_headers else None,
+            HTTPConnection(
+                base_url="https://fixture.invalid",
+                headers=HEADERS if private_headers else None,
+                retry_policy=ProviderRetryPolicy(max_attempts=2, initial_backoff_seconds=0),
+            ),
             transport=HttpxProviderHTTPTransport(client),
-            retry_policy=ProviderRetryPolicy(max_attempts=2, initial_backoff_seconds=0),
         )
         events = await collect(adapter, streaming)
     assert attempts == 2

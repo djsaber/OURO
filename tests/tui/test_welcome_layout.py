@@ -1,17 +1,14 @@
-from __future__ import annotations
-
 from ouro_tui_themes.packs import PACKAGES
 from textual import events
 
 from ouro.tui.app import OuroTuiApp
-from ouro.tui.composer.input import Composer
-from ouro.tui.composer.popup import CommandPopup
-from ouro.tui.composer.surface import WelcomePanel
-from ouro.tui.welcome import welcome_catalog
+from ouro.tui.workspace.composer.input import Composer
+from ouro.tui.workspace.composer.popup import CommandPopup
+from ouro.tui.workspace.composer.surface import WelcomePanel
+from ouro.tui.workspace.welcome import welcome_catalog
 from tests.tui.helpers import (
     resize_terminal,
     run_ready_app,
-    two_route_application,
     wait_for_worker_group,
     wait_until,
 )
@@ -19,12 +16,14 @@ from tests.tui.helpers import (
 WELCOME_STYLES = welcome_catalog(PACKAGES)
 
 
-async def test_welcome_file_picker_filters_and_attaches_after_terminal_shrinks(tmp_path):
+async def test_welcome_file_picker_filters_and_attaches_after_terminal_shrinks(
+    window_client, tmp_path
+):
     target = tmp_path / "notes.txt"
     target.write_text("meeting notes", encoding="utf-8")
-    app = OuroTuiApp(application=two_route_application(tmp_path))
+    app = OuroTuiApp(client=await window_client(tmp_path, two_routes=True))
     async with run_ready_app(app, size=(100, 33)) as pilot:
-        app._active_workspace = str(tmp_path)
+        app.state.status.workspace = str(tmp_path)
         composer = app.query_one(Composer)
         await pilot.press("@", *"file", "enter")
         await wait_for_worker_group(app, pilot, group="attachment-directory")
@@ -40,8 +39,10 @@ async def test_welcome_file_picker_filters_and_attaches_after_terminal_shrinks(t
         assert app.focused is composer and not popup.display
 
 
-async def test_animation_keeps_editor_layout_and_cursor_stable_during_cjk_edits(tmp_path):
-    app = OuroTuiApp(application=two_route_application(tmp_path))
+async def test_animation_keeps_editor_layout_and_cursor_stable_during_cjk_edits(
+    window_client, tmp_path
+):
+    app = OuroTuiApp(client=await window_client(tmp_path, two_routes=True))
     async with run_ready_app(app, size=(140, 50)) as pilot:
         welcome = app.query_one(WelcomePanel)
         await welcome.set_welcome_style(WELCOME_STYLES["quantum-veil"])

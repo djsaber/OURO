@@ -16,8 +16,8 @@ from mcp.client.streamable_http import streamable_http_client
 from mcp.shared.exceptions import McpError
 
 from ouro import __version__
-from ouro.core.content import AudioContent, ContentPart, ImageContent, TextContent
-from ouro.core.redaction import redact_text
+from ouro.kernel.content import AudioContent, ContentPart, ImageContent, TextContent
+from ouro.kernel.redaction import redact_text
 from ouro.mcp.client import (
     CredentialResolver,
     MCPConnectionLostHandler,

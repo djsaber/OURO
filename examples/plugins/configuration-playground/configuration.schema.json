@@ -1,6 +1,10 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Configuration playground",
+  "x-ouro-credentials": {
+    "example_key": {"title": "Example key", "description": "Credential for the configuration example.", "required": true},
+    "optional_key": {"title": "Optional key", "description": "An optional credential for the configuration example."}
+  },
   "type": "object",
   "properties": {
     "label": {"type": "string", "title": "Display label", "description": "An ordinary string, including spaces.", "minLength": 1, "maxLength": 80, "default": "Example"},

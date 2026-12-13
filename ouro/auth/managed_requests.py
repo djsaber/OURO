@@ -9,7 +9,7 @@ from ouro.auth.contracts import AuthError, CredentialRecord
 from ouro.auth.credentials import CredentialService
 from ouro.auth.driver_contracts import AuthDriver
 from ouro.auth.request_auth import RequestAuthSnapshot
-from ouro.core.base import utc_now
+from ouro.kernel.values import now as utc_now
 
 
 def _target(url: str) -> SplitResult:

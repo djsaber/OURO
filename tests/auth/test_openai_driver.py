@@ -10,11 +10,10 @@ from ouro.auth.contracts import AuthError, CredentialRecord
 from ouro.auth.credentials import CredentialService
 from ouro.auth.driver_contracts import AuthDriver
 from ouro.auth.drivers.openai_codex import OpenAICodexDriver
-from ouro.auth.drivers.openai_errors import OpenAIOAuthError
-from ouro.auth.drivers.openai_tokens import OpenAITokenClient, decode_tokens
+from ouro.auth.drivers.openai_tokens import OpenAIOAuthError, OpenAITokenClient, decode_tokens
 from ouro.auth.managed_requests import ManagedRequestAuthenticator, RequestTarget
 from ouro.auth.store import FileCredentialStore
-from ouro.core.base import new_id
+from ouro.kernel.values import new_id
 from tests.auth.openai_fixtures import NOW, jwt, tokens
 
 URL = "https://chatgpt.com/backend-api/codex/responses"

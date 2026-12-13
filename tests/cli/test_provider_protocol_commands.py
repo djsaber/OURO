@@ -4,14 +4,14 @@ import json
 
 import pytest
 
+from ouro.bootstrap import build_configuration
 from ouro.cli.main import main
 from ouro.config import ProviderConfigManager, ProviderRuntimeOptions
-from ouro.local_configuration import build_local_configuration
 
 
 def test_history_reasoning_field_can_be_set_preserved_and_cleared(tmp_path, capsys):
-    facade = build_local_configuration(tmp_path)
-    provider_id = facade.add_provider(
+    facade = build_configuration(tmp_path)
+    provider_id = facade.models.add_provider(
         display_name="Gateway",
         provider_type="custom",
         protocol="openai-chat-completions",
@@ -35,7 +35,7 @@ def test_history_reasoning_field_can_be_set_preserved_and_cleared(tmp_path, caps
         == 0
     )
     endpoint_id = json.loads(capsys.readouterr().out)["endpoint"]["endpoint_id"]
-    assert facade.endpoint(provider_id, endpoint_id).reasoning_text_field == "reasoning"
+    assert facade.models.endpoint(provider_id, endpoint_id).reasoning_text_field == "reasoning"
     assert (
         main(
             [
@@ -52,7 +52,7 @@ def test_history_reasoning_field_can_be_set_preserved_and_cleared(tmp_path, caps
         == 0
     )
     capsys.readouterr()
-    assert facade.endpoint(provider_id, endpoint_id).reasoning_text_field == "reasoning"
+    assert facade.models.endpoint(provider_id, endpoint_id).reasoning_text_field == "reasoning"
     assert (
         main(
             [
@@ -68,12 +68,12 @@ def test_history_reasoning_field_can_be_set_preserved_and_cleared(tmp_path, caps
         )
         == 0
     )
-    assert facade.endpoint(provider_id, endpoint_id).reasoning_text_field is None
+    assert facade.models.endpoint(provider_id, endpoint_id).reasoning_text_field is None
 
 
 def test_endpoint_media_flags_persist_and_update_independently(tmp_path, capsys):
-    facade = build_local_configuration(tmp_path)
-    provider_id = facade.add_provider(
+    facade = build_configuration(tmp_path)
+    provider_id = facade.models.add_provider(
         display_name="Media",
         provider_type="custom",
         protocol="openai-chat-completions",
@@ -99,7 +99,7 @@ def test_endpoint_media_flags_persist_and_update_independently(tmp_path, capsys)
         == 0
     )
     capsys.readouterr()
-    endpoint = facade.provider(provider_id).endpoints[0]
+    endpoint = facade.models.provider(provider_id).endpoints[0]
     assert (
         endpoint.supports_inline_system_messages
         and endpoint.supports_audio_input
@@ -122,7 +122,7 @@ def test_endpoint_media_flags_persist_and_update_independently(tmp_path, capsys)
         == 0
     )
     capsys.readouterr()
-    updated = facade.provider(provider_id).endpoints[0]
+    updated = facade.models.provider(provider_id).endpoints[0]
     assert not updated.supports_audio_input and updated.supports_video_input
     assert not updated.supports_inline_system_messages
 
@@ -166,8 +166,8 @@ def test_custom_provider_creation_update_and_replacement(
     assert provider["api_path"] == api_path
     assert provider["endpoint_count"] == 0
 
-    facade = build_local_configuration(tmp_path)
-    endpoints = facade.add_endpoint(provider_id, display_name="Chat", model="custom-model")
+    facade = build_configuration(tmp_path)
+    endpoints = facade.models.add_endpoint(provider_id, display_name="Chat", model="custom-model")
     endpoint_id = endpoints.changed_endpoint_id
     assert endpoint_id is not None
     resolved = ProviderConfigManager(tmp_path).resolve_runtime_options(
@@ -191,7 +191,7 @@ def test_custom_provider_creation_update_and_replacement(
         == 0
     )
     capsys.readouterr()
-    saved = build_local_configuration(tmp_path).provider(provider_id)
+    saved = build_configuration(tmp_path).models.provider(provider_id)
     assert saved.protocol == protocol
     assert saved.api_path == api_path
     assert saved.endpoint_count == 1
@@ -216,7 +216,7 @@ def test_custom_provider_creation_update_and_replacement(
         == 0
     )
     capsys.readouterr()
-    saved = build_local_configuration(tmp_path).provider(provider_id)
+    saved = build_configuration(tmp_path).models.provider(provider_id)
     assert saved.protocol == "openai-chat-completions"
     assert saved.api_path is None
     assert saved.endpoint_count == 0
@@ -224,11 +224,11 @@ def test_custom_provider_creation_update_and_replacement(
 
 @pytest.mark.parametrize("operation", ["add", "replace"])
 def test_custom_provider_requires_explicit_protocol_without_writing(tmp_path, capsys, operation):
-    facade = build_local_configuration(tmp_path)
-    created = facade.add_provider(display_name="Existing", provider_type="anthropic")
+    facade = build_configuration(tmp_path)
+    created = facade.models.add_provider(display_name="Existing", provider_type="anthropic")
     provider_id = created.changed_provider_id
     assert provider_id is not None
-    before = facade.providers.config_path.read_bytes()
+    before = facade.models.providers.config_path.read_bytes()
     assert (
         main(
             [
@@ -245,7 +245,7 @@ def test_custom_provider_requires_explicit_protocol_without_writing(tmp_path, ca
         == 2
     )
     assert "protocol is required" in json.loads(capsys.readouterr().out)["error"]
-    assert facade.providers.config_path.read_bytes() == before
+    assert facade.models.providers.config_path.read_bytes() == before
 
 
 @pytest.mark.parametrize("operation", ["add", "replace"])
@@ -256,11 +256,11 @@ def test_rejected_protocol_selection_preserves_configuration(
     operation,
     provider_type,
 ):
-    facade = build_local_configuration(tmp_path)
-    created = facade.add_provider(display_name="Existing", provider_type="anthropic")
+    facade = build_configuration(tmp_path)
+    created = facade.models.add_provider(display_name="Existing", provider_type="anthropic")
     provider_id = created.changed_provider_id
     assert provider_id is not None
-    before = facade.providers.config_path.read_bytes()
+    before = facade.models.providers.config_path.read_bytes()
     protocol = "openai-responses" if provider_type == "anthropic" else "openai-chat-completions"
     assert (
         main(
@@ -282,12 +282,12 @@ def test_rejected_protocol_selection_preserves_configuration(
         == 2
     )
     assert "protocol" in json.loads(capsys.readouterr().out)["error"]
-    assert facade.providers.config_path.read_bytes() == before
+    assert facade.models.providers.config_path.read_bytes() == before
 
 
 def test_replace_custom_provider_with_responses(tmp_path, capsys):
-    facade = build_local_configuration(tmp_path)
-    created = facade.add_provider(display_name="Gateway", provider_type="anthropic")
+    facade = build_configuration(tmp_path)
+    created = facade.models.add_provider(display_name="Gateway", provider_type="anthropic")
     provider_id = created.changed_provider_id
     assert provider_id is not None
     assert (

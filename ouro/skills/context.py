@@ -10,9 +10,11 @@ from ouro.config.skills import (
     SkillDiscoveryConfig,
     SkillGranularity,
 )
-from ouro.core.errors import SkillManagementError
+from ouro.kernel.errors import SkillManagementError
+from ouro.kernel.ports.extensions import SkillPackage as RegisteredSkill
 from ouro.skills.loader import SkillLoader, load_skill_catalog
 from ouro.skills.models import (
+    PluginSkillOwner,
     SkillCatalog,
     SkillOrigin,
     SkillPackage,
@@ -56,6 +58,26 @@ class SkillDirectory:
     home: Path | None
     include_defaults: bool = True
     packages: tuple[SkillPackage, ...] = ()
+
+    def with_declarations(self, skills: tuple[RegisteredSkill, ...]) -> SkillDirectory:
+        packages = list(self.packages)
+        for skill in skills:
+            if skill.owner_id:
+                path = Path(skill.location)
+                directory = path.parent if path.name == "SKILL.md" else path
+                packages.append(
+                    SkillPackage(
+                        directory,
+                        f"plugin:{skill.owner_id}",
+                        "plugin",
+                        "plugin",
+                        PluginSkillOwner(
+                            plugin_id=skill.owner_id, plugin_name=skill.owner_name or skill.owner_id
+                        ),
+                        directory.name,
+                    )
+                )
+        return replace(self, packages=tuple(packages))
 
     def sources(
         self, workspace: str | Path | None, policy: SkillDiscoveryConfig

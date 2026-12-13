@@ -222,7 +222,8 @@ def test_provider_reset_restores_builtin_provider(tmp_path, capsys) -> None:
 
     assert main(["provider", "update", provider_id, "--home", str(tmp_path), "--json"]) != 0
     assert "provider reset" in capsys.readouterr().out
-    assert ProviderConfigManager(tmp_path).get_provider(provider_id).display_name == "Primary"
+    provider = ProviderConfigManager(tmp_path).get_provider(provider_id)
+    assert provider is not None and provider.display_name == "Primary"
 
     code = main(
         [
@@ -289,9 +290,8 @@ def test_duplicate_display_names_create_independent_integrated_providers(tmp_pat
     assert code == 0
     assert first["provider_id"] != second["provider_id"]
     assert first["display_name"] == second["display_name"] == "Primary"
-    assert ProviderConfigManager(tmp_path).get_provider(first["provider_id"]).provider_type == (
-        "anthropic"
-    )
+    provider = ProviderConfigManager(tmp_path).get_provider(first["provider_id"])
+    assert provider is not None and provider.provider_type == ("anthropic")
 
     code = main(
         [
@@ -314,9 +314,8 @@ def test_duplicate_display_names_create_independent_integrated_providers(tmp_pat
     assert payload["provider"]["display_name"] == "Primary API"
     assert payload["provider"]["provider_type"] == "openai"
     assert payload["provider"]["endpoint_count"] == len(get_provider_template("openai").endpoints)
-    assert ProviderConfigManager(tmp_path).get_provider(second["provider_id"]).provider_type == (
-        "openai"
-    )
+    provider = ProviderConfigManager(tmp_path).get_provider(second["provider_id"])
+    assert provider is not None and provider.provider_type == ("openai")
 
 
 def test_custom_add_update_and_replace_preserve_explicit_protocol(tmp_path, capsys) -> None:

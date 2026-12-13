@@ -5,8 +5,9 @@ from io import StringIO
 
 import pytest
 
-from ouro.tui import entry, terminal
-from ouro.tui.terminal import set_terminal_title, tui_terminal_guard
+from ouro.tui import entry
+from ouro.tui.terminal import driver
+from ouro.tui.terminal.driver import set_terminal_title, tui_terminal_guard
 
 
 class TerminalStream(StringIO):
@@ -85,12 +86,12 @@ def test_tui_terminal_guard_restores_console_state_after_reset_failure(
     state = object()
     calls: list[object] = []
     monkeypatch.setattr(
-        terminal,
+        driver,
         "_capture_windows_console_state",
         lambda _input, _output: state,
     )
     monkeypatch.setattr(
-        terminal,
+        driver,
         "_enable_windows_terminal_sequences",
         lambda captured: calls.append(("prepare", captured)),
     )
@@ -99,9 +100,9 @@ def test_tui_terminal_guard_restores_console_state_after_reset_failure(
         calls.append("reset")
         raise RuntimeError("reset failed")
 
-    monkeypatch.setattr(terminal, "_write_tui_reset", fail_reset)
+    monkeypatch.setattr(driver, "_write_tui_reset", fail_reset)
     monkeypatch.setattr(
-        terminal,
+        driver,
         "_restore_windows_console_state",
         lambda captured: calls.append(("restore", captured)),
     )
@@ -117,25 +118,30 @@ def test_windows_console_reset_restores_captured_modes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calls: list[tuple[str, int, int | None]] = []
-    state = terminal._WindowsConsoleState(
+    state = driver._WindowsConsoleState(
         input_handle=10,
         input_mode=0x1F,
         output_handle=20,
         output_mode=0x03,
     )
+
+    def record(action: str, handle: int, mode: int | None) -> bool:
+        calls.append((action, handle, mode))
+        return True
+
     monkeypatch.setattr(
-        terminal,
+        driver,
         "_set_windows_console_mode",
-        lambda handle, mode: calls.append(("set", handle, mode)) or True,
+        lambda handle, mode: record("set", handle, mode),
     )
     monkeypatch.setattr(
-        terminal,
+        driver,
         "_flush_windows_console_input",
-        lambda handle: calls.append(("flush", handle, None)) or True,
+        lambda handle: record("flush", handle, None),
     )
 
-    terminal._enable_windows_terminal_sequences(state)
-    terminal._restore_windows_console_state(state)
+    driver._enable_windows_terminal_sequences(state)
+    driver._restore_windows_console_state(state)
 
     assert calls == [
         ("set", 20, 0x07),
@@ -167,10 +173,10 @@ def test_run_tui_sets_title_before_starting_textual(
             return 0
 
     monkeypatch.setattr(
-        "ouro.tui.startup.set_terminal_title",
+        "ouro.tui.terminal.startup.set_terminal_title",
         lambda title, **_: calls.append(f"title:{title}"),
     )
-    monkeypatch.setattr("ouro.tui.startup.tui_terminal_guard", fake_terminal_guard)
+    monkeypatch.setattr("ouro.tui.terminal.startup.tui_terminal_guard", fake_terminal_guard)
     monkeypatch.setattr("ouro.tui.app.OuroTuiApp", FakeApp)
 
     assert entry.run_tui(home=tmp_path) == 0

@@ -2,15 +2,15 @@ from __future__ import annotations
 
 import pytest
 
+from ouro.bootstrap import build_configuration
 from ouro.cli.main import main
 from ouro.config import ProviderRuntimeOptions
 from ouro.config.compaction import CompactionConfigManager, CompactionModelConfig
 from ouro.config.endpoints import endpoint_config_from_mapping, endpoint_config_to_raw
 from ouro.config.providers.runtime import merge_runtime_options
-from ouro.core.errors import ConfigError
-from ouro.core.provider import ModelMetadata
-from ouro.local_configuration import build_local_configuration
+from ouro.kernel.errors import ConfigError
 from ouro.providers import build_runtime_adapter
+from ouro.serialization.provider import ModelMetadata
 
 
 @pytest.mark.parametrize("fields", [{}, {"max_output_tokens": None}])
@@ -57,24 +57,24 @@ def test_output_limit_requires_a_positive_integer(limit):
 
 
 def test_endpoint_limit_can_be_cleared_without_affecting_unedited_fields(tmp_path):
-    facade = build_local_configuration(tmp_path)
-    provider_id = facade.add_provider(
+    facade = build_configuration(tmp_path)
+    provider_id = facade.models.add_provider(
         display_name="Test",
         provider_type="custom",
         protocol="openai-chat-completions",
         base_url="https://example.test",
     ).changed_provider_id
     assert provider_id is not None
-    endpoint_id = facade.add_endpoint(
+    endpoint_id = facade.models.add_endpoint(
         provider_id, model="test", max_output_tokens=100
     ).changed_endpoint_id
     assert endpoint_id is not None
-    before = facade.endpoint(provider_id, endpoint_id)
+    before = facade.models.endpoint(provider_id, endpoint_id)
     with pytest.raises(ConfigError, match="Extra inputs are not permitted"):
-        facade.update_endpoint(provider_id, endpoint_id, **{"max_output_token": 200})
-    assert facade.endpoint(provider_id, endpoint_id) == before
-    facade.update_endpoint(provider_id, endpoint_id, display_name="Renamed")
-    assert facade.endpoint(provider_id, endpoint_id).max_output_tokens == 100
+        facade.models.update_endpoint(provider_id, endpoint_id, **{"max_output_token": 200})
+    assert facade.models.endpoint(provider_id, endpoint_id) == before
+    facade.models.update_endpoint(provider_id, endpoint_id, display_name="Renamed")
+    assert facade.models.endpoint(provider_id, endpoint_id).max_output_tokens == 100
     assert (
         main(
             [
@@ -92,7 +92,7 @@ def test_endpoint_limit_can_be_cleared_without_affecting_unedited_fields(tmp_pat
         )
         == 0
     )
-    saved = build_local_configuration(tmp_path).endpoint(provider_id, endpoint_id)
+    saved = build_configuration(tmp_path).models.endpoint(provider_id, endpoint_id)
     assert saved.max_output_tokens is None
     assert saved.display_name == "Renamed"
     assert saved.model_id == "test"

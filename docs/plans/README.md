@@ -1,21 +1,19 @@
-# 规划索引
+# Product directions
 
-当前规划列出未完成工作、依赖和验收条件。当前行为见[领域规格](../specs/README.md)，跨能力优先级见[路线图](roadmap.md)。
+These topics are open design questions. They have no assigned release or delivery date.
 
-## 当前规划
+## Desktop client
 
-| 规划 | 范围与进入条件 |
-|---|---|
-| [TUI 响应性验收](roadmap.md#tui-产品化增强) | Windows headless 的最大循环延迟仍超过 32 ms，跟踪持续负载下的 P99、最大值与实际终端表现 |
-| [桌面 Host](desktop-host.md) | 复用 Application / Supervisor 的本地桌面产品面 |
-| [高级智能体能力](advanced-agents.md) | 长期记忆与通用 Workflow；需独立业务需求和持久化边界 |
+A desktop window could share the local execution engine with terminal clients. The open questions are how to restore the workspace, preview files, and resolve an approval when another window acts first.
 
-## 执行规则
+## Long-term memory
 
-先核对现行契约、真实约束与责任层，再推进可独立验证的里程碑。每项计划说明正常、失败、取消、并发和恢复的验收证据；缺少外部前提时保留明确的未验证状态。
+A useful memory system would identify the source of each entry and let the user inspect, edit, or revoke it. Retrieval would also need a defined share of the model's context budget.
 
-阶段执行受影响测试，整合与交付遵循[贡献指南](../../CONTRIBUTING.md)的完整门禁。不得把定向回归描述为全量通过，或以离线夹具替代真实账户、终端与平台验证。
+## Tasks with dependencies
 
-## 完成记录
+Linked tasks need a way to represent prerequisites, retry failed steps, and report progress across runs without repeating completed external work.
 
-历次重构的基线、实施结果与验收范围见[归档索引](archive/README.md)。
+## Historical decisions
+
+The [review archive](archive/README.md) records the core and terminal redesigns and their original evaluation criteria.

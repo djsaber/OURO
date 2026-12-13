@@ -8,6 +8,7 @@ from ouro.mcp.configuration import (
     MCPConfigStore,
     MCPServerConfigUpdate,
     mcp_config_to_public_dict,
+    mcp_server_view,
 )
 from ouro.mcp.connection_check import (
     MCPConnectionCheckResult,
@@ -75,4 +76,5 @@ __all__ = [
     "SDKMCPClientFactory",
     "check_mcp_server_connection",
     "mcp_config_to_public_dict",
+    "mcp_server_view",
 ]

@@ -8,9 +8,7 @@ from contextlib import aclosing
 from typing import Any
 
 from ouro.auth.request_auth import RequestAuthenticator
-from ouro.core.messages import ModelMessage
-from ouro.core.provider import ModelMetadata, ProviderCheckResult, ProviderStreamEvent
-from ouro.core.request_context import ProviderRequestContext
+from ouro.kernel.request_context import ProviderRequestContext
 from ouro.providers.authentication import (
     ProviderRequestPolicy,
     request_authentication,
@@ -19,6 +17,8 @@ from ouro.providers.authentication import (
 from ouro.providers.connection_check import check_connection_events
 from ouro.providers.http_provider import HTTPModelProvider
 from ouro.providers.request_context import model_request_context
+from ouro.serialization.messages import ModelMessage
+from ouro.serialization.provider import ModelMetadata, ProviderCheckResult, ProviderStreamEvent
 
 
 class ChatMessageProvider(HTTPModelProvider):

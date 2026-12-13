@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 import weakref
 
 import pytest
@@ -23,10 +21,10 @@ from textual.strip import Strip
 from textual.widget import Widget
 from textual.widgets import Input
 
-from ouro.tui.rendering import TuiCompositor
-from ouro.tui.theme import DEFAULT_TUI_THEME
-from ouro.tui.welcome import welcome_catalog
-from ouro.tui.welcome.host import WelcomeHost
+from ouro.tui.terminal.rendering import TuiCompositor
+from ouro.tui.terminal.theme import DEFAULT_TUI_THEME
+from ouro.tui.workspace.welcome import welcome_catalog
+from ouro.tui.workspace.welcome.host import WelcomeHost
 
 
 class Canvas(Widget):
@@ -57,12 +55,13 @@ class CanvasApp(App):
 @pytest.mark.parametrize("filter_type", [None, Monochrome, DimFilter])
 @pytest.mark.parametrize("crop", [Region(0, 0, 12, 4), Region(2, 1, 7, 2)])
 async def test_frame_canvas_matches_textual_styles_filters_and_wide_cell_cropping(
-    filter_type, crop
+    filter_type, crop, monkeypatch
 ):
     app = CanvasApp()
     async with app.run_test():
         if filter_type is not None:
-            app._filters.append(filter_type())
+            filters = [*app.get_line_filters(), filter_type()]
+            monkeypatch.setattr(app, "get_line_filters", lambda: filters)
         canvas = app.query_one(Canvas)
         for background in ("#182331", "#eeddbb"):
             canvas.styles.background = background

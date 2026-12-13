@@ -1,6 +1,5 @@
 import asyncio
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
 from threading import Event
 
 import pytest
@@ -8,25 +7,24 @@ from textual.app import App, ComposeResult
 from textual.geometry import Region
 from textual.widgets import Input, Static
 
-from ouro.application.contracts.execution import RuntimeToolCallActivity
-from ouro.core.input_content import InputContent
-from ouro.core.messages import MessageRecord, TextContent
-from ouro.core.provider import ProviderStreamEvent
-from ouro.core.state import RunRecord
-from ouro.core.tools import ToolCallRequest
+from ouro.adapters.sqlite import SQLiteStore
+from ouro.kernel.delegation import DelegationRecord
+from ouro.kernel.message import MessageRecord as StoredMessage
+from ouro.kernel.run import RunRecord as StoredRun
+from ouro.kernel.session import SessionMeta, SessionUiMeta
 from ouro.providers import FauxProvider
-from ouro.tools.builtin.files import builtin_file_tools
+from ouro.serialization.input import InputContent
+from ouro.serialization.provider import ProviderStreamEvent
 from ouro.tui.app import OuroTuiApp
-from ouro.tui.conversation.history import ConversationHistory
-from ouro.tui.conversation.history_models import TranscriptEntry
-from ouro.tui.conversation.history_rendering import ReasoningLines
-from ouro.tui.conversation.messages import _HISTORY_ACTION
-from ouro.tui.conversation.view import ConversationView
-from ouro.tui.menus.choice import ChoiceScreen
-from ouro.tui.preferences import TuiPreferences, TuiPreferencesStore
-from ouro.tui.state import RunPresentation
-from ouro.tui.theme import DEFAULT_TUI_THEME, TUI_THEMES
-from tests.tui.app.support import _persist_direct_child_session
+from ouro.tui.runtime.models import RuntimeToolCallActivity
+from ouro.tui.runtime.preferences import TuiPreferences, TuiPreferencesStore
+from ouro.tui.runtime.status import RunPresentation
+from ouro.tui.terminal.theme import DEFAULT_TUI_THEME, TUI_THEMES
+from ouro.tui.ui.menu import ChoiceScreen
+from ouro.tui.workspace.conversation.history import ConversationHistory
+from ouro.tui.workspace.conversation.history_models import TranscriptEntry
+from ouro.tui.workspace.conversation.renderer import _HISTORY_ACTION, ReasoningLines
+from ouro.tui.workspace.conversation.view import ConversationView
 from tests.tui.helpers import (
     choose_menu,
     release_on_exit,
@@ -36,7 +34,6 @@ from tests.tui.helpers import (
     wait_for_screen,
     wait_until,
 )
-from tests.tui.test_tasks import streaming_application
 
 
 class TraceApp(App[None]):
@@ -57,7 +54,7 @@ class TraceApp(App[None]):
 
 @pytest.mark.parametrize("deferred", [False, True])
 async def test_reasoning_layout_handoff_preserves_body_and_reuses_ready_rows(monkeypatch, deferred):
-    import ouro.tui.conversation.history_rendering as rendering
+    import ouro.tui.workspace.conversation.renderer as rendering
 
     app = TraceApp()
     async with app.run_test(size=(80, 24)) as pilot:
@@ -102,7 +99,7 @@ async def test_reasoning_layout_handoff_preserves_body_and_reuses_ready_rows(mon
 
 
 async def test_collapsed_history_prepares_only_visible_entries_and_expands_once(monkeypatch):
-    import ouro.tui.conversation.history as history_module
+    import ouro.tui.workspace.conversation.layout as history_module
 
     rendered = []
     render = history_module._render_entry_requests
@@ -117,7 +114,7 @@ async def test_collapsed_history_prepares_only_visible_entries_and_expands_once(
         history = app.query_one(ConversationHistory)
         await history.load(trace_entries())
         assert set(rendered) == {0, 4, 5, 6, 7}
-        assert not {1, 2, 3}.intersection(history._piece_indexes_by_entry)
+        assert not {1, 2, 3}.intersection(history.buffer.piece_indexes_by_entry)
         rendered.clear()
         await history.toggle_trace(7)
         assert set(rendered) == {1, 2, 3, 7}
@@ -145,7 +142,7 @@ async def test_cached_collapsed_history_can_restore_with_expanded_default():
 
 @pytest.mark.parametrize("disclosure", ["trace", "reasoning"])
 async def test_first_disclosure_keeps_old_frame_and_accepts_input(disclosure, monkeypatch):
-    import ouro.tui.conversation.history as history_module
+    import ouro.tui.workspace.conversation.layout as history_module
 
     app = TraceApp()
     async with app.run_test(size=(80, 24)) as pilot:
@@ -160,7 +157,7 @@ async def test_first_disclosure_keeps_old_frame_and_accepts_input(disclosure, mo
             await history.load(
                 (TranscriptEntry(kind="assistant", reasoning="long thought " * 4000),)
             )
-        old_lines = list(history.lines)
+        old_lines = list(history.buffer.lines)
         entered, release = Event(), Event()
         render = history_module._render_entry_requests
 
@@ -177,11 +174,11 @@ async def test_first_disclosure_keeps_old_frame_and_accepts_input(disclosure, mo
             assert await asyncio.to_thread(entered.wait, 5)
             await pilot.press("x")
             assert field.value == "x"
-            assert history.lines == old_lines
+            assert history.buffer.lines == old_lines
         finally:
             release.set()
             await change
-        assert history.lines != old_lines
+        assert history.buffer.lines != old_lines
 
 
 async def test_new_run_classifies_only_its_own_trace(monkeypatch):
@@ -193,11 +190,11 @@ async def test_new_run_classifies_only_its_own_trace(monkeypatch):
         def unexpected_rebuild():
             raise AssertionError("a new Run must not rescan settled history")
 
-        monkeypatch.setattr(history, "_refresh_traces", unexpected_rebuild)
+        monkeypatch.setattr(history.buffer, "refresh_traces", unexpected_rebuild)
         history.append_many(trace_entries("new"))
         await history.wait_until_rendered()
-        assert set(history._trace_summary_indexes) == {"old", "new"}
-        assert history._trace_run_by_entry[9] == "new"
+        assert set(history.buffer.trace_summary_indexes) == {"old", "new"}
+        assert history.buffer.trace_run_by_entry[9] == "new"
 
 
 def trace_entries(run_id="run", *, status="completed", final=True):
@@ -209,10 +206,7 @@ def trace_entries(run_id="run", *, status="completed", final=True):
             kind="tool",
             run_id=run_id,
             tool=RuntimeToolCallActivity(
-                tool_call_id=f"call_{run_id}",
-                tool_name="Read",
-                source_index=0,
-                status="completed",
+                id=f"call_{run_id}", name="Read", index=0, status="completed"
             ),
         ),
     ]
@@ -290,7 +284,7 @@ async def test_runs_without_a_final_text_or_without_trace_cannot_collapse(ending
         assert history.rendered_text == before
         assert not any(
             _HISTORY_ACTION in segment.style.meta
-            for segment in history.lines[history.entry_line(len(entries) - 1)]
+            for segment in history.buffer.lines[history.buffer.entry_line(len(entries) - 1)]
             if segment.style
         )
 
@@ -301,19 +295,21 @@ async def test_trace_toggle_reuses_markdown_and_hidden_tool_updates_stay_hidden(
         history = app.query_one(ConversationHistory)
         entries = trace_entries()
         await history.load(entries)
-        answer_rows = history._pieces[history._piece_indexes_by_entry[5][0]].rows
+        answer_rows = history.buffer.pieces[history.buffer.piece_indexes_by_entry[5][0]].rows
 
         def reject_markdown(*args, **kwargs):
             raise AssertionError("Trace toggle must reuse Markdown strips")
 
-        monkeypatch.setattr("ouro.tui.markdown.assistant_markdown", reject_markdown)
-        tool = entries[3].tool.model_copy(update={"status": "failed"})
+        monkeypatch.setattr("ouro.tui.terminal.presentation.assistant_markdown", reject_markdown)
+        tool = replace(entries[3].tool, status="failed")
         history.update_tools((tool,), run_id="run")
         assert "Read" not in history.rendered_text
         await history.toggle_trace(7)
         assert "Investigating" in history.rendered_text
         assert "Read" in history.rendered_text
-        assert history._pieces[history._piece_indexes_by_entry[5][0]].rows is answer_rows
+        assert (
+            history.buffer.pieces[history.buffer.piece_indexes_by_entry[5][0]].rows is answer_rows
+        )
         await history.toggle_trace(7)
         assert "Investigating" not in history.rendered_text
 
@@ -331,26 +327,27 @@ async def test_hover_and_click_keep_summary_height_and_viewport_anchor(width):
         await history.load(entries)
         await pilot.pause()
         summary_index = len(entries) - 1
-        screen_y = history.region.y + history.entry_line(summary_index)
-        row_count = len(history.lines)
+        screen_y = history.region.y + history.buffer.entry_line(summary_index)
+        row_count = len(history.buffer.lines)
         await pilot.hover(offset=(4, screen_y))
         await pilot.pause()
-        assert len(history.lines) == row_count
+        assert len(history.buffer.lines) == row_count
         if width == 80:
             assert f"{app.tui_theme.section_separator}show trace" in history.rendered_text
         assert any(
-            DEFAULT_TUI_THEME.collapsed_disclosure_marker in line.text for line in history.lines
+            DEFAULT_TUI_THEME.collapsed_disclosure_marker in line.text
+            for line in history.buffer.lines
         )
         await pilot.click(offset=(4, screen_y))
         await pilot.pause()
         assert "Investigating" in history.rendered_text
         if width == 80:
             assert f"{app.tui_theme.section_separator}hide trace" in history.rendered_text
-        assert history.region.y + history.entry_line(summary_index) == screen_y
+        assert history.region.y + history.buffer.entry_line(summary_index) == screen_y
         await pilot.click(offset=(4, screen_y))
         await pilot.pause()
         assert "Investigating" not in history.rendered_text
-        assert history.region.y + history.entry_line(summary_index) == screen_y
+        assert history.region.y + history.buffer.entry_line(summary_index) == screen_y
         await pilot.hover(offset=(0, 0))
         await pilot.pause()
         assert "show trace" not in history.rendered_text
@@ -410,19 +407,23 @@ async def test_prepend_adds_disclosure_to_previously_answer_only_run():
         history = app.query_one(ConversationHistory)
         entries = trace_entries()
         await history.load(entries[4:])
-        assert not history._trace_summary_indexes
+        assert not history.buffer.trace_summary_indexes
         history.prepend(entries[:4])
         await history.wait_until_rendered()
         assert "Investigating" not in history.rendered_text
         await pilot.pause()
-        await pilot.click(offset=(4, history.region.y + history.entry_line(7)))
+        await pilot.click(offset=(4, history.region.y + history.buffer.entry_line(7)))
         await pilot.pause()
         assert "Investigating" in history.rendered_text
         assert "Final answer" in history.rendered_text
 
 
-async def test_actions_trace_setting_persists_and_is_available_to_child_observers(tmp_path):
-    app = OuroTuiApp(home=tmp_path, application=streaming_application(tmp_path, FauxProvider()))
+async def test_actions_trace_setting_persists_and_is_available_to_child_observers(
+    window_client, tmp_path
+):
+    app = OuroTuiApp(
+        home=tmp_path, client=await window_client(tmp_path, configured=True, wire=FauxProvider())
+    )
     async with run_ready_app(app, size=(100, 32)) as pilot:
         assert TuiPreferences().collapse_traces is True
         await pilot.press("ctrl+p")
@@ -433,14 +434,14 @@ async def test_actions_trace_setting_persists_and_is_available_to_child_observer
         assert menu.query_one("#choice-title", Static).render().plain == "DISPLAY"
         await choose_menu(pilot, "Execution traces")
         await wait_until(
-            lambda: not app._preferences.collapse_traces,
+            lambda: not app.state.display.preferences.collapse_traces,
             pilot,
             description="trace preference saved",
         )
-        assert TuiPreferencesStore(tmp_path).load().collapse_traces is False
+        assert TuiPreferencesStore(tmp_path, themes=TUI_THEMES).load().collapse_traces is False
         assert app.screen is menu
-        app._visible_read_only = True
-        assert any(choice.label == "Display" for choice in app._action_choices())
+        app.state.session.read_only = True
+        assert any(choice.label == "Display" for choice in app.workspace.actions.action_choices())
 
 
 class TraceProvider:
@@ -467,21 +468,24 @@ class TraceProvider:
         yield ProviderStreamEvent(type="done")
 
 
-@pytest.mark.parametrize("backend", ["files", "sqlite"])
-async def test_real_tool_loop_stays_visible_until_completion_and_matches_reload(tmp_path, backend):
+async def test_real_tool_loop_stays_visible_until_completion_and_matches_reload(
+    window_client, tmp_path
+):
     provider = TraceProvider()
     (tmp_path / "sample.txt").write_text("Evidence", encoding="utf-8")
-    application = streaming_application(tmp_path, provider, backend=backend)
-    application.runtime.tools.register(builtin_file_tools()[0])
-    app = OuroTuiApp(home=tmp_path, application=application)
+    client = await window_client(tmp_path, wire=provider, configured=True)
+    app = OuroTuiApp(home=tmp_path, client=client)
     async with (
         run_ready_app(app, size=(100, 32)) as pilot,
         release_on_exit(provider.release),
     ):
-        await app._set_reasoning_expanded("expand")
-        session = application.runtime.sessions.create(title="Tool trace").session
-        await app._open_session(session.session_id)
-        app._submit_run(InputContent(text="Read sample.txt"), "follow_up")
+        await app.window.set_reasoning_expanded("expand")
+        record = await client.request(
+            "POST", "/v1/sessions", title="Tool trace", workspace=str(tmp_path)
+        )
+        sid = record["meta"]["session_id"]
+        await app.workspace.sessions.open_session(sid)
+        app.workspace.inputs.submit_run(InputContent(text="Read sample.txt"), "follow_up")
         await wait_for_events(
             provider.started, pilot=pilot, description="tool loop resumed model stream"
         )
@@ -514,58 +518,75 @@ async def test_real_tool_loop_stays_visible_until_completion_and_matches_reload(
             ]
 
         live = visible_content()
-        await app._open_session(session.session_id)
+        await app.workspace.sessions.open_session(sid)
         await history.wait_until_rendered()
         assert visible_content() == live
 
 
 @pytest.mark.parametrize("kind", ["main", "subagent", "task"])
-async def test_canonical_trace_projection_is_shared_by_all_session_kinds(tmp_path, kind):
-    application = streaming_application(tmp_path, FauxProvider())
-    root_id, child_id = _persist_direct_child_session(application)
-    task = application.runtime.sessions.create(title="Task trace", namespace="task").session
-    session_id = {"main": root_id, "subagent": child_id, "task": task.session_id}[kind]
-    run_id = f"trace_{kind}"
-    application.runtime.store.save_run(
-        RunRecord(
-            run_id=run_id,
-            session_id=session_id,
-            status="completed",
-            started_at=datetime.now(UTC) - timedelta(seconds=2),
-            ended_at=datetime.now(UTC),
-        )
-    )
-    messages = [
-        MessageRecord(
-            session_id=session_id,
-            run_id=run_id,
-            role="assistant",
-            content=[TextContent(text="Investigating")],
-            tool_calls=[ToolCallRequest(id="read", name="Read", arguments={"path": "sample.txt"})],
-            reasoning_content="Earlier thought",
-        ),
-        MessageRecord(
-            session_id=session_id,
-            run_id=run_id,
-            role="assistant",
-            content=[TextContent(text="Final answer\n\nFinal paragraph")],
-            reasoning_content="Final thought",
-        ),
-    ]
-    from tests.tool_batches import seed_tool_messages
+async def test_canonical_trace_projection_is_shared_by_all_session_kinds(
+    window_client, tmp_path, kind
+):
+    with SQLiteStore(tmp_path) as store:
 
-    seed_tool_messages(
-        application.runtime.store,
-        messages[0],
-        [],
-        run=application.runtime.store.load_run(session_id, run_id),
-    )
-    application.runtime.store.append_messages(messages)
-    app = OuroTuiApp(home=tmp_path, application=application)
+        def create(meta):
+            return store.ledger.create_session(meta, SessionUiMeta()).meta.session_id
+
+        root_id = create(SessionMeta())
+        session_id = root_id
+        if kind == "task":
+            session_id = create(SessionMeta(namespace="task"))
+        elif kind == "subagent":
+            parent = store.ledger.start_run(
+                root_id, StoredRun(root_id, 0), messages=(), consumed_input_ids=()
+            )
+            link = store.delegations.create_delegation(
+                DelegationRecord(
+                    root_id,
+                    root_id,
+                    parent.run_id,
+                    "spawn",
+                    "Inspect trace.",
+                    {"agent_id": "reader", "name": "Reader", "description": "Inspect files."},
+                    child_session_id="child",
+                )
+            )
+            session_id = create(
+                SessionMeta("child", "subagent", root_id, root_id, link.delegation_id)
+            )
+            store.ledger.finish_run(root_id, parent.transition("completed"))
+        messages = (
+            StoredMessage(
+                "assistant",
+                [
+                    {"type": "text", "text": "Investigating"},
+                    {
+                        "type": "tool_call",
+                        "tool_call_id": "read",
+                        "name": "Read",
+                        "arguments": {"path": "sample.txt"},
+                    },
+                ],
+                reasoning_text="Earlier thought",
+                turn_id="read-request",
+            ),
+            StoredMessage(
+                "assistant",
+                "Final answer\n\nFinal paragraph",
+                reasoning_text="Final thought",
+                turn_id="reply",
+            ),
+        )
+        run = store.ledger.start_run(
+            session_id, StoredRun(session_id, 0), messages=messages, consumed_input_ids=()
+        )
+        store.ledger.finish_run(session_id, run.transition("completed"))
+        run_id = run.run_id
+    app = OuroTuiApp(client=await window_client(tmp_path, configured=True))
     async with run_ready_app(app, size=(100, 32)):
-        await app._open_session(root_id)
-        await app._show_observed_session(session_id)
-        await app._set_reasoning_expanded("expand")
+        await app.workspace.sessions.open_session(root_id)
+        await app.workspace.sessions.show_observed_session(session_id)
+        await app.window.set_reasoning_expanded("expand")
         history = app.query_one(ConversationHistory)
         await history.wait_until_rendered()
         assert "Investigating" not in history.rendered_text
@@ -583,7 +604,7 @@ async def test_canonical_trace_projection_is_shared_by_all_session_kinds(tmp_pat
 
 
 async def test_completion_publishes_fold_and_summary_together(monkeypatch):
-    import ouro.tui.conversation.history as history_module
+    import ouro.tui.workspace.conversation.layout as history_module
 
     app = TraceApp()
     started, release = Event(), Event()

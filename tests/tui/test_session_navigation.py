@@ -1,14 +1,12 @@
-from __future__ import annotations
-
 import pytest
 from textual.app import App, ComposeResult
 
-from ouro.application.contracts.agents import AgentTreeNode
-from ouro.application.contracts.execution import RuntimeActivitySnapshot
-from ouro.application.contracts.sessions import SessionCatalogEntry
-from ouro.core.base import utc_now
-from ouro.tui.session_navigation import SessionNavigationPanel
-from ouro.tui.theme import theme_for
+from ouro.kernel.session import SessionLineage
+from ouro.kernel.values import now as utc_now
+from ouro.tui.runtime.models import AgentTreeNode, RuntimeActivitySnapshot, SessionCatalogEntry
+from ouro.tui.runtime.status import RuntimeActivity, SupervisorRunStatus
+from ouro.tui.terminal.theme import theme_for
+from ouro.tui.workspace.navigation import SessionNavigationPanel
 
 
 def _agent(
@@ -16,12 +14,11 @@ def _agent(
     *,
     parent_run_id: str,
     parent_session_id: str = "ses_root",
-    status: str = "running",
+    status: SupervisorRunStatus = "running",
 ) -> AgentTreeNode:
-    activity_name = {
-        "completed": "completed",
-        "failed": "failed",
-    }.get(status, "streaming_text")
+    activity_name: RuntimeActivity = (
+        status if status in ("completed", "failed") else "streaming_text"
+    )
     return AgentTreeNode(
         revision=1,
         delegation_id=f"dlg_{index}",
@@ -153,12 +150,12 @@ async def test_side_session_click_and_keyboard_navigation_reach_neighboring_sess
         SessionCatalogEntry(
             session_id=f"ses_side_{i}",
             root_session_id=f"ses_side_{i}",
-            context_source_session_id="ses_root",
             title=f"Side {i}",
             created_at=utc_now(),
             updated_at=utc_now(),
             last_activity_at=utc_now(),
-            status="idle",
+            catalog_status="idle",
+            lineage=SessionLineage("ses_root", "side", None, None, 0, 0),
         )
         for i in range(2)
     )

@@ -5,18 +5,8 @@ from copy import deepcopy
 from typing import Any
 
 from ouro.auth.request_auth import RequestAuthenticator
-from ouro.config.provider_headers import ProviderHeaderValue
 from ouro.config.provider_models import ANTHROPIC_MESSAGES_API_PATH
-from ouro.core.messages import ModelMessage, ProviderContinuationArtifact
-from ouro.core.provider import (
-    ModelMetadata,
-    ProviderCompletion,
-    ProviderFinishReason,
-    ProviderRetryPolicy,
-    ProviderStreamEvent,
-    ToolCallDelta,
-)
-from ouro.core.tools import parse_tool_arguments
+from ouro.kernel.tool import parse_tool_arguments
 from ouro.providers.anthropic_messages.codec import (
     content_blocks_from_response,
     continuation_blocks_from_response,
@@ -29,8 +19,17 @@ from ouro.providers.anthropic_messages.codec import (
 )
 from ouro.providers.authentication import ProviderRequestPolicy
 from ouro.providers.chat_messages import ChatMessageProvider
+from ouro.providers.http_provider import HTTPConnection
 from ouro.providers.http_transport import ProviderHTTPTransport
 from ouro.providers.reasoning import ReasoningPayloadEncoder
+from ouro.serialization.messages import ModelMessage, ProviderContinuationArtifact
+from ouro.serialization.provider import (
+    ModelMetadata,
+    ProviderCompletion,
+    ProviderFinishReason,
+    ProviderStreamEvent,
+    ToolCallDelta,
+)
 
 
 class AnthropicMessagesProvider(ChatMessageProvider):
@@ -38,37 +37,24 @@ class AnthropicMessagesProvider(ChatMessageProvider):
 
     provider_id = "anthropic-messages"
 
+    default_api_path = ANTHROPIC_MESSAGES_API_PATH
+
     def __init__(
         self,
+        connection: HTTPConnection,
         *,
-        base_url: str,
         api_key: str | None = None,
         authenticator: RequestAuthenticator | None = None,
         request_policy: ProviderRequestPolicy | None = None,
-        provider_id: str | None = None,
-        api_path: str = ANTHROPIC_MESSAGES_API_PATH,
-        timeout: float = 60.0,
         transport: ProviderHTTPTransport | None = None,
-        default_headers: Mapping[str, str] | None = None,
-        headers: Mapping[str, ProviderHeaderValue] | None = None,
         request_options: Mapping[str, Any] | None = None,
         reasoning_encoder: ReasoningPayloadEncoder | None = None,
-        retry_policy: ProviderRetryPolicy | None = None,
     ) -> None:
         self.authenticator = self._request_authenticator(api_key, authenticator)
         self.request_policy = request_policy or ProviderRequestPolicy()
         if not self.request_policy.supports_output_limit:
             raise ValueError("Messages protocol requires a request output limit")
-        super().__init__(
-            base_url=base_url,
-            api_path=api_path,
-            provider_id=provider_id,
-            timeout=timeout,
-            transport=transport,
-            default_headers=default_headers,
-            headers=headers,
-            retry_policy=retry_policy,
-        )
+        super().__init__(connection, transport)
         self.request_options = dict(request_options or {})
         self.reasoning_encoder = reasoning_encoder or ReasoningPayloadEncoder(None)
         self.api_key = api_key

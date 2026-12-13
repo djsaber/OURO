@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 import asyncio
 from dataclasses import replace
 from pathlib import Path
@@ -9,25 +7,29 @@ from rich.text import Text
 from textual.pilot import Pilot
 from textual.widgets import Input, OptionList, Static
 
-from ouro.local_configuration import build_local_configuration
-from ouro.mcp import MCPManager, MCPRuntimeResource, MCPServerConfig, MCPServerConfigUpdate
+from ouro.bootstrap import build_configuration
+from ouro.mcp import MCPServerConfigUpdate
+from ouro.tools import Tool, ToolDefinition, ToolResult
 from ouro.tui.app import OuroTuiApp
-from ouro.tui.composer.input import Composer
-from ouro.tui.features.configuration.mcp import MCPConfigurationScreen
-from ouro.tui.features.configuration.workflows import _mcp_management_choices
-from ouro.tui.menus.choice import ChoiceScreen
-from ouro.tui.menus.confirmation import ConfirmationScreen
-from ouro.tui.menus.editable import EditableChoiceScreen
-from ouro.tui.startup_screen import StartupScreen
-from ouro.tui.theme import DEFAULT_TUI_THEME
-from ouro.tui.view_models import McpServerStatus
+from ouro.tui.runtime.models import McpServerStatus, TuiMCPServerConfiguration
+from ouro.tui.terminal.startup import startup_screen_class
+from ouro.tui.terminal.theme import DEFAULT_TUI_THEME
+from ouro.tui.ui.editors import ConfirmationScreen, EditableChoiceScreen
+from ouro.tui.ui.menu import ChoiceScreen
+from ouro.tui.workflows.agent_forms import MCPConfigurationScreen
+from ouro.tui.workflows.agents_mcp import _mcp_management_choices
+from ouro.tui.workflows.settings_forms import ToolConfigurationScreen
+from ouro.tui.workspace.composer.input import Composer
+from ouro.tui.workspace.welcome.components import WelcomeSystem
 from tests.tui.app.providers import LiveMcpFactory, LiveMcpSession
-from tests.tui.app.support import (
-    _application,
-    _application_with_tool_sources,
+from tests.tui.helpers import (
     _wait_for_welcome_render,
+    current_menu,
+    release_on_exit,
+    run_ready_app,
+    visible_label,
+    wait_for_menu_action,
 )
-from tests.tui.helpers import release_on_exit, run_ready_app, wait_for_menu_action
 from tests.tui.helpers import wait_for_screen as _wait_for_screen
 from tests.tui.helpers import wait_for_worker_group as _wait_for_worker_group
 from tests.tui.helpers import wait_until as _wait_until
@@ -36,17 +38,12 @@ from tests.tui.helpers import wait_until as _wait_until
 @pytest.mark.asyncio
 @pytest.mark.parametrize("configured_at_start", [True, False])
 async def test_mcp_connection_progress_updates_without_page_refresh(
-    tmp_path: Path, configured_at_start: bool
+    tmp_path: Path, configured_at_start: bool, window_client, monkeypatch
 ) -> None:
-    application = _application(tmp_path)
     session = LiveMcpSession()
     factory = LiveMcpFactory(session)
-    manager = MCPManager(
-        registry=application.runtime.tools,
-        client_factory=factory,
-    )
-    config = MCPServerConfig(
-        server_id="live",
+    monkeypatch.setattr("ouro.mcp.manager._default_client_factory", lambda: factory)
+    update = MCPServerConfigUpdate(
         name="Live MCP",
         command="unused-in-test",
         auto_start=True,
@@ -54,58 +51,65 @@ async def test_mcp_connection_progress_updates_without_page_refresh(
         health_check_interval_seconds=60,
     )
     if configured_at_start:
-        manager.configure(config)
-    application.mcp = MCPRuntimeResource(manager)
-    app = OuroTuiApp(application=application)
+        server_id = build_configuration(tmp_path).mcp.save_mcp_server(None, update).server_id
+    client = await window_client(tmp_path)
+    observer = await window_client(tmp_path)
+    app = OuroTuiApp(home=tmp_path, client=client)
+
+    async def tool_names():
+        catalog = await observer.request("GET", "/v1/capabilities")
+        return {tool["name"] for tool in catalog["tools"]}
 
     async with (
+        asyncio.TaskGroup() as operations,
         run_ready_app(app, size=(100, 32)) as pilot,
         release_on_exit(session.initialize_gate),
     ):
         if not configured_at_start:
-            manager.configure(config)
-            await manager.start_background("live")
+            server_id = await observer.request(
+                "POST", "/v1/mcp", update=update.model_dump(exclude_none=True)
+            )
+            operations.create_task(observer.request("POST", f"/v1/mcp/{server_id}/start"))
         welcome = await _wait_for_welcome_render(app, pilot, contains="connecting")
-        assert not isinstance(app.screen, StartupScreen)
+        assert not isinstance(app.screen, startup_screen_class())
         assert not session.initialize_gate.is_set()
         await pilot.press("h", "i")
         assert app.query_one(Composer).text == "hi"
-        starting_status = welcome.page._system._mcp.render()
-        assert "0/1 connected • 0 tool(s) • 1 connecting" in starting_status.plain
+        system = welcome.query_one(WelcomeSystem)
+        starting_status = visible_label(system._mcp)
+        assert "0/1 connected • 0 tool(s) • 1 connecting" in starting_status
 
         session.initialize_gate.set()
         await _wait_until(
-            lambda: "1/1 connected • 1 tool(s)" in welcome.page._system._mcp.render().plain,
+            lambda: "1/1 connected • 1 tool(s)" in visible_label(system._mcp),
             pilot,
             description="MCP connection status",
         )
-        connected_status = welcome.page._system._mcp.render()
-        assert welcome.page._system._spinner_timer is None
-        assert "1/1 connected • 1 tool(s)" in connected_status.plain
-        assert "live__search" in application.runtime.tools.names()
+        connected_status = visible_label(system._mcp)
+        assert system._spinner_timer is None
+        assert "1/1 connected • 1 tool(s)" in connected_status
+        assert f"{server_id}__search" in await tool_names()
 
         session.tools.append(LiveMcpSession._tool("fetch"))
         factory.tools_changed()
         await _wait_until(
-            lambda: "1/1 connected • 2 tool(s)" in welcome.page._system._mcp.render().plain,
+            lambda: "1/1 connected • 2 tool(s)" in visible_label(system._mcp),
             pilot,
             description="MCP tool discovery",
         )
-        assert "1/1 connected • 2 tool(s)" in welcome.page._system._mcp.render().plain
-        assert {"live__fetch", "live__search"}.issubset(application.runtime.tools.names())
+        assert "1/1 connected • 2 tool(s)" in visible_label(system._mcp)
+        assert {f"{server_id}__fetch", f"{server_id}__search"}.issubset(await tool_names())
 
         factory.connection_lost("connection lost")
         await _wait_until(
-            lambda: (
-                "0/1 connected • 0 tool(s) • 1 failed" in welcome.page._system._mcp.render().plain
-            ),
+            lambda: "0/1 connected • 0 tool(s) • 1 failed" in visible_label(system._mcp),
             pilot,
             description="failed MCP connection status",
         )
-        assert "0/1 connected • 0 tool(s) • 1 failed" in welcome.page._system._mcp.render().plain
-        assert "live__search" not in application.runtime.tools.names()
+        assert "0/1 connected • 0 tool(s) • 1 failed" in visible_label(system._mcp)
+        assert f"{server_id}__search" not in await tool_names()
 
-    assert not manager._server_listeners
+    assert (await observer.request("GET", "/v1/mcp"))[0]["status"] == "failed"
 
 
 async def _open_mcp_management(app: OuroTuiApp, pilot: Pilot, action: str) -> ChoiceScreen:
@@ -117,7 +121,7 @@ async def _open_mcp_management(app: OuroTuiApp, pilot: Pilot, action: str) -> Ch
     await _wait_for_screen(app, ChoiceScreen, title="MCPs")
     await pilot.press("enter")
     await _wait_for_screen(app, ChoiceScreen, title="MCP • local")
-    menu = app.screen
+    menu = current_menu(app)
     assert isinstance(menu, ChoiceScreen)
     options = menu.query_one(OptionList)
     options.highlighted = options.get_option_index(action)
@@ -127,18 +131,18 @@ async def _open_mcp_management(app: OuroTuiApp, pilot: Pilot, action: str) -> Ch
 
 @pytest.mark.asyncio
 async def test_mcp_catalog_can_create_edit_and_delete_its_last_entry(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    window_client, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    app = OuroTuiApp(home=tmp_path, application=_application(tmp_path))
+    app = OuroTuiApp(home=tmp_path, client=await window_client(tmp_path))
     notices: list[str] = []
     monkeypatch.setattr(app, "notify", lambda message, **_: notices.append(message))
     monkeypatch.setattr(
-        app._configuration, "_ui", replace(app._configuration._ui, notify=app.notify)
+        app.workspace.actions.mcp, "_ui", replace(app.workspace.actions.mcp._ui, notify=app.notify)
     )
     async with run_ready_app(app, size=(100, 34)) as pilot:
         await pilot.press("ctrl+p")
         await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
-        menu = app.screen
+        menu = current_menu(app)
         assert [choice.label for choice in menu._choices if choice.group == "MCPs"] == [
             "Manage MCPs",
             "+ mcp",
@@ -158,7 +162,7 @@ async def test_mcp_catalog_can_create_edit_and_delete_its_last_entry(
         assert menu.query_one(Input).has_focus
         await pilot.press("enter")
         await _wait_for_screen(app, MCPConfigurationScreen, title="ADD MCP")
-        editor = app.screen
+        editor = current_menu(app)
         for field, value in (
             ("mcp-name", "Local"),
             ("mcp-target", "python"),
@@ -172,7 +176,7 @@ async def test_mcp_catalog_can_create_edit_and_delete_its_last_entry(
         await _wait_for_screen(app, ChoiceScreen, title="MCPs")
         await wait_for_menu_action(pilot, menu)
         assert app.screen is menu
-        server_id = build_local_configuration(tmp_path).mcp_server_by_name("Local").server_id
+        server_id = build_configuration(tmp_path).mcp.mcp_server_by_name("Local").server_id
         assert [choice.value for choice in menu._choices] == [server_id, "+"]
         options = menu.query_one(OptionList)
         options.highlighted = options.get_option_index(server_id)
@@ -182,7 +186,7 @@ async def test_mcp_catalog_can_create_edit_and_delete_its_last_entry(
         assert app.screen is menu
         await pilot.press("enter")
         await _wait_for_screen(app, MCPConfigurationScreen, title="EDIT MCP")
-        editor = app.screen
+        editor = current_menu(app)
         options = editor.query_one(OptionList)
         assert all(choice.value != "mcp-server-id" for choice in editor._choices)
         options.highlighted = options.get_option_index("mcp-name")
@@ -208,7 +212,7 @@ async def test_mcp_catalog_can_create_edit_and_delete_its_last_entry(
         options.focus()
         await pilot.press("enter")
         await _wait_for_screen(app, ConfirmationScreen, title="CONFIRM DELETE MCP")
-        confirmation = next(choice for choice in app.screen._choices if choice.destructive)
+        confirmation = next(choice for choice in current_menu(app)._choices if choice.destructive)
         assert (
             "Remove Renamed from your MCP servers after the next restart?"
             in confirmation.description
@@ -217,7 +221,7 @@ async def test_mcp_catalog_can_create_edit_and_delete_its_last_entry(
         await pilot.press("escape")
         await _wait_for_screen(app, ChoiceScreen, title="MCP • Renamed")
         await wait_for_menu_action(pilot, menu)
-        assert build_local_configuration(tmp_path).mcp_server(server_id).name == "Renamed"
+        assert build_configuration(tmp_path).mcp.mcp_server(server_id).name == "Renamed"
         await pilot.press("enter")
         await _wait_for_screen(app, ConfirmationScreen, title="CONFIRM DELETE MCP")
         await pilot.press("down", "enter")
@@ -238,14 +242,15 @@ async def test_mcp_catalog_can_create_edit_and_delete_its_last_entry(
 
 @pytest.mark.asyncio
 async def test_mcp_connect_runs_in_background_and_contains_failures(
+    window_client,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    saved = build_local_configuration(tmp_path).set_mcp_server_by_name(
+    saved = build_configuration(tmp_path).mcp.set_mcp_server_by_name(
         "local",
         MCPServerConfigUpdate(command="unused-in-test", auto_start=False),
     )
-    app = OuroTuiApp(home=tmp_path, application=_application(tmp_path))
+    app = OuroTuiApp(home=tmp_path, client=await window_client(tmp_path))
     operation_started = asyncio.Event()
     release_operation = asyncio.Event()
     runtime_status = "configured"
@@ -261,7 +266,7 @@ async def test_mcp_connect_runs_in_background_and_contains_failures(
             ),
         )
 
-    async def failing_start(_server_id: str) -> McpServerStatus:
+    async def failing_start(_server_id: str, action: str) -> McpServerStatus:
         nonlocal runtime_status, start_calls
         start_calls += 1
         runtime_status = "starting"
@@ -272,10 +277,10 @@ async def test_mcp_connect_runs_in_background_and_contains_failures(
 
     async with run_ready_app(app, size=(100, 34)) as pilot:
         await pilot.pause()
-        monkeypatch.setattr(app._controller, "mcp_servers", runtime_servers)
-        monkeypatch.setattr(app._controller, "start_mcp_server", failing_start)
+        monkeypatch.setattr(app.client.sessions, "mcp_servers", runtime_servers)
+        monkeypatch.setattr(app.client.sessions, "mcp_control", failing_start)
         await _open_mcp_management(app, pilot, "start")
-        menu = app.screen
+        menu = current_menu(app)
         options = menu.query_one(OptionList)
         options.focus()
 
@@ -311,14 +316,15 @@ async def test_mcp_connect_runs_in_background_and_contains_failures(
 
 @pytest.mark.asyncio
 async def test_mcp_disconnect_runs_in_background_and_refreshes_status(
+    window_client,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    saved = build_local_configuration(tmp_path).set_mcp_server_by_name(
+    saved = build_configuration(tmp_path).mcp.set_mcp_server_by_name(
         "local",
         MCPServerConfigUpdate(command="unused-in-test", auto_start=False),
     )
-    app = OuroTuiApp(home=tmp_path, application=_application(tmp_path))
+    app = OuroTuiApp(home=tmp_path, client=await window_client(tmp_path))
     operation_started = asyncio.Event()
     release_operation = asyncio.Event()
     runtime_status = "connected"
@@ -333,7 +339,7 @@ async def test_mcp_disconnect_runs_in_background_and_refreshes_status(
             ),
         )
 
-    async def controlled_stop(_server_id: str) -> McpServerStatus:
+    async def controlled_stop(_server_id: str, action: str) -> McpServerStatus:
         nonlocal runtime_status
         runtime_status = "stopping"
         operation_started.set()
@@ -343,10 +349,10 @@ async def test_mcp_disconnect_runs_in_background_and_refreshes_status(
 
     async with run_ready_app(app, size=(100, 34)) as pilot:
         await pilot.pause()
-        monkeypatch.setattr(app._controller, "mcp_servers", runtime_servers)
-        monkeypatch.setattr(app._controller, "stop_mcp_server", controlled_stop)
+        monkeypatch.setattr(app.client.sessions, "mcp_servers", runtime_servers)
+        monkeypatch.setattr(app.client.sessions, "mcp_control", controlled_stop)
         await _open_mcp_management(app, pilot, "stop")
-        menu = app.screen
+        menu = current_menu(app)
         options = menu.query_one(OptionList)
         options.focus()
 
@@ -377,14 +383,15 @@ async def test_mcp_disconnect_runs_in_background_and_refreshes_status(
 
 @pytest.mark.asyncio
 async def test_mcp_disconnect_then_connect_survives_closed_action_menus(
+    window_client,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    saved = build_local_configuration(tmp_path).set_mcp_server_by_name(
+    saved = build_configuration(tmp_path).mcp.set_mcp_server_by_name(
         "local",
         MCPServerConfigUpdate(command="unused-in-test", auto_start=False),
     )
-    app = OuroTuiApp(home=tmp_path, application=_application(tmp_path))
+    app = OuroTuiApp(home=tmp_path, client=await window_client(tmp_path))
     runtime_status = "connected"
     stop_started = asyncio.Event()
     stop_release = asyncio.Event()
@@ -404,7 +411,7 @@ async def test_mcp_disconnect_then_connect_survives_closed_action_menus(
             ),
         )
 
-    async def controlled_stop(_server_id: str) -> McpServerStatus:
+    async def controlled_stop(_server_id: str, action: str) -> McpServerStatus:
         nonlocal runtime_status
         runtime_status = "stopping"
         stop_started.set()
@@ -413,7 +420,7 @@ async def test_mcp_disconnect_then_connect_survives_closed_action_menus(
         stop_finished.set()
         return runtime_servers()[0]
 
-    async def controlled_start(_server_id: str) -> McpServerStatus:
+    async def controlled_start(_server_id: str, action: str) -> McpServerStatus:
         nonlocal runtime_status
         runtime_status = "starting"
         start_started.set()
@@ -424,9 +431,14 @@ async def test_mcp_disconnect_then_connect_survives_closed_action_menus(
 
     async with run_ready_app(app, size=(100, 34)) as pilot:
         await pilot.pause()
-        monkeypatch.setattr(app._controller, "mcp_servers", runtime_servers)
-        monkeypatch.setattr(app._controller, "stop_mcp_server", controlled_stop)
-        monkeypatch.setattr(app._controller, "start_mcp_server", controlled_start)
+        monkeypatch.setattr(app.client.sessions, "mcp_servers", runtime_servers)
+
+        async def control(server_id: str, action: str) -> McpServerStatus:
+            return await {"start": controlled_start, "stop": controlled_stop}[action](
+                server_id, action
+            )
+
+        monkeypatch.setattr(app.client.sessions, "mcp_control", control)
 
         await _open_mcp_management(app, pilot, "stop")
         disconnected_menu = app.screen
@@ -455,13 +467,43 @@ async def test_mcp_disconnect_then_connect_survives_closed_action_menus(
 
         assert app.is_running is True
         assert not isinstance(app.screen, ChoiceScreen)
-        assert app._system_status.mcp_connected_count == 1
+        assert app.state.status.system.mcp_connected_count == 1
+
+
+@pytest.fixture
+def tool_sources(monkeypatch):
+    def execute(invocation, context):
+        return ToolResult(tool_call_id=invocation.tool_call_id, tool_name=invocation.tool_name)
+
+    tools = [
+        Tool(
+            ToolDefinition(
+                name,
+                name,
+                source=source,
+                owner_id=owner,
+                permission_mode="auto" if controlled else "approval",
+                permission_control="tool" if controlled else "host",
+            ),
+            execute,
+        )
+        for name, source, owner, controlled in (
+            ("BuiltinTest", "builtin", None, False),
+            ("McpTest", "mcp", None, False),
+            ("BuiltinPluginTest", "builtin_plugin", "dev.ouro.builtin", False),
+            ("UserPluginTest", "user_plugin", "dev.ouro.user", False),
+            ("ContractControlledTest", "user_plugin", "dev.ouro.user", True),
+        )
+    ]
+    monkeypatch.setattr("ouro.bootstrap.builtin_tools", lambda: tools)
 
 
 @pytest.mark.asyncio
-async def test_tool_permissions_group_all_registered_sources(tmp_path: Path) -> None:
-    build_local_configuration(tmp_path).set_tool_permission("UnavailableTest", "deny")
-    app = OuroTuiApp(home=tmp_path, application=_application_with_tool_sources(tmp_path))
+async def test_tool_permissions_group_all_registered_sources(
+    tmp_path: Path, window_client, tool_sources
+) -> None:
+    build_configuration(tmp_path).execution.set_tool_permission("UnavailableTest", "deny")
+    app = OuroTuiApp(home=tmp_path, client=await window_client(tmp_path))
 
     async with run_ready_app(app, size=(100, 34)) as pilot:
         await pilot.pause()
@@ -472,14 +514,14 @@ async def test_tool_permissions_group_all_registered_sources(tmp_path: Path) -> 
         await pilot.press("enter")
         await _wait_for_screen(app, ChoiceScreen, title="TOOL")
 
-        groups = list(dict.fromkeys(choice.group for choice in app.screen._choices))
+        groups = list(dict.fromkeys(choice.group for choice in current_menu(app)._choices))
         assert groups == ["EXECUTION", "PERMISSIONS", "ACTIONS"]
-        headers = [c for c in app.screen._choices if c.value.startswith("tool-source:")]
+        headers = [c for c in current_menu(app)._choices if c.value.startswith("tool-source:")]
         assert [c.label for c in headers] == ["\nBuilt-in", "\nMCP", "\nPlugin"]
         assert all(c.disabled for c in headers)
         choices = {
             choice.value.removeprefix("permission:"): choice
-            for choice in app.screen._choices
+            for choice in current_menu(app)._choices
             if choice.value.startswith("permission:")
         }
         assert choices["BuiltinTest"].label == "BuiltinTest"
@@ -511,8 +553,10 @@ async def test_tool_permissions_group_all_registered_sources(tmp_path: Path) -> 
 
 
 @pytest.mark.asyncio
-async def test_tool_permission_selection_returns_to_refreshed_tool_menu(tmp_path: Path) -> None:
-    app = OuroTuiApp(home=tmp_path, application=_application_with_tool_sources(tmp_path))
+async def test_tool_permission_selection_returns_to_refreshed_tool_menu(
+    tmp_path: Path, window_client, tool_sources
+) -> None:
+    app = OuroTuiApp(home=tmp_path, client=await window_client(tmp_path))
 
     async with run_ready_app(app, size=(100, 34), notifications=True) as pilot:
         await pilot.pause()
@@ -523,10 +567,12 @@ async def test_tool_permission_selection_returns_to_refreshed_tool_menu(tmp_path
         await pilot.press("enter")
         await _wait_for_screen(app, ChoiceScreen, title="TOOL")
 
-        tool_screen = app.screen
-        tool_screen._refresh("tool-execution-mode")
+        menu = current_menu(app)
+        assert isinstance(menu, ToolConfigurationScreen)
+        tool_screen: ToolConfigurationScreen = menu
+        tool_screen.refresh_fields("tool-execution-mode")
         await pilot.press("enter")
-        execution_mode = tool_screen._values["tool-execution-mode"]
+        execution_mode = tool_screen.values["tool-execution-mode"]
         tool_screen.query_one("#choice-filter", Input).value = "BuiltinTest"
         await pilot.pause()
         await pilot.press("enter")
@@ -537,8 +583,8 @@ async def test_tool_permission_selection_returns_to_refreshed_tool_menu(tmp_path
         )
         assert app.screen is not tool_screen
         assert sum(isinstance(screen, ChoiceScreen) for screen in app.screen_stack) == 3
-        current = next(choice for choice in app.screen._choices if choice.value == "default")
-        assert [choice.label for choice in app.screen._choices] == [
+        current = next(choice for choice in current_menu(app)._choices if choice.value == "default")
+        assert [choice.label for choice in current_menu(app)._choices] == [
             "inherit",
             "auto",
             "approval",
@@ -547,7 +593,7 @@ async def test_tool_permission_selection_returns_to_refreshed_tool_menu(tmp_path
         assert current.label == "inherit"
         assert current.marker == DEFAULT_TUI_THEME.selected_choice_marker
         assert current.trailing == "approval"
-        assert all(choice.trailing != "current" for choice in app.screen._choices)
+        assert all(choice.trailing != "current" for choice in current_menu(app)._choices)
         assert not app.screen.query_one("#choice-filter", Input).display
         options = app.screen.query_one(OptionList)
         options.highlighted = options.get_option_index("auto")
@@ -556,17 +602,20 @@ async def test_tool_permission_selection_returns_to_refreshed_tool_menu(tmp_path
         await _wait_for_screen(app, ChoiceScreen, title="TOOL")
 
         assert app.screen is tool_screen
-        assert tool_screen._values["tool-execution-mode"] == execution_mode
-        assert app.screen.query_one("#choice-title", Static).render().plain == "TOOL"
+        assert tool_screen.values["tool-execution-mode"] == execution_mode
+        assert visible_label(app.screen.query_one("#choice-title", Static)) == "TOOL"
         assert (
             next(
-                choice for choice in app.screen._choices if choice.value == "permission:BuiltinTest"
+                choice
+                for choice in current_menu(app)._choices
+                if choice.value == "permission:BuiltinTest"
             ).trailing
             == "auto"
         )
         assert not list(app.screen.query("Toast"))
         assert (
-            build_local_configuration(tmp_path).permission_config().tools["BuiltinTest"] == "auto"
+            build_configuration(tmp_path).execution.permission_config().tools["BuiltinTest"]
+            == "auto"
         )
 
         await pilot.press("enter")
@@ -577,8 +626,8 @@ async def test_tool_permission_selection_returns_to_refreshed_tool_menu(tmp_path
         )
         assert app.screen is not tool_screen
         assert sum(isinstance(screen, ChoiceScreen) for screen in app.screen_stack) == 3
-        assert "default" in {choice.value for choice in app.screen._choices}
-        assert "inherit" not in {choice.value for choice in app.screen._choices}
+        assert "default" in {choice.value for choice in current_menu(app)._choices}
+        assert "inherit" not in {choice.value for choice in current_menu(app)._choices}
         assert not app.screen.query_one("#choice-filter", Input).display
         options = app.screen.query_one(OptionList)
         options.highlighted = options.get_option_index("default")
@@ -586,29 +635,34 @@ async def test_tool_permission_selection_returns_to_refreshed_tool_menu(tmp_path
         await pilot.press("enter")
         await _wait_for_screen(app, ChoiceScreen, title="TOOL")
         assert app.screen is tool_screen
-        assert tool_screen._values["tool-execution-mode"] == execution_mode
+        assert tool_screen.values["tool-execution-mode"] == execution_mode
         assert (
             next(
-                choice for choice in app.screen._choices if choice.value == "permission:BuiltinTest"
+                choice
+                for choice in current_menu(app)._choices
+                if choice.value == "permission:BuiltinTest"
             ).trailing
             == "approval"
         )
         assert not list(app.screen.query("Toast"))
-        assert "BuiltinTest" not in build_local_configuration(tmp_path).permission_config().tools
+        assert (
+            "BuiltinTest" not in build_configuration(tmp_path).execution.permission_config().tools
+        )
 
         await pilot.press("enter")
         await _wait_for_screen(app, ChoiceScreen, title="TOOL APPROVAL • BuiltinTest")
         await pilot.press("escape")
         await _wait_for_screen(app, ChoiceScreen, title="TOOL")
-        assert tool_screen._values["tool-execution-mode"] == execution_mode
+        assert tool_screen.values["tool-execution-mode"] == execution_mode
         tool_screen.query_one("#choice-filter", Input).value = ""
         await pilot.pause()
-        tool_screen._refresh("tool-config-save")
+        tool_screen.refresh_fields("tool-config-save")
         await pilot.press("enter")
         await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
         await _wait_until(
             lambda: (
-                build_local_configuration(tmp_path).tool_execution_config().mode == execution_mode
+                build_configuration(tmp_path).execution.tool_execution_config().mode
+                == execution_mode
             ),
             pilot,
             description="combined tool settings saved",
@@ -636,7 +690,7 @@ def test_mcp_management_menu_keeps_stable_actions_and_disables_unavailable_ones(
     runtime_status: str | None,
     selectable_runtime_actions: set[str],
 ) -> None:
-    saved = build_local_configuration(tmp_path).set_mcp_server_by_name(
+    saved = build_configuration(tmp_path).mcp.set_mcp_server_by_name(
         "local",
         MCPServerConfigUpdate(command="python", enabled=enabled, auto_start=False),
     )
@@ -677,14 +731,16 @@ def test_mcp_management_menu_keeps_stable_actions_and_disables_unavailable_ones(
 
 
 @pytest.mark.asyncio
-async def test_mcp_management_returns_to_catalog_after_deletion(tmp_path: Path) -> None:
-    configuration = build_local_configuration(tmp_path)
+async def test_mcp_management_returns_to_catalog_after_deletion(
+    window_client, tmp_path: Path
+) -> None:
+    configuration = build_configuration(tmp_path)
     for name in ("keep", "remove"):
-        configuration.set_mcp_server_by_name(
+        configuration.mcp.set_mcp_server_by_name(
             name,
             MCPServerConfigUpdate(command="python", auto_start=False),
         )
-    app = OuroTuiApp(home=tmp_path, application=_application(tmp_path))
+    app = OuroTuiApp(home=tmp_path, client=await window_client(tmp_path))
 
     async with run_ready_app(app, size=(100, 34)) as pilot:
         await pilot.pause()
@@ -707,15 +763,17 @@ async def test_mcp_management_returns_to_catalog_after_deletion(tmp_path: Path) 
         await pilot.press("down", "enter")
         await _wait_for_screen(app, ChoiceScreen, title="MCPs")
 
-        assert [choice.label for choice in app.screen._choices] == ["keep", "+"]
+        assert [choice.label for choice in current_menu(app)._choices] == ["keep", "+"]
 
 
 @pytest.mark.asyncio
 async def test_mcp_runtime_actions_refresh_availability_without_rebuilding_menu(
     tmp_path: Path,
+    window_client,
+    monkeypatch,
 ) -> None:
-    configuration = build_local_configuration(tmp_path)
-    saved = configuration.set_mcp_server_by_name(
+    configuration = build_configuration(tmp_path)
+    saved = configuration.mcp.set_mcp_server_by_name(
         "local",
         MCPServerConfigUpdate(
             command="unused-in-test",
@@ -724,17 +782,10 @@ async def test_mcp_runtime_actions_refresh_availability_without_rebuilding_menu(
             health_check_interval_seconds=60,
         ),
     )
-    application = _application(tmp_path)
     session = LiveMcpSession()
-    manager = MCPManager(
-        registry=application.runtime.tools,
-        client_factory=LiveMcpFactory(session),
-    )
-    config = configuration.mcp.get(saved.server_id)
-    assert config is not None
-    manager.configure(config)
-    application.mcp = MCPRuntimeResource(manager)
-    app = OuroTuiApp(home=tmp_path, application=application)
+    factory = LiveMcpFactory(session)
+    monkeypatch.setattr("ouro.mcp.manager._default_client_factory", lambda: factory)
+    app = OuroTuiApp(home=tmp_path, client=await window_client(tmp_path))
 
     async with (
         run_ready_app(app, size=(100, 34)) as pilot,
@@ -743,7 +794,7 @@ async def test_mcp_runtime_actions_refresh_availability_without_rebuilding_menu(
         await pilot.pause()
         await pilot.press("ctrl+p")
         await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
-        action_screen = app.screen
+        action_screen = current_menu(app)
         action_screen.query_one("#choice-filter", Input).value = "Manage MCPs"
         await pilot.pause()
         await pilot.press("enter")
@@ -843,10 +894,11 @@ async def test_mcp_runtime_actions_refresh_availability_without_rebuilding_menu(
 
 @pytest.mark.asyncio
 async def test_mcp_configuration_screen_validates_json_and_returns_typed_draft(
+    window_client,
     tmp_path: Path,
 ) -> None:
-    app = OuroTuiApp(application=_application(tmp_path))
-    results = []
+    app = OuroTuiApp(client=await window_client(tmp_path))
+    results: list[object] = []
 
     async with run_ready_app(app, size=(100, 40)) as pilot:
         await pilot.pause()
@@ -869,13 +921,13 @@ async def test_mcp_configuration_screen_validates_json_and_returns_typed_draft(
         assert target.edit_placeholder == (
             "Enter executable only (e.g. npx); put arguments in Arguments (JSON)"
         )
-        screen._values["mcp-transport"] = "http"
-        screen._refresh("mcp-target")
+        screen.values["mcp-transport"] = "http"
+        screen.refresh_fields("mcp-target")
         target = next(choice for choice in screen._choices if choice.value == "mcp-target")
         assert target.label == "URL"
         assert target.edit_placeholder == "Enter the MCP URL"
-        screen._values["mcp-transport"] = "stdio"
-        screen._refresh("mcp-target")
+        screen.values["mcp-transport"] = "stdio"
+        screen.refresh_fields("mcp-target")
         options = screen.query_one("#choice-list", OptionList)
         options.highlighted = options.get_option_index("mcp-name")
         options.focus()
@@ -897,27 +949,27 @@ async def test_mcp_configuration_screen_validates_json_and_returns_typed_draft(
         await pilot.press("escape")
         await pilot.pause()
 
-        screen._values.update(
+        screen.values.update(
             {
                 "mcp-name": "Local server",
                 "mcp-target": "python",
                 "mcp-args": "not-json",
             }
         )
-        screen._refresh("mcp-save")
+        screen.refresh_fields("mcp-save")
         save = next(choice for choice in screen._choices if choice.value == "mcp-save")
         assert save.disabled is True
         assert "valid JSON" in save.trailing
 
-        screen._values["mcp-args"] = '["-m", "server"]'
-        screen._values["mcp-tool-effects"] = '{"read":"read_only"}'
-        screen._refresh("mcp-save")
+        screen.values["mcp-args"] = '["-m", "server"]'
+        screen.values["mcp-tool-effects"] = '{"read":"read_only"}'
+        screen.refresh_fields("mcp-save")
         await pilot.press("enter")
         await pilot.pause()
 
         assert len(results) == 1
         draft = results[0]
-        assert draft is not None
+        assert isinstance(draft, TuiMCPServerConfiguration)
         assert draft.server_id is None
         assert draft.name == "Local server"
         assert draft.transport == "stdio"

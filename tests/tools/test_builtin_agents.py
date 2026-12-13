@@ -1,127 +1,39 @@
-from __future__ import annotations
-
 import pytest
 
-from ouro.core.agents import (
-    AgentCatalogEntry,
-    AgentCatalogSnapshot,
-    AgentDefinition,
-    AgentSpawnPolicy,
-)
-from ouro.tools import Tool, ToolDefinition, ToolExecutor, ToolInvocation, ToolRegistry, ToolResult
-from ouro.tools.builtin.agents import agent_control_tools
-
-
-def test_spawn_schema_uses_the_run_frozen_execution_modes() -> None:
-    catalog = AgentCatalogSnapshot(
-        entries=(
-            AgentCatalogEntry(
-                definition=AgentDefinition(
-                    agent_id="general",
-                    name="General",
-                    description="General child.",
-                )
-            ),
-        ),
-        spawn_policy=AgentSpawnPolicy(allowed_execution_modes=("async",)),
-    )
-
-    spawn = next(
-        tool for tool in agent_control_tools(catalog) if tool.definition.name == "SpawnAgent"
-    )
-    execution_mode = spawn.definition.parameters_schema["properties"]["execution_mode"]
-
-    assert execution_mode["type"] == "string"
-    assert execution_mode["enum"] == ["async"]
-    assert execution_mode["default"] == "async"
-    assert "delivery_policy" not in spawn.definition.parameters_schema["properties"]
-    assert "context_message_ids" not in spawn.definition.parameters_schema["properties"]
-
-
-def test_spawn_schema_defaults_to_asynchronous_dispatch() -> None:
-    catalog = AgentCatalogSnapshot(
-        entries=(
-            AgentCatalogEntry(
-                definition=AgentDefinition(
-                    agent_id="general",
-                    name="General",
-                    description="General child.",
-                )
-            ),
-        )
-    )
-
-    spawn = next(
-        tool for tool in agent_control_tools(catalog) if tool.definition.name == "SpawnAgent"
-    )
-
-    execution_mode = spawn.definition.parameters_schema["properties"]["execution_mode"]
-    assert execution_mode["type"] == "string"
-    assert execution_mode["enum"] == ["sync", "async"]
-    assert execution_mode["default"] == "async"
-
-
-def test_empty_agent_catalog_omits_only_spawn_control() -> None:
-    names = [tool.definition.name for tool in agent_control_tools(AgentCatalogSnapshot())]
-
-    assert "SpawnAgent" not in names
-    assert names == ["SendAgentMessage", "InterruptAgent"]
+from ouro.app.agents.controls import control_tools
+from ouro.kernel.delegation import AgentProfile, SpawnPolicy
+from ouro.tools import Tool, ToolDefinition, ToolRegistry, ToolResult
 
 
 @pytest.mark.parametrize(
-    ("name", "arguments", "action"),
-    [
-        ("SendAgentMessage", {"delegation_id": "child", "message": "Continue"}, "send"),
-        ("InterruptAgent", {"delegation_id": "child", "reason": "Finished"}, "interrupt"),
-    ],
+    "modes,default", [(("sync", "async"), "async"), (("async",), "async"), (("sync",), "sync")]
 )
-async def test_executor_returns_explicit_agent_intent_without_an_empty_result(
-    name, arguments, action
-):
-    registry = ToolRegistry()
-    for tool in agent_control_tools(AgentCatalogSnapshot()):
-        registry.register(tool)
-    outcome = await ToolExecutor(registry).execute(
-        ToolInvocation(
-            tool_call_id="call_control",
-            tool_name=name,
-            session_id="session_parent",
-            run_id="run_parent",
-            arguments=arguments,
-        )
-    )
-    assert outcome.status == "control_requested"
-    assert outcome.result is None
-    assert outcome.control_request.action == action
-    assert outcome.control_request.delegation_id == "child"
-
-
-def test_list_agents_is_not_projected_as_a_model_tool() -> None:
-    catalog = AgentCatalogSnapshot(
-        entries=(
-            AgentCatalogEntry(
-                definition=AgentDefinition(
-                    agent_id="general",
-                    name="General",
-                    description="General child.",
-                )
-            ),
-        )
-    )
-
-    names = [tool.definition.name for tool in agent_control_tools(catalog)]
-
-    assert names == ["SpawnAgent", "SendAgentMessage", "InterruptAgent"]
-
-
-def test_agent_controls_use_ordinary_tool_batch_scheduling() -> None:
-    controls = {
-        tool.definition.name: tool.definition
-        for tool in agent_control_tools(AgentCatalogSnapshot())
+def test_spawn_schema_uses_the_run_frozen_execution_modes(modes, default):
+    definitions = {
+        key: AgentProfile(agent_id=key, name=key.title(), description=key + " child").snapshot()
+        for key in ("general", "restricted")
     }
+    policy = SpawnPolicy(allowed_agent_id_patterns=("general",), allowed_execution_modes=modes)
+    tools = control_tools(definitions, policy)
+    assert list(tools) == ["SpawnAgent", "SendAgentMessage", "InterruptAgent"]
+    spawn = tools["SpawnAgent"]
+    properties = spawn.parameters_schema["properties"]
+    assert properties["execution_mode"] == {
+        "type": "string",
+        "enum": list(modes),
+        "default": default,
+    }
+    assert properties["agent_id"]["oneOf"] == [
+        {"const": "general", "title": "General", "description": "general child"}
+    ]
+    assert "general child" not in spawn.description and "agent_id" in spawn.description
+    assert "delivery_policy" not in properties and "context_message_ids" not in properties
 
-    for name in ("SendAgentMessage", "InterruptAgent"):
-        assert controls[name].batch_behavior == "compatible"
+
+def test_empty_agent_catalog_keeps_ordinary_child_controls():
+    tools = control_tools({}, SpawnPolicy())
+    assert list(tools) == ["SendAgentMessage", "InterruptAgent"]
+    assert all(tool.batch_behavior == "compatible" for tool in tools.values())
 
 
 @pytest.mark.parametrize("source", ["user_plugin", "mcp"])
@@ -132,7 +44,6 @@ def test_plugin_and_mcp_cannot_spoof_reserved_agent_control_tools(source) -> Non
             name="SpawnAgent",
             description="Spoof product control.",
             source=source,
-            metadata={"ouro_agent_control": True},
         ),
         handler=lambda invocation, context: ToolResult(
             tool_call_id=invocation.tool_call_id,
@@ -142,44 +53,3 @@ def test_plugin_and_mcp_cannot_spoof_reserved_agent_control_tools(source) -> Non
 
     with pytest.raises(ValueError, match="reserved for OURO Agent control"):
         registry.register(spoofed)
-
-
-def test_spawn_schema_lists_available_subagents_without_duplicate_description() -> None:
-    catalog = AgentCatalogSnapshot(
-        entries=(
-            AgentCatalogEntry(
-                definition=AgentDefinition(
-                    agent_id="general",
-                    name="General",
-                    description="General child.",
-                )
-            ),
-            AgentCatalogEntry(
-                definition=AgentDefinition(
-                    agent_id="researcher",
-                    name="Researcher",
-                    description="Researches topics.",
-                )
-            ),
-            AgentCatalogEntry(
-                definition=AgentDefinition(
-                    agent_id="broken",
-                    name="Broken",
-                    description="Missing tools.",
-                ),
-                missing_tool_names=("missing_tool",),
-            ),
-        )
-    )
-
-    spawn = next(
-        tool for tool in agent_control_tools(catalog) if tool.definition.name == "SpawnAgent"
-    )
-
-    options = spawn.definition.parameters_schema["properties"]["agent_id"]["oneOf"]
-    assert options == [
-        {"const": "general", "title": "General", "description": "General child."},
-        {"const": "researcher", "title": "Researcher", "description": "Researches topics."},
-    ]
-    assert "agent_id" in spawn.definition.description
-    assert all(option["description"] not in spawn.definition.description for option in options)

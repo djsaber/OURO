@@ -9,9 +9,9 @@ from functools import wraps
 from pathlib import Path
 from typing import Any, Concatenate, Protocol
 
-from ouro.core.errors import ConfigError, PersistenceError
-from ouro.local_io import read_text_atomic, write_text_atomic
-from ouro.local_locks import FileMutationLock
+from ouro.kernel.errors import ConfigError, PersistenceError
+from ouro.local.io import read_text_atomic, write_text_atomic
+from ouro.local.locks import FileMutationLock
 
 DOMAIN_CONFIG_FILES = {
     "providers": "providers.json",
@@ -34,6 +34,15 @@ class JsonConfigFile:
         self.root = Path(root_value) if root_value is not None else Path.home() / ".ouro"
         self.path = self.root / "config" / name
         self._lock_path = self.root / "locks" / f"{Path(name).stem}-mutations.lock"
+
+    def revision(self) -> tuple[int, int, int] | None:
+        try:
+            stat = self.path.stat()
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            raise ConfigError(f"could not inspect config file {self.path}: {exc}") from exc
+        return stat.st_ino, stat.st_mtime_ns, stat.st_size
 
     def read(self) -> dict[str, Any]:
         if not self.path.exists():

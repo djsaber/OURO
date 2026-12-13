@@ -25,7 +25,7 @@ from ouro.auth.driver_contracts import (
     RequestAuthMaterial,
 )
 from ouro.auth.store import FileCredentialStore
-from ouro.core.base import new_id
+from ouro.kernel.values import new_id
 
 NOW = datetime(2026, 9, 16, tzinfo=UTC)
 

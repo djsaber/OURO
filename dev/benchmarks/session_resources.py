@@ -3,165 +3,55 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import platform
 import statistics
 import tempfile
 import time
 import tracemalloc
-from collections import Counter
-from contextlib import contextmanager
+from io import BytesIO
 from pathlib import Path
-from unittest.mock import patch
 
-from ouro.core.resources import ResourceSource, SessionResourceReference
-from ouro.core.state import SessionRecord
-from ouro.resources import LocalResourceStore
-from ouro.sessions.backends.files.store import LocalSessionStore
-from ouro.sessions.backends.sqlite.store import SQLiteSessionStore
+from ouro.adapters.sqlite import SQLiteStore
+from ouro.kernel.session import SessionMeta, SessionUiMeta
 
 
-def resource_records(names: list[str], content: bytes) -> list[SessionResourceReference]:
-    if not names:
-        return []
-    digest = f"sha256:{hashlib.sha256(content).hexdigest()}"
-    return [
-        SessionResourceReference(
-            filename=name,
-            digest=digest,
-            media_type="application/octet-stream",
-            size=len(content),
-            source=ResourceSource(name=name),
+def experiment(root: Path, count: int, size: int, repeat: int) -> None:
+    with SQLiteStore(root) as store:
+        sid = store.ledger.create_session(SessionMeta(), SessionUiMeta()).meta.session_id
+        for index in range(count):
+            store.resources.put(sid, BytesIO(b"seed"), name=str(index), media_type="text/plain")
+        ref = store.resources.put(
+            sid, BytesIO(b"a" * size), name="selected", media_type="application/octet-stream"
         )
-        for name in names
-    ]
-
-
-def adapter(root, backend):
-    return LocalSessionStore(root) if backend == "files" else SQLiteSessionStore(root / "ouro.db")
-
-
-@contextmanager
-def file_reads():
-    counts = Counter()
-    original = Path.open
-
-    class Reader:
-        def __init__(self, stream):
-            self.stream = stream
-
-        def __getattr__(self, name):
-            return getattr(self.stream, name)
-
-        def __enter__(self):
-            self.stream.__enter__()
-            return self
-
-        def __exit__(self, *exc):
-            return self.stream.__exit__(*exc)
-
-        def read(self, size=-1):
-            data = self.stream.read(size)
-            return self._count(data)
-
-        def readline(self, size=-1):
-            return self._count(self.stream.readline(size))
-
-        def __iter__(self):
-            return self
-
-        def __next__(self):
-            return self._count(next(self.stream))
-
-        def _count(self, data):
-            counts["python_read_bytes"] += len(
-                data.encode("utf-8") if isinstance(data, str) else data
-            )
-            return data
-
-    def opened(path, *args, **kwargs):
-        counts["path_opens"] += 1
-        return Reader(original(path, *args, **kwargs))
-
-    with patch.object(Path, "open", opened):
-        yield counts
-
-
-def sample(store, blobs, session_id, resource_id, size):
-    with file_reads() as counts:
-        tracemalloc.start()
-        started = time.perf_counter()
-        try:
-            record = store.load_resource_reference(session_id, resource_id)
-            parts = blobs.read_ranges(session_id, record, ((0, 16), (size - 32, 32)))
-            assert parts == (b"x" * 16, b"x" * 32)
-            duration = time.perf_counter() - started
-            _, peak = tracemalloc.get_traced_memory()
-        finally:
-            tracemalloc.stop()
-    return {"seconds": duration, "python_peak_bytes": peak, **counts}
-
-
-def experiment(root, backend, old_count, size, repeat):
-    store = adapter(root, backend)
-    store.initialize()
-    session = SessionRecord()
-    content = b"x" * size
-    (selected,) = resource_records(["selected.bin"], content)
-    historical = resource_records([f"old-{index}.bin" for index in range(old_count)], b"history")
-
-    def contents():
-        yield selected, content
-        for record in historical:
-            yield record, b"history"
-
-    store.create_session_snapshot(
-        session, [], [selected, *historical], resource_contents=contents()
-    )
-    blobs = LocalResourceStore(root)
-    for mode in ("warm_adapter", "fresh_adapter"):
-        rows = [
-            sample(
-                store if mode == "warm_adapter" else adapter(root, backend),
-                blobs,
-                session.session_id,
-                selected.resource_id,
-                size,
-            )
-            for _ in range(repeat)
-        ]
+        rows = []
+        for _ in range(repeat):
+            tracemalloc.start()
+            try:
+                start = time.perf_counter()
+                with store.resources.open(sid, ref.resource_id) as stream:
+                    first = stream.read(24)
+                    stream.seek(-24, 2)
+                    last = stream.read(24)
+                elapsed = time.perf_counter() - start
+                peak = tracemalloc.get_traced_memory()[1]
+            finally:
+                tracemalloc.stop()
+            assert first == last == b"a" * 24
+            rows.append({"seconds": elapsed, "peak_bytes": peak})
         result = {
-            "backend": backend,
-            "cache": mode,
-            "old_resources": old_count,
+            "old_resources": count,
             "selected_bytes": size,
             "window_bytes": 48,
             "samples": rows,
             "median_seconds": statistics.median(row["seconds"] for row in rows),
-            "scope": "point metadata lookup and two windows; Python reads exclude SQLite engine IO",
         }
-        if backend == "sqlite":
-            with store._read_connection() as connection:
-                result["query_plan"] = connection.execute(
-                    "EXPLAIN QUERY PLAN SELECT payload FROM resource_references "
-                    "WHERE session_id = ? AND resource_id = ?",
-                    (session.session_id, selected.resource_id),
-                ).fetchall()
-                result["page_count"] = connection.execute("PRAGMA page_count").fetchone()[0]
-                result["freelist_count"] = connection.execute("PRAGMA freelist_count").fetchone()[0]
-            wal = root / "ouro.db-wal"
-            result["wal_bytes"] = wal.stat().st_size if wal.exists() else 0
-        files = [path for path in root.rglob("*") if path.is_file()]
-        result["actual_files"] = len(files)
-        result["logical_file_bytes"] = sum(path.stat().st_size for path in files)
         print(json.dumps(result), flush=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repeat", type=int, default=7)
-    parser.add_argument("--backend", choices=("files", "sqlite", "all"), default="all")
     parser.add_argument("--old-counts", type=int, nargs="+", default=[0, 1000, 10000])
     parser.add_argument(
         "--sizes", type=int, nargs="+", default=[4096, 4 * 1024 * 1024, 64 * 1024 * 1024]
@@ -181,13 +71,11 @@ def main():
         ),
         flush=True,
     )
-    backends = ("files", "sqlite") if args.backend == "all" else (args.backend,)
-    for backend in backends:
-        scenarios = {(count, args.sizes[0]) for count in args.old_counts}
-        scenarios.update((args.old_counts[0], size) for size in args.sizes)
-        for count, size in sorted(scenarios):
-            with tempfile.TemporaryDirectory(prefix="ouro-resource-bench-") as temporary:
-                experiment(Path(temporary), backend, count, size, args.repeat)
+    scenarios = {(count, args.sizes[0]) for count in args.old_counts}
+    scenarios.update((args.old_counts[0], size) for size in args.sizes)
+    for count, size in sorted(scenarios):
+        with tempfile.TemporaryDirectory(prefix="ouro-resource-bench-") as temporary:
+            experiment(Path(temporary), count, size, args.repeat)
 
 
 if __name__ == "__main__":

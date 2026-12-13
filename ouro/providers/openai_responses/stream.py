@@ -7,7 +7,6 @@ from collections.abc import AsyncGenerator, AsyncIterator
 from dataclasses import dataclass, field
 from typing import Any
 
-from ouro.core.provider import ProviderCompletion, ProviderStreamEvent, ToolCallDelta
 from ouro.providers.openai_responses.codec import (
     continuation_from_output,
     output_item,
@@ -15,6 +14,7 @@ from ouro.providers.openai_responses.codec import (
 )
 from ouro.providers.openai_responses.errors import OpenAIResponsesError
 from ouro.providers.openai_responses.items import OpenAIResponsesItemAccumulator
+from ouro.serialization.provider import ProviderCompletion, ProviderStreamEvent, ToolCallDelta
 
 _TEXT_LANES = {
     "response.output_text": ("message", "output_text", "content_index", "text"),

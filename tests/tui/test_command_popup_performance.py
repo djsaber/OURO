@@ -1,11 +1,9 @@
-from __future__ import annotations
-
 import pytest
 from rich.text import Text
 from textual.app import App
 
-from ouro.tui.commands import TuiCommand, TuiCommandArgument
-from ouro.tui.composer.popup import CommandPopup
+from ouro.tui.workspace.composer.catalog import TuiCommand, TuiCommandArgument
+from ouro.tui.workspace.composer.popup import CommandPopup
 from tests.tui.helpers import resize_terminal
 
 

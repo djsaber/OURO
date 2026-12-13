@@ -4,6 +4,59 @@ import sys
 import pytest
 
 
+def test_tui_first_frame_loads_only_terminal_code_and_the_standard_library():
+    subprocess.run(
+        [
+            sys.executable,
+            "-S",
+            "-c",
+            """
+import sys
+import ouro.tui.entry
+import ouro.tui.terminal.startup
+assert not {"textual", "pydantic", "httpx", "pygments", "ouro.tui.app"} & sys.modules.keys()
+for name in sys.modules:
+    if name.startswith("ouro."):
+        assert name in {
+            "ouro.tui", "ouro.tui.entry", "ouro.tui.terminal",
+            "ouro.tui.terminal.driver", "ouro.tui.terminal.startup",
+        }, name
+""",
+        ],
+        check=True,
+        timeout=30,
+    )
+
+
+def test_window_state_loads_without_terminal_or_widget_dependencies():
+    subprocess.run(
+        [
+            sys.executable,
+            "-S",
+            "-c",
+            "import sys, ouro.tui.runtime.state; "
+            "assert not {'textual','pydantic','httpx','pygments','ouro.tui.app',"
+            "'ouro.tui.terminal'} & sys.modules.keys()",
+        ],
+        check=True,
+        timeout=30,
+    )
+
+
+def test_composer_does_not_load_the_markdown_parser():
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys, ouro.tui.workspace.composer.input; "
+            "assert 'rich.markdown' not in sys.modules; "
+            "assert 'markdown_it' not in sys.modules",
+        ],
+        check=True,
+        timeout=30,
+    )
+
+
 def test_default_cli_paints_before_tui_without_loading_command_parser():
     subprocess.run(
         [
@@ -24,9 +77,9 @@ output = Terminal()
 sys.stdin = sys.stdout = output
 os.get_terminal_size = lambda _: os.terminal_size((80, 24))
 from ouro.cli.main import main
-from ouro.tui.startup import TerminalStartup
+from ouro.tui.terminal.startup import TerminalStartup
 assert 'textual' not in sys.modules
-assert 'ouro.core' not in sys.modules
+assert 'ouro.kernel' not in sys.modules
 assert 'argparse' not in sys.modules
 
 painted = False
@@ -64,7 +117,7 @@ assert output.getvalue().endswith('\\x1b[?25h')
     )
 
 
-@pytest.mark.parametrize("module", ["ouro.cli.main", "ouro.tui.state", "ouro.mcp.models"])
+@pytest.mark.parametrize("module", ["ouro.cli.main", "ouro.tui.runtime.status", "ouro.mcp.models"])
 def test_configuration_and_projection_imports_do_not_load_optional_runtimes(module):
     subprocess.run(
         [
@@ -81,7 +134,7 @@ def test_configuration_and_projection_imports_do_not_load_optional_runtimes(modu
     )
 
 
-def test_local_application_runs_without_the_tui(tmp_path):
+def test_engine_runs_without_the_tui(tmp_path):
     subprocess.run(
         [
             sys.executable,
@@ -92,12 +145,16 @@ import sys
 
 for name in ("ouro.tui", "textual", "rich"):
     sys.modules[name] = None
-from ouro.local_application import LocalApplication
+from pathlib import Path
+from ouro.bootstrap import build_engine
+from ouro.kernel.session import SessionMeta, SessionUiMeta, QueuedInput
 
 async def run():
-    async with LocalApplication.build(sys.argv[1]) as application:
-        result = await application.runtime.run("Hello")
-        assert result.run.status == "completed"
+    async with build_engine(Path(sys.argv[1])) as engine:
+        session = engine.sessions.create(SessionMeta(), SessionUiMeta())
+        await engine.sessions.enqueue(session.meta.session_id, QueuedInput({"text": "Hello"}))
+        assert (await engine.serve_one()).status == "completed"
+
 
 asyncio.run(run())
 """,
@@ -136,9 +193,11 @@ def test_tui_startup_does_not_load_unopened_configuration_editors():
             """
 import sys
 import ouro.tui.app
-for name in ("agents", "compaction", "mcp", "skills", "tools"):
-    assert "ouro.tui.features.configuration." + name not in sys.modules, name
-assert "ouro_upgrade.engine" not in sys.modules
+for name in (
+    "agent_forms", "settings_forms", "provider_auth", "endpoint_form", "provider_forms",
+    "plugin_schema",
+):
+    assert "ouro.tui.workflows." + name not in sys.modules, name
 """,
         ],
         check=True,
@@ -148,17 +207,15 @@ assert "ouro_upgrade.engine" not in sys.modules
     )
 
 
-@pytest.mark.parametrize(
-    "module", ["ouro.core.session_ports", "ouro.application.contracts.sessions"]
-)
+@pytest.mark.parametrize("module", ["ouro.kernel.ports.storage", "ouro.tui.runtime.models"])
 def test_session_contracts_do_not_load_storage_or_execution(module):
     subprocess.run(
         [
             sys.executable,
             "-c",
             f"import {module}; import sys; "
-            "assert not any(name.startswith('ouro.sessions') for name in sys.modules); "
-            "assert 'ouro.application.runtime.service' not in sys.modules; "
+            "assert not any(name.startswith('ouro.adapters.sqlite') for name in sys.modules); "
+            "assert 'ouro.app.execution.pipeline' not in sys.modules; "
             "assert 'sqlite3' not in sys.modules",
         ],
         check=True,

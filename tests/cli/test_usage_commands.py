@@ -5,30 +5,39 @@ from datetime import UTC, datetime
 
 import pytest
 
-from ouro.application.usage import UsageService
-from ouro.billing import LocalUsageLedger
+from ouro.adapters.sqlite import SQLiteStore
+from ouro.bootstrap import build_engine
 from ouro.cli.main import main
-from ouro.core.billing import ProviderUsageEntry, UsageFilter
-from ouro.core.errors import CompactionError
-from ouro.local_application import build_local_runtime
-from tests.application.test_billing_attribution import record
+from ouro.kernel.session import QueuedInput, SessionMeta, SessionUiMeta
+from ouro.kernel.usage import UsageEntry, UsageSelection
 
 
 def test_cli_can_filter_and_group_independent_plugin_usage(tmp_path, capsys):
-    ledger = LocalUsageLedger(tmp_path)
-    ledger.initialize()
-    ledger.record(
-        ProviderUsageEntry(
-            entry_id="plugin_request",
-            provider_id="faux",
-            model_id="faux",
-            plugin_id="dev.ouro.review",
-            purpose="plugin",
-            request_id="request",
-            input_tokens=7,
+    with SQLiteStore(tmp_path) as store:
+        store.usage.record_usage(
+            UsageEntry(
+                "request",
+                "faux",
+                "faux",
+                7,
+                0,
+                purpose="plugin",
+                owner_id="dev.ouro.review",
+            )
         )
-    )
-    record(UsageService(ledger), "run_request", "usage_based", 0.1)
+        store.usage.record_usage(
+            UsageEntry(
+                "run_request",
+                "faux",
+                "faux",
+                5,
+                2,
+                "session",
+                "run",
+                "session",
+                cost_microusd=100000,
+            )
+        )
     args = ["--home", str(tmp_path), "--plugin", "dev.ouro.review", "--purpose", "plugin", "--json"]
     assert main(["usage", "summary", "--group-by", "plugin", *args]) == 0
     summary = json.loads(capsys.readouterr().out)
@@ -47,11 +56,22 @@ def test_cli_can_filter_and_group_independent_plugin_usage(tmp_path, capsys):
     ],
 )
 def test_cli_unknown_cost_count_and_recorded_billing_modes(tmp_path, capsys, costs, expected):
-    ledger = LocalUsageLedger(tmp_path)
-    ledger.initialize()
-    service = UsageService(ledger)
-    for index, cost in enumerate(costs):
-        record(service, str(index), "subscription" if cost is None else "usage_based", cost)
+    with SQLiteStore(tmp_path) as store:
+        for index, cost in enumerate(costs):
+            store.usage.record_usage(
+                UsageEntry(
+                    str(index),
+                    "provider",
+                    "model",
+                    10,
+                    4,
+                    "session",
+                    "run",
+                    "session",
+                    billing_mode="subscription" if cost is None else "usage_based",
+                    cost_microusd=round(cost * 1_000_000) if cost is not None else None,
+                )
+            )
     args = ["--home", str(tmp_path)]
     assert main(["usage", "summary", *args]) == 0
     text = capsys.readouterr().out
@@ -66,86 +86,87 @@ def test_cli_unknown_cost_count_and_recorded_billing_modes(tmp_path, capsys, cos
     assert "billing_mode=" in capsys.readouterr().out
 
 
-@pytest.mark.asyncio
-async def test_default_runtime_records_provider_usage_not_context_estimates(tmp_path) -> None:
-    runtime = build_local_runtime(tmp_path)
-    result = await runtime.run("A very long prompt. " * 2_000)
+async def test_default_runtime_records_provider_usage_not_context_estimates(tmp_path, capsys):
+    workspace = str(tmp_path.resolve())
+    async with build_engine(tmp_path) as engine:
+        session = await engine.sessions.create_with_input(
+            SessionMeta(workspace=workspace),
+            SessionUiMeta(),
+            QueuedInput({"text": "A very long prompt. " * 2000}),
+        )
+        run = await engine.serve_one()
+        assert run.status == "completed"
+        assert engine.agents.usage.query_run_usage(run.run_id).input_tokens == 1
+    assert main(["usage", "list", "--home", str(tmp_path), "--json"]) == 0
+    (entry,) = json.loads(capsys.readouterr().out)["entries"]
+    assert (entry["input_tokens"], entry["output_tokens"]) == (1, 4)
+    assert entry["metadata"]["token_source"] == "provider_response"
+    assert entry["session_id"] == session.meta.session_id
+    assert entry["workspace"] == workspace
 
-    ledger = LocalUsageLedger(tmp_path)
-    entries = ledger.list_entries(UsageFilter()).entries
-    assert result.usage["input_tokens"] == 1
-    assert len(entries) == 1
-    assert entries[0].input_tokens == 1
-    assert entries[0].output_tokens == 4
-    assert entries[0].metadata["token_source"] == "provider_response"
-    assert entries[0].session_id == result.session.session_id
-    assert entries[0].workspace == result.session.workspace == runtime.default_workspace
-    await runtime.close()
 
-
-@pytest.mark.asyncio
-async def test_failed_compaction_still_records_billable_provider_usage(tmp_path) -> None:
-    runtime = build_local_runtime(tmp_path)
-    first = await runtime.run("first turn")
-    await runtime.run("second turn", session_id=first.session.session_id)
-
-    with pytest.raises(CompactionError):
-        await runtime.compact(session_id=first.session.session_id)
-
-    entries = LocalUsageLedger(tmp_path).list_entries(UsageFilter()).entries
-    assert [entry.purpose for entry in entries] == ["compaction", "agent", "agent"]
-    assert entries[0].input_tokens == 1
-    await runtime.close()
+async def test_failed_compaction_still_records_billable_provider_usage(tmp_path):
+    async with build_engine(tmp_path) as engine:
+        session = await engine.sessions.create_with_input(
+            SessionMeta(), SessionUiMeta(), QueuedInput({"text": "first turn"})
+        )
+        sid = session.meta.session_id
+        await engine.serve_one()
+        await engine.sessions.enqueue(sid, QueuedInput({"text": "second turn"}))
+        await engine.serve_one()
+        run, record = await engine.runs.compact(sid)
+        assert run.termination_reason == "failed" and record is None
+        assert "non-empty <summary>" in run.error
+        report = engine.agents.usage.list_entries(UsageSelection(), 10, None)
+        assert [item.entry.purpose for item in report.rows] == ["compaction", "agent", "agent"]
+        assert report.rows[0].entry.input_tokens == 1
+        assert report.rows[0].entry.run_kind == "compaction"
+        inspected = engine.inspect_context(sid)
+        assert inspected["context_status"]["provider_reported_input_tokens"] == 1
+        assert inspected["provider_context"]["messages"][-1]["role"] == "user"
 
 
 async def test_runtime_workspace_attribution_is_independent_of_session_state(tmp_path):
-    first_workspace, second_workspace = tmp_path / "first", tmp_path / "second"
-    first_workspace.mkdir()
-    second_workspace.mkdir()
-    runtime = build_local_runtime(tmp_path / "home")
-    try:
-        first = await runtime.run("first workspace", workspace=first_workspace)
-        await runtime.run("second workspace", workspace=second_workspace)
-        with runtime.store.session_mutation(first.session.session_id):
-            session = runtime.store.load_session_record(first.session.session_id)
-            runtime.store.save_session(
-                session.model_copy(update={"workspace": str(second_workspace.resolve())})
+    first, second = (str((tmp_path / name).resolve()) for name in ("first", "second"))
+    async with build_engine(tmp_path / "home") as engine:
+        sessions = []
+        for workspace in (first, second):
+            session = await engine.sessions.create_with_input(
+                SessionMeta(workspace=workspace),
+                SessionUiMeta(),
+                QueuedInput({"text": "workspace context"}),
             )
-        service = UsageService(LocalUsageLedger(tmp_path / "home"))
-        summary = service.summarize(group_by=("workspace",))
-        assert {group.key[0]: group.totals.request_count for group in summary.groups} == {
-            str(first_workspace.resolve()): 1,
-            str(second_workspace.resolve()): 1,
-        }
+            await engine.serve_one()
+            sessions.append(session)
+        engine.sessions.update_meta(sessions[0].meta.session_id, {"workspace": second})
+        usage = engine.agents.usage
+        assert {
+            key[0]: row.requests
+            for key, row in usage.summarize(UsageSelection(), ("workspace",)).groups.items()
+        } == {first: 1, second: 1}
         assert (
-            service.summarize(
-                UsageFilter(workspaces={str(first_workspace.resolve())})
-            ).totals.request_count
+            usage.summarize(UsageSelection(matches={"workspace": (first,)}), ()).totals.requests
             == 1
         )
-    finally:
-        await runtime.close()
 
 
 def test_usage_cli_filters_modifies_and_resets_entries(tmp_path, capsys) -> None:
-    ledger = LocalUsageLedger(tmp_path)
-    ledger.initialize()
-    entry = ProviderUsageEntry(
-        entry_id="use_cli",
-        occurred_at=datetime(2026, 7, 15, 8, tzinfo=UTC),
-        provider_id="provider-a",
-        endpoint_id="endpoint-a",
-        model_id="model-a",
-        session_id="ses_a",
-        run_id="run_a",
-        run_kind="agent",
-        purpose="agent",
-        request_id="request-a",
-        input_tokens=10,
-        output_tokens=5,
-        metadata={"token_source": "provider_response"},
-    )
-    ledger.record(entry)
+    with SQLiteStore(tmp_path) as store:
+        store.usage.record_usage(
+            UsageEntry(
+                "request-a",
+                "provider-a",
+                "model-a",
+                10,
+                5,
+                "ses_a",
+                "run_a",
+                "ses_a",
+                endpoint_id="endpoint-a",
+                occurred_at=datetime(2026, 7, 15, 8, tzinfo=UTC),
+            )
+        )
+        (item,) = store.usage.list_entries(UsageSelection(), 1, None).rows
 
     assert (
         main(
@@ -176,7 +197,7 @@ def test_usage_cli_filters_modifies_and_resets_entries(tmp_path, capsys) -> None
             [
                 "usage",
                 "modify",
-                "use_cli",
+                item.entry_id,
                 "--home",
                 str(tmp_path),
                 "--input-tokens",
@@ -211,26 +232,31 @@ def test_usage_cli_filters_modifies_and_resets_entries(tmp_path, capsys) -> None
     )
     reset = json.loads(capsys.readouterr().out)
     assert reset["affected_count"] == 1
-    assert LocalUsageLedger(tmp_path).list_entries(UsageFilter()).entries == ()
+    with SQLiteStore(tmp_path) as store:
+        assert store.usage.list_entries(UsageSelection(), 1, None).rows == ()
+        assert store.usage.query_run_usage("run_a").input_tokens == 10
+        billed = store.usage.audit(10, None).rows[1].entry
+        assert billed is not None and billed.entry.input_tokens == 12
 
 
 def test_cli_combines_workspace_filters_groups_and_page_cursors(tmp_path, capsys):
     workspace = str((tmp_path / "project").resolve())
-    service = UsageService(LocalUsageLedger(tmp_path))
-    from ouro.core.provider import ModelMetadata, Usage
-    from ouro.core.state import RunRecord
-
-    for index in range(3):
-        service.record_provider_usage(
-            run=RunRecord(session_id="session", run_id="run"),
-            model=ModelMetadata(
-                provider_id="provider", model_id="model", billing_mode="usage_based"
-            ),
-            usage=Usage(input_tokens=5, output_tokens=2),
-            request_id=str(index),
-            purpose="agent",
-            workspace=workspace,
-        )
+    with SQLiteStore(tmp_path) as store:
+        for index in range(3):
+            store.usage.record_usage(
+                UsageEntry(
+                    str(index),
+                    "provider",
+                    "model",
+                    5,
+                    2,
+                    "session",
+                    "run",
+                    "session",
+                    workspace=workspace,
+                    billing_mode="usage_based",
+                )
+            )
     args = ["--home", str(tmp_path), "--json"]
     filters = ["--workspace", workspace, "--provider", "provider", "--billing-mode", "usage_based"]
     assert (
@@ -276,3 +302,75 @@ def test_cli_combines_workspace_filters_groups_and_page_cursors(tmp_path, capsys
     audit = json.loads(capsys.readouterr().out)
     assert main(["usage", "audit", *args, "--before", str(audit["next_cursor"])]) == 0
     assert len(json.loads(capsys.readouterr().out)["events"]) == 1
+
+
+def test_interactive_usage_corrections_preserve_audit_and_require_confirmation(
+    tmp_path, capsys, monkeypatch
+):
+    def usage(*args, ok=True):
+        code = main(["usage", *args, "--home", str(tmp_path)])
+        captured = capsys.readouterr()
+        assert (code == 0) is ok, captured
+        return captured.out + captured.err
+
+    assert "No usage ledger events" in usage("audit")
+    assert "No provider usage entries" in usage("list")
+    with SQLiteStore(tmp_path) as store:
+        for index in range(2):
+            store.usage.record_usage(
+                UsageEntry(
+                    f"r{index}",
+                    "demo",
+                    "local",
+                    3,
+                    1,
+                    "sid",
+                    "rid",
+                    "sid",
+                    occurred_at=datetime(2026, 6, 2, index, tzinfo=UTC),
+                )
+            )
+    report = usage(
+        "summary", "--group-by", "model", "--since", "2026-06-02T00:00:00Z", "--until", " "
+    )
+    assert "model=local: 2 requests, 8 tokens" in report
+    first = usage("list", "--limit", "1")
+    assert "Showing 1 of 2" in first and "demo/local in=3 out=1" in first
+    cursor = first.split("Next cursor: ")[1].strip()
+    identity = json.loads(cursor)["entry_id"]
+    second = usage("list", "--before", cursor)
+    assert identity not in second and "Next cursor" not in second
+    assert json.loads(usage("show", identity))["entry_id"] == identity
+    assert json.loads(usage("show", identity, "--json"))["entry"]["revision"] == 1
+    assert "finite" in usage(
+        "modify", identity, "--note", "bad", "--estimated-cost", "nan", ok=False
+    )
+    assert "revision 2" in usage("modify", identity, "--note", "invoice", "--estimated-cost", "0.5")
+    assert "not found" in usage("show", "unknown", ok=False)
+    assert "not found" in usage(
+        "modify", "unknown", "--note", "test", "--input-tokens", "3", ok=False
+    )
+    assert "--force" in usage("reset", "--note", "monthly", "--json", ok=False)
+    replies = iter(["no", "yes"])
+    monkeypatch.setattr("builtins.input", lambda _: next(replies))
+    assert "Cancelled" in usage("reset", "--note", "monthly")
+    assert "Requests: 2" in usage("summary")
+    assert "2 entries, 8 tokens" in usage("reset", "--note", "monthly")
+    assert "No provider usage entries" in usage("list")
+    page = usage("audit", "--limit", "1")
+    assert "monthly" in page and "Next cursor" in page
+    assert "invoice" in usage("audit", "--before", page.split("Next cursor: ")[1].strip())
+
+
+@pytest.mark.parametrize(
+    "args, reason",
+    [
+        (["--before", "[]"], "invalid usage page cursor"),
+        (["--before", '{"entry_id":"a"}'], "requires an occurrence time"),
+        (["--since", "invalid"], "invalid ISO usage date"),
+    ],
+)
+def test_usage_list_reports_invalid_filters(tmp_path, capsys, args, reason):
+    assert main(["usage", "list", "--home", str(tmp_path), *args]) != 0
+    captured = capsys.readouterr()
+    assert reason in captured.out + captured.err

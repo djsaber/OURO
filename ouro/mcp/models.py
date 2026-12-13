@@ -7,9 +7,9 @@ from urllib.parse import urlsplit
 
 from pydantic import Field, field_validator, model_validator
 
-from ouro.core.base import Metadata, MetadataField, OuroModel
-from ouro.core.content import ToolContent
-from ouro.core.tools import PermissionMode, ToolEffect
+from ouro.kernel.permissions import PermissionMode
+from ouro.kernel.tool import ToolEffect
+from ouro.serialization import Metadata, MetadataField, OuroModel, WireToolContent
 
 MCPTransport = Literal["stdio", "http", "sse"]
 MCPServerStatus = Literal[
@@ -194,6 +194,6 @@ class MCPRemoteTool(OuroModel):
 
 class MCPRemoteToolResult(OuroModel):
     is_error: bool = False
-    content: ToolContent = ""
+    content: WireToolContent = ""
     structured: dict[str, Any] = Field(default_factory=dict)
     metadata: Metadata = MetadataField

@@ -1,0 +1,8 @@
+[project]
+name = "agent_context"
+version = "1.0.0"
+description = "Adds hierarchical AGENTS.md instructions and runtime facts to the system prompt."
+authors = [{ name = "ouro" }]
+
+[tool.ouro]
+display-name = "Agent Context"

@@ -10,15 +10,16 @@ import platform
 import tracemalloc
 from time import perf_counter
 
-from ouro.core.context import ContextBuilder
-from ouro.core.messages import ImageContent, MessageRecord
+from ouro.kernel.message import MessageRecord
+from ouro.kernel.provider_input import provider_message
 from ouro.providers.anthropic_messages.codec import messages_to_anthropic_messages
 from ouro.providers.openai_chat_completions.codec import messages_to_chat_completions
 from ouro.providers.openai_responses.codec import responses_input
+from ouro.serialization.messages import ModelMessage
+from ouro.serialization.provider import ProviderContext
 
 
-def encode(view, codec):
-    context = view.provider_context
+def encode(context, codec):
     common = {
         "system_prompt": context.system_prompt,
         "provider_id": "benchmark",
@@ -35,24 +36,24 @@ def encode(view, codec):
 
 
 def experiment(count, media_bytes, repeat):
-    messages = [
-        MessageRecord.text(
-            session_id="synthetic",
-            role="user" if index % 2 == 0 else "assistant",
-            text=f"message {index}: " + "x" * (40 * 1024),
-        )
-        for index in range(count)
-    ]
-    if media_bytes:
-        messages[0].content.append(
-            ImageContent(
-                media_type="image/jpeg",
-                uri="data:image/jpeg;base64," + base64.b64encode(b"x" * media_bytes).decode(),
+    messages = []
+    for index in range(count):
+        content = [{"type": "text", "text": f"message {index}: " + "x" * (40 * 1024)}]
+        if index == 0 and media_bytes:
+            content.append(
+                {
+                    "type": "image",
+                    "media_type": "image/jpeg",
+                    "uri": "data:image/jpeg;base64,"
+                    + base64.b64encode(b"x" * media_bytes).decode(),
+                }
             )
-        )
+        messages.append(MessageRecord("user" if index % 2 == 0 else "assistant", content))
 
     def build():
-        return ContextBuilder().build(messages=messages, source_messages=messages, tools=[])
+        return ProviderContext(
+            messages=[ModelMessage.model_validate(provider_message(m)) for m in messages]
+        )
 
     for index in range(repeat):
         gc.collect()
@@ -111,7 +112,7 @@ def main():
             {
                 "python": platform.python_version(),
                 "platform": platform.platform(),
-                "scope": "fresh builder; real codecs plus JSON UTF-8; no storage/network",
+                "scope": "provider projection and codec JSON encoding in memory",
                 "memory": "separate Python allocation peak; not RSS; input construction excluded",
             }
         ),

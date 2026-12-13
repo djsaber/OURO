@@ -10,11 +10,9 @@ from textual.app import App
 from textual.drivers.headless_driver import HeadlessDriver
 from textual.widgets import Static
 
+from ouro.server.client import EngineClient
 from ouro.tui.app import OuroTuiApp
-from ouro.tui.startup import TerminalStartup
-from ouro.tui.startup_driver import startup_driver
-from ouro.tui.startup_screen import StartupScreen
-from tests.tui.helpers import two_route_application
+from ouro.tui.terminal.startup import TerminalStartup, startup_driver, startup_screen_class
 
 
 def test_redirected_startup_does_not_emit_terminal_controls(monkeypatch):
@@ -82,7 +80,8 @@ async def test_terminal_handoff_preserves_first_frame_but_resume_enters_alternat
 
 async def test_startup_animation_stops_on_failure_and_unmount():
     app = App()
-    screen = StartupScreen()
+    startup_screen = startup_screen_class()
+    screen = startup_screen()
     async with app.run_test(size=(40, 12)) as pilot:
         await app.push_screen(screen)
         await pilot.pause()
@@ -95,20 +94,33 @@ async def test_startup_animation_stops_on_failure_and_unmount():
 
 @pytest.mark.parametrize("key", ["ctrl+c", "ctrl+q"])
 async def test_startup_exit_keeps_feedback_visible_until_owned_construction_settles(
-    tmp_path, monkeypatch, key
+    tmp_path, window_client, monkeypatch, key
 ):
-    application = two_route_application(tmp_path)
-    entered, release = Event(), Event()
-    cancelled = asyncio.Event()
+    entered, release, cancelled = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    client = await window_client(tmp_path)
 
-    def build(*_, **__):
+    closed = asyncio.Event()
+    close = client.close
+
+    def close_client():
+        close()
+        closed.set()
+
+    monkeypatch.setattr(client, "close", close_client)
+
+    async def connect(*_, **__):
         entered.set()
-        assert release.wait(10)
-        return application
+        try:
+            await release.wait()
+        except asyncio.CancelledError:
+            await release.wait()
+            client.close()
+            raise
+        return client
 
-    monkeypatch.setattr("ouro.tui.controller.LocalApplication.build", build)
+    monkeypatch.setattr(EngineClient, "connect", connect)
     app = OuroTuiApp(home=tmp_path)
-    start = app._controller.start
+    start = app.client.start
 
     async def starting():
         try:
@@ -116,25 +128,25 @@ async def test_startup_exit_keeps_feedback_visible_until_owned_construction_sett
         finally:
             cancelled.set()
 
-    monkeypatch.setattr(app._controller, "start", starting)
+    monkeypatch.setattr(app.client, "start", starting)
     async with app.run_test(size=(80, 24)):
         try:
-            assert await asyncio.to_thread(entered.wait, 5)
+            await asyncio.wait_for(entered.wait(), 5)
             with app.batch_update():
                 app.post_message(events.Key(key, None))
                 async with asyncio.timeout(5):
-                    while not app._host_closing:
+                    while not app.state.closing:
                         await asyncio.sleep(0.01)
-                assert isinstance(app.screen, StartupScreen)
-                assert app._startup_screen._message.render().plain == "Exiting…"
-                assert not app._exit
-                assert not application._closed
+                assert isinstance(app.screen, startup_screen_class())
+                assert app.screen.query_one("#startup-message", Static).render().plain == "Exiting…"
+                assert app.return_value is None
+                assert not closed.is_set()
                 release.set()
                 await asyncio.wait_for(cancelled.wait(), 5)
                 async with asyncio.timeout(5):
-                    while not app._exit:
+                    while app.return_value is None:
                         await asyncio.sleep(0.01)
         finally:
             release.set()
-    assert application._closed
+    assert closed.is_set()
     assert app.return_value == 0

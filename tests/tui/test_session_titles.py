@@ -1,129 +1,136 @@
-from __future__ import annotations
-
+import base64
 from unittest.mock import Mock
 
 import pytest
 
-from ouro.core.base import new_id
+from ouro.kernel.values import new_id
 from ouro.tui.app import OuroTuiApp
-from ouro.tui.controller import TuiController
-from ouro.tui.widgets.brand import BrandHeader
-from tests.application.test_attachments import PNG
+from ouro.tui.runtime.client import HostClient
+from ouro.tui.ui.widgets import BrandHeader
 from tests.tui.app.providers import BlockingStreamProvider
 from tests.tui.helpers import release_on_exit, run_ready_app, wait_for_events, wait_until
-from tests.tui.test_history_commands import application_at
-from tests.tui.test_tasks import streaming_application
+
+PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII="
+)
 
 
-@pytest.mark.parametrize("backend", ["files", "sqlite"])
 @pytest.mark.parametrize("source", ["upload", "reference", "removed"])
-async def test_first_text_titles_prepared_and_new_sessions(tmp_path, backend, source):
-    application = application_at(tmp_path / "home", backend=backend)
-    controller = TuiController(lambda _event: None, lambda _status: None, application=application)
+async def test_first_text_titles_prepared_and_new_sessions(tmp_path, window_client, source):
+    client = await window_client(tmp_path, configured=True)
+    host = HostClient(lambda _status: None, client=client)
     path = tmp_path / "picture.png"
     path.write_bytes(PNG)
-    await controller.start()
+    await host.start()
     try:
         identity = new_id("ses")
         if source == "reference":
-            attachments = await controller.reference_files((path,))
+            attachments = await host.config.reference_files((path,))
         else:
-            attachments = await controller.import_attachments(
+            attachments = await host.sessions.import_attachments(
                 (path,), target_id=identity, welcome_draft=True, on_error=pytest.fail
             )
             if source == "removed":
                 attachments = ()
-                await controller.release_input_resources(identity, ())
-        assert controller.session_id is None
-        assert application.runtime.store.list_sessions() == []
-        first = await controller.submit(
+                await host.sessions.release_input_resources(identity, ())
+        assert host.selection.session_id is None
+        assert await client.request("GET", "/v1/sessions") == []
+        first = await host.submit(
             "  Describe\n this picture  ", attachments=attachments, new_session_id=identity
         )
         assert first.run.status == "completed"
-        assert first.session.session_id == identity
-        assert first.session.title == "Describe this picture"
-        assert first.session.title_source == "fallback"
-        second = await controller.submit("Another subject")
-        assert second.session.title == "Describe this picture"
-        stored = application.runtime.store.load_session_record(first.session.session_id)
-        entry = application.runtime.sessions.catalog().entries[0]
-        assert stored.title == entry.title == first.session.title
-        assert stored.title_source == entry.title_source == "fallback"
+        assert first.run.session_id == identity
+        initial = await host.sessions.session_view(identity)
+        assert initial.title == "Describe this picture"
+        assert initial.title_source == "fallback"
+        second = await host.submit("Another subject")
+        current = await host.sessions.session_view(second.run.session_id)
+        assert current.title == "Describe this picture"
+        stored = await client.request("GET", "/v1/sessions/" + identity)
+        [entry] = await client.request("GET", "/v1/sessions")
+        assert stored["ui"]["title"] == entry["title"] == initial.title
+        assert stored["ui"]["title_source"] == entry["ui"]["title_source"] == "fallback"
     finally:
-        await controller.close()
-        await application.close()
+        await host.close()
 
 
-@pytest.mark.parametrize("backend", ["files", "sqlite"])
-async def test_visible_title_tracks_commits_while_model_is_running(tmp_path, backend, monkeypatch):
+async def test_visible_title_tracks_commits_while_model_is_running(
+    tmp_path, window_client, monkeypatch
+):
     provider = BlockingStreamProvider()
-    application = streaming_application(tmp_path, provider, backend=backend)
-    app = OuroTuiApp(application=application)
+    client = await window_client(tmp_path, configured=True, wire=provider)
+    app = OuroTuiApp(client=client)
     async with run_ready_app(app) as pilot, release_on_exit(provider.release):
-        session = application.runtime.sessions.create().session
-        await app._open_session(session.session_id)
+        session = await client.request("POST", "/v1/sessions")
+        sid = session["meta"]["session_id"]
+        await app.workspace.sessions.open_session(sid)
         header = app.query_one(BrandHeader)
         assert header._session_title == "New conversation"
         update_header = Mock(wraps=header.set_context)
         monkeypatch.setattr(header, "set_context", update_header)
-        projection = app._projection
-        subscription = app._observation_subscription
-        handle = await application.supervisor.submit(
-            "First meaningful input", session_id=session.session_id
+        subscription = app.state.session.observation
+        await client.request(
+            "POST", f"/v1/sessions/{sid}/inputs", payload={"text": "First meaningful input"}
         )
         try:
             await wait_for_events(
                 provider.first_chunk_sent, pilot=pilot, description="model stream blocked"
             )
             await wait_until(
-                lambda: header._session_title == app._active_title == "First meaningful input",
+                lambda: (
+                    header._session_title == app.state.session.title == "First meaningful input"
+                ),
                 pilot,
                 description="live session title",
             )
             assert not provider.release.is_set()
-            assert app._projection is projection
-            assert app._observation_subscription is subscription
+            assert app.state.session.projection.session_id == sid
+            assert app.state.session.observation is subscription
         finally:
             provider.release.set()
-            await application.supervisor.wait(handle)
         await wait_until(
-            lambda: app._projection.activity.status == "completed",
+            lambda: app.state.session.projection.activity.status == "completed",
             pilot,
             description="completed model stream",
         )
         assert update_header.call_count == 1
-        application.runtime.sessions.rename(session.session_id, "Renamed after completion")
+        projection = app.state.session.projection
+        await client.request(
+            "PATCH", f"/v1/sessions/{sid}/ui", title="Renamed after completion", title_source="user"
+        )
         await wait_until(
-            lambda: header._session_title == app._active_title == "Renamed after completion",
+            lambda: header._session_title == app.state.session.title == "Renamed after completion",
             pilot,
             description="metadata-only title update",
         )
-        assert app._projection is projection
-        assert app._observation_subscription is subscription
+        assert app.state.session.projection is projection
+        assert app.state.session.observation is subscription
         assert update_header.call_count == 2
 
 
-@pytest.mark.parametrize("backend", ["files", "sqlite"])
-async def test_attachment_only_session_keeps_placeholder_until_text_arrives(tmp_path, backend):
-    application = application_at(tmp_path / "home", backend=backend)
-    controller = TuiController(lambda _event: None, lambda _status: None, application=application)
+async def test_attachment_only_session_keeps_placeholder_until_text_arrives(
+    tmp_path, window_client
+):
+    client = await window_client(tmp_path, configured=True)
+    host = HostClient(lambda _status: None, client=client)
     path = tmp_path / "picture.png"
     path.write_bytes(PNG)
-    await controller.start()
+    await host.start()
     try:
         identity = new_id("ses")
-        attachments = await controller.import_attachments(
+        attachments = await host.sessions.import_attachments(
             (path,), target_id=identity, welcome_draft=True, on_error=pytest.fail
         )
-        assert application.runtime.store.list_sessions() == []
-        first = await controller.submit("", attachments=attachments, new_session_id=identity)
+        assert await client.request("GET", "/v1/sessions") == []
+        first = await host.submit("", attachments=attachments, new_session_id=identity)
         assert first.run.status == "completed"
-        assert first.session.session_id == identity
-        assert first.session.title == "New conversation"
-        assert first.session.title_source == "placeholder"
-        second = await controller.submit("Describe the picture")
-        assert second.session.title == "Describe the picture"
-        assert second.session.title_source == "fallback"
+        assert first.run.session_id == identity
+        initial = await host.sessions.session_view(identity)
+        assert initial.title == "New conversation"
+        assert initial.title_source == "placeholder"
+        second = await host.submit("Describe the picture")
+        current = await host.sessions.session_view(second.run.session_id)
+        assert current.title == "Describe the picture"
+        assert current.title_source == "fallback"
     finally:
-        await controller.close()
-        await application.close()
+        await host.close()

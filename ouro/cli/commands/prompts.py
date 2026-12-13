@@ -1,0 +1,87 @@
+"""CLI adapter for persistent personal prompt configuration."""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+from ouro.bootstrap import build_configuration
+from ouro.cli.io import error_exit_code, print_json
+from ouro.config.prompts import PromptDraft
+from ouro.config.views import SystemPromptConfigView
+from ouro.kernel.errors import ConfigError, OuroError
+
+
+def run_prompt_command(args: argparse.Namespace) -> int:
+    try:
+        view = _execute(args)
+    except (OuroError, OSError, ValueError) as exc:
+        if args.json:
+            print_json({"status": "error", "error": str(exc)})
+        else:
+            print(str(exc), file=sys.stderr)
+        return error_exit_code(exc) if isinstance(exc, OuroError) else 2
+    if args.json:
+        print_json({"status": "ok", **view.model_dump(mode="json")})
+    else:
+        print(f"Config: {view.config_path} (revision {view.config.revision})")
+        for kind in ("replacement", "addition"):
+            entries = view.config.replacements if kind == "replacement" else view.config.additions
+            print(f"{kind.title()} prompts:")
+            for position, entry in enumerate(entries, 1):
+                state = "enabled" if entry.enabled else "disabled"
+                label = entry.description.strip() or " ".join(entry.text.split())[:80]
+                print(f"  {position}. [{state}] {label}")
+            if not entries:
+                print("  (none)")
+        if view.config.system_prompt is None:
+            print("Using the default base system prompt.")
+        if view.change is not None:
+            print("Saved. Applies to the next model request; the current response is unchanged.")
+    return 0
+
+
+def _execute(args: argparse.Namespace) -> SystemPromptConfigView:
+    facade = build_configuration(args.home)
+    view = facade.execution.system_prompt()
+    action = args.prompt_command or "list"
+    if action == "list":
+        return view
+    revision = args.expected_revision
+    if revision is None:
+        revision = view.config.revision
+    current = None
+    if action != "add":
+        entries = view.config.entries(args.kind)
+        if not 1 <= args.number <= len(entries):
+            raise ConfigError(f"prompt number must be between 1 and {len(entries)}")
+        current = entries[args.number - 1]
+    if action in {"add", "edit"}:
+        values = current.model_dump(exclude={"id"}) if current is not None else {}
+        if args.description is not None:
+            values["description"] = args.description
+        if args.text is not None:
+            values["text"] = args.text
+        elif args.file is not None:
+            values["text"] = Path(args.file).read_text(encoding="utf-8-sig")
+        if args.enabled is not None:
+            values["enabled"] = args.enabled
+        return facade.execution.save_prompt(
+            args.kind,
+            PromptDraft.model_validate(values),
+            entry_id=current.id if current is not None else None,
+            expected_revision=revision,
+        )
+    assert current is not None
+    if action == "remove":
+        return facade.execution.remove_prompt(args.kind, current.id, expected_revision=revision)
+    if action in {"enable", "disable"}:
+        return facade.execution.set_prompt_enabled(
+            args.kind, current.id, action == "enable", expected_revision=revision
+        )
+    if action == "move":
+        return facade.execution.move_prompt(
+            args.kind, current.id, args.position, expected_revision=revision
+        )
+    raise AssertionError(f"unknown prompt command: {action}")

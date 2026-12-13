@@ -22,9 +22,10 @@ from ouro.config.provider_models import (
     validate_reasoning_protocol_compatibility,
     validate_system_prompt_message_role,
 )
-from ouro.core.base import OuroModel, new_id
-from ouro.core.errors import ConfigError
-from ouro.core.provider import ProviderRetryPolicy
+from ouro.kernel.errors import ConfigError
+from ouro.kernel.request_context import ProviderRetryPolicy
+from ouro.kernel.values import new_id
+from ouro.serialization import OuroModel
 
 
 class ProviderTemplate(OuroModel):

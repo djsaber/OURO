@@ -7,8 +7,8 @@ from pydantic import Field
 
 from ouro.config.file import JsonConfigFile
 from ouro.config.sections import optional_section, update_options
-from ouro.core.base import OuroModel
-from ouro.core.tool_batches import ToolExecutionMode
+from ouro.kernel.tool import ToolExecutionMode
+from ouro.serialization import OuroModel
 
 
 class ToolExecutionConfig(OuroModel):

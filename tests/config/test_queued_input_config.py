@@ -3,7 +3,7 @@ import json
 import pytest
 
 from ouro.config import QueuedInputConfigManager
-from ouro.core.errors import ConfigError
+from ouro.kernel.errors import ConfigError
 
 
 def test_queued_input_config_defaults_and_persists_consumption_mode(tmp_path) -> None:

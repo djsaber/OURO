@@ -7,13 +7,14 @@ import pytest
 
 from ouro.config.provider_headers import parse_provider_headers
 from ouro.config.provider_models import ProviderRuntimeOptions
-from ouro.core.errors import ConfigError
-from ouro.core.messages import ModelMessage
-from ouro.core.provider import ModelMetadata, ProviderRetryPolicy
-from ouro.core.request_context import ProviderRequestContext
+from ouro.kernel.errors import ConfigError
+from ouro.kernel.request_context import ProviderRequestContext, ProviderRetryPolicy
 from ouro.providers.factory import build_runtime_adapter
 from ouro.providers.headers import ProviderHeaderResolver
+from ouro.providers.http_provider import HTTPConnection
 from ouro.providers.http_transport import HttpxProviderHTTPTransport
+from ouro.serialization.messages import ModelMessage
+from ouro.serialization.provider import ModelMetadata
 from tests.providers.test_request_authentication import PROVIDERS, response
 
 
@@ -37,11 +38,16 @@ async def test_registered_context_fields_use_actual_route_and_explicit_call_fact
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
         provider = provider_class(
-            base_url="https://model.test",
-            transport=HttpxProviderHTTPTransport(client),
-            headers=parse_provider_headers(
-                {f"X-{key.replace('.', '-')}": {"source": "context", "key": key} for key in fields}
+            HTTPConnection(
+                base_url="https://model.test",
+                headers=parse_provider_headers(
+                    {
+                        f"X-{key.replace('.', '-')}": {"source": "context", "key": key}
+                        for key in fields
+                    }
+                ),
             ),
+            transport=HttpxProviderHTTPTransport(client),
         )
         events = [
             event
@@ -143,16 +149,18 @@ async def test_all_protocols_checks_and_retries_share_resolved_headers(
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
         provider = provider_class(
-            base_url="https://model.test",
-            transport=HttpxProviderHTTPTransport(client),
-            retry_policy=ProviderRetryPolicy(initial_backoff_seconds=0, max_backoff_seconds=0),
-            headers=parse_provider_headers(
-                {
-                    "X-Context": {"source": "context", "key": "session.id"},
-                    "X-Tenant": {"source": "env", "name": "OURO_TEST_TENANT"},
-                    "User-Agent": {"source": "literal", "value": "custom-client/1.0"},
-                }
+            HTTPConnection(
+                base_url="https://model.test",
+                retry_policy=ProviderRetryPolicy(initial_backoff_seconds=0, max_backoff_seconds=0),
+                headers=parse_provider_headers(
+                    {
+                        "X-Context": {"source": "context", "key": "session.id"},
+                        "X-Tenant": {"source": "env", "name": "OURO_TEST_TENANT"},
+                        "User-Agent": {"source": "literal", "value": "custom-client/1.0"},
+                    }
+                ),
             ),
+            transport=HttpxProviderHTTPTransport(client),
         )
         model = ModelMetadata(
             max_output_tokens=8192,
@@ -199,9 +207,10 @@ async def test_missing_values_fail_before_authentication_or_http(
             pytest.fail("missing header input must fail before authentication")
 
     provider = provider_class(
-        base_url="https://model.test",
+        HTTPConnection(
+            base_url="https://model.test", headers=parse_provider_headers({"X-Value": source})
+        ),
         authenticator=UnusedAuthenticator(),
-        headers=parse_provider_headers({"X-Value": source}),
     )
     try:
         with pytest.raises(ConfigError, match="unavailable"):
@@ -238,12 +247,14 @@ async def test_authentication_conflict_is_case_insensitive_and_sends_no_request(
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
         provider = provider_class(
-            base_url="https://model.test",
+            HTTPConnection(
+                base_url="https://model.test",
+                headers=parse_provider_headers(
+                    {"x-IDENTITY": {"source": "literal", "value": "custom-secret"}}
+                ),
+            ),
             transport=HttpxProviderHTTPTransport(client),
             authenticator=StaticRequestAuthenticator({"X-Identity": "auth-secret"}),
-            headers=parse_provider_headers(
-                {"x-IDENTITY": {"source": "literal", "value": "custom-secret"}}
-            ),
         )
         events = [
             event
@@ -268,11 +279,13 @@ async def test_upstream_error_cannot_echo_custom_header_values(provider_class, s
         )
     ) as client:
         provider = provider_class(
-            base_url="https://model.test",
-            transport=HttpxProviderHTTPTransport(client),
-            headers=parse_provider_headers(
-                {"X-Private": {"source": "literal", "value": "header-private-value"}}
+            HTTPConnection(
+                base_url="https://model.test",
+                headers=parse_provider_headers(
+                    {"X-Private": {"source": "literal", "value": "header-private-value"}}
+                ),
             ),
+            transport=HttpxProviderHTTPTransport(client),
         )
         events = [
             event

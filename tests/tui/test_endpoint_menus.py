@@ -1,22 +1,22 @@
 import pytest
 
-from ouro.core.errors import ConfigError
-from ouro.local_configuration import build_local_configuration
+from ouro.bootstrap import build_configuration
+from ouro.kernel.errors import ConfigError
 from ouro.tui.app import OuroTuiApp
-from ouro.tui.menus.choice import ChoiceScreen
-from tests.tui.helpers import choose_menu, run_ready_app, two_route_application, wait_for_screen
+from ouro.tui.ui.menu import ChoiceScreen
+from tests.tui.helpers import choose_menu, run_ready_app, wait_for_screen
 
 
 @pytest.mark.parametrize("scope", ["all", "provider", "default"])
 @pytest.mark.parametrize("selection", ["draft", "session"])
 async def test_endpoint_menus_project_global_default_independently_of_session_selection(
-    tmp_path, scope, selection
+    tmp_path, window_client, scope, selection
 ):
-    configuration = build_local_configuration(tmp_path)
+    configuration = build_configuration(tmp_path)
     provider_ids = {}
     endpoint_ids = {}
     for provider_name in ("gateway", "other"):
-        created = configuration.add_provider(
+        created = configuration.models.add_provider(
             display_name=provider_name.title(),
             provider_type="custom",
             protocol="openai-chat-completions",
@@ -26,7 +26,7 @@ async def test_endpoint_menus_project_global_default_independently_of_session_se
         assert provider_id is not None
         provider_ids[provider_name] = provider_id
         for endpoint_name in ("default", "recent"):
-            endpoints = configuration.add_endpoint(
+            endpoints = configuration.models.add_endpoint(
                 provider_id,
                 display_name=endpoint_name.title(),
                 model=endpoint_name,
@@ -37,25 +37,20 @@ async def test_endpoint_menus_project_global_default_independently_of_session_se
     gateway_id = provider_ids["gateway"]
     default_id = endpoint_ids[("gateway", "default")]
     recent_id = endpoint_ids[("gateway", "recent")]
-    configuration.use_provider(gateway_id)
-    application = two_route_application(
-        tmp_path,
-        provider_id=gateway_id,
-        default_endpoint_id=default_id,
-        recent_endpoint_id=recent_id,
-    )
+    configuration.models.use_provider(gateway_id)
+    client = await window_client(tmp_path)
     recent_key = f"{gateway_id}/{recent_id}"
     default_key = f"{gateway_id}/{default_id}"
     session_id = (
-        application.runtime.sessions.create(current_model=recent_key).session.session_id
+        (await client.request("POST", "/v1/sessions", model_route=recent_key))["meta"]["session_id"]
         if selection == "session"
         else None
     )
-    app = OuroTuiApp(application=application, resume_session_id=session_id)
+    app = OuroTuiApp(client=client, resume_session_id=session_id)
 
     async with run_ready_app(app) as pilot:
         if selection == "draft":
-            await app._select_model(recent_key)
+            await app.workspace.models.select_model(recent_key)
         await pilot.press("ctrl+p")
         await wait_for_screen(app, ChoiceScreen, title="ACTIONS")
         if scope == "provider":
@@ -101,7 +96,7 @@ async def test_endpoint_menus_project_global_default_independently_of_session_se
         if scope == "default":
             await menu._select_choice(recent_key)
         else:
-            await app._controller.use_endpoint(gateway_id, recent_id)
+            await app.client.config.use_endpoint(gateway_id, recent_id)
             assert await menu.refresh_choices()
         choices = {choice.value: choice for choice in menu._choices}
         assert choices[recent_choice].marker == app.tui_theme.selected_choice_marker
@@ -109,7 +104,7 @@ async def test_endpoint_menus_project_global_default_independently_of_session_se
         assert choices[default_choice].marker == ""
         assert choices[default_choice].trailing_badge == ""
 
-        await app._select_model(default_key)
+        await app.workspace.models.select_model(default_key)
         assert await menu.refresh_choices()
         choices = {choice.value: choice for choice in menu._choices}
         assert choices[default_choice].marker == app.tui_theme.selected_choice_marker
@@ -120,10 +115,10 @@ async def test_endpoint_menus_project_global_default_independently_of_session_se
 
 @pytest.mark.parametrize("selected", [None, "deleted/endpoint"])
 async def test_endpoint_menu_remains_available_without_a_resolvable_selection(
-    tmp_path, monkeypatch, selected
+    tmp_path, window_client, monkeypatch, selected
 ):
-    configuration = build_local_configuration(tmp_path)
-    created = configuration.add_provider(
+    configuration = build_configuration(tmp_path)
+    created = configuration.models.add_provider(
         display_name="Gateway",
         provider_type="custom",
         protocol="openai-chat-completions",
@@ -131,31 +126,27 @@ async def test_endpoint_menu_remains_available_without_a_resolvable_selection(
     )
     provider_id = created.changed_provider_id
     assert provider_id is not None
-    endpoints = configuration.add_endpoint(
+    endpoints = configuration.models.add_endpoint(
         provider_id,
         display_name="Default",
         model="default-model",
     )
     endpoint_id = endpoints.changed_endpoint_id
     assert endpoint_id is not None
-    application = two_route_application(
-        tmp_path,
-        provider_id=provider_id,
-        default_endpoint_id=endpoint_id,
-    )
+    client = await window_client(tmp_path)
     session_id = (
-        application.runtime.sessions.create(current_model=selected).session.session_id
+        (await client.request("POST", "/v1/sessions", model_route=selected))["meta"]["session_id"]
         if selected is not None
         else None
     )
-    app = OuroTuiApp(application=application, resume_session_id=session_id)
+    app = OuroTuiApp(client=client, resume_session_id=session_id)
 
     async with run_ready_app(app) as pilot:
 
         def unavailable(*_args):
             raise ConfigError("default model is unavailable")
 
-        monkeypatch.setattr(application.models, "current_model", unavailable)
+        monkeypatch.setattr(app.client.config._models, "current_model", unavailable)
         await pilot.press("ctrl+p")
         await wait_for_screen(app, ChoiceScreen, title="ACTIONS")
         await choose_menu(pilot, "Manage endpoints", title="ENDPOINTS")

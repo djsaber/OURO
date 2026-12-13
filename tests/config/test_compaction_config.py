@@ -8,8 +8,8 @@ from ouro.config import (
     CompactionConfigManager,
     CompactionModelConfig,
 )
-from ouro.core.errors import ConfigError
-from ouro.core.reasoning import ReasoningRequest
+from ouro.kernel.errors import ConfigError
+from ouro.kernel.reasoning import ReasoningRequest
 
 
 def test_compaction_model_config_persists_without_replacing_other_sections(tmp_path) -> None:
@@ -90,7 +90,9 @@ def test_compaction_manager_rejects_unknown_policy_fields(tmp_path) -> None:
         encoding="utf-8",
     )
 
-    with pytest.raises(ConfigError, match="Extra inputs are not permitted"):
+    with pytest.raises(
+        ConfigError, match=r"policy\.summary_output_tokens\s+Unexpected keyword argument"
+    ):
         CompactionConfigManager(tmp_path).snapshot()
 
 

@@ -4,15 +4,12 @@ from copy import deepcopy
 
 import pytest
 
-from ouro.core.messages import (
-    ImageContent,
-    MessageRecord,
-    ModelMessage,
-    ProviderContinuationArtifact,
-    TextContent,
-    ToolResultReference,
-)
-from ouro.core.tools import ToolCallRequest
+from ouro.adapters.sqlite import SQLiteStore
+from ouro.kernel.content import ImageContent, TextContent
+from ouro.kernel.message import MessageRecord
+from ouro.kernel.provider_input import provider_message
+from ouro.kernel.run import RunRecord
+from ouro.kernel.session import SessionMeta, SessionUiMeta
 from ouro.providers.openai_responses.codec import (
     continuation_from_output,
     responses_input,
@@ -21,6 +18,12 @@ from ouro.providers.openai_responses.codec import (
 )
 from ouro.providers.openai_responses.errors import OpenAIResponsesError
 from ouro.providers.openai_responses.stream import OpenAIResponsesStreamDecoder
+from ouro.serialization.messages import (
+    ModelMessage,
+    ProviderContinuationArtifact,
+    ToolCallRequest,
+    ToolResultReference,
+)
 from tests.providers.responses_fixtures import SCOPE, call, message, reasoning, terminal
 
 
@@ -99,7 +102,9 @@ def test_input_preserves_system_order_canonical_calls_and_tool_result_references
 
 
 @pytest.mark.parametrize("encrypted", [False, True])
-def test_complete_items_survive_persistence_and_replace_canonical_reconstruction(encrypted):
+def test_complete_items_survive_persistence_and_replace_canonical_reconstruction(
+    tmp_path, encrypted
+):
     output = [
         reasoning(content=[{"type": "reasoning_text", "text": "analysis"}]),
         message(phase="commentary"),
@@ -108,14 +113,21 @@ def test_complete_items_survive_persistence_and_replace_canonical_reconstruction
     if not encrypted:
         del output[0]["encrypted_content"]
     original = assistant(output)
-    stored = MessageRecord(
-        session_id="test",
-        role="assistant",
-        content=original.content,
-        tool_calls=original.tool_calls,
-        provider_continuation=original.provider_continuation,
+    record = MessageRecord(
+        "assistant",
+        original.model_dump(mode="json")["content"]
+        + [
+            {"type": "tool_call", "tool_call_id": c.id, "name": c.name, "arguments": c.arguments}
+            for c in original.tool_calls
+        ],
+        continuation=original.provider_continuation.model_dump(mode="json"),
     )
-    restored = ModelMessage.from_record(MessageRecord.model_validate_json(stored.model_dump_json()))
+    with SQLiteStore(tmp_path) as store:
+        sid = store.ledger.create_session(SessionMeta(), SessionUiMeta()).meta.session_id
+        store.ledger.start_run(sid, RunRecord(sid, 0), consumed_input_ids=(), messages=(record,))
+    with SQLiteStore(tmp_path) as store:
+        [persisted] = store.query.list_messages(sid).messages
+        restored = ModelMessage.model_validate(provider_message(persisted))
     request = encode([restored])
     assert request["input"] == output
     assert "scope" not in request and "format_version" not in request

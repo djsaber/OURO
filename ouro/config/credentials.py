@@ -6,8 +6,8 @@ from typing import Literal
 
 from pydantic import ConfigDict, Field, model_validator
 
-from ouro.core.base import OuroModel
-from ouro.core.errors import CredentialError
+from ouro.kernel.errors import CredentialError
+from ouro.serialization import OuroModel
 
 
 class CredentialRef(OuroModel):

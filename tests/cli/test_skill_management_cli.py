@@ -89,11 +89,13 @@ def test_selected_document_can_be_read_and_toggled_with_unrelated_invalid_instal
     config.parent.mkdir(parents=True)
     raw = {
         "skills": {
-            "installed": {"obsolete": {}},
             "paths": [{"path": str(home / "skills"), "source": "workspace"}],
         }
     }
     config.write_text(json.dumps(raw), encoding="utf-8")
+    unrelated = home / "skills" / "broken" / "SKILL.md"
+    unrelated.parent.mkdir()
+    unrelated.write_text("Missing front matter", encoding="utf-8")
     shown = run("show", "team")["skill"]
     assert (shown["description"], shown["source"]) == ("team", "user")
     assert run("disable", "team")["skills"][0]["scope"] == "ouro.user"
@@ -200,17 +202,23 @@ def test_skill_cli_respects_user_scope_from_profile_directory(
     ]
 
 
-def test_plugin_scope_uses_active_declarations_and_keeps_package_preference(tmp_path, capsys):
-    import shutil
+def _skill_plugin(source, extra):
+    owner = "dev.ouro.skills"
+    _write_skill(source / "daily-review", "daily-review", "Review the day.")
+    (source / "pyproject.toml").write_text(f'[project]\nname = "{owner}"\n')
+    (source / "plugin.py").write_text(
+        "from ouro.sdk.plugins import Capabilities, PluginRegistration, Skill\n"
+        "def register(ctx):\n"
+        f"    names = {('daily-review', extra)!r}\n"
+        "    skills = tuple(Skill(n, n, str(ctx.package_dir / n)) for n in names)\n"
+        "    return PluginRegistration(Capabilities(skills=skills))\n"
+    )
+    return owner
 
+
+def test_plugin_scope_uses_active_declarations_and_keeps_package_preference(tmp_path, capsys):
     source = tmp_path / "plugin"
-    example = Path(__file__).resolve().parents[2] / "examples/plugins/declarative-skill"
-    shutil.copytree(example, source)
-    manifest = source / ".ouro-plugin/plugin.json"
-    data = json.loads(manifest.read_text(encoding="utf-8"))
-    data["contributes"]["skills"].append({"id": "missing", "path": "./missing"})
-    manifest.write_text(json.dumps(data), encoding="utf-8")
-    plugin_id = data["plugin_id"]
+    plugin_id = _skill_plugin(source, "missing")
     scope = f"plugin:{plugin_id}"
     home = tmp_path / "home"
 
@@ -237,20 +245,13 @@ def test_plugin_scope_uses_active_declarations_and_keeps_package_preference(tmp_
 
 
 def test_validating_one_conflicting_plugin_path_reports_both_locations(tmp_path, capsys):
-    import shutil
-
     source = tmp_path / "source"
-    example = Path(__file__).resolve().parents[2] / "examples/plugins/declarative-skill"
-    shutil.copytree(example, source)
-    manifest = source / ".ouro-plugin/plugin.json"
-    data = json.loads(manifest.read_text("utf-8"))
-    data["contributes"]["skills"].append({"id": "other", "path": "./other/daily-review"})
+    plugin_id = _skill_plugin(source, "other/daily-review")
     _write_skill(source / "other/daily-review", "other", "Another package.")
-    manifest.write_text(json.dumps(data), "utf-8")
-    scope = f"plugin:{data['plugin_id']}"
+    scope = f"plugin:{plugin_id}"
     options = ["--home", str(tmp_path / "home"), "--json"]
     assert main(["plugin", "install", str(source), *options]) == 0
-    assert main(["plugin", "enable", data["plugin_id"], *options]) == 0
+    assert main(["plugin", "enable", plugin_id, *options]) == 0
     capsys.readouterr()
     assert main(["skills", "roots", "--scope", scope, *options]) == 0
     paths = [r["path"] for r in json.loads(capsys.readouterr().out)["roots"]]

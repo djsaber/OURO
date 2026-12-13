@@ -1,0 +1,7 @@
+[project]
+name = "dev.ouro.examples.ui_workbench"
+version = "0.1.0"
+description = "Build comparison boards and collect visual evidence in the workspace."
+
+[tool.ouro]
+display-name = "UI Workbench"

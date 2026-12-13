@@ -1,8 +1,8 @@
 import pytest
 
-from ouro.core.messages import MessageRecord
-from ouro.core.provider import ModelMetadata, ProviderStreamEvent
 from ouro.providers import FauxProvider
+from ouro.serialization.messages import ModelMessage
+from ouro.serialization.provider import ModelMetadata, ProviderStreamEvent
 
 
 @pytest.mark.asyncio
@@ -19,7 +19,7 @@ async def test_faux_provider_streams_scripted_events() -> None:
         event
         async for event in provider.stream(
             model=ModelMetadata(model_id="faux", provider_id="faux"),
-            messages=[MessageRecord.text(session_id="ses_1", role="user", text="go")],
+            messages=[ModelMessage.text(role="user", text="go")],
         )
     ]
 
@@ -40,21 +40,21 @@ async def test_faux_provider_streams_event_batches_per_call() -> None:
         event
         async for event in provider.stream(
             model=ModelMetadata(model_id="faux", provider_id="faux"),
-            messages=[MessageRecord.text(session_id="ses_1", role="user", text="go")],
+            messages=[ModelMessage.text(role="user", text="go")],
         )
     ]
     second = [
         event
         async for event in provider.stream(
             model=ModelMetadata(model_id="faux", provider_id="faux"),
-            messages=[MessageRecord.text(session_id="ses_1", role="tool_result", text="ok")],
+            messages=[ModelMessage.text(role="tool_result", text="ok")],
         )
     ]
     exhausted = [
         event
         async for event in provider.stream(
             model=ModelMetadata(model_id="faux", provider_id="faux"),
-            messages=[MessageRecord.text(session_id="ses_1", role="user", text="again")],
+            messages=[ModelMessage.text(role="user", text="again")],
         )
     ]
 

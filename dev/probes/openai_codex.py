@@ -23,8 +23,8 @@ from dev.probes.codex_oauth import (
 from dev.probes.codex_responses import verify_responses
 from ouro.auth.contracts import AuthError, CredentialGrant
 from ouro.auth.driver_contracts import BrowserAuthorizationChallenge
-from ouro.auth.drivers.openai_errors import OpenAIOAuthError
-from ouro.core.provider import ModelMetadata
+from ouro.auth.drivers.openai_tokens import OpenAIOAuthError
+from ouro.serialization.provider import ModelMetadata
 
 
 def parser() -> argparse.ArgumentParser:
@@ -75,17 +75,18 @@ async def run(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
         if limit is not None and not adapter_mode:
             raise ProbeError("adapter_required_for_output_limit")
         if adapter_mode:
+            output_budget: int = 8192 if limit is None else limit
             try:
-                metadata = ModelMetadata(
+                ModelMetadata(
                     model_id=args.model,
                     provider_id="openai-responses",
-                    max_output_tokens=8192 if limit is None else limit,
+                    max_output_tokens=output_budget,
                 )
             except ValueError:
                 raise ProbeError("invalid_output_limit") from None
             report.update(
                 request_path="production_adapter",
-                max_output_tokens=metadata.max_output_tokens,
+                max_output_tokens=output_budget,
                 output_limit_enforced=CODEX_REQUEST_POLICY.supports_output_limit,
             )
             print(
@@ -162,7 +163,7 @@ async def run(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
                     client,
                     grant,
                     model=args.model,
-                    max_output_tokens=metadata.max_output_tokens,
+                    max_output_tokens=output_budget,
                     refresh=refresh,
                     observations=observations,
                 )

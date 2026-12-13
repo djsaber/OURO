@@ -6,7 +6,7 @@ from ouro.config.endpoints import ProviderEndpointConfig, endpoint_config_from_m
 from ouro.config.provider_headers import ContextHeaderValue
 from ouro.config.provider_templates.schema import ProviderTemplate
 from ouro.config.reasoning import openai_responses_effort_reasoning
-from ouro.core.reasoning import ReasoningRequest
+from ouro.kernel.reasoning import ReasoningRequest
 
 _VERIFIED_ON = "2026-11-19"
 _DEFAULT_MODEL = "gpt-6.2-sol"

@@ -1,0 +1,173 @@
+from dataclasses import replace
+from datetime import UTC, datetime, time, timedelta
+from itertools import permutations
+from unittest.mock import AsyncMock
+
+import pytest
+
+from ouro.kernel.driver import (
+    DriverFinished,
+    DriverResponse,
+    DriverSuspended,
+    DriverToolResult,
+    InnerAgentLoop,
+    ModelOutputRejected,
+)
+from ouro.kernel.errors import ConflictError
+from ouro.kernel.message import MessageRecord, context_frames
+from ouro.kernel.run import RunBudget, RunRecord
+from ouro.kernel.schedule import TaskSchedule, next_occurrence
+from ouro.kernel.session import ActiveMode, ModeMutation, SessionMeta, SessionModeState
+from ouro.kernel.tool import CallStatus, ToolCallRecord, primary_tool_wait
+from ouro.kernel.usage import UsageEntry
+
+
+def test_states_have_distinct_wait_and_terminal_reasons():
+    run = RunRecord("s", 0)
+    with pytest.raises(ConflictError):
+        run.transition("completed")
+    executing = run.transition("running")
+    with pytest.raises(ValueError):
+        executing.transition("suspended")
+    waiting = executing.transition("suspended", suspend_reason="user_input")
+    assert waiting.transition("running").suspend_reason is None
+    ended = waiting.transition("terminated", termination_reason="paused")
+    assert ended.suspend_reason is None
+    with pytest.raises(ConflictError):
+        ended.transition("running")
+    with pytest.raises(ValueError):
+        RunBudget(max_elapsed_seconds=0)
+    with pytest.raises(ValueError):
+        SessionMeta(kind="subagent")
+    with pytest.raises(ValueError):
+        SessionMeta(parent_session_id="parent")
+
+
+def test_mode_compare_and_swap_is_immutable_and_exclusive():
+    goal = ActiveMode("goal", "author", "a", "primary")
+    plan = ActiveMode("plan", "plan-owner", "b", "primary")
+    activate = ModeMutation("goal", None, goal)
+    empty = SessionModeState()
+    state = empty.apply((activate,))
+    assert not empty.modes
+    with pytest.raises(ConflictError):
+        state.apply((ModeMutation("plan", None, plan),))
+    with pytest.raises(ConflictError):
+        state.apply((ModeMutation("goal", goal.version, replace(goal, owner_id="other")),))
+    updated = state.apply((ModeMutation("goal", goal.version, replace(goal, state={"step": 1})),))
+    assert updated.modes[0].version == ("a", 1)
+    with pytest.raises(ConflictError):
+        updated.apply((ModeMutation("goal", goal.version, None),))
+    assert state.apply(
+        (ModeMutation("goal", goal.version, None), ModeMutation("plan", None, plan))
+    ).modes == (plan,)
+
+
+def test_wait_reason_is_independent_of_completion_order():
+    statuses: tuple[CallStatus, ...] = ("waiting_child", "waiting_user", "waiting_approval")
+    for order in permutations(statuses):
+        assert primary_tool_wait(order) == "approval"
+    assert primary_tool_wait(["waiting_user", "waiting_child"]) == "child_wait"
+    assert primary_tool_wait(["waiting_user"]) == "user_input"
+    assert primary_tool_wait(["completed"]) is None
+
+
+def test_context_budget_keeps_unresolved_tool_frame_and_user_batch_together():
+    user = MessageRecord("user", "ask")
+    call = MessageRecord("assistant", [{"type": "tool_call", "tool_call_id": "c"}], turn_id="t")
+    wrong = MessageRecord(
+        "tool_result", [{"type": "tool_result", "tool_call_id": "c"}], turn_id="other"
+    )
+    next_user = MessageRecord("user", "next")
+    assert context_frames((user, call, wrong, next_user))[0].messages == (
+        user,
+        call,
+        wrong,
+        next_user,
+    )
+    result = replace(wrong, turn_id="t")
+    partner = replace(next_user, meta={"session_input_batch_id": "batch"})
+    bundled = replace(user, meta=partner.meta)
+    assert [f.messages for f in context_frames((user, call, result, partner, bundled))] == [
+        (user, call, result),
+        (partner, bundled),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("frequency", "options", "expected"),
+    [
+        ("daily", {}, datetime(2026, 1, 30, 9, tzinfo=UTC)),
+        ("weekdays", {}, datetime(2026, 1, 30, 9, tzinfo=UTC)),
+        ("weekly", {"weekdays": (0,)}, datetime(2026, 2, 2, 9, tzinfo=UTC)),
+        ("monthly", {"month_day": 31}, datetime(2026, 1, 31, 9, tzinfo=UTC)),
+        ("custom", {"unit": "minutes", "interval": 5}, datetime(2026, 1, 30, 8, 5, tzinfo=UTC)),
+        ("hourly", {}, datetime(2026, 1, 30, 9, tzinfo=UTC)),
+    ],
+)
+def test_schedule_next_occurrence(frequency, options, expected):
+    start = datetime(2026, 1, 30, 8, tzinfo=UTC)
+    schedule = TaskSchedule(frequency, start, **options)
+    assert next_occurrence(schedule, start) == expected
+    assert next_occurrence(replace(schedule, ends_at=start), start) is None
+
+
+def test_schedule_skips_dst_gap_and_second_fold():
+    start = datetime(2026, 3, 7, 12, tzinfo=UTC)
+    schedule = TaskSchedule("daily", start, timezone="America/New_York", at=time(2, 30))
+    assert next_occurrence(schedule, start) == datetime(2026, 3, 9, 6, 30, tzinfo=UTC)
+    fold = replace(schedule, at=time(1, 30))
+    first = datetime(2026, 11, 1, 5, 30, tzinfo=UTC)
+    assert next_occurrence(fold, first, inclusive=True) == first
+    assert next_occurrence(fold, first) == first + timedelta(hours=25)
+
+
+def test_usage_scopes_and_amounts():
+    with pytest.raises(ValueError):
+        UsageEntry("id", "provider", "model", 1, 2)
+    with pytest.raises(ValueError):
+        UsageEntry("id", "provider", "model", 1, 2, purpose="plugin")
+    entry = UsageEntry("id", "provider", "model", 1, 2, purpose="plugin", owner_id="owner")
+    with pytest.raises(ValueError):
+        replace(entry, run_id="unrelated")
+    with pytest.raises(ValueError):
+        replace(entry, input_tokens=-1)
+
+
+async def test_driver_retries_rejected_output_and_observes_finish_hook():
+    context = AsyncMock()
+    response = DriverResponse("final", "done")
+    context.request_model.side_effect = [
+        ModelOutputRejected(),
+        DriverResponse("r", "", (ToolCallRecord("b", "c", 1, "Do"),)),
+        response,
+        response,
+    ]
+    context.execute_model_tools.return_value = DriverToolResult(False)
+    decision = AsyncMock(side_effect=[False, True])
+    assert await InnerAgentLoop(decision)(context, None) == DriverFinished("done", "final")
+    context.execute_model_tools.assert_awaited_once_with("r", checkpoint="turn")
+    context.request_model.side_effect = [
+        DriverResponse("r", "", (ToolCallRecord("b", "c", 1, "Do"),))
+    ]
+    context.execute_model_tools.return_value = DriverToolResult(True)
+    assert await InnerAgentLoop(decision)(context, None) == DriverSuspended()
+
+
+def test_budget_intersection_and_decision_at_next_model_boundary():
+    proposed = RunBudget(max_input_tokens=12, max_output_tokens=10, max_elapsed_seconds=3)
+    effective = proposed.constrained_by(RunBudget(max_model_rounds=2, max_input_tokens=8))
+    assert (effective.max_input_tokens, effective.max_model_rounds, proposed.max_input_tokens) == (
+        8,
+        2,
+        12,
+    )
+    base = {"next_model_round": 2, "input_tokens": 7, "output_tokens": 9, "elapsed_seconds": 2}
+    assert effective.exceeded_reason(**base) is None
+    for field, value, reason in [
+        ("next_model_round", 3, "model_rounds"),
+        ("input_tokens", 8, "input_tokens"),
+        ("output_tokens", 10, "output_tokens"),
+        ("elapsed_seconds", 3, "elapsed_time"),
+    ]:
+        assert effective.exceeded_reason(**(base | {field: value})) == reason

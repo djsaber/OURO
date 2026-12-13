@@ -5,18 +5,20 @@ from collections.abc import Mapping
 from copy import deepcopy
 from typing import Any, Literal
 
-from ouro.core.content import (
+from ouro.kernel.content import (
     AudioContent,
+    ImageContent,
     MediaContent,
     MediaModality,
+    TextContent,
     VideoContent,
     input_modalities,
     media_format_omission,
 )
-from ouro.core.messages import ImageContent, ModelMessage, TextContent
-from ouro.core.provider import ToolCallDelta, Usage
-from ouro.core.tool_result_projection import project_provider_messages
 from ouro.providers.tool_content import ToolContentPolicy
+from ouro.providers.tool_results import project_provider_messages
+from ouro.serialization.messages import ModelMessage
+from ouro.serialization.provider import ToolCallDelta, Usage
 
 ChatCompletionsMessageContent = str | list[dict[str, Any]]
 

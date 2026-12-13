@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 from pydantic import ConfigDict, ValidationError
 
 from ouro.config.file import JsonConfigFile
-from ouro.core.base import OuroModel
+from ouro.serialization import OuroModel
 from ouro.skills.loader import IGNORED_SKILL_DIRECTORIES
 from ouro.skills.models import SkillMetadata, skill_document_path
 from ouro.skills.parser import read_skill_metadata, read_skill_name

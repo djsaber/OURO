@@ -1,46 +1,27 @@
-from __future__ import annotations
-
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import cast
 
 import pytest
 
-from ouro.application.contracts.execution import RuntimeToolCallActivity
-from ouro.core.messages import (
-    MessageRecord,
-    TextContent,
-    ToolExecutionTiming,
-    ToolMessageReference,
-    ToolResultReference,
-)
-from ouro.core.tool_facts import ToolCallIdentity
-from ouro.core.tools import ToolCallRequest
+from ouro.kernel.message import MessageRecord, MessageRole
 from ouro.tui.app import OuroTuiApp
-from ouro.tui.conversation.history import ConversationHistory
-from ouro.tui.conversation.transcript import (
+from ouro.tui.runtime.models import RuntimeToolCallActivity
+from ouro.tui.workspace.conversation.history import ConversationHistory
+from ouro.tui.workspace.conversation.transcript import (
     _tool_activities_from_messages,
     project_transcript_entries,
 )
-from ouro.tui.conversation.view import ConversationView
-from tests.tui.app.support import _application
+from ouro.tui.workspace.conversation.view import ConversationView
 from tests.tui.helpers import run_ready_app, wait_for_history_render
 
 
 @pytest.mark.asyncio
-async def test_completed_tool_batch_archives_in_source_order(tmp_path: Path) -> None:
-    app = OuroTuiApp(application=_application(tmp_path))
-    first = RuntimeToolCallActivity(
-        tool_call_id="call_first",
-        tool_name="First",
-        status="running",
-        source_index=0,
-    )
-    second = RuntimeToolCallActivity(
-        tool_call_id="call_second",
-        tool_name="Second",
-        status="running",
-        source_index=1,
-    )
+async def test_completed_tool_batch_archives_in_source_order(window_client, tmp_path: Path) -> None:
+    app = OuroTuiApp(client=await window_client(tmp_path))
+    first = RuntimeToolCallActivity(id="call_first", name="First", status="running", index=0)
+    second = RuntimeToolCallActivity(id="call_second", name="Second", status="running", index=1)
 
     async with run_ready_app(app, size=(100, 32)) as pilot:
         await pilot.pause()
@@ -51,35 +32,33 @@ async def test_completed_tool_batch_archives_in_source_order(tmp_path: Path) -> 
         history = conversation.query_one(ConversationHistory)
 
         for first_status in ("running", "completed"):
-            await conversation.sync_tools(
-                (first.model_copy(update={"status": first_status}), second)
-            )
+            await conversation.sync_tools((replace(first, status=first_status), second))
             await wait_for_history_render(pilot)
             await history.wait_for_refresh()
 
             assert not [entry for entry in history.entries if entry.kind == "tool"]
             assert len(conversation.query(".tool-row")) == 2
-            assert history.region.height == len(history.lines)
+            assert history.region.height == len(history.buffer.lines)
             rendered = "\n".join(strip.text for strip in app.screen._compositor.render_strips())
             assert rendered.index("Preparing both tools.") < rendered.index("First")
             assert rendered.index("First") < rendered.index("Second")
 
         await conversation.sync_tools(
             (
-                first.model_copy(update={"status": "completed"}),
-                second.model_copy(update={"status": "completed"}),
+                replace(first, status="completed"),
+                replace(second, status="completed"),
             )
         )
         await wait_for_history_render(pilot)
         await history.wait_for_refresh()
         tool_ids = [
-            entry.tool.tool_call_id
+            entry.tool.id
             for entry in history.entries
             if entry.kind == "tool" and entry.tool is not None
         ]
         assert tool_ids == ["call_first", "call_second"]
         assert not conversation.query(".tool-row")
-        assert history.region.height == len(history.lines)
+        assert history.region.height == len(history.buffer.lines)
         rendered = "\n".join(strip.text for strip in app.screen._compositor.render_strips())
         assert rendered.index("Preparing both tools.") < rendered.index("First")
         assert rendered.index("First") < rendered.index("Second")
@@ -87,16 +66,14 @@ async def test_completed_tool_batch_archives_in_source_order(tmp_path: Path) -> 
 
 @pytest.mark.asyncio
 async def test_tool_batch_mounts_publishes_history_and_unmounts_once(
+    window_client,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    app = OuroTuiApp(application=_application(tmp_path))
+    app = OuroTuiApp(client=await window_client(tmp_path))
     tools = tuple(
         RuntimeToolCallActivity(
-            tool_call_id=f"call_{index}",
-            tool_name=f"Tool{index}",
-            status="running",
-            source_index=index,
+            id=f"call_{index}", name=f"Tool{index}", status="running", index=index
         )
         for index in range(4)
     )
@@ -119,7 +96,7 @@ async def test_tool_batch_mounts_publishes_history_and_unmounts_once(
 
         history = conversation.query_one(ConversationHistory)
         size_publications = 0
-        sync_virtual_size = history._sync_virtual_size
+        sync_virtual_size = history.renderer.sync_virtual_size
 
         def record_size_publication() -> None:
             nonlocal size_publications
@@ -134,13 +111,11 @@ async def test_tool_batch_mounts_publishes_history_and_unmounts_once(
             removed_batches.append(tuple(row.tool_call_id for row in rows))
             await remove_children(rows)
 
-        monkeypatch.setattr(history, "_sync_virtual_size", record_size_publication)
+        monkeypatch.setattr(history.renderer, "sync_virtual_size", record_size_publication)
         monkeypatch.setattr(conversation._transcript, "remove_children", record_remove_children)
-        await conversation.sync_tools(
-            tuple(tool.model_copy(update={"status": "completed"}) for tool in tools)
-        )
+        await conversation.sync_tools(tuple(replace(tool, status="completed") for tool in tools))
 
-        expected_ids = tuple(tool.tool_call_id for tool in tools)
+        expected_ids = tuple(tool.id for tool in tools)
         assert mounted_batches == [expected_ids]
         assert size_publications == 1
         assert removed_batches == [expected_ids]
@@ -148,45 +123,58 @@ async def test_tool_batch_mounts_publishes_history_and_unmounts_once(
 
 
 @pytest.mark.asyncio
-async def test_history_load_renders_tool_calls_between_messages(tmp_path: Path) -> None:
-    app = OuroTuiApp(application=_application(tmp_path))
+async def test_history_load_renders_tool_calls_between_messages(
+    window_client, tmp_path: Path
+) -> None:
+    app = OuroTuiApp(client=await window_client(tmp_path))
     tool_call_id = "tool_history_read"
     tool_started_at = datetime(2026, 8, 26, 10, 0, tzinfo=UTC)
     messages = (
         MessageRecord(
-            session_id="ses_tools",
+            message_id="message-1",
+            created_at=datetime.now(UTC),
             role="user",
-            content=[TextContent(text="Read the config")],
+            content="Read the config",
+            seq=1,
         ),
         MessageRecord(
-            session_id="ses_tools",
+            message_id="message-2",
+            created_at=datetime.now(UTC),
             role="assistant",
-            content=[],
-            tool_calls=[
-                ToolCallRequest(
-                    id=tool_call_id,
-                    name="read",
-                    arguments={"path": "config.json"},
-                )
+            content=[
+                {
+                    "type": "tool_call",
+                    "tool_call_id": tool_call_id,
+                    "name": "read",
+                    "arguments": {"path": "config.json"},
+                }
+            ],
+            seq=2,
+        ),
+        MessageRecord(
+            message_id="message-3",
+            created_at=datetime.now(UTC),
+            role="tool_result",
+            seq=3,
+            content=[
+                {
+                    "type": "tool_result",
+                    "tool_call_id": tool_call_id,
+                    "name": "read",
+                    "is_error": False,
+                    "result": {
+                        "started_at": tool_started_at.isoformat(),
+                        "ended_at": (tool_started_at + timedelta(seconds=3)).isoformat(),
+                    },
+                }
             ],
         ),
         MessageRecord(
-            session_id="ses_tools",
-            role="tool_result",
-            tool_result=ToolResultReference(
-                tool_call_id=tool_call_id,
-                tool_name="read",
-                is_error=False,
-            ),
-            tool_execution=ToolExecutionTiming(
-                started_at=tool_started_at,
-                ended_at=tool_started_at + timedelta(seconds=3),
-            ),
-        ),
-        MessageRecord(
-            session_id="ses_tools",
+            message_id="message-4",
+            created_at=datetime.now(UTC),
             role="assistant",
-            content=[TextContent(text="The config has 3 lines.")],
+            content="The config has 3 lines.",
+            seq=4,
         ),
     )
 
@@ -199,7 +187,7 @@ async def test_history_load_renders_tool_calls_between_messages(tmp_path: Path) 
         history = conversation.query_one(ConversationHistory)
         tools = [entry.tool for entry in history.entries if entry.tool is not None]
         assert len(tools) == 1
-        assert tools[0].tool_call_id == tool_call_id
+        assert tools[0].id == tool_call_id
         assert tools[0].status == "completed"
         assert tools[0].started_at == tool_started_at
         assert tools[0].ended_at == tool_started_at + timedelta(seconds=3)
@@ -214,28 +202,32 @@ async def test_history_load_renders_tool_calls_between_messages(tmp_path: Path) 
 
 
 @pytest.mark.asyncio
-async def test_history_load_keeps_the_active_tool_batch_in_live_rows(tmp_path: Path) -> None:
-    app = OuroTuiApp(application=_application(tmp_path))
+async def test_history_load_keeps_the_active_tool_batch_in_live_rows(
+    window_client, tmp_path: Path
+) -> None:
+    app = OuroTuiApp(client=await window_client(tmp_path))
     run_id = "run_active_tools"
     tool_call_id = "spawn_active"
     request = MessageRecord(
-        session_id="ses_active_tools",
+        message_id="message-1",
+        created_at=datetime.now(UTC),
         run_id=run_id,
         role="assistant",
-        content=[],
-        tool_calls=[
-            ToolCallRequest(
-                id=tool_call_id,
-                name="SpawnAgent",
-                arguments={"task": "Inspect the active child."},
-            )
+        content=[
+            {
+                "type": "tool_call",
+                "tool_call_id": tool_call_id,
+                "name": "SpawnAgent",
+                "arguments": {"task": "Inspect the active child."},
+            }
         ],
+        seq=1,
     )
     active = RuntimeToolCallActivity(
-        tool_call_id=tool_call_id,
-        tool_name="SpawnAgent",
+        id=tool_call_id,
+        name="SpawnAgent",
         status="waiting_child",
-        source_index=0,
+        index=0,
         arguments={"task": "Inspect the active child."},
         started_at=datetime.now(UTC) - timedelta(seconds=2),
     )
@@ -263,16 +255,26 @@ def test_history_does_not_infer_tool_execution_timing_from_message_boundaries() 
     started_at = datetime(2026, 8, 26, 10, 0, tzinfo=UTC)
     call_id = "untimed_call"
     request = MessageRecord(
-        session_id="ses_untimed_tools",
+        message_id="message-1",
         role="assistant",
         created_at=started_at,
-        tool_calls=[ToolCallRequest(id=call_id, name="read")],
+        seq=1,
+        content=[{"type": "tool_call", "tool_call_id": call_id, "name": "read", "arguments": {}}],
     )
     result = MessageRecord(
-        session_id="ses_untimed_tools",
+        message_id="message-2",
         role="tool_result",
         created_at=started_at + timedelta(seconds=4),
-        tool_result=ToolResultReference(tool_call_id=call_id, tool_name="read"),
+        seq=2,
+        content=[
+            {
+                "type": "tool_result",
+                "tool_call_id": call_id,
+                "name": "read",
+                "is_error": False,
+                "result": {},
+            }
+        ],
     )
 
     activity = _tool_activities_from_messages((request, result))[(None, None, call_id)]
@@ -289,24 +291,40 @@ def test_history_keeps_reused_provider_call_ids_in_their_native_scope(
 ) -> None:
     messages = []
     for index, (run_id, batch_id) in enumerate((("run", "batch"), (second_run, second_batch))):
-        identity = ToolCallIdentity(run_id=run_id, batch_id=batch_id, tool_call_id="reused")
         messages.extend(
             [
                 MessageRecord(
-                    session_id="ses",
+                    message_id=f"{index}-1",
+                    created_at=datetime.now(UTC),
                     run_id=run_id,
                     role="assistant",
-                    call_refs=(identity,),
-                    tool_calls=[ToolCallRequest(id="reused", name="Read", arguments={"n": index})],
+                    turn_id=batch_id,
+                    seq=index * 2 + 1,
+                    content=[
+                        {
+                            "type": "tool_call",
+                            "tool_call_id": "reused",
+                            "name": "Read",
+                            "arguments": {"n": index},
+                        }
+                    ],
                 ),
                 MessageRecord(
-                    session_id="ses",
+                    message_id=f"{index}-2",
+                    created_at=datetime.now(UTC),
                     run_id=run_id,
                     role="tool_result",
-                    outcome_ref=ToolMessageReference(identity=identity, outcome_attempt=0),
-                    tool_result=ToolResultReference(
-                        tool_call_id="reused", tool_name="Read", is_error=bool(index)
-                    ),
+                    turn_id=batch_id,
+                    seq=index * 2 + 2,
+                    content=[
+                        {
+                            "type": "tool_result",
+                            "tool_call_id": "reused",
+                            "name": "Read",
+                            "is_error": bool(index),
+                            "result": {},
+                        }
+                    ],
                 ),
             ]
         )
@@ -332,35 +350,28 @@ def test_history_keeps_reused_provider_call_ids_in_their_native_scope(
 
 @pytest.mark.asyncio
 async def test_history_load_projects_harness_visibility_from_message_record(
+    window_client,
     tmp_path: Path,
 ) -> None:
-    app = OuroTuiApp(application=_application(tmp_path))
-    messages = (
-        MessageRecord.text(
-            session_id="ses_harness",
-            role="harness",
-            text="internal goal instruction",
-            semantic_tag="goal-create",
-            sequence=1,
-        ),
-        MessageRecord.text(
-            session_id="ses_harness",
-            role="user",
-            text="Ship the visible objective",
-            sequence=2,
-        ),
-        MessageRecord.text(
-            session_id="ses_harness",
-            role="harness",
-            text="internal assistant harness",
-            sequence=3,
-        ),
-        MessageRecord.text(
-            session_id="ses_harness",
-            role="assistant",
-            text="Visible answer",
-            sequence=4,
-        ),
+    app = OuroTuiApp(client=await window_client(tmp_path))
+    messages = tuple(
+        MessageRecord(
+            message_id=f"entry-{i}",
+            created_at=datetime.now(UTC),
+            role=cast(MessageRole, role),
+            content=text,
+            seq=i,
+            meta={"semantic_tag": tag},
+        )
+        for i, (role, text, tag) in enumerate(
+            (
+                ("harness", "internal goal instruction", "goal-create"),
+                ("user", "Ship the visible objective", None),
+                ("harness", "internal assistant harness", None),
+                ("assistant", "Visible answer", None),
+            ),
+            1,
+        )
     )
 
     async with run_ready_app(app, size=(100, 32)) as pilot:
@@ -376,30 +387,38 @@ async def test_history_load_projects_harness_visibility_from_message_record(
 
 
 @pytest.mark.asyncio
-async def test_history_load_marks_failed_tool_calls(tmp_path: Path) -> None:
-    app = OuroTuiApp(application=_application(tmp_path))
+async def test_history_load_marks_failed_tool_calls(window_client, tmp_path: Path) -> None:
+    app = OuroTuiApp(client=await window_client(tmp_path))
     tool_call_id = "tool_history_fail"
     messages = (
         MessageRecord(
-            session_id="ses_fail",
+            message_id="message-1",
+            created_at=datetime.now(UTC),
             role="assistant",
-            content=[],
-            tool_calls=[
-                ToolCallRequest(
-                    id=tool_call_id,
-                    name="write",
-                    arguments={"path": "/readonly/x"},
-                )
+            content=[
+                {
+                    "type": "tool_call",
+                    "tool_call_id": tool_call_id,
+                    "name": "write",
+                    "arguments": {"path": "/readonly/x"},
+                }
             ],
+            seq=1,
         ),
         MessageRecord(
-            session_id="ses_fail",
+            message_id="message-2",
+            created_at=datetime.now(UTC),
             role="tool_result",
-            tool_result=ToolResultReference(
-                tool_call_id=tool_call_id,
-                tool_name="write",
-                is_error=True,
-            ),
+            seq=2,
+            content=[
+                {
+                    "type": "tool_result",
+                    "tool_call_id": tool_call_id,
+                    "name": "write",
+                    "is_error": True,
+                    "result": {},
+                }
+            ],
         ),
     )
 

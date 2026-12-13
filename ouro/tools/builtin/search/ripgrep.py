@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 
 from pydantic import BeforeValidator, Field
 
-from ouro.core.base import utc_now
+from ouro.kernel.values import now as utc_now
 from ouro.tools.base import ProcessResult, ToolExecutionContext, ToolInvocation, ToolResult
 from ouro.tools.builtin.common import BuiltinArguments, _json_integer, _tool_result
 from ouro.tools.builtin.search.files import (

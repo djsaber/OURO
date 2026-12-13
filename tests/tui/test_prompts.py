@@ -2,18 +2,18 @@ from functools import partial
 
 from textual import events
 from textual.app import App
+from textual.notifications import Notify
 from textual.widgets import Input, OptionList
 
+from ouro.bootstrap import build_configuration
 from ouro.config.prompts import PromptConfigManager, PromptDraft, PromptEntry
-from ouro.local_configuration import build_local_configuration
 from ouro.tui.app import OuroTuiApp
-from ouro.tui.features.prompts.screens import PromptEntryScreen
-from ouro.tui.menus.choice import ChoiceScreen
-from ouro.tui.menus.confirmation import ConfirmationScreen
+from ouro.tui.ui.editors import ConfirmationScreen
+from ouro.tui.ui.menu import ChoiceScreen
+from ouro.tui.workflows.prompts import PromptEntryScreen
 from tests.tui.helpers import (
     choose_menu,
     run_ready_app,
-    two_route_application,
     wait_for_menu_action,
     wait_for_screen,
 )
@@ -32,7 +32,7 @@ async def test_prompt_editor_requires_content_and_preserves_multiline_and_cancel
         form.query_one(OptionList).highlighted = form.query_one(OptionList).get_option_index("text")
         await pilot.pause()
         await pilot.press("enter", "a", "ctrl+enter", "b", "enter")
-        assert form._values["text"] == "a\nb"
+        assert form.values["text"] == "a\nb"
         save = next(choice for choice in form._choices if choice.value == "save")
         assert not save.disabled
         assert save.trailing == ""
@@ -40,7 +40,7 @@ async def test_prompt_editor_requires_content_and_preserves_multiline_and_cancel
         form.post_message(events.Paste("\r\n中文"))
         await pilot.pause()
         await pilot.press("escape")
-        assert form._values["text"] == "a\nb"
+        assert form.values["text"] == "a\nb"
         form.query_one(OptionList).highlighted = form.query_one(OptionList).get_option_index("save")
         await pilot.pause()
         await pilot.press("enter")
@@ -48,8 +48,8 @@ async def test_prompt_editor_requires_content_and_preserves_multiline_and_cancel
     assert results[0] == PromptDraft(text="a\nb")
 
 
-async def test_prompt_actions_manage_order_activation_edit_and_delete(tmp_path):
-    facade = build_local_configuration(tmp_path)
+async def test_prompt_actions_manage_order_activation_edit_and_delete(window_client, tmp_path):
+    facade = build_configuration(tmp_path)
     for revision, (kind, entry) in enumerate(
         (
             ("replacement", PromptEntry(id="base", text="Base", enabled=True)),
@@ -61,12 +61,12 @@ async def test_prompt_actions_manage_order_activation_edit_and_delete(tmp_path):
             ("addition", PromptEntry(id="last", text="Last", enabled=True)),
         )
     ):
-        facade.save_prompt(
+        facade.execution.save_prompt(
             kind,
             PromptDraft.model_validate(entry.model_dump(exclude={"id"})),
             expected_revision=revision,
         )
-    app = OuroTuiApp(application=two_route_application(tmp_path))
+    app = OuroTuiApp(client=await window_client(tmp_path, two_routes=True))
 
     async with run_ready_app(app, size=(100, 34)) as pilot:
         choose = partial(choose_menu, pilot)
@@ -115,10 +115,20 @@ async def test_prompt_actions_manage_order_activation_edit_and_delete(tmp_path):
         await pilot.press("escape", "escape")
 
 
-async def test_prompt_creation_and_stale_editor_do_not_overwrite_other_changes(tmp_path):
-    app = OuroTuiApp(application=two_route_application(tmp_path))
-    facade = build_local_configuration(tmp_path)
-    async with run_ready_app(app, size=(80, 24), notifications=True) as pilot:
+async def test_prompt_creation_and_stale_editor_do_not_overwrite_other_changes(
+    window_client, tmp_path
+):
+    app = OuroTuiApp(client=await window_client(tmp_path, two_routes=True))
+    facade = build_configuration(tmp_path)
+    notes = []
+
+    def record_notification(message):
+        if isinstance(message, Notify):
+            notes.append(message.notification)
+
+    async with run_ready_app(
+        app, size=(80, 24), notifications=True, message_hook=record_notification
+    ) as pilot:
         choose = partial(choose_menu, pilot)
 
         await pilot.press("ctrl+p")
@@ -142,14 +152,14 @@ async def test_prompt_creation_and_stale_editor_do_not_overwrite_other_changes(t
         )
         await choose("Save", title="PROMPTS")
         await wait_for_menu_action(pilot, menu)
-        config = facade.system_prompt().config
+        config = facade.execution.system_prompt().config
         assert len(config.additions) == 1
         entry_id = config.additions[0].id
         assert entry_id.startswith("prompt_")
         assert config.additions[0].text == "hi"
         await choose("hi", title="PROMPT · hi")
         await choose("Edit", title="EDIT ADDITIONAL GUIDANCE")
-        facade.save_prompt(
+        facade.execution.save_prompt(
             "addition",
             PromptDraft(text="External edit", enabled=True),
             entry_id=entry_id,
@@ -159,9 +169,9 @@ async def test_prompt_creation_and_stale_editor_do_not_overwrite_other_changes(t
         await pilot.press("ctrl+u", "x", "enter")
         await choose("Save", title="PROMPTS")
         await wait_for_menu_action(pilot, menu)
-        assert facade.system_prompt().config.additions[0].text == "External edit"
-        assert any("revision conflict" in str(item.message) for item in app._notifications)
+        assert facade.execution.system_prompt().config.additions[0].text == "External edit"
+        assert any("revision conflict" in str(item.message) for item in notes)
         await choose("External edit", title="PROMPT · External edit")
         await choose("Disable", title="PROMPTS")
-        assert facade.system_prompt().config.additional_system_prompt == ""
+        assert facade.execution.system_prompt().config.additional_system_prompt == ""
         await pilot.press("escape", "escape")

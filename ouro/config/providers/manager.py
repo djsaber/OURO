@@ -29,9 +29,9 @@ from ouro.config.provider_models import (
 from ouro.config.provider_templates import ProviderTemplate, get_provider_template
 from ouro.config.providers.codec import provider_config_from_mapping, provider_config_to_raw
 from ouro.config.providers.runtime import merge_runtime_options, runtime_options_from_config
-from ouro.core.base import new_id
-from ouro.core.errors import ConfigError, InvalidConfigDataError
-from ouro.core.provider import ProviderRetryPolicy
+from ouro.kernel.errors import ConfigError, InvalidConfigDataError
+from ouro.kernel.request_context import ProviderRetryPolicy
+from ouro.kernel.values import new_id
 
 
 class ProviderConfigManager:

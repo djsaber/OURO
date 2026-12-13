@@ -10,7 +10,7 @@ from ouro.config.provider_models import (
     resolve_provider_connection,
     validate_credential_binding,
 )
-from ouro.core.errors import ConfigError
+from ouro.kernel.errors import ConfigError
 
 
 def runtime_options_from_config(

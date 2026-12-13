@@ -1,7 +1,5 @@
 """Measure TUI history/expansion using a read-only current-schema observation JSON."""
 
-from __future__ import annotations
-
 import argparse
 import asyncio
 import gc
@@ -15,10 +13,10 @@ from textual.app import App
 from textual.events import Key
 from textual.widgets import Input
 
-from ouro.application.contracts.sessions import SessionObservationSnapshot
-from ouro.tui.app import OuroTuiApp
-from ouro.tui.conversation.view import ConversationView
-from ouro.tui.theme import DEFAULT_TUI_THEME
+from ouro.tui.runtime.stream import read_snapshot
+from ouro.tui.terminal.theme import DEFAULT_TUI_THEME
+from ouro.tui.workspace.conversation.view import ConversationView
+from ouro.tui.workspace.history_flow import HistoryFlow
 
 
 class HistoryApp(App):
@@ -67,12 +65,13 @@ async def sample(prepared, *, dump: Path | None = None) -> dict:
                 "prepared_ms": prepared_ms,
                 "frame_ms": (perf_counter() - start) * 1000,
                 "max_loop_lag_ms": max(lags, default=0),
-                "pieces": len(history._pieces),
-                "lines": len(history.lines),
+                "pieces": len(history.buffer.pieces),
+                "lines": len(history.buffer.lines),
             }
             if dump:
                 frames[name] = [
-                    [(segment.text, str(segment.style)) for segment in row] for row in history.lines
+                    [(segment.text, str(segment.style)) for segment in row]
+                    for row in history.buffer.lines
                 ]
 
         pulse = asyncio.create_task(heartbeat())
@@ -83,10 +82,10 @@ async def sample(prepared, *, dump: Path | None = None) -> dict:
                 "cached",
                 lambda: conversation.load_transcript(prepared, reusable_history=state),
             )
-            traces = Counter(history._trace_run_by_entry.values())
+            traces = Counter(history.buffer.trace_run_by_entry.values())
             if traces:
                 largest = traces.most_common(1)[0][0]
-                summary = history._trace_summary_indexes[largest]
+                summary = history.buffer.trace_summary_indexes[largest]
                 result["trace_entries"] = traces[largest]
                 await measure("trace_first_expand", lambda: history.toggle_trace(summary))
                 await history.toggle_trace(summary)
@@ -129,9 +128,9 @@ def main() -> None:
     parser.add_argument("--repeat", type=int, default=3)
     parser.add_argument("--strips-output", type=Path)
     args = parser.parse_args()
-    snapshot = SessionObservationSnapshot.model_validate_json(args.snapshot.read_bytes())
+    snapshot = read_snapshot(json.loads(args.snapshot.read_bytes()))
     start = perf_counter()
-    prepared = OuroTuiApp._prepare_loaded_session(snapshot, ())[1]
+    prepared = HistoryFlow.prepare_loaded_session(snapshot, ())[1]
     print(
         json.dumps(
             {

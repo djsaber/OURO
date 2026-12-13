@@ -1,22 +1,33 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 
-from ouro.application.plugins.service import PluginService
+from ouro.bootstrap import plugin_store
 from ouro.cli.main import main
-from ouro.plugins.installation.store import PluginPackageStore
-from tests.application.test_plugin_configuration import _package
+
+
+def install(home, source):
+    source.mkdir()
+    (source / "plugin.py").write_text("raise RuntimeError('must not execute')", encoding="utf-8")
+    schema = {
+        "type": "object",
+        "properties": {
+            "count": {"type": "integer", "minimum": 0, "default": 2},
+            "fail": {"type": "boolean", "default": False},
+        },
+        "x-ouro-credentials": {"optional": {}},
+    }
+    (source / "configuration.schema.json").write_text(json.dumps(schema), encoding="utf-8")
+    store = plugin_store(home)
+    store.install(source, "dev.ouro.echo")
+    return store
 
 
 def test_cli_configuration_export_preview_apply_and_offline_conflict(tmp_path, capsys):
     source = tmp_path / "package"
     home = tmp_path / "home"
-    _package(source, runtime=True)
-    (source / "echo_plugin.py").write_text(
-        "raise RuntimeError('must not execute')", encoding="utf-8"
-    )
-    service = PluginService(PluginPackageStore(home))
-    service.install(source)
+    store = install(home, source)
     exported = tmp_path / "draft.json"
     suffix = ["--home", str(home), "--json"]
     assert (
@@ -25,15 +36,15 @@ def test_cli_configuration_export_preview_apply_and_offline_conflict(tmp_path, c
     view = json.loads(capsys.readouterr().out)
     assert view["schema_document"]["properties"]["count"]["type"] == "integer"
     candidate = json.loads(exported.read_text(encoding="utf-8"))
-    assert candidate["expected_configuration_revision_id"] == view["configuration_revision_id"]
+    assert candidate["revision"] == view["revision"]
     candidate["values"] = {"count": 6}
     exported.write_text(json.dumps(candidate), encoding="utf-8")
-    before = service.store.read_state()
+    before = store.index.read_bytes()
     command = ["plugin", "configure", "dev.ouro.echo", "--file", str(exported), *suffix]
     assert main([*command, "--preview"]) == 0
     preview = json.loads(capsys.readouterr().out)
     assert preview["candidate"]["values"] == {"count": 6, "fail": False}
-    assert service.store.read_state() == before
+    assert store.index.read_bytes() == before
     assert main(command) == 0
     assert json.loads(capsys.readouterr().out)["outcome"] == "saved"
     assert main(command) == 1
@@ -46,19 +57,9 @@ def test_cli_configuration_export_preview_apply_and_offline_conflict(tmp_path, c
 def test_cli_static_preview_of_enabled_plugin_does_not_start_runtime(tmp_path, capsys):
     source = tmp_path / "package"
     home = tmp_path / "home"
-    _package(source, runtime=True)
-    (source / "echo_plugin.py").write_text(
-        "raise RuntimeError('must not execute')", encoding="utf-8"
-    )
-    service = PluginService(PluginPackageStore(home))
-    service.install(source)
-
-    def enable(state):
-        state.plugins["dev.ouro.echo"].activation.desired_enabled = True
-        return state
-
-    service.store.mutate_state(enable)
-    before = service.store.read_state()
+    store = install(home, source)
+    store.save(replace(store.get("dev.ouro.echo"), enabled=True))
+    before = store.index.read_bytes()
     assert (
         main(
             [
@@ -77,14 +78,13 @@ def test_cli_static_preview_of_enabled_plugin_does_not_start_runtime(tmp_path, c
     )
     result = json.loads(capsys.readouterr().out)
     assert result["valid"] and result["scope"] == "current_host"
-    assert service.store.read_state() == before
+    assert not (home / "engine.json").exists()
+    assert store.index.read_bytes() == before
 
 
 def test_cli_inline_keys_are_redacted_in_output_and_preserved_in_explicit_export(tmp_path, capsys):
-    _package(tmp_path / "package")
     home = tmp_path / "home"
-    service = PluginService(PluginPackageStore(home))
-    service.install(tmp_path / "package")
+    install(home, tmp_path / "package")
     suffix = ["--home", str(home), "--json"]
     secret = "opaque-cli-test-key"
     command = [

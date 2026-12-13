@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from ouro.core.provider import ModelMetadata
-from ouro.core.request_context import ProviderRequestContext
+from ouro.kernel.request_context import ProviderRequestContext
+from ouro.serialization.provider import ModelMetadata
 
 
 def model_request_context(

@@ -7,10 +7,10 @@ from dataclasses import dataclass
 import httpx
 
 from ouro.auth.request_auth import AuthError, RequestAuthenticator, RequestAuthSnapshot
-from ouro.core.billing import BillingMode
-from ouro.core.errors import ConfigError
-from ouro.core.provider import ProviderStreamEvent
+from ouro.kernel.errors import ConfigError
+from ouro.kernel.usage import BillingMode
 from ouro.providers.http_transport import ProviderResponseTimeout, ProviderTransportError
+from ouro.serialization.provider import ProviderStreamEvent
 
 _SAFE_NETWORK_ERRORS = (
     (httpx.ConnectTimeout, "connect_timeout", "Model connection timed out (ConnectTimeout)."),

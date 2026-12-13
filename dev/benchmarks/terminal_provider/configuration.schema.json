@@ -1,0 +1,7 @@
+{
+  "type": "object",
+  "properties": {
+    "deltas": {"type": "integer", "minimum": 1},
+    "interval_ms": {"type": "number", "minimum": 0}
+  }
+}

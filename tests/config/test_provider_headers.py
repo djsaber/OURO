@@ -4,11 +4,11 @@ import json
 
 import pytest
 
+from ouro.bootstrap import build_configuration
 from ouro.config import ProviderConfigManager, ProviderRuntimeOptions
 from ouro.config.provider_headers import parse_provider_headers, public_provider_headers
-from ouro.core.errors import ConfigError
-from ouro.core.request_context import ProviderRequestContext
-from ouro.local_configuration import build_local_configuration
+from ouro.kernel.errors import ConfigError
+from ouro.kernel.request_context import ProviderRequestContext
 
 HEADERS = {
     "X-Private": {"source": "literal", "value": "private-value"},
@@ -92,8 +92,8 @@ def test_context_copies_values_and_rejects_unregistered_fields():
 def test_configuration_round_trip_preserve_replace_clear_and_public_redaction(
     tmp_path, provider_type
 ):
-    facade = build_local_configuration(tmp_path)
-    created = facade.add_provider(
+    facade = build_configuration(tmp_path)
+    created = facade.models.add_provider(
         display_name="Service",
         provider_type=provider_type,
         protocol="openai-responses",
@@ -104,27 +104,29 @@ def test_configuration_round_trip_preserve_replace_clear_and_public_redaction(
     assert provider_id is not None
     configs = ProviderConfigManager(tmp_path)
     if provider_type == "custom":
-        facade.add_endpoint(provider_id, model="model")
+        facade.models.add_endpoint(provider_id, model="model")
     provider = configs.get_provider(provider_id)
     assert provider is not None
     assert provider.headers["x-private"].value == "private-value"
     assert "private-value" in configs.config_path.read_text(encoding="utf-8")
-    assert "private-value" not in facade.provider(provider_id).model_dump_json()
+    assert "private-value" not in facade.models.provider(provider_id).model_dump_json()
     options = configs.resolve_runtime_options(ProviderRuntimeOptions(provider_id=provider_id))
     assert options.headers == provider.headers
     assert "private-value" not in repr(options)
 
-    facade.update_provider(provider_id, timeout=23)
+    facade.models.update_provider(provider_id, timeout=23)
     assert configs.get_provider(provider_id).headers == provider.headers
     before = configs.config_path.read_bytes()
     with pytest.raises(ConfigError):
-        facade.update_provider(
+        facade.models.update_provider(
             provider_id, headers={"X-Bad": {"source": "literal", "value": "secret\n"}}
         )
     assert configs.config_path.read_bytes() == before
-    facade.update_provider(provider_id, headers={"X-New": {"source": "literal", "value": "new"}})
+    facade.models.update_provider(
+        provider_id, headers={"X-New": {"source": "literal", "value": "new"}}
+    )
     assert set(configs.get_provider(provider_id).headers) == {"x-new"}
-    facade.update_provider(provider_id, headers={})
+    facade.models.update_provider(provider_id, headers={})
     assert configs.get_provider(provider_id).headers == {}
     assert (
         "headers"
@@ -133,8 +135,8 @@ def test_configuration_round_trip_preserve_replace_clear_and_public_redaction(
 
 
 def test_runtime_header_override_is_whole_map_and_empty_clears(tmp_path):
-    facade = build_local_configuration(tmp_path)
-    created = facade.add_provider(
+    facade = build_configuration(tmp_path)
+    created = facade.models.add_provider(
         display_name="Service",
         provider_type="custom",
         protocol="openai-chat-completions",
@@ -143,7 +145,7 @@ def test_runtime_header_override_is_whole_map_and_empty_clears(tmp_path):
     )
     provider_id = created.changed_provider_id
     assert provider_id is not None
-    facade.add_endpoint(provider_id, model="model")
+    facade.models.add_endpoint(provider_id, model="model")
     options = ProviderConfigManager(tmp_path).resolve_runtime_options(
         ProviderRuntimeOptions(provider_id=provider_id, headers={})
     )

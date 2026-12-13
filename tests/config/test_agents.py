@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 
 import pytest
 
@@ -9,12 +10,12 @@ from ouro.config.agents import (
     AgentDefinitionsConfigManager,
     AgentRuntimeConfig,
 )
-from ouro.core.agents import AgentDefinition, AgentSpawnPolicy, ToolSelection
-from ouro.core.errors import ConfigError
+from ouro.kernel.delegation import AgentProfile, SpawnPolicy, ToolSelection
+from ouro.kernel.errors import ConfigError
 
 
-def _definition(agent_id: str = "reviewer") -> AgentDefinition:
-    return AgentDefinition(
+def _definition(agent_id: str = "reviewer") -> AgentProfile:
+    return AgentProfile(
         agent_id=agent_id,
         name="Reviewer",
         description="Review a bounded task.",
@@ -31,12 +32,7 @@ def test_agent_definition_config_crud_uses_expected_revision(tmp_path) -> None:
     assert created.revision == 1
     assert [item.agent_id for item in created.definitions] == ["reviewer"]
 
-    renamed = AgentDefinition(
-        **{
-            **_definition().model_dump(),
-            "name": "Code reviewer",
-        }
-    )
+    renamed = replace(_definition(), name="Code reviewer")
     updated = manager.update(renamed, expected_revision=1)
     assert updated.revision == 2
     assert updated.definitions[0].name == "Code reviewer"
@@ -63,7 +59,7 @@ def test_agent_definition_config_rejects_builtin_override_and_ignores_unknown_fi
             {
                 "agents": {
                     "revision": 0,
-                    "definitions": [{**_definition().model_dump(mode="json"), "extra": True}],
+                    "definitions": [{**_definition().snapshot(), "extra": True}],
                 }
             }
         ),
@@ -72,7 +68,7 @@ def test_agent_definition_config_rejects_builtin_override_and_ignores_unknown_fi
     snapshot = manager.snapshot()
 
     assert [item.agent_id for item in snapshot.definitions] == ["reviewer"]
-    assert "extra" not in snapshot.definitions[0].model_dump()
+    assert "extra" not in snapshot.definitions[0].snapshot()
 
 
 def test_agent_definition_mutation_preserves_other_config_sections(tmp_path) -> None:
@@ -109,7 +105,7 @@ def test_agent_runtime_config_defaults_and_update_preserve_definitions(tmp_path)
     created = manager.create(_definition(), expected_revision=0)
     updated = manager.update_runtime(
         AgentRuntimeConfig(
-            spawn_policy=AgentSpawnPolicy(
+            spawn_policy=SpawnPolicy(
                 allowed_agent_id_patterns=("review*",),
             ),
         ),
@@ -128,6 +124,7 @@ def test_agent_runtime_config_rejects_invalid_spawn_policy(tmp_path) -> None:
     path = tmp_path / "config" / "agents.json"
     path.parent.mkdir(parents=True)
 
+    runtime: object
     for runtime in (
         {"spawn_policy": {"allowed_execution_modes": []}},
         {"spawn_policy": {"allowed_model_patterns": []}},
