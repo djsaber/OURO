@@ -352,15 +352,18 @@ class DataTransferScreen(FormScreen):
                 disabled=self._loading_items or (importing and self._path is None),
                 group="TRANSFER",
             )
-        if self._kind:
-            sessions = importing and self._kind == "sessions"
-            yield FieldSpec(
+        if importing and self._kind == "sessions":
+            yield Choice(
                 "replace",
-                "Existing sessions" if sessions else "Replace existing data",
-                "TRANSFER",
-                "toggle",
-                badges=("Skip", "Replace") if sessions else ("No", "Yes"),
-                description="Applies to complete session trees" if sessions else "",
+                "Existing sessions",
+                group="TRANSFER",
+                trailing_badge="Skip",
+                disabled=True,
+                description="To replace trees, stop the engine and use ouro data import --replace.",
+            )
+        elif self._kind:
+            yield FieldSpec(
+                "replace", "Replace existing data", "TRANSFER", "toggle", badges=("No", "Yes")
             )
         yield Choice(
             "submit",

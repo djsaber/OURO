@@ -628,8 +628,7 @@ async def test_selection_loading_can_be_cancelled_without_reopening_picker(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("replace", [False, True])
-async def test_import_form_applies_existing_session_policy(tmp_path, monkeypatch, replace):
+async def test_import_form_skips_existing_sessions_while_engine_runs(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     source, target = tmp_path / "source", tmp_path / "target"
     create_session(source, session_id="ses_one", title="Incoming")
@@ -646,18 +645,12 @@ async def test_import_form_applies_existing_session_policy(tmp_path, monkeypatch
         await _choose_menu_row(app, pilot, "file:sessions.zip")
         await wait_for_menu_action(pilot, form)
         await wait_for_worker_group(app, pilot, group="archive-inspection")
-        assert next(row for row in form._choices if row.value == "replace").trailing_badge == "Skip"
-        if replace:
-            await _choose_menu_row(app, pilot, "replace")
-            assert (
-                next(row for row in form._choices if row.value == "replace").trailing_badge
-                == "Replace"
-            )
+        policy = next(row for row in form._choices if row.value == "replace")
+        assert policy.disabled and policy.trailing_badge == "Skip"
+        assert "--replace" in policy.description
         await _choose_menu_row(app, pilot, "submit")
         await wait_for_worker_group(app, pilot, group="data-transfer-operation")
         result = app.workspace.actions.data_transfer.progress.result
         assert result is not None
-        assert (result.count, result.skipped, result.replaced) == (
-            (1, 0, 1) if replace else (0, 1, 0)
-        )
-        assert session_titles(target)["ses_one"] == ("Incoming" if replace else "Original")
+        assert (result.count, result.skipped, result.replaced) == (0, 1, 0)
+        assert session_titles(target)["ses_one"] == "Original"

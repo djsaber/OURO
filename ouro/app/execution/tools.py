@@ -50,7 +50,9 @@ class ToolBatchExecutor:
         self.ledger.commit_tool_batch(
             attempt.session_id, attempt.run, calls=calls, outcomes=outcomes
         )
-        batch = self.query.get_active_tool_batch(attempt.session_id, attempt.run.run_id)
+        batch = self.query.get_active_tool_batch(
+            attempt.session_id, attempt.run.run_id, include_outcomes=False
+        )
         attempt.activity.set_state({"tools": tool_activity(batch)})
 
     def recover(self, attempt: RunAttempt, batch: ToolBatchView) -> None:
@@ -97,7 +99,7 @@ class ToolBatchExecutor:
         if batch is None:
             attempt.run = replace(
                 attempt.run,
-                checkpoint=(attempt.run.checkpoint or {})
+                checkpoint=attempt.next_checkpoint()
                 | {
                     "driver": checkpoint,
                     "phase": "tools",

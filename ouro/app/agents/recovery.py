@@ -22,15 +22,20 @@ class Recovery:
         self.agents = agents
         self.runs = runs
 
+    def _load(self, identity: str, root: str | None) -> DelegationRecord | None:
+        try:
+            return self.agents.relations.get_delegation(identity)
+        except PersistenceError:
+            if root is not None:
+                raise
+            logging.getLogger(__name__).exception("Could not recover delegation %s", identity)
+            return None
+
     async def reconcile(self, root: str | None) -> list[RunRecord]:
         parents: list[RunRecord] = []
         for identity in self.agents.relations.pending_delegations(root):
-            try:
-                link = self.agents.relations.get_delegation(identity)
-            except PersistenceError:
-                if root is not None:
-                    raise
-                logging.getLogger(__name__).exception("Could not recover delegation %s", identity)
+            link = self._load(identity, root)
+            if link is None:
                 continue
             if link.status == "requested":
                 link = self.agents.prepare_child(link)
@@ -73,7 +78,9 @@ class Recovery:
                 )
 
         for handle, followup in self.agents.relations.undelivered_followups(root):
-            link = self.agents.relations.get_delegation(handle)
+            link = self._load(handle, root)
+            if link is None:
+                continue
             result = self._collect(link, followup)
             if not link.result or link.result.get("run_id") != followup.run_id:
                 self.agents.relations.update_delegation(

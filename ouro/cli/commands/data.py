@@ -47,7 +47,8 @@ def add_data_arguments(parser: argparse.ArgumentParser) -> None:
     conflicts.add_argument(
         "--replace",
         action="store_true",
-        help="Replace the export file or existing imported data; Sessions replace complete trees",
+        help="Replace the export file or existing imported data. Replacing complete Session "
+        "trees requires a stopped engine.",
     )
     conflicts.add_argument(
         "--skip-existing",

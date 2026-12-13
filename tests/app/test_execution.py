@@ -193,6 +193,7 @@ async def test_concurrent_batch_publishes_in_source_order(home, exclusive):
         ]
         assert [r["name"] for r in results] == ["A", "B"]
         assert [r["is_error"] for r in results] == [exclusive] * 2
+        assert "results" not in h.store.query.get_run(sid, done.run_id).checkpoint
 
 
 @pytest.mark.parametrize("max_concurrency", [1, 2, None])

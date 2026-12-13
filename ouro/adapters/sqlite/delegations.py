@@ -14,6 +14,11 @@ from .resources import copy_resources, resource_transaction
 def _record(r: sqlite3.Row) -> DelegationRecord:
     authority = json.loads(r["authority_json"])
     authority["effective_tools"] = tuple(authority["effective_tools"])
+    result = None
+    if r["result_json"] is not None:
+        result = json.loads(r["result_json"])
+        if not isinstance(result, dict):
+            raise PersistenceError(f"Unreadable delegation {r['delegation_id']}")
     return DelegationRecord(
         r["root_session_id"],
         r["parent_session_id"],
@@ -26,7 +31,7 @@ def _record(r: sqlite3.Row) -> DelegationRecord:
         RunBudget(**json.loads(r["budget_json"])) if r["budget_json"] else None,
         r["child_session_id"],
         r["status"],
-        json.loads(r["result_json"]) if r["result_json"] else None,
+        result,
         r["revision"],
         DelegatedAuthority(**authority),
         r["parent_batch_id"],
@@ -111,7 +116,8 @@ class Delegations:
                 r[0]
                 for r in db.execute(
                     "SELECT d.delegation_id FROM delegations d WHERE (d.status='requested' OR "
-                    "(COALESCE(json_extract(d.result_json,'$.delivered'),0)=0 AND EXISTS "
+                    "(COALESCE(CASE WHEN json_valid(d.result_json) THEN "
+                    "json_extract(d.result_json,'$.delivered') END,0)=0 AND EXISTS "
                     "(SELECT 1 FROM runs r WHERE r.run_id=d.delegation_id "
                     "AND r.status IN ('completed','terminated'))))" + scope + " ORDER BY d.rowid",
                     (root_session_id,) if root_session_id is not None else (),

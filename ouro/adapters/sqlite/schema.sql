@@ -23,6 +23,7 @@ CREATE TABLE sessions (
 );
 CREATE INDEX sessions_list ON sessions(archived,pinned DESC,last_activity_at DESC,session_id);
 CREATE INDEX sessions_tree ON sessions(root_session_id,session_id);
+CREATE INDEX sessions_parent ON sessions(parent_session_id) WHERE parent_session_id IS NOT NULL;
 CREATE TABLE mode_versions (
  session_id TEXT NOT NULL REFERENCES sessions, version INTEGER NOT NULL, modes_json TEXT NOT NULL,
  PRIMARY KEY(session_id,version)
@@ -133,6 +134,7 @@ CREATE TABLE delegations (
  FOREIGN KEY(parent_session_id,parent_run_id) REFERENCES runs(session_id,run_id)
 );
 CREATE INDEX delegations_parent ON delegations(root_session_id,parent_run_id);
+CREATE INDEX delegations_parent_run ON delegations(parent_run_id);
 CREATE TABLE tasks (
  task_id TEXT PRIMARY KEY NOT NULL, title TEXT NOT NULL, schedule_json TEXT NOT NULL, target_json TEXT NOT NULL,
  revision INTEGER NOT NULL, enabled INTEGER NOT NULL, next_run_at TEXT, status TEXT NOT NULL,
@@ -181,6 +183,7 @@ CREATE TABLE usage_bindings (
  PRIMARY KEY(session_id,binding,request_id)
 );
 CREATE INDEX usage_run ON usage_entries(run_id);
+CREATE INDEX usage_session_request ON usage_entries(session_id,request_id);
 CREATE INDEX usage_tree ON usage_entries(root_session_id);
 CREATE INDEX usage_period ON usage_entries(occurred_at,provider);
 

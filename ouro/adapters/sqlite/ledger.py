@@ -136,7 +136,7 @@ def _advance(db: sqlite3.Connection, sid: str, run: RunRecord, *, finish: bool =
         ),
     )
     if finish and run.termination_reason == "aborted":
-        abort_batch(db, run.run_id)
+        abort_batch(db, sid, run.run_id)
     status = ("failed" if run.termination_reason == "failed" else "idle") if finish else run.status
     db.execute(
         "UPDATE sessions SET status=?,active_run_id=?,updated_at=?,last_activity_at=? "

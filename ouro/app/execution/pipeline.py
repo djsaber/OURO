@@ -105,7 +105,7 @@ class TurnPipeline:
         attempt.rounds += 1
         attempt.run = replace(
             attempt.run,
-            checkpoint=(attempt.run.checkpoint or {})
+            checkpoint=attempt.next_checkpoint()
             | {
                 **model_identity,
                 "phase": "request",
@@ -417,6 +417,13 @@ class TurnPipeline:
             messages = (MessageRecord("assistant", final.text),)
         if terminal is None:
             attempt.check_cancelled()
+        checkpoint = completed.checkpoint or {}
+        if "results" in checkpoint and (
+            completed.status == "completed" or completed.termination_reason == "aborted"
+        ):
+            checkpoint = checkpoint.copy()
+            checkpoint.pop("results")
+            completed = replace(completed, checkpoint=checkpoint)
         self.ledger.finish_run(
             attempt.session_id,
             completed,

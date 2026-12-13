@@ -242,7 +242,9 @@ class Sessions:
         batch = None
         reason = None
         if state.active_run_id:
-            batch = self.query.get_active_tool_batch(session_id, state.active_run_id)
+            batch = self.query.get_active_tool_batch(
+                session_id, state.active_run_id, include_outcomes=False
+            )
             if state.status == "suspended":
                 reason = self.query.get_run(session_id, state.active_run_id).suspend_reason
         with self.events.subscribe(

@@ -3,6 +3,7 @@ from io import BytesIO
 import pytest
 
 from ouro.adapters.sqlite import SQLiteStore
+from ouro.bootstrap import build_engine
 from ouro.kernel.delegation import DelegationRecord
 from ouro.kernel.run import RunRecord
 from ouro.kernel.session import SessionMeta, SessionUiMeta
@@ -34,6 +35,20 @@ def tree(home, title, child):
         )
         store.ledger.finish_run("ses_root", run.transition("completed"), messages=())
         return link
+
+
+async def test_replace_requires_offline_home_but_skip_remains_available(tmp_path):
+    source, target, path = tmp_path / "source", tmp_path / "target", tmp_path / "sessions.zip"
+    create_session(source, "s", "incoming")
+    create_session(target, "s", "local")
+    transfer(source, "export", "sessions", path)
+    async with build_engine(target) as engine:
+        assert transfer(target, "import", "sessions", path).skipped == 1
+        with pytest.raises(DataTransferError, match="Stop the engine"):
+            transfer(target, "import", "sessions", path, replace=True)
+        assert engine.sessions.get("s").ui.title == "local"
+    assert transfer(target, "import", "sessions", path, replace=True).replaced == 1
+    assert session_titles(target) == {"s": "incoming"}
 
 
 def test_skip_and_replace_operate_on_complete_trees(tmp_path):

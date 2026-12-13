@@ -99,6 +99,7 @@ async def test_driver_checkpoint_budget_and_approved_programmatic_call(home):
         assert run.suspend_reason == "approval"
         complete = await h.engine.resume(sid, run.run_id, answers={"one": {"approved": True}})
         assert complete.status == "completed", complete.error
+        assert "results" not in h.store.query.get_run(sid, run.run_id).checkpoint
 
         async def continue_turn(session, payload):
             return {"allow_finish": False}
@@ -108,6 +109,29 @@ async def test_driver_checkpoint_budget_and_approved_programmatic_call(home):
         await h.sessions.enqueue(sid, QueuedInput({"text": "budget"}))
         stopped = await h.engine.run_next(sid, budget=RunBudget(max_model_rounds=1))
         assert stopped.termination_reason == "paused" and stopped.error == "model_rounds"
+
+
+async def test_failed_driver_keeps_batch_until_recovered(home):
+    async def driver(context, resume):
+        if resume is None:
+            await context.execute_tools((ToolCallRecord("b", "c", 0, "Read"),), checkpoint="done")
+            raise RuntimeError("interrupted after publication")
+        assert resume.checkpoint == "done" and resume.results[0].result == {"content": "Read"}
+        return DriverFinished("recovered")
+
+    with home(Script()) as h:
+        sid = h.create()
+        h.host.tools["Read"] = ToolDefinition("Read", "read")
+        h.host.drivers["workflow"] = driver
+        await h.sessions.enqueue(sid, QueuedInput({"text": "go"}))
+        run = await h.engine.run_next(sid, driver_id="workflow")
+        assert run.termination_reason == "failed"
+    with home(Script()) as h:
+        h.host.drivers["workflow"] = driver
+        recovered = await h.engine.run_next(sid, continuation_epoch=0)
+        assert recovered.status == "completed", recovered.error
+        assert "results" not in recovered.checkpoint
+        assert not h.runtime.invocations
 
 
 async def test_crash_after_start_never_replays_tool(home):

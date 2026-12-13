@@ -6,6 +6,7 @@ from zipfile import ZipFile
 import pytest
 
 from ouro.adapters.sqlite import SQLiteStore
+from ouro.app.sessions.inputs import input_message
 from ouro.kernel.context import ModelRequestHeader
 from ouro.kernel.delegation import DelegationRecord
 from ouro.kernel.errors import ConflictError, InvalidBundleError, MissingRecordError
@@ -23,6 +24,52 @@ from ouro.kernel.session import (
 from ouro.kernel.task import AgentTaskTarget, TaskRecord
 from ouro.kernel.tool import ToolCallRecord, ToolOutcomeRecord
 from ouro.kernel.usage import UsageEntry
+
+
+@pytest.mark.parametrize("withdraw", [False, True])
+def test_deleted_upload_in_old_input_receipt_can_round_trip(store, sid, tmp_path, withdraw):
+    ref = store.resources.put(sid, io.BytesIO(b"x"), name="note", media_type="text/plain")
+    item = QueuedInput({"text": "check", "resource_ids": [ref.resource_id]})
+    store.ledger.enqueue_input(sid, item)
+    if withdraw:
+        message = input_message(item)
+        run = store.ledger.start_run(
+            sid, RunRecord(sid, 0), consumed_input_ids=(item.input_id,), messages=(message,)
+        )
+        store.ledger.finish_run(sid, run.transition("completed"))
+        store.ledger.truncate_history(
+            sid, before_message_id=message.message_id, expected_last_id=message.message_id
+        )
+    else:
+        assert store.ledger.cancel_queued_input(sid, item.input_id)
+    assert store.remove_resource(sid, ref.resource_id)
+    receipt = store.query.input_receipt(sid, item.input_id)
+    with store.query.export_session_bundle(sid) as bundle, SQLiteStore(tmp_path / "copy") as copy:
+        copy.query.import_session_bundle(bundle)
+        assert copy.query.input_receipt(sid, item.input_id) == receipt
+        assert copy.resources.list(sid) == []
+
+
+def test_import_stages_bytes_without_blocking_writers_and_rechecks_skip(tmp_path, monkeypatch):
+    from ouro.adapters.sqlite import archive
+
+    with SQLiteStore(tmp_path / "source") as source, SQLiteStore(tmp_path / "dest") as dest:
+        source.ledger.create_session(SessionMeta("s"), SessionUiMeta("incoming"))
+        source.resources.put("s", io.BytesIO(b"new"), name="file", media_type="text/plain")
+        with (
+            source.query.export_session_bundle("s") as bundle,
+            SQLiteStore(tmp_path / "dest") as other,
+        ):
+            transfer = archive._transfer
+
+            def concurrent_write(*args):
+                other.ledger.create_session(SessionMeta("s"), SessionUiMeta("local"))
+                return transfer(*args)
+
+            monkeypatch.setattr(archive, "_transfer", concurrent_write)
+            assert dest.import_sessions(bundle, (), replace=False).counts == (0, 1, 0)
+            assert dest.query.get_session("s").ui.title == "local"
+            assert not (tmp_path / "dest" / "resources" / "s").exists()
 
 
 def test_portable_tree_roundtrip_from_child_without_host_or_source_files(tmp_path):

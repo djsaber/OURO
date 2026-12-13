@@ -4,7 +4,7 @@ import hashlib
 import json
 import secrets
 from collections.abc import AsyncGenerator, Mapping
-from contextlib import AsyncExitStack, asynccontextmanager, closing
+from contextlib import AsyncExitStack, ExitStack, asynccontextmanager, closing
 from dataclasses import asdict, dataclass, replace
 from functools import partial
 from pathlib import Path
@@ -13,7 +13,7 @@ from shutil import rmtree
 from ouro.adapters.plugins.host import ExtensionHost, NativeCatalog, NativeModels, NativeTools
 from ouro.adapters.plugins.instructions import AgentInstructionLoader
 from ouro.adapters.plugins.store import PluginStore
-from ouro.adapters.sqlite import SQLiteStore
+from ouro.adapters.sqlite import SESSION_ACCESS_LOCK, SQLiteStore
 from ouro.app.agents import Agents, AgentTools, control_tools
 from ouro.app.agents.delegation import AgentConfiguration
 from ouro.app.agents.recovery import Recovery
@@ -199,10 +199,13 @@ def build_engine(
     agents: Mapping[str, AgentDefinition] | None = None,
 ) -> OuroEngine:
     root = (home or Path.home() / ".ouro").expanduser().resolve()
-    store = SQLiteStore(root)
     stack = AsyncExitStack()
-    stack.callback(store.close)
+    local = ExitStack()
+    stack.callback(local.close)
     try:
+        # Embedded and shared engines can coexist. Only session replacement is exclusive.
+        local.enter_context(FileAccessLock(root / SESSION_ACCESS_LOCK))
+        store = local.enter_context(SQLiteStore(root))
         settings = EngineSettings(RuntimeSettingsResolver(root))
         prompts = PromptConfigManager(root)
         skill_directory = SkillDirectory(root)
@@ -419,7 +422,7 @@ def build_engine(
             mcp.start,
         )
     except BaseException:
-        store.close()
+        local.close()
         raise
 
 

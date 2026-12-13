@@ -1,12 +1,15 @@
 """Publish native session facts and their owned media in one tree recovery record."""
 
+import re
 from contextlib import ExitStack
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from ouro.kernel.errors import ConflictError, TreeMembershipChanged
 from ouro.kernel.session import TrashedTree
 from ouro.kernel.values import new_id, now
 
-from .archive import _TABLES
+from .archive import _TABLES, discard_backup
 from .catalog import tree_members_sql
 from .database import Database, encode, required, stamp
 from .resources import session_directory
@@ -17,6 +20,49 @@ def _text(raw: bytes) -> str | dict[str, str]:
         return raw.decode("utf8")
     except UnicodeDecodeError:
         return {"text_hex": raw.hex()}
+
+
+def recover(database: Database) -> None:
+    """Restore directories moved by an interrupted trash or replacement transaction."""
+    trash = database.home / "trash" / "sessions"
+    if not trash.exists():
+        return
+    with database.transaction() as db:
+        committed = {row[0] for row in db.execute("SELECT trash_id FROM trash_trees")}
+    for identity in committed:
+        if re.fullmatch("replace_[0-9a-f]{32}", identity):
+            discard_backup(database, trash / identity)
+    for folder in trash.iterdir():
+        if folder.name in committed or not re.fullmatch(
+            "(trash|replace)_[0-9a-f]{32}", folder.name
+        ):
+            continue
+        # A different store may still be moving files. Wait for its writer to finish.
+        with database.transaction(write=True) as db:
+            if (
+                not folder.is_dir()
+                or folder.is_symlink()
+                or db.execute(
+                    "SELECT 1 FROM trash_trees WHERE trash_id=?", (folder.name,)
+                ).fetchone()
+            ):
+                continue
+            replacing = folder.name.startswith("replace_")
+            saved = folder if replacing else folder / "resources"
+            if not saved.is_dir():
+                continue
+            with TemporaryDirectory(dir=database.home) as partial:
+                for source in saved.iterdir():
+                    target = session_directory(database.home / "resources", source.name)
+                    if replacing and target.exists():
+                        target.rename(Path(partial) / source.name)
+                    if replacing and not any(source.iterdir()):
+                        source.rmdir()
+                    else:
+                        source.rename(target)
+            saved.rmdir()
+            if not replacing:
+                folder.rmdir()
 
 
 def publish(

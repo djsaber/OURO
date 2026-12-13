@@ -6,9 +6,12 @@ from pathlib import Path
 
 import pytest
 
+from ouro.adapters.sqlite import SQLiteStore
 from ouro.bootstrap import build_engine
-from ouro.kernel.errors import ConfigError, ConflictError
+from ouro.kernel.delegation import DelegationRecord
+from ouro.kernel.errors import ConfigError, ConflictError, PersistenceError
 from ouro.kernel.ports.provider import ProviderUsage, StreamChunk
+from ouro.kernel.run import RunRecord
 from ouro.kernel.session import QueuedInput, SessionMeta, SessionUiMeta
 
 from .support import Script
@@ -25,6 +28,48 @@ async def session(engine, text, **meta):
 
 def measured(*chunks):
     return [*chunks, StreamChunk("done", usage=ProviderUsage(2, 3))]
+
+
+async def test_unreadable_delegation_does_not_prevent_other_roots_from_recovering(tmp_path, caplog):
+    with SQLiteStore(tmp_path) as store:
+        for sid in ("damaged", "healthy"):
+            store.ledger.create_session(SessionMeta(sid), SessionUiMeta())
+            parent = store.ledger.start_run(
+                sid, RunRecord(sid, 0), consumed_input_ids=(), messages=()
+            )
+            link = store.delegations.create_delegation(
+                DelegationRecord(
+                    sid,
+                    sid,
+                    parent.run_id,
+                    "spawn",
+                    "review",
+                    {"agent_id": "r", "name": "Review", "description": "review"},
+                    child_session_id=sid + "_child",
+                    status="running",
+                    execution_mode="async",
+                )
+            )
+            child = link.child_session_id
+            store.ledger.create_session(
+                SessionMeta(child, "subagent", sid, sid, link.delegation_id), SessionUiMeta()
+            )
+            run = store.ledger.start_run(
+                child,
+                RunRecord(child, 0, run_id=link.delegation_id),
+                consumed_input_ids=(),
+                messages=(),
+            )
+            store.ledger.finish_run(child, run.transition("completed"))
+            store.ledger.finish_run(sid, parent.transition("completed"))
+        store._db._conn.execute(
+            "UPDATE delegations SET result_json='{' WHERE root_session_id='damaged'"
+        )
+    async with build_engine(tmp_path) as engine:
+        assert "Could not recover delegation" in caplog.text
+        assert engine.sessions.query.list_queued_inputs("healthy")[0].source == "delegation"
+        with pytest.raises(PersistenceError):
+            await engine.recovery.reconcile("damaged")
 
 
 @pytest.mark.asyncio

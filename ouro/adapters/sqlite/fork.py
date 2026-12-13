@@ -71,6 +71,8 @@ def copy_history(
     refs = set(extra_refs).union(*(m.resource_ids for m in retained))
     copy_resources(db, directory, rollback, fork.source_id, sid, refs)
     mapping = {}
+    # An attachment receipt can precede the message that owns the input.
+    inputs = {m.input_id: new_id() for m in retained if m.input_id}
     sequences = {}
     for seq, msg in enumerate(retained, 1):
         fresh = new_id("msg")
@@ -84,9 +86,11 @@ def copy_history(
         for field in ("attachment_message_id", "input_context_message_id"):
             if isinstance(value := meta.get(field), str):
                 meta[field] = mapping[value]
-        iid = None
-        if msg.input_id:
-            iid = new_id()
+        receipt = meta.get("attachment_receipt_for")
+        if isinstance(receipt, str) and receipt in inputs:
+            meta["attachment_receipt_for"] = inputs[receipt]
+        iid = inputs[msg.input_id] if msg.input_id else None
+        if iid:
             db.execute(
                 "INSERT INTO queued_inputs SELECT "
                 "?,?,seq,source,mode,owner_activation_id,NULL,NULL,'consumed',"

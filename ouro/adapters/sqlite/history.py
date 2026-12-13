@@ -181,7 +181,7 @@ def truncate(db: sqlite3.Connection, sid: str, before: str, expected: str) -> Tr
     epoch = session["history_epoch"] + 1
     at = stamp(now())
     if session["active_run_id"]:
-        abort_batch(db, session["active_run_id"])
+        abort_batch(db, sid, session["active_run_id"])
     db.execute(
         "UPDATE runs SET status='terminated',termination_reason='aborted',"
         "suspend_reason=NULL,updated_at=? WHERE session_id=? "

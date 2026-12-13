@@ -77,6 +77,18 @@ class Database:
                         raise
                     sleep(0.01)
         conn.execute("PRAGMA synchronous=NORMAL")
+        # Also install these access paths on existing v7 stores.
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS usage_session_request "
+            "ON usage_entries(session_id,request_id)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS delegations_parent_run ON delegations(parent_run_id)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS sessions_parent ON sessions(parent_session_id) "
+            "WHERE parent_session_id IS NOT NULL"
+        )
 
     @contextmanager
     def transaction(

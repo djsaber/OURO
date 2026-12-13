@@ -2,18 +2,45 @@ import io
 
 import pytest
 
+from ouro.app.sessions.attachments import InputFiles
 from ouro.kernel.context import CompactionRecord
 from ouro.kernel.errors import ConflictError
 from ouro.kernel.message import MessageRecord as Message
 from ouro.kernel.run import RunRecord
 from ouro.kernel.session import (
     ActiveMode,
+    HistoryEdit,
     ModeMutation,
+    QueuedInput,
     SessionFork,
     SessionListQuery,
     SessionMeta,
     SessionUiMeta,
 )
+
+
+@pytest.mark.parametrize("text", ["", "read this"])
+async def test_editing_forked_input_also_removes_its_attachment_receipt(store, sid, text):
+    ref = store.resources.put(sid, io.BytesIO(b"x"), name="note", media_type="text/plain")
+    item = QueuedInput({"text": text, "resource_ids": [ref.resource_id]})
+    store.ledger.enqueue_input(sid, item)
+    frames = await InputFiles(store.resources, open).messages(sid, [item])
+    run = store.ledger.start_run(
+        sid, RunRecord(sid, 0), consumed_input_ids=(item.input_id,), messages=frames
+    )
+    store.ledger.finish_run(sid, run.transition("completed"))
+    branch = store.ledger.create_session(
+        SessionMeta(), SessionUiMeta(), fork=SessionFork(sid, None)
+    ).meta.session_id
+    messages = store.query.list_messages(branch).messages
+    store.ledger.enqueue_input(
+        branch,
+        QueuedInput({"text": "edited"}),
+        edit=HistoryEdit(messages[-1].message_id, 0, len(messages)),
+    )
+    assert not store.query.list_messages(branch).messages
+    assert store.remove_resource(branch, ref.resource_id)
+    assert store.resources.list(sid) == [ref]
 
 
 def test_tool_boundary_copies_provenance_resources_and_survives_tree_removal(store, sid):

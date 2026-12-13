@@ -65,7 +65,7 @@ A delegated result is reconciled against its parent run and call. A synchronous 
 
 A branch copies the selected history prefix, referenced resources and the mode state allowed by each mode's branch policy. Copied evidence belongs to the new branch. Side conversations retain their source association. Deleting the original tree must preserve resources still owned by a surviving branch.
 
-A portable archive carries the selected session membership, execution facts and resource bytes. Import verifies archive limits, resource digests and database relationships. Replacement publishes the selected membership atomically. A failure leaves the prior tree available.
+A portable archive carries the selected session membership, execution facts and resource bytes. Import stages resource bytes and verifies their digests before taking the database writer lock. It rechecks session conflicts when publishing. Replacement requires a stopped engine and commits a temporary trash ID with the new rows. After a process interruption the next store open uses that ID to keep the committed files or restore the previous directories.
 
 Tree removal first identifies the members that the user is confirming. The engine stops active runs, then the ledger checks the confirmed membership again before sealing the tree. A membership change requires a fresh preview. A file or database failure leaves the active tree intact. The recycle bin retains tree identities, rows and owned resource bytes. Session, catalog and navigation queries immediately reflect the committed removal.
 

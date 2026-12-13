@@ -283,17 +283,17 @@ class Resources:
             return ref
 
     def release_prepared(self, identity: str, retain: tuple[str, ...]) -> None:
-        with self.db.transaction(write=True) as db:
+        with self.db.transaction(write=True, durable=True) as db:
             rows = db.execute(
                 "DELETE FROM prepared_resources WHERE session_id=? AND resource_id NOT IN "
                 "(SELECT value FROM json_each(?)) RETURNING resource_id",
                 (identity, encode(retain)),
             ).fetchall()
-            for row in rows:
-                content_path(self.directory, identity, row[0]).unlink(missing_ok=True)
-            folder = session_directory(self.directory, identity)
-            if folder.exists() and not any(folder.iterdir()):
-                folder.rmdir()
+        for row in rows:
+            content_path(self.directory, identity, row[0]).unlink(missing_ok=True)
+        folder = session_directory(self.directory, identity)
+        if folder.exists() and not any(folder.iterdir()):
+            folder.rmdir()
 
     def list(self, session_id: str, *, prepared: bool = False) -> list[ResourceRef]:
         with self.db.transaction() as db:
@@ -333,7 +333,7 @@ class Resources:
             yield stream
 
     def remove(self, session_id: str, resource_id: str) -> bool:
-        with self.db.transaction(write=True) as db:
+        with self.db.transaction(write=True, durable=True) as db:
             if session_row(db, session_id)["active_run_id"]:
                 raise ConflictError("session has an active Run")
             required(
@@ -358,5 +358,8 @@ class Resources:
                 "DELETE FROM session_resources WHERE session_id=? AND resource_id=?",
                 (session_id, resource_id),
             )
+        try:
             content_path(self.directory, session_id, resource_id).unlink(missing_ok=True)
-            return True
+        except OSError:
+            return False
+        return True

@@ -2,8 +2,10 @@
 
 import hashlib
 import json
+import logging
 import sqlite3
 import stat
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -15,9 +17,10 @@ from ouro.kernel.content import media_data_uri
 from ouro.kernel.errors import ConflictError, InvalidBundleError
 from ouro.kernel.ports.storage import SessionBundle
 from ouro.kernel.session import ActiveMode, SessionMeta, SessionModeState
+from ouro.kernel.values import new_id, now
 
 from . import records
-from .database import Database, encode
+from .database import Database, encode, stamp
 from .resources import content_path, publish_content, resource_transaction, session_directory
 
 _TABLES = (
@@ -312,6 +315,55 @@ def import_bundle(database: Database, bundle: SessionBundle) -> SessionMeta:
     return next(m for m in result.sessions if m.kind == "primary")
 
 
+def _backup_resources(
+    db: sqlite3.Connection,
+    directory: Path,
+    rollback: ExitStack,
+    root: str,
+    replaced: set[str],
+    incoming: set[str],
+) -> Path | None:
+    backup = None
+    for sid in replaced | incoming:
+        folder = session_directory(directory, sid)
+        present = folder.exists()
+        if not present and sid not in incoming:
+            continue
+        if present and sid not in replaced:
+            raise ConflictError("resource path already exists")
+        if backup is None:
+            # The same resource IDs may have different bytes. Commit a temporary
+            # trash ID with the incoming rows so recovery can tell them apart.
+            backup = directory.parent / "trash" / "sessions" / new_id("replace")
+            backup.mkdir(parents=True)
+            rollback.callback(backup.rmdir)
+            db.execute("INSERT INTO trash_trees VALUES (?,?,?)", (backup.name, root, stamp(now())))
+        saved = backup / sid
+        if present:
+            folder.rename(saved)
+            rollback.callback(saved.rename, folder)
+        else:
+            # The incoming session had no resource directory before this import.
+            saved.mkdir()
+            rollback.callback(saved.rmdir)
+    return backup
+
+
+def discard_backup(database: Database, backup: Path) -> None:
+    # Concurrent openers can also finish a committed replacement. Retire the
+    # directory under the writer lock, then delete the old bytes outside it.
+    try:
+        with TemporaryDirectory(dir=database.home) as temporary:
+            with database.transaction(write=True) as db:
+                if backup.exists():
+                    backup.rename(Path(temporary) / "old")
+                db.execute("DELETE FROM trash_trees WHERE trash_id=?", (backup.name,))
+    except OSError, sqlite3.Error:
+        logging.getLogger(__name__).warning(
+            "Sessions replaced but could not discard backup %s", backup, exc_info=True
+        )
+
+
 def import_selection(
     database: Database,
     bundle: SessionBundle,
@@ -327,12 +379,33 @@ def import_selection(
             selected = {owners[sid] for sid in ids} if ids else set(roots)
             if existing == "error" and len(selected) != 1:
                 raise InvalidBundleError("expected one session tree")
-            files: list[tuple[Path, Path]] = []
-            replaced_ids: list[str] = []
+            # Exclude already skipped trees before reading their media. The writer below
+            # checks for any new collisions while the files were being staged.
+            skipped_roots = set()
+            if existing == "skip" and tables["session_resources"]:
+                with database.transaction() as db:
+                    collisions = db.execute(
+                        "SELECT session_id FROM sessions WHERE session_id IN "
+                        "(SELECT value FROM json_each(?))",
+                        (encode([sid for sid, root in owners.items() if root in selected]),),
+                    )
+                    skipped_roots = {owners[r[0]] for r in collisions}
+                selected -= skipped_roots
+            files: dict[tuple[str, str], Path] = {}
+            backup = None
+            replaced_ids: set[str] = set()
             directory = database.home / "resources"
-            with resource_transaction(database) as (db, rollback):
+            for ref in tables["session_resources"]:
+                if owners[ref["session_id"]] not in selected:
+                    continue
+                path = Path(temporary) / str(len(files))
+                with archive.open(_entry(ref)) as source, path.open("wb") as stream:
+                    actual = _transfer(cast(BinaryIO, source), stream, _MAX_BYTES)
+                if actual != (ref.pop("digest"), ref.pop("size")):
+                    raise InvalidBundleError("resource bytes do not match manifest")
+                files[ref["session_id"], ref["resource_id"]] = path
+            with resource_transaction(database, durable=existing == "replace") as (db, rollback):
                 db.execute("PRAGMA defer_foreign_keys=ON")
-                skipped = replaced = 0
                 for row in tables["sessions"]:
                     root = row["root_session_id"]
                     if root not in selected:
@@ -347,7 +420,7 @@ def import_selection(
                         raise ConflictError("session already exists")
                     if existing == "skip":
                         selected.remove(root)
-                        skipped += sum(s["root_session_id"] == root for s in tables["sessions"])
+                        skipped_roots.add(root)
                     elif (current[0], current[1]) != (root, row["kind"]):
                         raise ConflictError("session identity belongs to a different tree")
                 if existing == "replace":
@@ -358,8 +431,7 @@ def import_selection(
                     ).fetchall()
                     if any(r["active_run_id"] for r in current_trees):
                         raise ConflictError("cannot replace a session with active work")
-                    replaced = len(current_trees)
-                    replaced_ids = [r["session_id"] for r in current_trees]
+                    replaced_ids = {r["session_id"] for r in current_trees}
                     for table in reversed(_TABLES):
                         db.execute(f"DELETE FROM {table} WHERE {_scope(table)}", scope)
                 tables = {
@@ -379,14 +451,6 @@ def import_selection(
                     (encode([row["session_id"] for row in tables["sessions"]]),),
                 ).fetchone():
                     raise ConflictError("session identity has prepared uploads")
-                for ref in tables["session_resources"]:
-                    target = content_path(directory, ref["session_id"], ref["resource_id"])
-                    path = Path(temporary) / str(len(files))
-                    with archive.open(_entry(ref)) as source, path.open("wb") as stream:
-                        actual = _transfer(cast(BinaryIO, source), stream, _MAX_BYTES)
-                    if actual != (ref.pop("digest"), ref.pop("size")):
-                        raise InvalidBundleError("resource bytes do not match manifest")
-                    files.append((path, target))
                 references = {r["session_id"]: ExternalReferences() for r in tables["sessions"]}
                 resources = {
                     (r["session_id"], r["resource_id"]) for r in tables["session_resources"]
@@ -419,10 +483,11 @@ def import_selection(
                                     for m in payload:
                                         mode = ActiveMode(**m)
                                         references[row["session_id"]].owners.add(mode.owner_id)
-                                if (table, name) in {
-                                    ("queued_inputs", "payload_json"),
-                                    ("messages", "meta_json"),
-                                }:
+                                if (
+                                    table == "queued_inputs"
+                                    and name == "payload_json"
+                                    and row["status"] in ("pending", "held")
+                                ) or (table, name) == ("messages", "meta_json"):
                                     sid = row["session_id"]
                                     metadata = cast(dict[str, Any], payload)
                                     item = (
@@ -495,24 +560,33 @@ def import_selection(
                     ):
                         raise InvalidBundleError("inconsistent active modes")
                 directory.mkdir(exist_ok=True)
-                for sid in replaced_ids:
-                    folder = session_directory(directory, sid)
-                    if folder.exists():
-                        backup = folder.rename(Path(temporary) / ("backup-" + sid))
-                        rollback.callback(backup.rename, folder)
-                for path, target in files:
+                if existing == "replace" and selected:
+                    backup = _backup_resources(
+                        db,
+                        directory,
+                        rollback,
+                        min(selected),
+                        replaced_ids,
+                        {sid for sid, _ in files},
+                    )
+                for ref in tables["session_resources"]:
+                    path = files[ref["session_id"], ref["resource_id"]]
+                    target = content_path(directory, ref["session_id"], ref["resource_id"])
                     if target.exists():
                         raise ConflictError("resource path already exists")
                     publish_content(path, target, rollback)
-                return SessionImport(
+                result = SessionImport(
                     [
                         records.meta(records.session_row(db, r["session_id"]))
                         for r in tables["sessions"]
                     ],
                     references,
-                    skipped,
-                    replaced,
+                    sum(root in skipped_roots for root in owners.values()),
+                    len(replaced_ids),
                 )
+            if backup is not None:
+                discard_backup(database, backup)
+            return result
     except (BadZipFile, KeyError, TypeError, ValueError, sqlite3.Error, UnicodeError) as exc:
         if isinstance(exc, (InvalidBundleError, ConflictError)):
             raise

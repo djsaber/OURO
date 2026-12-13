@@ -14,6 +14,21 @@ from ouro.kernel.tool import ToolDefinition, ToolOutcomeRecord
 from .support import Runtime, Script, reply
 
 
+async def test_abort_preserves_terminal_checkpoint_when_discarding_results(home):
+    with home(Script()) as h:
+        sid = h.create()
+        run = h.store.ledger.start_run(sid, RunRecord(sid, 0), consumed_input_ids=(), messages=())
+        terminal = replace(
+            run.transition("terminated", termination_reason="aborted"),
+            checkpoint={"rounds": 2, "results": [{"id": "call"}]},
+        )
+        async with h.engine.open_attempt(sid) as attempt:
+            attempt.attach(run)
+            await h.pipeline.settle_run(attempt, terminal=terminal)
+        assert h.store.query.get_run(sid, run.run_id).checkpoint == {"rounds": 2}
+        assert "results" in terminal.checkpoint
+
+
 @pytest.mark.parametrize("phase", ["request", "assistant", "model_tools"])
 async def test_reopen_from_durable_response_boundary(home, phase):
     with home(Script()) as h:

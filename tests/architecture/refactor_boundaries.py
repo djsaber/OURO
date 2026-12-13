@@ -60,6 +60,8 @@ def _dependencies(source: list[str], target: str, graph: dict[str, set[str]]) ->
     if root == "adapters":
         if dest == "adapters" and source[2:3] != parts[2:3]:
             return f"cross-adapter import {target}"
+        if source[2:] == ["sqlite"] and target == "ouro.local.locks":
+            return None  # The store entry point reserves the engine home for replacement.
         if dest not in {"kernel", "adapters"} and not (
             source[2:3] == ["plugins"] and dest == "sdk"
         ):

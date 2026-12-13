@@ -28,19 +28,17 @@ def _call(row: sqlite3.Row) -> ToolCallRecord:
     )
 
 
-def abort_batch(db: sqlite3.Connection, run_id: str) -> None:
+def abort_batch(db: sqlite3.Connection, sid: str, run_id: str) -> None:
     db.execute(
-        "UPDATE tool_calls SET status='aborted' WHERE run_id=? "
+        "UPDATE tool_calls SET status='aborted' WHERE session_id=? AND run_id=? "
         "AND batch_id=(SELECT active_batch_id FROM runs WHERE run_id=?) "
         "AND status NOT IN ('completed','failed','aborted','unknown_outcome')",
-        (run_id, run_id),
+        (sid, run_id, run_id),
     )
     db.execute("UPDATE runs SET active_batch_id=NULL WHERE run_id=?", (run_id,))
 
 
-def record_outcome(
-    db: sqlite3.Connection, sid: str, rid: str, outcome: ToolOutcomeRecord
-) -> None:
+def record_outcome(db: sqlite3.Connection, sid: str, rid: str, outcome: ToolOutcomeRecord) -> None:
     key = (sid, rid, outcome.batch_id, outcome.tool_call_id, outcome.attempt)
     existing = db.execute(
         "SELECT result_json,is_error,control_json FROM tool_outcomes WHERE "
@@ -160,7 +158,9 @@ def save_calls(
     db.execute("UPDATE runs SET active_batch_id=? WHERE run_id=?", (batch, rid))
 
 
-def active_batch(db: sqlite3.Connection, sid: str, rid: str) -> ToolBatchView | None:
+def active_batch(
+    db: sqlite3.Connection, sid: str, rid: str, *, include_outcomes: bool
+) -> ToolBatchView | None:
     r = required(
         db.execute(
             "SELECT active_batch_id FROM runs WHERE run_id=? AND session_id=?", (rid, sid)
@@ -179,6 +179,8 @@ def active_batch(db: sqlite3.Connection, sid: str, rid: str) -> ToolBatchView | 
             key,
         )
     )
+    if not include_outcomes:
+        return ToolBatchView(calls, ())
     outcomes = tuple(
         ToolOutcomeRecord(
             row["batch_id"],

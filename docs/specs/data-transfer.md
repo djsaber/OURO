@@ -31,7 +31,7 @@ A SQLite read transaction selects complete primary trees. A running member block
 
 The bundle includes session metadata, modes and their revisions, input and message records, runs, starts, outcomes, compactions, request snapshots, usage bindings, delegations and files. External plugin and tool references retain their identities.
 
-Selecting a child includes its whole primary tree. An ordinary fork can move without its source. Existing trees are skipped by default. `--replace` replaces the complete tree, removing destination children absent from the archive. Active targets and cross-tree identity conflicts block replacement.
+Selecting a child includes its whole primary tree. An ordinary fork can move without its source. Existing trees are skipped by default. Session import with `--replace` requires all engines for the destination home to stop. It replaces the complete tree, removing destination children absent from the archive. Active targets and cross-tree identity conflicts block replacement.
 
 An absent plugin or model does not prevent reading history. Import preserves external IDs, private state, schema versions, and recorded tool results. It reports unresolved references without activating code. Explicit continuation checks the actual contracts and permissions. A damaged archive fails validation.
 

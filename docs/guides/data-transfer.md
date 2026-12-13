@@ -14,7 +14,7 @@ ouro session list --home ./restored
 
 Omit `--id` for all sessions or repeat it to select several. Selecting a child includes its main session, siblings, delegation records, and files. A fork can travel independently of its source. The archive includes messages, runs, summaries, checkpoints, and plugin state. Workspace files, installed plugins, schedules, and the global usage ledger stay behind.
 
-Import preserves IDs and skips existing trees by default. `--replace` replaces the whole matching tree, including removal of children absent from the archive. OURO rejects active targets and conflicting identities across trees. Check the result for unresolved models, tools, or plugins before resuming a session. Importing history never starts a run.
+Import preserves IDs and skips existing trees by default. The terminal UI always skips existing trees. To replace a tree, close clients and wait for the destination engine to stop, then run `ouro data import --kind sessions --home ./restored --path sessions.zip --replace`. This removes children absent from the archive. OURO rejects active targets and conflicting identities across trees. Check the result for unresolved models, tools, or plugins before resuming a session. Importing history never starts a run.
 
 ## Move settings or skills
 

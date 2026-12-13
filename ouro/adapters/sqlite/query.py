@@ -167,9 +167,11 @@ class SessionQueries:
                 return records.run_record(row) if row else None
             return records.get_run(db, session_id, run_id)
 
-    def get_active_tool_batch(self, session_id: str, run_id: str) -> ToolBatchView | None:
+    def get_active_tool_batch(
+        self, session_id: str, run_id: str, *, include_outcomes: bool = True
+    ) -> ToolBatchView | None:
         with self.db.transaction() as db:
-            return active_batch(db, session_id, run_id)
+            return active_batch(db, session_id, run_id, include_outcomes=include_outcomes)
 
     def get_latest_request(
         self, session_id: str, *, include_messages: bool = False
@@ -215,9 +217,7 @@ class SessionQueries:
                         r["model_route"],
                         context,
                         datetime.fromisoformat(r["created_at"]),
-                        usage_entry(measured)
-                        if measured
-                        else None,
+                        usage_entry(measured) if measured else None,
                     ),
                     messages,
                     RequestSettlement(
