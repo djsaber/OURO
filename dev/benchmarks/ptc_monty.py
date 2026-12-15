@@ -21,7 +21,7 @@ import sys
 import sysconfig
 import tempfile
 import textwrap
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from importlib.metadata import version
 from pathlib import Path
 from time import perf_counter
@@ -85,8 +85,8 @@ def check_size(kind, size):
 
 def fixture(body):
     # Keep the replay corpus deterministic. The sandbox boundary is Monty, not ast.
-    body = textwrap.dedent(body)
     check_size("source", len(body.encode()))
+    body = textwrap.dedent(body)
     for node in ast.walk(ast.parse(body)):
         if isinstance(node, ast.Import) and all(a.name in {"json", "re"} for a in node.names):
             continue
@@ -269,6 +269,17 @@ async def limits():
         await asyncio.sleep(1.1)
         assert (await advance(step.resume({"return_value": 42}))).output == 42
         measured["paused_secs"] = 1.1
+    # Isolate the feed clock by tightening it below the turn limit.
+    async with managed_session(LIMITS | {"max_feed_duration_secs": 0.05}) as (session, _, advance):
+        step = await advance(session.feed_start("call('next', {})\nwhile True: pass"))
+        assert request(step) == ["next", {}]
+        try:
+            await advance(step.resume({"return_value": 1}))
+        except monty.MontyRuntimeError as exc:
+            assert isinstance(exc.exception(), TimeoutError) and "feed time limit" in str(exc)
+            measured["feed"] = str(exc)
+        else:
+            raise AssertionError("feed time limit not enforced")
     return measured
 
 
@@ -280,7 +291,11 @@ async def byte_limits():
         except ValueError:
             continue
         raise AssertionError(f"oversize {name} accepted")
-    prefix = 'for i in range(8):\n    call("edge", {})\nreturn {"value":"界" * 21841 + "x"}\n#'
+    chars, extra = divmod(BYTES["final"] - len(encode({"value": ""})), len("界".encode()))
+    prefix = (
+        'for i in range(8):\n    call("edge", {})\n'
+        f'return {{"value":"界" * {chars} + "x" * {extra}}}\n#'
+    )
     source = prefix + "x" * (BYTES["source"] - len(prefix.encode()))
     async with managed_session() as (session, _, advance):
         step = await advance(session.feed_start(fixture(source)))
@@ -354,34 +369,25 @@ async def native_cancel():
 async def finish_operation(operation, interrupt=None):
     """Let Monty finish its protocol I/O and reap, even through repeated caller cancellation."""
     pending = asyncio.ensure_future(operation)
-    cancelled = None
-    interrupted = False
-    stop_error = None
-    while not pending.done():
-        try:
-            # Cancelling wait() detaches the observer without cancelling the protocol task.
-            await asyncio.wait((pending,))
-        except asyncio.CancelledError as exc:
-            if cancelled is None and interrupt and not pending.done():
-                try:
-                    interrupted = interrupt()
-                except (OSError, psutil.Error) as error:
-                    # Retain ownership until the bounded operation finishes, even on denial.
-                    stop_error = error
-            cancelled = exc
-    if stop_error:
-        pending.exception()
-        raise stop_error
     try:
-        value = pending.result()
-    except monty.MontyCrashedError as exc:
-        if not interrupted or exc.timed_out:
-            raise
-        # Monty has now read the interrupted worker's exit status.
-        raise cancelled from None
-    if cancelled:
-        raise cancelled
-    return value
+        await asyncio.wait((pending,))
+    except asyncio.CancelledError:
+        # Cancel only the observer. Interrupt once, then let Monty consume the exit status.
+        interrupted = False
+        try:
+            if interrupt and not pending.done():
+                interrupted = interrupt()
+        finally:
+            while not pending.done():
+                with suppress(asyncio.CancelledError):
+                    await asyncio.wait((pending,))
+            error = pending.exception()
+        if error and not (
+            interrupted and isinstance(error, monty.MontyCrashedError) and not error.timed_out
+        ):
+            raise error from None
+        raise
+    return pending.result()
 
 
 @asynccontextmanager
@@ -424,7 +430,7 @@ async def managed_session(limits=LIMITS, on_open=None, *, clock="wall"):
 PHASES = ("startup", "feed", "resume", "suspended")
 
 
-async def run_fixture(phase, ready, proceed):
+async def run_fixture(phase, ready, proceed, limits):
     async def opening(worker):
         if phase == "startup":
             # Local checkout spawns synchronously. Pause at handoff, before the first Configure.
@@ -432,7 +438,7 @@ async def run_fixture(phase, ready, proceed):
             async with asyncio.timeout(4):
                 await proceed.wait()
 
-    async with managed_session(CANCEL_LIMITS, opening) as (session, worker, advance):
+    async with managed_session(limits, opening) as (session, worker, advance):
         if phase == "startup":
             raise AssertionError("startup cancellation reached the program")
         if phase == "feed":
@@ -453,13 +459,14 @@ async def run_fixture(phase, ready, proceed):
         raise AssertionError("computation did not cancel")
 
 
-async def cancel_group(phases, *, concurrent=False):
+async def cancel_group(phases, limits):
     loop = asyncio.get_running_loop()
+    concurrent = "survivor" in phases
     ready = {phase: loop.create_future() for phase in phases}
     proceed = {phase: asyncio.Event() for phase in phases}
     async with asyncio.timeout(8), asyncio.TaskGroup() as group:
         tasks = {
-            phase: group.create_task(run_fixture(phase, ready[phase], proceed[phase]))
+            phase: group.create_task(run_fixture(phase, ready[phase], proceed[phase], limits))
             for phase in phases
         }
         await asyncio.gather(*ready.values())
@@ -493,15 +500,16 @@ async def cancel_group(phases, *, concurrent=False):
 async def cancellation(case):
     if case == "native":
         return await native_cancel()
-    if case != "concurrent":
-        return await cancel_group((case,))
+    if case in PHASES:
+        return await cancel_group((case,), CANCEL_LIMITS)
     # A separate owner must retain its own child and its exact exit status.
     with subprocess.Popen(
         [sys.executable, "-I", "-c", "import sys; sys.stdin.read(1); sys.exit(37)"],
         stdin=subprocess.PIPE,
     ) as other:
         try:
-            row = await cancel_group((*PHASES, "survivor"), concurrent=True)
+            limits = LIMITS if case == "stress" else CANCEL_LIMITS
+            row = await cancel_group((*PHASES, "survivor"), limits)
             assert other.poll() is None
         finally:
             other.stdin.close()
@@ -590,10 +598,10 @@ async def run_case(case):
     loop = asyncio.get_running_loop()
     errors = []
     loop.set_exception_handler(lambda _, context: errors.append(context["message"]))
-    if case in CANCEL_CASES:
-        data = await cancellation(case)
-    else:
+    if case in REPLAY_CASES:
         data = await measure(case)
+    else:
+        data = await cancellation(case)
     assert not errors, errors
     assert asyncio.all_tasks() == {asyncio.current_task()}, "pending task after close"
     assert not psutil.Process().children(), "unexpected child still present"
@@ -604,12 +612,12 @@ async def stress():
     """Keep a single event loop and host alive across repeated groups of five sessions."""
     process = psutil.Process()
     count = process.num_handles if os.name == "nt" else process.num_fds
-    await run_case("concurrent")
+    await run_case("stress")
     before = count()
     samples = {}
     rows = []
     for group in range(1, 257):
-        rows.append(await run_case("concurrent"))
+        rows.append(await run_case("stress"))
         if group == 1 or group % 32 == 0:
             samples[group] = [count(), process.num_threads()]
     if os.name == "nt":
@@ -645,7 +653,7 @@ def collect(case, samples):
     for seed in range(samples):
         row = sample(case, seed)
         hashes.add(row.pop("seed_check"))
-        if case not in CANCEL_CASES:
+        if case in REPLAY_CASES:
             current = {key: row.pop(key) for key in ("trace", "output", "exchange_bytes")}
             if seed == 0:
                 reference = current
@@ -655,33 +663,26 @@ def collect(case, samples):
     assert len(hashes) == samples, "child interpreters ignored PYTHONHASHSEED"
     if case == "native":
         durations = [round(row["close_ms"] + row["gone_ms"], 3) for row in rows]
-        return {
-            "over_one_second": sum(value >= 1000 for value in durations),
-            "median_ms": round(statistics.median(durations), 3),
-            "max_ms": max(durations),
-            "samples": rows,
-        }
-    if case in CANCEL_CASES:
+        data = {"over_one_second": sum(value >= 1000 for value in durations)}
+    elif case in CANCEL_CASES:
         durations = [row["cancel_ms"] for row in rows]
-        return {
-            "cancelled": sum(row["cancelled"] for row in rows),
-            "median_ms": round(statistics.median(durations), 3),
-            "max_ms": max(durations),
-            "samples": rows,
+        data = {"cancelled": sum(row["cancelled"] for row in rows)}
+    else:
+        durations = [sum(row["elapsed_ms"]) for row in rows]
+        data = reference | {
+            "worker_peak_mib": round(max(row["worker_peak"] for row in rows) / 1024**2, 2),
+            "host_peak_mib": round(max(row["host_peak"] for row in rows) / 1024**2, 2),
         }
-    durations = [sum(row["elapsed_ms"]) for row in rows]
-    return {
-        **reference,
+    return data | {
         "median_ms": round(statistics.median(durations), 3),
         "max_ms": round(max(durations), 3),
-        "worker_peak_mib": round(max(row["worker_peak"] for row in rows) / 1024**2, 2),
-        "host_peak_mib": round(max(row["host_peak"] for row in rows) / 1024**2, 2),
         "samples": rows,
     }
 
 
-CANCEL_CASES = ("native", *PHASES, "concurrent")
-CASES = ("short", "replay", "waits", "large", *CANCEL_CASES)
+REPLAY_CASES = ("short", "replay", "waits", "large")
+CANCEL_CASES = (*PHASES, "concurrent")
+CASES = (*REPLAY_CASES, *CANCEL_CASES)
 
 
 async def check_runtime(report):
@@ -709,7 +710,12 @@ def qualify(args, report):
         subprocess.check_output([WORKER, "--version"], text=True).strip() == "monty-runtime 1.7.0"
     )
     report.update(
-        packages=packages, seeds=list(range(args.samples)), limits=LIMITS, os_policy=POLICY
+        packages=packages,
+        seeds=list(range(args.samples)),
+        limits=LIMITS,
+        cancel_control_limits=CANCEL_LIMITS,
+        request_timeout=POOL["request_timeout"],
+        os_policy=POLICY,
     )
     asyncio.run(check_runtime(report))
     for case in CASES:
@@ -720,9 +726,11 @@ def qualify(args, report):
     assert report["replay"]["output"] == report["waits"]["output"]
     for case in ("waits", "large"):
         del report[case]["trace"]
-    report["native_cleanup_ok"] = report["native"]["over_one_second"] == 0
     report["stress"] = sample("stress", 0, timeout=360)
     print("stress", report["stress"], file=sys.stderr)
+    # Keep the unmodified client as a separate control, never a fallback or release path.
+    report["native"] = collect("native", args.samples)
+    report["native_cleanup_ok"] = report["native"]["over_one_second"] == 0
 
 
 def main():
@@ -730,7 +738,7 @@ def main():
     parser.add_argument("--samples", type=int, default=8)
     parser.add_argument("--expect-platform")
     parser.add_argument("--output", type=Path)
-    parser.add_argument("--case", choices=(*CASES, "stress"), help=argparse.SUPPRESS)
+    parser.add_argument("--case", choices=(*CASES, "native", "stress"), help=argparse.SUPPRESS)
     args = parser.parse_args()
     if not __debug__ or sys.version_info[:2] != (3, 14):
         parser.error("requires Python 3.14 with assertions enabled")
