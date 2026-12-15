@@ -40,14 +40,14 @@ class ArchiveManifest(OuroModel):
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
     format: Literal["ouro-data"] = "ouro-data"
-    version: Literal[1] = 1
+    version: Literal[1, 2] = 1
     kind: DataKind
     data: dict[str, Any]
 
     @field_validator("version", mode="before")
     @classmethod
     def require_current_version(cls, value: object) -> int:
-        if type(value) is not int or value != 1:
+        if type(value) is not int or value not in (1, 2):
             raise ValueError("unsupported archive version")
         return value
 
@@ -97,6 +97,8 @@ def _checked_entries(archive: ZipFile) -> list[ZipInfo]:
 
 def _read_manifest(content: bytes) -> ArchiveManifest:
     manifest = ArchiveManifest.model_validate_json(content)
+    if manifest.version == 2 and manifest.kind != "sessions":
+        raise DataTransferError("unsupported archive version")
     if manifest.model_fields_set != {"format", "version", "kind", "data"}:
         raise DataTransferError("archive manifest must declare its format and version")
     return manifest

@@ -9,6 +9,8 @@ from time import monotonic, sleep
 
 from ouro.kernel.errors import ConflictError, MissingRecordError
 
+from .tool_protocol import migrate_v7
+
 
 def stamp(value: datetime) -> str:
     if value.utcoffset() is None:
@@ -26,7 +28,7 @@ def required(row: sqlite3.Row | None, identity: str) -> sqlite3.Row:
     return row
 
 
-_SCHEMA_VERSION = 7
+_SCHEMA_VERSION = 8
 
 
 class Database:
@@ -59,6 +61,14 @@ class Database:
                         if statement.strip():
                             conn.execute(statement)
                     conn.execute("PRAGMA application_id=1330991695")
+                    conn.execute(f"PRAGMA user_version={_SCHEMA_VERSION}")
+        if (
+            conn.execute("PRAGMA user_version").fetchone()[0] == 7
+            and conn.execute("PRAGMA application_id").fetchone()[0] == 1330991695
+        ):
+            with self.transaction(write=True):
+                if conn.execute("PRAGMA user_version").fetchone()[0] == 7:
+                    migrate_v7(conn)
                     conn.execute(f"PRAGMA user_version={_SCHEMA_VERSION}")
         if (
             conn.execute("PRAGMA user_version").fetchone()[0] != _SCHEMA_VERSION

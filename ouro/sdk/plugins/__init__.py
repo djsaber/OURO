@@ -106,6 +106,7 @@ class Tool:
     resumable: bool = False
     supports_unattended: bool = False
     permission_control: Literal["host", "tool"] = "host"
+    parallel: bool = False
 
 
 @dataclass(frozen=True, slots=True)

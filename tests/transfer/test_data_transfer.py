@@ -211,7 +211,7 @@ def test_session_round_trip_with_request_and_attachment(tmp_path, settled):
     assert transfer(source, "export", "sessions", path).count == 1
     with ZipFile(path) as stream:
         manifest = json.loads(stream.read("manifest.json"))
-        assert manifest["version"] == 1 and manifest["data"]["root_session_ids"] == [sid]
+        assert manifest["version"] == 2 and manifest["data"]["root_session_ids"] == [sid]
     assert transfer(target, "import", "sessions", path).count == 1
     with SQLiteStore(target) as store:
         view = store.query.get_latest_request(sid)

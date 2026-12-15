@@ -256,6 +256,7 @@ async def test_child_approval_uses_the_active_attempt_without_fetching_the_tree(
                 "tool_name": "Read",
                 "batch_id": "batch",
                 "attempt": 3,
+                "wait_id": "w",
                 "status": "waiting_approval",
             },
         }
@@ -270,6 +271,7 @@ async def test_child_approval_uses_the_active_attempt_without_fetching_the_tree(
             run_id="r",
             batch_id="batch",
             attempt=3,
+            wait_id="w",
             answer={"approved": True, "reason": "allowed"},
         ),
     ]

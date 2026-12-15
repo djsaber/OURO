@@ -242,7 +242,7 @@ async def test_withdrawn_run_fact_does_not_append_a_summary_to_current_history(t
             assert app.query_one(ConversationHistory).entries == entries
 
 
-async def test_failed_child_tools_remain_failed_live_and_after_reopening(tmp_path):
+async def test_child_business_error_survives_provider_failure_and_reopening(tmp_path):
     child_ready = asyncio.Event()
     release_child = asyncio.Event()
 
@@ -314,7 +314,13 @@ async def test_failed_child_tools_remain_failed_live_and_after_reopening(tmp_pat
             rid = engine.sessions.get(child_id).state.active_run_id
             [call] = engine.sessions.query.get_active_tool_batch(child_id, rid).calls
             run = await engine.answer_call(
-                child_id, rid, call.batch_id, call.tool_call_id, call.attempt, {"approved": True}
+                child_id,
+                rid,
+                call.batch_id,
+                call.tool_call_id,
+                call.attempt,
+                {"approved": True},
+                wait_id=call.wait_id,
             )
             assert run.termination_reason == "failed"
             await wait_until(
@@ -328,7 +334,7 @@ async def test_failed_child_tools_remain_failed_live_and_after_reopening(tmp_pat
                     await app.workspace.sessions.open_session(child_id)
                 await pilot.pause()
                 tools = [e.tool for e in app.query_one(ConversationHistory).entries if e.tool]
-                assert tools and all(tool.status == "failed" for tool in tools)
+                assert tools and all(tool.status == "completed" and tool.is_error for tool in tools)
                 assert app.state.session.projection.activity.tool_calls == ()
                 assert not app.query_one(ConversationView)._tools
                 assert not list(app.query(ToolActivityRow))

@@ -1,7 +1,7 @@
 """Select canonical branch boundaries and the mode state each retained boundary permits."""
 
 from .errors import ConflictError, MissingRecordError
-from .message import MessageRecord
+from .message import MessageRecord, exchange_parts
 from .session import SessionFork, SessionModeState
 
 
@@ -35,16 +35,10 @@ def select(
     spans: dict[int, int] = {}
     pending: dict[tuple[str | None, str | None, str], int] = {}
     for i, msg in enumerate(messages):
-        if not isinstance(msg.content, list):
-            continue
-        for block in msg.content:
-            cid = block.get("tool_call_id")
-            if not isinstance(cid, str):
-                continue
-            key = msg.run_id, msg.turn_id, cid
-            if block.get("type") == "tool_call":
+        for key, request in exchange_parts(msg):
+            if request:
                 pending[key] = i
-            elif block.get("type") == "tool_result" and block.get("producer", "model") == "model":
+            else:
                 start = pending.pop(key, None)
                 if start is not None:
                     spans[start] = i

@@ -130,7 +130,13 @@ class Plugins:
             if aborted:
                 channel.run_id = None
                 channel.set_state(
-                    {"status": "idle", "active_run_id": None, "reason": None, "tools": []}
+                    {
+                        "status": "idle",
+                        "active_run_id": None,
+                        "reason": None,
+                        "tools": [],
+                        "last_message_id": self.query.get_session(session_id).state.last_message_id,
+                    }
                 )
             channel.publish("modes", {"active": [m.mode_id for m in modes.modes]})
 

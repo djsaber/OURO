@@ -240,13 +240,13 @@ class Sessions:
         session = self.query.get_session(session_id)
         state = session.state
         batch = None
-        reason = None
+        active = None
         if state.active_run_id:
             batch = self.query.get_active_tool_batch(
                 session_id, state.active_run_id, include_outcomes=False
             )
-            if state.status == "suspended":
-                reason = self.query.get_run(session_id, state.active_run_id).suspend_reason
+            if batch or state.status == "suspended":
+                active = self.query.get_run(session_id, state.active_run_id)
         with self.events.subscribe(
             session_id,
             {
@@ -254,8 +254,8 @@ class Sessions:
                 "active_run_id": state.active_run_id,
                 "last_message_id": state.last_message_id,
                 "history_epoch": state.history_epoch,
-                "tools": tool_activity(batch),
-                "reason": reason,
+                "tools": tool_activity(batch, active.checkpoint if active else None),
+                "reason": active.suspend_reason if active else None,
             },
             capacity=capacity,
             include_deltas=include_deltas,

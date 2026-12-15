@@ -264,7 +264,12 @@ async def test_driver_checkpoint_budget_and_approved_programmatic_call(home):
         await h.sessions.enqueue(sid, QueuedInput({"text": "go"}))
         run = await h.engine.run_next(sid, driver_id="workflow")
         assert run.suspend_reason == "approval"
-        complete = await h.engine.resume(sid, run.run_id, answers={"one": {"approved": True}})
+        complete = await h.engine.resume(
+            sid,
+            run.run_id,
+            expected_call=h.store.query.get_active_tool_batch(sid, run.run_id).calls[0],
+            answers={"one": {"approved": True}},
+        )
         assert complete.status == "completed", complete.error
         assert "results" not in h.store.query.get_run(sid, run.run_id).checkpoint
 

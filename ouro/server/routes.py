@@ -3,7 +3,7 @@
 import asyncio
 import mimetypes
 from contextlib import closing
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import datetime, time
 from pathlib import Path
 from typing import Any, cast
@@ -22,7 +22,12 @@ from ouro.kernel.session import (
     SessionUiMetaPatch,
 )
 from ouro.kernel.task import AgentTaskTarget
+from ouro.kernel.tool import ToolCallRecord
 from ouro.kernel.values import new_id
+
+
+def _visible_call(call: ToolCallRecord) -> dict[str, Any]:
+    return asdict(replace(call, interaction=call.public_interaction)) | {"wait_id": call.wait_id}
 
 
 def submission(
@@ -207,7 +212,12 @@ async def dispatch(
         case "GET", ["v1", "sessions", sid, "inputs", iid]:
             return sessions.query.input_receipt(sid, iid)
         case "GET", ["v1", "sessions", sid, "runs", rid, "tools"]:
-            return sessions.query.get_active_tool_batch(sid, rid)
+            batch = sessions.query.get_active_tool_batch(sid, rid)
+            return (
+                {"calls": [_visible_call(c) for c in batch.calls], "outcomes": batch.outcomes}
+                if batch
+                else None
+            )
         case "GET", ["v1", "sessions", sid, "runs", rid, "result"]:
             return engine.run_result(sid, rid)
         case "POST", ["v1", "sessions", sid, "inputs"]:
@@ -222,7 +232,13 @@ async def dispatch(
             return await engine.abort(sid, rid, body.get("reason"))
         case "POST", ["v1", "sessions", sid, "interactions", cid, "resolve"]:
             return await engine.answer_call(
-                sid, body["run_id"], body["batch_id"], cid, body["attempt"], body["answer"]
+                sid,
+                body["run_id"],
+                body["batch_id"],
+                cid,
+                body["attempt"],
+                body["answer"],
+                wait_id=body.get("wait_id"),
             )
         case "POST", ["v1", "sessions", sid, "commands", name]:
             return await engine.plugins.command(sid, name, body.get("argument", ""))
@@ -231,7 +247,15 @@ async def dispatch(
         case "GET", ["v1", "agents", root, "tree"]:
             return engine.agents.tree_snapshot(root)
         case "GET", ["v1", "agents", root, "interactions"]:
-            return engine.agents.interactions(root)
+            return [
+                {
+                    "session_id": i.session_id,
+                    "run_id": i.run_id,
+                    "delegation_id": i.delegation_id,
+                    "call": _visible_call(i.call),
+                }
+                for i in engine.agents.interactions(root)
+            ]
         case "GET", ["v1", "agents", root, "handles"]:
             return [
                 engine.agents.handle(link)

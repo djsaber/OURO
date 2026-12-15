@@ -29,7 +29,7 @@ class InteractionBar(ApprovalPanel):
         self.display = False
         self.disabled = True
         self._interaction: PendingInteraction | None = None
-        self._identity: tuple[str, str, str, str, int] | None = None
+        self._identity: tuple[str, str, str, str, int, str | None] | None = None
         self._sequence_owner: tuple[str | None, str, str | None] | None = None
         self._sequence_position = 0
         self._sequence_total = 0
@@ -62,6 +62,7 @@ class InteractionBar(ApprovalPanel):
                 interaction.batch_id,
                 interaction.tool_call_id,
                 interaction.attempt,
+                interaction.wait_id,
             )
             if identity != self._identity:
                 self._cursor = 0

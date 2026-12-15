@@ -30,6 +30,6 @@ Each reason field is valid only in its corresponding state. The CLI projects a s
 
 ## Limits and recovery
 
-A driver receives a `RunDriverContext` and optional `DriverResume`. It can request a model turn, execute a tool batch, suspend, or finish. A positive budget can limit rounds, input tokens, output tokens, or elapsed seconds. The engine checks the next round and cumulative consumption before proceeding.
+A driver receives a `RunDriverContext` and optional `DriverResume`. It can request a model turn, execute a tool batch, suspend, or finish. A positive budget can limit rounds, input tokens, output tokens, or elapsed seconds. The engine checks the next round and cumulative token consumption before each model request. Each tool group checks cancellation, elapsed time and delegation limits before entering or resuming. The final allowed model round can still execute the tools it requested.
 
 A waiting call keeps its batch and attempt identity. Recovery reuses settled results and flags uncertain external effects instead of repeating them. Explicit abort requests cancellation and waits for settlement. A failed or paused agent run can resume from a valid checkpoint after the engine checks the active work and history epoch. A completed run stays closed.

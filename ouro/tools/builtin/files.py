@@ -103,6 +103,7 @@ def builtin_file_tools() -> list[Tool]:
                 parameters_schema=tool_parameters(_ReadArguments),
                 permission_mode="auto",
                 effect="read_only",
+                batch_behavior="parallel",
             ),
             handler=_read,
         ),
@@ -137,19 +138,33 @@ def builtin_file_tools() -> list[Tool]:
     ]
 
 
+def _file_error(invocation: ToolInvocation, error: Exception) -> ToolResult:
+    return ToolResult(
+        tool_call_id=invocation.tool_call_id,
+        tool_name=invocation.tool_name,
+        content=f"{type(error).__name__}: {error}",
+        structured={"path": invocation.arguments["path"], "error_type": type(error).__name__},
+        is_error=True,
+        ended_at=utc_now(),
+    )
+
+
 def _read(invocation: ToolInvocation, context: ToolExecutionContext) -> ToolResult:
     arguments = _ReadArguments.model_validate(invocation.arguments)
-    path = context.resolve_path(arguments.path)
-    if path.is_dir():
-        raise IsADirectoryError(f"path is a directory, not a text file: {path}")
-    offset, limit = arguments.offset, arguments.limit
-    with path.open("r", encoding="utf-8", newline=None) as stream:
-        page = _read_text_page(
-            stream,
-            offset=offset,
-            limit=limit,
-            max_output_chars=context.max_output_chars,
-        )
+    try:
+        path = context.resolve_path(arguments.path)
+        if path.is_dir():
+            raise IsADirectoryError(f"path is a directory, not a text file: {path}")
+        offset, limit = arguments.offset, arguments.limit
+        with path.open("r", encoding="utf-8", newline=None) as stream:
+            page = _read_text_page(
+                stream,
+                offset=offset,
+                limit=limit,
+                max_output_chars=context.max_output_chars,
+            )
+    except (OSError, UnicodeError) as error:
+        return _file_error(invocation, error)
     return ToolResult(
         tool_call_id=invocation.tool_call_id,
         tool_name=invocation.tool_name,
@@ -171,12 +186,17 @@ def _read(invocation: ToolInvocation, context: ToolExecutionContext) -> ToolResu
 
 def _write(invocation: ToolInvocation, context: ToolExecutionContext) -> ToolResult:
     arguments = _WriteArguments.model_validate(invocation.arguments)
-    path = context.resolve_path(arguments.path)
     content, mode = arguments.content, arguments.mode
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w" if mode == "overwrite" else "a", encoding="utf-8", newline="") as file:
-        file.write(content)
-    byte_count = len(content.encode("utf-8"))
+    try:
+        path = context.resolve_path(arguments.path)
+        byte_count = len(content.encode("utf-8"))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.open("w" if mode == "overwrite" else "a", encoding="utf-8", newline="")
+    except (OSError, UnicodeError) as error:
+        return _file_error(invocation, error)
+    # After opening with truncation, write and close failures have uncertain effects.
+    with stream:
+        stream.write(content)
     action = "Wrote" if mode == "overwrite" else "Appended"
     return ToolResult(
         tool_call_id=invocation.tool_call_id,
@@ -189,11 +209,14 @@ def _write(invocation: ToolInvocation, context: ToolExecutionContext) -> ToolRes
 
 def _edit(invocation: ToolInvocation, context: ToolExecutionContext) -> ToolResult:
     arguments = _EditArguments.model_validate(invocation.arguments)
-    path = context.resolve_path(arguments.path)
-    old, new = _to_lf(arguments.old), _to_lf(arguments.new)
-    replace_all = arguments.replace_all
-    with path.open("r", encoding="utf-8", newline="") as file:
-        raw = file.read()
+    try:
+        path = context.resolve_path(arguments.path)
+        old, new = _to_lf(arguments.old), _to_lf(arguments.new)
+        replace_all = arguments.replace_all
+        with path.open("r", encoding="utf-8", newline="") as file:
+            raw = file.read()
+    except (OSError, UnicodeError) as error:
+        return _file_error(invocation, error)
     # Match against the same universal-newline view the Read tool presents, so
     # text copied from Read output also matches files with CRLF line endings.
     text = _to_lf(raw)
@@ -216,8 +239,13 @@ def _edit(invocation: ToolInvocation, context: ToolExecutionContext) -> ToolResu
     if updated != text:
         if _is_pure_crlf(raw):
             updated = updated.replace("\n", "\r\n")
-        with path.open("w", encoding="utf-8", newline="") as file:
-            file.write(updated)
+        try:
+            updated.encode("utf-8")
+            stream = path.open("w", encoding="utf-8", newline="")
+        except (OSError, UnicodeError) as error:
+            return _file_error(invocation, error)
+        with stream:
+            stream.write(updated)
     return ToolResult(
         tool_call_id=invocation.tool_call_id,
         tool_name=invocation.tool_name,

@@ -30,6 +30,7 @@ from ouro.mcp.errors import (
     MCPDisconnectedError,
     MCPError,
     MCPProtocolError,
+    MCPRequestRejected,
     MCPTimeoutError,
 )
 from ouro.mcp.models import (
@@ -298,6 +299,8 @@ def _translate_sdk_error(exc: Exception, *, operation: str) -> Exception:
             return MCPTimeoutError(f"MCP {operation} timed out")
         if exc.error.code == types.CONNECTION_CLOSED and exc.error.message == "Connection closed":
             return MCPDisconnectedError(f"MCP {operation} failed: connection closed")
+        if exc.error.code in {-32600, -32601, -32602}:
+            return MCPRequestRejected(f"MCP {operation} rejected: {message}")
         return MCPProtocolError(f"MCP {operation} failed: {message}")
     if isinstance(
         exc,

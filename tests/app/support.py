@@ -2,6 +2,7 @@ from ouro.app.context import ContextBuilder
 from ouro.app.context.media import MediaProjection
 from ouro.app.events import EventBus
 from ouro.app.execution.engine import RunEngine, SessionScheduler
+from ouro.app.execution.limits import RunLimits
 from ouro.app.execution.pipeline import TurnPipeline
 from ouro.app.execution.tools import ToolBatchExecutor
 from ouro.app.sessions import Sessions
@@ -25,7 +26,7 @@ class Script:
 
 
 class Snapshot:
-    compaction_strategies = ('test.compaction',)
+    compaction_strategies = ("test.compaction",)
 
     def __init__(self, host):
         self.host = host
@@ -116,9 +117,9 @@ class Harness:
         self.pipeline = TurnPipeline(
             store.ledger,
             store.query,
-            store.usage,
+            RunLimits(store.usage),
             self.context,
-            ToolBatchExecutor(store.ledger, store.query, runtime),
+            ToolBatchExecutor(store.ledger, store.query, runtime, store.tool_history),
             files,
         )
         self.engine = RunEngine(self.events, host, self.pipeline, self.scheduler)

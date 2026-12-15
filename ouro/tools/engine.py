@@ -3,7 +3,7 @@
 from collections.abc import Callable
 
 from ouro.kernel.cancellation import CallbackCancelled
-from ouro.kernel.errors import UnknownToolOutcome
+from ouro.kernel.errors import ToolNotDispatched, ToolResultContractError
 from ouro.kernel.permissions import PermissionMode
 from ouro.kernel.ports.tools import ToolWait
 from ouro.kernel.session import SessionSnapshot
@@ -40,13 +40,7 @@ async def invoke_native(
     tool = registry.get(invocation.tool_name)
     try:
         if error := tool_argument_error(tool.definition, invocation.arguments):
-            return ToolResult(
-                tool_call_id=invocation.tool_call_id,
-                tool_name=invocation.tool_name,
-                is_error=True,
-                content=error,
-                structured={"error_type": "ToolArgumentValidationError"},
-            )
+            raise ToolNotDispatched(error)
 
         async def dispatch() -> ToolResult | ToolInputRequest:
             if resolution is None:
@@ -60,26 +54,9 @@ async def invoke_native(
             or (result.tool_name, result.tool_call_id)
             != (invocation.tool_name, invocation.tool_call_id)
         ):
-            return ToolResult(
-                tool_call_id=invocation.tool_call_id,
-                tool_name=invocation.tool_name,
-                is_error=True,
-                content="Tool returned an invalid result for this call",
-                structured={"error_type": "ToolResultContractError"},
-            )
+            raise ToolResultContractError("Tool returned an invalid result for this call")
     except (CallbackCancelled, ToolExecutionAborted) as exc:
         raise ToolExecutionInterrupted(str(exc)) from None
-    except UnknownToolOutcome:
-        raise
-    except Exception as exc:
-        action = "resume failed" if resolution is not None else "failed"
-        return ToolResult(
-            tool_call_id=invocation.tool_call_id,
-            tool_name=invocation.tool_name,
-            content=f"Tool {invocation.tool_name} {action}: [{type(exc).__name__}] {exc}",
-            structured={"error_type": type(exc).__name__},
-            is_error=True,
-        )
     if isinstance(result, ToolResult):
         content, truncated = limit_result_content(
             result.content,

@@ -4,6 +4,7 @@ import pytest
 
 from ouro.kernel.cancellation import AbortSignal
 from ouro.kernel.content import TextContent
+from ouro.kernel.errors import ToolResultContractError
 from ouro.serialization.interactions import AnswerResolution
 from ouro.tools import (
     Tool,
@@ -56,28 +57,21 @@ async def test_execute_and_resume_share_the_outcome_contract(stage, kind):
         calls.append(invocation.tool_call_id)
         return value
 
-    outcome = await invoke(stage, handler)
-
-    assert calls == ["call"]
     if kind in {"result", "input"}:
-        assert outcome == value
+        assert await invoke(stage, handler) == value
     else:
-        assert outcome.tool_call_id == "call"
-        assert outcome.tool_name == "Probe"
-        assert outcome.is_error
-        assert outcome.structured["error_type"] == "ToolResultContractError"
+        with pytest.raises(ToolResultContractError):
+            await invoke(stage, handler)
+    assert calls == ["call"]
 
 
 @pytest.mark.parametrize("stage", ["execute", "resume"])
-async def test_handler_failure_keeps_its_operation_specific_message(stage):
+async def test_handler_failure_propagates_to_host(stage):
     async def handler(invocation, *args):
         raise ValueError("synthetic failure")
 
-    outcome = await invoke(stage, handler)
-
-    action = "resume failed" if stage == "resume" else "failed"
-    assert outcome.is_error
-    assert outcome.content == f"Tool Probe {action}: [ValueError] synthetic failure"
+    with pytest.raises(ValueError, match="synthetic failure"):
+        await invoke(stage, handler)
 
 
 @pytest.mark.parametrize("resume", [False, True])

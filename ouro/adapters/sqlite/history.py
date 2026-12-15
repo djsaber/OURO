@@ -5,7 +5,7 @@ from dataclasses import asdict
 
 from ouro.kernel.context import CompactionRecord
 from ouro.kernel.errors import ConflictError, MissingRecordError
-from ouro.kernel.message import MessageRecord
+from ouro.kernel.message import ExchangeKey, MessageRecord, pending_requests
 from ouro.kernel.session import (
     ActiveMode,
     ModeMutation,
@@ -17,7 +17,7 @@ from ouro.kernel.values import now
 
 from . import records
 from .database import encode, stamp
-from .tools import abort_batch
+from .tools import discard_progress
 
 
 def install_modes(db: sqlite3.Connection, sid: str, state: SessionModeState) -> None:
@@ -141,6 +141,29 @@ def append_step(
         raise ConflictError("mode change references a message outside this step")
 
 
+def pending_exchanges(
+    db: sqlite3.Connection,
+    sid: str,
+    *,
+    run_id: str | None = None,
+    through: int | None = None,
+) -> dict[ExchangeKey, MessageRecord]:
+    clause = (
+        "m.session_id=? AND m.role IN ('assistant','tool_result') AND m.content_json IS NOT NULL"
+    )
+    args: list[str | int] = [sid]
+    if run_id is not None:
+        clause += " AND m.run_id=?"
+        args.append(run_id)
+    if through is not None:
+        clause += " AND m.seq<=?"
+        args.append(through)
+    rows = db.execute(
+        f"SELECT {records.MESSAGE_COLUMNS} FROM messages m WHERE {clause} ORDER BY m.seq", args
+    )
+    return pending_requests(records.message(row) for row in rows)
+
+
 def truncate(db: sqlite3.Connection, sid: str, before: str, expected: str) -> TruncationResult:
     session = records.session_row(db, sid)
     if session["last_message_id"] != expected or session["status"] == "running":
@@ -160,6 +183,8 @@ def truncate(db: sqlite3.Connection, sid: str, before: str, expected: str) -> Tr
         ).fetchone()
         if receipt:
             cut, version, before = receipt
+    if pending_exchanges(db, sid, through=cut - 1):
+        raise ConflictError("Incomplete tool exchange. Undo the whole exchange instead.")
     removed = db.execute("DELETE FROM messages WHERE session_id=? AND seq>=?", (sid, cut)).rowcount
     last = db.execute(
         "SELECT message_id FROM messages WHERE session_id=? ORDER BY seq DESC LIMIT 1", (sid,)
@@ -180,8 +205,16 @@ def truncate(db: sqlite3.Connection, sid: str, before: str, expected: str) -> Tr
     ).fetchone()
     epoch = session["history_epoch"] + 1
     at = stamp(now())
-    if session["active_run_id"]:
-        abort_batch(db, sid, session["active_run_id"])
+    for row in db.execute(
+        "SELECT * FROM runs WHERE session_id=? AND history_epoch=? "
+        "AND (active_batch_id IS NOT NULL OR json_extract(checkpoint_json,'$.tool_protocol')=2)",
+        (sid, session["history_epoch"]),
+    ).fetchall():
+        discarded = discard_progress(db, records.run_record(row))
+        db.execute(
+            "UPDATE runs SET checkpoint_json=? WHERE run_id=?",
+            (encode(discarded.checkpoint) if discarded.checkpoint else None, discarded.run_id),
+        )
     db.execute(
         "UPDATE runs SET status='terminated',termination_reason='aborted',"
         "suspend_reason=NULL,updated_at=? WHERE session_id=? "
@@ -212,10 +245,14 @@ def compact(db: sqlite3.Connection, sid: str, item: CompactionRecord) -> None:
         item.previous_id,
     ):
         raise ConflictError("stale compaction lineage")
-    if not db.execute(
-        "SELECT 1 FROM messages WHERE session_id=? AND message_id=?", (sid, item.through_message_id)
-    ).fetchone():
+    through = db.execute(
+        "SELECT seq FROM messages WHERE session_id=? AND message_id=?",
+        (sid, item.through_message_id),
+    ).fetchone()
+    if not through:
         raise MissingRecordError(item.through_message_id)
+    if pending_exchanges(db, sid, through=through[0]):
+        raise ConflictError("cannot compact an incomplete tool exchange")
     db.execute(
         "INSERT INTO compactions VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (

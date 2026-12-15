@@ -10,9 +10,14 @@ from ouro.kernel.session import QueuedInput, SessionFork
 from .support import Script, reply
 
 
-def publish(h, sid, *messages):
+def publish(h, sid, *messages, paused=False):
     run = h.store.ledger.start_run(sid, RunRecord(sid, 0), messages=messages, consumed_input_ids=())
-    h.store.ledger.finish_run(sid, run.transition("completed"))
+    h.store.ledger.finish_run(
+        sid,
+        run.transition("terminated", termination_reason="paused")
+        if paused
+        else run.transition("completed"),
+    )
 
 
 def side_of(h, sid):
@@ -77,6 +82,7 @@ def test_side_receives_complete_tool_frames_and_visible_user_content(home, error
             MessageRecord("assistant", [call], turn_id="lookup"),
             MessageRecord("tool_result", [result], turn_id="lookup"),
             MessageRecord("assistant", [call], turn_id="unfinished"),
+            paused=True,
         )
         progress = h.sessions.source_progress(side, 500)
         assert progress["after"] is None

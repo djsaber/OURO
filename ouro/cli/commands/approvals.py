@@ -93,6 +93,7 @@ async def control_run(
                     run_id=run_id,
                     batch_id=call["batch_id"],
                     attempt=call["attempt"],
+                    wait_id=call.get("wait_id"),
                     answer=answer,
                 )
             outcome = await client.request("GET", url + "/result")

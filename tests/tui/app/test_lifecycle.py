@@ -81,6 +81,9 @@ async def test_long_live_markdown_closes_without_blocking_the_ui_event_loop(
 @pytest.mark.asyncio
 async def test_tool_batch_mounts_once_after_the_complete_streamed_text(window_client, tmp_path):
     release = asyncio.Event()
+    from ouro.config.tool_execution import ToolExecutionConfigManager
+
+    ToolExecutionConfigManager(tmp_path).update(mode="parallel", max_concurrency=4)
     prefix = "".join(f"[{i}]" for i in range(129))
 
     class BatchProvider:

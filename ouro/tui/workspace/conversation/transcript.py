@@ -34,8 +34,9 @@ def tool_outcome(
     started = timestamp(details.get("started_at") or block.get("started_at")) or tool.started_at
     return replace(
         tool,
-        status="failed" if block.get("is_error") else "completed",
+        status=block.get("status") or ("failed" if block.get("is_error") else "completed"),
         result_data=details.get("structured", {}),
+        is_error=bool(block.get("is_error")),
         started_at=started,
         ended_at=timestamp(details.get("ended_at")) or (message.created_at if started else None),
     )
@@ -51,10 +52,10 @@ def _tool_activities_from_messages(
             continue
         if message.role == "assistant":
             for index, call in enumerate(blocks(message, "tool_call")):
-                key = (message.run_id, message.turn_id, call["tool_call_id"])
+                key = (message.run_id, call.get("batch_id", message.turn_id), call["tool_call_id"])
                 arguments = call["arguments"]
                 activities[key] = RuntimeToolCallActivity(
-                    batch_id=message.turn_id,
+                    batch_id=call.get("batch_id", message.turn_id),
                     id=call["tool_call_id"],
                     name=call["name"],
                     status="unknown_outcome",
@@ -64,7 +65,11 @@ def _tool_activities_from_messages(
                 )
         elif message.role == "tool_result":
             for block in blocks(message, "tool_result"):
-                key = (message.run_id, message.turn_id, block["tool_call_id"])
+                key = (
+                    message.run_id,
+                    block.get("batch_id", message.turn_id),
+                    block["tool_call_id"],
+                )
                 if activity := activities.get(key):
                     activities[key] = tool_outcome(activity, block, message)
     return activities
@@ -255,7 +260,7 @@ def project_transcript_entries(
             )
         entries.extend(_answer_entries(message))
         for call in blocks(message, "tool_call"):
-            key = (message.run_id, message.turn_id, call["tool_call_id"])
+            key = (message.run_id, call.get("batch_id", message.turn_id), call["tool_call_id"])
             if key in mutable_tool_call_keys:
                 continue
             activity = tool_activities.get(key)

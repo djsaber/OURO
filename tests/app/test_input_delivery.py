@@ -210,7 +210,10 @@ async def test_steering_follows_tool_results_across_execution_and_approval(home,
             model.release.set()
             if stage == "approval":
                 final = await h.engine.resume(
-                    sid, waiting.run_id, answers={"call": {"approved": True}}
+                    sid,
+                    waiting.run_id,
+                    expected_call=h.store.query.get_active_tool_batch(sid, waiting.run_id).calls[0],
+                    answers={"call": {"approved": True}},
                 )
             else:
                 final = await run

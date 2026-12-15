@@ -1,4 +1,5 @@
-from dataclasses import dataclass, field
+from collections.abc import Iterable
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Literal
 
@@ -115,16 +116,50 @@ def context_frames(messages: tuple[MessageRecord, ...]) -> tuple[AtomicFrame, ..
         ):
             frames.append([])
         frames[-1].append(msg)
-        if isinstance(msg.content, list):
-            for block in msg.content:
-                call_id = block.get("tool_call_id")
-                if isinstance(call_id, str):
-                    identity = (msg.run_id, msg.turn_id, call_id)
-                    if block.get("type") == "tool_call":
-                        pending.add(identity)
-                    elif (
-                        block.get("type") == "tool_result"
-                        and block.get("producer", "model") == "model"
-                    ):
-                        pending.discard(identity)
+        for key, request in exchange_parts(msg):
+            if request:
+                pending.add(key)
+            else:
+                pending.discard(key)
     return tuple(AtomicFrame(tuple(frame)) for frame in frames)
+
+
+type ExchangeKey = tuple[str | None, str | None, str]
+
+
+def exchange_parts(message: MessageRecord) -> Iterable[tuple[ExchangeKey, bool]]:
+    if message.input_id or not isinstance(message.content, list):
+        return
+    for block in message.content:
+        identity = block.get("tool_call_id")
+        if not isinstance(identity, str):
+            continue
+        key = message.run_id, message.turn_id, identity
+        if message.role == "assistant" and block.get("type") == "tool_call":
+            yield key, True
+        elif (
+            message.role == "tool_result"
+            and block.get("type") == "tool_result"
+            and block.get("producer", "model") == "model"
+        ):
+            yield key, False
+
+
+def pending_requests(messages: Iterable[MessageRecord]) -> dict[ExchangeKey, MessageRecord]:
+    """Subtract only receipts for the same Run, decision and model call, in request order."""
+    pending = {}
+    for message in messages:
+        for key, request in exchange_parts(message):
+            if request:
+                pending[key] = message
+            else:
+                pending.pop(key, None)
+    return pending
+
+
+def public_message(message: MessageRecord) -> MessageRecord:
+    if not isinstance(message.content, list) or not any("admission" in b for b in message.content):
+        return message
+    return replace(
+        message, content=[{k: v for k, v in b.items() if k != "admission"} for b in message.content]
+    )

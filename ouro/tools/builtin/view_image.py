@@ -28,6 +28,10 @@ _OUTPUT_LIMIT_MESSAGE = (
 )
 
 
+class _ImageError(ValueError):
+    """An expected input, decoding or output constraint."""
+
+
 class _ImageOutput(BytesIO):
     """Stop PNG encoding before retaining bytes that cannot fit in the result."""
 
@@ -37,7 +41,7 @@ class _ImageOutput(BytesIO):
 
     def write(self, data: Buffer, /) -> int:
         if self.tell() + memoryview(data).nbytes > self.max_bytes:
-            raise ValueError(_OUTPUT_LIMIT_MESSAGE)
+            raise _ImageError(_OUTPUT_LIMIT_MESSAGE)
         return super().write(data)
 
 
@@ -68,10 +72,25 @@ def builtin_view_image_tool() -> Tool:
 
 
 def _view_image(invocation: ToolInvocation, context: ToolExecutionContext) -> ToolResult:
+    try:
+        return _inspect(invocation, context)
+    except _ImageError as error:
+        return ToolResult(
+            tool_call_id=invocation.tool_call_id,
+            tool_name=invocation.tool_name,
+            content=str(error),
+            is_error=True,
+        )
+
+
+def _inspect(invocation: ToolInvocation, context: ToolExecutionContext) -> ToolResult:
     arguments = _ViewImageArguments.model_validate(invocation.arguments)
     context.raise_if_aborted()
-    path = context.resolve_path(arguments.path)
-    raw = _read_image(path)
+    try:
+        path = context.resolve_path(arguments.path)
+        raw = _read_image(path)
+    except OSError as error:
+        raise _ImageError(str(error)) from error
     context.raise_if_aborted()
     from PIL import Image, ImageOps, UnidentifiedImageError
 
@@ -79,7 +98,7 @@ def _view_image(invocation: ToolInvocation, context: ToolExecutionContext) -> To
         with Image.open(BytesIO(raw), formats=_FORMATS) as source:
             original_size = source.size
             if source.width * source.height > _MAX_PIXELS:
-                raise ValueError(f"image exceeds the {_MAX_PIXELS:,}-pixel inspection limit")
+                raise _ImageError(f"image exceeds the {_MAX_PIXELS:,}-pixel inspection limit")
             first_frame = bool(getattr(source, "is_animated", False))
             orientation = source.getexif().get(274, 1)
             media_type = _NATIVE_MEDIA_TYPES.get(source.format or "")
@@ -105,11 +124,11 @@ def _view_image(invocation: ToolInvocation, context: ToolExecutionContext) -> To
                     encoded = output.getvalue()
                 media_type = "image/png"
     except (UnidentifiedImageError, OSError, SyntaxError) as error:
-        raise ValueError("unable to process image: invalid or unsupported image data") from error
+        raise _ImageError("unable to process image: invalid or unsupported image data") from error
     context.raise_if_aborted()
     prefix = f"data:{media_type};base64,"
     if len(prefix) + 4 * ((len(encoded) + 2) // 3) > context.max_output_media_chars:
-        raise ValueError(_OUTPUT_LIMIT_MESSAGE)
+        raise _ImageError(_OUTPUT_LIMIT_MESSAGE)
     description = (
         f"Image: {json.dumps(str(path), ensure_ascii=False)}\n"
         f"Resolution: {size[0]} x {size[1]}; detail: {arguments.detail}."
@@ -144,17 +163,17 @@ def _view_image(invocation: ToolInvocation, context: ToolExecutionContext) -> To
 
 def _read_image(path: Path) -> bytes:
     if not stat.S_ISREG(path.stat().st_mode):
-        raise ValueError(f"image path is not a regular file: {path}")
+        raise _ImageError(f"image path is not a regular file: {path}")
     with path.open("rb") as stream:
         before = os.fstat(stream.fileno())
         if not stat.S_ISREG(before.st_mode):
-            raise ValueError(f"image path is not a regular file: {path}")
+            raise _ImageError(f"image path is not a regular file: {path}")
         if before.st_size > _MAX_INPUT_BYTES:
-            raise ValueError("image exceeds the 32 MiB input limit")
+            raise _ImageError("image exceeds the 32 MiB input limit")
         raw = stream.read(_MAX_INPUT_BYTES + 1)
         after = os.fstat(stream.fileno())
     if len(raw) > _MAX_INPUT_BYTES:
-        raise ValueError("image exceeds the 32 MiB input limit")
+        raise _ImageError("image exceeds the 32 MiB input limit")
     if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
-        raise ValueError("image changed while being read; retry the call")
+        raise _ImageError("image changed while being read; retry the call")
     return raw

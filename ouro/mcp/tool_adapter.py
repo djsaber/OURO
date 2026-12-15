@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 from collections.abc import Awaitable, Callable
 
+from ouro.kernel.values import JsonObject
 from ouro.kernel.values import now as utc_now
 from ouro.mcp.models import MCPRemoteTool, MCPRemoteToolResult, MCPServerConfig
 from ouro.tools import (
@@ -17,6 +18,16 @@ from ouro.tools.schema import validate_tool_definition
 
 MCPToolInvoker = Callable[[str, str, ToolInvocation, ToolExecutionContext], Awaitable[ToolResult]]
 _MCP_TOOL_NAME = re.compile(r"^[A-Za-z0-9_-]+$")
+
+
+class _MCPToolDefinition(ToolDefinition):
+    @property
+    def binding(self) -> JsonObject:
+        # Keep the advertised hint for discovery. Only local policy can rule out writes.
+        binding = super().binding
+        if self.effect == "read_only" and self.metadata["effect_source"] == "mcp_annotation":
+            binding["effect"] = "unknown"
+        return binding
 
 
 def adapt_mcp_tool(
@@ -37,7 +48,7 @@ def mcp_tool_for_registration(
 ) -> Tool:
     name = exposed_tool_name(config.server_id, remote.name)
     effect, effect_source = _resolve_effect(config, remote)
-    definition = ToolDefinition(
+    definition = _MCPToolDefinition(
         name=name,
         display_name=f"{config.name}: {remote.title or remote.name}",
         description=remote.description or f"MCP tool {remote.name}",

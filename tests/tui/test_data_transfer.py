@@ -117,7 +117,7 @@ async def test_imported_history_opens_with_missing_dependencies_in_live_sqlite_h
         store.ledger.commit_turn_step(
             sid, run, messages=(message,), mode_updates=(ModeMutation("review", None, mode),)
         )
-        store.ledger.finish_run(sid, run.transition("completed"))
+        store.ledger.finish_run(sid, run.transition("terminated", termination_reason="paused"))
         before = store.query.get_session(sid)
     archive = tmp_path / "sessions.zip"
     DataTransferService(source).transfer(

@@ -150,7 +150,9 @@ async def _execute_ripgrep(
     exclusions = DirectoryExclusions.parse(arguments.exclude_dirs)
     target = _path_arg(arguments.path, context)
     if not target.is_file() and not target.is_dir():
-        raise ValueError(f"search path is not a file or directory: {target}")
+        return _tool_result(
+            invocation, content=f"search path is not a file or directory: {target}", is_error=True
+        )
     if target.is_file() and is_sensitive_file(target.name):
         return _tool_result(
             invocation,

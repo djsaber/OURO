@@ -14,18 +14,19 @@ from ouro.kernel.driver import (
 )
 from ouro.kernel.errors import ConflictError, ContextBlockedError
 from ouro.kernel.ports.extensions import ExtensionHostPort
-from ouro.kernel.run import RunBudget, RunRecord, TerminationReason
+from ouro.kernel.run import TOOL_EXECUTION_FAILED, RunBudget, RunRecord, TerminationReason
 from ouro.kernel.session import (
     SessionCatalogIssue,
     SessionListQuery,
     SessionSnapshot,
     select_input_batch,
 )
-from ouro.kernel.tool import ToolCallRecord, ToolOutcomeRecord
+from ouro.kernel.tool import ToolCallRecord
 from ouro.kernel.values import Json, JsonObject, new_id
 
 from .attempt import RunAttempt
-from .pipeline import BudgetExhausted, TurnPipeline
+from .limits import BudgetExhausted
+from .pipeline import ToolExecutionFailed, TurnPipeline
 
 
 class SessionScheduler:
@@ -64,6 +65,7 @@ class DriverContext:
     async def request_model(
         self, *, prompt: str = "", tools: tuple[str, ...] | None = None
     ) -> DriverResponse:
+        self._require_closed()
         self.response = None
         self.attempt.begin_decision()
         prepared = await self.pipeline.prepare_turn(self.attempt, prompt=prompt, tools=tools)
@@ -77,9 +79,14 @@ class DriverContext:
         self.response = None
         return await self.pipeline.execute_tool_batch(self.attempt, calls, checkpoint)
 
+    def _require_closed(self) -> None:
+        if (self.attempt.run.checkpoint or {}).get("phase") in {"model_tools", "tools"}:
+            raise ConflictError("finish the current tool submission first")
+
     async def execute_tools(
         self, calls: tuple[ToolCallRecord, ...], *, checkpoint: Json
     ) -> DriverToolResult:
+        self._require_closed()
         self.response = None
         return await self.pipeline.execute_tool_batch(
             self.attempt, calls, checkpoint, programmatic=True
@@ -131,6 +138,7 @@ class RunEngine:
                 ),
                 consumed_input_ids=(),
                 messages=(),
+                resume_if_pending=True,
             )
             self.scheduler.wake(session_id)
 
@@ -224,7 +232,7 @@ class RunEngine:
                     return await self._drive(attempt, None)
                 if active.status == "running":
                     attempt.attach(active)
-                    return await self._drive(attempt, None, recover=True, interrupted=True)
+                    return await self._drive(attempt, None, recover=True)
                 return active if continuation_epoch is not None else None
             if session.state.queue_paused and continuation_epoch is None:
                 return None
@@ -333,34 +341,47 @@ class RunEngine:
                 raise ConflictError("run no longer owns this session")
             run = self.pipeline.query.get_run(session_id, run_id)
             batch = self.pipeline.query.get_active_tool_batch(session_id, run_id)
-            if expected_call and (
-                not batch
-                or not any(
-                    (c.batch_id, c.tool_call_id, c.attempt, c.status)
-                    == (
-                        expected_call.batch_id,
-                        expected_call.tool_call_id,
-                        expected_call.attempt,
-                        expected_call.status,
+            if run.history_epoch != session.state.history_epoch:
+                raise ConflictError("run no longer owns this history")
+            waiting = (
+                {c.tool_call_id: c for c in batch.latest if c.status.startswith("waiting_")}
+                if batch
+                else {}
+            )
+            if expected_call:
+                current = waiting.get(expected_call.tool_call_id)
+                if (
+                    not current
+                    or current.key != expected_call.key
+                    or current.status != expected_call.status
+                    or current.wait_id != expected_call.wait_id
+                    or set(answers or {}) != {current.tool_call_id}
+                ):
+                    raise ConflictError("the requested interaction has changed")
+            for identity, event in (answers or {}).items():
+                pending = waiting.get(identity)
+                if not pending or (not expected_call and pending.wait_id is not None):
+                    raise ConflictError("answer does not match a pending call")
+                if (
+                    pending.status == "waiting_approval"
+                    and type(event.get("approved")) is not bool
+                    or pending.status == "waiting_user"
+                    and ("approved" in event or event.get("kind") == "unattended")
+                    or pending.status == "waiting_child"
+                    and (
+                        not expected_call
+                        or event.get("delegation_id")
+                        != (pending.interaction or {}).get("delegation_id")
                     )
-                    for c in batch.calls
-                )
-            ):
-                raise ConflictError("the requested interaction has changed")
-            if answers and (
-                not batch
-                or set(answers)
-                - {c.tool_call_id for c in batch.calls if c.status.startswith("waiting_")}
-            ):
-                raise ConflictError("answer does not match a pending call")
-            interrupted = run.status == "running"
+                ):
+                    raise ConflictError("answer does not match the wait type")
             if run.status == "suspended":
                 if not answers:
                     return run
                 run = run.transition("running")
                 self.pipeline.ledger.commit_turn_step(session_id, run, messages=())
             attempt.attach(run)
-            return await self._drive(attempt, answers, recover=True, interrupted=interrupted)
+            return await self._drive(attempt, answers, recover=True)
 
     async def _drive(
         self,
@@ -368,7 +389,6 @@ class RunEngine:
         answers: dict[str, JsonObject] | None,
         *,
         recover: bool = False,
-        interrupted: bool = False,
     ) -> RunRecord:
         context = DriverContext(attempt, self.pipeline)
         try:
@@ -386,69 +406,30 @@ class RunEngine:
                 batch = self.pipeline.query.get_active_tool_batch(
                     attempt.session_id, attempt.run.run_id
                 )
-                if batch:
-                    if interrupted:
-                        self.pipeline.tools.recover(attempt, batch)
+                phase = checkpoint.get("phase")
+                if phase in {"model_tools", "assistant"} and attempt.run.driver_id != "default":
+                    raise BudgetExhausted("driver decision interrupted before checkpoint")
+                if batch or phase in {"tools", "model_tools"}:
+                    driver_state = "turn" if phase == "model_tools" else checkpoint.get("driver")
                     result = await self.pipeline.execute_tool_batch(
-                        attempt, batch.calls, checkpoint.get("driver"), answers=answers
+                        attempt, (), driver_state, answers=answers, recovering=True
                     )
                     if result.suspended:
                         return attempt.run
-                    resume = DriverResume(checkpoint.get("driver"), result.results)
-                elif checkpoint.get("phase") == "request":
+                    resume = DriverResume(driver_state, result.results)
+                elif phase == "request":
                     raise ConflictError(
                         "model request interrupted before its response was committed"
                     )
-                elif checkpoint.get("phase") in {"model_tools", "assistant"}:
-                    msg = self.pipeline.query.list_messages(attempt.session_id, limit=1).messages[
-                        -1
-                    ]
-                    if checkpoint.get("message_id") != msg.message_id:
-                        raise ConflictError("response checkpoint does not match the current head")
-                    if attempt.run.driver_id != "default":
-                        raise BudgetExhausted("driver decision interrupted before checkpoint")
-                    if checkpoint["phase"] == "assistant":
-                        if await self.pipeline.may_finish(attempt, msg.turn_id or "", msg.text):
-                            await self.pipeline.settle_run(attempt)
-                            return attempt.run
-                    else:
-                        calls = tuple(
-                            ToolCallRecord(
-                                msg.turn_id or "",
-                                str(b["tool_call_id"]),
-                                n if isinstance(n := b.get("index"), int) else i,
-                                str(b["name"]),
-                                args,
-                                interaction=v
-                                if isinstance(v := b.get("admission"), dict)
-                                else None,
-                            )
-                            for i, b in enumerate(
-                                msg.content if isinstance(msg.content, list) else []
-                            )
-                            if b.get("type") == "tool_call"
-                            and isinstance(args := b.get("arguments"), dict)
-                        )
-                        result = await self.pipeline.execute_tool_batch(attempt, calls, "turn")
-                        if result.suspended:
-                            return attempt.run
-                        resume = DriverResume("turn", result.results)
-                elif checkpoint.get("phase") == "after_tools":
-                    rows = checkpoint.get("results")
-                    outcomes = (
-                        tuple(
-                            ToolOutcomeRecord(
-                                str(r["batch"]), str(r["id"]), int(n), v, bool(r.get("is_error"))
-                            )
-                            for r in rows
-                            if isinstance(r, dict)
-                            and isinstance(n := r.get("attempt"), int)
-                            and isinstance(v := r.get("result"), dict)
-                        )
-                        if isinstance(rows, list)
-                        else ()
+                elif phase == "assistant":
+                    msg = self.pipeline.response_message(attempt)
+                    if await self.pipeline.may_finish(attempt, msg.turn_id or "", msg.text):
+                        await self.pipeline.settle_run(attempt)
+                        return attempt.run
+                elif phase == "after_tools":
+                    resume = DriverResume(
+                        checkpoint.get("driver"), self.pipeline.committed_results(attempt)
                     )
-                    resume = DriverResume(checkpoint.get("driver"), outcomes)
             driver = (
                 InnerAgentLoop(context.may_finish)
                 if attempt.run.driver_id == "default"
@@ -482,6 +463,16 @@ class RunEngine:
                 error = (
                     self.pipeline.query.get_run(attempt.session_id, attempt.run.run_id).error
                     or error
+                )
+            if isinstance(exc, ToolExecutionFailed):
+                # A failure can surface on either side of COMMIT. Settle only from
+                # durable progress. A failed read must leave recovery to the next owner.
+                saved = self.pipeline.query.get_run(attempt.session_id, attempt.run.run_id)
+                if saved.status != "running":
+                    raise
+                attempt.run = replace(
+                    saved,
+                    checkpoint=(saved.checkpoint or {}) | {"error_code": TOOL_EXECUTION_FAILED},
                 )
             ended = replace(
                 attempt.run.transition("terminated", termination_reason=reason),

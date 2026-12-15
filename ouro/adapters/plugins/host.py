@@ -8,8 +8,6 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Protocol
 
-from jsonschema import Draft202012Validator
-
 from ouro.kernel.context import CompactionRecord, PreparedRequest
 from ouro.kernel.driver import (
     DriverFinished,
@@ -19,6 +17,7 @@ from ouro.kernel.driver import (
     RunDriverContext,
 )
 from ouro.kernel.errors import ConflictError
+from ouro.kernel.message import public_message
 from ouro.kernel.ports.extensions import (
     CommandSpec,
     CompactionStrategy,
@@ -30,6 +29,7 @@ from ouro.kernel.ports.extensions import (
 )
 from ouro.kernel.ports.provider import ModelProviderFactory, ProviderUsage, StreamChunk
 from ouro.kernel.ports.tools import ToolRuntimePort, ToolWait
+from ouro.kernel.provider_input import provider_tool
 from ouro.kernel.session import SessionSnapshot
 from ouro.kernel.tool import ToolCallRecord, ToolDefinition, ToolOutcomeRecord
 from ouro.kernel.values import Json, JsonObject, new_id
@@ -45,8 +45,8 @@ def request_view(request: PreparedRequest) -> sdk.ModelRequest:
         request.header.request_id,
         request.header.model_route,
         request.system_prompt,
-        tuple(asdict(m) for frame in request.frames for m in frame.messages),
-        tuple(asdict(t) for t in request.tools),
+        tuple(asdict(public_message(m)) for frame in request.frames for m in frame.messages),
+        tuple(deepcopy(provider_tool(t)) for t in request.tools),
     )
 
 
@@ -219,7 +219,8 @@ class PluginTool:
         self.host = host
         self.owner = owner
         self.tool = tool
-        self.validate = Draft202012Validator(tool.parameters)
+        if tool.exclusive and tool.parallel:
+            raise ValueError("exclusive and parallel declarations conflict")
         self.definition = ToolDefinition(
             tool.name,
             tool.description,
@@ -227,7 +228,11 @@ class PluginTool:
             effect=tool.effect,
             permission_mode=tool.permission,
             permission_control=tool.permission_control,
-            batch_behavior="exclusive" if tool.exclusive else "compatible",
+            batch_behavior="exclusive"
+            if tool.exclusive
+            else "parallel"
+            if tool.parallel
+            else "serial",
             resumable=tool.resumable,
             identity=f"{owner}:{tool.name}",
             supports_unattended=tool.supports_unattended,
@@ -250,21 +255,22 @@ class PluginTool:
     async def invoke(
         self, session: SessionSnapshot, call: ToolCallRecord, *, answer: JsonObject | None
     ) -> ToolOutcomeRecord | ToolWait:
-        self.validate.validate(call.arguments)
         pending = (call.interaction or {}).get("request")
         activations = (call.interaction or {}).get("mode_activations")
         result = await self.tool.invoke(
             sdk.ToolCall(
                 self.host.view(session),
                 deepcopy(call.arguments),
-                answer,
-                pending if isinstance(pending, dict) else None,
+                deepcopy(answer),
+                deepcopy(pending) if isinstance(pending, dict) else None,
                 tuple(a for a in activations if isinstance(a, str))
                 if isinstance(activations, list)
                 else (),
             )
         )
         if isinstance(result, sdk.Question):
+            if not isinstance(result.data, dict):
+                raise ValueError("invalid plugin question")
             activation = next(
                 (
                     m.activation_id
@@ -278,6 +284,12 @@ class PluginTool:
             return ToolWait(
                 "waiting_user", {"request": result.data, "owner_activation_id": activation}
             )
+        if (
+            not isinstance(result, sdk.Result)
+            or not isinstance(result.content, (str, list))
+            or not isinstance(result.data, dict)
+        ):
+            raise ValueError("invalid plugin tool result")
         control: JsonObject | None = (
             {"owner_id": self.owner, "edits": [asdict(m) for m in result.edits]}
             if result.edits and not result.is_error

@@ -1,7 +1,7 @@
 """Capability hooks and session mode arbitration."""
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from copy import deepcopy
 
 from ouro.kernel.errors import ConflictError
@@ -26,12 +26,16 @@ class HookRunner:
         point: HookPoint,
         session: SessionSnapshot,
         payload: JsonObject,
+        *,
+        before_invoke: Callable[[], None] | None = None,
     ) -> AsyncIterator[tuple[HookRegistration, JsonObject]]:
         active = frozenset(m.mode_id for m in session.modes.modes)
         hooks = snapshot.hooks_for(point, active_modes=active)
         for hook in sorted(hooks, key=lambda h: (h.priority, h.owner_id)):
             if hook.point != point or hook.when_mode is not None and hook.when_mode not in active:
                 continue
+            if before_invoke is not None:
+                before_invoke()
             try:
                 async with asyncio.timeout(hook.timeout_seconds):
                     result = await hook.invoke(deepcopy(session), deepcopy(payload))
@@ -144,7 +148,7 @@ class SessionMode:
         if released and run_id and session.state.status == "suspended":
             batch = query.get_active_tool_batch(session.meta.session_id, run_id)
             if batch and any(
-                c.status == "waiting_user"
+                c.status in {"waiting_user", "waiting_approval"}
                 and (c.interaction or {}).get("owner_activation_id") in released
                 for c in batch.calls
             ):

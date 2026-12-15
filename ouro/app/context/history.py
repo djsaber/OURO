@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from typing import Any
 
-from ouro.kernel.message import AtomicFrame, MessageRecord, context_frames
+from ouro.kernel.message import AtomicFrame, MessageRecord, context_frames, public_message
 from ouro.kernel.ports.storage import ContextQueryPort
 from ouro.kernel.session import SessionSnapshot
 
@@ -42,7 +42,7 @@ class RunHistory:
                 added.append(MessageRecord("system", summary, kind="summary"))
         while True:
             page = query.list_messages(sid, after_seq=cursor)
-            added.extend(page.messages)
+            added.extend(public_message(m) for m in page.messages)
             if page.next_after_seq is None:
                 break
             cursor = page.next_after_seq

@@ -105,7 +105,7 @@ else:
         append(*args)
         os._exit(17)
     history.append_step=crash_mid_commit
-    store.ledger.commit_tool_batch(sid,run,calls=(),outcomes=(),messages=(MessageRecord("tool_result","paid"),))
+    store.ledger.commit_tool_batch(sid,run,calls=(),outcomes=(),complete_batch_id="batch",messages=(MessageRecord("tool_result","paid"),))
 os._exit(17)
 """
 
@@ -147,6 +147,7 @@ def test_process_death_before_outcome_before_frame_and_during_publication(tmp_pa
                         run,
                         calls=(),
                         outcomes=(),
+                        complete_batch_id="batch",
                         messages=(MessageRecord("tool_result", "fake"),),
                     )
             else:
@@ -161,7 +162,12 @@ def test_process_death_before_outcome_before_frame_and_during_publication(tmp_pa
         with pytest.raises(ConflictError):
             store.ledger.finish_run(sid, run.transition("completed"))
         store.ledger.commit_tool_batch(
-            sid, run, calls=(), outcomes=(), messages=(MessageRecord("tool_result", "paid"),)
+            sid,
+            run,
+            calls=(),
+            outcomes=(),
+            complete_batch_id="batch",
+            messages=(MessageRecord("tool_result", "paid"),),
         )
         assert store.query.get_active_tool_batch(sid, run.run_id) is None
         with pytest.raises(ConflictError):
@@ -192,12 +198,18 @@ def test_approval_checkpoint_and_failed_attempt(store, sid):
             sid, run, calls=(replace(resolved, status="running"),), outcomes=()
         )
     failure = ToolOutcomeRecord("batch", "call", 1, {"error": "denied"}, True)
+    with pytest.raises(ConflictError):
+        store.ledger.commit_tool_batch(sid, run, calls=(), outcomes=(failure,))
+    running = replace(resolved, status="running", started_at=run.created_at)
+    store.ledger.commit_tool_batch(sid, run, calls=(running,), outcomes=())
     store.ledger.commit_tool_batch(sid, run, calls=(), outcomes=(failure,))
     retry = replace(resolved, attempt=2)
-    store.ledger.commit_tool_batch(sid, run, calls=(retry,), outcomes=())
+    with pytest.raises(ConflictError):
+        store.ledger.commit_tool_batch(sid, run, calls=(retry,), outcomes=())
     batch = store.query.get_active_tool_batch(sid, run.run_id)
     assert batch is not None
-    assert [batch.recovery_state(c) for c in batch.calls] == ["observed", "unstarted"]
+    assert [batch.recovery_state(c) for c in batch.calls] == ["observed"]
+    assert batch.calls[0].status == "completed" and batch.outcomes[0].is_error
     activity = store.query.get_active_tool_batch(sid, run.run_id, include_outcomes=False)
     assert activity.calls == batch.calls and not activity.outcomes
 

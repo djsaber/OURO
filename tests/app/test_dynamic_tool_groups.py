@@ -105,6 +105,7 @@ async def test_cold_approval_checks_the_actual_arguments_against_the_current_too
             pending.tool_call_id,
             pending.attempt,
             {"approved": True},
+            wait_id=pending.wait_id,
         )
         assert settled.status == "completed", settled.error
         [frame] = [

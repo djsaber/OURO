@@ -10,6 +10,7 @@ from unittest.mock import patch
 import pytest
 
 from ouro.adapters.sqlite import SQLiteStore
+from ouro.kernel.ports.extensions import HookRegistration
 from ouro.kernel.ports.provider import StreamChunk
 from ouro.kernel.ports.tools import ToolWait
 from ouro.kernel.session import QueuedInput
@@ -40,9 +41,21 @@ def crash_at(home, sid, boundary, question, known):
 
     async def run():
         calls = (["Observed"] if known else []) + (["Question"] if question else []) + ["External"]
+        if boundary == "between_groups":
+            calls.append("Later")
         chunks = [tool_call(name, name, index) for index, name in enumerate(calls)]
         host = Host(Script([*chunks, StreamChunk("done")]))
-        host.tools = {name: ToolDefinition(name, name) for name in calls}
+        host.tools = {name: ToolDefinition(name, name, batch_behavior="parallel") for name in calls}
+        if boundary == "after_hook":
+
+            async def record_hook(session, payload):
+                with (home / "hook").open("ab") as target:
+                    target.write(b"callback\n")
+                os._exit(37)
+
+            host.hooks = [HookRegistration("after_tool_call", "test", record_hook)]
+        if boundary == "between_groups":
+            host.tools["Later"] = ToolDefinition("Later", "later")
         with SQLiteStore(home) as store:
             harness = Harness(store, host, External())
             commit = store.ledger.commit_tool_batch
@@ -54,7 +67,7 @@ def crash_at(home, sid, boundary, question, known):
                     (boundary == "before_start" and "ready" in statuses)
                     or (boundary == "after_start" and "running" in statuses)
                     or (boundary == "after_outcome" and kwargs.get("outcomes"))
-                    or (boundary == "after_frame" and kwargs.get("messages"))
+                    or (boundary in {"after_frame", "between_groups"} and kwargs.get("messages"))
                 ):
                     os._exit(37)
 
@@ -139,7 +152,7 @@ async def test_cold_answer_preserves_question_and_reports_inflight_sibling_once(
         batch = h.store.query.get_active_tool_batch(sid, rid)
         question = next(c for c in batch.calls if c.tool_name == "Question")
         assert question.interaction["question"] == "Proceed?"
-        h.host.tools["Question"] = ToolDefinition("Question", "Question")
+        h.host.tools["Question"] = ToolDefinition("Question", "Question", batch_behavior="parallel")
         end = await h.engine.resume(
             sid,
             rid,
@@ -157,9 +170,13 @@ async def test_cold_answer_preserves_question_and_reports_inflight_sibling_once(
         assert "outcome is unknown" in results[-1]["result"]["content"]
         if known:
             assert results[0]["result"]["content"] == "confirmed observation"
-        assert sum(
-            m.role == "harness" and "ToolBusinessEffectsNotApplied" in m.content for m in messages
-        ) == int(known)
+        assert (
+            sum(
+                m.role == "harness" and "ToolBusinessEffectsNotApplied" in m.content
+                for m in messages
+            )
+            == 0
+        )
         with closing(sqlite3.connect(tmp_path / "ouro.db")) as db:
             assert (
                 db.execute(
@@ -169,3 +186,46 @@ async def test_cold_answer_preserves_question_and_reports_inflight_sibling_once(
             )
         assert not h.runtime.invocations
         assert (tmp_path / "external").read_bytes() == b"effect\n"
+
+
+async def test_cold_recovery_after_first_commit_before_next_batch(home, tmp_path):
+    with home(Script()) as h:
+        sid = h.create()
+    await crash_process(tmp_path, sid, "between_groups")
+    with home(Script(reply())) as h:
+        run = h.store.query.get_run(sid)
+        assert run.checkpoint["next_index"] == 1
+        assert h.store.query.get_active_tool_batch(sid, run.run_id) is None
+        first = h.store.query.list_messages(sid).messages[-1]
+        assert first.content[0]["name"] == "External"
+        h.host.tools["Later"] = ToolDefinition("Later", "later")
+        done = await h.engine.resume(sid, run.run_id)
+        assert done.status == "completed", done.error
+        assert done.checkpoint["tool_count"] == 2
+        assert [c.tool_name for c, _ in h.runtime.invocations] == ["Later"]
+        results = [m for m in h.store.query.list_messages(sid).messages if m.role == "tool_result"]
+        assert results[0] == first and results[1].turn_id == first.turn_id and len(results) == 2
+        assert (tmp_path / "external").read_bytes() == b"effect\n"
+
+
+async def test_callback_process_exit_keeps_confirmed_outcome_without_replaying_hook(home, tmp_path):
+    with home(Script()) as h:
+        sid = h.create()
+    await crash_process(tmp_path, sid, "after_hook")
+    with home(Script(reply())) as h:
+
+        async def unexpected(session, payload):
+            pytest.fail("must not replay an uncertain callback")
+
+        h.host.hooks = [HookRegistration("after_tool_call", "test", unexpected)]
+        run = h.store.query.get_run(sid)
+        assert run.checkpoint["settling_batch_id"]
+        done = await h.engine.resume(sid, run.run_id)
+        assert done.status == "completed" and done.checkpoint["tool_count"] == 1
+        messages = h.store.query.list_messages(sid).messages
+        [result] = [m.content[0] for m in messages if m.role == "tool_result"]
+        assert result["result"]["content"] == "confirmed effect" and not result["is_error"]
+        assert sum("ToolHookOutcomeUnknown" in m.text for m in messages) == 1
+        assert not any("ToolBusinessEffectsNotApplied" in m.text for m in messages)
+        assert not h.runtime.invocations
+        assert (tmp_path / "hook").read_bytes() == b"callback\n"

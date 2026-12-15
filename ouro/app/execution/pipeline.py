@@ -1,7 +1,7 @@
 import asyncio
-from collections.abc import Callable
 from dataclasses import replace
-from typing import Literal
+from functools import partial
+from typing import Literal, cast
 
 from ouro.app.context import ContextBuilder
 from ouro.app.events import tool_activity
@@ -12,18 +12,21 @@ from ouro.kernel.driver import DriverFinished, DriverResponse, DriverToolResult,
 from ouro.kernel.errors import ConflictError
 from ouro.kernel.message import MessageRecord
 from ouro.kernel.model_completion import model_completion_failure
-from ouro.kernel.ports.storage import SessionLedgerPort, SessionQueryPort, UsageLedgerPort
-from ouro.kernel.run import RunRecord
-from ouro.kernel.session import ModeMutation, QueuedInput, SessionSnapshot, select_input_batch
-from ouro.kernel.tool import ToolBatchView, ToolCallRecord, parse_tool_arguments
+from ouro.kernel.ports.storage import SessionLedgerPort, SessionQueryPort
+from ouro.kernel.run import TOOL_EXECUTION_FAILED, RunRecord
+from ouro.kernel.session import ModeMutation, QueuedInput, select_input_batch
+from ouro.kernel.submission import Submission, model_calls
+from ouro.kernel.tool import ToolBatchView, ToolCallRecord, ToolOutcomeRecord, parse_tool_arguments
 from ouro.kernel.values import Json, JsonObject, now
 
 from .attempt import RunAttempt
+from .limits import BudgetExhausted, RunLimits
+from .settlement import Publication, Settlement, publish_receipts
 from .tools import ToolBatchExecutor
 
 
-class BudgetExhausted(Exception):
-    """A durable model boundary reached a configured run limit."""
+class ToolExecutionFailed(Exception):
+    """An execution or settlement failure that stopped the whole submission."""
 
 
 class TurnPipeline:
@@ -31,18 +34,18 @@ class TurnPipeline:
         self,
         ledger: SessionLedgerPort,
         query: SessionQueryPort,
-        usage: UsageLedgerPort,
+        limits: RunLimits,
         context: ContextBuilder,
         tools: ToolBatchExecutor,
         files: InputFiles,
         consumption_mode: Literal["one_by_one", "all_at_once"] = "one_by_one",
-        root_limit: Callable[[SessionSnapshot, RunRecord], str | None] = lambda session, run: None,
+        programs: None = None,
     ) -> None:
         self.files = files
-        self.root_limit = root_limit
+        self.programs = programs
         self.ledger = ledger
         self.query = query
-        self.usage = usage
+        self.limits = limits
         self.context = context
         self.tools = tools
         self.consumption_mode = consumption_mode
@@ -51,18 +54,7 @@ class TurnPipeline:
         self, attempt: RunAttempt, *, prompt: str = "", tools: tuple[str, ...] | None = None
     ) -> PreparedRequest:
         session = self.query.get_session(attempt.session_id)
-        if root_reason := self.root_limit(session, attempt.run):
-            raise BudgetExhausted(root_reason)
-        if attempt.run.budget:
-            totals = self.usage.query_run_usage(attempt.run.run_id)
-            reason = attempt.run.budget.exceeded_reason(
-                next_model_round=attempt.rounds + 1,
-                input_tokens=totals.input_tokens,
-                output_tokens=totals.output_tokens,
-                elapsed_seconds=(now() - attempt.run.created_at).total_seconds(),
-            )
-            if reason:
-                raise BudgetExhausted(reason)
+        self.limits.check(attempt, session, model=True)
         steering = [
             item
             for item in self.query.list_queued_inputs(attempt.session_id)
@@ -99,7 +91,10 @@ class TurnPipeline:
         stream = attempt.activity.stream
         stream.reset(header.request_id, header.created_at)
         attempt.activity.set_state({"request_id": header.request_id})
-        model_identity: JsonObject = getattr(provider, "model_identity", {})
+        identity = getattr(provider, "model_identity", {})
+        model_identity: JsonObject = {
+            k: v for k, v in identity.items() if k in {"model_id", "endpoint_id", "provider_id"}
+        }
         response_meta: JsonObject = model_identity | {"started_at": header.created_at.isoformat()}
         parts = stream.tool_parts
         continuation = None
@@ -149,7 +144,7 @@ class TurnPipeline:
                     elif chunk.kind == "continuation":
                         continuation = chunk.detail
                     elif chunk.kind == "error":
-                        if code := detail.get("error_code"):
+                        if (code := detail.get("error_code")) and code != TOOL_EXECUTION_FAILED:
                             attempt.run = replace(
                                 attempt.run,
                                 checkpoint=(attempt.run.checkpoint or {}) | {"error_code": code},
@@ -208,19 +203,7 @@ class TurnPipeline:
                         raise ModelOutputRejected(
                             f"tool {name!r} is outside the requested tool set"
                         )
-                    admission: JsonObject = (
-                        {
-                            "binding": tool.binding,
-                            "mode_activations": header.context["mode_activations"],
-                        }
-                        if tool
-                        else {"unavailable": True}
-                    )
-                    parsed.append(
-                        ToolCallRecord(
-                            header.request_id, identity, i, name, args, interaction=admission
-                        )
-                    )
+                    parsed.append(ToolCallRecord(header.request_id, identity, i, name, args))
                 calls = tuple(parsed)
             finally:
                 close = getattr(events, "aclose", None)
@@ -273,7 +256,6 @@ class TurnPipeline:
                 "name": c.tool_name,
                 "tool_call_id": c.tool_call_id,
                 "arguments": c.arguments,
-                "admission": c.interaction,
                 "index": c.seq,
             }
             for c in calls
@@ -286,9 +268,22 @@ class TurnPipeline:
             continuation=continuation,
             meta={"model_response": response_meta},
         )
-        attempt.run = replace(
+        submission: JsonObject = {}
+        if calls:
+            plan = Submission.admit(
+                calls,
+                offered,
+                self.tools.concurrency,
+                message=msg,
+            )
+            submission = plan.checkpoint()
+            calls = plan.calls
+            for block, call in zip(blocks[-len(calls) :], calls, strict=True):
+                block["batch_id"] = call.batch_id
+        accepted = replace(
             attempt.run,
             checkpoint=(attempt.run.checkpoint or {})
+            | submission
             | {
                 "phase": "model_tools" if calls else "assistant",
                 "usage_available": header.usage is not None,
@@ -298,21 +293,33 @@ class TurnPipeline:
         )
         self.ledger.commit_turn_step(
             session_id,
-            attempt.run,
+            accepted,
             messages=(msg,),
             request_header=RequestSettlement(
                 header.request_id, header.usage, msg.message_id, interrupted=False
             ),
         )
+        attempt.run = accepted
         stream.reset()
         attempt.activity.set_state(
             {
                 "request_id": None,
                 "last_message_id": msg.message_id,
-                "tools": tool_activity(ToolBatchView(calls, ())),
+                "tools": tool_activity(ToolBatchView(plan.group(0), ()), accepted.checkpoint)
+                if calls
+                else [],
             }
         )
         return DriverResponse(header.request_id, text, calls)
+
+    def response_message(self, attempt: RunAttempt) -> MessageRecord:
+        identity = (attempt.run.checkpoint or {}).get("message_id")
+        if isinstance(identity, str):
+            page = self.query.list_messages(attempt.session_id, message_id=identity)
+            for message in page.messages:
+                if message.run_id == attempt.run.run_id and message.role == "assistant":
+                    return message
+        raise ConflictError("response checkpoint does not match this run")
 
     async def execute_tool_batch(
         self,
@@ -322,9 +329,162 @@ class TurnPipeline:
         *,
         answers: dict[str, JsonObject] | None = None,
         programmatic: bool = False,
+        recovering: bool = False,
     ) -> DriverToolResult:
-        return await self.tools.execute(
-            attempt, calls, checkpoint, answers=answers, programmatic=programmatic
+        try:
+            return await self._groups(attempt, calls, checkpoint, answers, programmatic, recovering)
+        except BudgetExhausted:
+            raise
+        except Exception as exc:
+            raise ToolExecutionFailed(str(exc)) from exc
+
+    async def _groups(
+        self,
+        attempt: RunAttempt,
+        calls: tuple[ToolCallRecord, ...],
+        driver: Json,
+        answers: dict[str, JsonObject] | None,
+        programmatic: bool,
+        recovering: bool,
+    ) -> DriverToolResult:
+        sid, rid = attempt.session_id, attempt.run.run_id
+        active = self.query.get_active_tool_batch(sid, rid)
+        facts = attempt.run.checkpoint or {}
+        if programmatic:
+            if not calls:
+                return DriverToolResult(False)
+            session = self.query.get_session(sid)
+            plan = Submission.admit(
+                calls,
+                attempt.snapshot.tools,
+                self.tools.concurrency,
+            )
+            facts = attempt.next_checkpoint() | plan.checkpoint(
+                activations=[m.activation_id for m in session.modes.modes]
+            )
+        elif facts.get("tool_protocol") == 2:
+            if recovering:
+                message = self.response_message(attempt) if facts["producer"] == "model" else None
+                plan = Submission.restore(facts, message)
+            else:
+                data = cast(JsonObject, facts["submission"])
+                plan = Submission(str(data["id"]), str(data["turn_id"]), "model", calls)
+        else:
+            # Unversioned exchanges retain their original single batch and attempt numbers.
+            if active:
+                if facts.get("phase") != "tools":
+                    raise ConflictError("unknown outcome without a tool checkpoint")
+                calls = active.latest
+            elif facts.get("phase") == "model_tools":
+                calls = model_calls(self.response_message(attempt))
+            if not calls:
+                raise ConflictError("missing legacy tool submission")
+            plan = Submission(
+                calls[0].batch_id, calls[0].batch_id, str(facts.get("producer", "model")), calls
+            )
+        if facts.get("phase") != "tools" or programmatic:
+            pending = replace(attempt.run, checkpoint=facts | {"phase": "tools", "driver": driver})
+            self.ledger.commit_turn_step(sid, pending, messages=())
+            attempt.run = pending
+        start = int(cast(int, facts.get("next_index", 0)))
+        results: list[ToolOutcomeRecord] = []
+        if start:
+            results.extend(self.tools.committed(attempt, plan.identity, plan.calls[:start]))
+        while start < len(plan.calls):
+            group = plan.group(start)
+            self.limits.check(attempt, self.query.get_session(sid), model=False)
+            end = start + len(group)
+            result = await self.tools.execute(
+                attempt,
+                group,
+                partial(self._publish, attempt, plan, end),
+                active=active,
+                answers=answers,
+                permitted=plan.permitted_behaviors(len(group))
+                if facts.get("tool_protocol") == 2
+                else None,
+            )
+            if result.suspended:
+                return result
+            results.extend(result.results)
+            if len(results) == len(plan.calls):
+                return DriverToolResult(False, tuple(results))
+            active = None
+            answers = None
+            start = end
+        raise ConflictError("tool progress is outside the submission")
+
+    def _publish(
+        self,
+        attempt: RunAttempt,
+        plan: Submission,
+        end: int,
+        settlement: Settlement,
+    ) -> Publication:
+        facts = (attempt.run.checkpoint or {}).copy()
+        skipped: tuple[ToolCallRecord, ...] = ()
+        if settlement.stop and end < len(plan.calls):
+            reason = (
+                "settlement was interrupted"
+                if settlement.interrupted
+                else "a previous tool outcome is unknown"
+            )
+            facts["skipped"] = f"Tool not executed because {reason}."
+            skipped = self._skipped(plan, end, str(facts["skipped"]))
+        if facts.get("tool_protocol") == 2:
+            facts["next_index"] = end
+        if end == len(plan.calls) or skipped:
+            facts["phase"] = "after_tools"
+        publication = publish_receipts(
+            settlement,
+            plan.turn_id,
+            attempt.run.driver_id if plan.producer == "driver" else None,
+            facts,
+            ToolBatchView(skipped, ()),
+        )
+        if facts.get("tool_protocol") != 2:
+            facts["results"] = [
+                {
+                    "id": o.tool_call_id,
+                    "batch": o.batch_id,
+                    "attempt": o.attempt,
+                    "result": o.result,
+                    "is_error": o.is_error,
+                }
+                for o in publication.results
+            ]
+        return publication
+
+    @staticmethod
+    def _skipped(plan: Submission, end: int, reason: str) -> tuple[ToolCallRecord, ...]:
+        return tuple(
+            replace(c.with_host(diagnostic=reason), status="aborted") for c in plan.calls[end:]
+        )
+
+    def committed_results(self, attempt: RunAttempt) -> tuple[ToolOutcomeRecord, ...]:
+        facts = attempt.run.checkpoint or {}
+        if facts.get("tool_protocol") == 2:
+            message = self.response_message(attempt) if facts["producer"] == "model" else None
+            plan = Submission.restore(facts, message)
+            end = cast(int, facts["next_index"])
+            results = self.tools.committed(attempt, plan.identity, plan.calls[:end])
+            if "skipped" in facts:
+                suffix = self._skipped(plan, end, str(facts["skipped"]))
+                results += ToolBatchView(suffix, ()).results()
+            if len(results) != len(plan.calls):
+                raise ConflictError("incomplete tool history")
+            return results
+        rows = facts.get("results")
+        return (
+            tuple(
+                ToolOutcomeRecord(str(r["batch"]), str(r["id"]), int(n), v, bool(r.get("is_error")))
+                for r in rows
+                if isinstance(r, dict)
+                and isinstance(n := r.get("attempt"), int)
+                and isinstance(v := r.get("result"), dict)
+            )
+            if isinstance(rows, list)
+            else ()
         )
 
     async def may_finish(self, attempt: RunAttempt, response_id: str, text: str) -> bool:
@@ -368,6 +528,13 @@ class TurnPipeline:
         followup = None
         changes: list[ModeMutation] = []
         facts = attempt.run.checkpoint or {}
+        count = facts.get("tool_count", 0)
+        if completed.termination_reason == "aborted":
+            active = self.query.get_active_tool_batch(
+                attempt.session_id, completed.run_id, include_outcomes=False
+            )
+            if active:
+                count = (count if isinstance(count, int) else 0) + active.started_count
         decisions = HookRunner().decisions(
             attempt.snapshot,
             "on_run_finished",
@@ -375,7 +542,7 @@ class TurnPipeline:
             {
                 "status": completed.status,
                 "automatic": facts.get("automatic", False),
-                "tool_count": facts.get("tool_count", 0),
+                "tool_count": count,
                 "usage_available": facts.get("usage_available", False),
                 "mode_activations": facts.get("mode_activations", []),
                 "termination_reason": completed.termination_reason,
@@ -420,11 +587,12 @@ class TurnPipeline:
         if terminal is None:
             attempt.check_cancelled()
         checkpoint = completed.checkpoint or {}
-        if "results" in checkpoint and (
+        if checkpoint and (
             completed.status == "completed" or completed.termination_reason == "aborted"
         ):
             checkpoint = checkpoint.copy()
-            checkpoint.pop("results")
+            for key in ("results", "submission", "tool_protocol", "next_index", "skipped"):
+                checkpoint.pop(key, None)
             completed = replace(completed, checkpoint=checkpoint)
         self.ledger.finish_run(
             attempt.session_id,
@@ -433,7 +601,7 @@ class TurnPipeline:
             messages=messages,
             mode_updates=tuple(changes),
         )
-        attempt.run = completed
+        attempt.run = self.query.get_run(attempt.session_id, completed.run_id)
         if completed.termination_reason == "failed":
             attempt.activity.publish(
                 "run_failed",
@@ -450,6 +618,6 @@ class TurnPipeline:
                 "tools": [],
                 "last_message_id": messages[-1].message_id
                 if messages
-                else session.state.last_message_id,
+                else self.query.get_session(attempt.session_id).state.last_message_id,
             }
         )

@@ -8,6 +8,7 @@ from ouro.kernel.ports.storage import (
     SessionLedgerPort,
     SessionQueryPort,
     TaskStorePort,
+    ToolHistoryPort,
     UsageLedgerPort,
 )
 from ouro.local.locks import FileAccessLock
@@ -37,6 +38,7 @@ class SQLiteStore:
         self.ledger: SessionLedgerPort = SessionLedger(self._db)
         queries = SessionQueries(self._db)
         self.query: SessionQueryPort = queries
+        self.tool_history: ToolHistoryPort = queries
         self.context_query: ContextQueryPort = queries
         self.delegations: DelegationStorePort = Delegations(self._db)
         self.tasks: TaskStorePort = Tasks(self._db)

@@ -13,7 +13,10 @@ Find the operation you want to change, then follow its entry point to the module
 | Transfer session trees | `ouro/adapters/sqlite/archive.py` | ZIP entries carry the selected files, their transfer sizes and SHA-256 digests. |
 | Schedule and drive a turn | [Execution engine](../../ouro/app/execution/engine.py) | `SessionScheduler` queues eligible sessions. `RunAttempt` supplies the session scope and capabilities to the turn pipeline. |
 | Prepare model input | `ouro/app/context/` | The prepared request consists of atomic message frames, the selected tools, the system prefix and the request header. |
-| Execute tools | `ouro/app/execution/tools.py` | Each call checks current permission before its start. Outcomes settle independently. |
+| Group calls | `ouro/kernel/submission.py` | Admission freezes target bindings and batch boundaries. The turn pipeline checks limits and advances the submission cursor. |
+| Execute tools | `ouro/app/execution/tools.py` | Each attempt checks current permission before execution. Recovery reads earlier committed calls through `ToolHistoryPort`. |
+| Settle a batch | `ouro/app/execution/settlement.py` | Prepare hooks, mode updates and ordered receipts for the batch transaction. |
+| Close a model exchange | `ouro/kernel/message.py` and `ouro/kernel/submission.py` | The kernel matches receipts and selects missing results. The SQLite ledger commits them with termination or input takeover. |
 | Change a session mode | `ouro/app/extensions/` | Release decisions cover the owning activation, pending inputs and suspended calls. |
 | Control delegated agents | `ouro/app/agents/` | The parent authority and budget constrain child sessions. |
 | Schedule a task | `ouro/app/tasks/` | Each claimed occurrence owns one execution and session input. Time and settlement rules live in `ouro/kernel/`. |
@@ -24,7 +27,7 @@ Find the operation you want to change, then follow its entry point to the module
 
 The composition root wires concrete storage, provider, tool and extension implementations. Domain code uses the standard library. Application use cases depend on inner contracts. The SQLite adapter maps those contracts to indexed columns, transactions and resource files. Architecture tests check source dependencies, cycles and interface sizes. [Architecture tests](../../tests/architecture/)
 
-The normalized database identifies its layout with SQLite application ID and user version 7. Session archive manifests use version 1. The database adapter opens its own layout and creates a fresh database for a new home.
+The normalized database identifies its layout with SQLite application ID and user version 8. The writer upgrades version 7 transactionally. Session archive manifests use version 2 and readers also accept version 1. The database adapter opens its own layout and creates a fresh database for a new home.
 
 ## Terminal host
 

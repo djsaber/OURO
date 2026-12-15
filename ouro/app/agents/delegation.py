@@ -524,6 +524,19 @@ class Agents:
                         replace(run, abort_requested=True, error=reason),
                         messages=(),
                     )
+                if run.status == "suspended":
+                    with self.events.session(child.meta.session_id) as channel:
+                        channel.set_state(
+                            {
+                                "active_run_id": None,
+                                "status": "idle",
+                                "tools": [],
+                                "reason": None,
+                                "last_message_id": self.query.get_session(
+                                    child.meta.session_id
+                                ).state.last_message_id,
+                            }
+                        )
             except ConflictError:
                 if self.query.get_run(child.meta.session_id, rid).status not in {
                     "completed",
@@ -555,9 +568,19 @@ class Agents:
                 else:
                     self.ledger.cancel_queued_input(child.meta.session_id, item.input_id)
 
-    def root_limit(self, session: SessionSnapshot, run: RunRecord) -> str | None:
+    def root_limit(
+        self, session: SessionSnapshot, run: RunRecord, model: bool = True
+    ) -> str | None:
         link = self.authority(session)
         root = self.query.get_run(link.parent_session_id, link.parent_run_id) if link else run
+        if not model:
+            if (
+                root.budget
+                and root.budget.max_elapsed_seconds
+                and (now() - root.created_at).total_seconds() >= root.budget.max_elapsed_seconds
+            ):
+                return "elapsed_time"
+            return None
         try:
             remaining_budget(self.usage, root)
         except ConflictError as exc:

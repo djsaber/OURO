@@ -14,6 +14,7 @@ from ouro.kernel.session import QueuedInput, SessionMeta, SessionUiMeta
 from ouro.kernel.task import AgentTaskTarget
 from ouro.kernel.tool import ToolCallRecord
 from ouro.kernel.values import now
+from ouro.tools.builtin.shell import detect_command_shell
 
 from .support import Script
 
@@ -74,7 +75,9 @@ async def test_goal_command_owns_start_batch_and_measured_budget(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_plan_review_releases_owned_wait_and_goal_conflict_is_atomic(tmp_path):
+async def test_plan_review_releases_owned_wait_and_goal_conflict_is_atomic(tmp_path, monkeypatch):
+    from ouro.adapters.sqlite import history
+
     provider = Script([call("ExitPlanMode"), StreamChunk("done")])
     async with build_engine(tmp_path, providers={"default": lambda _: provider}) as engine:
         session = await engine.sessions.create_with_input(
@@ -94,9 +97,27 @@ async def test_plan_review_releases_owned_wait_and_goal_conflict_is_atomic(tmp_p
         assert waiting.suspend_reason == "user_input", waiting
         assert plan in provider.requests[0].system_prompt
         assert "Workspace" in provider.requests[0].system_prompt
+        append = history.append_step
+
+        def rollback(*args, **kwargs):
+            append(*args, **kwargs)
+            raise RuntimeError("receipt failed")
+
+        previous = engine.sessions.get(sid)
+        persisted = engine.sessions.query.get_run(sid, waiting.run_id)
+        with monkeypatch.context() as patch, pytest.raises(RuntimeError, match="receipt failed"):
+            patch.setattr(history, "append_step", rollback)
+            await engine.plugins.command(sid, "plan", "off")
+        assert engine.sessions.get(sid) == previous
+        assert engine.sessions.query.get_run(sid, waiting.run_id) == persisted
         await engine.plugins.command(sid, "plan", "off")
         ended = engine.sessions.query.get_run(sid, waiting.run_id)
         assert ended.termination_reason == "aborted"
+        assert ended.checkpoint["tool_count"] == 1
+        messages = engine.sessions.query.list_messages(sid).messages
+        assert messages[-1].role == "tool_result"
+        assert messages[-1].content[0]["status"] == "aborted"
+        assert messages[-1].content[0]["name"] == "ExitPlanMode"
         assert engine.sessions.get(sid).state.active_run_id is None
 
 
@@ -288,3 +309,63 @@ async def test_mcp_stdio_capability(tmp_path):
                 )
                 == "deny"
             )
+
+
+async def test_native_business_failures_continue_through_the_same_submission(tmp_path):
+    (tmp_path / "file").write_text("original", encoding="utf-8")
+    shell = detect_command_shell()
+    commands = [
+        call("Edit", {"path": "file", "old": "absent", "new": "replacement"}),
+        call("Read", {"path": "absent"}, 1),
+    ]
+    if shell:
+        commands.append(call(shell.tool_name, {"command": "exit 7"}, 2))
+    commands.append(call("Read", {"path": "file"}, 3))
+    provider = Script([*commands, StreamChunk("done")], reply("done"))
+    async with build_engine(tmp_path, providers={"default": lambda _: provider}) as engine:
+        sid = (
+            await engine.sessions.create_with_input(
+                SessionMeta(workspace=str(tmp_path), approval_mode="auto"),
+                SessionUiMeta(),
+                QueuedInput({"text": "check"}),
+            )
+        ).meta.session_id
+        done = await engine.serve_one()
+        assert done.status == "completed", done.error
+        assert done.checkpoint["tool_count"] == len(commands)
+        messages = engine.sessions.query.list_messages(sid).messages
+        results = [m.content[0] for m in messages if m.role == "tool_result"]
+        assert all(r["status"] == "completed" for r in results)
+        assert [r["is_error"] for r in results] == [True] * (len(commands) - 1) + [False]
+        assert "original" in results[-1]["result"]["content"]
+
+
+async def test_revised_plan_is_a_completed_observation_and_keeps_the_mode(tmp_path):
+    provider = Script([call("ExitPlanMode"), StreamChunk("done")], reply("revising"))
+    async with build_engine(tmp_path, providers={"default": lambda _: provider}) as engine:
+        sid = (
+            await engine.sessions.create_with_input(
+                SessionMeta(workspace=str(tmp_path)),
+                SessionUiMeta(),
+                QueuedInput({"text": "review"}),
+            )
+        ).meta.session_id
+        path = Path((await engine.plugins.command(sid, "plan"))["data"]["plan_path"])
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("review", encoding="utf-8")
+        run = await engine.serve_one()
+        [ask] = engine.sessions.query.get_active_tool_batch(sid, run.run_id).calls
+        done = await engine.answer_call(
+            sid,
+            run.run_id,
+            ask.batch_id,
+            ask.tool_call_id,
+            ask.attempt,
+            {"kind": "answer", "value": {"action": "revise", "feedback": "add tests"}},
+            wait_id=ask.wait_id,
+        )
+        assert done.status == "completed", done.error
+        assert done.checkpoint["tool_count"] == 1 and engine.sessions.get(sid).modes.modes
+        receipt = engine.sessions.query.list_messages(sid).messages[-2].content[0]
+        assert receipt["status"] == "completed" and receipt["is_error"]
+        assert receipt["result"]["structured"]["feedback"] == "add tests"

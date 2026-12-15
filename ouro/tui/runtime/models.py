@@ -45,6 +45,7 @@ class PendingInteraction:
     request: object | None = None
     delegation_id: str | None = None
     agent_name: str | None = None
+    wait_id: str | None = None
 
     @property
     def is_subagent(self) -> bool:
@@ -59,9 +60,11 @@ class RuntimeToolCallActivity:
     index: int
     run_id: str | None = None
     batch_id: str | None = None
+    turn_id: str | None = None
     arguments: dict[str, Any] = field(default_factory=dict)
     argument_stream_tail: str | None = None
     result_data: dict[str, Any] = field(default_factory=dict)
+    is_error: bool = False
     requested_at: datetime | None = None
     started_at: datetime | None = None
     ended_at: datetime | None = None

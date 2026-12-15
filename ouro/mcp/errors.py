@@ -23,6 +23,10 @@ class MCPProtocolError(MCPError):
     pass
 
 
+class MCPRequestRejected(MCPProtocolError):
+    """The server rejected the request before tool execution."""
+
+
 class MCPTimeoutError(MCPError):
     pass
 

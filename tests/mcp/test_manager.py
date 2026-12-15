@@ -20,6 +20,7 @@ from ouro.mcp import (
     MCPProtocolError,
     MCPRemoteTool,
     MCPRemoteToolResult,
+    MCPRequestRejected,
     MCPRuntimeResource,
     MCPServerCapabilities,
     MCPServerConfig,
@@ -514,7 +515,11 @@ async def test_remote_disconnect_recycles_session_and_restores_tools() -> None:
 
 @pytest.mark.parametrize(
     ("error", "unknown"),
-    [(MCPProtocolError("invalid params"), False), (MCPTimeoutError("timed out"), True)],
+    [
+        (MCPRequestRejected("invalid params"), False),
+        (MCPProtocolError("bad frame"), True),
+        (MCPTimeoutError("timed out"), True),
+    ],
 )
 async def test_remote_request_error_keeps_connection_and_never_replays(tmp_path, error, unknown):
     session = FakeSession(tools=[_remote_tool()], call_error=error)
@@ -563,7 +568,7 @@ async def test_remote_request_error_keeps_connection_and_never_replays(tmp_path,
                 m for m in store.query.list_messages(sid).messages if m.role == "tool_result"
             ]
             [block] = feedback.content
-            assert ("remote outcome is unknown" in block["result"]["content"]) == unknown
+            assert ("outcome is unknown" in block["result"]["content"]) == unknown
             with store._db.transaction() as db:
                 assert db.execute("SELECT status FROM tool_calls").fetchone()[0] == (
                     "unknown_outcome" if unknown else "failed"
@@ -573,9 +578,7 @@ async def test_remote_request_error_keeps_connection_and_never_replays(tmp_path,
                     == len(session.calls)
                     == 1
                 )
-                assert db.execute("SELECT count(*) FROM tool_outcomes").fetchone()[0] == (
-                    0 if unknown else 1
-                )
+                assert db.execute("SELECT count(*) FROM tool_outcomes").fetchone()[0] == 0
         assert any(str(error) in entry.message for entry in manager.diagnostics("fs"))
         session.call_error = None
         assert (await tool.execute(invocation)).content == "ok"

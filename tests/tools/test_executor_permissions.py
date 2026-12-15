@@ -63,6 +63,7 @@ async def test_write_checks_current_permission_after_approval_and_before_executi
             pending.tool_call_id,
             pending.attempt,
             {"approved": True},
+            wait_id=pending.wait_id,
         )
         assert not path.exists()
         messages = engine.sessions.query.list_messages(sid).messages

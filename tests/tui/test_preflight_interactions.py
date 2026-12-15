@@ -51,22 +51,6 @@ async def test_preflight_interaction_appears_with_its_durable_checkpoint(
             await client.request(
                 "POST", f"/v1/sessions/{sid}/inputs", payload={"text": "request tools"}
             )
-            try:
-                await entered.wait()
-                before = await host.observe_session(sid)
-                try:
-                    snap = before.loaded.snapshot
-                    assert not snap.pending_interactions
-                    assert {c.status for c in snap.active_tool_calls} == {
-                        "waiting_approval",
-                        "running",
-                    }
-                    assert snap.session.status == "running"
-                    assert not target.exists()
-                finally:
-                    before.subscription.close()
-            finally:
-                release.set()
             held = await until(events, "state", status="suspended")
             observation = await host.observe_session(sid)
             try:
@@ -75,9 +59,28 @@ async def test_preflight_interaction_appears_with_its_durable_checkpoint(
                 assert (
                     engine.sessions.query.get_run(sid, held["run_id"]).suspend_reason == "approval"
                 )
-                result = await host.sessions.resolve_approval(
-                    interaction=interaction, approved=approved
+                assert interaction.wait_id and not entered.is_set()
+                assert [c.status for c in observation.loaded.snapshot.active_tool_calls] == [
+                    "waiting_approval"
+                ]
+                resolution = asyncio.create_task(
+                    host.sessions.resolve_approval(interaction=interaction, approved=approved)
                 )
+                try:
+                    await entered.wait()
+                    assert (
+                        len(
+                            [
+                                m
+                                for m in engine.sessions.query.list_messages(sid).messages
+                                if m.role == "tool_result"
+                            ]
+                        )
+                        == 1
+                    )
+                finally:
+                    release.set()
+                result = await resolution
                 assert result is not None and result.status == "completed"
                 assert (target.read_text(encoding="utf8") if target.exists() else None) == (
                     "written" if approved else None

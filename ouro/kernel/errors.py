@@ -96,3 +96,11 @@ class PluginPackageError(ValueError):
 
 class UnknownToolOutcome(Exception):
     """Execution started, but its result could not be observed."""
+
+
+class ToolNotDispatched(ValueError):
+    """The adapter can prove that the operation was never sent."""
+
+
+class ToolResultContractError(ValueError):
+    """The handler returned no valid result for the requested operation."""

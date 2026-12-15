@@ -153,7 +153,7 @@ def test_portable_tree_roundtrip_from_child_without_host_or_source_files(tmp_pat
         assert restored.query.list_messages(sid).messages[0].resource_ids == (resource.resource_id,)
         batch = restored.query.get_active_tool_batch(sid, run.run_id)
         assert batch is not None
-        assert [batch.recovery_state(c) for c in batch.calls] == ["observed", "unstarted"]
+        assert [batch.recovery_state(c) for c in batch.calls] == ["observed", "waiting"]
         assert restored.usage.query_session_tree_usage(sid).requests == 0
         assert restored.tasks.list_tasks() == []
         with pytest.raises(ConflictError):

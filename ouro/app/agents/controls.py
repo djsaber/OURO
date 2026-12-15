@@ -31,7 +31,12 @@ class AgentTools:
     ) -> ToolOutcomeRecord | ToolWait:
         parent = session.meta.session_id
         if call.tool_name == "SpawnAgent":
-            link = self.agents.spawn(session, call, self.catalog)
+            delegation = (call.interaction or {}).get("delegation_id")
+            link = (
+                self.agents.owned(parent, delegation)
+                if isinstance(delegation, str)
+                else self.agents.spawn(session, call, self.catalog)
+            )
             if link.execution_mode == "sync" and link.status in {"running", "requested"}:
                 return ToolWait("waiting_child", {"delegation_id": link.delegation_id})
             handle: JsonObject = {

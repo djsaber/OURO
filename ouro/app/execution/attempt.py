@@ -62,7 +62,18 @@ class RunAttempt:
     def next_checkpoint(self) -> JsonObject:
         """Carry execution facts forward once the driver has consumed the batch."""
         checkpoint = (self.run.checkpoint or {}).copy()
-        checkpoint.pop("results", None)
+        for key in (
+            "results",
+            "submission",
+            "tool_protocol",
+            "next_index",
+            "settling_batch_id",
+            "skipped",
+            "producer",
+            "driver",
+            "error_code",
+        ):
+            checkpoint.pop(key, None)
         return checkpoint
 
     def attach(self, run: RunRecord) -> None:

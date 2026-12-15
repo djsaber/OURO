@@ -8,12 +8,14 @@ from collections.abc import AsyncGenerator, Iterable
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
 
+from ouro.kernel.errors import ToolNotDispatched
 from ouro.kernel.redaction import redact_text
 from ouro.kernel.values import now as utc_now
 from ouro.mcp.client import CredentialResolver, MCPClientFactory, MCPClientSession
 from ouro.mcp.errors import (
     MCPConnectionError,
     MCPDisconnectedError,
+    MCPRequestRejected,
     MCPStateError,
     MCPTimeoutError,
     MCPToolCallError,
@@ -495,7 +497,10 @@ class MCPManager:
         invocation: ToolInvocation,
         context: ToolExecutionContext,
     ) -> ToolResult:
-        runtime = self._connected_runtime(server_id)
+        try:
+            runtime = self._connected_runtime(server_id)
+        except (MCPDisconnectedError, KeyError) as exc:
+            raise ToolNotDispatched(str(exc)) from exc
         session = runtime.session
         assert session is not None
         try:
@@ -511,6 +516,8 @@ class MCPManager:
                 raise _RemoteToolInterrupted(
                     f"{error}. No tool result was received. The remote outcome is unknown."
                 ) from exc
+            if isinstance(exc, MCPRequestRejected):
+                raise ToolNotDispatched(error) from exc
             raise MCPToolCallError(error) from exc
         return mcp_tool_result(invocation, remote_result)
 

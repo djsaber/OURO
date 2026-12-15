@@ -11,6 +11,7 @@ from ouro.cli.io import print_json, report_error
 from ouro.config.provider_models import ProviderRuntimeOptions
 from ouro.kernel.errors import MissingRecordError, OuroError
 from ouro.kernel.permissions import SESSION_APPROVAL_MODES
+from ouro.kernel.run import TOOL_EXECUTION_FAILED
 from ouro.kernel.session import ApprovalMode, InteractionMode
 from ouro.kernel.values import new_id
 from ouro.local import resolve_home
@@ -177,7 +178,7 @@ async def run_prompt(
             print(f"Run stopped with status: paused\n{run['error'] or ''}", file=sys.stderr)
         elif status != "completed":
             print(f"Run {status}: {run['error'] or status}", file=sys.stderr)
-    return _run_exit_code(status, outcome["had_tool_error"])
+    return _run_exit_code(status, (run["checkpoint"] or {}).get("error_code"))
 
 
 def run_status(run: dict[str, Any]) -> str:
@@ -188,14 +189,14 @@ def run_status(run: dict[str, Any]) -> str:
     }.get(run["suspend_reason"], run["status"])
 
 
-def _run_exit_code(status: str, had_tool_error: bool) -> int:
+def _run_exit_code(status: str, error_code: str | None) -> int:
     if status == "completed":
         return 0
     if status in {"waiting_approval", "waiting_user", "waiting_child", "paused"}:
         return 4
     if status == "aborted":
         return 5
-    return 6 if status == "failed" and had_tool_error else 1
+    return 6 if status == "failed" and error_code == TOOL_EXECUTION_FAILED else 1
 
 
 class _RunPrinter:

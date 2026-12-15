@@ -201,7 +201,12 @@ async def test_model_batch_preserves_builtin_plugin_and_stdio_result_ownership(t
         assert run and run.status == "completed", run
         messages = engine.sessions.query.list_messages(session.meta.session_id).messages
         [frame] = [m for m in messages if m.role == "assistant" and isinstance(m.content, list)]
-        assert [b["admission"]["binding"] for b in frame.content] == bindings
+        view = engine.runs.pipeline.tools.history.list_calls(
+            session.meta.session_id, run.run_id, frame.message_id
+        )
+        assert [c.interaction["binding"] for c in view.calls] == bindings
+        assert all("admission" not in b for b in frame.content)
+        assert [c.status for c in view.calls] == ["completed"] * 3
         assert len({b["identity"] for b in bindings}) == 3
         receipts = [m for m in messages if m.role == "tool_result"]
         assert {m.turn_id for m in receipts} == {frame.turn_id}

@@ -10,6 +10,7 @@ import pytest
 
 from ouro.bootstrap import build_engine
 from ouro.cli.main import main
+from ouro.kernel.errors import ConflictError
 from ouro.kernel.message import MessageRecord
 from ouro.kernel.ports.provider import StreamChunk
 from ouro.kernel.run import RunRecord
@@ -133,12 +134,29 @@ async def test_second_window_attaches_to_live_buffer_and_approves(tmp_path, monk
                 head = await anext(second)
                 [tool] = head["payload"]["tools"]
                 assert tool["status"] == "waiting_approval"
+                [pending] = (await a.request("GET", url + "/runs/" + head["run_id"] + "/tools"))[
+                    "calls"
+                ]
+                assert pending["wait_id"] == tool["wait_id"] and pending["wait_id"]
+                assert "_host" not in (pending["interaction"] or {})
+                for stale in (None, "older"):
+                    with pytest.raises(ConflictError):
+                        await a.request(
+                            "POST",
+                            url + "/interactions/goal/resolve",
+                            run_id=head["run_id"],
+                            batch_id=tool["batch_id"],
+                            attempt=tool["attempt"],
+                            wait_id=stale,
+                            answer={"approved": True},
+                        )
                 await b.request(
                     "POST",
                     url + "/interactions/goal/resolve",
                     run_id=head["run_id"],
                     batch_id=tool["batch_id"],
                     attempt=tool["attempt"],
+                    wait_id=tool["wait_id"],
                     answer={"approved": True},
                 )
                 await until(first, "state", status="idle")

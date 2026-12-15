@@ -168,7 +168,10 @@ class ContextBuilder:
             eligible = frames[: max(0, end)]
             if eligible and eligible[-1].messages[-1].kind != "summary":
                 through = eligible[-1].messages[-1].message_id
-                prefix_request = replace(prepared, frames=eligible)
+                prefix_messages = tuple(m for f in eligible for m in f.messages)
+                prefix_request, _, _ = record_input(
+                    replace(prepared, frames=eligible), prefix_messages, budget
+                )
                 started = monotonic()
                 tokens_before = total
                 failures = []
@@ -187,7 +190,7 @@ class ContextBuilder:
                                 session.meta,
                                 self.query.get_run(session_id, session.state.active_run_id),
                                 self.ledger,
-                                messages,
+                                prefix_messages,
                                 settings,
                             )
                         else:

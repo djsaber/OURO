@@ -33,7 +33,7 @@ def test_spawn_schema_uses_the_run_frozen_execution_modes(modes, default):
 def test_empty_agent_catalog_keeps_ordinary_child_controls():
     tools = control_tools({}, SpawnPolicy())
     assert list(tools) == ["SendAgentMessage", "InterruptAgent"]
-    assert all(tool.batch_behavior == "compatible" for tool in tools.values())
+    assert all(tool.batch_behavior == "serial" for tool in tools.values())
 
 
 @pytest.mark.parametrize("source", ["user_plugin", "mcp"])

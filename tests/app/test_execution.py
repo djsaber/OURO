@@ -125,7 +125,12 @@ async def test_approval_and_answer_resume_across_independent_engines(home):
             initial = observer.get_nowait().payload
             assert initial["reason"] == "approval"
             assert initial["tools"][0]["name"] == "Ask"
-        waiting = await h.engine.resume(sid, run.run_id, answers={"call": {"approved": True}})
+        waiting = await h.engine.resume(
+            sid,
+            run.run_id,
+            expected_call=h.store.query.get_active_tool_batch(sid, run.run_id).calls[0],
+            answers={"call": {"approved": True}},
+        )
         assert waiting.suspend_reason == "user_input", waiting.error
     with home(Script(reply()), runtime) as h:
         h.host.tools["Ask"] = definition
@@ -133,7 +138,12 @@ async def test_approval_and_answer_resume_across_independent_engines(home):
             initial = observer.get_nowait().payload
             assert initial["reason"] == "user_input"
             assert initial["tools"][0]["interaction"]["question"] == "Continue?"
-        finished = await h.engine.resume(sid, run.run_id, answers={"call": {"value": "yes"}})
+        finished = await h.engine.resume(
+            sid,
+            run.run_id,
+            expected_call=h.store.query.get_active_tool_batch(sid, run.run_id).calls[0],
+            answers={"call": {"value": "yes"}},
+        )
         assert finished.status == "completed", finished.error
         assert [a for _, a in runtime.invocations] == [None, {"value": "yes"}]
         assert [m.role for m in h.store.query.list_messages(sid).messages] == [
@@ -152,7 +162,12 @@ async def test_permission_revocation_blocks_an_approved_call(home):
         await h.sessions.enqueue(sid, QueuedInput({"text": "change"}))
         waiting = await h.engine.serve_one()
         h.runtime.policy = "deny"
-        result = await h.engine.resume(sid, waiting.run_id, answers={"call": {"approved": True}})
+        result = await h.engine.resume(
+            sid,
+            waiting.run_id,
+            expected_call=h.store.query.get_active_tool_batch(sid, waiting.run_id).calls[0],
+            answers={"call": {"approved": True}},
+        )
         assert result.status == "completed", result.error
         assert not h.runtime.invocations
         msg = h.store.query.list_messages(sid).messages[-2]
@@ -177,9 +192,9 @@ async def test_concurrent_batch_publishes_in_source_order(home, exclusive):
     ) as h:
         h.host.tools = {
             "A": ToolDefinition(
-                "A", "first", batch_behavior="exclusive" if exclusive else "compatible"
+                "A", "first", batch_behavior="exclusive" if exclusive else "parallel"
             ),
-            "B": ToolDefinition("B", "second"),
+            "B": ToolDefinition("B", "second", batch_behavior="parallel"),
         }
         sid = h.create()
         await h.sessions.enqueue(sid, QueuedInput({"text": "two calls"}))
@@ -208,7 +223,11 @@ async def test_mixed_exclusive_batch_rejects_all_calls_before_start(home, max_co
         h.host.tools["Enter"] = ToolDefinition("Enter", "Enter mode", batch_behavior="exclusive")
         h.host.tools["Write"] = ToolDefinition("Write", "Write data")
         h.pipeline.tools = ToolBatchExecutor(
-            h.store.ledger, h.store.query, h.runtime, max_concurrency=max_concurrency
+            h.store.ledger,
+            h.store.query,
+            h.runtime,
+            h.store.tool_history,
+            max_concurrency=max_concurrency,
         )
         await h.sessions.enqueue(sid, QueuedInput({"text": "Enter and write."}))
         result = await h.engine.serve_one()

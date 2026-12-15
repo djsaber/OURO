@@ -11,20 +11,24 @@ from ouro.kernel.tool import ToolBatchView
 from ouro.kernel.values import DomainEvent, Json, JsonObject
 
 
-def tool_activity(batch: ToolBatchView | None) -> list[Json]:
+def tool_activity(batch: ToolBatchView | None, checkpoint: JsonObject | None) -> list[Json]:
     if batch is None:
         return []
+    submission = (checkpoint or {}).get("submission")
+    turn_id = submission.get("turn_id") if isinstance(submission, dict) else None
     return [
         {
             "id": call.tool_call_id,
             "batch_id": call.batch_id,
+            "turn_id": turn_id or call.batch_id,
             "index": call.seq,
             "attempt": call.attempt,
             "name": call.tool_name,
             "status": call.status,
             "started_at": call.started_at.isoformat() if call.started_at else None,
             "arguments": call.arguments,
-            "interaction": call.interaction,
+            "interaction": call.public_interaction,
+            "wait_id": call.wait_id,
         }
         for call in batch.calls
     ]

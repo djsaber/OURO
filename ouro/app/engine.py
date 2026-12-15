@@ -156,6 +156,8 @@ class OuroEngine:
         call_id: str,
         attempt: int,
         answer: JsonObject,
+        *,
+        wait_id: str | None = None,
     ) -> RunRecord:
         batch = self.sessions.query.get_active_tool_batch(session_id, run_id)
         call = (
@@ -170,7 +172,11 @@ class OuroEngine:
             if batch
             else None
         )
-        if call is None or call.status not in {"waiting_user", "waiting_approval"}:
+        if (
+            call is None
+            or call.wait_id != wait_id
+            or call.status not in {"waiting_user", "waiting_approval"}
+        ):
             raise ConflictError("interaction is no longer pending")
         return await self._settle(
             await self.runs.resume(

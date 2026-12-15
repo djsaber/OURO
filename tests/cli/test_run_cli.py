@@ -1564,3 +1564,33 @@ async def test_missing_compaction_endpoint_does_not_break_runtime_composition(tm
         run, record = await engine.runs.compact(sid)
         assert record is None
         assert run.error is not None and "provider not found" in run.error
+
+
+@pytest.mark.parametrize("pipeline_failure", [False, True])
+async def test_tool_exit_code_requires_a_direct_execution_failure(
+    tmp_path, capsys, monkeypatch, pipeline_failure
+):
+    batches = [
+        [
+            ProviderStreamEvent.from_tool_call(
+                {"id": "read", "name": "Read", "arguments": {"path": str(tmp_path / "absent")}}
+            ),
+            ProviderStreamEvent(type="done"),
+        ],
+        [ProviderStreamEvent(type="error", error="provider unavailable")],
+    ]
+    async with engine_host(tmp_path, batches) as engine:
+        if pipeline_failure:
+            commit = engine.sessions.ledger.commit_tool_batch
+
+            def interrupt(*args, **kwargs):
+                if kwargs.get("complete_batch_id"):
+                    raise RuntimeError("tool publication failed")
+                commit(*args, **kwargs)
+
+            monkeypatch.setattr(engine.sessions.ledger, "commit_tool_batch", interrupt)
+        code = await run_prompt("read", home=tmp_path, json_mode=True)
+    result = json.loads(capsys.readouterr().out)
+    assert result["status"] == "failed" and result["had_tool_error"]
+    assert (result["error_code"] == "tool_execution_failed") is pipeline_failure
+    assert code == (6 if pipeline_failure else 1)

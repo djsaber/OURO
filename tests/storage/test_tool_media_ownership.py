@@ -176,7 +176,7 @@ def test_late_observation_survives_undo_and_transfer_without_reopening_history(t
         ):
             with ZipFile(bundle) as archive:
                 manifest = json.loads(archive.read("manifest.json"))["data"]["records"]
-                assert manifest["tool_calls"][0]["status"] == "aborted"
+                assert manifest["tool_calls"][0]["status"] == "unknown_outcome"
                 assert "base64" not in manifest["tool_outcomes"][0]["result_json"]
                 assert archive.read(f"resources/{sid}/{ref.resource_id}") == b"a"
             bundle.seek(0)
@@ -189,15 +189,17 @@ def test_late_observation_survives_undo_and_transfer_without_reopening_history(t
         assert not (tmp_path / "resources" / sid).exists()
 
 
-def test_outcome_and_message_share_the_same_resource_in_one_commit(tmp_path):
+@pytest.mark.parametrize("legacy", [True, False])
+def test_outcome_and_message_share_the_same_resource_in_one_commit(tmp_path, legacy):
     with started(tmp_path) as (store, sid, run, _):
         value = output("data:image/png;base64,YQ==")
-        frame = MessageRecord(
-            "tool_result",
-            [{"type": "tool_result", "tool_call_id": "call", "result": value.result}],
-            turn_id="batch",
+        block = {"type": "tool_result", "tool_call_id": "call", "result": value.result}
+        if not legacy:
+            block["batch_id"] = "batch"
+        frame = MessageRecord("tool_result", [block], turn_id="batch" if legacy else "original")
+        store.ledger.commit_tool_batch(
+            sid, run, calls=(), outcomes=(value,), complete_batch_id="batch", messages=(frame,)
         )
-        store.ledger.commit_tool_batch(sid, run, calls=(), outcomes=(value,), messages=(frame,))
         [ref] = store.resources.list(sid)
         [_, published] = store.query.list_messages(sid).messages
         assert published.resource_ids == (ref.resource_id,)

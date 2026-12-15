@@ -178,8 +178,13 @@ class CapturedMedia:
             blocks = []
             for block in message.content:
                 cid = block.get("tool_call_id")
-                if message.turn_id and isinstance(cid, str) and block.get("type") == "tool_result":
-                    outcome = results.get((message.turn_id, cid))
+                batch = block.get("batch_id", message.turn_id)
+                if (
+                    isinstance(batch, str)
+                    and isinstance(cid, str)
+                    and block.get("type") == "tool_result"
+                ):
+                    outcome = results.get((batch, cid))
                     if outcome is not None:
                         block = block | {"result": outcome.result, "is_error": outcome.is_error}
                         identities = outcome.result.get("resource_refs")

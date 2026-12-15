@@ -183,20 +183,27 @@ def _grep(
                 content="Grep does not search sensitive files such as .env.",
                 is_error=True,
             )
-        result = grep_single_file(
-            target,
-            pattern,
-            ignore_case=ignore_case,
-            multiline=multiline,
-            context_before=context_before,
-            context_after=context_after,
-            check_cancelled=context.raise_if_aborted,
-            collect_content=output_mode == "content",
-            stop_after_first=output_mode == "files_with_matches",
-        )
+        try:
+            result = grep_single_file(
+                target,
+                pattern,
+                ignore_case=ignore_case,
+                multiline=multiline,
+                context_before=context_before,
+                context_after=context_after,
+                check_cancelled=context.raise_if_aborted,
+                collect_content=output_mode == "content",
+                stop_after_first=output_mode == "files_with_matches",
+            )
+        except OSError as error:
+            return _tool_result(invocation, content=str(error), is_error=True)
     else:
         if not target.is_dir():
-            raise ValueError(f"search path is not a file or directory: {target}")
+            return _tool_result(
+                invocation,
+                content=f"search path is not a file or directory: {target}",
+                is_error=True,
+            )
         result = search_grep(
             target,
             pattern,
@@ -499,6 +506,7 @@ def _search_entries(
     collect_content: bool,
     check_cancelled: Callable[[], None] | None,
     stop_after_first: bool,
+    explicit_target: bool = False,
 ) -> GrepResult:
     matches: list[MatchedLine] = []
     file_counts: list[FileMatchCount] = []
@@ -514,7 +522,11 @@ def _search_entries(
     for entry in entries:
         if check_cancelled is not None:
             check_cancelled()
-        text = _read_searchable_text(entry.path)
+        text = (
+            _read_searchable_text(entry.path, required=True)
+            if explicit_target
+            else _read_searchable_text(entry.path)
+        )
         if check_cancelled is not None:
             check_cancelled()
         if text is None:
@@ -591,6 +603,7 @@ def grep_single_file(
     return _search_entries(
         (entry,),
         regex,
+        explicit_target=True,
         multiline=multiline,
         context_before=context_before,
         context_after=context_after,
@@ -663,7 +676,7 @@ def _context(lines: list[str], number: int, span: int) -> tuple[tuple[int, str],
     return tuple((index, lines[index - 1]) for index in range(start, stop))
 
 
-def _read_searchable_text(path: Path) -> str | None:
+def _read_searchable_text(path: Path, *, required: bool = False) -> str | None:
     """Decode a file as UTF-8 text, returning ``None`` for binary or unreadable files."""
 
     try:
@@ -680,4 +693,6 @@ def _read_searchable_text(path: Path) -> str | None:
                     return None
         return content.decode("utf-8", errors="replace")
     except OSError:
+        if required:
+            raise
         return None

@@ -10,7 +10,15 @@ An approval applies to the matching call and attempt. Changed arguments must pas
 
 ## Batches and waiting
 
-A tool marked `exclusive` must be the only call in its batch. A mixed batch fails before execution. Eligible calls can run concurrently. Results return in the original sequence.
+The engine checks the complete submission for exclusive calls before dispatch. A mixed submission containing an `exclusive` tool fails without a start, a business callback or a tool count. The Plan and Goal mode-changing tools retain this constraint.
+
+| Batch behavior | Scheduling in parallel mode |
+|---|---|
+| `serial` (default) | One call per batch. This includes Write, Edit, Bash, AskUser, SpawnAgent and undeclared plugin or MCP tools. |
+| `parallel` | Group adjacent opt-in calls up to `max_concurrency`. Read, Glob and Grep opt in. |
+| `exclusive` | The submission must contain exactly this call. |
+
+Sequential mode and a parallel limit of one both isolate every call. Each batch settles before the next begins. A wait for approval, input or a synchronous child blocks later batches even when execution slots are available. Calls in the active parallel batch can finish independently. Results are published in submission order. A change to the declaration of a finished sibling leaves the pending call's original admission intact. Resumption checks the pending call against its frozen group. A shared group still requires parallel eligibility and a multi-call submission cannot resume a tool that now requires exclusive use.
 
 | Call state | Meaning |
 |---|---|
@@ -19,10 +27,21 @@ A tool marked `exclusive` must be the only call in its batch. A mixed batch fail
 | `waiting_approval` | Requires a decision on this call |
 | `waiting_user` | Requires an answer, such as an AskUser response |
 | `waiting_child` | Awaits a delegated result |
-| `completed`, `failed` | Outcome recorded |
+| `completed` | The handler returned a valid observation, including a business error |
+| `failed` | The host rejected the operation or could rule out an external change after a failure |
 | `aborted`, `unknown_outcome` | Stopped or unable to verify the effect |
 
-A window observes the pending interaction and submits an answer with the matching identity. Unanswered calls keep waiting. A settled call is never executed again during recovery.
+Each new question or approval receives a host-generated `wait_id`. A client echoes the observed ID. The engine checks the session, run, history epoch, batch, call, attempt, wait type and ID under the execution lock. An old answer cannot resolve a later question on the same attempt. Legacy waits without an ID accept the original identity. A synchronous delegation waits for its own delegation ID.
+
+The host records what to do after the wait separately from the reason for waiting. Approval can release an initial execution, delivery of an ordinary answer or continuation of a resumable tool. It preserves any pending answer. A hook that changes approved arguments invalidates the approval. Once started, arguments are fixed. Every continuation checks the bound target and current authority.
+
+## Outcomes and accounting
+
+A valid business error has status `completed` and an observation with `is_error=true`. Examples include an Edit with no match, a known target access error, a nonzero shell exit, a confirmed command timeout, requested plan revisions and a valid MCP error result. Write failures with uncertain partial effects require verification.
+
+A rejected approval, invalid final arguments, an unavailable binding or a confirmed unsent request produces a host diagnostic. After handler entry, an unexpected exception or broken result contract produces `failed` for a trusted read-only tool and `unknown_outcome` when an external change is possible. In the latter case later batches receive skipped receipts. The host stores a bounded diagnostic and reason code separately from the tool's data. A synthetic receipt creates no tool observation.
+
+Only valid tool returns reach `after_tool_call`, including business errors. The run and Goal count each durably started attempt once on settlement or abandonment. A wait, a rejected operation before start and an unscheduled suffix add no starts. Repeating a failed operation requires a new decision and call ID.
 
 ## Arguments and built-in tools
 
@@ -58,4 +77,4 @@ Result text shares `max_output_chars` across blocks. Media shares a separate `ma
 
 Shell commands run in a separate process group with a positive finite timeout, defaulting to 30 seconds. Standard output and error drain concurrently. They share a retention budget and report truncation separately. Timeout or abort initiates process-tree cleanup. Pipe shutdown has a bounded wait.
 
-An aborted run cannot establish whether a started tool changed the outside world. Recovery at a tool checkpoint marks unresolved running calls `unknown_outcome` and unstarted ready calls `aborted`. It preserves confirmed outcomes.
+Recovery preserves confirmed outcomes and valid waits. It aborts unstarted rows of the interrupted batch and classifies unresolved starts using the effect evidence recorded at dispatch. A later group without rows remains eligible for normal execution unless an uncertain result or interrupted settlement ended the submission.

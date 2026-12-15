@@ -1,6 +1,6 @@
 import json
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from math import isfinite
 from typing import Any, Literal
@@ -8,11 +8,11 @@ from typing import Any, Literal
 from .errors import ConflictError
 from .permissions import ToolPermissionControl
 from .run import SuspendReason
-from .values import Json, JsonObject
+from .values import Json, JsonObject, new_id
 
 ToolExecutionMode = Literal["sequential", "parallel"]
 
-ToolBatchBehavior = Literal["compatible", "exclusive"]
+ToolBatchBehavior = Literal["serial", "parallel", "exclusive"]
 
 ToolEffect = Literal["read_only", "state_changing", "unknown"]
 
@@ -41,6 +41,70 @@ class ToolCallRecord:
     interaction: JsonObject | None = None
     started_at: datetime | None = None
 
+    @property
+    def host(self) -> JsonObject:
+        value = (self.interaction or {}).get("_host")
+        return value if isinstance(value, dict) else {}
+
+    @property
+    def public_interaction(self) -> JsonObject | None:
+        return {
+            k: v
+            for k, v in (self.interaction or {}).items()
+            if k in {"request", "question", "delegation_id", "owner_activation_id"}
+        } or None
+
+    @property
+    def wait_id(self) -> str | None:
+        value = self.host.get("wait_id")
+        return value if isinstance(value, str) else None
+
+    @property
+    def key(self) -> tuple[str, str, int]:
+        return self.batch_id, self.tool_call_id, self.attempt
+
+    def with_host(self, **facts: Json) -> ToolCallRecord:
+        host: JsonObject = {"version": 2, "submission_id": self.batch_id}
+        return replace(
+            self, interaction=(self.interaction or {}) | {"_host": host | self.host | facts}
+        )
+
+    @property
+    def binding(self) -> JsonObject | None:
+        binding = (self.interaction or {}).get("binding")
+        if not isinstance(binding, dict):
+            return None
+        if "batch_behavior" in binding:
+            # v7 included scheduling policy in target identity.
+            return {k: v for k, v in binding.items() if k != "batch_behavior"}
+        if "read_only" in self.host:
+            # Early v2 recorded trusted effects and resumption separately.
+            binding = binding.copy()
+            if binding.get("effect") == "read_only" and not self.host["read_only"]:
+                binding["effect"] = "unknown"
+            if self.host.get("resumable"):
+                binding["resumable"] = True
+        return binding
+
+    def wait(self, status: CallStatus, action: str, data: JsonObject) -> ToolCallRecord:
+        wait_id = None if status == "waiting_child" else new_id("wait")
+        call = self.with_host(wait_id=wait_id, action=action)
+        interaction = (call.interaction or {}).copy()
+        if status != "waiting_approval":
+            for key in ("request", "question", "delegation_id", "owner_activation_id"):
+                interaction.pop(key, None)
+        return replace(call, status=status, interaction=interaction | data)
+
+    def failure(self, code: str, message: str, *, uncertain: bool = False) -> ToolCallRecord:
+        read_only = self.host.get("read_only")
+        if read_only is None:
+            read_only = bool(self.host) and (self.binding or {}).get("effect") == "read_only"
+        unknown = uncertain and self.started_at is not None and not read_only
+        if unknown:
+            message = f"Tool outcome is unknown. Verify before repeating. {message}"
+        call = self.with_host(error_code=code, diagnostic=message[:1024] or code, wait_id=None)
+        return replace(call, status="unknown_outcome" if unknown else "failed")
+
 
 @dataclass(frozen=True, slots=True)
 class ToolOutcomeRecord:
@@ -51,22 +115,70 @@ class ToolOutcomeRecord:
     is_error: bool = False
     control: JsonObject | None = None
 
+    @property
+    def key(self) -> tuple[str, str, int]:
+        return self.batch_id, self.tool_call_id, self.attempt
+
+    @property
+    def resource_ids(self) -> tuple[str, ...]:
+        refs = self.result.get("resource_refs")
+        return tuple(r for r in refs if isinstance(r, str)) if isinstance(refs, list) else ()
+
 
 @dataclass(frozen=True, slots=True)
 class ToolBatchView:
     calls: tuple[ToolCallRecord, ...]
     outcomes: tuple[ToolOutcomeRecord, ...]
 
-    def recovery_state(
-        self, call: ToolCallRecord
-    ) -> Literal["unstarted", "unknown_outcome", "observed"]:
-        if any(
-            (o.batch_id, o.tool_call_id, o.attempt)
-            == (call.batch_id, call.tool_call_id, call.attempt)
-            for o in self.outcomes
-        ):
+    @property
+    def started_count(self) -> int:
+        return sum(call.started_at is not None for call in self.calls)
+
+    @property
+    def latest(self) -> tuple[ToolCallRecord, ...]:
+        return tuple({(c.batch_id, c.tool_call_id): c for c in self.calls}.values())
+
+    def recovery_state(self, call: ToolCallRecord) -> str:
+        if call.status.startswith("waiting_"):
+            return "waiting"
+        if call.status in {"failed", "aborted", "unknown_outcome"}:
+            if call.status != "failed" or call.host:
+                return call.status
+        if any(o.key == call.key for o in self.outcomes):
             return "observed"
         return "unknown_outcome" if call.started_at is not None else "unstarted"
+
+    def results(self) -> tuple[ToolOutcomeRecord, ...]:
+        observations = {o.key: o for o in self.outcomes}
+        return tuple(
+            observations[c.key]
+            if c.status == "completed" or c.status == "failed" and not c.host
+            else diagnostic(c)
+            for c in self.latest
+        )
+
+
+def diagnostic(call: ToolCallRecord) -> ToolOutcomeRecord:
+    """Project a host decision for delivery only. Never persist it as an observation."""
+    text = call.host.get("diagnostic") or (call.interaction or {}).get("error")
+    if not text:
+        text = (
+            "Tool outcome is unknown."
+            if call.status == "unknown_outcome"
+            else "Tool call interrupted before start."
+        )
+    return ToolOutcomeRecord(
+        *call.key,
+        {
+            "content": text,
+            "error": text,
+            "structured": {
+                call.status: True,
+                "error_code": call.host.get("error_code", call.status),
+            },
+        },
+        True,
+    )
 
 
 def primary_tool_wait(statuses: Iterable[CallStatus]) -> SuspendReason | None:
@@ -88,7 +200,7 @@ class ToolDefinition:
     result_schema: JsonObject = field(default_factory=dict)
     effect: ToolEffect = "unknown"
     permission_mode: Literal["auto", "approval", "deny"] = "auto"
-    batch_behavior: ToolBatchBehavior = "compatible"
+    batch_behavior: ToolBatchBehavior = "serial"
     resumable: bool = False
     identity: str | None = None
     supports_unattended: bool = False
@@ -98,6 +210,10 @@ class ToolDefinition:
     permission_control: ToolPermissionControl = "host"
 
     def __post_init__(self) -> None:
+        if self.batch_behavior == "compatible":
+            object.__setattr__(self, "batch_behavior", "serial")
+        elif self.batch_behavior not in {"serial", "parallel", "exclusive"}:
+            raise ValueError("invalid tool batch behavior")
         if self.permission_control == "tool" and self.permission_mode == "approval":
             raise ValueError("tool-controlled permission must be auto or deny")
 
@@ -107,27 +223,65 @@ class ToolDefinition:
             "identity": self.identity or self.name,
             "effect": self.effect,
             "source": self.source,
-            "batch_behavior": self.batch_behavior,
+            **({"resumable": True} if self.resumable else {}),
         }
 
 
-def validate_call_transition(
-    call: ToolCallRecord, previous: ToolCallRecord | None, outcome_status: str | None
+def validate_call_facts(
+    status: str, interaction: JsonObject | None, *, started: bool, observed: bool
 ) -> None:
-    if (
-        call.status in {"completed", "failed"}
-        and (previous is None or previous.status != call.status)
-        and outcome_status != call.status
-    ):
+    host = (interaction or {}).get("_host")
+    if host is not None:
+        if (
+            not isinstance(host, dict)
+            or host.get("version") != 2
+            or not isinstance(host.get("submission_id"), str)
+            or not host["submission_id"]
+        ):
+            raise ConflictError("invalid tool protocol")
+        if status in {"waiting_user", "waiting_approval"} and (
+            not isinstance(host.get("wait_id"), str) or not host["wait_id"]
+        ):
+            raise ConflictError("missing wait identity")
+        if status in {"completed", "waiting_user", "waiting_child"} and not started:
+            raise ConflictError("tool requires a durable start")
+        if (
+            isinstance(diagnostic_text := host.get("diagnostic"), str)
+            and len(diagnostic_text) > 1024
+        ):
+            raise ConflictError("tool diagnostic exceeds the host limit")
+        if status == "failed" and not all(
+            isinstance(host.get(k), str) and host[k] for k in ("error_code", "diagnostic")
+        ):
+            raise ConflictError("failed call requires a host diagnostic")
+    if status in {"running", "unknown_outcome"} and not started:
+        raise ConflictError("tool requires a durable start")
+    if status == "completed" and not observed:
         raise ConflictError("terminal call requires its outcome")
+    if (
+        observed
+        and status != "completed"
+        and not (status in {"unknown_outcome", "aborted"} and started)
+    ):
+        raise ConflictError("tool status disagrees with its outcome")
+
+
+def validate_call_transition(
+    call: ToolCallRecord, previous: ToolCallRecord | None, observed: bool
+) -> None:
+    if call.status == "failed" and not call.host:
+        raise ConflictError("failed call requires a host diagnostic")
+    validate_call_facts(
+        call.status,
+        call.interaction,
+        started=bool(call.started_at or (previous and previous.started_at)),
+        observed=observed,
+    )
     if previous:
+        if previous.host and previous.host.get("submission_id") != call.host.get("submission_id"):
+            raise ConflictError("tool admission changed")
         if (previous.seq, previous.tool_name) != (call.seq, call.tool_name):
             raise ConflictError("tool call identity changed")
-        if (
-            previous.status in {"completed", "failed", "aborted", "unknown_outcome"}
-            and previous.status != call.status
-        ):
-            raise ConflictError("tool call already settled")
         if previous.arguments != call.arguments and (
             previous.started_at is not None or previous.status not in {"ready", "waiting_approval"}
         ):
@@ -137,13 +291,11 @@ def validate_call_transition(
         raise ConflictError("tool attempt already started")
     if call.status == "unknown_outcome" and not started:
         raise ConflictError("an unknown tool outcome requires a durable start")
-    if call.status == "running" and not (started or call.started_at):
-        raise ConflictError("running tool requires a durable start")
 
 
-def validate_attempt(attempt: int, previous_attempt: int | None, failed: bool) -> None:
-    if attempt != 1 + (previous_attempt or 0) or previous_attempt is not None and not failed:
-        raise ConflictError("a retry requires a settled failed attempt")
+def validate_attempt(attempt: int, previous_attempt: int | None) -> None:
+    if attempt != 1 or previous_attempt is not None:
+        raise ConflictError("a new tool operation requires a new call identity")
 
 
 class ToolArgumentValueError(ValueError):

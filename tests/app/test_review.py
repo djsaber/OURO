@@ -134,7 +134,7 @@ async def test_serial_siblings_check_permission_after_acquiring_slot(home):
         Revoke(),
     ) as h:
         h.pipeline.tools = ToolBatchExecutor(
-            h.store.ledger, h.store.query, h.runtime, max_concurrency=1
+            h.store.ledger, h.store.query, h.runtime, h.store.tool_history, max_concurrency=1
         )
         h.host.tools["Op"] = ToolDefinition("Op", "op")
         sid = h.create()
@@ -142,6 +142,7 @@ async def test_serial_siblings_check_permission_after_acquiring_slot(home):
         end = await h.engine.serve_one()
         assert end.status == "completed", end.error
         assert [c.tool_call_id for c, _ in h.runtime.invocations] == ["a"]
-        assert h.store.query.list_messages(sid).messages[-2].content[0]["result"] == {
-            "error": "permission denied"
-        }
+        assert (
+            h.store.query.list_messages(sid).messages[-2].content[0]["result"]["error"]
+            == "permission denied"
+        )

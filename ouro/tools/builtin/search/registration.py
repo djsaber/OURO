@@ -44,6 +44,7 @@ def builtin_glob_tool(executable: str | None) -> Tool:
             parameters_schema=tool_parameters(_GlobArguments),
             permission_mode="auto",
             effect="read_only",
+            batch_behavior="parallel",
         ),
         handler=execute if executable is not None else _glob,
     )
@@ -59,6 +60,7 @@ def builtin_grep_tool(executable: str | None) -> Tool:
             parameters_schema=tool_parameters(_GrepArguments),
             permission_mode="auto",
             effect="read_only",
+            batch_behavior="parallel",
         ),
         handler=_grep,
     )
@@ -81,6 +83,7 @@ def builtin_ripgrep_tool(executable: str) -> Tool:
             parameters_schema=tool_parameters(_RipgrepArguments),
             permission_mode="auto",
             effect="read_only",
+            batch_behavior="parallel",
             metadata={"grep_backend": "ripgrep"},
         ),
         handler=execute,

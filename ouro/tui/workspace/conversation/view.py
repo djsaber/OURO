@@ -182,10 +182,15 @@ class ConversationView(TranscriptViewport):
         self.hide_inherited = hide_inherited
         self.anchor()
         active_positions = {(t.run_id, t.batch_id, t.index) for t in active_tools}
+        streaming_positions = {(t.run_id, t.turn_id, t.index) for t in active_tools if t.turn_id}
         self._tools = {
             key: row
             for key, row in self._tools.items()
             if (row.run_id, row.tool.batch_id, row.tool.index) in active_positions
+            or (
+                row.tool.status == "streaming"
+                and (row.run_id, row.tool.batch_id, row.tool.index) in streaming_positions
+            )
         }
         await self._clear_live_transcript(retained_tools=tuple(self._tools.values()))
         self._current_run_id = None
@@ -413,7 +418,7 @@ class ConversationView(TranscriptViewport):
         result = next(blocks(message, "tool_result"), None)
         if result is None:
             return
-        batch_id = message.turn_id
+        batch_id = result.get("batch_id", message.turn_id)
         row = self._tools.get(result["tool_call_id"])
         if row is not None and (row.run_id != message.run_id or row.tool.batch_id != batch_id):
             row = None
@@ -448,6 +453,9 @@ class ConversationView(TranscriptViewport):
         }
         for tool in tools:
             if tool.id in self._tools:
+                current = self._tools[tool.id]
+                if current.tool.status == "streaming" and current.run_id == self._current_run_id:
+                    current.apply_tool(tool)
                 continue
             provisional_id = provisional_by_index.get(tool.index)
             if provisional_id is None:

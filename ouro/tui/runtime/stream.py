@@ -54,6 +54,7 @@ def read_snapshot(
             RuntimeToolCallActivity(
                 run_id=rid,
                 batch_id=item["batch_id"],
+                turn_id=item.get("turn_id"),
                 id=cid,
                 name=item["name"],
                 index=item["index"],
@@ -77,6 +78,7 @@ def read_snapshot(
                     request=interaction_request(item),
                     batch_id=item["batch_id"],
                     attempt=item["attempt"],
+                    wait_id=item.get("wait_id"),
                 )
             )
     for item in stream["tool_calls"]:
@@ -515,6 +517,7 @@ def project_agent_interaction(row: dict[str, Any]) -> PendingInteraction:
         request=interaction_request(call),
         batch_id=call["batch_id"],
         attempt=call["attempt"],
+        wait_id=call.get("wait_id"),
         session_id=row["session_id"],
         delegation_id=row["delegation_id"],
     )

@@ -23,6 +23,7 @@ from ouro.app.context.summary import CompactionSettings
 from ouro.app.engine import OuroEngine
 from ouro.app.events import EventBus
 from ouro.app.execution.engine import RunEngine, SessionScheduler
+from ouro.app.execution.limits import RunLimits
 from ouro.app.execution.pipeline import TurnPipeline
 from ouro.app.execution.tools import ToolBatchExecutor
 from ouro.app.plugins import Plugins
@@ -386,6 +387,7 @@ def build_engine(
             store.ledger,
             store.query,
             runtime,
+            store.tool_history,
             max_concurrency=concurrency,
             argument_error=tool_argument_error,
         )
@@ -393,12 +395,12 @@ def build_engine(
         pipeline = TurnPipeline(
             store.ledger,
             store.query,
-            store.usage,
+            RunLimits(store.usage, delegation.root_limit),
             context,
             executor,
             files,
             policy.queued_inputs.consumption_mode,
-            delegation.root_limit,
+            None,
         )
         runs = RunEngine(events, host, pipeline, scheduler, budget)
         sessions = Sessions(

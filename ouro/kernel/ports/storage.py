@@ -107,6 +107,7 @@ class SessionLedgerPort(Protocol):
         consumed_input_ids: tuple[str, ...],
         messages: tuple[MessageRecord, ...],
         queued: bool = False,
+        resume_if_pending: bool = False,
     ) -> RunRecord: ...
     def commit_turn_step(
         self,
@@ -124,6 +125,7 @@ class SessionLedgerPort(Protocol):
         *,
         calls: tuple[ToolCallRecord, ...],
         outcomes: tuple[ToolOutcomeRecord, ...],
+        complete_batch_id: str | None = None,
         messages: tuple[MessageRecord, ...] = (),
         mode_updates: tuple[ModeMutation, ...] = (),
     ) -> None: ...
@@ -272,3 +274,9 @@ class UsageLedgerPort(Protocol):
     def correct(self, entry_id: str, correction: UsageCorrection) -> BilledUsage: ...
     def reset(self, selection: UsageSelection, note: str) -> UsageSummary: ...
     def audit(self, limit: int, before: int | None) -> UsagePage[UsageAuditEvent, int]: ...
+
+
+class ToolHistoryPort(Protocol):
+    def list_calls(
+        self, session_id: str, run_id: str, submission_id: str, *, parent_call_id: str | None = None
+    ) -> ToolBatchView: ...

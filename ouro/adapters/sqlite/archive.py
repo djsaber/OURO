@@ -19,7 +19,7 @@ from ouro.kernel.ports.storage import SessionBundle
 from ouro.kernel.session import ActiveMode, SessionMeta, SessionModeState
 from ouro.kernel.values import new_id, now
 
-from . import records
+from . import records, tool_protocol
 from .database import Database, encode, stamp
 from .resources import content_path, publish_content, resource_transaction, session_directory
 
@@ -120,7 +120,7 @@ def export_selection(database: Database, ids: tuple[str, ...]) -> tuple[SessionB
                 {
                     "format": "ouro-data",
                     "kind": "sessions",
-                    "version": 1,
+                    "version": 2,
                     "data": {"root_session_ids": roots, "records": tables},
                 }
             ).encode()
@@ -167,9 +167,10 @@ def _manifest(
         or data.get("format") != "ouro-data"
         or data.get("kind") != "sessions"
         or type(data.get("version")) is not int
-        or data["version"] != 1
+        or data["version"] not in (1, 2)
     ):
         raise InvalidBundleError("unsupported session bundle")
+    version = data["version"]
     data = data["data"]
     roots, tables = data["root_session_ids"], data["records"]
     if (
@@ -209,13 +210,7 @@ def _manifest(
         ):
             raise InvalidBundleError("invalid compaction lineage")
         previous_compactions.add((c["session_id"], c["compaction_id"]))
-    starts = {
-        (r["run_id"], r["batch_id"], r["tool_call_id"], r["attempt"]) for r in tables["tool_starts"]
-    }
-    outcomes = {
-        (r["run_id"], r["batch_id"], r["tool_call_id"], r["attempt"]): r["is_error"]
-        for r in tables["tool_outcomes"]
-    }
+    tool_protocol.validate_archive(tables, version)
     owners: dict[tuple, set[str]] = {}
     for row in tables["outcome_resources"]:
         ownership_key = (
@@ -247,17 +242,6 @@ def _manifest(
             uri = block.get("uri")
             if isinstance(uri, str) and media_data_uri(uri) is not None:
                 raise InvalidBundleError("embedded tool media requires an owned resource")
-    for call in tables["tool_calls"]:
-        key = (call["run_id"], call["batch_id"], call["tool_call_id"], call["attempt"])
-        if call["status"] == "running" and key not in starts:
-            raise InvalidBundleError("running tool has no durable start")
-        if key in outcomes and call["status"] in {"unknown_outcome", "aborted"} and key in starts:
-            continue
-        if key in outcomes or call["status"] in {"completed", "failed"}:
-            if key not in outcomes or call["status"] != (
-                "failed" if outcomes[key] else "completed"
-            ):
-                raise InvalidBundleError("tool status disagrees with its outcome")
     entries_expected = {"manifest.json"}
     for ref in tables["session_resources"]:
         digest, size = ref["digest"], ref["size"]

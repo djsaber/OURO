@@ -10,6 +10,8 @@ A trusted Python package supplies a module named `plugin.py`. Its synchronous `r
 | Hooks and session modes | Hooks run in priority order at `on_input`, `before_model_request`, `before_tool_call`, `after_tool_call`, `on_turn_complete`, `on_run_finished` and `on_event`. Mode-scoped hooks observe the applicable activation. Modes declare their exclusive domain and branch policy. |
 | Engine extensions | Provider factories, run drivers, compaction strategies and background services. The host starts and closes services. |
 
+The SDK keeps `Tool(exclusive=True)` and accepts `parallel=True` for independent calls. The two flags are mutually exclusive. Existing definitions default to serial execution. A valid `Result` reaches the post-tool hook even when `is_error=True`. Host rejections and broken returns bypass that hook. A plugin requesting continuation without input resumes any unfinished exchange with the original Driver and budget.
+
 A run attempt takes a capability snapshot. The host checks current permission before tool execution. Tool starts and outcomes are separate durable facts. A process restart can distinguish an unstarted call, an unknown outcome and a recorded result. An unanswered approval or user interaction belongs to the session and its tool batch. Removing a mode releases its owned input and settles the associated suspended work.
 
 ## Installation and activation

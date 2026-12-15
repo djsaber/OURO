@@ -2,6 +2,7 @@ from typing import Any
 
 import pytest
 
+from ouro.kernel.errors import ToolNotDispatched
 from ouro.tools import ToolExecutionContext, ToolInvocation, ToolRegistry, ToolResult, builtin_tools
 from ouro.tools.builtin.search import registration
 from ouro.tools.engine import invoke_native
@@ -229,13 +230,8 @@ async def test_read_schema_rejects_more_than_one_thousand_requested_lines(tmp_pa
     target = tmp_path / "note.txt"
     target.write_text("text", encoding="utf-8")
 
-    outcome = await invoke_native(
-        _registry(), _invocation("Read", {"path": str(target), "limit": 1_001})
-    )
-
-    assert isinstance(outcome, ToolResult)
-    assert outcome.is_error is True
-    assert outcome.structured["error_type"] == "ToolArgumentValidationError"
+    with pytest.raises(ToolNotDispatched):
+        await invoke_native(_registry(), _invocation("Read", {"path": str(target), "limit": 1_001}))
 
 
 @pytest.mark.asyncio
@@ -274,16 +270,14 @@ async def test_write_rejects_unknown_mode_before_requesting_approval(tmp_path) -
 
     target = tmp_path / "note.txt"
 
-    outcome = await invoke_native(
-        _registry(),
-        _invocation(
-            "Write",
-            {"path": str(target), "content": "text", "mode": "merge"},
-        ),
-    )
-
-    assert isinstance(outcome, ToolResult) and outcome.is_error
-    assert outcome.structured["error_type"] == "ToolArgumentValidationError"
+    with pytest.raises(ToolNotDispatched):
+        await invoke_native(
+            _registry(),
+            _invocation(
+                "Write",
+                {"path": str(target), "content": "text", "mode": "merge"},
+            ),
+        )
     provider = Script(
         [
             StreamChunk(

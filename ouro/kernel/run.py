@@ -5,6 +5,8 @@ from typing import Literal
 from .errors import ConflictError
 from .values import JsonObject, new_id, now
 
+TOOL_EXECUTION_FAILED = "tool_execution_failed"
+
 type RunBudgetReason = Literal["model_rounds", "input_tokens", "output_tokens", "elapsed_time"]
 
 
@@ -146,7 +148,9 @@ class RunRecord:
             or self.termination_reason not in {"failed", "paused"}
         ):
             raise ConflictError(f"Cannot continue a {self.termination_reason or self.status} run")
-        checkpoint = self.checkpoint
+        checkpoint = self.checkpoint.copy() if self.checkpoint else None
+        if checkpoint:
+            checkpoint.pop("error_code", None)
         if checkpoint and checkpoint.get("phase") == "request" and self.driver_id == "default":
             checkpoint = checkpoint | {"phase": "ready"}
         return replace(

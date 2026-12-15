@@ -223,8 +223,10 @@ def _prepare_tool_text(
     title = presentation.title or tool.name
     if subagent is not None:
         title = _subagent_identity(subagent, theme=theme)
-    failed = tool.status in _FAILED_TOOL_STATUSES or (
-        subagent is not None and subagent.status in _FAILED_SUBAGENT_STATUSES
+    failed = (
+        tool.is_error
+        or tool.status in _FAILED_TOOL_STATUSES
+        or (subagent is not None and subagent.status in _FAILED_SUBAGENT_STATUSES)
     )
     text = Text(no_wrap=True, overflow="ellipsis")
     text.append(
@@ -328,7 +330,7 @@ def _subagent_identity(agent: AgentTreeNode, *, theme: TuiTheme) -> str:
 def _spawn_agent_preview_status(tool: RuntimeToolCallActivity) -> str:
     """Project the stable header shape before the durable Agent node exists."""
 
-    if tool.status in _FAILED_TOOL_STATUSES:
+    if tool.is_error or tool.status in _FAILED_TOOL_STATUSES:
         return "failed"
     if tool.status == "completed":
         if tool.arguments.get("execution_mode", "async") != "async":
@@ -345,7 +347,7 @@ def _append_subagent_preview(
     description = tool.arguments.get("description")
     if not isinstance(description, str) or not description.strip():
         return
-    if tool.status in _FAILED_TOOL_STATUSES:
+    if tool.is_error or tool.status in _FAILED_TOOL_STATUSES:
         label = "Failed"
     elif tool.status == "completed" and tool.arguments.get("execution_mode", "async") != "async":
         label = "Done"

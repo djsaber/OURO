@@ -481,4 +481,10 @@ def mcp_options(draft: TuiMCPServerConfiguration) -> dict[str, Any]:
 
 
 def interaction_payload(item: PendingInteraction, answer: dict[str, Any]) -> dict[str, Any]:
-    return dict(run_id=item.run_id, batch_id=item.batch_id, attempt=item.attempt, answer=answer)
+    return dict(
+        run_id=item.run_id,
+        batch_id=item.batch_id,
+        attempt=item.attempt,
+        wait_id=item.wait_id,
+        answer=answer,
+    )

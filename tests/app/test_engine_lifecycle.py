@@ -281,7 +281,13 @@ async def test_scheduled_approval_survives_restart_with_one_execution(tmp_path):
         [waiting] = engine.sessions.query.get_active_tool_batch(sid, rid).calls
         assert waiting.status == "waiting_approval"
         completed = await engine.answer_call(
-            sid, rid, waiting.batch_id, waiting.tool_call_id, waiting.attempt, {"approved": True}
+            sid,
+            rid,
+            waiting.batch_id,
+            waiting.tool_call_id,
+            waiting.attempt,
+            {"approved": True},
+            wait_id=waiting.wait_id,
         )
         assert completed.status == "completed" and completed.run_id == rid
         assert target.read_text(encoding="utf8") == "Approved after restart."
@@ -327,7 +333,10 @@ async def test_shared_root_budget_stops_the_second_queued_child_before_its_reque
         assert measured_use.usage_known and len(script.requests) == 2
 
 
-async def test_single_worker_advances_sync_child_question_without_unparking_parent(tmp_path):
+@pytest.mark.parametrize("interrupt", [False, True])
+async def test_single_worker_advances_sync_child_question_without_unparking_parent(
+    tmp_path, interrupt
+):
     question = {
         "id": "scope",
         "header": "Scope",
@@ -340,6 +349,7 @@ async def test_single_worker_advances_sync_child_question_without_unparking_pare
                 "SpawnAgent",
                 {"agent_id": "general", "execution_mode": "sync", "task": "Check scope."},
             ),
+            call("Read", {"path": "missing"}, index=1),
             StreamChunk("done"),
         ],
         [call("AskUser", {"questions": [question]}), StreamChunk("done")],
@@ -356,6 +366,19 @@ async def test_single_worker_advances_sync_child_question_without_unparking_pare
         [interaction] = pending
         parent = engine.sessions.query.get_run(sid)
         assert parent.suspend_reason == "child_wait" and interaction.call.status == "waiting_user"
+        assert interaction.call.wait_id
+        assert parent.checkpoint["next_index"] == 0
+        assert len(engine.sessions.query.get_active_tool_batch(sid, parent.run_id).calls) == 1
+        if interrupt:
+            engine.agents.interrupt(sid, interaction.delegation_id)
+            child = engine.sessions.query.get_run(interaction.session_id, interaction.run_id)
+            assert child.termination_reason == "aborted"
+            assert child.checkpoint["tool_count"] == 1
+            messages = engine.sessions.query.list_messages(interaction.session_id).messages
+            assert messages[-1].role == "tool_result"
+            assert messages[-1].content[0]["status"] == "aborted"
+            assert messages[-1].content[0]["tool_call_id"] == interaction.call.tool_call_id
+            return
         child = await engine.resolve_interaction(
             sid, interaction, {"kind": "answer", "value": {"answers": {"scope": ["Local"]}}}
         )

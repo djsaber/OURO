@@ -4,7 +4,7 @@ import json
 from typing import Any
 
 from ouro.kernel.errors import ConflictError
-from ouro.kernel.message import MessageRecord, context_frames
+from ouro.kernel.message import MessageRecord, context_frames, pending_requests
 from ouro.kernel.ports.storage import SessionQueryPort
 from ouro.kernel.provider_input import provider_message
 from ouro.kernel.session import SessionSnapshot
@@ -80,16 +80,7 @@ def progress(
     entries = []
     remaining = budget
     for frame in context_frames(tuple(newer)):
-        pending = set()
-        for m in frame.messages:
-            if isinstance(m.content, list):
-                for b in m.content:
-                    key = (m.run_id, m.turn_id, b.get("tool_call_id"))
-                    if b.get("type") == "tool_call":
-                        pending.add(key)
-                    if b.get("type") == "tool_result" and b.get("producer", "model") == "model":
-                        pending.discard(key)
-        if pending:
+        if pending_requests(frame.messages):
             break
         texts = [text for m in frame.messages if (text := excerpt(m))]
         if not texts:

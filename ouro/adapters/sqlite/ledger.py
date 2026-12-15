@@ -24,6 +24,7 @@ from ouro.kernel.session import (
     TruncationResult,
     normalize_session_title,
 )
+from ouro.kernel.submission import close_requests
 from ouro.kernel.tool import ToolCallRecord, ToolOutcomeRecord
 from ouro.kernel.values import now
 
@@ -31,7 +32,7 @@ from . import history, records, trash
 from .database import Database, encode, stamp
 from .fork import copy_history
 from .resources import CapturedMedia, input_transaction, resource_transaction
-from .tools import abort_batch, record_outcome, save_calls
+from .tools import active_batch, discard_progress, load_calls, record_outcome, save_calls
 from .usage import insert_usage
 
 
@@ -104,6 +105,19 @@ def _enqueue(
     return InputReceipt(item.input_id, "pending")
 
 
+def _abandon(db: sqlite3.Connection, sid: str, run: RunRecord) -> RunRecord:
+    pending = history.pending_exchanges(db, sid, run_id=run.run_id)
+    facts = (run.checkpoint or {}).copy()
+    if pending:
+        messages = close_requests(
+            pending,
+            load_calls(db, sid, run.run_id),
+            hook_interrupted=bool(facts.get("settling_batch_id")),
+        )
+        history.append_step(db, sid, run.run_id, messages, ())
+    return discard_progress(db, run)
+
+
 def _advance(db: sqlite3.Connection, sid: str, run: RunRecord, *, finish: bool = False) -> None:
     s = records.session_row(db, sid)
     if (sid, s["history_epoch"], s["active_run_id"]) != (
@@ -119,6 +133,8 @@ def _advance(db: sqlite3.Connection, sid: str, run: RunRecord, *, finish: bool =
         previous.require_transition(run.status)
     elif previous.status == "suspended" and run.suspend_reason != previous.suspend_reason:
         raise ConflictError("resume the run before changing its wait reason")
+    if finish and run.termination_reason == "aborted":
+        run = _abandon(db, sid, run)
     at = stamp(now())
     db.execute(
         "UPDATE runs SET status=?,suspend_reason=?,termination_reason=?,"
@@ -135,8 +151,6 @@ def _advance(db: sqlite3.Connection, sid: str, run: RunRecord, *, finish: bool =
             run.run_id,
         ),
     )
-    if finish and run.termination_reason == "aborted":
-        abort_batch(db, sid, run.run_id)
     status = ("failed" if run.termination_reason == "failed" else "idle") if finish else run.status
     db.execute(
         "UPDATE sessions SET status=?,active_run_id=?,updated_at=?,last_activity_at=? "
@@ -334,6 +348,7 @@ class SessionLedger:
         consumed_input_ids: tuple[str, ...],
         messages: tuple[MessageRecord, ...],
         queued: bool = False,
+        resume_if_pending: bool = False,
     ) -> RunRecord:
         with input_transaction(self.db, session_id, messages) as (db, messages):
             s = records.session_row(db, session_id)
@@ -344,11 +359,34 @@ class SessionLedger:
                 or run.status not in {"queued", "running", "terminated"}
             ):
                 raise ConflictError("cannot start run on current session")
+            latest = records.latest_agent_run(db, session_id) if run.kind == "agent" else None
+            previous = (
+                records.run_record(latest)
+                if latest
+                and latest["status"] == "terminated"
+                and latest["history_epoch"] == run.history_epoch
+                else None
+            )
+            if previous and run.status != "terminated":
+                if consumed_input_ids:
+                    closed = _abandon(db, session_id, previous)
+                    if closed != previous:
+                        db.execute(
+                            "UPDATE runs SET checkpoint_json=? WHERE run_id=?",
+                            (encode(closed.checkpoint), closed.run_id),
+                        )
+                elif (
+                    resume_if_pending
+                    and previous.termination_reason in {"failed", "paused"}
+                    and (previous.checkpoint or {}).get("phase") in {"tools", "model_tools"}
+                ) or history.pending_exchanges(db, session_id, run_id=previous.run_id):
+                    if not resume_if_pending:
+                        raise ConflictError("continue the unfinished tool exchange")
+                    run = previous
             if run.status == "terminated":
                 if messages or consumed_input_ids or queued:
                     raise ConflictError("continuing an interrupted run cannot append input")
-                latest = records.latest_agent_run(db, session_id)
-                if latest is None or records.run_record(latest) != run:
+                if previous != run:
                     raise ConflictError("interrupted run changed")
                 run = run.resume_interrupted()
                 db.execute(
@@ -494,9 +532,12 @@ class SessionLedger:
         *,
         calls: tuple[ToolCallRecord, ...],
         outcomes: tuple[ToolOutcomeRecord, ...],
+        complete_batch_id: str | None = None,
         messages: tuple[MessageRecord, ...] = (),
         mode_updates: tuple[ModeMutation, ...] = (),
     ) -> None:
+        if (messages or mode_updates) and complete_batch_id is None:
+            raise ConflictError("tool publication requires an expected active batch")
         durable = bool(outcomes) or any(c.started_at is not None for c in calls)
         with ExitStack() as staging:
             media = CapturedMedia(self.db, staging)
@@ -504,7 +545,7 @@ class SessionLedger:
             if messages and outcomes:
                 messages = media.tool_messages(messages, outcomes)
             with media.transaction(session_id, durable=durable) as db:
-                if outcomes and not (calls or messages or mode_updates):
+                if outcomes and not (calls or complete_batch_id):
                     current = db.execute(
                         "SELECT active_batch_id,status FROM runs WHERE session_id=? AND run_id=?",
                         (session_id, run.run_id),
@@ -515,7 +556,10 @@ class SessionLedger:
                     ):
                         for outcome in outcomes:
                             started = db.execute(
-                                "SELECT 1 FROM tool_starts WHERE (session_id,run_id,batch_id,"
+                                "SELECT 1 FROM tool_starts JOIN tool_calls "
+                                "USING(session_id,run_id,batch_id,tool_call_id,attempt) "
+                                "WHERE status IN ('aborted','unknown_outcome','completed') "
+                                "AND (session_id,run_id,batch_id,"
                                 "tool_call_id,attempt)=(?,?,?,?,?)",
                                 (
                                     session_id,
@@ -530,7 +574,9 @@ class SessionLedger:
                             record_outcome(db, session_id, run.run_id, outcome)
                         return
                 _advance(db, session_id, run)
-                save_calls(db, session_id, run.run_id, calls, outcomes, publish=bool(messages))
+                save_calls(
+                    db, session_id, run.run_id, calls, outcomes, complete_batch_id=complete_batch_id
+                )
                 history.append_step(db, session_id, run.run_id, messages, mode_updates)
 
     def finish_run(
@@ -551,6 +597,10 @@ class SessionLedger:
                 if batch is not None:
                     raise ConflictError("publish the tool batch before completing its run")
             history.append_step(db, session_id, run.run_id, messages, mode_updates)
+            if run.status == "completed" and history.pending_exchanges(
+                db, session_id, run_id=run.run_id
+            ):
+                raise ConflictError("cannot complete a run with an unfinished tool exchange")
             if next_input is not None:
                 _enqueue(db, session_id, next_input)
 
@@ -607,7 +657,17 @@ class SessionLedger:
                     )
             if abort_run:
                 run = records.get_run(db, session_id, abort_run)
-                if run.status != "suspended":
+                batch = active_batch(db, session_id, abort_run, include_outcomes=False)
+                released = {m.release_activation for m in mutations if m.release_activation}
+                if (
+                    run.status != "suspended"
+                    or not batch
+                    or not any(
+                        c.status in {"waiting_user", "waiting_approval"}
+                        and (c.interaction or {}).get("owner_activation_id") in released
+                        for c in batch.latest
+                    )
+                ):
                     raise ConflictError("wait changed during mode release")
                 _advance(
                     db,

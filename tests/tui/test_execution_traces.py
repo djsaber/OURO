@@ -571,6 +571,18 @@ async def test_canonical_trace_projection_is_shared_by_all_session_kinds(
                 turn_id="read-request",
             ),
             StoredMessage(
+                "tool_result",
+                [
+                    {
+                        "type": "tool_result",
+                        "tool_call_id": "read",
+                        "name": "Read",
+                        "result": {"content": "sample"},
+                    }
+                ],
+                turn_id="read-request",
+            ),
+            StoredMessage(
                 "assistant",
                 "Final answer\n\nFinal paragraph",
                 reasoning_text="Final thought",

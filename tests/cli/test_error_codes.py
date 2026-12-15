@@ -19,11 +19,11 @@ from ouro.kernel.errors import PersistenceError
     ],
 )
 def test_run_exit_codes(status: str, expected: int) -> None:
-    assert _run_exit_code(status, False) == expected
+    assert _run_exit_code(status, None) == expected
 
 
 def test_failed_run_with_tool_error_uses_tool_exit_code() -> None:
-    assert _run_exit_code("failed", True) == 6
+    assert _run_exit_code("failed", "tool_execution_failed") == 6
 
 
 def test_persistence_error_uses_persistence_exit_code() -> None:

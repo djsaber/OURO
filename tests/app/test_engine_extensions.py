@@ -276,6 +276,7 @@ async def test_answer_to_a_builtin_question_completes_the_call_after_restart(tmp
             pending.tool_call_id,
             pending.attempt,
             {"kind": "answer", "value": choice},
+            wait_id=pending.wait_id,
         )
         assert run.status == "completed"
         messages = engine.sessions.query.list_messages(sid).messages

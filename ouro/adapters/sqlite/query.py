@@ -25,7 +25,7 @@ from ouro.kernel.tool import ToolBatchView
 
 from . import archive, catalog, records
 from .database import Database, required
-from .tools import active_batch
+from .tools import active_batch, load_calls
 from .usage import usage_entry
 
 
@@ -200,6 +200,14 @@ class SessionQueries:
                 row = records.latest_agent_run(db, session_id)
                 return records.run_record(row) if row else None
             return records.get_run(db, session_id, run_id)
+
+    def list_calls(
+        self, session_id: str, run_id: str, submission_id: str, *, parent_call_id: str | None = None
+    ) -> ToolBatchView:
+        with self.db.transaction() as db:
+            return load_calls(
+                db, session_id, run_id, submission_id=submission_id, parent_call_id=parent_call_id
+            )
 
     def get_active_tool_batch(
         self, session_id: str, run_id: str, *, include_outcomes: bool = True
