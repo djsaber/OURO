@@ -1,0 +1,84 @@
+name: PTC Phase 0
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/ptc-phase0.yml
+      - dev/benchmarks/ptc_monty.py
+      - docs/design/OURO-PTC-Design.md
+  pull_request:
+    paths:
+      - .github/workflows/ptc-phase0.yml
+      - dev/benchmarks/ptc_monty.py
+      - docs/design/OURO-PTC-Design.md
+
+permissions:
+  contents: read
+
+jobs:
+  qualify:
+    name: Monty 1.7.0 / Python 3.14 / ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            target: Darwin-arm64
+          - os: macos-15-intel
+            target: Darwin-x86_64
+          - os: ubuntu-latest
+            target: Linux-x86_64
+          - os: windows-latest
+            target: Windows-AMD64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@11f9893b081a58869d3b5fccaea48c9e9e46f990 # v8.3.2
+        with:
+          version: "0.11.28"
+          python-version: "3.14"
+          enable-cache: false
+      - name: Check the managed lifecycle and record the native control
+        run: >-
+          uv run --no-project --no-build --python 3.14 dev/benchmarks/ptc_monty.py
+          --expect-platform ${{ matrix.target }} --samples 8
+          --output ptc-phase0.json
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: ptc-phase0-${{ matrix.target }}
+          path: ptc-phase0.json
+          if-no-files-found: error
+
+  compare:
+    name: Compare cold replays across all four targets
+    needs: qualify
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: ptc-phase0-*
+      - name: Require identical requests, results and resource references
+        run: |
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          targets = ["Linux-x86_64", "Windows-AMD64", "Darwin-arm64", "Darwin-x86_64"]
+          results = set()
+          for target in targets:
+              path = Path(f"ptc-phase0-{target}/ptc-phase0.json")
+              report = json.loads(path.read_text())
+              assert report["passed"] and report["profile"] == "managed", target
+              data = [report["example"], report["replay"]["trace"]]
+              for case in ("short", "replay", "waits", "large"):
+                  data.append(report[case]["output"])
+                  data.append(report[case]["exchange_bytes"])
+              results.add(json.dumps(data, sort_keys=True, allow_nan=False))
+          assert len(results) == 1, "cold replays differ across platforms"
+          PY
