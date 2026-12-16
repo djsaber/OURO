@@ -232,7 +232,7 @@ async def test_growing_composer_rebounds_adjacent_panels_and_conversation(
 async def test_input_drafts_restore_per_surface_across_tui_restarts(
     window_client, tmp_path: Path
 ) -> None:
-    client = await window_client(tmp_path)
+    client = await window_client(tmp_path, configured=True)
     first = await run_conversation(
         client, "First message", session_id="ses_first_draft", title="First"
     )
@@ -319,7 +319,7 @@ async def test_input_drafts_restore_per_surface_across_tui_restarts(
         await pilot.press("enter")
         await _wait_for_worker_group(restarted, pilot, group="run")
         await _wait_until(
-            lambda: draft_store.load().draft_for(second) == "",
+            lambda: not (saved := draft_store.load()).pending and saved.draft_for(second) == "",
             pilot,
             description="removed submitted Session draft",
         )

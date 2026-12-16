@@ -137,14 +137,22 @@ class ContextBuilder:
             }
         )
         boundary = session.state.media_elided_through_seq
-        if any(m.meta.get("upload_blocks") for m in messages):
-            messages = tuple(project_uploads(self.media.resources, session_id, m) for m in messages)
-        if messages is not history.messages:
-            frames = context_frames(messages)
-        if any(isinstance(m.content, list) for m in messages):
-            frames, boundary = self.media.prepare(
-                session_id, getattr(provider, "input_modalities", frozenset()), frames, boundary
-            )
+        # Closed, unprojected frames cannot contain uploads or media. Keep their
+        # contents and sizes together while rebuilding the variable suffix.
+        offset = len(history.prefix.sizes)
+        count = history.prefix.message_count
+        pending = messages[count:]
+        if any(m.meta.get("upload_blocks") for m in pending):
+            pending = tuple(project_uploads(self.media.resources, session_id, m) for m in pending)
+            messages = messages[:count] + pending
+        structured = any(isinstance(m.content, list) for m in pending)
+        if structured or messages is not history.messages:
+            tail = frames[offset:] if messages is history.messages else context_frames(pending)
+            if structured:
+                tail, boundary = self.media.prepare(
+                    session_id, getattr(provider, "input_modalities", frozenset()), tail, boundary
+                )
+            frames = frames[:offset] + tail
 
         header = ModelRequestHeader(
             new_id("ctx"),
@@ -198,7 +206,8 @@ class ContextBuilder:
             eligible = frames[: max(0, end)]
             if eligible and eligible[-1].messages[-1].kind != "summary":
                 through = eligible[-1].messages[-1].message_id
-                prefix_messages = tuple(m for f in eligible for m in f.messages)
+                # Inspection must compare projections against their source blocks.
+                prefix_messages = messages[: sum(len(f.messages) for f in eligible)]
                 summary_input = replace(prepared, frames=eligible)
                 if offered:
                     summary_input = replace(summary_input, system_prompt=base_prefix, tools=())
@@ -268,7 +277,12 @@ class ContextBuilder:
                 )
         if prompt:
             prepared = replace(prepared, system_prompt="\n\n".join(filter(None, (prefix, prompt))))
-            prepared, fixed, sizes = record_input(prepared, messages, budget)
+            prepared, fixed, sizes = record_input(
+                prepared,
+                messages,
+                budget,
+                run_history=history if prepared.header.context["previous_id"] == previous else None,
+            )
             total = fixed + sum(sizes)
         if budget and total > budget.input_tokens:
             raise ContextBlockedError("Context exceeds the model input budget")

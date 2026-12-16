@@ -20,6 +20,7 @@ The probe uses the [program limits](../../ouro/kernel/program.py) and shares sou
 uv run --frozen --extra themes python -m tests.benchmarks.test_core_paths --samples 100 --compare tests/benchmarks/baselines/v0.4.12-windows.json --output engine-run.json
 uv run --frozen --extra themes python -m tests.benchmarks.test_normalized_storage --samples 100 --output storage-run.json
 uv run --frozen --extra themes python -m dev.benchmarks.session_io --messages 4096 --samples 100 --output session-io.json
+uv run --frozen --extra themes python -m dev.benchmarks.session_io --media --messages 4096 --samples 100 --output session-media.json
 uv run --frozen --extra themes python -m dev.benchmarks.active_context --repeat 3
 uv run --frozen --extra themes python -m dev.benchmarks.message_truncation
 uv run --frozen --extra themes python -m dev.benchmarks.session_resources --repeat 7
@@ -32,6 +33,8 @@ The [release reference](../../tests/benchmarks/baselines/v0.4.12-windows.json) a
 The SQLite benchmark measures cold creation, a 1,000-message write and paged reads. The focused probes exercise provider projection through three codecs, a two-message history cut at different prefix sizes, and two bounded reads of a session file. The resource probe times opening and reading the file after populating the store.
 
 The [session I/O benchmark](session_io.py) starts with 4,096 alternating 128-byte text messages. Each iteration prepares a request, commits its header and checkpoint, reads the status and settles with one more response. It verifies a full input preview once. Over loopback HTTP and SSE the TUI reads an older page of 200 messages from 100 runs, then submits a follow-up and waits for its queue snapshot. The last workload prepares requests after a summary replaces all but 20 messages. Model network time and terminal painting are outside the measurements.
+
+With `--media`, the same messages use structured text blocks. The last user message also references one synthetic image in a session with 100 unrelated resources. The probe times attachment enqueue through durable acceptance, cancels the item outside the timed interval and checks the image bytes in the request preview. Repeated preparation measures reuse before the image. An image earlier in the history leaves more messages to reprocess.
 
 For a paired run, copy the same script to `dev/benchmarks/` in the baseline checkout and run the command in each source root with the same interpreter. Alternate revisions and use separate output files. Each fresh database includes one warmup per operation. Reports retain the first preparation and preview separately, raw timed samples, UTF-8 request context bytes and the closed database size. The storage figures include the warmup request.
 
@@ -96,7 +99,7 @@ uv run --frozen --extra themes python -m dev.benchmarks.text_wrapping --repeat 1
 
 The file menu probe reads the selected directory without changing it or flushing filesystem caches. It loads all candidates in a 100 × 32 headless Textual viewport. It reports median and P95 times for directory reads, candidate construction, opening through refresh, and successive selection changes through refresh. Timing includes layout and refresh scheduling. OS keyboard input and terminal output are outside the measurement.
 
-The wrapping probe uses an 80-column headless viewport and 1,024, 4,096 and 16,384 characters of ASCII or mixed English and Chinese text. It measures Rich wrapping, consecutive editor insertions and streaming appends of 32 characters. Peak allocation for wrap offsets is measured separately. Reports include samples, medians and P95. Editing and appending include synchronous document and strip updates. Later layout, terminal paint and IME handling are outside the measurement.
+The wrapping probe uses an 80-column headless viewport and 1,024, 4,096 and 16,384 characters of ASCII or mixed English and Chinese text. It measures Rich wrapping, consecutive editor insertions, backspaces and streaming appends of 32 characters. It checks that the backspaces restore the original text. Peak allocation for wrap offsets is measured separately. Reports include samples, medians and P95. Editing and appending include synchronous document and strip updates. Later layout, terminal paint and IME handling are outside the measurement.
 
 ## Manual two-terminal checks
 

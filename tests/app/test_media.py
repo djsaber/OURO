@@ -3,8 +3,9 @@ import io
 
 import pytest
 
+from ouro.app.context import CompactionSettings
 from ouro.kernel.errors import ConflictError
-from ouro.kernel.message import context_frames
+from ouro.kernel.message import MessageRecord, context_frames
 from ouro.kernel.run import RunRecord
 from ouro.kernel.session import QueuedInput
 
@@ -13,6 +14,81 @@ from .support import Script, reply
 
 class ImageProvider(Script):
     input_modalities = frozenset({"image"})
+
+
+async def test_request_preview_reuses_text_but_reprojects_media_within_an_attempt(home, tmp_path):
+    provider = ImageProvider()
+    with home(provider) as h:
+        sid = h.create()
+        unused, image = [
+            h.store.resources.put(sid, io.BytesIO(data), name="icon.png", media_type="image/png")
+            for data in (b"unused", b"icon")
+        ]
+        (tmp_path / "resources" / sid / unused.resource_id).unlink()
+        item = QueuedInput({"resource_ids": [image.resource_id]})
+        await h.sessions.enqueue(sid, item)
+        assert h.sessions.cancel_input(sid, item.input_id)
+        prefix = tuple(
+            MessageRecord(role, [{"type": "text", "text": role}]) for role in ("user", "assistant")
+        )
+        picture = MessageRecord(
+            "user",
+            [{"type": "image", "resource_id": image.resource_id}],
+            resource_ids=(image.resource_id,),
+        )
+        messages = (*prefix, picture, MessageRecord("user", "describe"))
+        run = h.store.ledger.start_run(
+            sid, RunRecord(sid, 0), consumed_input_ids=(), messages=messages
+        )
+        async with h.engine.open_attempt(sid) as attempt:
+            attempt.attach(run)
+            first = (await h.pipeline.prepare_turn(attempt)).request
+            provider.input_modalities = frozenset()
+            second = (await h.pipeline.prepare_turn(attempt)).request
+            h.store.ledger.commit_turn_step(sid, run, messages=(), request_header=second.header)
+        assert first.frames[1].messages[0].content[0]["uri"] == "data:image/png;base64,aWNvbg=="
+        assert second.header.context["manifest"]["messages"][0] == {
+            "message_id": prefix[0].message_id,
+            "through_message_id": prefix[-1].message_id,
+        }
+        preview = h.context.inspect(sid, content=True)["provider_context"]["messages"]
+        assert [m["content"][0]["text"] for m in preview] == [
+            "user",
+            "assistant",
+            "The selected model does not accept image input.",
+            "describe",
+        ]
+
+
+async def test_compaction_preview_keeps_the_model_visible_media_omission(home):
+    with home(Script(reply("<summary>earlier</summary>"))) as h:
+        sid = h.create()
+        h.context.compaction = lambda: CompactionSettings(strategy="builtin.llm_summary")
+        h.context.needs_compaction = lambda _: True
+        image = h.store.resources.put(
+            sid, io.BytesIO(b"image"), name="chart.png", media_type="image/png"
+        )
+        picture = MessageRecord(
+            "user",
+            [{"type": "image", "resource_id": image.resource_id}],
+            resource_ids=(image.resource_id,),
+        )
+        run = h.store.ledger.start_run(
+            sid,
+            RunRecord(sid, 0),
+            consumed_input_ids=(),
+            messages=(picture, MessageRecord("user", "next")),
+        )
+        async with h.engine.open_attempt(sid) as attempt:
+            attempt.attach(run)
+            request = (await h.pipeline.prepare_turn(attempt, prompt="driver instructions")).request
+        preview = h.context.inspect(sid, content=True)["provider_context"]
+        assert preview["messages"][0]["content"] == [
+            {"type": "text", "text": "The selected model does not accept image input."}
+        ]
+        assert "driver instructions" not in preview["system_prompt"]
+        assert request.system_prompt.endswith("driver instructions")
+        assert [m.text for frame in request.frames for m in frame.messages] == ["earlier", "next"]
 
 
 async def test_media_selection_survives_restart_and_reads_only_retained_bytes(home, monkeypatch):
@@ -197,6 +273,26 @@ async def test_upload_media_is_resolved_from_the_current_session_file(home, tmp_
             assert receipt.content[-1]["uri"] == "data:image/png;base64," + base64.b64encode(
                 expected
             ).decode("ascii")
+
+
+async def test_missing_upload_does_not_block_another_image_in_the_same_receipt(home, tmp_path):
+    provider = ImageProvider(reply(), reply())
+    with home(provider) as h:
+        sid = h.create()
+        note = h.store.resources.put(sid, io.BytesIO(b"note"), name="note", media_type="text/plain")
+        image = h.store.resources.put(
+            sid, io.BytesIO(b"\x89PNG\r\n\x1a\n"), name="chart.png", media_type="image/png"
+        )
+        await h.sessions.enqueue(
+            sid, QueuedInput({"resource_ids": [note.resource_id, image.resource_id]})
+        )
+        assert (await h.engine.serve_one()).status == "completed"
+        (tmp_path / "resources" / sid / note.resource_id).unlink()
+        await h.sessions.enqueue(sid, QueuedInput({"text": "Describe the chart"}))
+        assert (await h.engine.serve_one()).status == "completed"
+        receipt = provider.requests[-1].frames[0].messages[0]
+        assert "Read failed" in receipt.text
+        assert receipt.content[-1]["uri"] == "data:image/png;base64,iVBORw0KGgo="
 
 
 async def test_edited_uploads_share_one_preview_budget_and_report_missing_files(home, tmp_path):

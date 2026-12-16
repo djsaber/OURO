@@ -87,6 +87,12 @@ class Database:
                         raise
                     sleep(0.01)
         conn.execute("PRAGMA synchronous=NORMAL")
+        # Within a session SQLite orders equal index keys by rowid. Older
+        # stores put the wall clock in between, forcing a sort for every run.
+        if len(conn.execute("PRAGMA index_info(runs_session)").fetchall()) > 1:
+            with self.transaction(write=True):
+                conn.execute("DROP INDEX runs_session")
+                conn.execute("CREATE INDEX runs_session ON runs(session_id)")
         # Also install these access paths on existing v7 stores.
         conn.execute(
             "CREATE INDEX IF NOT EXISTS usage_session_request "

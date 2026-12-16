@@ -166,7 +166,8 @@ async def dispatch(
         case "DELETE", ["v1", "sessions", sid, "inputs", iid]:
             return {"cancelled": sessions.cancel_input(sid, iid)}
         case "GET", ["v1", "sessions", sid, "resources"]:
-            return [ref for ref in sessions.resources.list(sid) if not ref.internal]
+            ids = tuple(query["ids"].split(",")) if "ids" in query else None
+            return [ref for ref in sessions.resources.list(sid, ids=ids) if not ref.internal]
         case "POST", ["v1", "sessions", sid, "resources", "release"]:
             await asyncio.to_thread(sessions.release_prepared, sid, tuple(body["retain"]))
             return {}

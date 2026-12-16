@@ -7,7 +7,7 @@ from ouro.kernel.context import CompactionRecord, ModelRequestHeader, RequestSet
 from ouro.kernel.errors import ConflictError
 from ouro.kernel.message import MessageRecord
 from ouro.kernel.program import abandoned_parent
-from ouro.kernel.run import RunRecord
+from ouro.kernel.run import RunRecord, require_run_transition
 from ouro.kernel.session import (
     CommandInputs,
     HistoryEdit,
@@ -30,7 +30,7 @@ from ouro.kernel.tool import ToolCallRecord, ToolOutcomeRecord, diagnostic
 from ouro.kernel.values import new_id, now
 
 from . import history, records, trash
-from .database import Database, encode, stamp
+from .database import Database, encode, required, stamp
 from .fork import copy_history
 from .resources import CapturedMedia, input_transaction, resource_transaction
 from .tools import active_batch, discard_progress, load_calls, record_outcome, save_calls
@@ -61,8 +61,8 @@ def enqueue(
     refs = item.payload.get("resource_ids") or []
     if refs:
         missing = db.execute(
-            "SELECT value FROM json_each(?) EXCEPT SELECT resource_id "
-            "FROM session_resources WHERE session_id=? LIMIT 1",
+            "SELECT value FROM json_each(?) WHERE NOT EXISTS (SELECT 1 "
+            "FROM session_resources WHERE session_id=? AND resource_id=value) LIMIT 1",
             (encode(refs), sid),
         ).fetchone()
         if missing is not None:
@@ -131,19 +131,23 @@ def _abandon(db: sqlite3.Connection, sid: str, run: RunRecord) -> RunRecord:
 
 
 def _advance(db: sqlite3.Connection, sid: str, run: RunRecord, *, finish: bool = False) -> None:
-    s = records.session_row(db, sid)
-    if (sid, s["history_epoch"], s["active_run_id"]) != (
-        run.session_id,
-        run.history_epoch,
-        run.run_id,
-    ):
+    # Ownership and transition checks never need the old checkpoint payload.
+    epoch, active, previous, reason = required(
+        db.execute(
+            "SELECT s.history_epoch,s.active_run_id,r.status,r.suspend_reason "
+            "FROM sessions s LEFT JOIN runs r ON r.session_id=s.session_id "
+            "AND r.run_id=s.active_run_id WHERE s.session_id=?",
+            (sid,),
+        ).fetchone(),
+        sid,
+    )
+    if (sid, epoch, active) != (run.session_id, run.history_epoch, run.run_id):
         raise ConflictError("run does not own current session history")
     if finish != (run.status in {"terminated", "completed"}) or run.status == "queued":
         raise ConflictError("run state does not match commit")
-    previous = records.get_run(db, sid, run.run_id)
-    if previous.status != run.status:
-        previous.require_transition(run.status)
-    elif previous.status == "suspended" and run.suspend_reason != previous.suspend_reason:
+    if previous != run.status:
+        require_run_transition(previous, run.status)
+    elif previous == "suspended" and run.suspend_reason != reason:
         raise ConflictError("resume the run before changing its wait reason")
     if finish and run.termination_reason == "aborted":
         run = _abandon(db, sid, run)
@@ -651,7 +655,7 @@ class SessionLedger:
         command_inputs: CommandInputs | None = None,
     ) -> SessionModeState:
         with self.db.transaction(write=True) as db:
-            if records.session_row(db, session_id)["history_epoch"] != expected_epoch:
+            if records.history_epoch(db, session_id) != expected_epoch:
                 raise ConflictError("stale history epoch")
             if any(m.after_message_id is not None for m in mutations):
                 raise ConflictError("standalone mode change has no message boundary")

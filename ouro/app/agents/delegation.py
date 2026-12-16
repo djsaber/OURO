@@ -177,7 +177,7 @@ class Agents:
             self.relations.share_resources(link.parent_session_id, child, ids)
             payload: JsonObject = {"text": link.task, "semantic_tag": "delegated-task"}
             if ids:
-                resource_map = {ref.resource_id: ref for ref in self.resources.list(child)}
+                resource_map = {ref.resource_id: ref for ref in self.resources.list(child, ids=ids)}
                 payload["resource_ids"] = list(ids)
                 blocks: list[Json] = [{"type": "text", "text": link.task}]
                 for identity in ids:
@@ -287,8 +287,9 @@ class Agents:
             or not all(isinstance(r, str) for r in refs)
         ):
             raise ValueError("invalid resource references")
-        if refs and set(cast(list[str], refs)) - {
-            r.resource_id for r in self.resources.list(session.meta.session_id)
+        ids = tuple(cast(list[str], refs))
+        if ids and set(ids) - {
+            r.resource_id for r in self.resources.list(session.meta.session_id, ids=ids)
         }:
             raise ValueError("the parent session does not own the requested resources")
         selected = definition.get("tool_selection", {})

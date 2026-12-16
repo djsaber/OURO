@@ -5,7 +5,7 @@ from collections.abc import Iterator
 from dataclasses import replace
 
 from ouro.kernel.errors import MediaCapacityError
-from ouro.kernel.message import AtomicFrame, MessageRecord, ResourceRef
+from ouro.kernel.message import AtomicFrame, MessageRecord
 from ouro.kernel.ports.storage import ResourceStorePort
 from ouro.kernel.values import JsonObject
 
@@ -28,6 +28,36 @@ def _blocks(message: MessageRecord) -> Iterator[JsonObject]:
                 yield block
 
 
+def _pending_index(frames: tuple[AtomicFrame, ...]) -> int:
+    """Protect unfinished tool exchanges when older media must be elided."""
+    pending_index = 0
+    open_calls: dict[tuple[str | None, str | None, str], int] = {}
+    for index, frame in enumerate(frames):
+        for message in frame.messages:
+            if isinstance(message.content, list):
+                for block in message.content:
+                    call_id = block.get("tool_call_id")
+                    if isinstance(call_id, str):
+                        key = (message.run_id, message.turn_id, call_id)
+                        if block.get("type") == "tool_call":
+                            open_calls[key] = index
+                        elif block.get("type") == "tool_result":
+                            open_calls.pop(key, None)
+            if (
+                message.role == "assistant"
+                and message.turn_id
+                and not message.meta.get("incomplete")
+            ):
+                pending_index = index
+                if message is frame.messages[-1] and not (
+                    isinstance(message.content, list)
+                    and any(b.get("type") == "tool_call" for b in message.content)
+                ):
+                    pending_index += 1
+
+    return min(pending_index, min(open_calls.values(), default=pending_index))
+
+
 class MediaProjection:
     def __init__(
         self,
@@ -44,79 +74,60 @@ class MediaProjection:
         frames: tuple[AtomicFrame, ...],
         boundary: int,
     ) -> tuple[tuple[AtomicFrame, ...], int]:
-        inventory: dict[str, ResourceRef] | None = None
-        sizes = []
+        media_frames: dict[int, set[str]] = {}
         omissions: dict[int, str] = {}
-        refs = {}
-        pending_index = 0
-        open_calls: dict[tuple[str | None, str | None, str], int] = {}
-        has_media = False
+        refs: dict[int, str] = {}
+        candidates = []
         for index, frame in enumerate(frames):
-            size = 0
             for message in frame.messages:
-                if isinstance(message.content, list):
-                    for block in message.content:
-                        call_id = block.get("tool_call_id")
-                        if isinstance(call_id, str):
-                            key = (message.run_id, message.turn_id, call_id)
-                            if block.get("type") == "tool_call":
-                                open_calls[key] = index
-                            elif block.get("type") == "tool_result":
-                                open_calls.pop(key, None)
-                if (
-                    message.role == "assistant"
-                    and message.turn_id
-                    and not message.meta.get("incomplete")
-                ):
-                    pending_index = index
-                    if message is frame.messages[-1] and not (
-                        isinstance(message.content, list)
-                        and any(b.get("type") == "tool_call" for b in message.content)
-                    ):
-                        pending_index += 1
                 for block in _blocks(message):
                     kind = block.get("oversized_media") or block.get("type")
                     if not isinstance(kind, str) or kind not in _FORMATS:
                         continue
-                    has_media = True
+                    media_frames.setdefault(index, set()).add(message.message_id)
                     if message.seq <= boundary:
                         continue
                     if kind not in allowed:
                         omissions[id(block)] = f"The selected model does not accept {kind} input."
                         continue
-                    mime = block.get("media_type")
                     ref_id = block.get("resource_id", block.get("ref"))
-                    if isinstance(observed := block.get("observed_size"), int) and block.get(
-                        "oversized_media"
-                    ):
-                        encoded = max(self.capacity + 1, 4 * ((observed + 2) // 3))
-                    elif isinstance(ref_id, str):
+                    if isinstance(ref_id, str):
                         if ref_id not in message.resource_ids:
                             raise ValueError("media is not attached to the message")
-                        if inventory is None:
-                            inventory = {
-                                ref.resource_id: ref for ref in self.resources.list(session_id)
-                            }
-                        ref = inventory[ref_id]
-                        refs[id(block)] = ref
-                        mime = mime or ref.media_type
-                        encoded = 4 * ((ref.size + 2) // 3)
-                    else:
-                        uri = str(block.get("uri") or "")
-                        encoded = len(uri.partition(",")[2] if uri.startswith("data:") else uri)
-                    if mime not in _FORMATS[kind]:
-                        omissions[id(block)] = (
-                            f"The selected model does not accept {mime} as {kind} input."
-                        )
-                    else:
-                        size += encoded
-            sizes.append(size)
-        if not has_media:
+                        refs[id(block)] = ref_id
+                    candidates.append((index, kind, block))
+        if not media_frames:
             return frames, boundary
-        if open_calls:
-            pending_index = min(pending_index, min(open_calls.values()))
+
+        inventory = (
+            {
+                ref.resource_id: ref
+                for ref in self.resources.list(session_id, ids=tuple(refs.values()))
+            }
+            if refs
+            else {}
+        )
+        sizes = [0] * len(frames)
+        for index, kind, block in candidates:
+            mime = block.get("media_type")
+            if isinstance(observed := block.get("observed_size"), int) and block.get(
+                "oversized_media"
+            ):
+                encoded = max(self.capacity + 1, 4 * ((observed + 2) // 3))
+            elif id(block) in refs:
+                ref = inventory[refs[id(block)]]
+                mime = mime or ref.media_type
+                encoded = 4 * ((ref.size + 2) // 3)
+            else:
+                uri = str(block.get("uri") or "")
+                encoded = len(uri.partition(",")[2] if uri.startswith("data:") else uri)
+            if mime not in _FORMATS[kind]:
+                omissions[id(block)] = f"The selected model does not accept {mime} as {kind} input."
+            else:
+                sizes[index] += encoded
         remaining = sum(sizes)
         if remaining > self.capacity:
+            pending_index = _pending_index(frames)
             pending = sum(sizes[pending_index:])
             if pending > self.capacity:
                 raise MediaCapacityError(
@@ -152,7 +163,8 @@ class MediaProjection:
                 }
             if reason := omissions.get(id(block)):
                 return {"type": "text", "text": reason}
-            if ref := refs.get(id(block)):
+            if id(block) in refs:
+                ref = inventory[refs[id(block)]]
                 with self.resources.open(session_id, ref.resource_id) as stream:
                     encoded = base64.b64encode(stream.read()).decode("ascii")
                 mime = block.get("media_type") or ref.media_type
@@ -160,17 +172,16 @@ class MediaProjection:
                 return {"type": kind, "media_type": mime, "uri": f"{prefix},{encoded}"}
             return block
 
-        projected = tuple(
-            AtomicFrame(
+        projected = list(frames)
+        for index, media_messages in media_frames.items():
+            projected[index] = AtomicFrame(
                 tuple(
                     replace(
                         message, content=[project(block, message.seq) for block in message.content]
                     )
-                    if isinstance(message.content, list)
+                    if message.message_id in media_messages and isinstance(message.content, list)
                     else message
-                    for message in frame.messages
+                    for message in frames[index].messages
                 )
             )
-            for frame in frames
-        )
-        return projected, boundary
+        return tuple(projected), boundary

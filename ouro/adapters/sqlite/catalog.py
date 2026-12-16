@@ -102,7 +102,7 @@ def list_sessions(db: sqlite3.Connection, query: SessionListQuery) -> list[Catal
         "FROM sessions s LEFT JOIN session_lineage l ON l.session_id=s.session_id LEFT JOIN "
         "messages m ON m.session_id=s.session_id "
         "AND m.message_id=s.last_message_id "
-        "LEFT JOIN runs r ON r.run_id=(SELECT run_id FROM runs WHERE session_id=s.session_id "
+        "LEFT JOIN runs r ON r.rowid=(SELECT rowid FROM runs WHERE session_id=s.session_id "
         "ORDER BY rowid DESC LIMIT 1) "
         f"WHERE {where} ORDER BY {order} LIMIT ? OFFSET ?"
     )

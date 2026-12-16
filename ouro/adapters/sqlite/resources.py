@@ -18,8 +18,8 @@ from ouro.kernel.message import MessageRecord, ResourceRef
 from ouro.kernel.tool import ToolOutcomeRecord
 from ouro.kernel.values import Json, JsonObject, new_id
 
+from . import records
 from .database import Database, encode, required, stamp
-from .records import session_row
 
 
 def session_directory(directory: Path, sid: str) -> Path:
@@ -268,7 +268,7 @@ class Resources:
                         raise ConflictError("draft identity already belongs to a session")
                 elif (
                     history_epoch is not None
-                    and session_row(db, session_id)["history_epoch"] != history_epoch
+                    and records.history_epoch(db, session_id) != history_epoch
                 ):
                     raise ConflictError("session history changed while importing attachments")
                 table = "prepared_resources" if prepared else "session_resources"
@@ -300,11 +300,14 @@ class Resources:
         if folder.exists() and not any(folder.iterdir()):
             folder.rmdir()
 
-    def list(self, session_id: str, *, prepared: bool = False) -> list[ResourceRef]:
+    def list(
+        self, session_id: str, *, prepared: bool = False, ids: tuple[str, ...] | None = None
+    ) -> list[ResourceRef]:
         with self.db.transaction() as db:
             if not prepared:
-                session_row(db, session_id)
+                records.history_epoch(db, session_id)
             table = "prepared_resources" if prepared else "session_resources"
+            selected = "" if ids is None else " AND resource_id IN (SELECT value FROM json_each(?))"
             return [
                 ResourceRef(
                     r[0],
@@ -316,8 +319,8 @@ class Resources:
                 )
                 for r in db.execute(
                     "SELECT resource_id,name,media_type,created_at,internal "
-                    f"FROM {table} WHERE session_id=? ORDER BY resource_id",
-                    (session_id,),
+                    f"FROM {table} WHERE session_id=?{selected} ORDER BY resource_id",
+                    (session_id,) if ids is None else (session_id, encode(ids)),
                 )
             ]
 
@@ -339,7 +342,7 @@ class Resources:
 
     def remove(self, session_id: str, resource_id: str) -> bool:
         with self.db.transaction(write=True, durable=True) as db:
-            if session_row(db, session_id)["active_run_id"]:
+            if records.session_row(db, session_id)["active_run_id"]:
                 raise ConflictError("session has an active Run")
             required(
                 db.execute(

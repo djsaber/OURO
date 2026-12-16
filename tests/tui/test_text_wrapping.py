@@ -161,6 +161,9 @@ def test_document_rows_and_cursor_share_tab_and_cell_geometry(source: str, width
             assert wrapped.offset_to_location(expected) == (0, column + index)
         column += len(section)
         tabs += tab_count
+    assert wrapped.location_to_offset((0, len(source) + 1)) == wrapped.location_to_offset(
+        (0, len(source))
+    )
 
 
 async def test_editor_reflows_edits_undo_redo_resize_and_document_replacement() -> None:
@@ -224,6 +227,46 @@ def test_document_edit_rewraps_only_changed_source_lines(monkeypatch: pytest.Mon
     assert len(observed) == 3
     assert observed[:2] == ["修改", "增加"]
     assert wrapped.lines == ProseDocument(document, 12).lines
+
+
+@pytest.mark.parametrize(
+    ("source", "width"),
+    [
+        ("plain words " * 40, 23),
+        ("中文混排 scope " * 40, 17),
+        ("中英标点，换行测试。" * 20, 8),
+        ("( a \u200b   \u2060 !  。" * 8, 2),
+        ("word " * 20 + "x" * 140, 12),
+    ],
+)
+def test_long_line_edits_keep_wraps_and_cursor_aligned_with_following_lines(source, width):
+    document = Document(source + "\nnext")
+    wrapped = ProseDocument(document, width)
+    for removed, text in [(0, "overflow"), (4, ""), (5, "中文"), (2, "a\tb"), (3, ""), (10, "end")]:
+        end = len(document.get_line(0))
+        start = (0, end - removed)
+        result = document.replace_range(start, (0, end), text)
+        wrapped.wrap_range(start, (0, end), result.end_location)
+        fresh = ProseDocument(document, width)
+        assert wrapped.lines == fresh.lines
+        for location in (result.end_location, (1, 2)):
+            offset = fresh.location_to_offset(location)
+            assert wrapped.location_to_offset(location) == offset
+            assert wrapped.offset_to_location(offset) == fresh.offset_to_location(offset)
+
+
+def test_edit_moving_a_wrap_preserves_navigation_to_later_lines() -> None:
+    document = Document("中文 abc 中文\n下行\n末行")
+    wrapped = ProseDocument(document, 8)
+    for text in ("甲乙", "一二三四五", ""):
+        result = document.replace_range((0, 0), (0, 3), text)
+        wrapped.wrap_range((0, 0), (0, 3), result.end_location)
+        fresh = ProseDocument(document, 8)
+        assert wrapped.lines == fresh.lines
+        for location in ((0, 4), (1, 1), (2, 1)):
+            offset = fresh.location_to_offset(location)
+            assert wrapped.location_to_offset(location) == offset
+            assert wrapped.offset_to_location(offset) == location
 
 
 def test_document_reflows_a_reversed_multiline_selection() -> None:

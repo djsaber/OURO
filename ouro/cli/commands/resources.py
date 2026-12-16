@@ -109,12 +109,10 @@ def manage_resource(
                 line = f"Removed resource reference: {resource_id}"
         elif action == "show" and resource_id:
             with store.resources.open(sid, resource_id):
-                selected = next(
-                    (r for r in store.resources.list(sid) if r.resource_id == resource_id), None
-                )
-                if selected is None:
+                selected = store.resources.list(sid, ids=(resource_id,))
+                if not selected:
                     raise MissingRecordError(resource_id)
-                ref = selected
+                [ref] = selected
                 output.update(resource=resource_info(ref))
                 line = (
                     f"Resource: {resource_id}\nMedia type: {ref.media_type}\n"

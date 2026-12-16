@@ -75,12 +75,7 @@ class SessionQueries:
         if limit < 1:
             raise ValueError("message page limit must be positive")
         with self.db.transaction() as db:
-            epoch = required(
-                db.execute(
-                    "SELECT history_epoch FROM sessions WHERE session_id=?", (session_id,)
-                ).fetchone(),
-                session_id,
-            )[0]
+            epoch = records.history_epoch(db, session_id)
             clause = "" if before_seq is None else " AND m.seq<?"
             args: list[str | int] = [session_id]
             if before_seq is not None:
@@ -250,7 +245,7 @@ class SessionQueries:
         self, session_id: str, view: Literal["status", "header", "content"]
     ) -> LatestRequestView | None:
         with self.db.transaction() as db:
-            epoch = records.session_row(db, session_id)["history_epoch"]
+            epoch = records.history_epoch(db, session_id)
             context_sql = (
                 "json_remove(context_json,'$.manifest')" if view == "status" else "context_json"
             )

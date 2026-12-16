@@ -45,7 +45,7 @@ CREATE TABLE runs (
  UNIQUE(session_id,run_id), CHECK((status='suspended')=(suspend_reason IS NOT NULL)),
  CHECK((status='terminated')=(termination_reason IS NOT NULL))
 );
-CREATE INDEX runs_session ON runs(session_id,created_at DESC);
+CREATE INDEX runs_session ON runs(session_id);
 CREATE TABLE queued_inputs (
  input_id TEXT PRIMARY KEY NOT NULL, session_id TEXT NOT NULL REFERENCES sessions, seq INTEGER NOT NULL,
  source TEXT NOT NULL, mode TEXT NOT NULL, owner_activation_id TEXT, history_epoch INTEGER, coalesce_key TEXT,

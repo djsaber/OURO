@@ -40,8 +40,9 @@ class SkillLoader:
         default_source: SkillSource = "user",
         default_origin: SkillOrigin = "configured",
         scope: str | None = None,
+        resolved: bool = False,
     ) -> None:
-        self.root = Path(root).expanduser().resolve()
+        self.root = Path(root) if resolved else Path(root).expanduser().resolve()
         self.default_source = default_source
         self.default_origin = default_origin
         self.scope = scope or directory_scope(self.root, default_source, default_origin)

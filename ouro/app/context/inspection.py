@@ -32,8 +32,9 @@ _TEXT_OVERHEAD = {
 
 
 def _estimate(message: dict[str, Any]) -> int:
+    role, calls, result = message["role"], message["tool_calls"], message["tool_result"]
     return (
-        _protocol_tokens(message["role"], message["tool_calls"], message["tool_result"])
+        (_protocol_tokens(role, calls, result) if calls or result else _TEXT_OVERHEAD[role])
         + sum(
             _tokens(block["text"])
             if block["type"] == "text"
@@ -49,6 +50,18 @@ def _estimate(message: dict[str, Any]) -> int:
             else 0,
         )
     )
+
+
+def _message_tokens(message: MessageRecord) -> int:
+    """Count ordinary text without constructing a provider payload."""
+    content = message.content
+    if isinstance(content, list):
+        if len(content) != 1 or content[0]["type"] != "text":
+            return _estimate(provider_message(message))
+        content = cast(str, content[0]["text"])
+    if message.continuation:
+        return _estimate(provider_message(message))
+    return _TEXT_OVERHEAD[message.role] + _tokens(content) + _tokens(message.reasoning_text or "")
 
 
 def _skeleton(message: dict[str, Any], source: MessageRecord | None) -> dict[str, Any]:
@@ -93,9 +106,6 @@ def record_input(
     fixed = _tokens(request.system_prompt) + sum(
         _tokens(json.dumps(t, ensure_ascii=False, separators=(",", ":"))) for t in tools
     )
-    # Projections can change between requests even when the ledger hasn't changed.
-    if run_history and request.frames is not run_history.frames:
-        run_history = None
     prefix = run_history.prefix if run_history else HistoryPrefix()
     total = fixed + sum(prefix.sizes)
     frame_sizes = list(prefix.sizes)
@@ -105,25 +115,36 @@ def record_input(
     last_seq = history[count - 1].seq if count and "through_message_id" in skeletons[-1] else 0
     pending = history[count:]
     sources = {m.message_id: m for m in pending if m.kind != "summary"}
-    if any(isinstance(m.content, list) for m in pending):
+    # Only an intervening third message can separate a tool call from its receipt.
+    if any(len(f.messages) > 2 for f in request.frames[offset:]) and any(
+        isinstance(m.content, list) for m in pending
+    ):
         request = replace(
             request,
             frames=request.frames[:offset]
-            + tuple(AtomicFrame(provider_order(f.messages)) for f in request.frames[offset:]),
+            + tuple(
+                AtomicFrame(provider_order(f.messages)) if len(f.messages) > 2 else f
+                for f in request.frames[offset:]
+            ),
         )
     for frame in request.frames[offset:]:
-        # The last frame can still grow. Copy its predecessor's ranges before
-        # extending them, so neither cached nor previously issued requests change.
-        if run_history and frame is request.frames[-1]:
+        # Never freeze the open frame, a reordered exchange, or a projection
+        # (e.g. an upload whose file may change before the next request).
+        if run_history and (
+            frame is request.frames[-1]
+            or count + len(frame.messages) > len(run_history.messages)
+            or any(
+                message is not run_history.messages[i]
+                for i, message in enumerate(frame.messages, count)
+            )
+        ):
             run_history.prefix = HistoryPrefix(
                 tuple(frame_sizes), count, tuple(item.copy() for item in skeletons)
             )
+            run_history = None
         start = total
         for message in frame.messages:
             source = sources.get(message.message_id)
-            if run_history and message is not history[count]:
-                # Reordered tool receipts must be ordered again on the next request.
-                run_history = None
             count += 1
             # Only unchanged, persisted messages can be recovered directly from the ledger.
             if source is message and message.seq > 0 and not message.meta.get("upload_blocks"):
@@ -134,14 +155,7 @@ def record_input(
                         {"message_id": message.message_id, "through_message_id": message.message_id}
                     )
                 last_seq = message.seq
-                if isinstance(message.content, str) and not message.continuation:
-                    total += (
-                        _TEXT_OVERHEAD[message.role]
-                        + _tokens(message.content)
-                        + _tokens(message.reasoning_text or "")
-                    )
-                else:
-                    total += _estimate(provider_message(message))
+                total += _message_tokens(message)
             else:
                 last_seq = 0
                 value = provider_message(message)

@@ -88,6 +88,10 @@ async def main(repeat: int) -> None:
                     size,
                     samples(partial(editor.insert, unit[0]), repeat),
                 )
+                report(
+                    f"{alphabet}_editor_backspace", size, samples(editor.action_delete_left, repeat)
+                )
+                assert editor.text == source
                 tail.replace("")
                 await pilot.pause()
                 timings = []

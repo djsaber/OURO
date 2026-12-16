@@ -212,7 +212,12 @@ class SessionGateway:
     ) -> tuple[InputFile, ...]:
         if not resource_ids:
             return ()
-        rows = await self.engine.request("GET", session(session_id) + "/resources")
+        url = session(session_id) + "/resources"
+        query = urlencode({"ids": ",".join(resource_ids)})
+        # Keep the unfiltered request for selections beyond the HTTP header budget.
+        if len(query) < 60 * 1024:
+            url += "?" + query
+        rows = await self.engine.request("GET", url)
         names = {r["resource_id"]: r["name"] for r in rows}
         return tuple(InputAttachment(resource_id=r, name=names[r]) for r in resource_ids)
 

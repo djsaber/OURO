@@ -24,6 +24,12 @@ def session_row(db: sqlite3.Connection, sid: str) -> sqlite3.Row:
     return required(db.execute("SELECT * FROM sessions WHERE session_id=?", (sid,)).fetchone(), sid)
 
 
+def history_epoch(db: sqlite3.Connection, sid: str) -> int:
+    return required(
+        db.execute("SELECT history_epoch FROM sessions WHERE session_id=?", (sid,)).fetchone(), sid
+    )[0]
+
+
 def meta(row: sqlite3.Row) -> SessionMeta:
     reasoning = json.loads(row["reasoning_json"]) if row["reasoning_json"] is not None else {}
     if not isinstance(reasoning, dict):

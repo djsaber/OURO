@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+import base64
 import json
 import math
 import os
@@ -11,6 +12,7 @@ import tempfile
 from collections import defaultdict
 from contextlib import closing
 from dataclasses import replace
+from io import BytesIO
 from pathlib import Path
 from time import perf_counter_ns
 from unittest.mock import patch
@@ -20,7 +22,7 @@ from ouro.kernel.context import CompactionRecord, RequestSettlement
 from ouro.kernel.message import MessageRecord
 from ouro.kernel.ports.provider import StreamChunk
 from ouro.kernel.run import RunRecord
-from ouro.kernel.session import SessionMeta, SessionUiMeta
+from ouro.kernel.session import QueuedInput, SessionMeta, SessionUiMeta
 from ouro.kernel.values import new_id
 from ouro.server.client import EngineClient
 from ouro.server.discovery import Endpoint
@@ -29,12 +31,14 @@ from ouro.tui.runtime.client import HostClient
 
 
 class Offline:
+    input_modalities = frozenset({"image"})
+
     async def stream(self, request):
         yield StreamChunk("text_delta", "OK")
         yield StreamChunk("done")
 
 
-async def measure(home: Path, count: int, samples: int) -> dict:
+async def measure(home: Path, count: int, samples: int, *, media: bool = False) -> dict:
     times = defaultdict(list)
 
     def record(name, start):
@@ -48,6 +52,22 @@ async def measure(home: Path, count: int, samples: int) -> dict:
             MessageRecord("assistant" if i % 2 else "user", f"{i:06d} " + "x" * 121)
             for i in range(count)
         )
+        if media:
+            for i in range(100):
+                sessions.resources.put(sid, BytesIO(b"old"), name=str(i), media_type="text/plain")
+            image = b"\x89PNG\r\n\x1a\n" + bytes(4096)
+            ref = sessions.resources.put(
+                sid, BytesIO(image), name="chart.png", media_type="image/png"
+            )
+            messages = tuple(
+                replace(m, content=[{"type": "text", "text": m.content}]) for m in messages
+            )
+            question = replace(
+                messages[-2],
+                content=[*messages[-2].content, {"type": "image", "resource_id": ref.resource_id}],
+                resource_ids=(ref.resource_id,),
+            )
+            messages = (*messages[:-2], question, messages[-1])
         # The two newest windows each contain 100 independent two-message runs.
         for batch in [
             messages[:-400],
@@ -56,13 +76,21 @@ async def measure(home: Path, count: int, samples: int) -> dict:
             run = ledger.start_run(sid, RunRecord(sid, 0), consumed_input_ids=(), messages=batch)
             ledger.finish_run(sid, run.transition("completed"))
         run = ledger.start_run(sid, RunRecord(sid, 0), consumed_input_ids=(), messages=())
+        if media:
+            for _ in range(samples + 1):
+                item = QueuedInput({"text": "describe", "resource_ids": [ref.resource_id]})
+                start = perf_counter_ns()
+                receipt = await sessions.enqueue(sid, item)
+                record("enqueue_attachment", start)
+                assert receipt.input_id == item.input_id and receipt.status == "pending"
+                assert sessions.cancel_input(sid, item.input_id)
         pipeline = engine.runs.pipeline
         async with engine.runs.open_attempt(sid) as attempt:
             attempt.attach(run)
             replies = []
             for index in range(samples + 1):
                 start = perf_counter_ns()
-                request = await pipeline.prepare_turn(attempt)
+                request = (await pipeline.prepare_turn(attempt)).request
                 record("prepare_active", start)
                 rid = request.header.request_id
                 checkpoint = replace(run, checkpoint={"phase": "request", "request_id": rid})
@@ -85,8 +113,12 @@ async def measure(home: Path, count: int, samples: int) -> dict:
             preview = engine.inspect_context(sid)["provider_context"]["messages"]
             preview_ns = perf_counter_ns() - start
             assert [m["content"][0]["text"] for m in preview] == [
-                m.content for m in (*messages, *replies[:-1])
+                m.text for m in (*messages, *replies[:-1])
             ]
+            if media:
+                assert preview[count - 2]["content"][1]["uri"] == (
+                    "data:image/png;base64," + base64.b64encode(image).decode()
+                )
 
             async with EngineServer(engine) as server:
                 endpoint = Endpoint(os.getpid(), "127.0.0.1", server.port, server.token, "")
@@ -129,11 +161,11 @@ async def measure(home: Path, count: int, samples: int) -> dict:
             )
             for _ in range(samples + 1):
                 start = perf_counter_ns()
-                request = await pipeline.prepare_turn(attempt)
+                request = (await pipeline.prepare_turn(attempt)).request
                 record("prepare_after_summary", start)
-                assert [m.content for f in request.frames for m in f.messages] == [
+                assert [m.text for f in request.frames for m in f.messages] == [
                     "summary",
-                    *(m.content for m in complete[-20:]),
+                    *(m.text for m in complete[-20:]),
                 ]
         ledger.finish_run(sid, run.transition("completed"))
     db = home / "ouro.db"
@@ -146,6 +178,7 @@ async def measure(home: Path, count: int, samples: int) -> dict:
         "python": platform.python_version(),
         "sqlite": sqlite3.sqlite_version,
         "messages": count,
+        "media": media,
         "samples": samples,
         "warmups": 1,
         "request_json_bytes": size,
@@ -171,11 +204,14 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--samples", type=int, default=100)
     parser.add_argument("--messages", type=int, default=4096)
+    parser.add_argument("--media", action="store_true", help="use text blocks and one image")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     if args.messages < 400 or args.messages % 2 or args.samples < 1:
         parser.error("use an even history size >=400 and a positive sample count")
     with tempfile.TemporaryDirectory(prefix="ouro-session-io-") as directory:
         with patch.dict(os.environ, {"USERPROFILE": directory, "HOME": directory}):
-            result = asyncio.run(measure(Path(directory) / "engine", args.messages, args.samples))
+            result = asyncio.run(
+                measure(Path(directory) / "engine", args.messages, args.samples, media=args.media)
+            )
     args.output.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")

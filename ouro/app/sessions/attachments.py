@@ -148,7 +148,10 @@ class InputFiles:
     def admit(self, sid: str, workspace: str | None, item: QueuedInput, *, prepared: bool) -> None:
         message = input_message(item)
         if message.resource_ids:
-            owned = {r.resource_id for r in self.resources.list(sid, prepared=prepared)}
+            owned = {
+                r.resource_id
+                for r in self.resources.list(sid, prepared=prepared, ids=message.resource_ids)
+            }
             if missing := set(message.resource_ids) - owned:
                 raise ConflictError(f"resource does not belong to this session: {min(missing)}")
         attachments = item.payload.get("attachments", [])
@@ -179,9 +182,6 @@ class InputFiles:
         return tuple(result)
 
     def _frame(self, sid: str, item: QueuedInput, body: MessageRecord) -> tuple[MessageRecord, ...]:
-        inventory = (
-            {r.resource_id: r for r in self.resources.list(sid)} if body.resource_ids else {}
-        )
         attachments = item.payload.get("attachments", [])
         files = (
             [f for f in attachments if isinstance(f, dict)] if isinstance(attachments, list) else []
@@ -203,6 +203,11 @@ class InputFiles:
         )
         if not files:
             return (body,)
+        inventory = (
+            {r.resource_id: r for r in self.resources.list(sid, ids=body.resource_ids)}
+            if body.resource_ids
+            else {}
+        )
         receipt: list[JsonObject] = []
         uploads: JsonObject = {}
         left = 8192

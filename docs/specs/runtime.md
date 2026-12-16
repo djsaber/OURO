@@ -60,6 +60,8 @@ Use `next_before_seq` to request an earlier page. If `history_epoch` changes, di
 
 `GET /v1/sessions/{sid}/messages?view=conversation&before_seq=201&limit=200` returns `history`, the page's `runs` and the session's `compactions` together. The default messages endpoint still returns just the page. When an older engine returns a plain page, the TUI fetches the related records separately.
 
+`GET /v1/sessions/{sid}/resources` lists the session's visible resources. Supply a comma-separated `ids` query parameter to select attachments by ID. Internal resources stay hidden. Match results by ID to restore input order and handle older engines that return the full list.
+
 HTTP replies and event frames use the same JSON encoder. Read UTC timestamps as ISO 8601 values. Both `Z` and `+00:00` denote UTC.
 
 ### Coordinate windows

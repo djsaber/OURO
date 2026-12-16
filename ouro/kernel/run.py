@@ -28,6 +28,11 @@ _NEXT = {
 }
 
 
+def require_run_transition(current: RunStatus, target: RunStatus) -> None:
+    if target not in _NEXT[current]:
+        raise ConflictError(f"cannot transition {current} run to {target}")
+
+
 @dataclass(frozen=True, slots=True)
 class RunBudget:
     max_model_rounds: int | None = None
@@ -163,8 +168,7 @@ class RunRecord:
         )
 
     def require_transition(self, status: RunStatus) -> None:
-        if status not in _NEXT[self.status]:
-            raise ConflictError(f"cannot transition {self.status} run to {status}")
+        require_run_transition(self.status, status)
 
     def transition(
         self,
