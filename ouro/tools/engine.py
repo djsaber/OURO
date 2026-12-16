@@ -86,6 +86,9 @@ class EngineTools:
         self.live_permission = permission
         self.context = context
 
+    def revision(self) -> int:
+        return self.registry.revision
+
     def definitions(self) -> dict[str, ToolDefinition]:
         return {d.name: d for d in self.registry.definitions()}
 

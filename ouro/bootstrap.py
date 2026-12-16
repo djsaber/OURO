@@ -284,7 +284,7 @@ def build_engine(
 
         async def connect(
             owner: str, servers: tuple[MCP, ...], stack: AsyncExitStack
-        ) -> dict[str, tuple[ToolDefinition, ToolRuntimePort]]:
+        ) -> EngineTools:
             remote_registry = ToolRegistry()
             manager = MCPManager(registry=remote_registry)
             stack.push_async_callback(manager.close)
@@ -296,12 +296,11 @@ def build_engine(
                 record = await manager.start(server_config.server_id)
                 if record.status != "connected":
                     raise ValueError(f"MCP server {server.name} did not start")
-            remote = EngineTools(
+            return EngineTools(
                 remote_registry,
                 lambda session, tool: delegation.permission(session, replace(tool, owner_id=owner)),
                 tool_context,
             )
-            return {name: (definition, remote) for name, definition in remote.definitions().items()}
 
         instructions = AgentInstructionLoader(ouro_home=root)
 
@@ -315,7 +314,7 @@ def build_engine(
             return available_skills(catalog) + tuple(s for s in declared if not s.owner_id)
 
         native = NativeCatalog(
-            NativeTools(tools, runtimes, lambda: (registry.revision, profiles.file.revision())),
+            NativeTools(tools, runtimes, lambda: (runtime.revision(), profiles.file.revision())),
             model_routes,
             (),
             {},

@@ -138,10 +138,15 @@ async def compact(handler: sdk.CompactionStrategy, request: PreparedRequest) -> 
     )
 
 
+class MCPTools(ToolRuntimePort, Protocol):
+    def definitions(self) -> Mapping[str, ToolDefinition]: ...
+    def revision(self) -> int: ...
+
+
 class MCPConnection(Protocol):
     def __call__(
         self, owner: str, servers: tuple[sdk.MCP, ...], stack: AsyncExitStack
-    ) -> Awaitable[dict[str, tuple[ToolDefinition, ToolRuntimePort]]]: ...
+    ) -> Awaitable[MCPTools]: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -186,7 +191,7 @@ class LoadedPackage:
         self.readers = 0
         self.drained = asyncio.Event()
         self.drained.set()
-        self.remote: dict[str, tuple[ToolDefinition, ToolRuntimePort]] = {}
+        self.remote: MCPTools | None = None
 
 
 class RemoteTool:
@@ -324,9 +329,9 @@ class Catalog:
         return {"content": result.content, "data": result.data, "is_error": result.is_error}
 
     def __init__(self, host: ExtensionHost, packages: Mapping[str, LoadedPackage]) -> None:
-        self.native_revision = host.native.tools.revision()
         self.packages = tuple(packages.values())
-        tools = host.native.tools.definitions().copy()
+        self._tool_revisions: list[tuple[NativeTools | MCPTools, object]] = []
+        tools = dict(self._read_tools(host.native.tools))
         self.runtimes: dict[str, ToolRuntimePort] = {}
         commands: dict[str, CommandSpec | StandaloneCommandSpec] = {}
         modes: dict[str, SessionModeSpec] = {}
@@ -346,9 +351,11 @@ class Catalog:
                 bound = PluginTool(host, owner, t, loaded)
                 self.add(tools, t.name, bound.definition)
                 self.runtimes[t.name] = bound
-            for name, (definition, runtime) in loaded.remote.items():
-                self.add(tools, name, replace(definition, owner_id=owner))
-                self.runtimes[name] = RemoteTool(host, owner, loaded, runtime)
+            if loaded.remote is not None:
+                runtime = RemoteTool(host, owner, loaded, loaded.remote)
+                for name, definition in self._read_tools(loaded.remote).items():
+                    self.add(tools, name, replace(definition, owner_id=owner))
+                    self.runtimes[name] = runtime
             for command in capabilities.commands:
                 if isinstance(command, sdk.StandaloneCommand):
                     entry: StandaloneCommandSpec | CommandSpec = StandaloneCommandSpec(
@@ -415,6 +422,14 @@ class Catalog:
         self.providers = MappingProxyType(providers)
         self.drivers = MappingProxyType(drivers)
         self.compactions = MappingProxyType(compactions)
+
+    def _read_tools(self, source: NativeTools | MCPTools) -> Mapping[str, ToolDefinition]:
+        # An empty server can publish tools later, including after a reconnect.
+        self._tool_revisions.append((source, source.revision()))
+        return source.definitions()
+
+    def tools_changed(self) -> bool:
+        return any(source.revision() != revision for source, revision in self._tool_revisions)
 
     @staticmethod
     def add[T](mapping: dict[str, T], name: str, value: T) -> None:
@@ -487,10 +502,13 @@ class ExtensionHost:
         self.startup_diagnostics: tuple[JsonObject, ...] = ()
         self.retiring: dict[asyncio.Task[None], Path] = {}
 
-    def snapshot(self) -> Snapshot:
-        if self.catalog.native_revision != self.native.tools.revision():
+    def _current_catalog(self) -> Catalog:
+        if self.catalog.tools_changed():
             self.invalidate_tools()
-        return Snapshot(self.catalog)
+        return self.catalog
+
+    def snapshot(self) -> Snapshot:
+        return Snapshot(self._current_catalog())
 
     def view(self, session: SessionSnapshot) -> sdk.Session:
         meta = session.meta
@@ -609,8 +627,9 @@ class ExtensionHost:
         contributions: JsonObject = {}
         if active:
             capabilities = active.registration.capabilities
+            catalog = self._current_catalog()
             contributions = {
-                "tools": [n for n, t in self.catalog.tools.items() if t.owner_id == owner],
+                "tools": [n for n, t in catalog.tools.items() if t.owner_id == owner],
                 "commands": [c.name for c in capabilities.commands],
                 "skills": [s.name for s in capabilities.skills],
                 "modes": [m.name for m in active.registration.modes],

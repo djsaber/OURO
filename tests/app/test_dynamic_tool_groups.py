@@ -1,12 +1,99 @@
 import asyncio
+from contextlib import closing
 
 import pytest
 
 from ouro.bootstrap import build_engine
 from ouro.kernel.ports.provider import StreamChunk
+from ouro.mcp.models import MCPRemoteTool
 from tests.app.support import Script
 from tests.app.test_engine import call, reply
 from tests.app.test_engine_extensions import session
+from tests.concurrency import wait_until
+from tests.mcp.test_manager import FakeFactory, FakeSession
+
+
+async def connect_mcp(engine, tmp_path, source):
+    config = {"command": "fake-docs", "reconnect_backoff_seconds": 0.01}
+    if source == "direct":
+        mcp = engine.settings.mcp
+        saved = await mcp.save(None, {"name": "docs", **config})
+        server_id = saved["server_id"]
+        assert (await mcp.control(server_id, "start"))["status"] == "connected"
+        return server_id
+
+    package = tmp_path / "remote"
+    package.mkdir()
+    (package / "plugin.py").write_text(
+        "from ouro.sdk.plugins import Capabilities, MCP, PluginRegistration\n"
+        "def register(ctx):\n"
+        f"    return PluginRegistration(Capabilities(mcp=(MCP('docs', {config!r}),)))\n",
+        encoding="utf-8",
+    )
+    engine.plugins.install(package, "remote")
+    await engine.plugins.configure("remote", enabled=True)
+    return "remote-docs"
+
+
+def mcp_names(engine):
+    with closing(engine.plugins.host.snapshot()) as snapshot:
+        return {name for name, tool in snapshot.tools.items() if tool.source == "mcp"}
+
+
+@pytest.mark.parametrize("source", ["direct", "plugin"])
+async def test_mcp_refresh_replaces_model_tools_and_dispatches_calls(tmp_path, monkeypatch, source):
+    server = FakeSession(tools=[MCPRemoteTool(name="read")])
+    factory = FakeFactory(server)
+    monkeypatch.setattr("ouro.mcp.manager._default_client_factory", lambda: factory)
+    provider = Script()
+    async with build_engine(tmp_path, providers={"default": lambda _: provider}) as engine:
+        server_id = await connect_mcp(engine, tmp_path, source)
+        read, search = f"{server_id}__read", f"{server_id}__search"
+        with closing(engine.plugins.host.snapshot()) as previous:
+            assert read in previous.tools
+            server.tools = [MCPRemoteTool(name="search")]
+            factory.tools_changed()
+            await wait_until(lambda: mcp_names(engine) == {search}, description="new MCP catalog")
+            assert read in previous.tools and search not in previous.tools
+
+        provider.rounds.extend([[call(search, {}), StreamChunk("done")], reply("Done.")])
+        await session(engine, "Search.", approval_mode="auto")
+        run = await engine.serve_one()
+        assert run.status == "completed", run.error
+        names = {t.name for t in provider.requests[0].tools}
+        assert search in names and read not in names
+        assert server.calls == [("search", {})]
+
+        server.tools = []
+        factory.tools_changed()
+        await wait_until(lambda: not mcp_names(engine), description="empty MCP catalog")
+
+
+async def test_plugin_mcp_withdraws_and_rediscovers_tools_on_reconnect(tmp_path, monkeypatch):
+    ready = asyncio.Event()
+    factory = FakeFactory(
+        FakeSession(tools=[MCPRemoteTool(name="read")]),
+        FakeSession(tools=[MCPRemoteTool(name="lookup")], initialize_gate=ready),
+    )
+    monkeypatch.setattr("ouro.mcp.manager._default_client_factory", lambda: factory)
+    async with build_engine(tmp_path) as engine:
+        server_id = await connect_mcp(engine, tmp_path, "plugin")
+
+        def contributions():
+            plugin = next(p for p in engine.plugins.installed() if p["name"] == "remote")
+            return plugin["contributions"]["tools"]
+
+        assert contributions() == [f"{server_id}__read"]
+        factory.connection_lost("offline")
+        await wait_until(lambda: factory.open_count == 2, description="MCP reconnect started")
+        assert contributions() == []
+        assert not mcp_names(engine)
+        ready.set()
+        lookup = f"{server_id}__lookup"
+        await wait_until(lambda: mcp_names(engine) == {lookup}, description="reconnected tools")
+        assert contributions() == [lookup]
+        await engine.plugins.configure("remote", enabled=False)
+        assert not mcp_names(engine)
 
 
 def package(tmp_path, *, approval=False):

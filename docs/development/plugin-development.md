@@ -34,7 +34,11 @@ ouro plugin run-command dev.example.starter:hello world --home ./.ouro-dev
 
 ## Declare capabilities and hooks
 
-Tools specify their argument schema, permissions and effects. The engine records starts and outcomes around execution. A dynamic inventory supplies a `dynamic_tools` function. Call `context.invalidate_tools()` after its contents change. Each run attempt reads a snapshot of the published catalog. A skill points to its package resource. MCP capabilities describe external servers. See the [dynamic tools example](../../examples/plugins/dynamic-records/plugin.py).
+Tools specify their argument schema, permissions and effects. The engine records starts and outcomes around execution. A skill points to its package resource.
+
+For tools supplied by `dynamic_tools`, call `context.invalidate_tools()` when the inventory changes. See the [dynamic tools example](../../examples/plugins/dynamic-records/plugin.py).
+
+For servers declared in `Capabilities.mcp`, OURO discovers tools on connection and refreshes them on `notifications/tools/list_changed`. A disconnect withdraws the server's tools until discovery succeeds again. The next model request sees the updated catalog. The plugin does not need to call `context.invalidate_tools()` for these changes.
 
 A hook declares its point, priority and optional mode scope. Mode edits and inputs in a command result are submitted together. A mode release withdraws its owned pending inputs and settles its owned tool wait. The [plan plugin](../../ouro/builtin_plugins/plan/plugin.py) shows how to scope hooks to an activation.
 
