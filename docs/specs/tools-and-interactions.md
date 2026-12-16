@@ -6,6 +6,8 @@ A tool definition describes its name, arguments, effect, permission mode, and ba
 
 Programmatic tool calling (PTC) is disabled by default. With `tool_execution.ptc.enabled` set to true, the default loop routes each visible tool according to `ptc_by_default`. A boolean entry in `tool_execution.ptc.tools` overrides that choice by registration identity. Removing the entry restores the declared default.
 
+With PTC enabled, `AskUser`, `ViewImage`, `TodoList` and `SpawnAgent` default to native calls so questions, images, progress and links to child sessions remain visible. The mode controls `EnterPlanMode`, `ExitPlanMode`, `CreateGoal` and `UpdateGoal` also default to native calls. Other built-in tools, including `GetGoal`, `SendAgentMessage` and `InterruptAgent`, default to PTC. You can override any of these defaults in Tool settings.
+
 The default loop offers a single `RunCode` entry when the filtered program directory is nonempty. A visible name collision blocks the request. Sending another call alongside this exclusive entry rejects the whole response before any tool starts.
 
 The model supplies a Python function body as the only argument, `code`. Each execution uses its own managed Monty 1.7.0 process. Multiline literals keep their original whitespace. Monty supports branches, loops, early returns, local functions, lambdas, iterators, containers and a subset of Python libraries including `json`, `math` and `re`. Use deterministic iteration and exchange JSON values. Only `call(name, arguments)` can request an external operation. The host refuses OS requests, name lookups and other external functions. Printing produces no model output. Cancellation interrupts the owned worker and waits for protocol completion and process cleanup.
@@ -102,7 +104,8 @@ The argument model generates the published JSON schema. Integer fields accept ex
 - Read returns numbered UTF-8 text, using a one-based offset. Each page contains at most 1,000 lines or 100,000 UTF-8 bytes. A truncated result reports the next offset.
 - Write overwrites or appends UTF-8 content and creates missing parent directories. Edit replaces the first literal match by default or all matches when requested.
 - TodoList takes the full list each time. An empty array clears the displayed list. Null is invalid. Each result belongs to that call.
-- AskUser raises an interaction. SpawnAgent, SendAgentMessage, and InterruptAgent operate on the current delegation catalog.
+- AskUser raises an interaction.
+- `SpawnAgent` lists the enabled profiles allowed by the spawn policy. If none qualify, OURO omits it from the catalog. `SendAgentMessage` and `InterruptAgent` remain available for [existing child sessions](automation.md#delegation-to-child-agents).
 - The command tool uses the detected shell. On Windows the order is PowerShell 7, Windows PowerShell, then Command Prompt. On POSIX it is Bash, then sh. No supported shell means no command tool.
 
 Relative paths resolve against the session workspace or the process directory when unset. Absolute paths and links follow host filesystem rules. The workspace does not sandbox tools.

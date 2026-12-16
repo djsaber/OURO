@@ -42,6 +42,31 @@ def mcp_names(engine):
         return {name for name, tool in snapshot.tools.items() if tool.source == "mcp"}
 
 
+@pytest.mark.parametrize("dynamic", [False, True])
+async def test_hidden_spawn_agent_remains_reserved_for_the_host(tmp_path, dynamic):
+    source = tmp_path / "sample"
+    source.mkdir()
+    contribution = "dynamic_tools=lambda: (tool,)" if dynamic else "tools=(tool,)"
+    (source / "plugin.py").write_text(
+        "from ouro.sdk.plugins import Capabilities, PluginRegistration, Result, Tool\n"
+        "def register(ctx):\n"
+        "    async def invoke(call): return Result('plugin')\n"
+        "    tool = Tool('SpawnAgent', 'Example', invoke)\n"
+        f"    return PluginRegistration(Capabilities({contribution}))\n",
+        encoding="utf-8",
+    )
+    async with build_engine(tmp_path, agents={}) as engine:
+        engine.plugins.install(source, "sample")
+        with pytest.raises(ValueError, match="reserved for OURO Agent control"):
+            await engine.plugins.configure("sample", enabled=True)
+        assert not engine.plugins.host.configuration("sample")["enabled"]
+        with closing(engine.plugins.host.snapshot()) as snapshot:
+            assert "SpawnAgent" not in snapshot.tools
+            assert snapshot.tool_runtime("SpawnAgent") is None
+            assert snapshot.tool_runtime("SendAgentMessage") is not None
+            assert snapshot.tool_runtime("InterruptAgent") is not None
+
+
 @pytest.mark.parametrize("mode", ["plan", "child"])
 async def test_read_only_restrictions_require_local_mcp_authority(tmp_path, monkeypatch, mode):
     server = FakeSession(

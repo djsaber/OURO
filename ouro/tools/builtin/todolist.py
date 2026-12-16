@@ -51,6 +51,7 @@ def builtin_todolist_tool() -> Tool:
             result_schema=result_schema(todos={"type": "array", "items": {"type": "object"}}),
             permission_mode="auto",
             effect="read_only",
+            ptc_by_default=False,
         ),
         handler=_todolist,
     )

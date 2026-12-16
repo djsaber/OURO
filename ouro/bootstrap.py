@@ -15,7 +15,7 @@ from ouro.adapters.plugins.host import ExtensionHost, NativeCatalog, NativeModel
 from ouro.adapters.plugins.instructions import AgentInstructionLoader
 from ouro.adapters.plugins.store import PluginStore
 from ouro.adapters.sqlite import SESSION_ACCESS_LOCK, SQLiteStore
-from ouro.app.agents import Agents, AgentTools, control_tools
+from ouro.app.agents import Agents, AgentTools
 from ouro.app.agents.delegation import AgentConfiguration
 from ouro.app.agents.recovery import Recovery
 from ouro.app.context import ContextBuilder
@@ -84,7 +84,11 @@ from ouro.skills import available_skills
 from ouro.skills.context import SkillDirectory
 from ouro.skills.management import SkillManagement
 from ouro.tools.base import ToolExecutionContext
-from ouro.tools.builtin import builtin_run_code_definition, builtin_tools
+from ouro.tools.builtin import (
+    builtin_agent_tool_definitions,
+    builtin_run_code_definition,
+    builtin_tools,
+)
 from ouro.tools.engine import EngineTools
 from ouro.tools.registry import ToolRegistry
 from ouro.tools.schema import tool_argument_error
@@ -276,11 +280,12 @@ def build_engine(
         runtime = EngineTools(registry, delegation.permission, tool_context)
 
         def tools() -> dict[str, ToolDefinition]:
-            return runtime.definitions() | control_tools(agent_definitions(), policy_at_start)
+            controls = builtin_agent_tool_definitions(agent_definitions(), policy_at_start)
+            return runtime.definitions() | controls
 
         def runtimes(catalog: Mapping[str, ToolDefinition]) -> Mapping[str, ToolRuntimePort]:
             control = AgentTools(delegation, catalog)
-            return dict.fromkeys(AGENT_CONTROL_TOOL_NAMES, control)
+            return dict.fromkeys(AGENT_CONTROL_TOOL_NAMES.intersection(catalog), control)
 
         async def connect(
             owner: str, servers: tuple[MCP, ...], stack: AsyncExitStack

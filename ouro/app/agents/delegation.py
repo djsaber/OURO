@@ -9,6 +9,7 @@ from ouro.app.execution.engine import SessionScheduler
 from ouro.app.sessions.inputs import input_message
 from ouro.kernel.delegation import (
     AGENT_CONTROL_TOOL_NAMES,
+    MAX_DELEGATION_RESOURCES,
     AgentDefinition,
     DelegatedAuthority,
     DelegationRecord,
@@ -265,7 +266,7 @@ class Agents:
         refs = args.get("resource_refs", [])
         if (
             not isinstance(refs, list)
-            or len(refs) > 16
+            or len(refs) > MAX_DELEGATION_RESOURCES
             or not all(isinstance(r, str) for r in refs)
         ):
             raise ValueError("invalid resource references")

@@ -79,6 +79,7 @@ def builtin_view_image_tool() -> Tool:
             ),
             permission_mode="auto",
             effect="read_only",
+            ptc_by_default=False,
         ),
         handler=_view_image,
     )

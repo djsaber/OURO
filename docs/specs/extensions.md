@@ -32,11 +32,13 @@ Uninstalling removes the user package and its stored configuration. Private data
 | Hooks and session modes | Hooks run in priority order at `on_input`, `before_model_request`, `before_tool_call`, `after_tool_call`, `on_turn_complete`, `on_run_finished` and `on_event`. Mode-scoped hooks observe the applicable activation. Modes declare their exclusive domain and branch policy. |
 | Engine extensions | Provider factories, run drivers, compaction strategies and background services. The host starts and closes services. |
 
+OURO reserves `SpawnAgent`, `SendAgentMessage` and `InterruptAgent` for child session control. Static and dynamic plugin tools must use other names even when all child profiles are disabled.
+
 The SDK keeps `Tool(exclusive=True)` and accepts `parallel=True` for independent calls. The two flags are mutually exclusive. Existing definitions default to serial execution. A valid `Result` reaches the post-tool hook even when `is_error=True`. Host rejections and broken returns bypass that hook. A plugin requesting continuation without input resumes any unfinished exchange with the original Driver and budget.
 
 A run attempt takes a capability snapshot. The host checks current permission before tool execution. Tool starts and outcomes are separate durable facts. A process restart can distinguish an unstarted call, an unknown outcome and a recorded result. An unanswered approval or user interaction belongs to the session and its tool batch. Removing a mode releases its owned input and settles the associated suspended work.
 
-SDK tools may describe structured results in `Tool.result_schema` and set `ptc_by_default` (default true). A user override applies in either direction. EnterPlanMode, ExitPlanMode, CreateGoal and UpdateGoal default to native delivery. Scheduling and permission decisions remain independent of this preference.
+SDK tools may describe structured results in `Tool.result_schema` and set `ptc_by_default` (default true). A user override applies in either direction. See [built-in routing defaults](tools-and-interactions.md#programmatic-tool-calling). Scheduling and permission decisions remain independent of this preference.
 
 For an exclusive tool, `Result.decision_summary` can supply a public description of a decision in up to 512 characters. The host keeps it separate from ordinary results and includes it in a failed or aborted program receipt once the step commits. Without a usable summary, the host reports the tool, outcome and any confirmed mode edits. It never copies arbitrary tool output into a diagnostic. Keep private documents, credentials and paths out of summaries. Mark any omitted feedback and distinguish unattended policy from user approval.
 

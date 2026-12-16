@@ -9,6 +9,7 @@ from types import MappingProxyType
 from typing import Protocol
 
 from ouro.kernel.context import CompactionRecord, PreparedRequest
+from ouro.kernel.delegation import require_unreserved_tool_name
 from ouro.kernel.driver import (
     DriverFinished,
     DriverResume,
@@ -348,6 +349,7 @@ class Catalog:
                 *capabilities.tools,
                 *(capabilities.dynamic_tools() if capabilities.dynamic_tools else ()),
             ):
+                require_unreserved_tool_name(t.name)
                 bound = PluginTool(host, owner, t, loaded)
                 self.add(tools, t.name, bound.definition)
                 self.runtimes[t.name] = bound

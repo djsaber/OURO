@@ -20,7 +20,8 @@ Find the operation you want to change, then follow its entry point to the module
 | Settle a batch | `ouro/app/execution/settlement.py` | Prepare hooks, mode updates and ordered receipts for the batch transaction. |
 | Close a model exchange | `ouro/kernel/message.py` and `ouro/kernel/submission.py` | The kernel matches receipts and selects missing results. The SQLite ledger commits them with termination or input takeover. |
 | Change a session mode | `ouro/app/extensions/` | Release decisions cover the owning activation, pending inputs and suspended calls. |
-| Control delegated agents | `ouro/app/agents/` | The parent authority and budget constrain child sessions. |
+| Declare Agent controls | [Built-in Agent tools](../../ouro/tools/builtin/agents.py) | Define parameters and default routing alongside other built-ins. Only offer `SpawnAgent` when an eligible profile exists. |
+| Control delegated agents | [AgentTools](../../ouro/app/agents/controls.py) and [Agents](../../ouro/app/agents/delegation.py) | [Bootstrap](../../ouro/bootstrap.py) binds visible controls to `AgentTools` once the catalog includes plugin and MCP tools. `AgentTools` handles calls and waits. `Agents` enforces parent authority and budgets. |
 | Schedule a task | `ouro/app/tasks/` | Each claimed occurrence owns one execution and session input. Time and settlement rules live in `ouro/kernel/`. |
 | Expose capabilities | `ouro/adapters/plugins/host.py` | The host takes a capability snapshot for each attempt. The SDK is independent of host implementation types. |
 | Query live views | `ouro/app/engine.py` | `observe` projects snapshots, histories, interactions and run state. The server serializes each event as an SSE frame. |

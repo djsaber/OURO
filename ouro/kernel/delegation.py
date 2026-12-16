@@ -12,7 +12,17 @@ ExecutionMode = Literal["sync", "async"]
 ToolSelectionMode = Literal["all", "selected"]
 
 
-AGENT_CONTROL_TOOL_NAMES = frozenset({"SpawnAgent", "SendAgentMessage", "InterruptAgent"})
+SPAWN_AGENT = "SpawnAgent"
+SEND_AGENT_MESSAGE = "SendAgentMessage"
+INTERRUPT_AGENT = "InterruptAgent"
+AGENT_CONTROL_TOOL_NAMES = frozenset({SPAWN_AGENT, SEND_AGENT_MESSAGE, INTERRUPT_AGENT})
+MAX_DELEGATION_RESOURCES = 16
+
+
+def require_unreserved_tool_name(name: str) -> None:
+    """Agent control names stay reserved even when no child can be spawned."""
+    if name in AGENT_CONTROL_TOOL_NAMES:
+        raise ValueError(f"tool name is reserved for OURO Agent control: {name}")
 
 
 @dataclass(frozen=True, slots=True)

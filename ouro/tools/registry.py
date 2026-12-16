@@ -4,7 +4,7 @@ from collections.abc import Iterable
 from copy import deepcopy
 from dataclasses import replace
 
-from ouro.kernel.delegation import AGENT_CONTROL_TOOL_NAMES
+from ouro.kernel.delegation import require_unreserved_tool_name
 from ouro.tools.base import Tool, ToolDefinition
 from ouro.tools.schema import validate_tool_definition
 
@@ -25,8 +25,7 @@ class ToolRegistry:
             name = definition.name
             if name in updated:
                 raise ValueError(f"tool already registered: {name}")
-            if name in AGENT_CONTROL_TOOL_NAMES:
-                raise ValueError(f"tool name is reserved for OURO Agent control: {name}")
+            require_unreserved_tool_name(name)
             if definition.resumable != (tool.resume_handler is not None):
                 raise ValueError(f"tool resumable contract does not match resume handler: {name}")
             if definition.supports_unattended and not definition.resumable:

@@ -4,12 +4,14 @@ from unittest.mock import Mock
 
 import pytest
 
-from ouro.app.agents.controls import AgentTools, control_tools
+from ouro.app.agents.controls import AgentTools
 from ouro.kernel.delegation import AgentProfile, SpawnPolicy
+from ouro.kernel.errors import ToolNotDispatched
 from ouro.kernel.message import ResourceRef
 from ouro.kernel.program import project
 from ouro.kernel.tool import ToolCallRecord
 from ouro.tools import Tool, ToolDefinition, ToolRegistry, ToolResult
+from ouro.tools.builtin import builtin_agent_tool_definitions
 
 
 @pytest.mark.parametrize(
@@ -21,7 +23,7 @@ def test_spawn_schema_uses_the_run_frozen_execution_modes(modes, default):
         for key in ("general", "restricted")
     }
     policy = SpawnPolicy(allowed_agent_id_patterns=("general",), allowed_execution_modes=modes)
-    tools = control_tools(definitions, policy)
+    tools = builtin_agent_tool_definitions(definitions, policy)
     assert list(tools) == ["SpawnAgent", "SendAgentMessage", "InterruptAgent"]
     spawn = tools["SpawnAgent"]
     properties = spawn.parameters_schema["properties"]
@@ -38,7 +40,7 @@ def test_spawn_schema_uses_the_run_frozen_execution_modes(modes, default):
 
 
 def test_empty_agent_catalog_keeps_ordinary_child_controls():
-    tools = control_tools({}, SpawnPolicy())
+    tools = builtin_agent_tool_definitions({}, SpawnPolicy())
     assert list(tools) == ["SendAgentMessage", "InterruptAgent"]
     assert all(tool.batch_behavior == "serial" for tool in tools.values())
 
@@ -80,6 +82,16 @@ async def test_agent_outcomes_are_independent_of_delivery_channel(name):
         assert result["resources"][0]["ref"] == "1/1" and "private-id" not in str(result)
     else:
         assert outcome.result["structured"] == {"delegation_id": "task"}
+
+
+async def test_unknown_agent_control_cannot_interrupt_a_child():
+    agents = Mock()
+    tools = AgentTools(agents, {})
+    session = SimpleNamespace(meta=SimpleNamespace(session_id="parent"))
+    call = ToolCallRecord("b", "c", 0, "Unknown", {"delegation_id": "task"})
+    with pytest.raises(ToolNotDispatched):
+        await tools.invoke(session, call, answer=None)
+    agents.interrupt.assert_not_called()
 
 
 @pytest.mark.parametrize("source", ["user_plugin", "mcp"])

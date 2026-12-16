@@ -145,6 +145,7 @@ def builtin_ask_user_tool() -> Tool:
             result_schema=result_schema(answer={}),
             permission_mode="auto",
             effect="read_only",
+            ptc_by_default=False,
         ),
         handler=_ask_user,
     )

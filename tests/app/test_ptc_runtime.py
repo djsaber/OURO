@@ -40,6 +40,47 @@ def receipts(engine, sid):
     ]
 
 
+async def test_builtin_ptc_routes_keep_user_facing_results_native(tmp_path):
+    enable(tmp_path)
+    script = Script(reply())
+    async with build_engine(tmp_path, providers={"default": lambda _: script}) as engine:
+        await session(engine, "Inspect.")
+        run = await engine.serve_one()
+        assert run.status == "completed", run.error
+        [request] = script.requests
+        native = {tool.name for tool in request.tools}
+        directory = request.system_prompt.split("<programmatic_tools>")[1].split(
+            "</programmatic_tools>"
+        )[0]
+        program = {
+            json.loads(line)["name"]
+            for line in directory.splitlines()
+            if line.startswith('{"name"')
+        }
+        assert native == {
+            "AskUser",
+            "ViewImage",
+            "TodoList",
+            "SpawnAgent",
+            "RunCode",
+            "EnterPlanMode",
+            "ExitPlanMode",
+            "CreateGoal",
+            "UpdateGoal",
+        }
+        assert {
+            "Read",
+            "Write",
+            "Edit",
+            "Glob",
+            "Grep",
+            "GetGoal",
+            "SendAgentMessage",
+            "InterruptAgent",
+        } <= program
+        assert native.isdisjoint(program)
+
+
 async def test_spec_example_runs_through_actual_glob_read_and_monty(tmp_path):
     enable(tmp_path)
     specs = tmp_path / "docs/specs"
@@ -196,7 +237,7 @@ async def approve(path):
 
 
 async def test_fresh_hosts_resume_edited_write_then_question_after_disabling(tmp_path):
-    enable(tmp_path)
+    enable(tmp_path, **{"ouro.host/tools/AskUser": True})
     build_configuration(tmp_path).execution.set_tool_permission("Write", "approval")
     (tmp_path / "input.txt").write_text("PRIVATE DATA")
     (tmp_path / "last.txt").write_text("LAST")

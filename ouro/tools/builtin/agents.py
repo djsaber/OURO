@@ -1,0 +1,90 @@
+"""Built-in Agent controls for the current set of available child profiles."""
+
+from collections.abc import Mapping
+
+from ouro.kernel.delegation import (
+    INTERRUPT_AGENT,
+    MAX_DELEGATION_RESOURCES,
+    SEND_AGENT_MESSAGE,
+    SPAWN_AGENT,
+    AgentDefinition,
+    SpawnPolicy,
+)
+from ouro.kernel.tool import ToolDefinition
+from ouro.kernel.values import Json, JsonObject
+
+
+def builtin_agent_tool_definitions(
+    definitions: Mapping[str, AgentDefinition], policy: SpawnPolicy
+) -> dict[str, ToolDefinition]:
+    tools = {}
+
+    def add(
+        name: str,
+        description: str,
+        properties: JsonObject,
+        required: list[Json],
+        *,
+        ptc_by_default: bool = True,
+    ) -> None:
+        tools[name] = ToolDefinition(
+            name,
+            description,
+            {
+                "type": "object",
+                "properties": properties,
+                "required": required,
+                "additionalProperties": False,
+            },
+            effect="state_changing",
+            identity=f"ouro.host/tools/{name}",
+            ptc_by_default=ptc_by_default,
+        )
+
+    options: list[Json] = [
+        {"const": key, "title": entry["name"], "description": entry["description"]}
+        for key, entry in definitions.items()
+        if policy.allows_agent(key)
+    ]
+    if options:
+        add(
+            SPAWN_AGENT,
+            "Delegate a task to the child identified by agent_id",
+            {
+                "agent_id": {"oneOf": options},
+                "task": {"type": "string"},
+                "description": {"type": "string"},
+                "resource_refs": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "maxItems": MAX_DELEGATION_RESOURCES,
+                    "uniqueItems": True,
+                },
+                "execution_mode": {
+                    "type": "string",
+                    "enum": list(policy.allowed_execution_modes),
+                    "default": policy.default_execution_mode,
+                },
+            },
+            ["agent_id", "task"],
+            ptc_by_default=False,
+        )
+
+    # Existing children remain addressable after their profiles are disabled.
+    add(
+        SEND_AGENT_MESSAGE,
+        "Send input to an owned child",
+        {
+            "delegation_id": {"type": "string"},
+            "message": {"type": "string"},
+            "mode": {"enum": ["steer", "follow_up"]},
+        },
+        ["delegation_id", "message"],
+    )
+    add(
+        INTERRUPT_AGENT,
+        "Interrupt an owned child",
+        {"delegation_id": {"type": "string"}, "reason": {"type": "string"}},
+        ["delegation_id"],
+    )
+    return tools
