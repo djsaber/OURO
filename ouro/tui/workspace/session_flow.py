@@ -232,21 +232,14 @@ class SessionFlow:
 
     async def consume_observation(self, subscription: WindowObservation) -> None:
         session = self.win.state.session
-        previous = subscription.initial_snapshot
-        turn_id = subscription.turn_id
         try:
             async for batch in subscription:
                 if self.win.state.closing or session.observation is not subscription:
                     return
                 if (snapshot := batch.snapshot) is not None:
                     revision = session.revision
-                    if (
-                        turn_id is not None
-                        and turn_id == subscription.turn_id
-                        and session.projection is not None
-                        and session.projection.is_queue_update(previous, snapshot)
-                    ):
-                        async with self.win.state.interaction.queue_lock:
+                    if session.projection and session.projection.is_queue_update(snapshot):
+                        async with self.win.state.interaction.queue_lock, session.surface_lock:
                             if self.win.state.closing or session.observation is not subscription:
                                 return
                             if not session.read_only:
@@ -254,7 +247,6 @@ class SessionFlow:
                                     snapshot.queued_inputs, waiting=True
                                 )
                         continue
-                    previous, turn_id = snapshot, subscription.turn_id
                     loaded = await self.win.client.load_observation_snapshot(snapshot)
                     if not await self.install_session_surface(
                         loaded, subscription=subscription, revision=revision

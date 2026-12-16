@@ -134,6 +134,7 @@ def read_snapshot(
         recent_run_id=recent,
         message_count=count,
         effective_metrics=effective,
+        request_id=stream["request_id"],
         request_started_at=timestamp(stream["started_at"]),
         reasoning_ended_at=timestamp(stream["reasoning_ended_at"]),
         messages=messages,
@@ -315,10 +316,8 @@ class WindowObservation(WindowStream, AsyncIterator[SessionObservationBatch]):
     def __init__(self, client: EngineClient, sid: str) -> None:
         super().__init__(client, sid, "conversation")
         self.initial_snapshot: SessionObservationSnapshot
-        self._previous: SessionObservationSnapshot | None = None
+        self._previous: SessionObservationSnapshot
         self.sequence = 0
-        self.epoch = 0
-        self.turn_id: str | None = None
 
     @classmethod
     async def open(cls, client: EngineClient, sid: str, readers: set[asyncio.Task[None]]) -> Self:
@@ -326,10 +325,10 @@ class WindowObservation(WindowStream, AsyncIterator[SessionObservationBatch]):
         readers.add(view.reader)
         view.reader.add_done_callback(readers.discard)
         try:
-            batch = await anext(view)
-            if batch.snapshot is None:
+            event = await view.receive()
+            if event["kind"] != "snapshot":
                 raise ConnectionError("Engine stream did not start with a session snapshot")
-            view.initial_snapshot = batch.snapshot
+            view.initial_snapshot = view._previous = read_snapshot(event)
             return view
         except BaseException:
             view.close()
@@ -340,26 +339,25 @@ class WindowObservation(WindowStream, AsyncIterator[SessionObservationBatch]):
             event = await self.receive()
             kind = event["kind"]
             if kind == "snapshot":
-                snapshot = read_snapshot(event, self._previous)
-                self._previous = snapshot
-                self.epoch = snapshot.session.history_epoch
-                self.turn_id = event["payload"]["stream"]["request_id"]
+                self._previous = read_snapshot(event, self._previous)
                 return SessionObservationBatch(
-                    session_id=self.session_id, history_epoch=self.epoch, snapshot=snapshot
+                    session_id=self.session_id,
+                    history_epoch=self._previous.session.history_epoch,
+                    snapshot=self._previous,
                 )
             if kind in {"text_delta", "reasoning_delta", "tool_call_delta", "session_title"}:
                 self.sequence += 1
                 delta = EventRecord(
                     session_id=self.session_id,
                     run_id=event["run_id"],
-                    turn_id=self.turn_id,
-                    history_epoch=self.epoch,
+                    turn_id=self._previous.request_id,
+                    history_epoch=self._previous.session.history_epoch,
                     sequence=self.sequence,
                     kind=kind,
                     payload=event["payload"],
                 )
                 return SessionObservationBatch(
-                    session_id=self.session_id, history_epoch=self.epoch, events=(delta,)
+                    session_id=self.session_id, history_epoch=delta.history_epoch, events=(delta,)
                 )
         raise StopAsyncIteration
 
@@ -373,6 +371,7 @@ class TuiSessionObservation:
 
 class SessionProjection:
     def __init__(self, snapshot: SessionObservationSnapshot) -> None:
+        self._snapshot = snapshot
         session = snapshot.session
         self.session_id = session.session_id
         self.history_epoch = session.history_epoch
@@ -381,7 +380,6 @@ class SessionProjection:
         self.pending_interactions = snapshot.pending_interactions
         self._text = StringIO()
         self._reasoning = StringIO()
-        self._request_started_at = snapshot.request_started_at
         self.reasoning_started_at: datetime | None = None
         self.reasoning_duration_seconds: float | None = None
         rid = session.active_run_id or snapshot.recent_run_id
@@ -450,16 +448,16 @@ class SessionProjection:
     def reasoning_text(self) -> str:
         return self._reasoning.getvalue()
 
-    def is_queue_update(
-        self, previous: SessionObservationSnapshot, current: SessionObservationSnapshot
-    ) -> bool:
+    def is_queue_update(self, current: SessionObservationSnapshot) -> bool:
         """Keep the live turn only if the snapshot includes exactly the deltas already seen."""
         return (
             self.activity.status == "running"
-            and current.messages is previous.messages
+            and self._snapshot.request_id is not None
+            and self._snapshot.request_id == current.request_id
+            and current.messages is self._snapshot.messages
             and not self.activity.tool_calls
             and replace(
-                previous,
+                self._snapshot,
                 text=self.assistant_text,
                 reasoning=self.reasoning_text,
                 queued_inputs=current.queued_inputs,
@@ -472,6 +470,7 @@ class SessionProjection:
             event.sequence <= self._delivery_sequence
             or event.session_id != self.session_id
             or event.run_id != self.activity.run_id
+            or event.turn_id != self._snapshot.request_id
             or event.history_epoch != self.history_epoch
         ):
             return False
@@ -480,7 +479,7 @@ class SessionProjection:
         if event.kind == "reasoning_delta":
             self._reasoning.write(event.payload["text"])
             self.reasoning_started_at = (
-                self.reasoning_started_at or self._request_started_at or event.created_at
+                self.reasoning_started_at or self._snapshot.request_started_at or event.created_at
             )
             activity = "streaming_reasoning"
         elif event.kind == "text_delta":

@@ -460,6 +460,19 @@ async def test_restored_rows_replace_the_empty_history_height_in_the_same_frame(
         assert history.region.height == len(history.buffer.lines) > 0
 
 
+async def test_identical_rows_restore_current_message_identity_for_editing() -> None:
+    app = _HistoryApp()
+    draft = TranscriptEntry(kind="user", text="Keep this message")
+    committed = replace(draft, message_id="committed", source_sequence=7, direct_user_input=True)
+    async with app.run_test(size=(100, 30)):
+        await app.history.load((draft,))
+        state = app.history.take_state()
+        await app.history.load((committed,), reusable_state=state)
+        (entry,) = app.history.buffer.user_entries
+        assert entry.message_id == "committed" and entry.direct_user_input
+        assert entry.source_sequence == 7
+
+
 @pytest.mark.asyncio
 async def test_same_session_history_reuse_renders_only_the_changed_suffix(
     monkeypatch: pytest.MonkeyPatch,

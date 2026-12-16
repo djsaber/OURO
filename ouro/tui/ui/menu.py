@@ -70,7 +70,6 @@ class ChoiceScreen(MenuPanel):
         self._on_refresh = page.get("on_refresh")
         self._on_highlight = page.get("on_highlight")
         self._on_adjust = page.get("on_adjust")
-        self._grouped = any(c.group for c in self._choices)
 
     @property
     def navigation_id(self) -> MenuDestination | None:
@@ -244,19 +243,12 @@ class ChoiceScreen(MenuPanel):
             self.query_one("#choice-title", Static).update(
                 label_text(title, theme=theme_for(self)), layout=False
             )
-        selected = self._selected_value()
         if preferred_value is None:
-            preferred_value = selected
-        needle = self.query_one("#choice-filter", Input).value
-        if (
-            self._list.mark is None
-            and preferred_value == selected
-            and needle.strip().casefold() == self._list.needle
-            and choices == self._list.catalog
-        ):
-            return True
+            preferred_value = self._selected_value()
         self._choices = choices
-        self._refresh_options(needle=needle, preferred_value=preferred_value)
+        self._refresh_options(
+            needle=self.query_one("#choice-filter", Input).value, preferred_value=preferred_value
+        )
         return True
 
     async def refresh_choices(self) -> bool:
@@ -353,8 +345,6 @@ class ChoiceScreen(MenuPanel):
         self, *, needle: str, preferred_value: str | None, preferred_position: int | None = None
     ) -> None:
         theme = theme_for(self)
-        if self._list.catalog is not self._choices:
-            self._grouped = any(c.group for c in self._choices)
         self._list.show_rows(
             self._choices, needle, theme, self.progress, preferred_value, preferred_position
         )
@@ -465,7 +455,7 @@ class ChoiceScreen(MenuPanel):
         if action == "switch_domain":
             return self._on_tab is not None
         if action in {"previous_group", "next_group"}:
-            return self._on_adjust is not None or self._grouped
+            return self._on_adjust is not None or self._list.grouped
         return super().check_action(action, parameters)
 
     def action_accept_choice(self) -> None:

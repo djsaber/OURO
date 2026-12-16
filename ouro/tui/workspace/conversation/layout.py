@@ -2,7 +2,6 @@
 
 import asyncio
 from collections.abc import Callable
-from dataclasses import replace
 
 from rich.console import Console, ConsoleOptions
 from textual.cache import LRUCache
@@ -72,7 +71,8 @@ class HistoryRenderer:
         visibility_changed = state.collapse_traces != previous.collapse_traces
         state.collapse_traces = previous.collapse_traces
         self.buffer = state
-        if state.items != entries and not self._merge_entries(entries):
+        changed = state.merge_entries(entries)
+        if not all(self.rerender_entry(index) for index in changed):
             self.buffer = previous
             return False
         if visibility_changed:
@@ -84,38 +84,6 @@ class HistoryRenderer:
         self.owner._box_model_cache.clear()
         self.owner.refresh(layout=True)
         return True
-
-    def _merge_entries(self, entries: list[TranscriptEntry]) -> bool:
-        """Keep prepared rows up to the first changed boundary and patch mutable summaries."""
-        buffer = self.buffer
-        shared = 0
-        changed = []
-        for index, (cached, current) in enumerate(zip(buffer.items, entries, strict=False)):
-            if index >= buffer.rendered_count or not buffer.same_entry_boundary(cached, current):
-                break
-            shared += 1
-            if current.kind == "tool" and current.agent is None and cached.agent is not None:
-                current = entries[index] = replace(current, agent=cached.agent)
-            if current.kind in {"tool", "run"} and current != cached:
-                changed.append(index)
-
-        truncated = shared < len(buffer.items)
-        if truncated:
-            buffer.pieces = [piece for piece in buffer.pieces if piece.entry_index < shared]
-            buffer.reasoning_expanded_by_entry = {
-                index: expanded
-                for index, expanded in buffer.reasoning_expanded_by_entry.items()
-                if index < shared
-            }
-        buffer.items = entries
-        buffer.rendered_count = shared
-        buffer.refresh_traces()
-        buffer.index_tools()
-        if buffer.trace_visibility_dirty:
-            buffer.visibility_pending = True
-        if truncated or buffer.trace_visibility_dirty:
-            buffer.rebuild_lines()
-        return all(self.rerender_entry(index) for index in changed)
 
     def write_entries(self, start: int, stop: int) -> None:
         """Prepare visible entries[start:stop] and publish their geometry."""

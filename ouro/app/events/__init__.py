@@ -40,7 +40,7 @@ class ActiveStreamBuffer:
     def __init__(self) -> None:
         self.text = StringIO()
         self.reasoning = StringIO()
-        self.tool_parts: dict[int, tuple[StringIO, StringIO, StringIO]] = defaultdict(
+        self._tool_parts: dict[int, tuple[StringIO, StringIO, StringIO]] = defaultdict(
             lambda: (StringIO(), StringIO(), StringIO())
         )
         self.request_id: str | None = None
@@ -52,7 +52,7 @@ class ActiveStreamBuffer:
         self.request_id = request_id
         self.started_at = started_at
         self.reasoning_ended_at = None
-        self.tool_parts.clear()
+        self._tool_parts.clear()
         for part in (self.text, self.reasoning):
             part.seek(0)
             part.truncate()
@@ -65,8 +65,12 @@ class ActiveStreamBuffer:
         else:
             raise ValueError("unsupported stream delta")
 
+    @property
+    def has_tool_calls(self) -> bool:
+        return bool(self._tool_parts)
+
     def append_tool(self, index: int, detail: JsonObject) -> None:
-        identity, name, arguments = self.tool_parts[index]
+        identity, name, arguments = self._tool_parts[index]
         for key, part in (
             ("id_delta", identity),
             ("name_delta", name),
@@ -77,7 +81,7 @@ class ActiveStreamBuffer:
                 part.write(value)
 
     def tool_calls(self) -> Iterator[tuple[int, str, str, str]]:
-        for index, (identity, name, arguments) in sorted(self.tool_parts.items()):
+        for index, (identity, name, arguments) in sorted(self._tool_parts.items()):
             yield index, identity.getvalue(), name.getvalue(), arguments.getvalue()
 
     def snapshot(self) -> JsonObject:

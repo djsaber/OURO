@@ -298,6 +298,7 @@ class SessionObservationSnapshot:
     recent_run_id: str | None = None
     message_count: int = 0
     effective_metrics: ContextMetrics | None = None
+    request_id: str | None = None
     request_started_at: datetime | None = None
     reasoning_ended_at: datetime | None = None
     messages: tuple[MessageRecord, ...] = ()

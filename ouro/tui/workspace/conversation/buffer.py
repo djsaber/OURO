@@ -98,6 +98,42 @@ class HistoryBuffer:
             return cached.run_id == current.run_id
         return cached == current
 
+    def merge_entries(self, entries: list[TranscriptEntry]) -> list[int]:
+        """Adopt canonical entries and return the summaries that need repainting."""
+        if self.items == entries:
+            # Visual equality excludes message IDs, source positions and edit eligibility.
+            self.items = entries
+            return []
+
+        shared = 0
+        changed = []
+        for index, (cached, current) in enumerate(zip(self.items, entries, strict=False)):
+            if index >= self.rendered_count or not self.same_entry_boundary(cached, current):
+                break
+            shared += 1
+            if current.kind == "tool" and current.agent is None and cached.agent is not None:
+                current = entries[index] = replace(current, agent=cached.agent)
+            if current.kind in {"tool", "run"} and current != cached:
+                changed.append(index)
+
+        truncated = shared < len(self.items)
+        if truncated:
+            self.pieces = [piece for piece in self.pieces if piece.entry_index < shared]
+            self.reasoning_expanded_by_entry = {
+                index: expanded
+                for index, expanded in self.reasoning_expanded_by_entry.items()
+                if index < shared
+            }
+        self.items = entries
+        self.rendered_count = shared
+        self.refresh_traces()
+        self.index_tools()
+        if self.trace_visibility_dirty:
+            self.visibility_pending = True
+        if truncated or self.trace_visibility_dirty:
+            self.rebuild_lines()
+        return changed
+
     def register_entry(
         self,
         entry: TranscriptEntry,

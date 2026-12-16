@@ -267,10 +267,10 @@ def test_projection_exposes_structured_user_question() -> None:
     assert question_text(interaction) == prompt
 
 
-@pytest.mark.parametrize("boundary", ["session_id", "run_id", "history_epoch"])
-def test_projection_rejects_events_outside_the_current_run(boundary) -> None:
-    projection = SessionProjection(snapshot())
-    event = _event(1, "text_delta", text="different run")
+@pytest.mark.parametrize("boundary", ["session_id", "run_id", "history_epoch", "turn_id"])
+def test_projection_rejects_events_outside_the_current_request(boundary) -> None:
+    projection = SessionProjection(snapshot(request_id="request"))
+    event = replace(_event(1, "text_delta", text="different request"), turn_id="request")
     changes: dict[str, Any] = {boundary: 2 if boundary == "history_epoch" else "other"}
     event = replace(event, **changes)
     assert not projection.apply(event)

@@ -66,9 +66,10 @@ class ChoiceList(OptionList):
         self.editing: str | None = None
         self.matches = matches_filter
         self.mark: Callable[[Choice], Choice] | None = None
-        self.catalog: tuple[Choice, ...] = ()
+        self.grouped = False
+        self._catalog: tuple[Choice, ...] = ()
         self._paint_styles: dict[Option, set[VisualStyle]] = {}
-        self.needle = ""
+        self._needle = ""
         self.theme_data = DEFAULT_TUI_THEME
 
     async def _on_click(self, event: events.Click) -> None:
@@ -86,15 +87,37 @@ class ChoiceList(OptionList):
         position: int | None = None,
     ) -> None:
         needle = needle.strip().casefold()
+        if (
+            self.mark is not None
+            or self.matches is not matches_filter
+            or theme is not self.theme_data
+            or needle != self._needle
+            or choices != self._catalog
+        ):
+            self._update_rows(choices, needle, theme, loading)
+        self._catalog, self._needle = choices, needle
+        if preferred_value in self.filtered and not self.filtered[preferred_value].disabled:
+            self.highlighted = self.get_option_index(preferred_value)
+        elif self.enabled:
+            self.highlighted = self.enabled[min(position or 0, len(self.enabled) - 1)]
+        else:
+            self.highlighted = None
+
+    def _update_rows(
+        self, choices: tuple[Choice, ...], needle: str, theme: TuiTheme, loading: MenuLoading
+    ) -> None:
+        if choices is not self._catalog:
+            self.grouped = any(c.group for c in choices)
         candidates = (
             self.filtered.values()
-            if choices is self.catalog and needle.startswith(self.needle)
+            if self.matches is matches_filter
+            and choices is self._catalog
+            and needle.startswith(self._needle)
             else choices
         )
         filtered = tuple(c for c in candidates if self.matches(c, needle)) if needle else choices
         if self.mark:
             filtered = tuple(map(self.mark, filtered))
-        self.needle, self.catalog = needle, choices
         loading.rows = {c.value for c in filtered if c.loading}
         previous = self.filtered
         self.filtered = {c.value: c for c in filtered}
@@ -145,12 +168,6 @@ class ChoiceList(OptionList):
                     if heading:
                         self.groups.append(index)
                         heading = False
-        if preferred_value in self.filtered and not self.filtered[preferred_value].disabled:
-            self.highlighted = self.get_option_index(preferred_value)
-        elif self.enabled:
-            self.highlighted = self.enabled[min(position or 0, len(self.enabled) - 1)]
-        else:
-            self.highlighted = None
 
     def redraw(self, key: str | None, loading: MenuLoading) -> None:
         if key is None or key == self.editing or key not in self.filtered:

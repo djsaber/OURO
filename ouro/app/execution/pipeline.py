@@ -165,7 +165,7 @@ class TurnPipeline:
                         failure = model_completion_failure(
                             str(detail.get("finish_reason", "unknown")),
                             has_text=bool(stream.text.getvalue().strip()),
-                            has_tool_calls=bool(stream.tool_parts),
+                            has_tool_calls=stream.has_tool_calls,
                             has_reasoning=bool(
                                 stream.reasoning.tell() or detail.get("has_reasoning")
                             ),
