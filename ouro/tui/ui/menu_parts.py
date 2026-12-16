@@ -258,6 +258,22 @@ def _choice_prompt(
     return label
 
 
+def group_header(choice: Choice, accent: str, theme: TuiTheme) -> Text | Table:
+    if not choice.group_trailing:
+        return _ChoiceGroupHeaderText(
+            choice.group, style=f"bold {accent}", overflow="ellipsis", no_wrap=True
+        )
+    row = cast(_ChoiceGroupHeader, _ChoiceGroupHeader.grid(expand=True, padding=0))
+    row.add_column(ratio=1, overflow="ellipsis", no_wrap=True)
+    row.add_column(justify="right", no_wrap=True)
+    row.add_row(
+        label_text(choice.group, theme=theme, style=f"bold {accent}"),
+        label_text(choice.group_trailing, theme=theme, style=theme.text_lowlight),
+    )
+    row.content_height = max(choice.group.count("\n"), choice.group_trailing.count("\n")) + 1
+    return row
+
+
 def grouped_choice_options(
     choices: tuple[Choice, ...],
     *,
@@ -275,29 +291,9 @@ def grouped_choice_options(
             if choice.group:
                 if isinstance(previous_group, str) and previous_group:
                     options.append(Option(Text(" "), disabled=True))
-                group_header: Text | Table
-                if choice.group_trailing:
-                    row = cast(_ChoiceGroupHeader, _ChoiceGroupHeader.grid(expand=True, padding=0))
-                    row.add_column(ratio=1, overflow="ellipsis", no_wrap=True)
-                    row.add_column(justify="right", no_wrap=True)
-                    row.add_row(
-                        label_text(
-                            choice.group, theme=theme, style=f"bold {resolved_group_accent}"
-                        ),
-                        label_text(choice.group_trailing, theme=theme, style=theme.text_lowlight),
-                    )
-                    row.content_height = (
-                        max(choice.group.count("\n"), choice.group_trailing.count("\n")) + 1
-                    )
-                    group_header = row
-                else:
-                    group_header = _ChoiceGroupHeaderText(
-                        choice.group,
-                        style=f"bold {resolved_group_accent}",
-                        overflow="ellipsis",
-                        no_wrap=True,
-                    )
-                options.append(Option(group_header, disabled=True))
+                options.append(
+                    Option(group_header(choice, resolved_group_accent, theme), disabled=True)
+                )
             previous_group = choice.group
         entry = _MenuRow(choice, theme, resolved_group_accent, spinner_frame)
         options.append(

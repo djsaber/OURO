@@ -70,6 +70,30 @@ async def test_large_status_menu_renders_only_visible_tables(monkeypatch, operat
         assert renders < 150
 
 
+async def test_group_status_refresh_preserves_scrolled_selection():
+    choices = tuple(
+        Choice(str(i), f"Entry {i}", group="Jobs", group_trailing="Busy") for i in range(60)
+    )
+    app = ChoiceApp()
+    async with app.run_test(size=(70, 20)) as pilot:
+        menu = ChoiceScreen(title="Jobs", placeholder="Filter", choices=choices)
+        await app.push_screen(menu)
+        await pilot.pause()
+        options = menu.query_one(OptionList)
+        options.highlighted = options.get_option_index("48")
+        await pilot.pause()
+        options.highlighted = options.get_option_index("45")
+        await pilot.pause()
+        top = options.scroll_y
+        assert top > 0
+        menu.update_choices(tuple(replace(c, group_trailing="Done") for c in choices))
+        await pilot.pause()
+        assert options.scroll_y == top
+        assert options.highlighted == options.get_option_index("45")
+        await pilot.press("enter")
+        assert app.screen is not menu
+
+
 @pytest.mark.parametrize("width", (5, 20, 70))
 async def test_menu_table_geometry_matches_rich_at_narrow_and_wide_widths(width):
     choices = (

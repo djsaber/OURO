@@ -27,6 +27,7 @@ from ouro.tui.ui.menu_parts import (
     _ChoiceRowTable,
     _ChoiceRowVisual,
     _MenuRow,
+    group_header,
     grouped_choice_options,
 )
 
@@ -101,16 +102,21 @@ class ChoiceList(OptionList):
             theme is self.theme_data
             and len(filtered) == len(previous)
             and all(
-                a is b
-                or (a.value, a.group, a.group_trailing) == (b.value, b.group, b.group_trailing)
+                a is b or (a.value, a.group) == (b.value, b.group)
                 for a, b in zip(previous.values(), filtered, strict=True)
             )
         ):
             reindex = False
-            for c in filtered:
+            for index, c in enumerate(filtered):
                 prior = previous[c.value]
                 if prior is c:
                     continue
+                if c.group and prior.group_trailing != c.group_trailing:
+                    if not index or filtered[index - 1].group != c.group:
+                        self._paint_at(
+                            self.get_option_index(c.value) - 1, group_header(c, theme.accent, theme)
+                        )
+                    prior = replace(prior, group_trailing=c.group_trailing)
                 if prior.disabled != c.disabled:
                     self.get_option(c.value).disabled = c.disabled
                     reindex = True
@@ -167,8 +173,10 @@ class ChoiceList(OptionList):
         return super()._get_option_render(option, style)
 
     def paint(self, key: str, prompt: VisualType) -> None:
+        self._paint_at(self.get_option_index(key), prompt)
+
+    def _paint_at(self, index: int, prompt: VisualType) -> None:
         """Discard only this option's strips when its height stays constant."""
-        index = self.get_option_index(key)
         option = self.get_option_at_index(index)
         padding = self.get_component_styles("option-list--option").padding
         width = self.scrollable_content_region.width - padding.width
@@ -316,7 +324,8 @@ class MenuPanel(ModalScreen[str | None]):
     def update_description(self, description: str) -> None:
         self._description = description.strip()
         widget = self.query_one("#choice-description", Static)
-        widget.update(self._description)
+        if widget.content != self._description:
+            widget.update(self._description)
         description_height = self._description_height(self.app.size.height)
         widget.styles.max_height = description_height
         widget.display = bool(description_height)

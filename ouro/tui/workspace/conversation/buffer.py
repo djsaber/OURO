@@ -5,6 +5,7 @@ from collections.abc import Iterable
 from dataclasses import replace
 
 from ouro.tui.runtime.models import AgentTreeNode, RuntimeToolCallActivity
+from ouro.tui.terminal.theme import TuiTheme
 from ouro.tui.workspace.conversation.history_models import (
     _FRAMED_MESSAGE_KINDS,
     _INPUT_MESSAGE_KINDS,
@@ -29,6 +30,7 @@ class HistoryBuffer:
         self.tool_entry_indexes: dict[tuple[str | None, str | None, str], int] = {}
         self.user_lines: list[int] = []
         self.render_width = 0
+        self.render_theme: TuiTheme | None = None
         self.reasoning_expanded = reasoning_expanded
         self.reasoning_expanded_by_entry: dict[int, bool] = {}
         self.collapse_traces = collapse_traces

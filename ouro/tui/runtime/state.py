@@ -190,10 +190,8 @@ class HistoryLoadRequest:
 @dataclass(slots=True)
 class HistoryState[Cache]:
     show_harness_messages: bool
-    scroll_offsets: dict[str, float] = field(default_factory=dict)
     sessions: OrderedDict[str, Cache] = field(default_factory=OrderedDict)
     anchor: SessionHistoryAnchor | None = None
-    snapshot_sequence: int = 0
     next_before_seq: int | None = None
     run_ids: set[str] = field(default_factory=set)
     request: HistoryLoadRequest | None = None

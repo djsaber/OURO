@@ -258,7 +258,7 @@ class CommandPopup(VerticalScroll):
             )
         if width > 0:
             heading.truncate(width, overflow="ellipsis", pad=True)
-        self._heading_widget.update(heading)
+        self._heading_widget.update(heading, layout=False)
 
     def _render_row(self, index: int, width: int) -> Text:
         theme = theme_for(self)

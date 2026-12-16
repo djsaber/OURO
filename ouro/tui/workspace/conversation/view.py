@@ -13,8 +13,9 @@ from ouro.kernel.message import MessageRecord
 from ouro.tui.runtime.models import AgentTreeNode, RuntimeToolCallActivity, TuiSystemStatus
 from ouro.tui.runtime.status import RunPresentation
 from ouro.tui.terminal.rendering import RangeSelectionOnly
+from ouro.tui.workspace.conversation.buffer import HistoryBuffer
 from ouro.tui.workspace.conversation.history import ConversationHistory
-from ouro.tui.workspace.conversation.history_models import ConversationHistoryState, TranscriptEntry
+from ouro.tui.workspace.conversation.history_models import TranscriptEntry
 from ouro.tui.workspace.conversation.reasoning import ReasoningLabel
 from ouro.tui.workspace.conversation.tools import (
     ToolActivityRow,
@@ -163,7 +164,7 @@ class ConversationView(TranscriptViewport):
             if revision == self._history.buffer.revision and not self._follow_tail:
                 self._restore_scroll_y(self.scroll_y + delta)
 
-    def take_history_state(self) -> ConversationHistoryState | None:
+    def take_history_state(self) -> HistoryBuffer | None:
         """Detach the persisted transcript; live Run widgets are reconstructed."""
 
         return self._history.take_state()
@@ -174,7 +175,7 @@ class ConversationView(TranscriptViewport):
         *,
         hide_inherited: bool = False,
         held_scroll_y: float | None = None,
-        reusable_history: ConversationHistoryState | None = None,
+        reusable_history: HistoryBuffer | None = None,
         active_tools: tuple[RuntimeToolCallActivity, ...] = (),
     ) -> None:
         """Commit prepared content without waiting for history layout."""
@@ -262,7 +263,8 @@ class ConversationView(TranscriptViewport):
         await self._dismiss_welcome()
         turn = self._ensure_turn()
         blocks = await turn.feed(text)
-        turn.display = True
+        if not turn.display:
+            turn.display = True
         await self._freeze_blocks(turn, blocks)
         turn.commit_frozen_blocks()
 
@@ -277,7 +279,8 @@ class ConversationView(TranscriptViewport):
             await self.finish_assistant()
         turn = self._ensure_turn()
         await turn.append_reasoning(text, started_at=started_at)
-        turn.display = True
+        if not turn.display:
+            turn.display = True
 
     def _ensure_turn(self) -> AssistantTurn:
         if self._assistant is None:

@@ -2,12 +2,16 @@ import asyncio
 from contextlib import asynccontextmanager
 from datetime import datetime
 
+from textual.geometry import Offset
+from textual.selection import Selection
+
 from ouro.kernel.session import SessionMeta, SessionUiMeta
 from ouro.providers import FauxProvider
 from ouro.serialization.provider import ProviderStreamEvent
 from ouro.tui.app import OuroTuiApp
 from ouro.tui.terminal.theme import theme_for
 from ouro.tui.ui.menu import ChoiceScreen
+from ouro.tui.workspace.composer.queue import QueuedInputPanel
 from ouro.tui.workspace.conversation.history import ConversationHistory
 from ouro.tui.workspace.conversation.tools import ToolActivityRow
 from ouro.tui.workspace.conversation.turn import AssistantTurn
@@ -148,6 +152,37 @@ async def test_two_tuis_follow_tools_and_consecutive_runs_without_duplicate_summ
                     )
             assert provider.turns == 3
             assert engine.sessions.get(sid).state.active_run_id is None
+
+
+async def test_queue_changes_preserve_live_selection_and_following_text(tmp_path, monkeypatch):
+    async with live_tool_windows(tmp_path, monkeypatch) as (provider, _, owner):
+        session = await owner.request("POST", "/v1/sessions", workspace=str(tmp_path))
+        sid = session["meta"]["session_id"]
+        inputs = f"/v1/sessions/{sid}/inputs"
+        receipt = await owner.request("POST", inputs, payload={"text": "Inspect"})
+        await asyncio.wait_for(provider.started.wait(), 5)
+        app = OuroTuiApp(home=tmp_path)
+        async with run_ready_app(app) as pilot:
+            await app.workspace.sessions.open_session(sid)
+            provider.release.set()
+            provider.text("First part. ")
+            await visible(pilot, app, "First part.")
+            panel = app.query_one(QueuedInputPanel)
+            turn = app.query_one(AssistantTurn)
+            selection = Selection.from_offsets(Offset(0, 0), Offset(5, 0))
+            app.screen.selections = {turn.tail: selection}
+            queued = await owner.request("POST", inputs, payload={"text": "Next"})
+            await wait_until(lambda: bool(panel.inputs), pilot, description="queued follow-up")
+            assert panel.inputs[0].input_id == queued["input_id"]
+            assert turn.tail.text_selection == selection
+            await owner.request("DELETE", inputs + "/" + queued["input_id"])
+            await wait_until(lambda: not panel.inputs, pilot, description="queue cleared")
+            provider.text("Second part.")
+            await visible(pilot, app, "First part. Second part.")
+            assert turn.source == "First part. Second part."
+            assert turn.tail.text_selection == selection
+            provider.deltas.put_nowait(ProviderStreamEvent(type="done"))
+            await asyncio.wait_for(owner.follow_input(sid, receipt["input_id"]), 5)
 
 
 async def test_task_owned_by_another_runtime_streams_through_tools_and_session_switches(

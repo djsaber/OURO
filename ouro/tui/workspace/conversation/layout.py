@@ -16,7 +16,6 @@ from ouro.tui.terminal.theme import TuiTheme, theme_for
 from ouro.tui.workspace.conversation.buffer import HistoryBuffer
 from ouro.tui.workspace.conversation.history_models import (
     _INPUT_MESSAGE_KINDS,
-    ConversationHistoryState,
     ToolActivityRenderer,
     TranscriptEntry,
     _EntryRenderRequest,
@@ -46,21 +45,15 @@ class HistoryRenderer:
         self.render_tool = render_tool
         self.size_known = False
         self.hovered_entry: int | None = None
-        self.pending_history_state: ConversationHistoryState | None = None
+        self.pending_history_state: HistoryBuffer | None = None
         self.render_failed = False
-        self.render_theme: TuiTheme | None = None
         self.render_revision = 0
         self.render_active = False
         self.render_idle = asyncio.Event()
         self.render_idle.set()
 
-    def restore_state(
-        self,
-        state: ConversationHistoryState | None,
-        entries: list[TranscriptEntry],
-    ) -> int | None:
-        """Consume compatible state and return the first unrendered entry."""
-
+    def restore_state(self, state: HistoryBuffer | None, entries: list[TranscriptEntry]) -> bool:
+        """Transfer the detached buffer, including its indexes, when the layout still fits."""
         width = self.owner.scrollable_content_region.width
         if (
             state is None
@@ -68,71 +61,61 @@ class HistoryRenderer:
             or width <= 0
             or state.render_width != width
             or state.reasoning_expanded != self.buffer.reasoning_expanded
-            or state.theme != theme_for(self.owner)
+            or state.render_theme != theme_for(self.owner)
         ):
-            return None
+            return False
 
-        shared = 0
-        for cached, current in zip(state.entries[: state.rendered_count], entries, strict=False):
-            if not self.buffer.same_entry_boundary(cached, current):
-                break
-            shared += 1
-
-        self.buffer.items = state.entries
-        self.buffer.refresh_traces()
-        self.buffer.pieces = state.pieces
-        self.buffer.piece_line_starts = state.piece_line_starts
-        self.buffer.piece_indexes_by_entry = state.piece_indexes_by_entry
-        self.buffer.user_lines = state.user_lines
-        self.buffer.lines = state.lines
-        self.buffer.last_visible_kind = state.last_visible_kind
-        self.buffer.widest_line_width = state.widest_line_width
-        self.buffer.render_width = state.render_width
-        self.render_theme = state.theme
-        self.buffer.rendered_count = min(shared, state.rendered_count)
-        self.buffer.reasoning_expanded_by_entry = state.reasoning_expanded_by_entry
-
-        if shared < len(self.buffer.items):
-            self.buffer.items = self.buffer.items[:shared]
-            self.buffer.pieces = [
-                piece for piece in self.buffer.pieces if piece.entry_index < shared
-            ]
-            self.buffer.reasoning_expanded_by_entry = {
-                index: expanded
-                for index, expanded in self.buffer.reasoning_expanded_by_entry.items()
-                if index < shared
-            }
-            self.rebuild()
-
-        cached_prefix = self.buffer.items
-        changed_indexes: list[int] = []
-        merged_prefix: list[TranscriptEntry] = []
-        for index, (cached, current) in enumerate(
-            zip(cached_prefix, entries[:shared], strict=True)
-        ):
-            merged = current
-            if current.kind == "tool" and current.agent is None and cached.agent is not None:
-                merged = replace(current, agent=cached.agent)
-            merged_prefix.append(merged)
-            if merged != cached:
-                changed_indexes.append(index)
-        self.buffer.items = [*merged_prefix, *entries[shared:]]
-        self.buffer.refresh_traces()
-        self.buffer.index_tools()
-        for index in changed_indexes:
-            if not self.rerender_entry(index):
-                return None
-        if (
-            self.buffer.trace_visibility_dirty
-            or state.collapse_traces != self.buffer.collapse_traces
-        ):
-            self.rebuild()
+        previous = self.buffer
+        state.revision = previous.revision
+        state.prefix_pending = 0
+        state.full_render_pending = False
+        visibility_changed = state.collapse_traces != previous.collapse_traces
+        state.collapse_traces = previous.collapse_traces
+        self.buffer = state
+        if state.items != entries and not self._merge_entries(entries):
+            self.buffer = previous
+            return False
+        if visibility_changed:
+            state.rebuild_lines()
+            state.visibility_pending = True
         self.cache.clear()
-        self.owner.display = bool(self.buffer.items)
+        self.owner.display = bool(entries)
         self.sync_virtual_size()
         self.owner._box_model_cache.clear()
         self.owner.refresh(layout=True)
-        return shared
+        return True
+
+    def _merge_entries(self, entries: list[TranscriptEntry]) -> bool:
+        """Keep prepared rows up to the first changed boundary and patch mutable summaries."""
+        buffer = self.buffer
+        shared = 0
+        changed = []
+        for index, (cached, current) in enumerate(zip(buffer.items, entries, strict=False)):
+            if index >= buffer.rendered_count or not buffer.same_entry_boundary(cached, current):
+                break
+            shared += 1
+            if current.kind == "tool" and current.agent is None and cached.agent is not None:
+                current = entries[index] = replace(current, agent=cached.agent)
+            if current.kind in {"tool", "run"} and current != cached:
+                changed.append(index)
+
+        truncated = shared < len(buffer.items)
+        if truncated:
+            buffer.pieces = [piece for piece in buffer.pieces if piece.entry_index < shared]
+            buffer.reasoning_expanded_by_entry = {
+                index: expanded
+                for index, expanded in buffer.reasoning_expanded_by_entry.items()
+                if index < shared
+            }
+        buffer.items = entries
+        buffer.rendered_count = shared
+        buffer.refresh_traces()
+        buffer.index_tools()
+        if buffer.trace_visibility_dirty:
+            buffer.visibility_pending = True
+        if truncated or buffer.trace_visibility_dirty:
+            buffer.rebuild_lines()
+        return all(self.rerender_entry(index) for index in changed)
 
     def write_entries(self, start: int, stop: int) -> None:
         """Prepare visible entries[start:stop] and publish their geometry."""
@@ -161,7 +144,7 @@ class HistoryRenderer:
             self.write_entries(self.buffer.rendered_count, len(self.buffer.items))
             self.buffer.rendered_count = len(self.buffer.items)
             self.buffer.render_width = self.owner.scrollable_content_region.width
-            self.render_theme = theme_for(self.owner)
+            self.buffer.render_theme = theme_for(self.owner)
         elif remaining:
             self.schedule(rebuild=False)
 
@@ -204,14 +187,7 @@ class HistoryRenderer:
                     return
                 if self.pending_history_state is not None:
                     state, self.pending_history_state = self.pending_history_state, None
-                    restored = self.restore_state(state, self.buffer.items)
-                    if restored is not None:
-                        self.buffer.rendered_count = restored
-                        self.buffer.visibility_pending = any(
-                            self.buffer.entry_needs_render(index)
-                            and not self.buffer.trace_entry_hidden(index)
-                            for index in range(restored)
-                        )
+                    self.restore_state(state, self.buffer.items)
                 revision = self.buffer.revision, self.render_revision
                 rebuild = self.buffer.full_render_pending or (
                     self.buffer.rendered_count > 0 and width != self.buffer.render_width
@@ -312,7 +288,7 @@ class HistoryRenderer:
                     delta = self.buffer.entry_line(prefix)
                     self.owner.post_message(self.prefix_rendered(delta, self.buffer.revision))
                 self.buffer.render_width = width
-                self.render_theme = theme_for(self.owner)
+                self.buffer.render_theme = theme_for(self.owner)
                 self.buffer.full_render_pending = False
                 self.buffer.visibility_pending = False
                 for entry in rendered:
@@ -346,7 +322,7 @@ class HistoryRenderer:
         self.reset(self.buffer.items)
         self.write_entries(0, len(self.buffer.items))
         self.buffer.render_width = width
-        self.render_theme = theme_for(self.owner)
+        self.buffer.render_theme = theme_for(self.owner)
         self.buffer.rendered_count = len(self.buffer.items)
 
     def write_entry(
@@ -381,8 +357,16 @@ class HistoryRenderer:
             return False
         resized = self.buffer.patch(rendered, piece_indexes)
         self.owner.virtual_size = Size(self.buffer.widest_line_width, len(self.buffer.lines))
-        self.cache.clear()
-        self.owner.refresh(layout=resized)
+        if resized:
+            self.cache.clear()
+            self.owner.refresh(layout=True)
+        else:
+            start = self.buffer.entry_line(entry_index)
+            end = self.buffer.entry_line(entry_index + 1)
+            for key in list(self.cache.keys()):
+                if start <= key[0] < end:
+                    self.cache.discard(key)
+            self.owner.refresh_lines(start, end - start)
         return True
 
     def render_one(

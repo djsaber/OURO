@@ -249,10 +249,11 @@ class SessionSummary:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class SessionHistoryAnchor:
-    """The first retained canonical message in one history epoch."""
+    """The retained range of canonical messages in one history epoch."""
 
     history_epoch: int
     first_sequence: int
+    last_sequence: int
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

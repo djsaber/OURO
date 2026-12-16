@@ -38,6 +38,26 @@ def detached_history(home, count, *, answer=None):
         return session.meta, rows
 
 
+async def test_return_to_oldest_cached_session_keeps_reading_position(window_client, tmp_path):
+    sessions = [detached_history(tmp_path, 40)[0].session_id for _ in range(4)]
+    app = OuroTuiApp(client=await window_client(tmp_path))
+    async with run_ready_app(app, size=(80, 24)) as pilot:
+        conversation = app.query_one(ConversationView)
+        history = app.query_one(ConversationHistory)
+        await app.workspace.sessions.open_session(sessions[0])
+        await history.wait_until_rendered()
+        await pilot.pause()
+        conversation.scroll_to_user_turn(10)
+        await pilot.pause()
+        position = conversation.scroll_y
+        assert 0 < position < conversation.max_scroll_y
+        for sid in (*sessions[1:], sessions[0]):
+            await app.workspace.sessions.open_session(sid)
+            await history.wait_until_rendered()
+        await pilot.pause()
+        assert conversation.scroll_y == position
+
+
 @pytest.mark.parametrize("long_answer", [False, True])
 async def test_first_history_frame_is_the_latest_window_not_a_replay(
     window_client, tmp_path, monkeypatch, long_answer

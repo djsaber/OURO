@@ -114,7 +114,7 @@ class SessionFlow:
                 self.win.app.notify(warning, severity="warning", markup=False)
             model = prepared.model
             with self.win.app.batch_update():
-                self.history.remember_visible_session_history()
+                self.history.switch_history(None)
                 self.replace_observation(None)
                 session_state.projection = None
                 history.anchor = None
@@ -231,13 +231,31 @@ class SessionFlow:
         )
 
     async def consume_observation(self, subscription: WindowObservation) -> None:
+        session = self.win.state.session
+        previous = subscription.initial_snapshot
+        turn_id = subscription.turn_id
         try:
             async for batch in subscription:
-                if self.win.state.closing or self.win.state.session.observation is not subscription:
+                if self.win.state.closing or session.observation is not subscription:
                     return
-                if batch.snapshot is not None:
-                    revision = self.win.state.session.revision
-                    loaded = await self.win.client.load_observation_snapshot(batch.snapshot)
+                if (snapshot := batch.snapshot) is not None:
+                    revision = session.revision
+                    if (
+                        turn_id is not None
+                        and turn_id == subscription.turn_id
+                        and session.projection is not None
+                        and session.projection.is_queue_update(previous, snapshot)
+                    ):
+                        async with self.win.state.interaction.queue_lock:
+                            if self.win.state.closing or session.observation is not subscription:
+                                return
+                            if not session.read_only:
+                                self.win.app.query_one(QueuedInputPanel).set_inputs(
+                                    snapshot.queued_inputs, waiting=True
+                                )
+                        continue
+                    previous, turn_id = snapshot, subscription.turn_id
+                    loaded = await self.win.client.load_observation_snapshot(snapshot)
                     if not await self.install_session_surface(
                         loaded, subscription=subscription, revision=revision
                     ):
@@ -392,18 +410,13 @@ class SessionFlow:
                 with self.win.app.batch_update():
                     conversation = self.win.app.query_one(ConversationView)
                     visible_session_id = session_state.visible_id
-                    self.history.remember_visible_session_history()
-                    reusable_history = history.sessions.pop(
-                        session.session_id,
-                        None,
-                    )
+                    reusable_history = self.history.switch_history(session.session_id)
                     if (
                         reusable_history is not None
                         and reusable_history.anchor is not None
                         and reusable_history.anchor.history_epoch != session.history_epoch
                     ):
                         reusable_history = None
-                        history.scroll_offsets.pop(session.session_id, None)
                     composer = self.win.app.query_one(Composer)
                     side_switch = bool(sides) and (
                         visible_session_id == return_id
@@ -453,7 +466,7 @@ class SessionFlow:
                     await conversation.load_transcript(
                         transcript,
                         hide_inherited=session.side_source_id is not None,
-                        held_scroll_y=history.scroll_offsets.get(session.session_id),
+                        held_scroll_y=reusable_history.scroll_y if reusable_history else None,
                         reusable_history=reusable_history.state if reusable_history else None,
                         active_tools=projection.activity.tool_calls
                         if visible_session_id == session.session_id
@@ -552,6 +565,8 @@ class SessionFlow:
                 if self.win.state.closing or session_state.tree is not subscription:
                     return
                 nodes = snapshot.nodes
+                if nodes == tuple(session_state.nodes.values()):
+                    continue
                 previous_interactions = {
                     key: node.pending_interactions
                     for key, node in session_state.nodes.items()
@@ -592,6 +607,7 @@ class SessionFlow:
             if projection is None:
                 return
             conversation = self.win.app.query_one(ConversationView)
+            previous_activity = projection.activity.activity
             for event in batch.events:
                 if event.kind == "session_title":
                     if (
@@ -615,7 +631,8 @@ class SessionFlow:
                     )
                 elif event.kind == "tool_call_delta":
                     await conversation.sync_tools(projection.activity.tool_calls)
-            self.win.sync_activity(projection.activity)
+            if projection.activity.activity != previous_activity:
+                self.win.sync_activity(projection.activity)
 
     def restore_projection_activity(
         self,

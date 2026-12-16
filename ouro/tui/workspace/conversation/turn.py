@@ -85,11 +85,9 @@ class AssistantTurn(RangeSelectionOnly, Vertical):
             blocks, tail_reset = self._stream.append(text)
         if tail_reset:
             self._tail_reset_pending = True
+        if not self.tail.display:
             self.tail.display = True
-            self.tail.append(text)
-        else:
-            self.tail.display = True
-            self.tail.append(text)
+        self.tail.append(text)
         return blocks
 
     def commit_frozen_blocks(self) -> None:

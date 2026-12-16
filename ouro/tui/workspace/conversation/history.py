@@ -18,7 +18,6 @@ from ouro.tui.terminal.theme import theme_for
 from ouro.tui.workspace.conversation import renderer
 from ouro.tui.workspace.conversation.buffer import HistoryBuffer
 from ouro.tui.workspace.conversation.history_models import (
-    ConversationHistoryState,
     MessageSource,
     ReasoningLayout,
     ToolActivityRenderer,
@@ -94,12 +93,16 @@ class ConversationHistory(RangeSelectionOnly, ScrollView, can_focus=False):
         collapse_traces: bool = True,
     ) -> None:
         super().__init__(id="conversation-history")
-        self.buffer = HistoryBuffer(
+        buffer = HistoryBuffer(
             reasoning_expanded=reasoning_expanded, collapse_traces=collapse_traces
         )
-        self.renderer = HistoryRenderer(self, self.buffer, render_tool, self.PrefixRendered)
+        self.renderer = HistoryRenderer(self, buffer, render_tool, self.PrefixRendered)
         self._label_hovered = False
         self.display = False
+
+    @property
+    def buffer(self) -> HistoryBuffer:
+        return self.renderer.buffer
 
     @property
     def entries(self) -> tuple[TranscriptEntry, ...]:
@@ -233,10 +236,14 @@ class ConversationHistory(RangeSelectionOnly, ScrollView, can_focus=False):
             return
         self.renderer.hovered_entry = entry_index
         self._label_hovered = label
-        for changed in (previous, entry_index):
-            if changed is not None and self.buffer.items[changed].kind in {"run", "tool"}:
+        for changed in {previous, entry_index}:
+            if changed is None:
+                continue
+            if self.buffer.items[changed].kind in {"run", "tool"}:
                 self.renderer.rerender_entry(changed)
-        self.refresh()
+            else:
+                start = self.buffer.entry_line(changed)
+                self.refresh_lines(start, self.buffer.entry_line(changed + 1) - start)
 
     def replace(self, entries: Iterable[TranscriptEntry]) -> None:
         self.renderer.hovered_entry = None
@@ -247,36 +254,21 @@ class ConversationHistory(RangeSelectionOnly, ScrollView, can_focus=False):
         elif self.buffer.items:
             self.call_after_refresh(self.renderer.render_entries)
 
-    def take_state(self) -> ConversationHistoryState | None:
+    def take_state(self) -> HistoryBuffer | None:
         """Detach the current rendered history for reuse by its owning Session."""
 
         if not self.buffer.items:
             return None
         self._set_hovered_entry(None)
-        state = ConversationHistoryState(
-            entries=self.buffer.items,
-            pieces=self.buffer.pieces,
-            piece_line_starts=self.buffer.piece_line_starts,
-            piece_indexes_by_entry=self.buffer.piece_indexes_by_entry,
-            user_lines=self.buffer.user_lines,
-            lines=self.buffer.lines,
-            last_visible_kind=self.buffer.last_visible_kind,
-            widest_line_width=self.buffer.widest_line_width,
-            render_width=self.buffer.render_width,
-            rendered_count=0 if self.buffer.prefix_pending else self.buffer.rendered_count,
-            reasoning_expanded=self.buffer.reasoning_expanded,
-            reasoning_expanded_by_entry=self.buffer.reasoning_expanded_by_entry,
-            theme=self.renderer.render_theme or theme_for(self),
-            collapse_traces=self.buffer.collapse_traces,
-            trace_collapsed_by_run=self.buffer.trace_collapsed_by_run,
+        state = self.buffer
+        if state.prefix_pending:
+            state.reset(state.items)
+        state.prepared_reasoning.clear()
+        self.renderer.buffer = HistoryBuffer(
+            reasoning_expanded=state.reasoning_expanded,
+            collapse_traces=state.collapse_traces,
         )
-        revision = self.buffer.revision + 1
-        self.buffer = HistoryBuffer(
-            reasoning_expanded=self.buffer.reasoning_expanded,
-            collapse_traces=self.buffer.collapse_traces,
-        )
-        self.buffer.revision = revision
-        self.renderer.buffer = self.buffer
+        self.buffer.revision = state.revision + 1
         self.renderer.pending_history_state = None
         self.renderer.cache.clear()
         self.virtual_size = Size(0, 0)
@@ -287,7 +279,7 @@ class ConversationHistory(RangeSelectionOnly, ScrollView, can_focus=False):
         self,
         entries: Iterable[TranscriptEntry],
         *,
-        reusable_state: ConversationHistoryState | None = None,
+        reusable_state: HistoryBuffer | None = None,
         wait_for_render: bool = True,
     ) -> None:
         """Install canonical entries; the render owner prepares their row geometry."""
@@ -298,23 +290,15 @@ class ConversationHistory(RangeSelectionOnly, ScrollView, can_focus=False):
         self.buffer.visibility_pending = False
         self.renderer.render_failed = False
         self.renderer.hovered_entry = None
-        self.buffer.trace_collapsed_by_run = (
-            dict(reusable_state.trace_collapsed_by_run) if reusable_state is not None else {}
-        )
         materialized = list(entries)
-        rendered = self.renderer.restore_state(reusable_state, materialized)
-        if rendered is None:
+        if not self.renderer.restore_state(reusable_state, materialized):
+            self.buffer.trace_collapsed_by_run = (
+                dict(reusable_state.trace_collapsed_by_run) if reusable_state is not None else {}
+            )
             self.buffer.reasoning_expanded_by_entry.clear()
             self.renderer.reset(materialized)
             if not self.renderer.size_known or self.scrollable_content_region.width <= 0:
                 self.renderer.pending_history_state = reusable_state
-        else:
-            self.buffer.rendered_count = rendered
-        self.buffer.full_render_pending = False
-        self.buffer.visibility_pending = rendered is not None and any(
-            self.buffer.entry_needs_render(index) and not self.buffer.trace_entry_hidden(index)
-            for index in range(self.buffer.rendered_count)
-        )
         if self.buffer.rendered_count < len(self.buffer.items) or self.buffer.visibility_pending:
             self.renderer.schedule(rebuild=False)
         if wait_for_render:

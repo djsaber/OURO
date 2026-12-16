@@ -99,7 +99,9 @@ class ChoiceScreen(MenuPanel):
             key in self._list.filtered and key != self._list.editing for key in active
         ):
             hint = f"{theme_for(self).spinner_frames[self.progress.frame]} {hint}"
-        self.query_one("#choice-hint", Static).update(hint)
+        widget = self.query_one("#choice-hint", Static)
+        if widget.content != hint:
+            widget.update(hint, layout=False)
 
     def _paint_loading(self, keys: set[str | None]) -> None:
         for key in keys:
@@ -237,13 +239,24 @@ class ChoiceScreen(MenuPanel):
             expected_revision is not None and self.page_revision != expected_revision
         ):
             return False
-        self._choices = choices
-        if title is not None:
+        if title is not None and title != self._title:
             self._title = title
-            self.query_one("#choice-title", Static).update(label_text(title, theme=theme_for(self)))
-        self._refresh_options(
-            needle=self.query_one("#choice-filter", Input).value, preferred_value=preferred_value
-        )
+            self.query_one("#choice-title", Static).update(
+                label_text(title, theme=theme_for(self)), layout=False
+            )
+        selected = self._selected_value()
+        if preferred_value is None:
+            preferred_value = selected
+        needle = self.query_one("#choice-filter", Input).value
+        if (
+            self._list.mark is None
+            and preferred_value == selected
+            and needle.strip().casefold() == self._list.needle
+            and choices == self._list.catalog
+        ):
+            return True
+        self._choices = choices
+        self._refresh_options(needle=needle, preferred_value=preferred_value)
         return True
 
     async def refresh_choices(self) -> bool:

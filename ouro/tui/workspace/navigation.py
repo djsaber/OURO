@@ -209,8 +209,9 @@ class SessionNavigationPanel(Static):
         self._refresh_content()
 
     def _select(self, session_id: str | None) -> str | None:
-        self._selected_session_id = session_id
-        self._refresh_content()
+        if self._selected_session_id != session_id:
+            self._selected_session_id = session_id
+            self._refresh_content()
         return session_id
 
     def _set_hovered_session(self, session_id: str | None) -> None:
@@ -283,7 +284,7 @@ class SessionNavigationPanel(Static):
         return theme.text_lowlight
 
     def _refresh_content(self) -> None:
-        self.refresh(layout=True)
+        self.refresh()
 
 
 __all__ = ["SessionNavigationPanel"]

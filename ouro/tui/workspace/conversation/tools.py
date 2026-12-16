@@ -87,6 +87,7 @@ class ToolActivityRow(RangeSelectionOnly, Static):
     def apply_tool(self, tool: RuntimeToolCallActivity) -> None:
         if tool == self._tool:
             return
+        streaming = self._tool.status == tool.status == "streaming"
         self._tool = tool
         self._prepared_text = None
         self.tool_call_id = tool.id
@@ -94,8 +95,9 @@ class ToolActivityRow(RangeSelectionOnly, Static):
         if clickable != self._clickable:
             self._clickable = clickable
             self.set_class(clickable, "clickable")
-        self._sync_timer()
-        self._render_tool()
+        if not streaming:
+            self._sync_timer()
+        self._render_tool(layout=not streaming)
 
     def apply_agent(self, agent: AgentTreeNode) -> None:
         if agent == self._agent:

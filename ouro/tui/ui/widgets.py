@@ -349,7 +349,8 @@ class BrandHeader(Static):
                 self._workspace,
                 width=self.size.width,
                 theme=theme,
-            )
+            ),
+            layout=False,
         )
 
 

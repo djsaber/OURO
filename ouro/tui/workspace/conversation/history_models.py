@@ -141,28 +141,3 @@ class _RenderedEntry:
     reasoning_layout: ReasoningLayout | None = None
     reasoning_expanded: bool = True
     trace_collapsed: bool | None = None
-
-
-@dataclass(slots=True)
-class ConversationHistoryState:
-    """Detached rendered history owned by one Session.
-
-    A state is transferred, not copied, and consumed by the next load of that
-    Session.  Live transcript widgets deliberately stay outside this boundary.
-    """
-
-    entries: list[TranscriptEntry]
-    pieces: list[_Piece]
-    piece_line_starts: list[int]
-    piece_indexes_by_entry: dict[int, list[int]]
-    user_lines: list[int]
-    lines: list[PreparedLine]
-    last_visible_kind: TranscriptEntryKind | None
-    widest_line_width: int
-    render_width: int
-    rendered_count: int
-    reasoning_expanded: bool
-    reasoning_expanded_by_entry: dict[int, bool]
-    theme: TuiTheme
-    collapse_traces: bool
-    trace_collapsed_by_run: dict[str, bool]

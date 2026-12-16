@@ -12,7 +12,7 @@ from rich.segment import Segment
 from rich.style import Style
 from rich.text import Span, Text
 from textual.events import Resize
-from textual.geometry import Size
+from textual.geometry import Region, Size
 from textual.selection import Selection
 from textual.strip import Strip
 from textual.widget import Widget
@@ -326,7 +326,11 @@ class ReasoningLines(RangeSelectionOnly, Widget):
 
     def replace(self, text: str) -> None:
         """Replace the source after an infrequent structural boundary."""
+        if not text and not self._source_parts:
+            return
         self._source_revision += 1
+        self._deferred_render = False
+        self._render_width = 0
         self._source_parts = [text] if text else []
         self._pending_parts = [text] if text else []
         self._lines.clear()
@@ -341,7 +345,8 @@ class ReasoningLines(RangeSelectionOnly, Widget):
         self._render_updates()
 
     def on_resize(self, event: Resize) -> None:
-        self._render_updates()
+        if self._deferred_render or self.content_region.width != self._render_width:
+            self._render_updates()
 
     def get_content_height(self, container: Size, viewport: Size, width: int) -> int:
         if not width:
@@ -393,6 +398,7 @@ class ReasoningLines(RangeSelectionOnly, Widget):
                 self._deferred_render = True
                 self.call_after_refresh(self._render_deferred_updates)
             return
+        self._deferred_render = False
         if self._render_active:
             return
         rebuild = width != self._render_width
@@ -425,6 +431,7 @@ class ReasoningLines(RangeSelectionOnly, Widget):
         rebuild: bool,
         width: int,
     ) -> None:
+        start = 0 if rebuild else len(self._lines)
         previous_height = len(self._lines) + len(self._pending_lines)
         stable, trailing, tail = prepared
         if rebuild:
@@ -433,7 +440,14 @@ class ReasoningLines(RangeSelectionOnly, Widget):
         self._render_width = width
         self._pending_parts[:consumed] = [trailing] if trailing else []
         self._pending_lines = tail
-        self.refresh(layout=rebuild or len(self._lines) + len(tail) != previous_height)
+        height = len(self._lines) + len(tail)
+        if rebuild:
+            self.refresh(layout=True)
+        else:
+            self.refresh(
+                Region(0, start, width, max(previous_height, height) - start),
+                layout=height != previous_height,
+            )
 
     async def _render_pending(self) -> None:
         try:
@@ -466,10 +480,14 @@ class ReasoningLines(RangeSelectionOnly, Widget):
             self._render_idle.set()
 
     async def wait_until_rendered(self) -> None:
+        if self._deferred_render and self.is_mounted:
+            await self.wait_for_refresh()
         await self._render_idle.wait()
 
     async def completed_layout(self) -> ReasoningLayout | None:
         """Transfer completed geometry; an unlaid-out body has nothing to reuse."""
+        if self._deferred_render:
+            return None
         await self.wait_until_rendered()
         width = self.content_region.width
         if self._deferred_render or width <= 0 or self._render_width != width:
@@ -480,8 +498,8 @@ class ReasoningLines(RangeSelectionOnly, Widget):
         return ReasoningLayout(width, theme_for(self), lines)
 
     def _render_deferred_updates(self) -> None:
-        self._deferred_render = False
-        self._render_updates()
+        if self._deferred_render and self.content_region.width > 0:
+            self._render_updates()
 
 
 class AssistantTailLines(ReasoningLines):

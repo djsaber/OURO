@@ -90,11 +90,21 @@ async def test_reader_keeps_delta_payloads_and_bounds_argument_memory():
     text = {"text": "delta"}
     delta = {"index": 0, "arguments_delta": "a" * 10000 + "z"}
     exited = asyncio.Event()
+    resume = asyncio.Event()
 
     async def events():
         yield {"kind": "snapshot", "run_id": "r", "payload": payload}
-        for kind, data in [("text_delta", text), ("text_delta", text), ("tool_call_delta", delta)]:
-            yield {"kind": kind, "run_id": "r", "payload": data}
+        yield {"kind": "text_delta", "run_id": "r", "payload": text}
+        await resume.wait()
+        for part in ("del", "ta"):
+            yield {"kind": "text_delta", "run_id": "r", "payload": {"text": part}}
+        yield {"kind": "tool_call_delta", "run_id": "r", "payload": {"name_delta": "Re"}}
+        yield {"kind": "tool_call_delta", "run_id": "r", "payload": {**delta, "name_delta": "ad"}}
+        yield {
+            "kind": "tool_call_delta",
+            "run_id": "r",
+            "payload": {"index": 1, "name_delta": "Write"},
+        }
         await asyncio.Event().wait()
 
     @asynccontextmanager
@@ -113,7 +123,8 @@ async def test_reader_keeps_delta_payloads_and_bounds_argument_memory():
         reader = await streams.observe("s")
         assert reader.initial_snapshot.runs[0].checkpoint is run["checkpoint"]
         projection = SessionProjection(reader.initial_snapshot)
-        (first,) = (await anext(reader)).events
+        (first,) = (await asyncio.wait_for(anext(reader), 5)).events
+        resume.set()
         assert first.payload is text and projection.apply(first)
         assert not projection.apply(first)
         activity = projection.activity
@@ -122,10 +133,13 @@ async def test_reader_keeps_delta_payloads_and_bounds_argument_memory():
         assert projection.assistant_text == "deltadelta"
         assert projection.apply((await anext(reader)).events[0])
         (tool,) = projection.activity.tool_calls
+        assert tool.name == "Read"
         assert (
             tool.argument_stream_tail
             == delta["arguments_delta"][-RUNTIME_TOOL_ARGUMENT_TAIL_MAX_CHARS:]
         )
+        assert projection.apply((await anext(reader)).events[0])
+        assert [call.name for call in projection.activity.tool_calls] == ["Read", "Write"]
     finally:
         await streams.close()
     assert exited.is_set()

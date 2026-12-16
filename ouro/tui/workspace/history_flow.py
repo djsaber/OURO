@@ -23,7 +23,7 @@ from ouro.tui.workspace.conversation.history import (
     MessageSourceRequested,
     ToolNavigationRequested,
 )
-from ouro.tui.workspace.conversation.history_models import ConversationHistoryState, TranscriptEntry
+from ouro.tui.workspace.conversation.history_models import TranscriptEntry
 from ouro.tui.workspace.conversation.markdown_stream import AssistantMarkdownStream
 from ouro.tui.workspace.conversation.tools import is_terminal_tool
 from ouro.tui.workspace.conversation.transcript import project_transcript_entries
@@ -31,7 +31,7 @@ from ouro.tui.workspace.conversation.view import ConversationView
 from ouro.tui.workspace.navigation import SessionNavigationPanel
 from ouro.tui.workspace.window import CachedSessionHistory, Window
 
-_SESSION_SWITCH_DEBOUNCE_SECONDS = 0.1
+_SESSION_SWITCH_DEBOUNCE_SECONDS = 1 / 30
 
 
 _SESSION_HISTORY_CACHE_SIZE = 3
@@ -50,27 +50,33 @@ class HistoryFlow:
         self.runner = LatestRunner(self.load_earlier_history)
         self.node_runner = LatestRunner(self.switch_session_nodes)
 
-    def remember_session_history(
-        self,
-        session_id: str,
-        state: ConversationHistoryState | None,
-    ) -> None:
-        """Retain recent inactive history without duplicating the active buffer."""
+    def switch_history(self, target: str | None) -> CachedSessionHistory | None:
+        """Take the destination out of the bounded cache before storing the outgoing view."""
+        history = self.win.state.history
+        incoming = history.sessions.pop(target, None) if target is not None else None
+        current = self.win.state.session.visible_id
+        if current is None:
+            return incoming
 
-        self.win.state.history.sessions.pop(session_id, None)
-        if state is None and self.win.state.history.anchor is None:
-            return
-        self.win.state.history.sessions[session_id] = CachedSessionHistory(
+        conversation = self.win.app.query_one(ConversationView)
+        scroll_y = conversation.held_scroll_y()
+        state = conversation.take_history_state()
+        if state is None and history.anchor is None and scroll_y is None:
+            return incoming
+        outgoing = CachedSessionHistory(
             state,
-            self.win.state.history.anchor,
-            self.win.state.history.snapshot_sequence,
-            self.win.state.history.show_harness_messages,
-            frozenset(self.win.state.history.run_ids),
-            self.win.state.history.next_before_seq,
+            history.anchor,
+            history.show_harness_messages,
+            frozenset(history.run_ids),
+            history.next_before_seq,
+            scroll_y,
         )
-        while len(self.win.state.history.sessions) > _SESSION_HISTORY_CACHE_SIZE:
-            removed, _state = self.win.state.history.sessions.popitem(last=False)
-            self.win.state.history.scroll_offsets.pop(removed, None)
+        if target == current:
+            return outgoing
+        history.sessions[current] = outgoing
+        if len(history.sessions) > _SESSION_HISTORY_CACHE_SIZE:
+            history.sessions.popitem(last=False)
+        return incoming
 
     async def prepare_retained_history(
         self, snapshot: SessionObservationSnapshot, revision: int
@@ -85,12 +91,10 @@ class HistoryFlow:
         if self.win.state.session.visible_id == session.session_id:
             entries = self.win.app.query_one(ConversationHistory).entries
             anchor = history.anchor
-            through = history.snapshot_sequence
             harness = history.show_harness_messages
         elif cached is not None:
-            entries = cached.state.entries if cached.state is not None else ()
+            entries = cached.state.items if cached.state is not None else ()
             anchor = cached.anchor
-            through = cached.snapshot_sequence
             harness = cached.show_harness_messages
         else:
             return snapshot, (), None
@@ -102,6 +106,7 @@ class HistoryFlow:
         ):
             return snapshot, (), None
         first_sequence = snapshot.messages[0].seq
+        through = anchor.last_sequence
         before = snapshot.next_before_seq
         if before is not None and first_sequence > through + 1:
             pages = [snapshot.messages]
@@ -142,18 +147,6 @@ class HistoryFlow:
             and (entry.kind != "run" or entry.run_id not in newer_run_ids)
         )
         return snapshot, prefix, anchor
-
-    def remember_visible_session_history(self) -> None:
-        session_id = self.win.state.session.visible_id
-        if session_id is None:
-            return
-        conversation = self.win.app.query_one(ConversationView)
-        held_scroll_y = conversation.held_scroll_y()
-        if held_scroll_y is None:
-            self.win.state.history.scroll_offsets.pop(session_id, None)
-        else:
-            self.win.state.history.scroll_offsets[session_id] = held_scroll_y
-        self.remember_session_history(session_id, conversation.take_history_state())
 
     def navigate_to(self, target: str) -> None:
         """Scroll the conversation to the target identified by the /navigate argument."""
@@ -289,9 +282,7 @@ class HistoryFlow:
             ):
                 return False
             conversation.prepend_transcript(transcript)
-            history.anchor = (
-                _history_anchor(window.history_epoch, window.messages) or history.anchor
-            )
+            history.anchor = _history_anchor(window.history_epoch, window.messages, history.anchor)
             history.next_before_seq = _transcript_before_cursor(
                 window.messages, window.next_before_seq, hide_inherited=hide_inherited
             )
@@ -331,10 +322,9 @@ class HistoryFlow:
         hide_inherited: bool,
     ) -> None:
         history = self.win.state.history
-        history.anchor = retained_anchor or _history_anchor(
-            snapshot.session.history_epoch, snapshot.messages
+        history.anchor = _history_anchor(
+            snapshot.session.history_epoch, snapshot.messages, retained_anchor
         )
-        history.snapshot_sequence = snapshot.messages[-1].seq if snapshot.messages else 0
         history.show_harness_messages = self.win.state.display.preferences.show_harness_messages
         history.next_before_seq = (
             retained_before_cursor
@@ -595,8 +585,14 @@ def _transcript_before_cursor(
 
 
 def _history_anchor(
-    history_epoch: int, messages: tuple[MessageRecord, ...]
+    history_epoch: int, messages: tuple[MessageRecord, ...], retained: SessionHistoryAnchor | None
 ) -> SessionHistoryAnchor | None:
     if not messages or messages[0].seq < 1:
-        return None
-    return SessionHistoryAnchor(history_epoch=history_epoch, first_sequence=messages[0].seq)
+        return retained
+    first, last = messages[0].seq, messages[-1].seq
+    if retained is not None:
+        first = min(first, retained.first_sequence)
+        last = max(last, retained.last_sequence)
+    return SessionHistoryAnchor(
+        history_epoch=history_epoch, first_sequence=first, last_sequence=last
+    )

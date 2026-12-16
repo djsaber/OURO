@@ -227,12 +227,15 @@ class WindowStreams:
                 yield None
 
 
+_STREAM_BATCH_LIMIT = 64
+
+
 class WindowStream:
     def __init__(self, client: EngineClient, sid: str, view: str):
         self.client = client
         self.session_id = sid
         self.view = view
-        self.queue: asyncio.Queue[dict[str, Any] | Exception | None] = asyncio.Queue(1)
+        self.queue: asyncio.Queue[list[dict[str, Any]] | Exception | None] = asyncio.Queue(1)
         self.reader = asyncio.create_task(self._read())
         self.closed = False
 
@@ -241,8 +244,22 @@ class WindowStream:
             async with self.client.stream(
                 self.session_id, view=self.view, reuse_history=self.view == "conversation"
             ) as events:
+                pending: list[dict[str, Any]] = []
                 async for event in events:
-                    await self.queue.put(event)
+                    # The queue owns at most one batch. Never delay a fragment to fill it.
+                    if (
+                        not self.queue.empty()
+                        and len(pending) < _STREAM_BATCH_LIMIT
+                        and event["kind"] in {"text_delta", "reasoning_delta", "tool_call_delta"}
+                        and event["kind"] == pending[0]["kind"]
+                        and event["run_id"] == pending[0]["run_id"]
+                        and event["payload"].get("index", 0)
+                        == pending[0]["payload"].get("index", 0)
+                    ):
+                        pending.append(event)
+                    else:
+                        pending = [event]
+                        await self.queue.put(pending)
         except Exception as exc:
             await self.queue.put(exc)
         else:
@@ -254,12 +271,21 @@ class WindowStream:
             self.reader.cancel()
 
     async def receive(self) -> dict[str, Any]:
-        event = await self.queue.get()
-        if isinstance(event, Exception):
-            raise event
-        if event is None or event["kind"] == "removed":
+        batch = await self.queue.get()
+        if isinstance(batch, Exception):
+            raise batch
+        if batch is None or batch[0]["kind"] == "removed":
             raise StopAsyncIteration
-        return event
+        event = batch[0]
+        if len(batch) == 1:
+            return event
+        if event["kind"] == "tool_call_delta":
+            payload = {
+                key: "".join(part["payload"].get(key) or "" for part in batch)
+                for key in ("id_delta", "name_delta", "arguments_delta")
+            }
+            return {**event, "payload": {**event["payload"], **payload}}
+        return {**event, "payload": {"text": "".join(part["payload"]["text"] for part in batch)}}
 
 
 class WindowTree(WindowStream, AsyncIterator[AgentTreeSnapshot]):
@@ -423,6 +449,23 @@ class SessionProjection:
     @property
     def reasoning_text(self) -> str:
         return self._reasoning.getvalue()
+
+    def is_queue_update(
+        self, previous: SessionObservationSnapshot, current: SessionObservationSnapshot
+    ) -> bool:
+        """Keep the live turn only if the snapshot includes exactly the deltas already seen."""
+        return (
+            self.activity.status == "running"
+            and current.messages is previous.messages
+            and not self.activity.tool_calls
+            and replace(
+                previous,
+                text=self.assistant_text,
+                reasoning=self.reasoning_text,
+                queued_inputs=current.queued_inputs,
+            )
+            == current
+        )
 
     def apply(self, event: EventRecord) -> bool:
         if (

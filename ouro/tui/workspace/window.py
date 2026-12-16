@@ -54,8 +54,8 @@ from ouro.tui.workspace.composer.popup import CommandPopup
 from ouro.tui.workspace.composer.queue import QueuedInputPanel
 from ouro.tui.workspace.composer.skill_picker import SkillPicker
 from ouro.tui.workspace.composer.surface import WelcomePanel
+from ouro.tui.workspace.conversation.buffer import HistoryBuffer
 from ouro.tui.workspace.conversation.history import ConversationHistory
-from ouro.tui.workspace.conversation.history_models import ConversationHistoryState
 from ouro.tui.workspace.conversation.view import ConversationView
 from ouro.tui.workspace.interactions.plan import PlanConfirmationPanel
 from ouro.tui.workspace.interactions.questions import AskUserPanel
@@ -79,12 +79,12 @@ _THOUGHT_DISPLAY_OPTIONS: dict[str, bool] = {"expand": True, "collapse": False}
 
 @dataclass(frozen=True, slots=True)
 class CachedSessionHistory:
-    state: ConversationHistoryState | None
+    state: HistoryBuffer | None
     anchor: SessionHistoryAnchor | None
-    snapshot_sequence: int
     show_harness_messages: bool
     run_ids: frozenset[str]
     next_before_seq: int | None
+    scroll_y: float | None
 
 
 @dataclass(eq=False, repr=False)
@@ -120,7 +120,6 @@ class Window:
 
     def forget_history(self, session_id: str) -> None:
         self.state.history.sessions.pop(session_id, None)
-        self.state.history.scroll_offsets.pop(session_id, None)
 
     def set_title(self, title: str) -> None:
         self.app.query_one(BrandHeader).set_context(session_title=title)

@@ -120,25 +120,25 @@ class ReasoningView(RangeSelectionOnly, Vertical):
     async def append(self, text: str, *, started_at: datetime | None = None) -> None:
         if not text:
             return
-        self.display = True
-        started = self._clock_started_at is None
         if self._clock_started_at is None:
+            self.display = True
             now = datetime.now(UTC)
             self._elapsed_at_start = (
                 max(0.0, (now - started_at).total_seconds()) if started_at is not None else 0.0
             )
             self._clock_started_at = monotonic()
             self._timer = self.set_interval(0.1, self._tick)
-        if started:
             self._render_live_label()
         self._content.append(text)
 
     def finish(self, duration_seconds: float | None = None) -> None:
+        if self._clock_started_at is None and (
+            duration_seconds is None or self._completed_seconds == duration_seconds
+        ):
+            return
         if self.display:
             if duration_seconds is not None:
                 elapsed = duration_seconds
-            elif self._clock_started_at is None and self._completed_seconds is not None:
-                return
             else:
                 elapsed = self._elapsed_seconds()
             self._completed_seconds = elapsed
