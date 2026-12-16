@@ -7,6 +7,7 @@ from dataclasses import replace
 
 from ouro.app.events import tool_activity
 from ouro.app.extensions import HookRunner
+from ouro.kernel.authorization import CallAuthorization
 from ouro.kernel.driver import DriverToolResult
 from ouro.kernel.errors import (
     ConflictError,
@@ -24,7 +25,6 @@ from ouro.kernel.tool import (
     ToolDefinition,
     ToolOutcomeRecord,
     primary_tool_wait,
-    same_json,
 )
 from ouro.kernel.values import JsonObject, now
 
@@ -163,8 +163,7 @@ class ToolBatchExecutor:
         )
         attempt.check_cancelled()
         publication = publish(settlement)
-        self.commit_group(attempt, batch, publication)
-        return DriverToolResult(False, publication.results)
+        return self.commit_group(attempt, batch, publication)
 
     def commit_group(
         self,
@@ -172,8 +171,9 @@ class ToolBatchExecutor:
         batch: ToolBatchView,
         publication: Publication,
         *,
-        calls: tuple[ToolCallRecord, ...] = (),
-    ) -> None:
+        record: bool = False,
+    ) -> DriverToolResult:
+        """Publish a durable batch, optionally recording its final rows in the same commit."""
         facts = publication.checkpoint.copy()
         facts.pop("settling_batch_id", None)
         count = facts.get("tool_count", 0)
@@ -182,8 +182,8 @@ class ToolBatchExecutor:
         self.ledger.commit_tool_batch(
             attempt.session_id,
             committed,
-            calls=calls,
-            outcomes=(),
+            calls=batch.calls if record else (),
+            outcomes=batch.outcomes if record else (),
             complete_batch_id=batch.calls[0].batch_id,
             messages=publication.messages,
             mode_updates=publication.changes,
@@ -193,6 +193,7 @@ class ToolBatchExecutor:
         if publication.messages:
             state["last_message_id"] = publication.messages[-1].message_id
         attempt.activity.set_state(state)
+        return DriverToolResult(False, publication.results)
 
     async def _dispatch(
         self, attempt: RunAttempt, call: ToolCallRecord, answer: JsonObject | None
@@ -204,114 +205,49 @@ class ToolBatchExecutor:
     async def _invoke(
         self, attempt: RunAttempt, call: ToolCallRecord, answer: JsonObject | None
     ) -> None:
-        def reject(code: str, message: str) -> None:
-            self.persist(attempt, (call.failure(code, message),))
-
         definition = attempt.snapshot.tools.get(call.tool_name)
-        interaction = call.interaction or {}
-        if definition is None or interaction.get("unavailable"):
-            reject("unavailable", f"unknown tool: {call.tool_name}")
+        if definition is None or (call.interaction or {}).get("unavailable"):
+            self.persist(attempt, (call.failure("unavailable", f"unknown tool: {call.tool_name}"),))
             return
-        binding = call.binding
-        current = definition.binding
-        legacy = not call.host
-        if legacy:
-            current.pop("resumable", None)
-            current["effect"] = definition.effect
-        if binding is not None and binding != current:
-            reject("binding_changed", "pending tool binding changed")
+        review = CallAuthorization.begin(call, definition, answer)
+        if isinstance(review, ToolCallRecord):
+            self.persist(attempt, (review,))
             return
-        runtime = attempt.snapshot.tool_runtime(call.tool_name) or self.runtime
-        approved = interaction.get("approved") is True
-        if call.status == "waiting_approval":
-            if answer is None or answer.get("approved") is not True:
-                reject(
-                    "approval_declined", str((answer or {}).get("reason") or "approval declined")
-                )
-                return
-            approved = True
-            edited = answer.get("arguments", call.arguments)
-            if not isinstance(edited, dict) or (
-                call.started_at and not same_json(edited, call.arguments)
-            ):
-                reject("invalid_arguments", "invalid or locked tool arguments")
-                return
-            if not same_json(edited, call.arguments):
-                call = self._edit(call, edited)
-            pending = interaction.get("pending_answer")
-            answer = pending if isinstance(pending, dict) else None
 
-        session = self.query.get_session(attempt.session_id)
+        runtime = attempt.snapshot.tool_runtime(call.tool_name) or self.runtime
         gate: JsonObject = {
             "name": call.tool_name,
             "identity": definition.identity,
-            "effect": definition.effect,
-            "arguments": call.arguments,
+            "effect": definition.execution_effect,
+            "arguments": review.call.arguments,
         }
-        approval_required = False
-        async for _, decision in HookRunner().decisions(
+        async for _, hook in HookRunner().decisions(
             attempt.snapshot,
             "before_tool_call",
-            session,
+            self.query.get_session(attempt.session_id),
             gate,
         ):
-            if decision.get("deny") or decision.get("permission") == "deny":
-                reject("hook_denied", str(decision.get("deny") or "permission denied"))
+            if rejected := review.apply_hook(hook):
+                self.persist(attempt, (rejected,))
                 return
-            approval_required |= decision.get("permission") == "approval"
-            arguments = decision.get("arguments")
-            if isinstance(arguments, dict) and not same_json(arguments, call.arguments):
-                if call.started_at:
-                    reject("locked_arguments", "a started call cannot change its arguments")
-                    return
-                gate["arguments"] = arguments
-                approval_required |= approved
-                approved = False
-                call = self._edit(call, arguments)
+            gate["arguments"] = review.call.arguments
         attempt.check_cancelled()
-        if invalid := self.argument_error(definition, call.arguments):
-            reject("invalid_arguments", invalid)
+        if invalid := self.argument_error(definition, review.call.arguments):
+            self.persist(attempt, (review.call.failure("invalid_arguments", invalid),))
             return
+
         session = self.query.get_session(attempt.session_id)
-        permission = runtime.permission(session, call, definition)
-        if permission == "deny":
-            reject("permission_denied", "permission denied")
-            return
-        action = str(
-            call.host.get("action")
-            or (
-                "answer"
-                if call.started_at
-                and not definition.resumable
-                and (call.status == "waiting_user" or answer and answer.get("kind") == "answer")
-                else "resume"
-                if call.started_at
-                else "execute"
-            )
+        decision = review.decide(
+            runtime.permission(session, review.call, definition),
+            unattended=session.meta.interaction_mode == "unattended",
         )
-        interaction = (call.interaction or {}).copy()
-        if legacy or binding is None:
-            interaction["binding"] = definition.binding
-        if (permission == "approval" or approval_required) and not approved:
-            if session.meta.interaction_mode != "unattended":
-                waiting = replace(call, interaction=interaction).wait(
-                    "waiting_approval", action, {"pending_answer": answer}
-                )
-                self.persist(attempt, (waiting,))
-                return
-            approved = True
-            interaction["approval"] = {"resolved_by": "host_policy", "resolver_id": "ouro.afk"}
-        interaction.pop("pending_answer", None)
-        if approved:
-            interaction["approved"] = True
-        call = replace(call, interaction=interaction)
-        if call.wait_id:
-            call = call.with_host(wait_id=None)
-        if not call.host:
-            call = call.with_host()
-        if action == "answer":
+        if isinstance(decision, ToolCallRecord):
+            self.persist(attempt, (decision,))
+            return
+        call, answer = decision.call, decision.answer
+        if decision.action == "answer":
             if answer is None or answer.get("kind") != "answer" or "value" not in answer:
-                reject("input_unavailable", "UserInputUnavailable")
+                self.persist(attempt, (call.failure("input_unavailable", "UserInputUnavailable"),))
                 return
             value = answer["value"]
             text = (
@@ -375,13 +311,6 @@ class ToolBatchExecutor:
                 self._record_return(attempt, running, waiting)
         elif result is not None:
             self._record_return(attempt, running, result)
-
-    @staticmethod
-    def _edit(call: ToolCallRecord, arguments: JsonObject) -> ToolCallRecord:
-        saved = call.with_host(
-            original_arguments=call.host.get("original_arguments", call.arguments)
-        )
-        return replace(saved, arguments=arguments)
 
     def _record_return(
         self,

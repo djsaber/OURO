@@ -1,5 +1,5 @@
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from time import monotonic
 from typing import Any, cast
 
@@ -9,17 +9,35 @@ from ouro.kernel.context import CompactionRecord, ModelRequestHeader, PreparedRe
 from ouro.kernel.errors import ConfigError, ContextBlockedError
 from ouro.kernel.message import MessageRecord, context_frames
 from ouro.kernel.ports.extensions import CapabilitySnapshot, SkillPackage
+from ouro.kernel.ports.provider import ModelProvider
 from ouro.kernel.ports.storage import ContextQueryPort, SessionLedgerPort
+from ouro.kernel.program import RUN_CODE_TOOL_NAME, program_checkpoint
 from ouro.kernel.session import SessionSnapshot
 from ouro.kernel.skill import render_agent_skills_prompt
+from ouro.kernel.submission import Submission
 from ouro.kernel.tool import ToolDefinition
 from ouro.kernel.values import JsonObject, new_id
 
 from .history import RunHistory
 from .inspection import inspect_request, record_input
 from .media import MediaProjection
-from .programmatic import PreparedTurn, ProgramDirectory
+from .programmatic import ProgramDirectory
 from .summary import CompactionSettings, summarize
+
+
+@dataclass(frozen=True, slots=True)
+class PreparedTurn:
+    """Keep the resolved target with the request built for it until dispatch."""
+
+    request: PreparedRequest
+    provider: ModelProvider
+    offered: dict[str, ToolDefinition]
+
+    def submission_checkpoint(self, plan: Submission) -> JsonObject:
+        if self.offered and len(plan.calls) == 1 and plan.calls[0].tool_name == RUN_CODE_TOOL_NAME:
+            activations = cast(list[str], self.request.header.context["mode_activations"])
+            return program_checkpoint(plan, self.offered, tuple(activations))
+        return plan.checkpoint()
 
 
 class ContextBuilder:
@@ -110,6 +128,14 @@ class ContextBuilder:
             run = self.query.get_run(session_id, session.state.active_run_id)
             self.ledger.commit_turn_step(session_id, run, messages=tuple(projected))
             messages += tuple(projected)
+        route = session.meta.model_route or "default"
+        provider = snapshot.get_provider(route)(
+            {
+                "model_route": route,
+                "workspace": session.meta.workspace,
+                "reasoning": session.meta.reasoning,
+            }
+        )
         boundary = session.state.media_elided_through_seq
         if any(m.meta.get("upload_blocks") for m in messages):
             messages = tuple(project_uploads(self.media.resources, session_id, m) for m in messages)
@@ -117,12 +143,12 @@ class ContextBuilder:
             frames = context_frames(messages)
         if any(isinstance(m.content, list) for m in messages):
             frames, boundary = self.media.prepare(
-                session_id, session.meta.model_route or "default", frames, boundary
+                session_id, getattr(provider, "input_modalities", frozenset()), frames, boundary
             )
 
         header = ModelRequestHeader(
             new_id("ctx"),
-            session.meta.model_route or "default",
+            route,
             {
                 "session_id": session_id,
                 "epoch": session.state.history_epoch,
@@ -150,8 +176,7 @@ class ContextBuilder:
             header, prefix, frames, visible, restrict_tools=tools is not None
         )
         settings = self.compaction()
-        model = snapshot.get_provider(header.model_route)({"model_route": header.model_route})
-        budget = getattr(model, "context_budget", None)
+        budget = getattr(provider, "context_budget", None)
         prepared, fixed, sizes = record_input(prepared, messages, budget, run_history=history)
         if offered and budget and fixed > budget.input_tokens:
             raise ContextBlockedError("PTC directory exceeds the fixed model input budget")
@@ -247,4 +272,4 @@ class ContextBuilder:
             total = fixed + sum(sizes)
         if budget and total > budget.input_tokens:
             raise ContextBlockedError("Context exceeds the model input budget")
-        return PreparedTurn(prepared, offered)
+        return PreparedTurn(prepared, provider, offered)

@@ -89,7 +89,7 @@ class DriverContext:
         self._require_closed()
         self.response = None
         return await self.pipeline.execute_tool_batch(
-            self.attempt, calls, checkpoint, programmatic=True
+            self.attempt, calls, checkpoint, source="driver"
         )
 
     async def may_finish(self, response_id: str) -> bool:
@@ -412,7 +412,7 @@ class RunEngine:
                 if batch or phase in {"tools", "model_tools"}:
                     driver_state = "turn" if phase == "model_tools" else checkpoint.get("driver")
                     result = await self.pipeline.execute_tool_batch(
-                        attempt, (), driver_state, answers=answers, recovering=True
+                        attempt, (), driver_state, answers=answers, source="recovery"
                     )
                     if result.suspended:
                         return attempt.run

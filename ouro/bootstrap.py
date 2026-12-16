@@ -4,7 +4,7 @@ import hashlib
 import json
 import secrets
 from collections.abc import AsyncGenerator, Mapping
-from contextlib import AsyncExitStack, ExitStack, asynccontextmanager, closing
+from contextlib import AsyncExitStack, ExitStack, asynccontextmanager
 from dataclasses import asdict, dataclass, replace
 from functools import partial
 from pathlib import Path
@@ -355,11 +355,6 @@ def build_engine(
             link = delegation.authority(session)
             return link.budget if link else settings.resolver.snapshot().run_budget
 
-        def modalities(route: str) -> frozenset[str]:
-            with closing(host.snapshot()) as snapshot:
-                provider = snapshot.get_provider(route)({"model_route": route})
-                return getattr(provider, "input_modalities", frozenset())
-
         def compaction_settings() -> CompactionSettings:
             config = settings.resolver.snapshot().compaction
             selection = config.model
@@ -383,7 +378,7 @@ def build_engine(
             store.ledger,
             store.context_query,
             system_prompt,
-            MediaProjection(store.resources, modalities),
+            MediaProjection(store.resources),
             compaction=compaction_settings,
             available=delegation.available,
             workspace_skills=skills,

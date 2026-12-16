@@ -58,7 +58,7 @@ return {"value": {"checked": len(names) - len(failed), "hits": hits,
 
 The effective decision is `auto`, `approval`, or `deny`. With `permission_control=tool`, the definition controls the decision. For host-controlled tools, an explicit tool setting overrides the default. A configured denial blocks the call. Otherwise the session selects a mode or uses `inherit` to keep the configured decision. Additional constraints can only narrow access.
 
-An approval applies to the matching call and attempt. Changed arguments must pass validation again. Unattended operation can resolve eligible approvals automatically. It cannot bypass a denial or supply a fabricated human answer.
+An approval applies to the matching call, attempt and approved arguments. If a hook changes those arguments after approval, the final arguments must pass validation and receive fresh approval. Once execution starts the arguments are locked. A pending user answer survives an intervening approval wait. Unattended operation can resolve eligible approvals automatically. It cannot bypass a denial or supply a fabricated human answer.
 
 ## Batches and waiting
 

@@ -230,6 +230,7 @@ async def test_manager_owns_connection_discovery_invocation_and_cleanup() -> Non
     assert definition.display_name == "Filesystem: Read"
     assert definition.permission_mode == "approval"
     assert definition.effect == "read_only"
+    assert definition.execution_effect == definition.binding["effect"] == "unknown"
     assert definition.metadata["effect_source"] == "mcp_annotation"
     assert definition.metadata["mcp_server_id"] == "fs"
     assert definition.metadata["mcp_tool_name"] == "read"
@@ -364,6 +365,7 @@ async def test_mcp_effect_normalization_prefers_user_override_and_keeps_unknown(
     assert registry.get("fs__write").definition.effect == "state_changing"
     assert registry.get("fs__write").definition.metadata["effect_source"] == "mcp_annotation"
     assert registry.get("fs__mystery").definition.effect == "read_only"
+    assert registry.get("fs__mystery").definition.execution_effect == "read_only"
     assert registry.get("fs__mystery").definition.metadata["effect_source"] == "user_override"
     await manager.close()
 

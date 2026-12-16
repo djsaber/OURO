@@ -3,8 +3,7 @@ from dataclasses import replace
 from functools import partial
 from typing import Literal, cast
 
-from ouro.app.context import ContextBuilder
-from ouro.app.context.programmatic import PreparedTurn
+from ouro.app.context import ContextBuilder, PreparedTurn
 from ouro.app.events import tool_activity
 from ouro.app.extensions import HookRunner, SessionMode
 from ouro.app.sessions.attachments import InputFiles
@@ -13,11 +12,11 @@ from ouro.kernel.driver import DriverFinished, DriverResponse, DriverToolResult,
 from ouro.kernel.errors import ConfigError, ConflictError
 from ouro.kernel.message import MessageRecord
 from ouro.kernel.model_completion import model_completion_failure
+from ouro.kernel.ports.provider import model_identity
 from ouro.kernel.ports.storage import SessionLedgerPort, SessionQueryPort
-from ouro.kernel.program import RUN_CODE_TOOL_NAME, program_checkpoint
 from ouro.kernel.run import TOOL_EXECUTION_FAILED, RunRecord
 from ouro.kernel.session import ModeMutation, QueuedInput, select_input_batch
-from ouro.kernel.submission import Submission, model_calls
+from ouro.kernel.submission import Submission, clear_submission, model_calls
 from ouro.kernel.tool import ToolBatchView, ToolCallRecord, ToolOutcomeRecord, parse_tool_arguments
 from ouro.kernel.values import Json, JsonObject, now
 
@@ -26,6 +25,8 @@ from .limits import BudgetExhausted, RunLimits
 from .programmatic import ProgramExecution, Programs
 from .settlement import Publication, Settlement, publish_receipts
 from .tools import ToolBatchExecutor
+
+type BatchSource = Literal["model", "driver", "recovery"]
 
 
 class ToolExecutionFailed(Exception):
@@ -95,21 +96,12 @@ class TurnPipeline:
         header = prepared.header
         session_id = attempt.session_id
         meta = self.query.get_session(session_id).meta
-        provider = attempt.snapshot.get_provider(header.model_route)(
-            {
-                "model_route": header.model_route,
-                "workspace": meta.workspace,
-                "reasoning": meta.reasoning,
-            }
-        )
+        provider = turn.provider
         stream = attempt.activity.stream
         stream.reset(header.request_id, header.created_at)
         attempt.activity.set_state({"request_id": header.request_id})
-        identity = getattr(provider, "model_identity", {})
-        model_identity: JsonObject = {
-            k: v for k, v in identity.items() if k in {"model_id", "endpoint_id", "provider_id"}
-        }
-        response_meta: JsonObject = model_identity | {"started_at": header.created_at.isoformat()}
+        selected = model_identity(getattr(provider, "model_identity", {}))
+        response_meta: JsonObject = {"started_at": header.created_at.isoformat()}
         parts = stream.tool_parts
         continuation = None
         done = False
@@ -118,7 +110,7 @@ class TurnPipeline:
             attempt.run,
             checkpoint=attempt.next_checkpoint()
             | {
-                **model_identity,
+                **selected,
                 "phase": "request",
                 "mode_activations": header.context["mode_activations"],
                 "rounds": attempt.rounds,
@@ -165,19 +157,15 @@ class TurnPipeline:
                             )
                         raise RuntimeError(chunk.text or "provider stream failed")
                     elif chunk.kind == "done":
-                        response_meta.update(
-                            provider_id=detail.get("provider"),
-                            endpoint_id=detail.get("endpoint"),
-                            model_id=detail.get("model"),
+                        resolved = model_identity(selected, detail)
+                        response_meta.update(resolved)
+                        attempt.run = replace(
+                            attempt.run,
+                            checkpoint=(attempt.run.checkpoint or {}) | resolved,
                         )
-                        if isinstance(model_id := detail.get("model"), str):
-                            attempt.run = replace(
-                                attempt.run,
-                                checkpoint=(attempt.run.checkpoint or {})
-                                | {"model_id": model_id, "endpoint_id": detail.get("endpoint")},
-                            )
                         header = replace(
-                            header, usage=chunk.usage_entry(header, meta, attempt.run, "agent")
+                            header,
+                            usage=chunk.usage_entry(header, meta, attempt.run, "agent", resolved),
                         )
                         failure = model_completion_failure(
                             str(detail.get("finish_reason", "unknown")),
@@ -290,14 +278,7 @@ class TurnPipeline:
                 self.tools.concurrency,
                 message=msg,
             )
-            if turn.offered and len(calls) == 1 and calls[0].tool_name == RUN_CODE_TOOL_NAME:
-                submission = program_checkpoint(
-                    plan,
-                    turn.offered,
-                    tuple(cast(list[str], header.context["mode_activations"])),
-                )
-            else:
-                submission = plan.checkpoint()
+            submission = turn.submission_checkpoint(plan)
             calls = plan.calls
             for block, call in zip(blocks[-len(calls) :], calls, strict=True):
                 block["batch_id"] = call.batch_id
@@ -349,11 +330,10 @@ class TurnPipeline:
         checkpoint: Json,
         *,
         answers: dict[str, JsonObject] | None = None,
-        programmatic: bool = False,
-        recovering: bool = False,
+        source: BatchSource = "model",
     ) -> DriverToolResult:
         try:
-            return await self._groups(attempt, calls, checkpoint, answers, programmatic, recovering)
+            return await self._groups(attempt, calls, checkpoint, answers, source)
         except BudgetExhausted, ConfigError:
             raise
         except Exception as exc:
@@ -365,13 +345,12 @@ class TurnPipeline:
         calls: tuple[ToolCallRecord, ...],
         driver: Json,
         answers: dict[str, JsonObject] | None,
-        programmatic: bool,
-        recovering: bool,
+        source: BatchSource,
     ) -> DriverToolResult:
         sid, rid = attempt.session_id, attempt.run.run_id
         active = self.query.get_active_tool_batch(sid, rid)
         facts = attempt.run.checkpoint or {}
-        if programmatic:
+        if source == "driver":
             if not calls:
                 return DriverToolResult(False)
             session = self.query.get_session(sid)
@@ -384,7 +363,7 @@ class TurnPipeline:
                 activations=[m.activation_id for m in session.modes.modes]
             )
         elif facts.get("tool_protocol") == 2:
-            if recovering or "program" in facts:
+            if source == "recovery":
                 message = self.response_message(attempt) if facts["producer"] == "model" else None
                 plan = Submission.restore(facts, message)
             else:
@@ -403,7 +382,7 @@ class TurnPipeline:
             plan = Submission(
                 calls[0].batch_id, calls[0].batch_id, str(facts.get("producer", "model")), calls
             )
-        if facts.get("phase") != "tools" or programmatic:
+        if facts.get("phase") != "tools" or source == "driver":
             pending = replace(attempt.run, checkpoint=facts | {"phase": "tools", "driver": driver})
             self.ledger.commit_turn_step(sid, pending, messages=())
             attempt.run = pending
@@ -411,7 +390,13 @@ class TurnPipeline:
             if self.programs is None or attempt.run.driver_id != "default":
                 raise ConflictError("program runtime unavailable for this run")
             return await ProgramExecution(
-                attempt, plan, self.tools, self.limits, self.programs.runtime
+                attempt,
+                plan,
+                self.tools,
+                self.limits,
+                self.programs.runtime,
+                self.query,
+                self.tools.history,
             ).execute(active, answers)
         start = int(cast(int, facts.get("next_index", 0)))
         results: list[ToolOutcomeRecord] = []
@@ -448,26 +433,21 @@ class TurnPipeline:
         end: int,
         settlement: Settlement,
     ) -> Publication:
-        facts = (attempt.run.checkpoint or {}).copy()
-        skipped: tuple[ToolCallRecord, ...] = ()
+        skipped = None
         if settlement.stop and end < len(plan.calls):
             reason = (
                 "settlement was interrupted"
                 if settlement.interrupted
                 else "a previous tool outcome is unknown"
             )
-            facts["skipped"] = f"Tool not executed because {reason}."
-            skipped = self._skipped(plan, end, str(facts["skipped"]))
-        if facts.get("tool_protocol") == 2:
-            facts["next_index"] = end
-        if end == len(plan.calls) or skipped:
-            facts["phase"] = "after_tools"
+            skipped = f"Tool not executed because {reason}."
+        facts = plan.advance(attempt.run.checkpoint or {}, end, skipped=skipped)
         publication = publish_receipts(
             settlement,
             plan.turn_id,
             attempt.run.driver_id if plan.producer == "driver" else None,
             facts,
-            ToolBatchView(skipped, ()),
+            ToolBatchView(plan.skipped_calls(facts), ()),
         )
         if facts.get("tool_protocol") != 2:
             facts["results"] = [
@@ -482,12 +462,6 @@ class TurnPipeline:
             ]
         return publication
 
-    @staticmethod
-    def _skipped(plan: Submission, end: int, reason: str) -> tuple[ToolCallRecord, ...]:
-        return tuple(
-            replace(c.with_host(diagnostic=reason), status="aborted") for c in plan.calls[end:]
-        )
-
     def committed_results(self, attempt: RunAttempt) -> tuple[ToolOutcomeRecord, ...]:
         facts = attempt.run.checkpoint or {}
         if facts.get("tool_protocol") == 2:
@@ -496,7 +470,7 @@ class TurnPipeline:
             end = cast(int, facts["next_index"])
             results = self.tools.committed(attempt, plan.identity, plan.calls[:end])
             if "skipped" in facts:
-                suffix = self._skipped(plan, end, str(facts["skipped"]))
+                suffix = plan.skipped_calls(facts)
                 results += ToolBatchView(suffix, ()).results()
             if len(results) != len(plan.calls):
                 raise ConflictError("incomplete tool history")
@@ -615,17 +589,7 @@ class TurnPipeline:
             attempt.check_cancelled()
         checkpoint = completed.checkpoint or {}
         if checkpoint and completed.status == "completed":
-            checkpoint = checkpoint.copy()
-            for key in (
-                "results",
-                "submission",
-                "tool_protocol",
-                "next_index",
-                "skipped",
-                "program",
-            ):
-                checkpoint.pop(key, None)
-            completed = replace(completed, checkpoint=checkpoint)
+            completed = replace(completed, checkpoint=clear_submission(checkpoint))
         self.ledger.finish_run(
             attempt.session_id,
             completed,

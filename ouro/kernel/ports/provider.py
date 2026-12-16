@@ -19,6 +19,15 @@ class ProviderUsage:
     billing_mode: Literal["unknown", "usage_based", "subscription"] = "unknown"
 
 
+def model_identity(declared: JsonObject, detail: JsonObject | None = None) -> JsonObject:
+    """Scope identity to this request. A completion may report only some fields."""
+    reported = detail or {}
+    return {
+        f"{field}_id": reported.get(field, declared.get(f"{field}_id"))
+        for field in ("provider", "endpoint", "model")
+    }
+
+
 @dataclass(frozen=True, slots=True)
 class StreamChunk:
     kind: Literal[
@@ -40,15 +49,15 @@ class StreamChunk:
         meta: SessionMeta,
         run: RunRecord,
         purpose: Literal["agent", "compaction"],
+        identity: JsonObject,
     ) -> UsageEntry | None:
         if self.usage is None:
             return None
-        detail = self.detail or {}
-        endpoint = detail.get("endpoint")
+        endpoint = identity["endpoint_id"]
         return UsageEntry(
             header.request_id,
-            str(detail.get("provider") or header.model_route),
-            str(detail.get("model") or header.model_route),
+            str(identity["provider_id"] or header.model_route),
+            str(identity["model_id"] or header.model_route),
             self.usage.input_tokens,
             self.usage.output_tokens,
             meta.session_id,

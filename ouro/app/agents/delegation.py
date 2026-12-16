@@ -280,17 +280,11 @@ class Agents:
         ):
             raise ConflictError("selected agent tools are unavailable")
         grants: tuple[JsonObject, ...] = tuple(
-            {
-                "name": d.name,
-                "source": d.source,
-                "identity": d.identity or d.name,
-                "effect": d.effect,
-                "permission": grant,
-            }
+            DelegatedAuthority.tool_identity(d) | {"permission": grant}
             for d in catalog.values()
             if d.name not in AGENT_CONTROL_TOOL_NAMES
             and (allowed is None or isinstance(allowed, list) and d.name in allowed)
-            and policy.allows_tool(d.effect, d.source)
+            and policy.allows_tool(d)
             and (grant := self.permission(session, d)) != "deny"
         )
         parent = self.query.get_run(session.meta.session_id, run_id)

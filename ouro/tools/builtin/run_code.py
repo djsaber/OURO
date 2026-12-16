@@ -15,7 +15,10 @@ def builtin_run_code_definition() -> ToolDefinition:
         name=RUN_CODE_TOOL_NAME,
         identity=f"ouro.host/tools/{RUN_CODE_TOOL_NAME}",
         description=(
-            "Submit a restricted Python function body. Use call(name, arguments) sequentially "
+            "Submit a restricted Python function body. You can use early returns, loops, "
+            "containers, local functions, lambdas, iterators and selected libraries including "
+            "json, math and re. No persistent state, concurrency, direct I/O, clock, sleep or "
+            "randomness. Use call(name, arguments) sequentially "
             'with a JSON object. Check is_error. Return {"value": ...} with optional "resources". '
             "Tools can wait for input. Committed actions survive later errors."
         ),

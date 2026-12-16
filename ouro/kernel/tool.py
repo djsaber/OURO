@@ -79,6 +79,13 @@ class ToolCallRecord:
             return {k: v for k, v in binding.items() if k != "batch_behavior"}
         return binding
 
+    def edited(self, arguments: JsonObject) -> ToolCallRecord:
+        """Replay compares the original request even after multiple edits."""
+        call = self.with_host(
+            original_arguments=self.host.get("original_arguments", self.arguments)
+        )
+        return replace(call, arguments=arguments)
+
     def wait(self, status: CallStatus, action: str, data: JsonObject) -> ToolCallRecord:
         wait_id = None if status == "waiting_child" else new_id("wait")
         call = self.with_host(wait_id=wait_id, action=action)
@@ -210,10 +217,15 @@ class ToolDefinition:
             raise ValueError("tool-controlled permission must be auto or deny")
 
     @property
+    def execution_effect(self) -> ToolEffect:
+        """Effect trusted for authorization and recovery. Discovery may show a weaker hint."""
+        return self.effect
+
+    @property
     def binding(self) -> JsonObject:
         return {
             "identity": self.identity or self.name,
-            "effect": self.effect,
+            "effect": self.execution_effect,
             "source": self.source,
             **({"resumable": True} if self.resumable else {}),
         }

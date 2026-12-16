@@ -1,7 +1,7 @@
 """Select complete historical frames before reading retained resource bytes."""
 
 import base64
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from dataclasses import replace
 
 from ouro.kernel.errors import MediaCapacityError
@@ -32,18 +32,19 @@ class MediaProjection:
     def __init__(
         self,
         resources: ResourceStorePort,
-        modalities: Callable[[str], frozenset[str]],
         capacity: int = 20 * 1024 * 1024,
     ) -> None:
         self.resources = resources
-        self.modalities = modalities
         self.capacity = capacity
 
     def prepare(
-        self, session_id: str, route: str, frames: tuple[AtomicFrame, ...], boundary: int
+        self,
+        session_id: str,
+        allowed: frozenset[str],
+        frames: tuple[AtomicFrame, ...],
+        boundary: int,
     ) -> tuple[tuple[AtomicFrame, ...], int]:
         inventory: dict[str, ResourceRef] | None = None
-        allowed: frozenset[str] | None = None
         sizes = []
         omissions: dict[int, str] = {}
         refs = {}
@@ -80,8 +81,6 @@ class MediaProjection:
                     has_media = True
                     if message.seq <= boundary:
                         continue
-                    if allowed is None:
-                        allowed = self.modalities(route)
                     if kind not in allowed:
                         omissions[id(block)] = f"The selected model does not accept {kind} input."
                         continue

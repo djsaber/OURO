@@ -101,8 +101,10 @@ class SpawnPolicy:
     def allows_model(self, model: str | None) -> bool:
         return model is None or any(fnmatchcase(model, p) for p in self.allowed_model_patterns)
 
-    def allows_tool(self, effect: str, source: str) -> bool:
-        return (self.allow_write or effect == "read_only") and (self.allow_mcp or source != "mcp")
+    def allows_tool(self, tool: ToolDefinition) -> bool:
+        return (self.allow_write or tool.execution_effect == "read_only") and (
+            self.allow_mcp or tool.source != "mcp"
+        )
 
     def permits(self, agent: str, model: str, mode: str) -> bool:
         return (
@@ -132,17 +134,21 @@ class DelegatedAuthority:
     constraints: JsonObject = field(default_factory=dict)
 
     @staticmethod
-    def matches(grant: JsonObject, tool: ToolDefinition) -> bool:
-        return (
-            grant["name"] == tool.name
-            and grant["identity"] == (tool.identity or tool.name)
-            and grant["effect"] == tool.effect
-            and grant.get("source") == tool.source
-        )
+    def tool_identity(tool: ToolDefinition) -> JsonObject:
+        return {
+            "name": tool.name,
+            "identity": tool.identity or tool.name,
+            "source": tool.source,
+            "effect": tool.execution_effect,
+        }
+
+    @classmethod
+    def matches(cls, grant: JsonObject, tool: ToolDefinition) -> bool:
+        return all(grant.get(k) == v for k, v in cls.tool_identity(tool).items())
 
     def permission(self, tool: ToolDefinition) -> Literal["auto", "approval", "deny"]:
         for grant in self.effective_tools:
-            if self.matches(grant, tool):
+            if grant.get("name") == tool.name and self.matches(grant, tool):
                 if grant["permission"] == "auto":
                     return "auto"
                 if grant["permission"] == "approval":

@@ -6,15 +6,12 @@ from dataclasses import dataclass
 from typing import Any
 
 from ouro.kernel import program as ptc
-from ouro.kernel.context import PreparedRequest
 from ouro.kernel.errors import ConfigError
 from ouro.kernel.tool import ToolDefinition, use_ptc
 
 _GUIDE = (
     """<programmatic_tools>
-Use RunCode alone. Monty supports early return, loops, containers, local functions, lambda,
-iterators and a subset of Python libraries including json, math and re. Use deterministic
-iteration and JSON data. No persistent state, concurrency, direct I/O, clock, sleep or randomness.
+Use RunCode alone. Use deterministic iteration and JSON data.
 Only call(name, args) reaches tools. Use exact names and keys. Approval may pause execution.
 A result has content (text), structured (object unless specified), is_error, output_truncated and
 resources (ref, type, media_type). Business errors are data. Host denials and faults stop execution.
@@ -49,7 +46,7 @@ def _row(tool: ToolDefinition) -> str:
     data: dict[str, Any] = {
         "name": tool.name,
         "purpose": _brief(tool.description),
-        "effect": tool.effect,
+        "effect": tool.execution_effect,
         "permission": tool.permission_mode,
         "arguments": _schema(tool.parameters_schema),
         "structured": _schema(tool.result_schema) or "unknown",
@@ -61,12 +58,6 @@ def _row(tool: ToolDefinition) -> str:
     return json.dumps(data, ensure_ascii=False, separators=(",", ":")).translate(
         {60: r"\u003c", 62: r"\u003e", 38: r"\u0026"}
     )
-
-
-@dataclass(frozen=True, slots=True)
-class PreparedTurn:
-    request: PreparedRequest
-    offered: dict[str, ToolDefinition]
 
 
 @dataclass(frozen=True, slots=True)

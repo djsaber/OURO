@@ -50,16 +50,12 @@ def program_checkpoint(
     parent = _single_parent(plan)
     if RUN_CODE_TOOL_NAME in offered:
         raise ConflictError("RunCode conflicts with a registered tool")
-    return plan.checkpoint() | {
-        "program": {
-            "parent_call_id": parent.tool_call_id,
-            "bindings": {name: d.binding for name, d in offered.items()},
-            "contract": CONTRACT,
-            "settled_step": 0,
-            "exchange_bytes": 0,
-            "mode_activations": list(activations),
-        }
-    }
+    progress = ProgramProgress(
+        parent,
+        {name: d.binding for name, d in offered.items()},
+        activations,
+    )
+    return plan.checkpoint() | {"program": progress.checkpoint()}
 
 
 def _single_parent(plan: Submission) -> ToolCallRecord:
@@ -71,14 +67,7 @@ def _single_parent(plan: Submission) -> ToolCallRecord:
         or not plan.calls[0].binding
     ):
         raise ConflictError("RunCode requires a single admitted model request")
-    return plan.calls[0]
-
-
-def program_parent(plan: Submission, progress: JsonObject) -> ToolCallRecord:
-    parent = _single_parent(plan)
-    if parent.tool_call_id != progress["parent_call_id"]:
-        raise ConflictError("program checkpoint belongs to another request")
-    return parent.with_host(program_parent=True)
+    return plan.calls[0].with_host(program_parent=True)
 
 
 def program_source(parent: ToolCallRecord) -> str:
@@ -125,30 +114,210 @@ def match_request(step: int, event: object, call: ToolCallRecord) -> None:
         raise ProgramError("trace_changed", f"Program request diverged at step {step}.")
 
 
-def new_step(
-    parent: ToolCallRecord,
-    progress: JsonObject,
-    request: ToolRequest,
-    definition: ToolDefinition | None,
-) -> ToolCallRecord:
-    name = request.name
-    bindings = cast(JsonObject, progress["bindings"])
-    if name not in bindings or name == RUN_CODE_TOOL_NAME:
-        raise ProgramError("not_admitted", "Requested tool was not offered to this program.")
-    number = cast(int, progress["settled_step"]) + 1
-    return ToolCallRecord(
-        new_id("batch"),
-        new_id("call"),
-        number - 1,
-        name,
-        request.arguments,
-        interaction={"binding": bindings[name], "mode_activations": progress["mode_activations"]},
-    ).with_host(
-        submission_id=parent.host["submission_id"],
-        parent_call_id=parent.tool_call_id,
-        step=number,
-        exclusive=definition is not None and definition.batch_behavior == "exclusive",
-    )
+@dataclass(frozen=True, slots=True)
+class ProgramProgress:
+    """The admitted parent and durable state between interpreter events."""
+
+    parent: ToolCallRecord
+    bindings: JsonObject
+    activations: tuple[str, ...]
+    contract: str = CONTRACT
+    settled_step: int = 0
+    exchange_bytes: int = 0
+    decision: str | None = None
+    stop: ProgramError | None = None
+
+    @classmethod
+    def restore(cls, plan: Submission, facts: JsonObject) -> ProgramProgress:
+        parent = _single_parent(plan)
+        data = cast(JsonObject, facts["program"])
+        if parent.tool_call_id != data["parent_call_id"]:
+            raise ConflictError("program checkpoint belongs to another request")
+        count, used = data["settled_step"], data["exchange_bytes"]
+        if (
+            not isinstance(data["contract"], str)
+            or not data["contract"]
+            or type(count) is not int
+            or not 0 <= count <= LIMITS.steps
+            or type(used) is not int
+            or not 0 <= used <= EXCHANGE_BYTES
+        ):
+            raise ValueError("invalid program checkpoint")
+        modes = data["mode_activations"]
+        if not isinstance(modes, list) or not all(isinstance(a, str) for a in modes):
+            raise ValueError("invalid program mode activations")
+        bindings = data["bindings"]
+        if not isinstance(bindings, dict) or RUN_CODE_TOOL_NAME in bindings or not all(bindings):
+            raise ValueError("invalid program bindings")
+        decision = data.get("decision")
+        if decision is not None and (not isinstance(decision, str) or not 0 < len(decision) <= 768):
+            raise ValueError("invalid committed decision")
+        stop = data.get("stop")
+        if stop is not None and (
+            not isinstance(stop, dict)
+            or not all(
+                isinstance(value := stop[k], str) and 0 < len(value) <= 900
+                for k in ("code", "message")
+            )
+        ):
+            raise ValueError("invalid stopped program")
+
+        return cls(
+            parent,
+            bindings,
+            tuple(cast(list[str], modes)),
+            data["contract"],
+            count,
+            used,
+            decision,
+            ProgramError(str(stop["code"]), str(stop["message"])) if stop else None,
+        )
+
+    def checkpoint(self) -> JsonObject:
+        data: JsonObject = {
+            "parent_call_id": self.parent.tool_call_id,
+            "bindings": self.bindings,
+            "contract": self.contract,
+            "settled_step": self.settled_step,
+            "exchange_bytes": self.exchange_bytes,
+            "mode_activations": list(self.activations),
+        }
+        if self.decision:
+            data["decision"] = self.decision
+        if self.stop:
+            data["stop"] = self.stop.checkpoint()
+        return data
+
+    def check_step(self, call: ToolCallRecord, step: int) -> None:
+        host = call.host
+        if (
+            call.batch_id == self.parent.batch_id
+            or call.seq != step - 1
+            or call.attempt != 1
+            or host.get("submission_id") != self.parent.host["submission_id"]
+            or host.get("parent_call_id") != self.parent.tool_call_id
+            or type(host.get("step")) is not int
+            or host["step"] != step
+            or type(host.get("exclusive")) is not bool
+            or "program_parent" in host
+            or not isinstance(host.get("original_arguments", call.arguments), dict)
+            or not isinstance(call.arguments, dict)
+            or call.tool_name not in self.bindings
+            or call.binding != self.bindings[call.tool_name]
+        ):
+            raise ValueError("invalid program step")
+
+    def validate_history(
+        self, facts: JsonObject, calls: list[ToolCallRecord], active: str | None
+    ) -> None:
+        """Check imported history without replaying the program or projecting resources."""
+        count = self.settled_step
+        if (
+            facts["next_index"] != 0
+            or facts["phase"] not in {"model_tools", "tools"}
+            or len(calls) > LIMITS.steps
+            or len({c.batch_id for c in calls}) != len(calls)
+        ):
+            raise ValueError("invalid program checkpoint")
+        # The budget can pause an admitted parent before its first source check.
+        if calls or self.stop:
+            program_source(self.parent)
+            if facts["phase"] == "model_tools":
+                raise ValueError("program started before dispatch")
+        if self.stop:
+            if active or len(calls) not in {count, count + 1}:
+                raise ValueError("invalid stopped program")
+        elif len(calls) != count + int(bool(active)) or bool(count) != bool(self.exchange_bytes):
+            raise ValueError("invalid program progress")
+
+        for step, call in enumerate(calls, 1):
+            self.check_step(call, step)
+            if step <= count and call.status != "completed":
+                raise ValueError("unsettled program prefix")
+            if step < len(calls) and call.host["exclusive"]:
+                raise ValueError("step after exclusive call")
+        if bool(self.decision) != bool(count and calls[count - 1].host["exclusive"]):
+            raise ValueError("decision does not match settled prefix")
+        if len(calls) > count:
+            current = calls[count]
+            if active and (
+                current.batch_id != active
+                or (current.interaction or {}).get("mode_activations") != list(self.activations)
+            ):
+                raise ValueError("wrong active program step")
+            if (self.stop or facts.get("settling_batch_id")) and current.status not in {
+                "completed",
+                "aborted",
+                "failed",
+                "unknown_outcome",
+            }:
+                raise ValueError("unfinished program step")
+
+    def source(self) -> str:
+        if self.contract != CONTRACT:
+            raise ProgramError("incompatible_contract", "Program execution contract changed.")
+        return program_source(self.parent)
+
+    def new_step(self, request: ToolRequest, definition: ToolDefinition | None) -> ToolCallRecord:
+        name = request.name
+        if name not in self.bindings or name == RUN_CODE_TOOL_NAME:
+            raise ProgramError("not_admitted", "Requested tool was not offered to this program.")
+        number = self.settled_step + 1
+        return ToolCallRecord(
+            new_id("batch"),
+            new_id("call"),
+            number - 1,
+            name,
+            request.arguments,
+            interaction={
+                "binding": self.bindings[name],
+                "mode_activations": list(self.activations),
+            },
+        ).with_host(
+            submission_id=self.parent.host["submission_id"],
+            parent_call_id=self.parent.tool_call_id,
+            step=number,
+            exclusive=definition is not None and definition.batch_behavior == "exclusive",
+        )
+
+    def settle(
+        self,
+        call: ToolCallRecord,
+        outcome: ToolOutcomeRecord,
+        activations: tuple[str, ...],
+        *,
+        interrupted: bool,
+    ) -> ProgramProgress:
+        """Record committed effects before projecting the result, which can still fail."""
+        step = f"Step {call.host['step']} ({call.tool_name[:100]})"
+        if interrupted:
+            raise ProgramError(
+                "settlement_interrupted",
+                f"{step}. Settlement interrupted. Session changes not applied. "
+                "External hook effects unknown.",
+            )
+        if call.status != "completed":
+            reason = str(call.host.get("error_code", call.status))
+            detail = (
+                "Outcome unknown. Verify before repeating."
+                if call.status == "unknown_outcome"
+                else "No further tools executed."
+            )
+            raise ProgramError(reason, f"{step} stopped ({reason}). {detail}")
+        return replace(
+            self,
+            settled_step=self.settled_step + 1,
+            activations=activations,
+            decision=committed_decision(call, outcome) if call.host.get("exclusive") else None,
+        )
+
+    def stopped_parent(self, error: ProgramError) -> ToolCallRecord:
+        return self.parent.failure(error.code, self.diagnostic("stopped", str(error)))
+
+    def diagnostic(self, action: str, reason: str) -> str:
+        effects = self.decision or ("Committed effects remain." if self.settled_step else "")
+        text = f"Program {action} after {self.settled_step} settled steps."
+        return " ".join(filter(None, (text, effects, reason)))[:1024]
 
 
 def committed_decision(call: ToolCallRecord, result: ToolOutcomeRecord) -> str:
@@ -294,30 +463,14 @@ def final_result(value: object, delivered: Mapping[str, DeliveredResource]) -> J
     return {"content": parts if len(parts) > 1 else text, "resource_refs": list(selected)}
 
 
-def stopped_parent(
-    parent: ToolCallRecord, progress: JsonObject, error: ProgramError
-) -> ToolCallRecord:
-    return parent.failure(error.code, _diagnostic(progress, "stopped", str(error)))
-
-
-def _diagnostic(progress: JsonObject, action: str, reason: str) -> str:
-    count = progress["settled_step"]
-    effects = progress.get("decision") or ("Committed effects remain." if count else "")
-    return " ".join(
-        filter(None, (f"Program {action} after {count} settled steps.", str(effects), reason))
-    )[:1024]
-
-
 def abandoned_parent(
     plan: Submission, facts: JsonObject, active: ToolBatchView | None
 ) -> ToolCallRecord:
-    progress = cast(JsonObject, facts["program"])
-    parent = program_parent(plan, progress)
-    stop = progress.get("stop")
-    reason = str(stop["message"]) if isinstance(stop, dict) else ""
+    progress = ProgramProgress.restore(plan, facts)
+    reason = str(progress.stop) if progress.stop else ""
     if facts.get("settling_batch_id"):
         reason = "Settlement interrupted. External hook effects unknown."
     if active and interrupted_call(active.latest[0]).status == "unknown_outcome":
         reason = "The active tool outcome is unknown. Verify before repeating."
-    text = _diagnostic(progress, "aborted", reason)
-    return replace(parent.with_host(diagnostic=text), status="aborted")
+    text = progress.diagnostic("aborted", reason)
+    return replace(progress.parent.with_host(diagnostic=text), status="aborted")

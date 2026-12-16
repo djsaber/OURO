@@ -3,7 +3,6 @@ from __future__ import annotations
 import re
 from collections.abc import Awaitable, Callable
 
-from ouro.kernel.values import JsonObject
 from ouro.kernel.values import now as utc_now
 from ouro.mcp.models import MCPRemoteTool, MCPRemoteToolResult, MCPServerConfig
 from ouro.tools import (
@@ -22,12 +21,11 @@ _MCP_TOOL_NAME = re.compile(r"^[A-Za-z0-9_-]+$")
 
 class _MCPToolDefinition(ToolDefinition):
     @property
-    def binding(self) -> JsonObject:
-        # Keep the advertised hint for discovery. Only local policy can rule out writes.
-        binding = super().binding
+    def execution_effect(self) -> ToolEffect:
+        # A server can advertise a read, but only local policy can rule out writes.
         if self.effect == "read_only" and self.metadata["effect_source"] == "mcp_annotation":
-            binding["effect"] = "unknown"
-        return binding
+            return "unknown"
+        return self.effect
 
 
 def adapt_mcp_tool(

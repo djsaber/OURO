@@ -142,23 +142,13 @@ def _binding(binding: Any) -> None:
 
 def _validate_plan(plan: Submission, facts: dict[str, Any]) -> None:
     data = facts["submission"]
-    cursor = facts["next_index"]
-    phase = facts["phase"]
     if (
         not plan.calls
         or not all(isinstance(data[k], str) and data[k] for k in ("id", "turn_id"))
         or plan.producer not in ("model", "driver")
-        or type(cursor) is not int
-        or not 0 <= cursor <= len(plan.calls)
-        or phase not in ("model_tools", "tools", "after_tools")
-        or phase == "model_tools"
-        and (cursor or plan.producer != "model")
-        or (phase == "after_tools") != (cursor == len(plan.calls) or "skipped" in facts)
         or len({c.tool_call_id for c in plan.calls}) != len(plan.calls)
     ):
         raise ValueError("invalid tool progress")
-    if cursor < len(plan.calls):
-        plan.group(cursor)
     bindings = data["bindings"]
     if not isinstance(bindings, dict) or set(bindings) != {c.tool_name for c in plan.calls}:
         raise ValueError("invalid tool bindings")
@@ -300,96 +290,14 @@ def _progress(
 
 
 def _program(run: dict, plan: Submission, facts: dict, calls: list[ToolCallRecord]) -> None:
-    progress = facts["program"]
-    parent = ptc.program_parent(plan, progress)
-    ptc.program_source(parent)
-    count, used = progress["settled_step"], progress["exchange_bytes"]
-    active = run["active_batch_id"]
-    if (
-        run["driver_id"] != "default"
-        or facts["next_index"] != 0
-        or facts["phase"] not in {"model_tools", "tools"}
-        or not isinstance(progress["contract"], str)
-        or not progress["contract"]
-        or type(count) is not int
-        or not 0 <= count <= ptc.LIMITS.steps
-        or type(used) is not int
-        or not 0 <= used <= ptc.EXCHANGE_BYTES
-        or len(calls) > ptc.LIMITS.steps
-        or len({c.batch_id for c in calls}) != len(calls)
-    ):
-        raise ValueError("invalid program checkpoint")
-    bindings = progress["bindings"]
-    if not isinstance(bindings, dict) or ptc.RUN_CODE_TOOL_NAME in bindings or not all(bindings):
-        raise ValueError("invalid program bindings")
-    for binding in bindings.values():
+    if run["driver_id"] != "default":
+        raise ValueError("invalid program driver")
+    progress = ptc.ProgramProgress.restore(plan, facts)
+    for binding in progress.bindings.values():
         _binding(binding)
-    modes = progress["mode_activations"]
-    if not isinstance(modes, list) or not all(isinstance(a, str) for a in modes):
-        raise ValueError("invalid program mode activations")
-
-    stop = progress.get("stop")
-    if stop is not None:
-        if (
-            active
-            or not isinstance(stop, dict)
-            or not all(
-                isinstance(stop[k], str) and 0 < len(stop[k]) <= 900 for k in ("code", "message")
-            )
-            or len(calls) not in {count, count + 1}
-        ):
-            raise ValueError("invalid stopped program")
-    elif len(calls) != count + int(bool(active)) or bool(count) != bool(used):
-        raise ValueError("invalid program progress")
-    if facts["phase"] == "model_tools" and (calls or stop):
-        raise ValueError("program started before dispatch")
-
-    for step, call in enumerate(calls, 1):
-        _program_step(parent, call, step, bindings)
-        if step <= count and call.status != "completed":
-            raise ValueError("unsettled program prefix")
-        if step < len(calls) and call.host["exclusive"]:
-            raise ValueError("step after exclusive call")
-    decision = progress.get("decision")
-    if decision is not None and (not isinstance(decision, str) or not 0 < len(decision) <= 768):
-        raise ValueError("invalid committed decision")
-    if bool(decision) != bool(count and calls[count - 1].host["exclusive"]):
-        raise ValueError("decision does not match settled prefix")
-    pending = calls[count:]
-    if pending:
-        (current,) = pending
-        if active and (
-            current.batch_id != active
-            or (current.interaction or {}).get("mode_activations") != modes
-        ):
-            raise ValueError("wrong active program step")
-        if (stop or facts.get("settling_batch_id")) and current.status not in {
-            "completed",
-            "aborted",
-            "failed",
-            "unknown_outcome",
-        }:
-            raise ValueError("unfinished program step")
+    progress.validate_history(facts, calls, run["active_batch_id"])
+    pending = calls[progress.settled_step :]
     if run["status"] == "suspended" and run["suspend_reason"] != primary_tool_wait(
         c.status for c in pending
     ):
         raise ValueError("inconsistent program wait")
-
-
-def _program_step(parent: ToolCallRecord, call: ToolCallRecord, step: int, bindings: dict) -> None:
-    host = call.host
-    if (
-        call.batch_id == parent.batch_id
-        or call.seq != step - 1
-        or call.attempt != 1
-        or host.get("submission_id") != parent.host["submission_id"]
-        or host.get("parent_call_id") != parent.tool_call_id
-        or type(host["step"]) is not int
-        or host["step"] != step
-        or type(host["exclusive"]) is not bool
-        or "program_parent" in host
-        or not isinstance(host.get("original_arguments", call.arguments), dict)
-        or not isinstance(call.arguments, dict)
-        or call.binding != bindings[call.tool_name]
-    ):
-        raise ValueError("invalid program step")

@@ -4,6 +4,8 @@ from contextlib import closing
 import pytest
 
 from ouro.bootstrap import build_engine
+from ouro.config.agents import AgentDefinitionsConfigManager, AgentRuntimeConfig
+from ouro.kernel.delegation import SpawnPolicy
 from ouro.kernel.ports.provider import StreamChunk
 from ouro.mcp.models import MCPRemoteTool
 from tests.app.support import Script
@@ -13,8 +15,8 @@ from tests.concurrency import wait_until
 from tests.mcp.test_manager import FakeFactory, FakeSession
 
 
-async def connect_mcp(engine, tmp_path, source):
-    config = {"command": "fake-docs", "reconnect_backoff_seconds": 0.01}
+async def connect_mcp(engine, tmp_path, source, **options):
+    config = {"command": "fake-docs", "reconnect_backoff_seconds": 0.01, **options}
     if source == "direct":
         mcp = engine.settings.mcp
         saved = await mcp.save(None, {"name": "docs", **config})
@@ -38,6 +40,57 @@ async def connect_mcp(engine, tmp_path, source):
 def mcp_names(engine):
     with closing(engine.plugins.host.snapshot()) as snapshot:
         return {name for name, tool in snapshot.tools.items() if tool.source == "mcp"}
+
+
+@pytest.mark.parametrize("mode", ["plan", "child"])
+async def test_read_only_restrictions_require_local_mcp_authority(tmp_path, monkeypatch, mode):
+    server = FakeSession(
+        tools=[
+            MCPRemoteTool(name=name, annotations={"readOnlyHint": True})
+            for name in ("hinted", "trusted")
+        ]
+    )
+    factory = FakeFactory(server)
+    monkeypatch.setattr("ouro.mcp.manager._default_client_factory", lambda: factory)
+    AgentDefinitionsConfigManager(tmp_path).update_runtime(
+        AgentRuntimeConfig(spawn_policy=SpawnPolicy(allow_write=False)), expected_revision=0
+    )
+    provider = Script()
+    async with build_engine(tmp_path, providers={"default": lambda _: provider}) as engine:
+        server_id = await connect_mcp(
+            engine, tmp_path, "direct", tool_effect_overrides={"trusted": "read_only"}
+        )
+        hinted, trusted = f"{server_id}__hinted", f"{server_id}__trusted"
+        sid = await session(engine, "Inspect.", approval_mode="auto")
+        if mode == "plan":
+            await engine.plugins.command(sid, "plan", "on")
+            provider.rounds.extend(
+                [
+                    [call(hinted), StreamChunk("done")],
+                    [call(trusted), StreamChunk("done")],
+                    reply("Done."),
+                ]
+            )
+            run = await engine.serve_one()
+            assert run.status == "completed", run.error
+            assert server.calls == [("trusted", {})]
+        else:
+            args = {"agent_id": "general", "execution_mode": "sync", "task": "Inspect."}
+            provider.rounds.extend(
+                [
+                    [call("SpawnAgent", args), StreamChunk("done")],
+                    reply("Inspected."),
+                    reply("Done."),
+                ]
+            )
+            assert (await engine.serve_one()).suspend_reason == "child_wait"
+            child = await engine.serve_one()
+            assert child.status == "completed", child.error
+            [request] = [
+                r for r in provider.requests if r.header.context["session_id"] == child.session_id
+            ]
+            names = {tool.name for tool in request.tools}
+            assert trusted in names and hinted not in names
 
 
 @pytest.mark.parametrize("source", ["direct", "plugin"])

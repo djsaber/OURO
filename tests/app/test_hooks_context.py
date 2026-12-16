@@ -9,12 +9,12 @@ from ouro.adapters.sqlite import SQLiteStore
 from ouro.app.context import inspection
 from ouro.app.context.inspection import inspect_request
 from ouro.app.extensions import SessionMode
-from ouro.kernel.context import CompactionRecord, ModelRequestHeader
+from ouro.kernel.context import CompactionRecord, ContextBudget, ModelRequestHeader
 from ouro.kernel.driver import DriverFinished, DriverSuspended
 from ouro.kernel.errors import ConflictError
 from ouro.kernel.message import MessageRecord
 from ouro.kernel.ports.extensions import HookRegistration, SessionModeSpec
-from ouro.kernel.ports.provider import StreamChunk
+from ouro.kernel.ports.provider import ProviderUsage, StreamChunk
 from ouro.kernel.provider_input import provider_message
 from ouro.kernel.run import RunBudget, RunRecord
 from ouro.kernel.session import QueuedInput
@@ -22,6 +22,60 @@ from ouro.kernel.tool import ToolCallRecord, ToolDefinition
 from ouro.kernel.values import now
 
 from .support import Script, reply, tool_call
+
+
+async def test_model_switch_keeps_checkpoint_message_and_usage_consistent(home):
+    first = Script([tool_call("Check"), StreamChunk("done")])
+    first.model_identity = {"provider_id": "old", "endpoint_id": "old-endpoint", "model_id": "a"}
+    second = Script(
+        [
+            StreamChunk("text_delta", "Complete"),
+            StreamChunk("done", detail={"provider": "new"}, usage=ProviderUsage(4, 2)),
+        ]
+    )
+    second.model_identity = {"model_id": "b"}
+    with home(first) as h:
+
+        async def switch_model(session, payload):
+            h.host.provider = second
+
+        h.host.hooks = [HookRegistration("after_tool_call", "test", switch_model)]
+        h.host.tools = {"Check": ToolDefinition("Check", "check")}
+        sid = h.create()
+        await h.sessions.enqueue(sid, QueuedInput({"text": "Check."}))
+        run = await h.engine.serve_one()
+        assert run.status == "completed", run.error
+        messages = [m for m in h.store.query.list_messages(sid).messages if m.role == "assistant"]
+        status = h.context.inspect(sid, content=False)["context_status"]
+        for record in (run.checkpoint, messages[-1].meta["model_response"], status):
+            assert record["provider_id"] == "new"
+            assert record["model_id"] == "b"
+            assert record.get("endpoint_id") is None
+        assert messages[0].meta["model_response"]["endpoint_id"] == "old-endpoint"
+
+
+async def test_route_change_during_compaction_applies_to_next_request(home):
+    original = Script(reply("First"), reply("Second"))
+    original.context_budget = ContextBudget(100_000)
+    replacement = Script(reply("Third"))
+    with home(original) as h:
+        sid = h.create()
+        compact = h.host.compact
+
+        async def switch_route(request):
+            h.host.provider = replacement
+            return await compact(request)
+
+        h.host.compact = switch_route
+        h.context.needs_compaction = lambda _: len(original.requests) == 1
+        for text in ("first", "second", "third"):
+            await h.sessions.enqueue(sid, QueuedInput({"text": text}))
+            run = await h.engine.serve_one()
+            assert run.status == "completed", run.error
+            if text == "second":
+                assert h.host.compactions
+                assert len(original.requests) == 2 and not replacement.requests
+        assert len(replacement.requests) == 1
 
 
 @pytest.mark.parametrize("summarized", [False, True])

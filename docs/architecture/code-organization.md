@@ -12,9 +12,11 @@ Find the operation you want to change, then follow its entry point to the module
 | Publish resources | `ouro/adapters/sqlite/resources.py` | Uploads, tool observations and branch copies publish independent files with the owning rows. |
 | Transfer session trees | `ouro/adapters/sqlite/archive.py` | ZIP entries carry the selected files, their transfer sizes and SHA-256 digests. |
 | Schedule and drive a turn | [Execution engine](../../ouro/app/execution/engine.py) | `SessionScheduler` queues eligible sessions. `RunAttempt` supplies the session scope and capabilities to the turn pipeline. |
-| Prepare model input | `ouro/app/context/` | The prepared request consists of atomic message frames, the selected tools, the system prefix and the request header. |
-| Group calls | `ouro/kernel/submission.py` | Admission freezes target bindings and batch boundaries. The turn pipeline checks limits and advances the submission cursor. |
-| Execute tools | `ouro/app/execution/tools.py` | Each attempt checks current permission before execution. Recovery reads earlier committed calls through `ToolHistoryPort`. |
+| Prepare model input | [PreparedTurn](../../ouro/app/context/__init__.py) | Keep the request, resolved provider and private program directory together until the model response is admitted. |
+| Group calls | [Submission](../../ouro/kernel/submission.py) | Freeze targets and batch boundaries, advance the cursor and reconstruct skipped receipts. |
+| Authorize a call | [CallAuthorization](../../ouro/kernel/authorization.py) | Check the saved binding, apply argument edits and decide whether a live permission permits dispatch or requires a new wait. |
+| Execute tools | [ToolBatchExecutor](../../ouro/app/execution/tools.py) | Run hooks, validate final arguments, query current permission and persist starts, waits and outcomes for native calls and program steps. |
+| Resume a program | [ProgramProgress](../../ouro/kernel/program.py) and [ProgramExecution](../../ouro/app/execution/programmatic.py) | The kernel checks step identity, settlement and stop conditions. The coordinator replays observations through the interpreter and publishes one parent receipt. |
 | Settle a batch | `ouro/app/execution/settlement.py` | Prepare hooks, mode updates and ordered receipts for the batch transaction. |
 | Close a model exchange | `ouro/kernel/message.py` and `ouro/kernel/submission.py` | The kernel matches receipts and selects missing results. The SQLite ledger commits them with termination or input takeover. |
 | Change a session mode | `ouro/app/extensions/` | Release decisions cover the owning activation, pending inputs and suspended calls. |

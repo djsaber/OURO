@@ -117,7 +117,7 @@ class Harness:
             store.ledger,
             store.query,
             "Instructions",
-            MediaProjection(store.resources, lambda route: frozenset({"image"})),
+            MediaProjection(store.resources),
         )
         files = InputFiles(store.resources, lambda path: path.open("rb"))
         self.pipeline = TurnPipeline(

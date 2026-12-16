@@ -11,8 +11,12 @@ from ouro.kernel.session import QueuedInput
 from .support import Script, reply
 
 
+class ImageProvider(Script):
+    input_modalities = frozenset({"image"})
+
+
 async def test_media_selection_survives_restart_and_reads_only_retained_bytes(home, monkeypatch):
-    with home(Script(reply())) as h:
+    with home(ImageProvider(reply())) as h:
         sid = h.create()
         first = h.store.resources.put(
             sid, io.BytesIO(b"abcdef"), name="first.png", media_type="image/png"
@@ -31,7 +35,7 @@ async def test_media_selection_survives_restart_and_reads_only_retained_bytes(ho
 
         await h.sessions.enqueue(sid, image(first))
         assert (await h.engine.serve_one()).status == "completed"
-    provider = Script(reply(), reply())
+    provider = ImageProvider(reply(), reply())
     with home(provider) as h:
         h.context.media.capacity = 10
         opened = []
@@ -63,7 +67,7 @@ async def test_media_selection_survives_restart_and_reads_only_retained_bytes(ho
 async def test_oversized_pending_media_fails_before_opening_resources_or_sending_request(
     home, monkeypatch
 ):
-    provider = Script()
+    provider = ImageProvider()
     with home(provider) as h:
         sid = h.create()
         ref = h.store.resources.put(
@@ -125,7 +129,7 @@ async def test_referenced_media_is_owned_by_the_committed_message_and_keeps_obse
     path = tmp_path / "icon.png"
     data = b"\x89PNG\r\n\x1a\n" + bytes(8192)
     path.write_bytes(data)
-    provider = Script(reply())
+    provider = ImageProvider(reply())
     with home(provider) as h:
         sid = h.create()
         item = QueuedInput(
@@ -175,7 +179,7 @@ async def test_unavailable_reference_reports_its_path_and_keeps_the_user_input(h
 
 
 async def test_upload_media_is_resolved_from_the_current_session_file(home, tmp_path):
-    provider = Script(reply(), reply())
+    provider = ImageProvider(reply(), reply())
     first = b"\x89PNG\r\n\x1a\n" + bytes(128)
     edited = first[:-1] + b"x"
     with home(provider) as h:

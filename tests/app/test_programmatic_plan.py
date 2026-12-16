@@ -38,7 +38,7 @@ async def test_real_plan_confirmation(tmp_path, route, action):
                 pipeline.ledger, sid, tools, active, request if route == "native" else None
             )
             attempt.attach(query.get_run(sid, rid))
-            result = await pipeline.execute_tool_batch(attempt, (), None, recovering=True)
+            result = await pipeline.execute_tool_batch(attempt, (), None, source="recovery")
             assert result.suspended, result
             [call] = query.get_active_tool_batch(sid, rid).latest
             assert call.status == "waiting_user"
@@ -50,7 +50,7 @@ async def test_real_plan_confirmation(tmp_path, route, action):
             attempt.attach(run)
             event = {"action": action, "option": "B", "feedback": "Change the scope"}
             result = await pipeline.execute_tool_batch(
-                attempt, (), None, answers={call.tool_call_id: event}, recovering=True
+                attempt, (), None, answers={call.tool_call_id: event}, source="recovery"
             )
             assert not result.suspended
             assert attempt.run.checkpoint["tool_count"] == 1
@@ -95,7 +95,7 @@ async def test_policy_decision_and_external_mode_release_close_only_the_parent(
             [mode] = engine.sessions.get(sid).modes.modes
             _, rid = seed(pipeline.ledger, sid, attempt.snapshot.tools, (mode.activation_id,))
             attempt.attach(pipeline.query.get_run(sid, rid))
-            result = await pipeline.execute_tool_batch(attempt, (), None, recovering=True)
+            result = await pipeline.execute_tool_batch(attempt, (), None, source="recovery")
             assert result.suspended != unattended
         if not unattended:
             await engine.plugins.command(sid, "plan", "off")

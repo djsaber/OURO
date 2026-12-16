@@ -10,6 +10,22 @@ from .tool import ToolBatchView, ToolCallRecord, ToolDefinition, ToolOutcomeReco
 from .values import Json, JsonObject, new_id
 
 
+def clear_submission(checkpoint: JsonObject) -> JsonObject:
+    """Discard a consumed or abandoned submission, retaining run-wide counters."""
+    facts = checkpoint.copy()
+    for key in (
+        "results",
+        "submission",
+        "program",
+        "tool_protocol",
+        "next_index",
+        "settling_batch_id",
+        "skipped",
+    ):
+        facts.pop(key, None)
+    return facts
+
+
 def model_calls(message: MessageRecord) -> tuple[ToolCallRecord, ...]:
     return tuple(
         ToolCallRecord(
@@ -156,8 +172,46 @@ class Submission:
                 for i, row in enumerate(rows)
             )
         plan = cls(identity, turn, str(checkpoint["producer"]), calls)
+        plan._check_position(checkpoint)
         return plan._bind(
             cast(JsonObject, data["bindings"]), data.get("exclusive_conflict") is True
+        )
+
+    def _check_position(self, facts: JsonObject) -> None:
+        cursor, phase = facts["next_index"], facts["phase"]
+        if (
+            type(cursor) is not int
+            or not 0 <= cursor <= len(self.calls)
+            or phase not in ("model_tools", "tools", "after_tools")
+            or phase == "model_tools"
+            and (cursor or self.producer != "model")
+            or (phase == "after_tools") != (cursor == len(self.calls) or "skipped" in facts)
+        ):
+            raise ConflictError("invalid tool progress")
+        if cursor < len(self.calls):
+            self.group(cursor)
+
+    def advance(
+        self, checkpoint: JsonObject, end: int, *, skipped: str | None = None
+    ) -> JsonObject:
+        """Advance after one group, including the single parent of a program."""
+        facts = checkpoint.copy()
+        if facts.get("tool_protocol") == 2:
+            facts["next_index"] = end
+        if skipped is not None:
+            facts["skipped"] = skipped
+        if end == len(self.calls) or skipped is not None:
+            facts["phase"] = "after_tools"
+            facts.pop("program", None)
+        return facts
+
+    def skipped_calls(self, facts: JsonObject) -> tuple[ToolCallRecord, ...]:
+        if "skipped" not in facts:
+            return ()
+        end = cast(int, facts["next_index"])
+        return tuple(
+            replace(c.with_host(diagnostic=str(facts["skipped"])), status="aborted")
+            for c in self.calls[end:]
         )
 
     def permitted_behaviors(self, group_size: int) -> tuple[str, ...]:

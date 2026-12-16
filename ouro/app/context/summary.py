@@ -12,6 +12,7 @@ from ouro.kernel.context import (
 from ouro.kernel.message import AtomicFrame, MessageRecord
 from ouro.kernel.model_completion import model_completion_failure
 from ouro.kernel.ports.extensions import CapabilitySnapshot
+from ouro.kernel.ports.provider import model_identity
 from ouro.kernel.ports.storage import SessionLedgerPort
 from ouro.kernel.run import RunRecord
 from ouro.kernel.session import SessionMeta
@@ -46,6 +47,7 @@ async def summarize(
     provider = snapshot.get_provider(route)(
         {"model_route": route, "purpose": "compaction", **settings.request_options}
     )
+    selected = model_identity(getattr(provider, "model_identity", {}))
     instruction = AtomicFrame((MessageRecord("user", SUMMARIZATION_PROMPT),))
     prepared, _, _ = record_input(
         replace(request, header=header, frames=(*request.frames, instruction)), history
@@ -62,7 +64,8 @@ async def summarize(
         async for chunk in stream:
             detail = chunk.detail or {}
             if chunk.kind == "done":
-                usage = chunk.usage_entry(header, meta, run, "compaction")
+                identity = model_identity(selected, detail)
+                usage = chunk.usage_entry(header, meta, run, "compaction", identity)
                 if called_tool:
                     raise ValueError("summary provider attempted to call a tool")
                 if error := detail.get("completion_error"):

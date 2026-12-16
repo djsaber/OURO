@@ -283,6 +283,43 @@ async def test_suspended_exchange_validates_cursor_wait_and_receipt_prefix_on_im
                 copy.query.import_session_bundle(bundle(damaged))
 
 
+async def test_paused_program_can_be_imported_before_source_validation(tmp_path):
+    from ouro.app.execution.limits import RunLimits
+    from ouro.app.execution.programmatic import Programs
+    from ouro.kernel.ports.provider import StreamChunk
+    from tests.app.support import program_directory
+    from tests.app.test_engine import call
+
+    def unexpected():
+        pytest.fail("invalid code must never enter the interpreter")
+
+    programs = Programs(unexpected, program_directory)
+    request = [call("RunCode", {"code": ""}), StreamChunk("done")]
+    with SQLiteStore(tmp_path / "source") as store:
+        h = Harness(store, Host(Script(request)), Runtime())
+        h.host.tools = {"Read": ToolDefinition("Read", "Read")}
+        h.pipeline.programs = programs
+        h.pipeline.limits = RunLimits(
+            store.usage, lambda s, r, model: None if model else "elapsed_time"
+        )
+        sid = h.create()
+        await h.sessions.enqueue(sid, QueuedInput({"text": "Inspect."}))
+        run = await h.engine.serve_one()
+        assert run.termination_reason == "paused"
+        data = manifest(store, sid)
+    with SQLiteStore(tmp_path / "copy") as store:
+        store.query.import_session_bundle(bundle(data))
+        h = Harness(store, Host(Script(reply())), Runtime())
+        h.pipeline.programs = programs
+        done = await h.engine.run_next(sid, continuation_epoch=0)
+        assert done.status == "completed", done.error
+        [receipt] = [
+            m.content[0] for m in store.query.list_messages(sid).messages if m.role == "tool_result"
+        ]
+        assert receipt["result"]["structured"]["error_code"] == "invalid_code"
+        assert not h.runtime.invocations
+
+
 async def test_program_bundle_rebuilds_only_valid_pending_steps(tmp_path):
     from tests.app.test_programmatic import (
         DONE,
@@ -330,6 +367,7 @@ async def test_program_bundle_rebuilds_only_valid_pending_steps(tmp_path):
             "bindings",
             "active",
             "parent",
+            "source",
         ):
             damaged = json.loads(json.dumps(closed if corruption == "parent" else data))
             tables = damaged["data"]["records"]
@@ -337,6 +375,11 @@ async def test_program_bundle_rebuilds_only_valid_pending_steps(tmp_path):
             if corruption == "parent":
                 parent = next(r for r in tables["tool_calls"] if r["tool_call_id"] == "p")
                 parent["tool_name"] = "Write"
+            elif corruption == "source":
+                source = next(r for r in tables["messages"] if r["role"] == "assistant")
+                blocks = json.loads(source["content_json"])
+                blocks[0]["arguments"]["code"] = ""
+                source["content_json"] = json.dumps(blocks)
             elif corruption == "active":
                 row["active_batch_id"] = None
             elif corruption in ("step", "exclusive"):

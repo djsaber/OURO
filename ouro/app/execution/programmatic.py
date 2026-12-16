@@ -8,11 +8,12 @@ from typing import cast
 from ouro.app.context.programmatic import ProgramDirectory
 from ouro.kernel import program as ptc
 from ouro.kernel.driver import DriverToolResult
-from ouro.kernel.errors import ConfigError, ConflictError
+from ouro.kernel.errors import ConfigError
+from ouro.kernel.ports.storage import SessionQueryPort, ToolHistoryPort
 from ouro.kernel.ports.tools import ProgramCompleted, ProgramRuntime, ToolRequest
 from ouro.kernel.program import ProgramError
 from ouro.kernel.submission import Submission, interrupted_call, tool_receipt
-from ouro.kernel.tool import ToolBatchView, ToolCallRecord, ToolOutcomeRecord, diagnostic
+from ouro.kernel.tool import ToolBatchView, ToolCallRecord, ToolOutcomeRecord
 from ouro.kernel.values import JsonObject
 
 from .attempt import RunAttempt
@@ -35,22 +36,22 @@ class ProgramExecution:
         tools: ToolBatchExecutor,
         limits: RunLimits,
         programs: Callable[[], ProgramRuntime],
+        query: SessionQueryPort,
+        history: ToolHistoryPort,
     ) -> None:
         self.attempt = attempt
         self.plan = plan
         self.tools = tools
         self.limits = limits
         self.programs = programs
-        self.parent = ptc.program_parent(plan, self.progress)
+        self.query = query
+        self.history = history
+        self.progress = ptc.ProgramProgress.restore(plan, attempt.run.checkpoint or {})
         self.delivered: dict[str, ptc.DeliveredResource] = {}
-
-    @property
-    def progress(self) -> JsonObject:
-        return cast(JsonObject, (self.attempt.run.checkpoint or {})["program"])
 
     def _check_limits(self) -> None:
         self.limits.check(
-            self.attempt, self.tools.query.get_session(self.attempt.session_id), model=False
+            self.attempt, self.query.get_session(self.attempt.session_id), model=False
         )
 
     async def execute(
@@ -59,11 +60,7 @@ class ProgramExecution:
         self._check_limits()
         if active:
             (current,) = active.latest
-            if (
-                current.host.get("submission_id") != self.plan.identity
-                or current.host.get("parent_call_id") != self.parent.tool_call_id
-            ):
-                raise ConflictError("active step belongs to another program")
+            self.progress.check_step(current, self.progress.settled_step + 1)
         try:
             self._check_stop()
             if active:
@@ -73,16 +70,14 @@ class ProgramExecution:
                 if settling or not ptc.needs_replay(current, event):
                     await self._step(current, active, answers)
                     return DriverToolResult(True)
-            if self.progress["contract"] != ptc.CONTRACT:
-                raise ProgramError("incompatible_contract", "Program execution contract changed.")
-            code = ptc.program_source(self.parent)
+            code = self.progress.source()
             async with aclosing(self.programs()) as runtime:
                 result = await self._drive(runtime, code, active, answers)
             if result is None:
                 return DriverToolResult(True)
         except ProgramError as exc:
             if active:
-                remaining = self.tools.query.get_active_tool_batch(
+                remaining = self.query.get_active_tool_batch(
                     self.attempt.session_id, self.attempt.run.run_id
                 )
                 if remaining:
@@ -91,13 +86,12 @@ class ProgramExecution:
                             exc.code, f"{exc} Active result recorded. Session changes not applied."
                         )
                     self._abandon_step(remaining, exc)
-            return self._publish(ptc.stopped_parent(self.parent, self.progress, exc))
-        return self._publish(replace(self.parent, status="completed"), result)
+            return self._publish(self.progress.stopped_parent(exc))
+        return self._publish(replace(self.progress.parent, status="completed"), result)
 
     def _check_stop(self) -> None:
-        stop = self.progress.get("stop")
-        if isinstance(stop, dict):
-            raise ProgramError(str(stop["code"]), str(stop["message"]))
+        if self.progress.stop:
+            raise self.progress.stop
 
     async def _drive(
         self,
@@ -106,14 +100,14 @@ class ProgramExecution:
         active: ToolBatchView | None,
         answers: dict[str, JsonObject] | None,
     ) -> JsonObject | None:
-        count = cast(int, self.progress["settled_step"])
+        count = self.progress.settled_step
         prefix: tuple[tuple[ToolCallRecord, ToolOutcomeRecord], ...] = ()
         if count:
-            history = self.tools.history.list_calls(
+            history = self.history.list_calls(
                 self.attempt.session_id,
                 self.attempt.run.run_id,
                 self.plan.identity,
-                parent_call_id=self.parent.tool_call_id,
+                parent_call_id=self.progress.parent.tool_call_id,
             )
             prefix = ptc.settled_prefix(history, count)
         value = None
@@ -127,7 +121,7 @@ class ProgramExecution:
                     runtime.start(code, ptc.LIMITS) if value is None else runtime.resume(value)
                 )
             except ProgramError as exc:
-                if exc.code == "step_limit" and step >= count and self.progress.get("decision"):
+                if exc.code == "step_limit" and step >= count and self.progress.decision:
                     raise ptc.exclusive_violation() from exc
                 raise
             except ConfigError:
@@ -139,7 +133,7 @@ class ProgramExecution:
             self.attempt.check_cancelled()
             step += 1
             if isinstance(event, ToolRequest):
-                if step > count and self.progress.get("decision"):
+                if step > count and self.progress.decision:
                     raise ptc.exclusive_violation()
                 size = ptc.request_bytes(event)
             elif not isinstance(event, ProgramCompleted):
@@ -164,14 +158,12 @@ class ProgramExecution:
             call = (
                 active.latest[0]
                 if active
-                else ptc.new_step(
-                    self.parent, self.progress, event, self.attempt.snapshot.tools.get(event.name)
-                )
+                else self.progress.new_step(event, self.attempt.snapshot.tools.get(event.name))
             )
             committed = await self._step(call, active, answers, size, used)
             if committed is None:
                 return None
-            used = cast(int, self.progress["exchange_bytes"])
+            used = self.progress.exchange_bytes
             value = committed
             active = answers = None
 
@@ -179,7 +171,7 @@ class ProgramExecution:
         owned = {}
         if outcome.resource_ids:
             try:
-                owned = self.tools.history.outcome_resources(
+                owned = self.history.outcome_resources(
                     self.attempt.session_id, self.attempt.run.run_id, outcome
                 )
             except OSError as exc:
@@ -197,43 +189,23 @@ class ProgramExecution:
         used: int = 0,
     ) -> JsonObject | None:
         value = None
+        progress = self.progress
 
         def publish(settlement: Settlement) -> Publication:
-            nonlocal value
-            progress = self.progress.copy()
+            nonlocal value, progress
             (actual,) = settlement.calls
             (outcome,) = settlement.results
             try:
-                if settlement.interrupted:
-                    raise ProgramError(
-                        "settlement_interrupted",
-                        f"Step {actual.host['step']} ({actual.tool_name[:100]}). "
-                        "Settlement interrupted. Session changes not applied. "
-                        "External hook effects unknown.",
-                    )
-                if actual.status != "completed":
-                    reason = str(actual.host.get("error_code", actual.status))
-                    detail = (
-                        "Outcome unknown. Verify before repeating."
-                        if actual.status == "unknown_outcome"
-                        else "No further tools executed."
-                    )
-                    raise ProgramError(
-                        reason,
-                        f"Step {actual.host['step']} ({actual.tool_name[:100]}) "
-                        f"stopped ({reason}). {detail}",
-                    )
-                progress.update(
-                    settled_step=actual.host["step"],
-                    mode_activations=list(settlement.next_activations),
+                progress = progress.settle(
+                    actual, outcome, settlement.next_activations, interrupted=settlement.interrupted
                 )
-                if actual.host.get("exclusive"):
-                    progress["decision"] = ptc.committed_decision(actual, outcome)
                 value = self._project(actual, outcome)
-                progress["exchange_bytes"] = ptc.charge(used, size + len(ptc.encode(value)))
+                progress = replace(
+                    progress, exchange_bytes=ptc.charge(used, size + len(ptc.encode(value)))
+                )
             except ProgramError as exc:
-                progress["stop"] = exc.checkpoint()
-            facts = (self.attempt.run.checkpoint or {}) | {"program": progress}
+                progress = replace(progress, stop=exc)
+            facts = (self.attempt.run.checkpoint or {}) | {"program": progress.checkpoint()}
             return Publication(facts, (), settlement.changes[0], settlement.results)
 
         result = await self.tools.execute(
@@ -244,6 +216,7 @@ class ProgramExecution:
             answers=answers,
             permitted=None if call.host.get("exclusive") else ("serial", "parallel"),
         )
+        self.progress = progress
         self._check_stop()
         if result.suspended:
             return None
@@ -253,31 +226,24 @@ class ProgramExecution:
     def _abandon_step(self, active: ToolBatchView, error: ProgramError) -> None:
         (call,) = active.latest
         facts = (self.attempt.run.checkpoint or {}) | {
-            "program": self.progress | {"stop": error.checkpoint()}
+            "program": replace(self.progress, stop=error).checkpoint()
         }
         self.tools.commit_group(
-            self.attempt, active, Publication(facts, (), (), ()), calls=(interrupted_call(call),)
+            self.attempt,
+            ToolBatchView((interrupted_call(call),), ()),
+            Publication(facts, (), (), ()),
+            record=True,
         )
 
     def _publish(
         self, parent: ToolCallRecord, result: JsonObject | None = None
     ) -> DriverToolResult:
         self.attempt.check_cancelled()
-        outcome = (
-            ToolOutcomeRecord(*parent.key, result) if result is not None else diagnostic(parent)
+        observations = (ToolOutcomeRecord(*parent.key, result),) if result is not None else ()
+        batch = ToolBatchView((parent,), observations)
+        results = batch.results()
+        receipt = tool_receipt(parent, results[0], self.plan.turn_id)
+        facts = self.plan.advance(self.attempt.run.checkpoint or {}, len(self.plan.calls))
+        return self.tools.commit_group(
+            self.attempt, batch, Publication(facts, (receipt,), (), results), record=True
         )
-        receipt = tool_receipt(parent, outcome, self.plan.turn_id)
-        facts = (self.attempt.run.checkpoint or {}) | {"phase": "after_tools", "next_index": 1}
-        facts.pop("program")
-        run = replace(self.attempt.run, checkpoint=facts)
-        self.tools.ledger.commit_tool_batch(
-            self.attempt.session_id,
-            run,
-            calls=(parent,),
-            outcomes=(outcome,) if result is not None else (),
-            complete_batch_id=parent.batch_id,
-            messages=(receipt,),
-        )
-        self.attempt.run = run
-        self.attempt.activity.set_state({"tools": [], "last_message_id": receipt.message_id})
-        return DriverToolResult(False, (outcome,))
