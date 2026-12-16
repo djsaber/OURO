@@ -107,9 +107,9 @@ def get_run(db: sqlite3.Connection, sid: str, rid: str) -> RunRecord:
 
 
 def latest_agent_run(db: sqlite3.Connection, sid: str) -> sqlite3.Row | None:
+    # Runs start serially within a session. Wall time can move backwards.
     return db.execute(
-        "SELECT * FROM runs WHERE session_id=? AND kind='agent' "
-        "ORDER BY created_at DESC,rowid DESC LIMIT 1",
+        "SELECT * FROM runs WHERE session_id=? AND kind='agent' ORDER BY rowid DESC LIMIT 1",
         (sid,),
     ).fetchone()
 

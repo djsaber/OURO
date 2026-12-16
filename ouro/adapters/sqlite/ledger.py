@@ -27,7 +27,7 @@ from ouro.kernel.session import (
 )
 from ouro.kernel.submission import Submission, close_requests, tool_receipt
 from ouro.kernel.tool import ToolCallRecord, ToolOutcomeRecord, diagnostic
-from ouro.kernel.values import now
+from ouro.kernel.values import new_id, now
 
 from . import history, records, trash
 from .database import Database, encode, stamp
@@ -37,7 +37,7 @@ from .tools import active_batch, discard_progress, load_calls, record_outcome, s
 from .usage import insert_usage
 
 
-def _enqueue(
+def enqueue(
     db: sqlite3.Connection,
     sid: str,
     item: QueuedInput,
@@ -262,7 +262,7 @@ class SessionLedger:
                         params,
                     )
                     db.execute("DELETE FROM prepared_resources" + selected, params)
-                _enqueue(db, meta.session_id, initial_input)
+                enqueue(db, meta.session_id, initial_input)
             return records.snapshot(db, meta.session_id)
 
     def update_metadata(
@@ -339,7 +339,7 @@ class SessionLedger:
                 ):
                     raise ConflictError("the selected message is not a user input")
                 history.truncate(db, session_id, edit.message_id, source["last_message_id"])
-            return _enqueue(db, session_id, item, coalesce_key, first=edit is not None)
+            return enqueue(db, session_id, item, coalesce_key, first=edit is not None)
 
     def cancel_queued_input(self, session_id: str, input_id: str) -> bool:
         with self.db.transaction(write=True) as db:
@@ -401,6 +401,20 @@ class SessionLedger:
                 if previous != run:
                     raise ConflictError("interrupted run changed")
                 run = run.resume_interrupted()
+                # Continuing keeps the run and its budget. A result already received
+                # by the parent needs a fresh, durable input ID for the next reply.
+                if (
+                    s["delegation_id"]
+                    and db.execute(
+                        "SELECT 1 FROM delegations WHERE delegation_id=? "
+                        "AND json_extract(result_json,'$.run_id')=? "
+                        "AND json_extract(result_json,'$.delivered')=1",
+                        (s["delegation_id"], run.run_id),
+                    ).fetchone()
+                ):
+                    run = replace(
+                        run, checkpoint=(run.checkpoint or {}) | {"delivery_id": new_id("delivery")}
+                    )
                 db.execute(
                     "UPDATE runs SET status='running',termination_reason=NULL,error=NULL,"
                     "checkpoint_json=?,updated_at=? WHERE run_id=?",
@@ -614,7 +628,7 @@ class SessionLedger:
             ):
                 raise ConflictError("cannot complete a run with an unfinished tool exchange")
             if next_input is not None:
-                _enqueue(db, session_id, next_input)
+                enqueue(db, session_id, next_input)
 
     def commit_compaction(self, session_id: str, compaction: CompactionRecord) -> None:
         with self.db.transaction(write=True) as db:
@@ -691,5 +705,5 @@ class SessionLedger:
                     finish=True,
                 )
             for item in inputs:
-                _enqueue(db, session_id, item)
+                enqueue(db, session_id, item)
             return state

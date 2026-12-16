@@ -29,6 +29,14 @@ from .limits import BudgetExhausted
 from .pipeline import ToolExecutionFailed, TurnPipeline
 
 
+class RunAborted(asyncio.CancelledError):
+    """An explicit abort finished committing the run before propagating cancellation."""
+
+    def __init__(self, run: RunRecord) -> None:
+        super().__init__()
+        self.run = run
+
+
 class SessionScheduler:
     """FIFO of sessions with eligible work. Durable input order belongs to each session."""
 
@@ -112,6 +120,7 @@ class RunEngine:
         self.pipeline = pipeline
         self.scheduler = scheduler
         self.default_budget = default_budget
+        self.on_start: Callable[[RunRecord], None] | None = None
 
     @asynccontextmanager
     async def open_attempt(self, session_id: str) -> AsyncIterator[RunAttempt]:
@@ -202,11 +211,9 @@ class RunEngine:
             )
             return ended, record
 
-    async def serve_one(
-        self, *, on_start: Callable[[RunRecord], None] | None = None
-    ) -> RunRecord | None:
+    async def serve_one(self) -> RunRecord | None:
         session_id = await self.scheduler.next_session()
-        return await self.run_next(session_id, on_start=on_start)
+        return await self.run_next(session_id)
 
     async def run_next(
         self,
@@ -215,7 +222,6 @@ class RunEngine:
         driver_id: str = "default",
         budget: RunBudget | None = None,
         continuation_epoch: int | None = None,
-        on_start: Callable[[RunRecord], None] | None = None,
     ) -> RunRecord | None:
         async with self.open_attempt(session_id) as attempt:
             session = self.pipeline.query.get_session(session_id)
@@ -227,8 +233,6 @@ class RunEngine:
                     active = active.transition("running")
                     self.pipeline.ledger.commit_turn_step(session_id, active, messages=())
                     attempt.attach(active)
-                    if on_start:
-                        on_start(active)
                     return await self._drive(attempt, None)
                 if active.status == "running":
                     attempt.attach(active)
@@ -279,8 +283,6 @@ class RunEngine:
                 messages=await self.pipeline.files.messages(session_id, selected),
             )
             attempt.attach(run)
-            if on_start:
-                on_start(run)
             return await self._drive(attempt, None)
 
     def _continuation(self, session: SessionSnapshot) -> RunRecord:
@@ -390,6 +392,8 @@ class RunEngine:
         *,
         recover: bool = False,
     ) -> RunRecord:
+        if self.on_start:
+            self.on_start(attempt.run)
         context = DriverContext(attempt, self.pipeline)
         try:
             resume = None
@@ -481,5 +485,7 @@ class RunEngine:
             )
             await self.pipeline.settle_run(attempt, terminal=ended)
             if isinstance(exc, asyncio.CancelledError):
+                if attempt.aborted.is_set():
+                    raise RunAborted(attempt.run) from exc
                 raise
         return attempt.run

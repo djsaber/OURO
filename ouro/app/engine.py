@@ -9,7 +9,7 @@ from typing import Any, Self
 
 from ouro.app.agents import PendingInteraction
 from ouro.app.agents.recovery import Recovery
-from ouro.app.execution.engine import RunEngine
+from ouro.app.execution.engine import RunAborted, RunEngine
 from ouro.app.plugins import Plugins
 from ouro.app.sessions import Sessions
 from ouro.app.settings import Settings
@@ -48,6 +48,7 @@ class OuroEngine:
         self.tasks = tasks
         self.settings = settings
         self.events = runs.events
+        self.runs.on_start = self._started
         self.close_resources = close_resources
         self.start_resources = start_resources
         self.workers: list[asyncio.Task[None]] = []
@@ -117,18 +118,40 @@ class OuroEngine:
         finally:
             await self.close_resources()
 
-    async def _settle(self, run: RunRecord) -> RunRecord:
+    def _started(self, run: RunRecord) -> None:
+        self.tasks.settle(run)
+        if run.origin == "delegation":
+            root = self.sessions.get(run.session_id).meta.root_session_id
+            if root != run.session_id:
+                self.agents.changed(root)
+
+    async def _execute[T: RunRecord | None](self, operation: Awaitable[T]) -> T:
+        try:
+            run = await operation
+        except RunAborted as exc:
+            # The parent may have finished before the child released its execution lock.
+            if not self.closing and self.sessions.get(exc.run.session_id).meta.delegation_id:
+                await self._settle(exc.run)
+            raise
+        if run is not None:
+            await self._settle(run)
+        return run
+
+    async def _settle(self, run: RunRecord) -> None:
         self.tasks.settle(run)
         root = self.sessions.get(run.session_id).meta.root_session_id
         for parent in await self.recovery.reconcile(root):
             self.tasks.settle(parent)
         if root != run.session_id:
             self.agents.changed(root)
-        return run
 
     async def serve_one(self) -> RunRecord | None:
-        run = await self.runs.serve_one(on_start=self.tasks.settle)
-        return await self._settle(run) if run else None
+        return await self._execute(self.runs.serve_one())
+
+    async def interrupt_agent(self, parent: str, handle: str, reason: str | None = None) -> None:
+        stopped = self.agents.interrupt(parent, handle, reason)
+        if stopped is not None:
+            await self._settle(stopped)
 
     async def resolve_interaction(
         self, root: str, pending: PendingInteraction, answer: JsonObject
@@ -140,13 +163,14 @@ class OuroEngine:
             or pending.call.status not in {"waiting_user", "waiting_approval"}
         ):
             raise ConflictError("interaction is outside the active delegation")
-        run = await self.runs.resume(
-            pending.session_id,
-            pending.run_id,
-            answers={pending.call.tool_call_id: answer},
-            expected_call=pending.call,
+        return await self._execute(
+            self.runs.resume(
+                pending.session_id,
+                pending.run_id,
+                answers={pending.call.tool_call_id: answer},
+                expected_call=pending.call,
+            )
         )
-        return await self._settle(run)
 
     async def answer_call(
         self,
@@ -178,10 +202,8 @@ class OuroEngine:
             or call.status not in {"waiting_user", "waiting_approval"}
         ):
             raise ConflictError("interaction is no longer pending")
-        return await self._settle(
-            await self.runs.resume(
-                session_id, run_id, answers={call_id: answer}, expected_call=call
-            )
+        return await self._execute(
+            self.runs.resume(session_id, run_id, answers={call_id: answer}, expected_call=call)
         )
 
     def capabilities(self) -> dict[str, Any]:
@@ -330,16 +352,14 @@ class OuroEngine:
         with self.events.session(session_id) as activity:
             if activity.lock.locked():
                 raise ConflictError("Session already has an active execution")
-            run = await self.runs.run_next(
-                session_id, continuation_epoch=epoch, on_start=self.tasks.settle
-            )
+            run = await self._execute(self.runs.run_next(session_id, continuation_epoch=epoch))
         assert run is not None
-        return await self._settle(run)
+        return run
 
     async def resume(
         self, session_id: str, run_id: str, answers: dict[str, JsonObject] | None = None
     ) -> RunRecord:
-        return await self._settle(await self.runs.resume(session_id, run_id, answers=answers))
+        return await self._execute(self.runs.resume(session_id, run_id, answers=answers))
 
     async def abort(self, session_id: str, run_id: str, reason: str | None = None) -> RunRecord:
-        return await self._settle(await self.runs.abort(session_id, run_id, reason))
+        return await self._execute(self.runs.abort(session_id, run_id, reason))

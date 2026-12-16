@@ -38,6 +38,22 @@ from ouro.kernel.values import Json, JsonObject, new_id, now
 from .tree import PendingInteraction, interactions, sessions
 
 
+def terminal_status(run: RunRecord) -> Literal["completed", "cancelled", "failed"]:
+    if run.status == "completed":
+        return "completed"
+    return "cancelled" if run.termination_reason == "aborted" else "failed"
+
+
+def _current_result(link: DelegationRecord, run: RunRecord | None) -> JsonObject:
+    result = link.result or {}
+    if run is None or run.status not in {"completed", "terminated"}:
+        return {}
+    delivery_id = (run.checkpoint or {}).get("delivery_id")
+    if result.get("run_id") != run.run_id or result.get("delivery_id") != delivery_id:
+        return {}
+    return result
+
+
 def remaining_budget(usage: UsageLedgerPort, root: RunRecord) -> RunBudget | None:
     budget = root.budget
     if not budget or budget == RunBudget():
@@ -60,6 +76,7 @@ class AgentConfiguration:
     definitions: Callable[[], Mapping[str, AgentDefinition]]
     spawn_policy: SpawnPolicy
     permission: Callable[[SessionSnapshot, ToolDefinition], PermissionMode]
+    redact_error: Callable[[str], str]
 
 
 @dataclass(frozen=True, slots=True)
@@ -332,22 +349,27 @@ class Agents:
             activity.publish("agents", {})
 
     def handle(self, link: DelegationRecord) -> JsonObject:
+        return self._handle(link, self._latest_run(link))
+
+    def _latest_run(self, link: DelegationRecord) -> RunRecord | None:
+        return self.query.get_run(link.child_session_id) if link.child_session_id else None
+
+    @staticmethod
+    def _handle(link: DelegationRecord, run: RunRecord | None) -> JsonObject:
         rid = (link.result or {}).get("run_id")
-        status: str = "aborted" if link.status == "cancelled" else link.status
-        if link.child_session_id:
-            child = self.query.get_session(link.child_session_id)
-            if active := child.state.active_run_id:
-                rid = active
-                run = self.query.get_run(child.meta.session_id, active)
-                status = (
-                    {
-                        "approval": "waiting_approval",
-                        "user_input": "waiting_user",
-                        "child_wait": "waiting_child",
-                    }.get(str(run.suspend_reason), "paused")
-                    if run.status == "suspended"
-                    else run.status
-                )
+        status: str = link.status
+        # The child's latest run can be ahead of the parent's delivery record.
+        if run:
+            rid = run.run_id
+            status = run.status
+            if run.status == "suspended":
+                status = {
+                    "approval": "waiting_approval",
+                    "user_input": "waiting_user",
+                    "child_wait": "waiting_child",
+                }.get(str(run.suspend_reason), "paused")
+            elif run.status == "terminated":
+                status = terminal_status(run)
         return {
             "revision": link.revision,
             "delegation_id": link.delegation_id,
@@ -361,23 +383,27 @@ class Agents:
             "agent_id": link.definition["agent_id"],
             "agent_name": link.definition["name"],
             "nickname": link.authority.constraints.get("nickname"),
-            "status": status,
+            "status": "aborted" if status == "cancelled" else status,
             "execution_mode": link.execution_mode,
             "control_state": "closed" if link.closed else "open",
         }
 
+    def result_error(self, run: RunRecord) -> str | None:
+        return self.config.redact_error(run.error)[:4000] if run.error else None
+
     def read(self, link: DelegationRecord) -> JsonObject:
-        result = link.result or {}
+        run = self._latest_run(link)
+        terminal = run if run and run.status in {"completed", "terminated"} else None
+        result = _current_result(link, run)
         mid = cast(str | None, result.get("result_message_id"))
-        rid = cast(str | None, result.get("run_id"))
-        child = link.child_session_id
-        run = self.query.get_run(child, rid) if rid and child else None
+        if terminal and not result:
+            mid = self.query.run_result(terminal.session_id, terminal.run_id).message_id
         return {
-            "handle": self.handle(link),
+            "handle": self._handle(link, run),
             "result_message_id": mid,
-            "error": result.get("error"),
-            "terminal_status": run.termination_reason or run.status if run else None,
-            "final_text": message_text(self.query, child, mid) if child else "",
+            "error": self.result_error(terminal) if terminal else None,
+            "terminal_status": terminal.termination_reason or terminal.status if terminal else None,
+            "final_text": message_text(self.query, terminal.session_id, mid) if terminal else "",
         }
 
     def navigation(
@@ -397,17 +423,17 @@ class Agents:
         if not matches or not matches[0].child_session_id:
             return None
         link = matches[0]
-        return self._node(link, self.handle(link), self.interactions(root))
+        return self._node(link, self.interactions(root))
 
-    def _node(
-        self, link: DelegationRecord, handle: JsonObject, pending: tuple[PendingInteraction, ...]
-    ) -> JsonObject:
-        return handle | {
+    def _node(self, link: DelegationRecord, pending: tuple[PendingInteraction, ...]) -> JsonObject:
+        run = self._latest_run(link)
+        result = _current_result(link, run)
+        return self._handle(link, run) | {
             "session_id": link.child_session_id,
             "task_description": link.authority.constraints.get("description") or link.task,
             "budget": asdict(link.budget) if link.budget else {},
-            "usage": (link.result or {}).get("usage") or {},
-            "delivery_status": "delivered" if (link.result or {}).get("delivered") else None,
+            "usage": result.get("usage") or {},
+            "delivery_status": "delivered" if result.get("delivered") else None,
             "pending_interactions": [
                 {
                     "kind": "approval" if i.call.status == "waiting_approval" else "user_input",
@@ -430,8 +456,8 @@ class Agents:
         nodes: list[Json] = []
         active = waiting = terminal = revision = 0
         for link in self.relations.list_delegations(root):
-            handle = self.handle(link)
-            status = str(handle["status"])
+            node = self._node(link, pending)
+            status = str(node["status"])
             if status in {"completed", "aborted", "failed"}:
                 terminal += 1
             elif status.startswith("waiting"):
@@ -439,7 +465,7 @@ class Agents:
             else:
                 active += 1
             revision += 1 + link.revision
-            nodes.append(self._node(link, handle, pending))
+            nodes.append(node)
         usage = self.usage.query_session_tree_usage(root)
         return {
             "root_session_id": root,
@@ -493,16 +519,17 @@ class Agents:
         if child.state.active_run_id is None:
             self.scheduler.wake(child.meta.session_id)
 
-    def interrupt(self, parent: str, handle: str, reason: str | None = None) -> None:
+    def interrupt(self, parent: str, handle: str, reason: str | None = None) -> RunRecord | None:
+        """Return a child stopped inline. An executing child settles on cancellation."""
         link = self.owned(parent, handle)
         if not link.child_session_id:
-            return
+            return None
         child = self.query.get_session(link.child_session_id)
         if rid := child.state.active_run_id:
             self.events.abort(child.meta.session_id, rid)
             run = self.query.get_run(child.meta.session_id, rid)
             if run.status in {"completed", "terminated"}:
-                return
+                return run
             try:
                 if run.status == "suspended":
                     self.ledger.finish_run(
@@ -532,13 +559,14 @@ class Agents:
                                 ).state.last_message_id,
                             }
                         )
+                    return self.query.get_run(child.meta.session_id, rid)
             except ConflictError:
-                if self.query.get_run(child.meta.session_id, rid).status not in {
-                    "completed",
-                    "terminated",
-                }:
+                latest = self.query.get_run(child.meta.session_id, rid)
+                if latest.status not in {"completed", "terminated"}:
                     raise
+                return latest
         else:
+            stopped = None
             for item in self.query.list_queued_inputs(child.meta.session_id):
                 if item.input_id == link.delegation_id and link.status == "running":
                     run = self.ledger.start_run(
@@ -560,8 +588,11 @@ class Agents:
                             error=reason,
                         ),
                     )
+                    stopped = self.query.get_run(child.meta.session_id, run.run_id)
                 else:
                     self.ledger.cancel_queued_input(child.meta.session_id, item.input_id)
+            return stopped
+        return None
 
     def root_limit(
         self, session: SessionSnapshot, run: RunRecord, model: bool = True

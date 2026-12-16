@@ -261,6 +261,7 @@ def build_engine(
                 agent_definitions,
                 policy_at_start,
                 configured_permission,
+                redact_text,
             ),
             store.resources,
         )
@@ -427,7 +428,7 @@ def build_engine(
             sessions,
             runs,
             plugins,
-            Recovery(delegation, runs, redact_text),
+            Recovery(delegation, runs),
             Tasks(store.tasks, store.ledger, store.query, runs),
             Settings(settings, store.query, host, skills, routes.invocation, mcp),
             stack.aclose,

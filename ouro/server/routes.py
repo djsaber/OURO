@@ -289,7 +289,8 @@ async def dispatch(
                     input_id=body["request_id"],
                 )
             elif action == "interrupt":
-                engine.agents.interrupt(parent, handle, body.get("reason"))
+                await engine.interrupt_agent(parent, handle, body.get("reason"))
+                link = engine.agents.relations.get_delegation(handle)
             else:
                 link = engine.agents.close(parent, handle)
             return engine.agents.handle(link)

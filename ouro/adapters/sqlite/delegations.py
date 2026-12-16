@@ -5,8 +5,10 @@ from dataclasses import asdict, replace
 from ouro.kernel.delegation import DelegatedAuthority, DelegationRecord
 from ouro.kernel.errors import ConflictError, PersistenceError
 from ouro.kernel.run import RunBudget, RunRecord
+from ouro.kernel.session import QueuedInput
 
 from .database import Database, encode, required
+from .ledger import enqueue
 from .records import budget_json, get_run
 from .resources import copy_resources, resource_transaction
 
@@ -141,10 +143,12 @@ class Delegations:
                 "SELECT d.delegation_id,r.session_id,r.run_id FROM delegations d "
                 "JOIN runs r ON r.session_id=d.child_session_id "
                 "JOIN runs p ON p.run_id=d.parent_run_id "
-                f"WHERE {scope}r.run_id<>d.delegation_id AND r.status IN "
-                "('completed','terminated') AND p.status<>'terminated' AND NOT EXISTS "
-                "(SELECT 1 FROM queued_inputs q WHERE q.input_id='delivery/' || r.run_id) "
-                "ORDER BY r.updated_at,r.run_id",
+                f"WHERE {scope}r.kind='agent' AND r.status IN ('completed','terminated') "
+                "AND (r.run_id<>d.delegation_id OR json_extract(r.checkpoint_json,'$.delivery_id') "
+                "IS NOT NULL) AND p.status<>'terminated' AND NOT EXISTS "
+                "(SELECT 1 FROM queued_inputs q WHERE q.input_id=COALESCE("
+                "json_extract(r.checkpoint_json,'$.delivery_id'), 'delivery/' || r.run_id)) "
+                "ORDER BY r.rowid",
                 (root_session_id,) if root_session_id is not None else (),
             )
             return [(row[0], get_run(db, row[1], row[2])) for row in rows]
@@ -157,7 +161,9 @@ class Delegations:
             ).fetchone()
             return _record(r) if r else None
 
-    def update_delegation(self, record: DelegationRecord, *, expected_rev: int) -> DelegationRecord:
+    def update_delegation(
+        self, record: DelegationRecord, *, expected_rev: int, delivery: QueuedInput | None = None
+    ) -> DelegationRecord:
         with self.db.transaction(write=True) as db:
             prior = _record(
                 required(
@@ -186,4 +192,6 @@ class Delegations:
                     record.delegation_id,
                 ),
             )
+            if delivery is not None:
+                enqueue(db, record.parent_session_id, delivery)
             return replace(record, revision=expected_rev + 1)

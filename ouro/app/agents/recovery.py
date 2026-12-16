@@ -1,7 +1,6 @@
 """Reconcile child runs and deliver each result to its owning parent."""
 
 import logging
-from collections.abc import Callable
 from dataclasses import asdict, replace
 from typing import cast
 
@@ -13,12 +12,11 @@ from ouro.kernel.run import RunRecord
 from ouro.kernel.session import QueuedInput
 from ouro.kernel.values import JsonObject
 
-from .delegation import Agents
+from .delegation import Agents, terminal_status
 
 
 class Recovery:
-    def __init__(self, agents: Agents, runs: RunEngine, redact_error: Callable[[str], str]) -> None:
-        self.redact_error = redact_error
+    def __init__(self, agents: Agents, runs: RunEngine) -> None:
         self.agents = agents
         self.runs = runs
 
@@ -47,46 +45,33 @@ class Recovery:
                 continue
             if run.status not in {"completed", "terminated"}:
                 continue
+            if (link.result or {}).get("delivered"):
+                continue
+            if link.execution_mode == "async":
+                self._deliver(link, run)
+                continue
+            # A synchronous parent reads the result while resuming its waiting call.
             if link.status == "running":
-                result = self._collect(link, run)
                 link = self.agents.relations.update_delegation(
-                    replace(
-                        link,
-                        result=result,
-                        status="completed"
-                        if run.status == "completed"
-                        else "cancelled"
-                        if run.termination_reason == "aborted"
-                        else "failed",
-                    ),
+                    replace(link, status=terminal_status(run), result=self._collect(link, run)),
                     expected_rev=link.revision,
                 )
-            if link.result and link.result.get("delivered") is not True:
-                if link.execution_mode == "async":
-                    self._deliver(link, run, link.result)
-                elif link.parent_batch_id is not None:
-                    resumed = await self._resume(link)
-                    if resumed is None:
-                        continue
-                    parents.append(resumed)
-                latest = self.agents.relations.get_delegation(link.delegation_id)
-                if latest.result and latest.result.get("delivered"):
+            if link.parent_batch_id is not None:
+                resumed = await self._resume(link)
+                if resumed is None:
                     continue
+                parents.append(resumed)
+            latest = self.agents.relations.get_delegation(link.delegation_id)
+            if latest.result and not latest.result.get("delivered"):
                 self.agents.relations.update_delegation(
-                    replace(latest, result=link.result | {"delivered": True}),
+                    replace(latest, result=latest.result | {"delivered": True}),
                     expected_rev=latest.revision,
                 )
 
         for handle, followup in self.agents.relations.undelivered_followups(root):
             link = self._load(handle, root)
-            if link is None:
-                continue
-            result = self._collect(link, followup)
-            if not link.result or link.result.get("run_id") != followup.run_id:
-                self.agents.relations.update_delegation(
-                    replace(link, result=result | {"delivered": True}), expected_rev=link.revision
-                )
-            self._deliver(link, followup, result)
+            if link is not None:
+                self._deliver(link, followup)
         return parents
 
     def _collect(self, link: DelegationRecord, run: RunRecord) -> JsonObject:
@@ -100,19 +85,22 @@ class Recovery:
             "run_id": run.run_id,
             "result_message_id": outcome.message_id,
             "resource_refs": list(outcome.resource_ids),
-            "error": self.redact_error(run.error)[:4000] if run.error else None,
+            "error": self.agents.result_error(run),
         }
 
-    def _deliver(self, link: DelegationRecord, run: RunRecord, result: JsonObject) -> None:
+    def _deliver(self, link: DelegationRecord, run: RunRecord) -> None:
+        status = terminal_status(run)
+        result = self._collect(link, run)
+        delivery_id = (run.checkpoint or {}).get("delivery_id")
+        if isinstance(delivery_id, str):
+            result["delivery_id"] = delivery_id
+        else:
+            delivery_id = "delivery/" + run.run_id
         attributes = {
             "agent_id": link.definition["agent_id"],
             "agent_name": link.definition["name"],
             "delegation_id": link.delegation_id,
-            "status": "completed"
-            if run.status == "completed"
-            else "aborted"
-            if run.termination_reason == "aborted"
-            else "failed",
+            "status": "aborted" if status == "cancelled" else status,
         }
         refs = cast(list[str], result["resource_refs"])
         if refs:
@@ -131,10 +119,14 @@ class Recovery:
             },
             source="delegation",
             mode="steer",
-            input_id="delivery/" + run.run_id,
+            input_id=delivery_id,
             created_at=run.updated_at,
         )
-        self.agents.ledger.enqueue_input(link.parent_session_id, entry)
+        self.agents.relations.update_delegation(
+            replace(link, status=status, result=result | {"delivered": True}),
+            expected_rev=link.revision,
+            delivery=entry,
+        )
         self.runs.scheduler.wake(link.parent_session_id)
 
     async def _resume(self, link: DelegationRecord) -> RunRecord | None:
