@@ -67,6 +67,61 @@ async def test_two_subscribers_recover_live_text_without_storage_writes(home):
         assert h.store.usage.query_run_usage(result.run_id).input_tokens == 4
 
 
+async def test_interleaved_tool_fragments_survive_snapshot_and_execute_in_index_order(home):
+    partial, resume = asyncio.Event(), asyncio.Event()
+
+    class Provider:
+        async def stream(self, request):
+            if resume.is_set():
+                yield StreamChunk("text_delta", "done")
+            else:
+                for index in (1, 0):
+                    yield StreamChunk(
+                        "tool_call_delta",
+                        detail={
+                            "index": index,
+                            "name_delta": "Pro",
+                            "id_delta": "call",
+                            "arguments_delta": '{"value":"',
+                        },
+                    )
+                partial.set()
+                await resume.wait()
+                for index in (0, 1):
+                    yield StreamChunk(
+                        "tool_call_delta",
+                        detail={
+                            "index": index,
+                            "name_delta": "be",
+                            "id_delta": str(index),
+                            "arguments_delta": str(index) + '"}',
+                        },
+                    )
+            yield StreamChunk("done")
+
+    with home(Provider()) as h:
+        h.host.tools = {"Probe": ToolDefinition("Probe", "probe")}
+        sid = h.create()
+        await h.sessions.enqueue(sid, QueuedInput({"text": "ask"}))
+        task = asyncio.create_task(h.engine.serve_one())
+        try:
+            await asyncio.wait_for(partial.wait(), 5)
+            with h.sessions.observe(sid) as updates:
+                calls = updates.get_nowait().payload["stream"]["tool_calls"]
+        finally:
+            resume.set()
+            result = await task
+        assert result.status == "completed", result.error
+        assert calls == [
+            {"index": index, "name": "Pro", "id": "call", "arguments": '{"value":"'}
+            for index in (0, 1)
+        ]
+        assert [(call.tool_call_id, call.arguments) for call, _ in h.runtime.invocations] == [
+            ("call0", {"value": "0"}),
+            ("call1", {"value": "1"}),
+        ]
+
+
 @pytest.mark.parametrize("cancel", [False, True])
 async def test_interruption_commits_partial_once_and_releases_lease(home, cancel):
     partial = asyncio.Event()

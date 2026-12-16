@@ -20,6 +20,23 @@ from .test_engine import EXAMPLES, call, reply
 from .test_engine_extensions import session
 
 
+async def test_overflow_resumes_conversation_with_complete_stream_and_unchanged_history(tmp_path):
+    async with build_engine(tmp_path) as engine:
+        sessions = engine.sessions
+        sid = sessions.create(SessionMeta(), SessionUiMeta()).meta.session_id
+        sessions.ledger.start_run(sid, RunRecord(sid, 0), consumed_input_ids=(), messages=())
+        async with aclosing(engine.observe(sid, "conversation", reuse_history=True)) as events:
+            assert "history" in (await anext(events))["payload"]
+            with engine.events.session(sid) as channel:
+                for _ in range(100):
+                    channel.delta("text_delta", "abc")
+                payload = (await anext(events))["payload"]
+                assert payload["reuse_history"] and "history" not in payload
+                assert payload["stream"]["text"] == "abc" * 100
+                channel.delta("text_delta", "next")
+                assert (await anext(events))["payload"] == {"text": "next"}
+
+
 async def test_same_clock_refresh_reports_new_and_interrupted_request(tmp_path, monkeypatch):
     async with build_engine(tmp_path) as engine:
         sessions = engine.sessions

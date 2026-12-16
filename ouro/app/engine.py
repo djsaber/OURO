@@ -313,7 +313,7 @@ class OuroEngine:
                 if refresh or (view == "agents" and event.kind in {"state", "agents"}):
                     event = sub.current_snapshot()
                 try:
-                    update = self._view(event, view, previous if refresh else None)
+                    update = self._view(event, view, previous)
                     if reuse_history and view == "conversation" and event.kind == "snapshot":
                         previous = update["payload"]["session"].state
                     yield update

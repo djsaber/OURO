@@ -1,6 +1,7 @@
 """Session-scoped publication on the engine event loop."""
 
 import asyncio
+from collections import defaultdict
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from copy import deepcopy
@@ -39,7 +40,9 @@ class ActiveStreamBuffer:
     def __init__(self) -> None:
         self.text = StringIO()
         self.reasoning = StringIO()
-        self.tool_parts: dict[int, list[str]] = {}
+        self.tool_parts: dict[int, tuple[StringIO, StringIO, StringIO]] = defaultdict(
+            lambda: (StringIO(), StringIO(), StringIO())
+        )
         self.request_id: str | None = None
 
         self.started_at: datetime | None = None
@@ -62,6 +65,21 @@ class ActiveStreamBuffer:
         else:
             raise ValueError("unsupported stream delta")
 
+    def append_tool(self, index: int, detail: JsonObject) -> None:
+        identity, name, arguments = self.tool_parts[index]
+        for key, part in (
+            ("id_delta", identity),
+            ("name_delta", name),
+            ("arguments_delta", arguments),
+        ):
+            value = detail.get(key)
+            if isinstance(value, str):
+                part.write(value)
+
+    def tool_calls(self) -> Iterator[tuple[int, str, str, str]]:
+        for index, (identity, name, arguments) in sorted(self.tool_parts.items()):
+            yield index, identity.getvalue(), name.getvalue(), arguments.getvalue()
+
     def snapshot(self) -> JsonObject:
         return {
             "request_id": self.request_id,
@@ -73,7 +91,7 @@ class ActiveStreamBuffer:
             "reasoning": self.reasoning.getvalue(),
             "tool_calls": [
                 {"index": i, "id": identity, "name": name, "arguments": args}
-                for i, (identity, name, args) in sorted(self.tool_parts.items())
+                for i, identity, name, args in self.tool_calls()
             ],
         }
 
@@ -102,7 +120,7 @@ class SessionActivity:
         )
 
     def publish(self, kind: str, payload: JsonObject) -> None:
-        if self.observations and kind not in {"text_delta", "reasoning_delta", "tool_call_delta"}:
+        if self.observations and kind not in _DELTAS:
             event = DomainEvent(kind, self.session_id, self.run_id, deepcopy(payload))
             for queue in self.observations:
                 if queue.full():
@@ -117,7 +135,8 @@ class SessionActivity:
 
     def delta(self, kind: str, text: str) -> None:
         self.stream.append(kind, text)
-        self.publish(kind, {"text": text})
+        if self.listeners:
+            self.publish(kind, {"text": text})
 
 
 _DELTAS = {"text_delta", "reasoning_delta", "tool_call_delta"}
@@ -140,8 +159,11 @@ class Subscription:
             self.resync = True
             self.queue.put_nowait(None)
         else:
+            data = (
+                payload.copy() if kind in {"text_delta", "reasoning_delta"} else deepcopy(payload)
+            )
             self.queue.put_nowait(
-                DomainEvent(kind, self.activity.session_id, self.activity.run_id, deepcopy(payload))
+                DomainEvent(kind, self.activity.session_id, self.activity.run_id, data)
             )
 
     def _resolve(self, event: DomainEvent | None) -> DomainEvent:

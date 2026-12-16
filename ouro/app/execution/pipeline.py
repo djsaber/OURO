@@ -102,7 +102,6 @@ class TurnPipeline:
         attempt.activity.set_state({"request_id": header.request_id})
         selected = model_identity(getattr(provider, "model_identity", {}))
         response_meta: JsonObject = {"started_at": header.created_at.isoformat()}
-        parts = stream.tool_parts
         continuation = None
         done = False
         attempt.rounds += 1
@@ -139,11 +138,7 @@ class TurnPipeline:
                         index = detail.get("index", 0)
                         if not isinstance(index, int) or index < 0:
                             raise ModelOutputRejected("invalid tool call index")
-                        entry = parts.setdefault(index, ["", "", ""])
-                        for i, key in enumerate(("id_delta", "name_delta", "arguments_delta")):
-                            value = detail.get(key)
-                            if isinstance(value, str):
-                                entry[i] += value
+                        stream.append_tool(index, detail)
                         attempt.activity.publish("tool_call_delta", detail)
                     elif chunk.kind == "retry_scheduled":
                         attempt.activity.publish("retry_scheduled", detail)
@@ -170,7 +165,7 @@ class TurnPipeline:
                         failure = model_completion_failure(
                             str(detail.get("finish_reason", "unknown")),
                             has_text=bool(stream.text.getvalue().strip()),
-                            has_tool_calls=bool(parts),
+                            has_tool_calls=bool(stream.tool_parts),
                             has_reasoning=bool(
                                 stream.reasoning.tell() or detail.get("has_reasoning")
                             ),
@@ -188,7 +183,7 @@ class TurnPipeline:
                     raise RuntimeError("provider stream ended before completion")
                 offered = {d.name: d for d in prepared.tools}
                 parsed: list[ToolCallRecord] = []
-                for i, (identity, name, arguments) in sorted(parts.items()):
+                for i, identity, name, arguments in stream.tool_calls():
                     try:
                         args = parse_tool_arguments(arguments or "{}")
                     except ValueError as exc:
