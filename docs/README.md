@@ -8,23 +8,16 @@ OURO stores sessions, configuration, and files in a local data directory called 
 
 ## User guides
 
-- [Start OURO, choose a workspace, and install themes](guides/running.md)
-- [Connect a model provider](guides/providers.md)
-- [Sign in with a subscription](guides/subscriptions.md)
-- [Resume sessions, edit messages, and manage files](guides/sessions.md)
-- [Configure settings and prompts](guides/configuration.md)
-- [Use project instructions and skills](guides/skills.md)
-- [Install and configure plugins](guides/plugins.md)
-- [Connect MCP tools](guides/mcp.md)
-- [Schedule tasks](guides/automated-tasks.md)
-- [Inspect usage and costs](guides/usage.md)
-- [Export and restore data](guides/data-transfer.md)
+The [user guides](guides/README.md) cover initial setup, provider connections and billing, session management, scheduled work, extensions and data transfer.
 
 ## Technical reference
 
-- [Architecture](architecture/README.md) describes the execution path and ownership of data.
-- [Specifications](specs/README.md) define behavior, supported inputs, and failure conditions.
-- [Development](development/README.md) covers tests, extensions, and releases.
+| Question | Where to start |
+|---|---|
+| Why does OURO work this way? | [Design](design/README.md) explains product decisions, constraints and trade-offs. |
+| How does an operation run? | [Architecture](architecture/README.md) traces responsibilities, dependencies and data flow. |
+| What behavior can a caller rely on? | [Specifications](specs/README.md) define inputs, defaults, results and failure conditions. |
+| How do I make and verify a change? | [Development](development/README.md) covers contributions, tests, extensions and releases. |
 
 ## Project records
 

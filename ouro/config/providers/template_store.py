@@ -1,11 +1,9 @@
 """Local provider template catalog file: materialization and content synchronization.
 
 The inline catalog in ``provider_templates`` stays the single source of truth.
-This store materializes it into ``config/provider-templates.json`` and keeps
-that file synchronized under the rules of
-``docs/specs/provider-templates.md``: the file is a materialized copy plus
-a user overlay, content is compared per template revision, and user changes are
-preserved within the current schema. Older schema files are backed up and rebuilt.
+This store materializes it into ``config/provider-templates.json`` and
+compares each local entry with its shipped revision. Local changes survive
+updates within the current schema. Older schema files are backed up and rebuilt.
 """
 
 from __future__ import annotations

@@ -1,5 +1,7 @@
 # Session persistence
 
+A home keeps the facts needed to reconstruct a conversation and resume eligible work after an interruption. Each write commits the corresponding identity, state and ownership changes together.
+
 ## Storage and ownership
 
 One engine home owns `ouro.db`. SQLite stores sessions, queued inputs and receipts, ordered messages, runs, tool facts, mode activations, delegations, task executions and measured usage. Each operation enters through the corresponding kernel storage port. Callers address records by their domain identities. SQLite foreign keys, uniqueness constraints and write transactions enforce ownership.
@@ -9,6 +11,12 @@ Each session owns an ordinary file at `resources/<session_id>/<resource_id>` for
 SQLite user version 8 opens version 7 in a write transaction. It validates the old status and observation pairs and removes any legacy data in newly reserved fields before advancing the version. A failed upgrade rolls back. Older writers reject version 8. Session transfer accepts manifest versions 1 and 2 and exports version 2. The selection index keeps its own version 1.
 
 An untagged historical `failed` with an error observation retains its ambiguous origin across exports. It supplies no retry permission or direct run failure cause. A legacy in-flight exchange keeps its single batch, binding, waits, recorded counts and prior attempts. The next decision uses the new protocol.
+
+## Write conflicts
+
+A writer checks the precondition that governs its decision. A history edit checks the selected head and epoch. A mode edit checks the activation and revision. A task claim checks the due occurrence and task revision. A conflicting write leaves the previous committed state in place. Reads and writes use short transactions on the store's connection. The execution attempt owns a session lock across asynchronous calls and releases it at the attempt boundary.
+
+The session stores historical mode boundaries together with the messages they govern. Undo restores the modes and retained input at the selected boundary and increments the epoch. It cancels a suspended run when detaching its active batch. Surviving pending inputs remain paused until an explicit continuation or new submission.
 
 ## Canonical records and projections
 
@@ -24,24 +32,6 @@ The catalog projects indexed session data, lineage, active and recent execution,
 
 Compactions have stable identities and covered message boundaries. The active compaction supplies context for the next decision. Manual compaction preserves the transcript. Withdrawing a suffix selects the nearest retained compaction boundary. Tool results, final responses and delegation delivery refer to the producing run. Actual usage remains attributable to the request that incurred it.
 
-## Tool facts
-
-The attempt key is the session, run, batch, call ID and attempt number. Repeated provider IDs in different decisions remain distinct. The engine creates rows only when it enters the group. The host owns `interaction_json._host`. Each new row carries the protocol version and submission identity. The host adds original arguments on edit, a wait identity and recovery action on suspension, and a reason code and bounded diagnostic on failure. The call's binding records the effective target and trusted effect for recovery. Tool-supplied data cannot override these fields.
-
-A durable start precedes dispatch. A valid return commits `tool_calls.status=completed` and its `tool_outcomes` row together, including `is_error=true`. A host failure requires a diagnostic and has no business observation. A late observation can only attach to its original started attempt for audit. It cannot change published feedback. New calls start at attempt one. Neither a failed status nor a business error authorizes another attempt.
-
-For a model submission the original assistant message stores the ordered calls, arguments and group IDs. The checkpoint stores a binding per tool name and uses the original request's mode activation snapshot. A Driver submission keeps its ordered calls, group IDs and one activation snapshot in its checkpoint. Archive import verifies the frozen plan against the active batch, recorded attempts and published prefix before restoring it.
-
-An admitted program adds a private checkpoint with its parent ID, frozen bindings, execution contract, settled step, next mode activations and exchange usage. Each child gets its own batch. Settlement commits effects, progress and accounting without a message. An interrupted post-tool hook leaves the observation for audit and stops the program without replaying the callback. Recovery matches original arguments recursively with ordered arrays, unordered object keys and distinct booleans and numbers. An edited approval supplies the actual execution arguments. Prior steps consume no additional call or exchange budget.
-
-A committed exclusive decision and any terminal warning survive the interval between closing the child batch and publishing its parent. Takeover or cancellation preserves the warning in the single parent receipt. After publication the default loop resumes from that receipt without loading child outcomes. A custom Driver still receives its own tool results on recovery.
-
-Publication records the parent terminal state, successful outcome or failure diagnostic, one receipt and `after_tools` atomically. The parent has no start row and does not consume a tool slot or call count. Abandoning a pending program closes the active step and parent in the same transaction. Only the original program and ledger observations are needed for reconstruction.
-
-The original order, binding and group boundaries are frozen. `next_index` is a list position independent of provider index gaps. One run owns at most one active batch. `commit_tool_batch(complete_batch_id=...)` checks that exact batch and closes it atomically with the cursor, start count, any mode changes and zero or more messages. Each native group publishes receipts with the original turn ID and message-specific mode boundary. The last publication sets `after_tools`. The Driver receives one ordered result set.
-
-Media returned by a tool is captured at the outcome boundary. A valid inline media URI becomes an owned resource. A remote URI or an undecodable literal retains its original representation. Recovery, transcript publication, branch and portable transfer preserve the same observed bytes. A failed transaction leaves the prior start and ownership intact.
-
 ## Session titles
 
 An unnamed session displays `New conversation` with the source `placeholder`. An explicitly supplied title has source `fallback` by default, including when its text is `New conversation`. Titles normalize whitespace and contain 1 to 160 Unicode characters.
@@ -56,22 +46,27 @@ A turn commits its accepted input, canonical messages and execution state at the
 
 The engine accumulates text, reasoning and tool fragments in its active stream buffer. A newly attached subscriber receives the buffer in its first snapshot. A model response commits once it completes. On a provider error or cancellation, a nonempty partial response is committed with an incomplete marker. A rejected frame produces a harness correction. Each path settles the request header. If the engine process exits during generation, the next process recovers the durable request and tool facts. Uncommitted fragments lived in the exited process.
 
-## Storage ports
+## Tool facts
 
-| Port | Operations |
-|---|---|
-| SessionLedgerPort | Create and edit sessions, enqueue and cancel inputs, reserve or settle runs, commit turns and batches, compare and change modes, truncate history and recycle confirmed trees. |
-| SessionQueryPort | Read session heads, catalog rows, message pages, receipts, active batches, runs, run results and compactions. Export and import session bundles. |
-| ToolHistoryPort | Read ordered calls and observations with `list_calls`, optionally restricted to a parent. Resolve resource ownership and size for a specific attempt with `outcome_resources`. |
-| ContextQueryPort | Read the compaction boundary, message history, mode stamps, run and latest request for context preparation and inspection. |
-| DelegationStorePort | Freeze child authority, enforce root-scoped request idempotency, record relation revisions, copy files into the receiving session and identify undelivered results. |
-| TaskStorePort | Save schedules, claim occurrences, read execution history and settle the exact claimed execution. |
-| UsageLedgerPort | Record measured usage and adjustments, read audit history and query run, tree and period consumption. |
-| ResourceStorePort | Store, list and open session-owned resources. |
+The attempt key is the session, run, batch, call ID and attempt number. Repeated provider IDs in different decisions remain distinct. The engine creates rows only when it enters the group. The host owns `interaction_json._host`. Each new row carries the protocol version and submission identity. The host adds original arguments on edit, a wait identity and recovery action on suspension, and a reason code and bounded diagnostic on failure. The call's binding records the effective target and trusted effect for recovery. Tool-supplied data cannot override these fields.
 
-A writer checks the precondition that governs its decision. A history edit checks the selected head and epoch. A mode edit checks the activation and revision. A task claim checks the due occurrence and task revision. A conflicting write leaves the previous committed state in place. Reads and writes use short transactions on the store's connection. The execution attempt owns a session lock across asynchronous calls and releases it at the attempt boundary.
+A durable start precedes dispatch. A valid return commits `tool_calls.status=completed` and its `tool_outcomes` row together, including `is_error=true`. A host failure requires a diagnostic and has no business observation. A late observation can only attach to its original started attempt for audit. It cannot change published feedback. New calls start at attempt one. Neither a failed status nor a business error authorizes another attempt.
 
-The session stores historical mode boundaries together with the messages they govern. Undo restores the modes and retained input at the selected boundary and increments the epoch. It cancels a suspended run when detaching its active batch. Surviving pending inputs remain paused until an explicit continuation or new submission.
+Media returned by a tool is captured at the outcome boundary. A valid inline media URI becomes an owned resource. A remote URI or an undecodable literal retains its original representation. Recovery, transcript publication, branch and portable transfer preserve the same observed bytes. A failed transaction leaves the prior start and ownership intact.
+
+### Submission and batch progress
+
+For a model submission the original assistant message stores the ordered calls, arguments and group IDs. The checkpoint stores a binding per tool name and uses the original request's mode activation snapshot. A Driver submission keeps its ordered calls, group IDs and one activation snapshot in its checkpoint. Archive import verifies the frozen plan against the active batch, recorded attempts and published prefix before restoring it.
+
+The original order, binding and group boundaries are frozen. `next_index` is a list position independent of provider index gaps. One run owns at most one active batch. `commit_tool_batch(complete_batch_id=...)` checks that exact batch and closes it atomically with the cursor, start count, any mode changes and zero or more messages. Each native group publishes receipts with the original turn ID and message-specific mode boundary. The last publication sets `after_tools`. The Driver receives one ordered result set.
+
+### Program checkpoints
+
+An admitted program adds a private checkpoint with its parent ID, frozen bindings, execution contract, settled step, next mode activations and exchange usage. Each child gets its own batch. Settlement commits effects, progress and accounting without a message. An interrupted post-tool hook leaves the observation for audit and stops the program without replaying the callback. Recovery matches original arguments recursively with ordered arrays, unordered object keys and distinct booleans and numbers. An edited approval supplies the actual execution arguments. Prior steps consume no additional call or exchange budget.
+
+A committed exclusive decision and any terminal warning survive the interval between closing the child batch and publishing its parent. Takeover or cancellation preserves the warning in the single parent receipt. After publication the default loop resumes from that receipt without loading child outcomes. A custom Driver still receives its own tool results on recovery.
+
+Publication records the parent terminal state, successful outcome or failure diagnostic, one receipt and `after_tools` atomically. The parent has no start row and does not consume a tool slot or call count. Abandoning a pending program closes the active step and parent in the same transaction. Only the original program and ledger observations are needed for reconstruction.
 
 ## Execution recovery
 
@@ -79,7 +74,11 @@ Recovery operates on the session's current execution epoch. The shared engine se
 
 A durable batch preserves questions, approvals and child waits. Recovery matches the active batch to the frozen cursor and loads the committed prefix once. A gap between batches resumes at that cursor. A running call without a trustworthy result uses its original effect evidence. An unstarted row in the active batch is aborted. Completed observations, failed decisions and published receipts remain authoritative.
 
+### Interrupted settlement
+
 Before the first post-tool callback the executor records `settling_batch_id`. Successful publication clears it in the same transaction. A publication exception stops dispatch. Before recording a failure the run engine reads the durable checkpoint once. If that read fails, it stops without writing. Explicit continuation uses the last committed cursor. A marker left by an interrupted settlement suppresses replay of the batch's hooks and session changes. Receipts preserve observed data, error flags and media. `ToolHookOutcomeUnknown` identifies uncertain callback effects. `ToolBusinessEffectsNotApplied` appears only when control changes were skipped. Earlier unversioned observations also skip uncertain business effects.
+
+### Closing pending exchanges
 
 Cancellation, release of the mode owning a wait, termination of a suspended child and actual consumption of replacement input close retained requests in their respective ledger transactions. Pairing uses run, turn and model call ID. Driver receipts do not discharge model calls. The ledger appends only missing receipts, before replacement input. A successful run requires a closed exchange. Pausing, failing, queuing or retracting input and manual compaction preserve the option to continue. For plugin continuation without input, the start transaction checks the latest eligible agent run in the current epoch. It uses the tool checkpoint or checks that run's messages for an open exchange. Pending work resumes in the original run.
 

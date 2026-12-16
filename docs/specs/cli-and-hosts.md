@@ -14,20 +14,6 @@ The selected home identifies a shared local engine. Short storage operations can
 - `plugin` and `mcp` manage extensions and tool servers.
 - `usage` queries the ledger. `data` imports and exports archives.
 
-## Programmatic tool calling
-
-Install the optional `ouro-agent[ptc]` extra in the environment running OURO. Source checkouts can use `uv sync --extra ptc` and `uv run --extra ptc ouro`. The qualification matrix covered Python 3.14 on Windows x64, Linux x86_64 with pidfd support, and macOS arm64 and x86_64. PTC requires Monty, its client and worker at 1.7.0 and `psutil>=7.2,<8`. The host checks these dependencies when enabling PTC, preparing a default model request with PTC enabled and starting or rebuilding a program. An unavailable worker raises a configuration error. The engine and settings UI can still open so the user can disable PTC. Disabled installations can run without these packages.
-
-```sh
-ouro config tool-execution --ptc on
-ouro config tool-execution --ptc-tool plan:ExitPlanMode=ptc --ptc-tool ouro.host/tools/Read=native
-ouro config tool-execution --ptc-tool plan:ExitPlanMode=inherit
-ouro config tool-execution --json
-ouro config tool-execution --ptc off
-```
-
-`tool_execution.ptc.enabled` defaults to false. Each `--ptc-tool` changes one key in the sparse boolean map `tool_execution.ptc.tools`. Use the registered identity, such as `ouro.host/tools/Read`, `<owner>:<name>`, or the registered MCP identity containing the stable server ID and remote name. The values `ptc`, `native` and `inherit` set true, set false and remove the key. Offline preferences survive updates. An empty disabled section may be omitted. Changes affect the next decision. An already admitted program keeps its original directory and still requires a qualified runtime to resume.
-
 ## Results
 
 `run` displays reasoning and answers as text by default. `--json` returns a single object with `session_id`, `run_id`, `status`, `final_text`, `usage`, `had_tool_error`, error details, and startup diagnostics. `had_tool_error` reports any recorded tool error observation in the run, including legacy observations. The run can still complete successfully. A later unrelated failure returns 1. Only a tool pipeline failure that directly terminates the run sets the host-reserved `checkpoint.error_code=tool_execution_failed`. Continuation clears the old termination cause. Argument parsing can fail before JSON output begins. Check the exit code and standard error.
@@ -47,6 +33,80 @@ ouro config tool-execution --ptc off
 
 The server includes `wait_id` in pending approval and question views. CLI, terminal windows and clients answering on behalf of a child return the observed ID unchanged. Stale or missing IDs conflict with an identified wait. Refreshing the interaction obtains the current decision. A legacy pending wait can have a null ID.
 
+## Programmatic tool calling (PTC)
+
+Install the optional `ouro-agent[ptc]` extra in the environment running OURO. Source checkouts can use `uv sync --extra ptc` and `uv run --extra ptc ouro`. The qualification matrix covered Python 3.14 on Windows x64, Linux x86_64 with pidfd support, and macOS arm64 and x86_64. PTC requires Monty, its client and worker at 1.7.0 and `psutil>=7.2,<8`. The host checks these dependencies when enabling PTC, preparing a default model request with PTC enabled and starting or rebuilding a program. An unavailable worker raises a configuration error. The engine and settings UI can still open so the user can disable PTC. Disabled installations can run without these packages.
+
+```sh
+ouro config tool-execution --ptc on
+ouro config tool-execution --ptc-tool plan:ExitPlanMode=ptc --ptc-tool ouro.host/tools/Read=native
+ouro config tool-execution --ptc-tool plan:ExitPlanMode=inherit
+ouro config tool-execution --json
+ouro config tool-execution --ptc off
+```
+
+`tool_execution.ptc.enabled` defaults to false. Each `--ptc-tool` changes one key in the sparse boolean map `tool_execution.ptc.tools`. Use the registered identity, such as `ouro.host/tools/Read`, `<owner>:<name>`, or the registered MCP identity containing the stable server ID and remote name. The values `ptc`, `native` and `inherit` set true, set false and remove the key. Offline preferences survive updates. An empty disabled section may be omitted. Changes affect the next decision. An already admitted program keeps its original directory and still requires a qualified runtime to resume.
+
+The Tool settings menu has a Programmatic tool calling toggle. When enabled, PTC ROUTING lists visible tools and saved offline entries. Cycle a route among Inherit, PTC and Native. Inherit displays the tool's default when available. Save writes only changed overrides by registration identity and preserves permission settings. Disabling the toggle preserves the saved routes.
+
 ## Managed accounts
 
 Use `provider auth methods` to discover login methods. The `login`, `status`, and `logout` actions operate on a provider instance. `list` and `forget` operate on saved credentials. A static API key uses the provider's configured credential reference.
+
+Open Manage providers in Actions, choose an instance, then select Authentication. Browser login shows progress and supports cancellation. Success refreshes the account binding. Failure reports a diagnosis without exposing keys, tokens, or callback parameters.
+
+## Terminal interface
+
+The startup frame appears before Textual loads. The application mounts the workspace and gives focus to the composer. Each window has independent navigation, drafts, and display state. Windows sharing a home observe the same engine.
+
+### Keyboard shortcuts
+
+The focused control handles local actions first. `Enter` confirms a menu choice or saves an inline field. `Esc` returns to the parent menu or cancels an edit.
+
+| Key | Action |
+|---|---|
+| `Enter` | Submit or queue input |
+| `Ctrl+Enter` | Insert a newline in a multiline field |
+| `Ctrl+G` | Steer the active run |
+| `Ctrl+N` | Start a session |
+| `Ctrl+O` | Select a session |
+| `Ctrl+P` | Open Actions |
+| `Ctrl+S` | Manage skills |
+| `Ctrl+T` | Manage tasks |
+| `Alt+P` | Manage plugins |
+| `Alt+T` | Cycle reasoning settings |
+| `Alt+A` | Cycle approval settings |
+| `Alt+Home`, `Alt+End` | Jump to the top or bottom |
+| `Alt+Up`, `Alt+Down` | Move between user messages or past the last one to the bottom |
+| `Alt+Left`, `Alt+Right` | Navigate side conversations, the return node, and child agents |
+| `Ctrl+C` | Copy a selection or abort the active run |
+| `F1` | Open help |
+| `Ctrl+Q` | Close this window |
+
+### Commands
+
+Type a slash at the start of the composer for completion. Built-in names take precedence. Use the owner-qualified name to disambiguate a plugin command.
+
+- `/new` starts a session. `/workspace` selects a directory for a new session. Use `/workspace clear` to clear recent directories.
+- `/sessions` or `/resume` opens the session list. `/navigate` moves within the conversation.
+- `/fork` or `/branch` copies history. Select `full` or a message such as `#3`. `/btw` opens a side conversation.
+- `/model <provider/endpoint>` selects a route. `/thinking` or `/reasoning` sets reasoning preferences. `/thoughts expand` and `/thoughts collapse` affect display only.
+- `/approval` selects `inherit`, `auto`, `approval`, `deny`, or the unattended preset `afk`.
+- `/context` shows the latest ordinary model request and completed reply for the visible session or a supplied session ID. `/compact` requests compaction. `/summary` displays the latest summary.
+- `/unqueue` recovers pending input. `/edit #N` loads a user message. Submission replaces that message and the history after it.
+- `/continue` resumes eligible work. `/abort` requests cancellation. `/export` saves the current conversation and attachments.
+- `/actions` or `/menu` opens Actions. `/help` shows commands and shortcuts. `/quit` or `/exit` closes the window.
+
+### Input and navigation
+
+Start a draft with `@file` or `@skill` to select references. Each selection retains its identity separately from text. Ordinary input queues behind active work. Each writable session retains its own draft when switching nodes.
+
+Side conversations appear to the left of the main session and hide inherited messages. Child agents appear to the right. The window observes the visible conversation and the root agent tree independently. Delayed navigation results apply only to the current target.
+
+Approval panels show the proposed call. Questions and plan reviews collect answers through their own controls. If another window resolves an interaction, the updated engine state takes precedence. Closing a menu or window leaves accepted work running.
+
+### Preferences and recovery
+
+`config/tui.json` stores colors, welcome style, reasoning and trace visibility, session grouping, three recent actions, and up to twenty workspaces. Preference writes are serialized. The latest theme selection wins. Drafts are stored separately. Turning draft memory off removes saved drafts.
+
+The base welcome style is Still. An unavailable extension falls back to the base page while retaining the saved ID. Style changes preserve composer identity and focus. Status text distinguishes work in progress, success, warnings, risky actions, and failures independently of color.

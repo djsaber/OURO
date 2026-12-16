@@ -1,6 +1,6 @@
 # OURO plugin examples
 
-Each directory contains an installable package. Start with [plugin management](../../docs/guides/plugins.md) for the CLI or [plugin development](../../docs/development/plugin-development.md) for the Python API.
+Each directory contains an installable package. Start with [plugin management](../../docs/guides/extensions.md#install-and-manage-plugins) for the CLI or [plugin development](../../docs/development/plugin-development.md) for the Python API.
 
 ## Commands, configuration and hooks
 

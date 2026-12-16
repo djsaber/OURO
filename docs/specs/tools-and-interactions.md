@@ -4,7 +4,9 @@ A tool definition describes its name, arguments, effect, permission mode, and ba
 
 ## Programmatic tool calling
 
-PTC is optional and disabled by default. See [CLI configuration](cli-and-hosts.md#programmatic-tool-calling) and [the runtime qualification report](../design/OURO-PTC-Phase0.md). The default loop offers a single `RunCode` entry when the filtered program directory is nonempty. A visible name collision blocks the request. Sending another call alongside this exclusive entry rejects the whole response before any tool starts.
+Programmatic tool calling (PTC) is disabled by default. With `tool_execution.ptc.enabled` set to true, the default loop routes each visible tool according to `ptc_by_default`. A boolean entry in `tool_execution.ptc.tools` overrides that choice by registration identity. Removing the entry restores the declared default.
+
+The default loop offers a single `RunCode` entry when the filtered program directory is nonempty. A visible name collision blocks the request. Sending another call alongside this exclusive entry rejects the whole response before any tool starts.
 
 The model supplies a Python function body as the only argument, `code`. Each execution uses its own managed Monty 1.7.0 process. Multiline literals keep their original whitespace. Monty supports branches, loops, early returns, local functions, lambdas, iterators, containers and a subset of Python libraries including `json`, `math` and `re`. Use deterministic iteration and exchange JSON values. Only `call(name, arguments)` can request an external operation. The host refuses OS requests, name lookups and other external functions. Printing produces no model output. Cancellation interrupts the owned worker and waits for protocol completion and process cleanup.
 
@@ -24,6 +26,33 @@ The original tool applies its own output limits first. A settled `completed` ste
 Return `{"value": ...}` with optional `"resources": ["2/1"]`. The example selects the first resource from step two. The host checks delivery and ownership in the same session, run and outcome. It reuses existing resources in first-selection order. Paths, URIs and database IDs cannot select resources. The parent receipt contains the JSON value as text and any selected media. Invalid or oversized output produces a bounded failure receipt.
 
 After an exclusive step the program may consume the result and return. Any further call stops before dispatch and requires a new decision. Every subsequent parent failure or abort reports the committed step and business outcome, even if the result exceeded the exchange limit. A bounded decision summary can carry a user's choice or feedback. Existing changes remain committed.
+
+### Program example
+
+This `RunCode` body searches the first 30 lines of up to five files. It reports failed and incomplete reads separately so the model can identify files that still need inspection.
+
+```python
+listing = call("Glob", {"path": "docs/specs", "pattern": "*.md"})
+if listing["is_error"]:
+    return {"value": {"status": "listing_failed", "hits": []}}
+
+names = listing["structured"]["matches"][:5]
+hits, failed, incomplete = [], [], []
+for name in names:
+    page = call("Read", {"path": "docs/specs/" + name, "limit": 30})
+    if page["is_error"]:
+        failed.append(name)
+        continue
+    if "approval" in page["content"].lower():
+        hits.append(name)
+    next_line = page["structured"]["next_offset"]
+    if (page["output_truncated"] or page["structured"]["line_truncated"]
+            or (next_line is not None and next_line <= 30)):
+        incomplete.append(name)
+
+return {"value": {"checked": len(names) - len(failed), "hits": hits,
+                  "failed": failed, "incomplete": incomplete}}
+```
 
 ## Permissions
 

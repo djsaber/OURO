@@ -1,52 +1,40 @@
 # Behavior specifications
 
-These pages define what OURO accepts, what it returns or stores, and what happens when an operation fails.
+Use these pages to check accepted inputs, stored state, results and failure behavior. Each page follows a complete operation or a related set of decisions.
 
-## Execution
+## Sessions and execution
 
-- [Sessions, runs, and state transitions](runtime.md)
-- [Tool permissions, interaction, and cancellation](tools-and-interactions.md)
-- [Unattended execution and automatic approval](afk.md)
-- [Child agent authority and result delivery](subagents.md)
-- [Task schedules and executions](automated-tasks.md)
-- [Context budgets and compaction](context-and-compaction.md)
+| Specification | Coverage |
+|---|---|
+| [Session lifecycle](runtime.md) | Input admission, run transitions, live views, reconnection, editing and continuation |
+| [Tools and interaction](tools-and-interactions.md) | Native and programmatic calls, permissions, scheduling, built-in tools and cancellation |
+| [Automation and delegation](automation.md) | Unattended work, scheduled occurrences, session goals, child authority and result delivery |
+| [Model input](model-input.md) | Files, workspace references, resource ownership, context budgets and compaction |
+| [Session persistence](session-persistence.md) | Transactions, history, titles, tool checkpoints, recovery, branches and trash |
+| [Data transfer](data-transfer.md) | Archive selection, validation, conflicts, publication and rollback |
 
-## Session data
+## Models and accounts
 
-- [Persistent records and transaction boundaries](session-persistence.md)
-- [Live updates, reconnection, and window synchronization](session-observation.md)
-- [Edits, truncation, and continuation](session-undo.md)
-- [File uploads and workspace references](attachments.md)
-- [Resource ownership and background work](resources-and-supervision.md)
-- [Data transfer, archive validation, and conflicts](data-transfer.md)
-- [Usage reports, billing adjustments, and budgets](usage-and-billing.md)
+| Specification | Coverage |
+|---|---|
+| [Providers and endpoints](provider-configuration.md) | Built-in presets, template updates, instance configuration, routing and model capabilities |
+| [Provider authentication](provider-authentication.md) | Login, account bindings, credential storage, refresh, request retries and subscriptions |
+| [Protocols and replay](provider-protocols.md) | Adapter selection, conversation projection, streaming, token counts and native continuation |
+| [Usage and billing](usage-and-billing.md) | Consumption, budgets, cost reports, adjustments and audit history |
 
-## Models and providers
+## Extensions and clients
 
-- [Provider and endpoint configuration](provider-configuration.md)
-- [Built-in connection presets](provider-presets.md)
-- [Local template files and update rules](provider-templates.md)
-- [Model protocols and request routing](provider-protocols.md)
-- [Responses encoding, streaming, and replay](responses-codec.md)
+| Specification | Coverage |
+|---|---|
+| [Extensions](extensions.md) | Plugin registration and settings, skill discovery and MCP connections |
+| [CLI and terminal](cli-and-hosts.md) | Options, exit codes, interaction identity, shortcuts, commands and preferences |
 
-## Authentication
+## Writing a specification
 
-- [Provider accounts, login, and status](provider-authentication.md)
-- [Authorization challenges and callbacks](authorization.md)
-- [Credential storage, refresh, and logout](credentials.md)
-- [Request authentication and retries](request-authentication.md)
-- [Subscription requests and account scope](subscription-authentication.md)
+State the supported operation and its prerequisites. Give exact input names, accepted values, defaults and units where they affect the result. Describe observable output, persistent changes and failure behavior. For operations that can pause, specify what permits continuation and what happens to earlier work.
 
-## Extensions
+Use a table for comparable cases and a runnable example for inputs that are easy to misread. Distinguish an omitted value from an explicit empty value when their effects differ. Each rule should be precise enough to support a regression test.
 
-- [Skill discovery and selection](skills.md)
-- [MCP connections and tool discovery](mcp.md)
-- [Plugin registration and execution](plugins.md)
-- [Plugin configuration and credential bindings](plugin-configuration.md)
-- [Session goals and stopping conditions](goal-plugin.md)
+## Maintenance
 
-## Hosts and performance
-
-- [CLI options, JSON results, and exit codes](cli-and-hosts.md)
-- [Terminal shortcuts, commands, and preferences](tui.md)
-- [Performance workloads and measurements](performance.md)
+Use a short, lowercase topic name with hyphens between words. List each page under the relevant heading above. Update a rule when its observable behavior changes. Check defaults, boundary values and failure cases against the implementation and run examples in a disposable home.

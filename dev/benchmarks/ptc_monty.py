@@ -105,8 +105,8 @@ def request(snapshot):
 
 
 async def example():
-    doc = (ROOT / "docs/design/OURO-PTC-Design.md").read_text(encoding="utf-8")
-    body = doc.split("### 3.2 ", 1)[1].split("```python\n", 1)[1].split("```", 1)[0]
+    doc = (ROOT / "docs/specs/tools-and-interactions.md").read_text(encoding="utf-8")
+    body = doc.split("```python\n", 1)[1].split("```", 1)[0]
     names = ["a.md", "b.md", "c.md", "d.md", "e.md", "skip.md"]
     outputs = []
     for error in (False, True):

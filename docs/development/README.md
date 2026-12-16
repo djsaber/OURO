@@ -1,12 +1,11 @@
 # Development
 
-OURO uses Python 3.14 or later and a locked uv workspace. From the repository root, run `uv sync --frozen --all-groups --extra themes` to install development tools and the optional theme package.
+Use this directory to plan a change, develop an extension or prepare a release. Keep commands with the workflow they support. State the required environment, expected result and any effects on user data or external services.
 
 ## Work on the application
 
-- [Contribution guide](../../CONTRIBUTING.md) covers the local environment and CI checks.
+- [Contribution guide](../../CONTRIBUTING.md) covers setup, regression tests, CI checks, performance measurements and package verification.
 - [Source map](../architecture/code-organization.md) locates each operation and its owner.
-- [Testing](testing.md) explains how to choose and verify regressions.
 - [Developer tools](../../dev/README.md) separates offline benchmarks from live protocol probes.
 
 ## Build extensions

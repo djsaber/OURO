@@ -40,13 +40,14 @@ def receipts(engine, sid):
     ]
 
 
-async def test_design_example_runs_through_actual_glob_read_and_monty(tmp_path):
+async def test_spec_example_runs_through_actual_glob_read_and_monty(tmp_path):
     enable(tmp_path)
     specs = tmp_path / "docs/specs"
     specs.mkdir(parents=True)
     (specs / "check.md").write_text("PRIVATE inspection approval")
-    doc = (Path(__file__).parents[2] / "docs/design/OURO-PTC-Design.md").read_text(encoding="utf-8")
-    body = doc.split("### 3.2", 1)[1].split("```python\n", 1)[1].split("```", 1)[0]
+    spec = Path(__file__).parents[2] / "docs/specs/tools-and-interactions.md"
+    doc = spec.read_text(encoding="utf-8")
+    body = doc.split("```python\n", 1)[1].split("```", 1)[0]
     script = Script(request(body), reply())
     async with build_engine(tmp_path, providers={"default": lambda _: script}) as engine:
         sid = await session(engine, "inspect", workspace=str(tmp_path), approval_mode="auto")

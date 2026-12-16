@@ -9,7 +9,7 @@ on:
       - ouro/adapters/monty.py
       - ouro/kernel/ports/tools.py
       - ouro/kernel/program.py
-      - docs/design/OURO-PTC-Design.md
+      - docs/specs/tools-and-interactions.md
   pull_request:
     paths:
       - .github/workflows/ptc-phase0.yml
@@ -17,7 +17,7 @@ on:
       - ouro/adapters/monty.py
       - ouro/kernel/ports/tools.py
       - ouro/kernel/program.py
-      - docs/design/OURO-PTC-Design.md
+      - docs/specs/tools-and-interactions.md
 
 permissions:
   contents: read
