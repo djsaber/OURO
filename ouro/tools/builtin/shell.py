@@ -23,7 +23,7 @@ from ouro.tools.base import (
     ToolInvocation,
     ToolResult,
 )
-from ouro.tools.builtin.common import BuiltinArguments, tool_parameters
+from ouro.tools.builtin.common import BuiltinArguments, result_schema, tool_parameters
 
 ShellKind = Literal["bash", "powershell", "windows_powershell", "cmd", "sh"]
 ExecutableResolver = Callable[[str], str | None]
@@ -165,6 +165,16 @@ def builtin_command_tool(shell: CommandShell) -> Tool:
             display_name=shell.display_name,
             description=_shell_description(shell),
             parameters_schema=parameters,
+            result_schema=result_schema(
+                shell="string",
+                executable="string",
+                returncode={"type": ["integer", "null"]},
+                stdout="string",
+                stderr="string",
+                stdout_truncated="boolean",
+                stderr_truncated="boolean",
+                timed_out="boolean",
+            ),
             permission_mode="approval",
             effect="state_changing",
         ),

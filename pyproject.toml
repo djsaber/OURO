@@ -27,6 +27,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+ptc = ["pydantic-monty==1.7.0", "psutil>=7.2,<8"]
 themes = ["ouro-tui-themes>=0.4.1"]
 
 [project.urls]

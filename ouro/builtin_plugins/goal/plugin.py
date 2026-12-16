@@ -74,7 +74,11 @@ def create(session: Session, objective: str, budget: int | None, *, command: boo
     return (
         output
         if command
-        else replace(output, content=prompts.goal_tool_result(goal, tokens_used=0))
+        else replace(
+            output,
+            content=prompts.goal_tool_result(goal, tokens_used=0),
+            decision_summary="Goal created and active.",
+        )
     )
 
 
@@ -165,6 +169,7 @@ async def update_goal(call: ToolCall) -> Result:
     output = report(call.session, updated, edit(updated, rotate=True))
     return replace(
         output,
+        decision_summary=f"Goal status is now {updated.status}.",
         content=prompts.goal_tool_result(
             updated, tokens_used=call.session.tokens_used(updated.goal_id)
         ),
@@ -232,6 +237,7 @@ def register(context_: PluginContext) -> PluginRegistration:
                     },
                     effect="state_changing",
                     exclusive=True,
+                    ptc_by_default=False,
                 ),
                 Tool(
                     "UpdateGoal",
@@ -247,6 +253,7 @@ def register(context_: PluginContext) -> PluginRegistration:
                     },
                     effect="state_changing",
                     exclusive=True,
+                    ptc_by_default=False,
                 ),
             ),
             commands=(

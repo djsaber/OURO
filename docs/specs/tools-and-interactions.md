@@ -2,6 +2,29 @@
 
 A tool definition describes its name, arguments, effect, permission mode, and batch behavior. Each call has a `batch_id`, a `tool_call_id`, an `attempt`, and an ordering key `seq`. The engine records the start separately from the outcome so recovery can identify uncertain external effects.
 
+## Programmatic tool calling
+
+PTC is optional and disabled by default. See [CLI configuration](cli-and-hosts.md#programmatic-tool-calling) and [the runtime qualification report](../design/OURO-PTC-Phase0.md). The default loop offers a single `RunCode` entry when the filtered program directory is nonempty. A visible name collision blocks the request. Sending another call alongside this exclusive entry rejects the whole response before any tool starts.
+
+The model supplies a Python function body as the only argument, `code`. Each execution uses its own managed Monty 1.7.0 process. Multiline literals keep their original whitespace. Monty supports branches, loops, early returns, local functions, lambdas, iterators, containers and a subset of Python libraries including `json`, `math` and `re`. Use deterministic iteration and exchange JSON values. Only `call(name, arguments)` can request an external operation. The host refuses OS requests, name lookups and other external functions. Printing produces no model output. Cancellation interrupts the owned worker and waits for protocol completion and process cleanup.
+
+| Limit | Maximum |
+|---|---|
+| UTF-8 function body | 16 KiB |
+| Sequential calls | 32 |
+| Name, arguments and full result projection including structured data and reference metadata | 256 KiB per step, 2 MiB per program |
+| Final JSON | 64 KiB |
+| Distinct selected resources | 16, totaling at most 20 MiB |
+| Interpreter heap and recursion | 16 MiB and 64 levels |
+| Execution wall time | 250 ms per segment, 1 s per execution or reconstruction |
+| Worker request timeout and sleep allowance | 2 s and zero |
+
+The original tool applies its own output limits first. A settled `completed` step yields JSON with `content`, `structured`, `is_error`, `resources` and `output_truncated`. A program can aggregate errors and return success. Host rejection, broken contracts, implementation faults, unknown effects, interrupted settlement and cancellation stop execution without a value for the step.
+
+Return `{"value": ...}` with optional `"resources": ["2/1"]`. The example selects the first resource from step two. The host checks delivery and ownership in the same session, run and outcome. It reuses existing resources in first-selection order. Paths, URIs and database IDs cannot select resources. The parent receipt contains the JSON value as text and any selected media. Invalid or oversized output produces a bounded failure receipt.
+
+After an exclusive step the program may consume the result and return. Any further call stops before dispatch and requires a new decision. Every subsequent parent failure or abort reports the committed step and business outcome, even if the result exceeded the exchange limit. A bounded decision summary can carry a user's choice or feedback. Existing changes remain committed.
+
 ## Permissions
 
 The effective decision is `auto`, `approval`, or `deny`. With `permission_control=tool`, the definition controls the decision. For host-controlled tools, an explicit tool setting overrides the default. A configured denial blocks the call. Otherwise the session selects a mode or uses `inherit` to keep the configured decision. Additional constraints can only narrow access.

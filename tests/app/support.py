@@ -1,5 +1,6 @@
 from ouro.app.context import ContextBuilder
 from ouro.app.context.media import MediaProjection
+from ouro.app.context.programmatic import ProgramDirectory
 from ouro.app.events import EventBus
 from ouro.app.execution.engine import RunEngine, SessionScheduler
 from ouro.app.execution.limits import RunLimits
@@ -12,6 +13,11 @@ from ouro.kernel.ports.extensions import SkillPackage
 from ouro.kernel.ports.provider import StreamChunk
 from ouro.kernel.session import SessionMeta, SessionUiMeta
 from ouro.kernel.tool import ToolOutcomeRecord
+from ouro.tools.builtin import builtin_run_code_definition
+
+
+def program_directory(overrides=None):
+    return ProgramDirectory(builtin_run_code_definition(), overrides or {})
 
 
 class Script:

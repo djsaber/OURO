@@ -36,7 +36,11 @@ async def test_context_resize_and_right_click_preserve_full_preview(
         y = next(i for i, row in enumerate(rows, start) if "- User: " in row.text)
         clipped = history.buffer.lines[y].text
         assert clipped.rstrip().endswith("...")
-        await pilot.click(history, offset=(clipped.index("- User:"), y), button=3)
+        history.scroll_to(y=y, animate=False, immediate=True)
+        await pilot.pause()
+        await pilot.click(
+            history, offset=(clipped.index("- User:"), y - history.scroll_offset.y), button=3
+        )
         await wait_until(lambda: copied == [source], pilot, description="full context copied")
         assert f"- User: {question}" in copied[0]
 

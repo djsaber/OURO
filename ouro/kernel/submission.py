@@ -156,21 +156,8 @@ class Submission:
                 for i, row in enumerate(rows)
             )
         plan = cls(identity, turn, str(checkpoint["producer"]), calls)
-        if "bindings" in data:
-            return plan._bind(
-                cast(JsonObject, data["bindings"]), data.get("exclusive_conflict") is True
-            )
-        # Early v2 checkpoints embedded a full admission in each item.
-        return replace(
-            plan,
-            calls=tuple(
-                replace(
-                    c,
-                    status="failed" if row["status"] == "failed" else "ready",
-                    interaction=cast(JsonObject, row["admission"]),
-                )
-                for c, row in zip(calls, rows, strict=True)
-            ),
+        return plan._bind(
+            cast(JsonObject, data["bindings"]), data.get("exclusive_conflict") is True
         )
 
     def permitted_behaviors(self, group_size: int) -> tuple[str, ...]:
@@ -254,7 +241,11 @@ def settlement_notes(
 def close_requests(
     pending: dict[ExchangeKey, MessageRecord], history: ToolBatchView, *, hook_interrupted: bool
 ) -> tuple[MessageRecord, ...]:
-    calls = {(c.host.get("submission_id", c.batch_id), c.tool_call_id): c for c in history.latest}
+    calls = {
+        (c.host.get("submission_id", c.batch_id), c.tool_call_id): c
+        for c in history.latest
+        if "parent_call_id" not in c.host
+    }
     observed = {o.key: o for o in history.outcomes}
     receipts = []
     skipped: dict[str | None, list[str]] = {}

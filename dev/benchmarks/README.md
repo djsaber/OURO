@@ -2,6 +2,18 @@
 
 Run one measurement at a time from the repository root in the locked project environment. Use a fresh output path for each run. Keep the source revision, operating system, Python and SQLite versions, workload size and sample count with the results.
 
+## PTC runtime qualification
+
+The [Phase 0 probe](ptc_monty.py) uses a pinned Python 3.14 environment and the §3.2 example from the design document. It requires no OURO home, credentials or model calls. Use a new report path outside the checkout. Add `--offline` once the wheels are cached.
+
+```sh
+uv run --no-project --no-build --python 3.14 dev/benchmarks/ptc_monty.py --samples 8 --output ../ptc-monty.json
+```
+
+The probe checks the managed lifecycle at startup, during initial and resumed computation, and at suspension. It repeats 256 groups of five concurrent sessions under the proposed limits. Every cancelled worker must be gone when cancellation returns, within one second. The surviving session and an unrelated child must retain their results. Windows measurements include thread and handle counts after 11 and 32 seconds of idle time.
+
+The probe uses the [program limits](../../ouro/kernel/program.py) and shares source handling, limit mapping, worker discovery and cancellation with the [production adapter](../../ouro/adapters/monty.py). The native cancellation control runs separately. Its timing and `native_cleanup_ok` stay in the report for comparison. The [workflow](../../.github/workflows/ptc-phase0.yml) verifies all four targets and compares their cold replay traces and outputs. See the [Phase 0 decision and limits](../../docs/design/OURO-PTC-Phase0.md). Running the probe leaves PTC disabled.
+
 ## Engine and storage
 
 ```powershell

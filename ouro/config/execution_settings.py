@@ -168,11 +168,15 @@ class ExecutionSettings:
         mode: ToolExecutionMode | None = None,
         max_concurrency: int | None = None,
         max_output_chars: int | None = None,
+        ptc_enabled: bool | None = None,
+        ptc_tools: dict[str, bool | None] | None = None,
     ) -> ToolExecutionConfigView:
         saved = self.tool_execution.update(
             mode=mode,
             max_concurrency=max_concurrency,
             max_output_chars=max_output_chars,
+            ptc_enabled=ptc_enabled,
+            ptc_tools=ptc_tools,
         )
         return tool_execution_view(
             saved,

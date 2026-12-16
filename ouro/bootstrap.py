@@ -10,6 +10,7 @@ from functools import partial
 from pathlib import Path
 from shutil import rmtree
 
+from ouro.adapters.monty import MontyRuntime, require_runtime
 from ouro.adapters.plugins.host import ExtensionHost, NativeCatalog, NativeModels, NativeTools
 from ouro.adapters.plugins.instructions import AgentInstructionLoader
 from ouro.adapters.plugins.store import PluginStore
@@ -19,12 +20,14 @@ from ouro.app.agents.delegation import AgentConfiguration
 from ouro.app.agents.recovery import Recovery
 from ouro.app.context import ContextBuilder
 from ouro.app.context.media import MediaProjection
+from ouro.app.context.programmatic import ProgramDirectory
 from ouro.app.context.summary import CompactionSettings
 from ouro.app.engine import OuroEngine
 from ouro.app.events import EventBus
 from ouro.app.execution.engine import RunEngine, SessionScheduler
 from ouro.app.execution.limits import RunLimits
 from ouro.app.execution.pipeline import TurnPipeline
+from ouro.app.execution.programmatic import Programs
 from ouro.app.execution.tools import ToolBatchExecutor
 from ouro.app.plugins import Plugins
 from ouro.app.sessions import Sessions
@@ -81,7 +84,7 @@ from ouro.skills import available_skills
 from ouro.skills.context import SkillDirectory
 from ouro.skills.management import SkillManagement
 from ouro.tools.base import ToolExecutionContext
-from ouro.tools.builtin import builtin_tools
+from ouro.tools.builtin import builtin_run_code_definition, builtin_tools
 from ouro.tools.engine import EngineTools
 from ouro.tools.registry import ToolRegistry
 from ouro.tools.schema import tool_argument_error
@@ -260,6 +263,7 @@ def build_engine(
         registry = ToolRegistry()
         for tool in builtin_tools():
             registry.register(tool)
+        run_code = builtin_run_code_definition()
         mcp = MCPRuntimeResource.from_config(root, registry)
         stack.push_async_callback(mcp.close)
 
@@ -322,6 +326,13 @@ def build_engine(
         )
         host = ExtensionHost(packages, native)
         policy = settings.resolver.snapshot()
+
+        def program_directory() -> ProgramDirectory | None:
+            ptc = settings.resolver.snapshot().tool_execution.ptc
+            if not ptc.enabled:
+                return None
+            require_runtime()
+            return ProgramDirectory(run_code, ptc.tools)
 
         def system_prompt(session: SessionSnapshot) -> str:
             link = delegation.authority(session)
@@ -400,7 +411,7 @@ def build_engine(
             executor,
             files,
             policy.queued_inputs.consumption_mode,
-            None,
+            Programs(MontyRuntime, program_directory),
         )
         runs = RunEngine(events, host, pipeline, scheduler, budget)
         sessions = Sessions(
@@ -551,7 +562,7 @@ def build_configuration(
             providers=providers,
             prompts=PromptConfigManager(root),
             permissions=PermissionConfigManager(root),
-            tool_execution=ToolExecutionConfigManager(root),
+            tool_execution=ToolExecutionConfigManager(root, check_ptc=require_runtime),
             queued_inputs=QueuedInputConfigManager(root),
             run_budget=RunBudgetConfigManager(root),
             agents=AgentDefinitionsConfigManager(root),

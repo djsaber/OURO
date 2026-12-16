@@ -258,14 +258,27 @@ class ToolConfigurationScreen(FormScreen):
     ) -> None:
         self._tools = {tool.name: tool for tool in tools}
         self._on_permission = on_permission
+        self._routes = {t.identity or t.name: t for t in tools if t.available}
+        self._initial_routes = {
+            key: (
+                "inherit"
+                if key not in config.ptc.tools
+                else "ptc"
+                if config.ptc.tools[key]
+                else "native"
+            )
+            for key in sorted(self._routes.keys() | config.ptc.tools.keys())
+        }
         values = {
             "tool-execution-mode": config.mode,
             "tool-max-concurrency": str(config.max_concurrency),
             "tool-max-output": str(config.max_output_chars),
+            **{f"ptc:{key}": value for key, value in self._initial_routes.items()},
         }
 
         super().__init__(
             title="TOOL",
+            toggles={"ptc-enabled": config.ptc.enabled},
             placeholder="Filter tools…",
             values=values,
             save=SaveAction("tool-config-save"),
@@ -327,6 +340,12 @@ class ToolConfigurationScreen(FormScreen):
                 self.values["tool-max-concurrency"], "Parallel tool limit"
             ),
             max_output_chars=positive_int(self.values["tool-max-output"], "Max output characters"),
+            ptc_enabled=self.toggles["ptc-enabled"],
+            ptc_tools={
+                key: {"inherit": None, "ptc": True, "native": False}[route]
+                for key, old in self._initial_routes.items()
+                if (route := self.values[f"ptc:{key}"]) != old
+            },
         )
 
     def fields(self) -> Iterable[FieldSpec | Choice]:
@@ -346,7 +365,26 @@ class ToolConfigurationScreen(FormScreen):
             yield FieldSpec(
                 key, label, "EXECUTION", empty="Required", placeholder="Enter a positive integer"
             )
+        yield FieldSpec("ptc-enabled", "Programmatic tool calling", "EXECUTION", "toggle")
         yield from _tool_choices(tuple(self._tools.values()))
+        if self.toggles["ptc-enabled"]:
+            for key in self._initial_routes:
+                tool = self._routes.get(key)
+                default = ("PTC" if tool.ptc_by_default else "Native") if tool else "offline"
+                route = self.values[f"ptc:{key}"]
+                yield FieldSpec(
+                    f"ptc:{key}",
+                    tool.display_name if tool else key,
+                    "PTC ROUTING",
+                    "select",
+                    options=("inherit", "ptc", "native"),
+                    description=key,
+                    trailing=f"Inherit ({default})"
+                    if route == "inherit"
+                    else "PTC"
+                    if route == "ptc"
+                    else "Native",
+                )
 
 
 def _tool_choices(tools: tuple[TuiToolConfiguration, ...]) -> tuple[Choice, ...]:

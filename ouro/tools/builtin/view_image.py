@@ -16,7 +16,7 @@ from pydantic import Field
 from ouro.kernel.content import ImageContent, TextContent
 from ouro.kernel.values import now as utc_now
 from ouro.tools.base import Tool, ToolDefinition, ToolExecutionContext, ToolInvocation, ToolResult
-from ouro.tools.builtin.common import BuiltinArguments, tool_parameters
+from ouro.tools.builtin.common import BuiltinArguments, result_schema, tool_parameters
 
 _MAX_INPUT_BYTES = 32 * 1024 * 1024
 _MAX_PIXELS = 40_000_000
@@ -64,6 +64,19 @@ def builtin_view_image_tool() -> Tool:
                 "Limit: 32 MiB and 40 million pixels."
             ),
             parameters_schema=tool_parameters(_ViewImageArguments),
+            result_schema=result_schema(
+                path="string",
+                detail="string",
+                width="integer",
+                height="integer",
+                original_width="integer",
+                original_height="integer",
+                resized="boolean",
+                first_frame="boolean",
+                media_type="string",
+                source_bytes="integer",
+                output_bytes="integer",
+            ),
             permission_mode="auto",
             effect="read_only",
         ),

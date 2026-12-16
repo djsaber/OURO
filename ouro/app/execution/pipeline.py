@@ -4,15 +4,17 @@ from functools import partial
 from typing import Literal, cast
 
 from ouro.app.context import ContextBuilder
+from ouro.app.context.programmatic import PreparedTurn
 from ouro.app.events import tool_activity
 from ouro.app.extensions import HookRunner, SessionMode
 from ouro.app.sessions.attachments import InputFiles
-from ouro.kernel.context import PreparedRequest, RequestSettlement
+from ouro.kernel.context import RequestSettlement
 from ouro.kernel.driver import DriverFinished, DriverResponse, DriverToolResult, ModelOutputRejected
-from ouro.kernel.errors import ConflictError
+from ouro.kernel.errors import ConfigError, ConflictError
 from ouro.kernel.message import MessageRecord
 from ouro.kernel.model_completion import model_completion_failure
 from ouro.kernel.ports.storage import SessionLedgerPort, SessionQueryPort
+from ouro.kernel.program import RUN_CODE_TOOL_NAME, program_checkpoint
 from ouro.kernel.run import TOOL_EXECUTION_FAILED, RunRecord
 from ouro.kernel.session import ModeMutation, QueuedInput, select_input_batch
 from ouro.kernel.submission import Submission, model_calls
@@ -21,6 +23,7 @@ from ouro.kernel.values import Json, JsonObject, now
 
 from .attempt import RunAttempt
 from .limits import BudgetExhausted, RunLimits
+from .programmatic import ProgramExecution, Programs
 from .settlement import Publication, Settlement, publish_receipts
 from .tools import ToolBatchExecutor
 
@@ -39,7 +42,7 @@ class TurnPipeline:
         tools: ToolBatchExecutor,
         files: InputFiles,
         consumption_mode: Literal["one_by_one", "all_at_once"] = "one_by_one",
-        programs: None = None,
+        programs: Programs | None = None,
     ) -> None:
         self.files = files
         self.programs = programs
@@ -52,7 +55,7 @@ class TurnPipeline:
 
     async def prepare_turn(
         self, attempt: RunAttempt, *, prompt: str = "", tools: tuple[str, ...] | None = None
-    ) -> PreparedRequest:
+    ) -> PreparedTurn:
         session = self.query.get_session(attempt.session_id)
         self.limits.check(attempt, session, model=True)
         steering = [
@@ -73,11 +76,22 @@ class TurnPipeline:
         route = (attempt.run.checkpoint or {}).get("model_route")
         if isinstance(route, str):
             session = replace(session, meta=replace(session.meta, model_route=route))
+        directory = (
+            self.programs.directory()
+            if self.programs and attempt.run.driver_id == "default"
+            else None
+        )
         return await self.context.prepare(
-            session, attempt.snapshot, prompt=prompt, tools=tools, history=attempt.history
+            session,
+            attempt.snapshot,
+            prompt=prompt,
+            tools=tools,
+            history=attempt.history,
+            ptc=directory,
         )
 
-    async def invoke_model(self, attempt: RunAttempt, prepared: PreparedRequest) -> DriverResponse:
+    async def invoke_model(self, attempt: RunAttempt, turn: PreparedTurn) -> DriverResponse:
+        prepared = turn.request
         header = prepared.header
         session_id = attempt.session_id
         meta = self.query.get_session(session_id).meta
@@ -276,7 +290,14 @@ class TurnPipeline:
                 self.tools.concurrency,
                 message=msg,
             )
-            submission = plan.checkpoint()
+            if turn.offered and len(calls) == 1 and calls[0].tool_name == RUN_CODE_TOOL_NAME:
+                submission = program_checkpoint(
+                    plan,
+                    turn.offered,
+                    tuple(cast(list[str], header.context["mode_activations"])),
+                )
+            else:
+                submission = plan.checkpoint()
             calls = plan.calls
             for block, call in zip(blocks[-len(calls) :], calls, strict=True):
                 block["batch_id"] = call.batch_id
@@ -333,7 +354,7 @@ class TurnPipeline:
     ) -> DriverToolResult:
         try:
             return await self._groups(attempt, calls, checkpoint, answers, programmatic, recovering)
-        except BudgetExhausted:
+        except BudgetExhausted, ConfigError:
             raise
         except Exception as exc:
             raise ToolExecutionFailed(str(exc)) from exc
@@ -363,7 +384,7 @@ class TurnPipeline:
                 activations=[m.activation_id for m in session.modes.modes]
             )
         elif facts.get("tool_protocol") == 2:
-            if recovering:
+            if recovering or "program" in facts:
                 message = self.response_message(attempt) if facts["producer"] == "model" else None
                 plan = Submission.restore(facts, message)
             else:
@@ -386,6 +407,12 @@ class TurnPipeline:
             pending = replace(attempt.run, checkpoint=facts | {"phase": "tools", "driver": driver})
             self.ledger.commit_turn_step(sid, pending, messages=())
             attempt.run = pending
+        if "program" in facts:
+            if self.programs is None or attempt.run.driver_id != "default":
+                raise ConflictError("program runtime unavailable for this run")
+            return await ProgramExecution(
+                attempt, plan, self.tools, self.limits, self.programs.runtime
+            ).execute(active, answers)
         start = int(cast(int, facts.get("next_index", 0)))
         results: list[ToolOutcomeRecord] = []
         if start:
@@ -587,11 +614,16 @@ class TurnPipeline:
         if terminal is None:
             attempt.check_cancelled()
         checkpoint = completed.checkpoint or {}
-        if checkpoint and (
-            completed.status == "completed" or completed.termination_reason == "aborted"
-        ):
+        if checkpoint and completed.status == "completed":
             checkpoint = checkpoint.copy()
-            for key in ("results", "submission", "tool_protocol", "next_index", "skipped"):
+            for key in (
+                "results",
+                "submission",
+                "tool_protocol",
+                "next_index",
+                "skipped",
+                "program",
+            ):
                 checkpoint.pop(key, None)
             completed = replace(completed, checkpoint=checkpoint)
         self.ledger.finish_run(

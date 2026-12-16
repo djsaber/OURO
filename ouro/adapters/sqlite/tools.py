@@ -4,6 +4,7 @@ from dataclasses import replace
 from datetime import datetime
 
 from ouro.kernel.errors import ConflictError, ToolResultContractError
+from ouro.kernel.program import RUN_CODE_TOOL_NAME
 from ouro.kernel.run import RunRecord
 from ouro.kernel.submission import interrupted_call
 from ouro.kernel.tool import (
@@ -37,7 +38,15 @@ def discard_progress(db: sqlite3.Connection, run: RunRecord) -> RunRecord:
     if starts:
         count = facts.get("tool_count", 0)
         facts["tool_count"] = (count if isinstance(count, int) else 0) + starts
-    for key in ("submission", "settling_batch_id", "next_index", "tool_protocol", "skipped"):
+    for key in (
+        "submission",
+        "settling_batch_id",
+        "next_index",
+        "tool_protocol",
+        "skipped",
+        "program",
+        "results",
+    ):
         facts.pop(key, None)
     return replace(run, checkpoint=facts or None)
 
@@ -108,7 +117,14 @@ def save_calls(
 ) -> None:
     batches = {c.batch_id for c in calls} | {o.batch_id for o in outcomes}
     current = db.execute("SELECT active_batch_id FROM runs WHERE run_id=?", (rid,)).fetchone()[0]
-    if complete_batch_id is not None and complete_batch_id != current:
+    parent = len(calls) == 1 and calls[0].host.get("program_parent") is True
+    if parent and (
+        current is not None
+        or calls[0].tool_name != RUN_CODE_TOOL_NAME
+        or complete_batch_id != calls[0].batch_id
+    ):
+        raise ConflictError("program publication requires a fresh terminal batch")
+    if not parent and complete_batch_id is not None and complete_batch_id != current:
         raise ConflictError("expected active batch changed")
     if len(batches) > 1 or (current and batches and current not in batches):
         raise ConflictError("another tool batch is active")
@@ -188,7 +204,18 @@ def save_calls(
                 "INSERT INTO tool_starts VALUES (?,?,?,?,?,?)", (*key, stamp(call.started_at))
             )
     for outcome in outcomes:
-        record_outcome(db, sid, rid, outcome)
+        try:
+            record_outcome(db, sid, rid, outcome)
+        except sqlite3.IntegrityError as exc:
+            # The executor submits a call with its return. Standalone ledger writes
+            # retain the storage conflict contract.
+            if (
+                calls
+                and exc.sqlite_errorcode == sqlite3.SQLITE_CONSTRAINT_FOREIGNKEY
+                and outcome.resource_ids
+            ):
+                raise ToolResultContractError("tool referenced an unavailable resource") from exc
+            raise
     if complete_batch_id is not None:
         if db.execute(
             "SELECT 1 FROM tool_calls WHERE session_id=? AND run_id=? AND batch_id=? "

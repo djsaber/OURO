@@ -54,6 +54,8 @@ Approval panels show the proposed call. Questions and plan reviews collect answe
 
 The base welcome style is Still. An unavailable extension falls back to the base page while retaining the saved ID. Style changes preserve composer identity and focus. Status text distinguishes work in progress, success, warnings, risky actions, and failures independently of color.
 
+The Tool settings menu has a Programmatic tool calling toggle. When enabled, PTC ROUTING lists visible tools and saved offline entries. Cycle a route among Inherit, PTC and Native. Inherit displays the tool's default when available. Save writes only changed overrides by registration identity and preserves permission settings. Disabling the toggle preserves the saved routes.
+
 ## Provider authentication
 
 Open Manage providers in Actions, choose an instance, then select Authentication. Browser login shows progress and supports cancellation. Success refreshes the account binding. Failure reports a diagnosis without exposing keys, tokens, or callback parameters.

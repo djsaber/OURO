@@ -462,6 +462,8 @@ class TuiToolConfiguration:
     permission_override: PermissionMode | None
     permission_control: ToolPermissionControl
     available: bool = True
+    identity: str | None = None
+    ptc_by_default: bool = True
 
     @property
     def inherited_permission(self) -> PermissionMode | None:
@@ -481,6 +483,8 @@ class TuiToolExecutionConfiguration:
     mode: ToolExecutionMode
     max_concurrency: int
     max_output_chars: int
+    ptc_enabled: bool = False
+    ptc_tools: dict[str, bool | None] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)

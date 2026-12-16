@@ -18,6 +18,7 @@ from ouro.kernel.values import JsonObject, new_id
 from .history import RunHistory
 from .inspection import inspect_request, record_input
 from .media import MediaProjection
+from .programmatic import PreparedTurn, ProgramDirectory
 from .summary import CompactionSettings, summarize
 
 
@@ -64,7 +65,8 @@ class ContextBuilder:
         tools: tuple[str, ...] | None = None,
         compact: bool = False,
         history: RunHistory | None = None,
-    ) -> PreparedRequest:
+        ptc: ProgramDirectory | None = None,
+    ) -> PreparedTurn:
         session_id = session.meta.session_id
         previous = session.state.active_compaction_id
         history = history or RunHistory()
@@ -135,21 +137,24 @@ class ContextBuilder:
                 "media_elided_through_seq": boundary,
             },
         )
+        visible = tuple(
+            tool
+            for tool in self.available(session, snapshot.tools)
+            if tools is None or tool.name in tools
+        )
+        offered: dict[str, ToolDefinition] = {}
+        base_prefix = prefix
+        if ptc is not None and not compact:
+            visible, prefix, offered = ptc.split(visible, prefix)
         prepared = PreparedRequest(
-            header,
-            prefix,
-            frames,
-            tuple(
-                tool
-                for tool in self.available(session, snapshot.tools)
-                if tools is None or tool.name in tools
-            ),
-            restrict_tools=tools is not None,
+            header, prefix, frames, visible, restrict_tools=tools is not None
         )
         settings = self.compaction()
         model = snapshot.get_provider(header.model_route)({"model_route": header.model_route})
         budget = getattr(model, "context_budget", None)
         prepared, fixed, sizes = record_input(prepared, messages, budget, run_history=history)
+        if offered and budget and fixed > budget.input_tokens:
+            raise ContextBlockedError("PTC directory exceeds the fixed model input budget")
         total = fixed + sum(sizes)
         automatic = (
             budget
@@ -169,9 +174,10 @@ class ContextBuilder:
             if eligible and eligible[-1].messages[-1].kind != "summary":
                 through = eligible[-1].messages[-1].message_id
                 prefix_messages = tuple(m for f in eligible for m in f.messages)
-                prefix_request, _, _ = record_input(
-                    replace(prepared, frames=eligible), prefix_messages, budget
-                )
+                summary_input = replace(prepared, frames=eligible)
+                if offered:
+                    summary_input = replace(summary_input, system_prompt=base_prefix, tools=())
+                prefix_request, _, _ = record_input(summary_input, prefix_messages, budget)
                 started = monotonic()
                 tokens_before = total
                 failures = []
@@ -241,4 +247,4 @@ class ContextBuilder:
             total = fixed + sum(sizes)
         if budget and total > budget.input_tokens:
             raise ContextBlockedError("Context exceeds the model input budget")
-        return prepared
+        return PreparedTurn(prepared, offered)

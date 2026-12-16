@@ -14,7 +14,7 @@ from ouro.tools.base import (
     ToolInputRequest,
     ToolInvocation,
 )
-from ouro.tools.builtin.common import tool_parameters
+from ouro.tools.builtin.common import result_schema, tool_parameters
 
 ASK_USER_TOOL_NAME = "AskUser"
 
@@ -142,6 +142,7 @@ def builtin_ask_user_tool() -> Tool:
             name=ASK_USER_TOOL_NAME,
             description=_ASK_USER_DESCRIPTION,
             parameters_schema=tool_parameters(AskUserArguments),
+            result_schema=result_schema(answer={}),
             permission_mode="auto",
             effect="read_only",
         ),

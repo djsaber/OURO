@@ -13,8 +13,10 @@ from ouro.tools import (
     ToolResult,
     builtin_tools,
 )
+from ouro.tools.builtin import builtin_run_code_definition
 from ouro.tools.builtin.shell import detect_command_shell
 from ouro.tools.engine import invoke_native
+from ouro.tools.schema import tool_argument_error
 
 
 def _registry() -> ToolRegistry:
@@ -22,6 +24,16 @@ def _registry() -> ToolRegistry:
     for tool in builtin_tools():
         registry.register(tool)
     return registry
+
+
+def test_run_code_is_exclusive_and_only_available_through_program_admission():
+    entry = builtin_run_code_definition()
+    assert entry.source == "builtin" and entry.batch_behavior == "exclusive"
+    assert not entry.ptc_by_default
+    assert entry.name not in _registry().names()
+    assert tool_argument_error(entry, {"code": 'return {"value": 1}'}) is None
+    for arguments in ({}, {"code": 1}, {"code": "pass", "tools": []}):
+        assert tool_argument_error(entry, arguments)
 
 
 @pytest.mark.asyncio

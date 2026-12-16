@@ -6,6 +6,7 @@ from dataclasses import replace
 from ouro.kernel.context import CompactionRecord, ModelRequestHeader, RequestSettlement
 from ouro.kernel.errors import ConflictError
 from ouro.kernel.message import MessageRecord
+from ouro.kernel.program import abandoned_parent
 from ouro.kernel.run import RunRecord
 from ouro.kernel.session import (
     CommandInputs,
@@ -24,8 +25,8 @@ from ouro.kernel.session import (
     TruncationResult,
     normalize_session_title,
 )
-from ouro.kernel.submission import close_requests
-from ouro.kernel.tool import ToolCallRecord, ToolOutcomeRecord
+from ouro.kernel.submission import Submission, close_requests, tool_receipt
+from ouro.kernel.tool import ToolCallRecord, ToolOutcomeRecord, diagnostic
 from ouro.kernel.values import now
 
 from . import history, records, trash
@@ -108,6 +109,17 @@ def _enqueue(
 def _abandon(db: sqlite3.Connection, sid: str, run: RunRecord) -> RunRecord:
     pending = history.pending_exchanges(db, sid, run_id=run.run_id)
     facts = (run.checkpoint or {}).copy()
+    if pending and "program" in facts:
+        (request,) = pending.values()
+        plan = Submission.restore(facts, request)
+        parent = abandoned_parent(
+            plan, facts, active_batch(db, sid, run.run_id, include_outcomes=False)
+        )
+        run = discard_progress(db, run)
+        save_calls(db, sid, run.run_id, (parent,), (), complete_batch_id=parent.batch_id)
+        receipt = tool_receipt(parent, diagnostic(parent), plan.turn_id)
+        history.append_step(db, sid, run.run_id, (receipt,), ())
+        return run
     if pending:
         messages = close_requests(
             pending,

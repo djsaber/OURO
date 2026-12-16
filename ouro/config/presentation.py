@@ -64,6 +64,7 @@ def tool_execution_view(
         mode=config.mode,
         max_concurrency=config.max_concurrency,
         max_output_chars=config.max_output_chars,
+        ptc=config.ptc,
         change=change,
     )
 

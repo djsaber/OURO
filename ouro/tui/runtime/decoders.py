@@ -316,6 +316,8 @@ def tool_options(
                 plugin_permission_override=permissions.plugins.get(owner) if owner else None,
                 permission_override=configured_overrides.get(name),
                 permission_control=definition["permission_control"],
+                identity=definition.get("identity") or name,
+                ptc_by_default=definition.get("ptc_by_default", True),
             )
         )
     return tuple(items)

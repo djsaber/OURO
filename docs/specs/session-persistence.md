@@ -30,7 +30,13 @@ The attempt key is the session, run, batch, call ID and attempt number. Repeated
 
 A durable start precedes dispatch. A valid return commits `tool_calls.status=completed` and its `tool_outcomes` row together, including `is_error=true`. A host failure requires a diagnostic and has no business observation. A late observation can only attach to its original started attempt for audit. It cannot change published feedback. New calls start at attempt one. Neither a failed status nor a business error authorizes another attempt.
 
-For a model submission the original assistant message stores the ordered calls, arguments and group IDs. The checkpoint stores a binding per tool name and uses the original request's mode activation snapshot. A Driver submission keeps its ordered calls, group IDs and one activation snapshot in its checkpoint. Readers also accept earlier version 2 checkpoints with an admission per call. Archive import verifies the frozen plan against the active batch, recorded attempts and published prefix before restoring it.
+For a model submission the original assistant message stores the ordered calls, arguments and group IDs. The checkpoint stores a binding per tool name and uses the original request's mode activation snapshot. A Driver submission keeps its ordered calls, group IDs and one activation snapshot in its checkpoint. Archive import verifies the frozen plan against the active batch, recorded attempts and published prefix before restoring it.
+
+An admitted program adds a private checkpoint with its parent ID, frozen bindings, execution contract, settled step, next mode activations and exchange usage. Each child gets its own batch. Settlement commits effects, progress and accounting without a message. An interrupted post-tool hook leaves the observation for audit and stops the program without replaying the callback. Recovery matches original arguments recursively with ordered arrays, unordered object keys and distinct booleans and numbers. An edited approval supplies the actual execution arguments. Prior steps consume no additional call or exchange budget.
+
+A committed exclusive decision and any terminal warning survive the interval between closing the child batch and publishing its parent. Takeover or cancellation preserves the warning in the single parent receipt. After publication the default loop resumes from that receipt without loading child outcomes. A custom Driver still receives its own tool results on recovery.
+
+Publication records the parent terminal state, successful outcome or failure diagnostic, one receipt and `after_tools` atomically. The parent has no start row and does not consume a tool slot or call count. Abandoning a pending program closes the active step and parent in the same transaction. Only the original program and ledger observations are needed for reconstruction.
 
 The original order, binding and group boundaries are frozen. `next_index` is a list position independent of provider index gaps. One run owns at most one active batch. `commit_tool_batch(complete_batch_id=...)` checks that exact batch and closes it atomically with the cursor, start count, any mode changes and zero or more messages. Each native group publishes receipts with the original turn ID and message-specific mode boundary. The last publication sets `after_tools`. The Driver receives one ordered result set.
 
@@ -56,7 +62,7 @@ The engine accumulates text, reasoning and tool fragments in its active stream b
 |---|---|
 | SessionLedgerPort | Create and edit sessions, enqueue and cancel inputs, reserve or settle runs, commit turns and batches, compare and change modes, truncate history and recycle confirmed trees. |
 | SessionQueryPort | Read session heads, catalog rows, message pages, receipts, active batches, runs, run results and compactions. Export and import session bundles. |
-| ToolHistoryPort | Read ordered calls and observations for one submission with `list_calls`, optionally restricted to a parent call. |
+| ToolHistoryPort | Read ordered calls and observations with `list_calls`, optionally restricted to a parent. Resolve resource ownership and size for a specific attempt with `outcome_resources`. |
 | ContextQueryPort | Read the compaction boundary, message history, mode stamps, run and latest request for context preparation and inspection. |
 | DelegationStorePort | Freeze child authority, enforce root-scoped request idempotency, record relation revisions, copy files into the receiving session and identify undelivered results. |
 | TaskStorePort | Save schedules, claim occurrences, read execution history and settle the exact claimed execution. |

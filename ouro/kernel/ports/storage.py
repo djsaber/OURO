@@ -280,3 +280,7 @@ class ToolHistoryPort(Protocol):
     def list_calls(
         self, session_id: str, run_id: str, submission_id: str, *, parent_call_id: str | None = None
     ) -> ToolBatchView: ...
+
+    def outcome_resources(
+        self, session_id: str, run_id: str, outcome: ToolOutcomeRecord
+    ) -> dict[str, ResourceRef]: ...

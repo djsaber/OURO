@@ -7,6 +7,7 @@ from typing import Annotated, Any
 from pydantic import BaseModel, BeforeValidator, ConfigDict
 from pydantic.json_schema import GenerateJsonSchema, JsonSchemaValue
 
+from ouro.kernel.values import JsonObject
 from ouro.kernel.values import now as utc_now
 from ouro.tools.base import ToolInvocation, ToolResult
 
@@ -34,6 +35,16 @@ class _ToolParameterSchema(GenerateJsonSchema):
 
 def tool_parameters(model: type[BaseModel]) -> JsonSchemaValue:
     return model.model_json_schema(schema_generator=_ToolParameterSchema)
+
+
+def result_schema(**fields: str | JsonObject) -> JsonObject:
+    """Describe structured fields without requiring success-only keys on errors."""
+    return {
+        "type": "object",
+        "properties": {
+            name: {"type": spec} if isinstance(spec, str) else spec for name, spec in fields.items()
+        },
+    }
 
 
 def _json_integer(value: object) -> object:

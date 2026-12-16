@@ -172,7 +172,7 @@ class RunEngine:
                 prepared = await self.pipeline.context.prepare(
                     query.get_session(session_id), attempt.snapshot, compact=True
                 )
-                identity = prepared.header.context.get("previous_id")
+                identity = prepared.request.header.context.get("previous_id")
                 if identity and identity != session.state.active_compaction_id:
                     record = next(
                         c for c in query.list_compactions(session_id) if c.compaction_id == identity
@@ -426,7 +426,7 @@ class RunEngine:
                     if await self.pipeline.may_finish(attempt, msg.turn_id or "", msg.text):
                         await self.pipeline.settle_run(attempt)
                         return attempt.run
-                elif phase == "after_tools":
+                elif phase == "after_tools" and attempt.run.driver_id != "default":
                     resume = DriverResume(
                         checkpoint.get("driver"), self.pipeline.committed_results(attempt)
                     )

@@ -114,6 +114,17 @@ def add_config_parser(subparsers: argparse._SubParsersAction) -> None:
         default=None,
         help="Maximum characters returned by tool output fields",
     )
+    tool_execution_parser.add_argument(
+        "--ptc", choices=("on", "off"), help="Programmatic tool calling"
+    )
+    tool_execution_parser.add_argument(
+        "--ptc-tool",
+        action="append",
+        type=_ptc_override,
+        default=[],
+        metavar="IDENTITY=ptc|native|inherit",
+        help="Override a registered tool's route (repeatable)",
+    )
     tool_execution_parser.add_argument("--json", action="store_true", help="Print JSON")
 
     queued_inputs_parser = config_subparsers.add_parser(
@@ -408,6 +419,14 @@ def show_compaction_config(
     return 0
 
 
+def _ptc_override(raw: str) -> tuple[str, bool | None]:
+    key, _, route = raw.rpartition("=")
+    choices = {"ptc": True, "native": False, "inherit": None}
+    if not key.strip() or route not in choices:
+        raise ValueError("expected IDENTITY=ptc|native|inherit")
+    return key, choices[route]
+
+
 @reports_ouro_errors
 def show_tool_execution_config(
     *,
@@ -415,6 +434,8 @@ def show_tool_execution_config(
     mode: ToolExecutionMode | None = None,
     max_concurrency: int | None = None,
     max_output_chars: int | None = None,
+    ptc_enabled: bool | None = None,
+    ptc_tools: dict[str, bool | None] | None = None,
     json_mode: bool = False,
 ) -> int:
     from ouro.bootstrap import build_configuration
@@ -425,8 +446,13 @@ def show_tool_execution_config(
             mode=mode,
             max_concurrency=max_concurrency,
             max_output_chars=max_output_chars,
+            ptc_enabled=ptc_enabled,
+            ptc_tools=ptc_tools,
         )
-        if any(value is not None for value in (mode, max_concurrency, max_output_chars))
+        if ptc_tools
+        or any(
+            value is not None for value in (mode, max_concurrency, max_output_chars, ptc_enabled)
+        )
         else facade.execution.tool_execution_config()
     )
 
@@ -438,6 +464,11 @@ def show_tool_execution_config(
                 f"Tool execution mode: {config.mode}",
                 f"Max concurrency: {config.max_concurrency}",
                 f"Max output chars: {config.max_output_chars}",
+                f"PTC: {'on' if config.ptc.enabled else 'off'}",
+                *(
+                    f"  {key} = {'ptc' if enabled else 'native'}"
+                    for key, enabled in sorted(config.ptc.tools.items())
+                ),
                 f"Config: {config.config_path}",
             ]
         )

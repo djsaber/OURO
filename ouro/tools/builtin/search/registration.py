@@ -6,7 +6,7 @@ import shutil
 from collections.abc import Callable
 
 from ouro.tools.base import Tool, ToolDefinition, ToolExecutionContext, ToolInvocation, ToolResult
-from ouro.tools.builtin.common import tool_parameters
+from ouro.tools.builtin.common import result_schema, tool_parameters
 from ouro.tools.builtin.search.glob import (
     GLOB_DESCRIPTION,
     _directory_arg,
@@ -42,6 +42,18 @@ def builtin_glob_tool(executable: str | None) -> Tool:
             name="Glob",
             description=GLOB_DESCRIPTION,
             parameters_schema=tool_parameters(_GlobArguments),
+            result_schema=result_schema(
+                kind="string",
+                root="string",
+                pattern="string",
+                matches={
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Paths relative to root, newest first",
+                },
+                total="integer",
+                truncated="boolean",
+            ),
             permission_mode="auto",
             effect="read_only",
             batch_behavior="parallel",
@@ -58,6 +70,23 @@ def builtin_grep_tool(executable: str | None) -> Tool:
             name="Grep",
             description=GREP_DESCRIPTION,
             parameters_schema=tool_parameters(_GrepArguments),
+            result_schema=result_schema(
+                kind="string",
+                mode="string",
+                files={
+                    "type": "array",
+                    "items": {
+                        "oneOf": [{"type": "string"}, result_schema(path="string", count="integer")]
+                    },
+                },
+                matches={
+                    "type": "array",
+                    "items": result_schema(path="string", line="integer", text="string"),
+                },
+                total="integer",
+                total_files="integer",
+                truncated="boolean",
+            ),
             permission_mode="auto",
             effect="read_only",
             batch_behavior="parallel",
@@ -81,6 +110,17 @@ def builtin_ripgrep_tool(executable: str) -> Tool:
                 "Narrow truncated searches."
             ),
             parameters_schema=tool_parameters(_RipgrepArguments),
+            result_schema=result_schema(
+                kind="string",
+                backend={"const": "ripgrep"},
+                mode="string",
+                stdout="string",
+                stderr="string",
+                returncode={"type": ["integer", "null"]},
+                stdout_truncated="boolean",
+                stderr_truncated="boolean",
+                timed_out="boolean",
+            ),
             permission_mode="auto",
             effect="read_only",
             batch_behavior="parallel",

@@ -5,6 +5,7 @@ import json
 import sqlite3
 from contextlib import closing
 from dataclasses import replace
+from unittest.mock import patch
 from zipfile import ZipFile
 
 import pytest
@@ -240,7 +241,15 @@ async def test_suspended_exchange_validates_cursor_wait_and_receipt_prefix_on_im
         assert done.status == "completed", done.error
         assert [c.tool_name for c, _ in runtime.invocations] == list("ABC")
     with SQLiteStore(tmp_path / "reject") as copy:
-        for corruption in ("cursor", "prefix", "wait", "active", "forged", "group", "effect"):
+        for corruption in (
+            "cursor",
+            "prefix",
+            "wait",
+            "active",
+            "group",
+            "effect",
+            "missing_bindings",
+        ):
             damaged = json.loads(json.dumps(data))
             tables = damaged["data"]["records"]
             row = tables["runs"][0]
@@ -253,6 +262,10 @@ async def test_suspended_exchange_validates_cursor_wait_and_receipt_prefix_on_im
                 blocks = json.loads(source["content_json"])
                 del blocks[-1]["batch_id"]
                 source["content_json"] = json.dumps(blocks)
+            elif corruption == "missing_bindings":
+                facts = json.loads(row["checkpoint_json"])
+                del facts["submission"]["bindings"]
+                row["checkpoint_json"] = json.dumps(facts)
             elif corruption == "effect":
                 facts = json.loads(row["checkpoint_json"])
                 facts["submission"]["bindings"]["C"]["effect"] = "unrecognized"
@@ -264,58 +277,124 @@ async def test_suspended_exchange_validates_cursor_wait_and_receipt_prefix_on_im
             else:
                 call = next(r for r in tables["tool_calls"] if r["status"] == "waiting_approval")
                 details = json.loads(call["interaction_json"])
-                if corruption == "wait":
-                    del details["_host"]["wait_id"]
-                else:
-                    details["_host"]["read_only"] = True
+                del details["_host"]["wait_id"]
                 call["interaction_json"] = json.dumps(details)
             with pytest.raises(InvalidBundleError):
                 copy.query.import_session_bundle(bundle(damaged))
 
 
-async def test_expanded_v2_admission_import_resumes_pending_attempt(tmp_path):
-    host = Host(Script(request("B"), reply()))
-    host.tools = {"B": ToolDefinition("B", "test", effect="read_only")}
-    runtime = ApproveB()
+async def test_program_bundle_rebuilds_only_valid_pending_steps(tmp_path):
+    from tests.app.test_programmatic import (
+        DONE,
+        READ,
+        WRITE,
+        Program,
+        admit,
+        answer,
+        configure,
+        current,
+        receipt,
+    )
+
+    runtime = Runtime()
+    runtime.permission = lambda s, c, d: "auto" if c.tool_name == "Read" else "approval"
+    program = Program(READ, WRITE, DONE)
+    with SQLiteStore(tmp_path / "source") as store:
+        h = Harness(store, Host(Script()), runtime)
+        ids = admit(h, program)
+        assert (await h.engine.resume(*ids)).status == "suspended"
+        waiting = current(h, ids)
+        data = manifest(store, ids[0])
+    with SQLiteStore(tmp_path / "good") as store:
+        # Older projections may have charged different bytes. Replay enforces the current limit.
+        row = data["data"]["records"]["runs"][0]
+        facts = json.loads(row["checkpoint_json"])
+        facts["program"]["exchange_bytes"] = 2 * 1024**2
+        row["checkpoint_json"] = json.dumps(facts)
+        with patch("ouro.kernel.program.project", side_effect=AssertionError):
+            store.query.import_session_bundle(bundle(data))
+        h = Harness(store, Host(Script(reply())), runtime)
+        configure(h, program)
+        end = await answer(h, ids, waiting, approved=True, arguments={"path": "b"})
+        assert end.status == "completed", end.error
+        assert not receipt(h, ids)[0]["is_error"]
+        assert [c.arguments for c, _ in runtime.invocations] == [{}, {"path": "b"}]
+        closed = manifest(store, ids[0])
+    with SQLiteStore(tmp_path / "reject") as store:
+        for corruption in (
+            "parent_call_id",
+            "settled_step",
+            "exchange_bytes",
+            "step",
+            "exclusive",
+            "bindings",
+            "active",
+            "parent",
+        ):
+            damaged = json.loads(json.dumps(closed if corruption == "parent" else data))
+            tables = damaged["data"]["records"]
+            row = tables["runs"][0]
+            if corruption == "parent":
+                parent = next(r for r in tables["tool_calls"] if r["tool_call_id"] == "p")
+                parent["tool_name"] = "Write"
+            elif corruption == "active":
+                row["active_batch_id"] = None
+            elif corruption in ("step", "exclusive"):
+                child = next(r for r in tables["tool_calls"] if r["tool_name"] == "Read")
+                interaction = json.loads(child["interaction_json"])
+                interaction["_host"][corruption] = True
+                child["interaction_json"] = json.dumps(interaction)
+            else:
+                facts = json.loads(row["checkpoint_json"])
+                facts["program"][corruption] = {
+                    "parent_call_id": "wrong",
+                    "settled_step": 0,
+                    "exchange_bytes": 0,
+                    "bindings": {},
+                }[corruption]
+                row["checkpoint_json"] = json.dumps(facts)
+            with pytest.raises(InvalidBundleError):
+                store.query.import_session_bundle(bundle(damaged))
+        store.query.import_session_bundle(bundle(closed))
+
+
+async def test_imported_approval_cannot_authorize_the_next_resume(tmp_path):
+    from tests.app.test_programmatic import (
+        DONE,
+        WRITE,
+        Multi,
+        Program,
+        admit,
+        answer,
+        configure,
+        current,
+        receipt,
+    )
+
+    runtime = Multi()
+    program = Program(WRITE, DONE)
     with SQLiteStore(tmp_path / "source") as source:
-        h = Harness(source, host, runtime)
-        sid = h.create()
-        await h.sessions.enqueue(sid, QueuedInput({"text": "go"}))
-        run = await h.engine.serve_one()
-        data = manifest(source, sid)
-    tables = data["data"]["records"]
-    [saved] = tables["runs"]
-    [call] = tables["tool_calls"]
-    checkpoint = json.loads(saved["checkpoint_json"])
-    facts = checkpoint["submission"]
-    old_host = {
-        "version": 2,
-        "submission_id": facts["id"],
-        "turn_id": facts["turn_id"],
-        "single": True,
-        "requires_parallel": False,
-        "behavior": "serial",
-        "read_only": True,
-        "resumable": False,
-    }
-    admission = {"binding": host.tools["B"].binding, "mode_activations": [], "_host": old_host}
-    checkpoint["submission"] = {
-        "id": facts["id"],
-        "turn_id": facts["turn_id"],
-        "items": [
-            {"id": "B", "batch": call["batch_id"], "status": "ready", "admission": admission}
-        ],
-    }
-    saved["checkpoint_json"] = json.dumps(checkpoint)
-    waiting = json.loads(call["interaction_json"])
-    waiting["mode_activations"] = []
-    waiting["_host"].update(old_host)
-    call["interaction_json"] = json.dumps(waiting)
-    with SQLiteStore(tmp_path / "dest") as dest:
+        h = Harness(source, Host(Script()), runtime)
+        ids = admit(h, program)
+        assert (await h.engine.resume(*ids)).status == "suspended"
+        approved = await answer(h, ids, current(h, ids), approved=True, arguments={"path": "b"})
+        assert approved.status == "suspended"
+        waiting = current(h, ids)
+        assert waiting.status == "waiting_user" and waiting.interaction["approved"]
+        data = manifest(source, ids[0])
+
+    with SQLiteStore(tmp_path / "restored") as dest:
         dest.query.import_session_bundle(bundle(data))
-        [pending] = dest.query.get_active_tool_batch(sid, run.run_id).calls
-        done = await Harness(dest, host, runtime).engine.resume(
-            sid, run.run_id, expected_call=pending, answers={"B": {"approved": True}}
-        )
-        assert done.status == "completed", done.error
-        assert done.checkpoint["tool_count"] == len(runtime.invocations) == 1
+        h = Harness(dest, Host(Script(reply())), runtime)
+        configure(h, program)
+        pending = current(h, ids)
+        assert "approved" not in pending.interaction
+        assert (await answer(h, ids, pending, kind="answer", value="second")).status == "suspended"
+        local = current(h, ids)
+        assert local.status == "waiting_approval" and local.arguments == {"path": "b"}
+        assert len(runtime.invocations) == 1
+        end = await answer(h, ids, local, approved=True)
+        assert end.status == "completed" and end.checkpoint["tool_count"] == 1
+        assert len(runtime.invocations) == 2
+        assert runtime.invocations[-1][1] == {"kind": "answer", "value": "second"}
+        assert not receipt(h, ids)[0]["is_error"]

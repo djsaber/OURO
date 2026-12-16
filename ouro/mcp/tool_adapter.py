@@ -54,6 +54,7 @@ def mcp_tool_for_registration(
         description=remote.description or f"MCP tool {remote.name}",
         parameters_schema=remote.input_schema,
         result_schema=remote.output_schema,
+        ptc_by_default=True,  # Routing is local policy, independent of remote annotations.
         source="mcp",
         permission_mode=config.permission_mode,
         effect=effect,

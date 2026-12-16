@@ -108,7 +108,10 @@ def register(context: PluginContext) -> PluginRegistration:
         return replace(result, command_notice=notice)
 
     async def enter_tool(call: ToolCall) -> Result:
-        return enter(call.session)
+        result = enter(call.session)
+        return (
+            result if result.is_error else replace(result, decision_summary="Plan mode is active.")
+        )
 
     async def exit_tool(call: ToolCall) -> Result | Question:
         state = call.session.modes.get("plan")
@@ -154,12 +157,27 @@ def register(context: PluginContext) -> PluginRegistration:
                     replace(request, error="Select a proposed plan option.").to_json(), "plan"
                 )
             if review.action != "accept":
+                feedback = review.feedback or ""
+                if len(feedback) > 384:
+                    feedback = feedback[:384] + "… [feedback truncated]"
                 return Result(
                     f"Plan {review.action}: {review.feedback or ''}",
                     {"phase": "active", "action": review.action, "feedback": review.feedback},
                     is_error=True,
+                    decision_summary=(
+                        f"User requested {review.action}. Plan mode remains active. {feedback}"
+                    ),
                 )
             data = {"selected_option": review.option}
+        decision = (
+            "Host policy ended Plan mode unattended."
+            if answer.get("kind") == "unattended"
+            else "User accepted the plan. Plan mode ended."
+        )
+        if option := data["selected_option"]:
+            decision += (
+                f" Selected option: {option}" if len(option) <= 384 else " Option label omitted."
+            )
         return Result(
             (
                 (
@@ -178,6 +196,7 @@ def register(context: PluginContext) -> PluginRegistration:
             ),
             data | {"phase": "inactive", "plan_path": path, "plan": plan},
             edits=(ModeEdit("plan", None),),
+            decision_summary=decision,
         )
 
     async def prefix(session: Session, event: Data) -> Data:
@@ -205,6 +224,7 @@ def register(context: PluginContext) -> PluginRegistration:
                     enter_tool,
                     effect="state_changing",
                     exclusive=True,
+                    ptc_by_default=False,
                 ),
                 Tool(
                     "ExitPlanMode",
@@ -213,6 +233,7 @@ def register(context: PluginContext) -> PluginRegistration:
                     {"type": "object", "properties": {"options": {"type": "array", "maxItems": 3}}},
                     effect="state_changing",
                     exclusive=True,
+                    ptc_by_default=False,
                     resumable=True,
                     supports_unattended=True,
                 ),

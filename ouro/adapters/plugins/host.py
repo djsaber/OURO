@@ -225,6 +225,7 @@ class PluginTool:
             tool.name,
             tool.description,
             deepcopy(tool.parameters),
+            result_schema=deepcopy(tool.result_schema),
             effect=tool.effect,
             permission_mode=tool.permission,
             permission_control=tool.permission_control,
@@ -234,6 +235,7 @@ class PluginTool:
             if tool.parallel
             else "serial",
             resumable=tool.resumable,
+            ptc_by_default=tool.ptc_by_default,
             identity=f"{owner}:{tool.name}",
             supports_unattended=tool.supports_unattended,
             source="extension",
@@ -295,11 +297,14 @@ class PluginTool:
             if result.edits and not result.is_error
             else None
         )
+        payload: JsonObject = {"content": result.content, "structured": result.data}
+        if self.tool.exclusive and result.decision_summary:
+            payload["decision_summary"] = result.decision_summary
         return ToolOutcomeRecord(
             call.batch_id,
             call.tool_call_id,
             call.attempt,
-            {"content": result.content, "structured": result.data},
+            payload,
             result.is_error,
             control,
         )

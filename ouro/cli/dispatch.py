@@ -212,6 +212,8 @@ def _config_command(args: argparse.Namespace) -> int:
             mode=args.mode,
             max_concurrency=args.max_concurrency,
             max_output_chars=args.max_output_chars,
+            ptc_enabled={"on": True, "off": False}.get(args.ptc),
+            ptc_tools=dict(args.ptc_tool),
             **common,
         )
 

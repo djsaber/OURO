@@ -65,6 +65,7 @@ class RunAttempt:
         for key in (
             "results",
             "submission",
+            "program",
             "tool_protocol",
             "next_index",
             "settling_batch_id",

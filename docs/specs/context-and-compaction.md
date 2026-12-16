@@ -8,6 +8,12 @@ A `PreparedRequest` contains a request header, system prompt, message frames, an
 
 The active summary precedes retained messages. A frame keeps related messages together, including tool calls and results. The media projection checks endpoint capabilities and omission boundaries and reads files from the owning session. The capability snapshot supplies the tool catalog. Calling a tool requires a separate permission check.
 
+The ordinary default loop partitions the visible snapshot once after session, delegation and discovery filtering. It keeps native tools and adds `RunCode` only for a nonempty program set. One escaped `<programmatic_tools>` directory follows the stable prompt prefix. The directory and entry count toward the fixed input budget. Overflow blocks the request without truncating the catalog. Custom Drivers retain their original names, explicit subsets, `tools=None` behavior and active execution interface.
+
+The directory shortens top-level schema annotations only. Nested schemas and field names such as `title` in `dependentRequired` retain their original meaning. The host receives the private admission map separately from the prepared request.
+
+The private binding map stays with the host. Neither inspection nor Provider, compaction or activity payloads receive it. Summary requests have no synthetic entry. A closed program contributes only its original assistant call and its single parent receipt to Chat Completions, Responses, Anthropic Messages and summary input. Child observations remain in the execution ledger.
+
 ## Fit the input
 
 The context window is a positive integer. A configured output limit must be positive and smaller than that window. Input capacity equals the window minus the reserved output. Without a limit, the reserve is zero. The input estimate includes fixed content and selected frames.

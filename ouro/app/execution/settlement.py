@@ -21,6 +21,7 @@ class Settlement:
     mode_context: tuple[str | None, ...]
     skipped_controls: tuple[str, ...]
     interrupted: bool
+    next_activations: tuple[str, ...]
 
     @property
     def stop(self) -> bool:
@@ -84,7 +85,13 @@ async def settle(
         changes.append(tuple(edits))
         stamps.append(stamp)
     return Settlement(
-        batch.latest, results, tuple(changes), tuple(stamps), tuple(skipped), interrupted
+        batch.latest,
+        results,
+        tuple(changes),
+        tuple(stamps),
+        tuple(skipped),
+        interrupted,
+        tuple(m.activation_id for m in session.modes.modes),
     )
 
 

@@ -29,6 +29,7 @@ def tool_activity(batch: ToolBatchView | None, checkpoint: JsonObject | None) ->
             "arguments": call.arguments,
             "interaction": call.public_interaction,
             "wait_id": call.wait_id,
+            **{k: call.host[k] for k in ("parent_call_id", "step") if k in call.host},
         }
         for call in batch.calls
     ]

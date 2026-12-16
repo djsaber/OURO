@@ -13,7 +13,7 @@ from ouro.tools.base import (
     ToolInvocation,
     ToolResult,
 )
-from ouro.tools.builtin.common import BuiltinArguments, JsonInteger, tool_parameters
+from ouro.tools.builtin.common import BuiltinArguments, JsonInteger, result_schema, tool_parameters
 
 _MAX_READ_LINES = 1_000
 _MAX_READ_BYTES = 100_000
@@ -101,6 +101,21 @@ def builtin_file_tools() -> list[Tool]:
                     "lines or 100,000 bytes."
                 ),
                 parameters_schema=tool_parameters(_ReadArguments),
+                result_schema=result_schema(
+                    kind="string",
+                    path="string",
+                    offset="integer",
+                    limit="integer",
+                    line_count="integer",
+                    output_bytes="integer",
+                    next_offset={
+                        "type": ["integer", "null"],
+                        "description": "Next 1-based line or null at EOF",
+                    },
+                    line_truncated="boolean",
+                    truncated="boolean",
+                    error_type="string",
+                ),
                 permission_mode="auto",
                 effect="read_only",
                 batch_behavior="parallel",
@@ -116,6 +131,9 @@ def builtin_file_tools() -> list[Tool]:
                     "changes."
                 ),
                 parameters_schema=tool_parameters(_WriteArguments),
+                result_schema=result_schema(
+                    path="string", bytes="integer", mode="string", error_type="string"
+                ),
                 permission_mode="approval",
                 effect="state_changing",
             ),
@@ -130,6 +148,13 @@ def builtin_file_tools() -> list[Tool]:
                     "matching."
                 ),
                 parameters_schema=tool_parameters(_EditArguments),
+                result_schema=result_schema(
+                    path="string",
+                    changed="boolean",
+                    replacements="integer",
+                    replace_all="boolean",
+                    error_type="string",
+                ),
                 permission_mode="approval",
                 effect="state_changing",
             ),

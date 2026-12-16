@@ -62,6 +62,7 @@ class Result:
     inputs: tuple[Input, ...] = ()
     run_action: Literal["stop", "continue"] | None = None
     command_notice: str | None = None
+    decision_summary: str | None = None
 
     def __post_init__(self) -> None:
         if len({item.mode for item in self.inputs}) > 1:
@@ -107,6 +108,8 @@ class Tool:
     supports_unattended: bool = False
     permission_control: Literal["host", "tool"] = "host"
     parallel: bool = False
+    ptc_by_default: bool = True
+    result_schema: Data = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)

@@ -7,7 +7,7 @@ from typing import Literal
 from pydantic import ConfigDict, Field
 
 from ouro.tools.base import Tool, ToolDefinition, ToolExecutionContext, ToolInvocation, ToolResult
-from ouro.tools.builtin.common import BuiltinArguments, _tool_result, tool_parameters
+from ouro.tools.builtin.common import BuiltinArguments, _tool_result, result_schema, tool_parameters
 
 TODOLIST_DESCRIPTION = (
     "Show progress on multi-step work. Update after meaningful changes. Keep blocked items "
@@ -48,6 +48,7 @@ def builtin_todolist_tool() -> Tool:
             name="TodoList",
             description=TODOLIST_DESCRIPTION,
             parameters_schema=tool_parameters(_TodoListArguments),
+            result_schema=result_schema(todos={"type": "array", "items": {"type": "object"}}),
             permission_mode="auto",
             effect="read_only",
         ),

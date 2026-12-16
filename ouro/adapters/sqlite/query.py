@@ -8,7 +8,7 @@ from ouro.kernel.context import (
     ModelRequestHeader,
     RequestSettlement,
 )
-from ouro.kernel.message import MessagePage, RunResult
+from ouro.kernel.message import MessagePage, ResourceRef, RunResult
 from ouro.kernel.ports.storage import SessionBundle
 from ouro.kernel.run import RunRecord
 from ouro.kernel.session import (
@@ -21,10 +21,11 @@ from ouro.kernel.session import (
     SessionTreeMember,
     SessionTreeQuery,
 )
-from ouro.kernel.tool import ToolBatchView
+from ouro.kernel.tool import ToolBatchView, ToolOutcomeRecord
 
 from . import archive, catalog, records
 from .database import Database, required
+from .resources import content_path
 from .tools import active_batch, load_calls
 from .usage import usage_entry
 
@@ -208,6 +209,28 @@ class SessionQueries:
             return load_calls(
                 db, session_id, run_id, submission_id=submission_id, parent_call_id=parent_call_id
             )
+
+    def outcome_resources(
+        self, session_id: str, run_id: str, outcome: ToolOutcomeRecord
+    ) -> dict[str, ResourceRef]:
+        with self.db.transaction() as db:
+            directory = self.db.home / "resources"
+            return {
+                rid: ResourceRef(
+                    rid,
+                    content_path(directory, session_id, rid).stat().st_size,
+                    name,
+                    mime,
+                    datetime.fromisoformat(created),
+                    bool(internal),
+                )
+                for rid, name, mime, created, internal in db.execute(
+                    "SELECT resource_id,name,media_type,created_at,internal FROM outcome_resources "
+                    "JOIN session_resources USING(session_id,resource_id) "
+                    "WHERE (session_id,run_id,batch_id,tool_call_id,attempt)=(?,?,?,?,?)",
+                    (session_id, run_id, *outcome.key),
+                )
+            }
 
     def get_active_tool_batch(
         self, session_id: str, run_id: str, *, include_outcomes: bool = True

@@ -24,6 +24,7 @@ from ouro.kernel.tool import (
     ToolDefinition,
     ToolOutcomeRecord,
     primary_tool_wait,
+    same_json,
 )
 from ouro.kernel.values import JsonObject, now
 
@@ -162,17 +163,28 @@ class ToolBatchExecutor:
         )
         attempt.check_cancelled()
         publication = publish(settlement)
+        self.commit_group(attempt, batch, publication)
+        return DriverToolResult(False, publication.results)
+
+    def commit_group(
+        self,
+        attempt: RunAttempt,
+        batch: ToolBatchView,
+        publication: Publication,
+        *,
+        calls: tuple[ToolCallRecord, ...] = (),
+    ) -> None:
         facts = publication.checkpoint.copy()
         facts.pop("settling_batch_id", None)
-        count = checkpoint.get("tool_count", 0)
+        count = facts.get("tool_count", 0)
         facts["tool_count"] = (count if isinstance(count, int) else 0) + batch.started_count
         committed = replace(attempt.run, checkpoint=facts)
         self.ledger.commit_tool_batch(
             attempt.session_id,
             committed,
-            calls=(),
+            calls=calls,
             outcomes=(),
-            complete_batch_id=batch_id,
+            complete_batch_id=batch.calls[0].batch_id,
             messages=publication.messages,
             mode_updates=publication.changes,
         )
@@ -181,7 +193,6 @@ class ToolBatchExecutor:
         if publication.messages:
             state["last_message_id"] = publication.messages[-1].message_id
         attempt.activity.set_state(state)
-        return DriverToolResult(False, publication.results)
 
     async def _dispatch(
         self, attempt: RunAttempt, call: ToolCallRecord, answer: JsonObject | None
@@ -220,10 +231,12 @@ class ToolBatchExecutor:
                 return
             approved = True
             edited = answer.get("arguments", call.arguments)
-            if not isinstance(edited, dict) or (call.started_at and edited != call.arguments):
+            if not isinstance(edited, dict) or (
+                call.started_at and not same_json(edited, call.arguments)
+            ):
                 reject("invalid_arguments", "invalid or locked tool arguments")
                 return
-            if edited != call.arguments:
+            if not same_json(edited, call.arguments):
                 call = self._edit(call, edited)
             pending = interaction.get("pending_answer")
             answer = pending if isinstance(pending, dict) else None
@@ -247,7 +260,7 @@ class ToolBatchExecutor:
                 return
             approval_required |= decision.get("permission") == "approval"
             arguments = decision.get("arguments")
-            if isinstance(arguments, dict) and arguments != call.arguments:
+            if isinstance(arguments, dict) and not same_json(arguments, call.arguments):
                 if call.started_at:
                     reject("locked_arguments", "a started call cannot change its arguments")
                     return
@@ -378,6 +391,16 @@ class ToolBatchExecutor:
     ) -> None:
         try:
             if isinstance(result, ToolOutcomeRecord):
+                if "decision_summary" in result.result:
+                    payload = result.result.copy()
+                    summary = payload.pop("decision_summary")
+                    result = replace(result, result=payload)
+                    if (
+                        running.host.get("exclusive")
+                        and isinstance(summary, str)
+                        and len(summary) <= 512
+                    ):
+                        running = running.with_host(decision_summary=summary)
                 self.persist(attempt, (replace(running, status="completed"),), (result,))
             else:
                 self.persist(attempt, (result,))

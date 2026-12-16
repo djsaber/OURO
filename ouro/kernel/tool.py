@@ -1,5 +1,5 @@
 import json
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from math import isfinite
@@ -77,13 +77,6 @@ class ToolCallRecord:
         if "batch_behavior" in binding:
             # v7 included scheduling policy in target identity.
             return {k: v for k, v in binding.items() if k != "batch_behavior"}
-        if "read_only" in self.host:
-            # Early v2 recorded trusted effects and resumption separately.
-            binding = binding.copy()
-            if binding.get("effect") == "read_only" and not self.host["read_only"]:
-                binding["effect"] = "unknown"
-            if self.host.get("resumable"):
-                binding["resumable"] = True
         return binding
 
     def wait(self, status: CallStatus, action: str, data: JsonObject) -> ToolCallRecord:
@@ -96,9 +89,7 @@ class ToolCallRecord:
         return replace(call, status=status, interaction=interaction | data)
 
     def failure(self, code: str, message: str, *, uncertain: bool = False) -> ToolCallRecord:
-        read_only = self.host.get("read_only")
-        if read_only is None:
-            read_only = bool(self.host) and (self.binding or {}).get("effect") == "read_only"
+        read_only = bool(self.host) and (self.binding or {}).get("effect") == "read_only"
         unknown = uncertain and self.started_at is not None and not read_only
         if unknown:
             message = f"Tool outcome is unknown. Verify before repeating. {message}"
@@ -208,6 +199,7 @@ class ToolDefinition:
     owner_id: str | None = None
     display_name: str | None = None
     permission_control: ToolPermissionControl = "host"
+    ptc_by_default: bool = field(default=True, kw_only=True)
 
     def __post_init__(self) -> None:
         if self.batch_behavior == "compatible":
@@ -227,6 +219,21 @@ class ToolDefinition:
         }
 
 
+def use_ptc(tool: ToolDefinition, enabled: bool, overrides: Mapping[str, bool]) -> bool:
+    return enabled and overrides.get(tool.identity or tool.name, tool.ptc_by_default)
+
+
+def same_json(left: Json, right: Json) -> bool:
+    """Compare JSON values without Python's implicit bool-to-number conversion."""
+    if isinstance(left, dict) and isinstance(right, dict):
+        return left.keys() == right.keys() and all(same_json(v, right[k]) for k, v in left.items())
+    if isinstance(left, list) and isinstance(right, list):
+        return len(left) == len(right) and all(
+            same_json(a, b) for a, b in zip(left, right, strict=True)
+        )
+    return isinstance(left, bool) == isinstance(right, bool) and left == right
+
+
 def validate_call_facts(
     status: str, interaction: JsonObject | None, *, started: bool, observed: bool
 ) -> None:
@@ -243,7 +250,10 @@ def validate_call_facts(
             not isinstance(host.get("wait_id"), str) or not host["wait_id"]
         ):
             raise ConflictError("missing wait identity")
-        if status in {"completed", "waiting_user", "waiting_child"} and not started:
+        if host.get("program_parent") is True:
+            if started or status not in {"completed", "failed", "aborted"}:
+                raise ConflictError("a program parent is only recorded at publication")
+        elif status in {"completed", "waiting_user", "waiting_child"} and not started:
             raise ConflictError("tool requires a durable start")
         if (
             isinstance(diagnostic_text := host.get("diagnostic"), str)
@@ -282,7 +292,7 @@ def validate_call_transition(
             raise ConflictError("tool admission changed")
         if (previous.seq, previous.tool_name) != (call.seq, call.tool_name):
             raise ConflictError("tool call identity changed")
-        if previous.arguments != call.arguments and (
+        if not same_json(previous.arguments, call.arguments) and (
             previous.started_at is not None or previous.status not in {"ready", "waiting_approval"}
         ):
             raise ConflictError("tool arguments changed outside approval")

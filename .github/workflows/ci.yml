@@ -86,15 +86,15 @@ jobs:
           enable-cache: true
 
       - name: Sync locked dependencies
-        run: uv sync --frozen --all-groups --extra themes
+        run: uv sync --frozen --all-groups --extra themes --extra ptc
 
       - name: Run tests
         if: runner.os != 'Linux'
-        run: uv run --frozen --extra themes pytest -n 4 --dist worksteal --durations=20
+        run: uv run --frozen --extra themes --extra ptc pytest -n 4 --dist worksteal --durations=20
 
       - name: Run tests with coverage
         if: runner.os == 'Linux'
-        run: uv run --frozen --extra themes pytest -n 4 --dist worksteal --durations=20 --cov=ouro --cov-report=term-missing
+        run: uv run --frozen --extra themes --extra ptc pytest -n 4 --dist worksteal --durations=20 --cov=ouro --cov-report=term-missing
 
       - name: Compile package
         run: uv run --frozen --extra themes python -m compileall -q ouro packages/tui-themes/src
@@ -107,5 +107,6 @@ jobs:
         run: |
           for wheel in dist/ouro_agent-*.whl; do
             uv run --isolated --no-project --with "$wheel" python -I dev/check_distribution.py
+            uv run --isolated --no-project --with "$wheel[ptc]" python -I -c 'from ouro.adapters.monty import require_runtime; require_runtime()'
             uv run --isolated --no-project --find-links dist --with "$wheel[themes]" python -I dev/check_distribution.py --themes
           done

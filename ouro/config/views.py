@@ -13,6 +13,7 @@ from ouro.config.provider_models import (
     ProviderType,
 )
 from ouro.config.reasoning import EndpointReasoningConfig
+from ouro.config.tool_execution import PtcConfig
 from ouro.kernel.delegation import SpawnPolicy
 from ouro.kernel.permissions import PermissionMode
 from ouro.kernel.reasoning import ReasoningRequest
@@ -202,6 +203,7 @@ class ToolExecutionConfigView(ApplicationDTO):
     mode: ToolExecutionMode
     max_concurrency: int
     max_output_chars: int
+    ptc: PtcConfig = Field(default_factory=PtcConfig, exclude_if=PtcConfig.empty)
     change: ConfigurationChange | None = None
 
 

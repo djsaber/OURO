@@ -57,16 +57,11 @@ class AgentTools:
                     link.child_session_id,
                     cast(str | None, terminal["result_message_id"]),
                 )
-                if refs:
-                    content["resource_refs"] = refs
                 if terminal["error"]:
                     content["error"] = terminal["error"]
                 structured["result"] = {
                     "terminal_status": handle["status"],
-                    **{
-                        key: terminal[key]
-                        for key in ("result_message_id", "resource_refs", "usage", "error")
-                    },
+                    **{key: terminal[key] for key in ("result_message_id", "usage", "error")},
                 }
             result: JsonObject = {
                 "content": json.dumps(content, ensure_ascii=False),
@@ -94,7 +89,8 @@ class AgentTools:
                 self.agents.interrupt(
                     parent, delegation_id, cast(str | None, call.arguments.get("reason"))
                 )
-            result = {"delegation_id": delegation_id}
+            data: JsonObject = {"delegation_id": delegation_id}
+            result = {"structured": data, "content": json.dumps(data, ensure_ascii=False)}
         return ToolOutcomeRecord(call.batch_id, call.tool_call_id, call.attempt, result)
 
 

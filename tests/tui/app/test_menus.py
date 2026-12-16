@@ -709,6 +709,7 @@ async def test_tool_execution_uses_shared_grouped_inline_menu(
             "EXECUTION",
             "EXECUTION",
             "EXECUTION",
+            "EXECUTION",
             "ACTIONS",
         ]
 
@@ -858,3 +859,44 @@ async def test_compaction_uses_shared_grouped_inline_menu_and_returns_typed_draf
 def _option_text(prompt: object) -> str:
     assert isinstance(prompt, Text)
     return prompt.plain
+
+
+@pytest.mark.asyncio
+async def test_ptc_form_edits_stable_identity_and_restores_inheritance(window_client, tmp_path):
+    pytest.importorskip("pydantic_monty")
+    client = await window_client(tmp_path)
+    app = OuroTuiApp(client=client, home=tmp_path)
+    config = app.client.config
+    async with run_ready_app(app, size=(90, 25)) as pilot:
+        tools = await config.tool_configurations()
+
+        async def unused(name, mode):
+            pytest.fail("permission changed")
+
+        for iteration in range(2):
+            current = await config.tool_execution_configuration()
+            screen = ToolConfigurationScreen(current, tools=tools, on_permission=unused)
+            app.push_screen(screen)
+            await pilot.pause()
+            if not iteration:
+                screen.refresh_fields("ptc-enabled")
+                await pilot.press("enter")
+                await pilot.pause()
+            assert screen.toggles["ptc-enabled"]
+            for identity, steps in (
+                ("ouro.host/tools/Read", 2 - iteration),
+                ("plan:ExitPlanMode", 1 + iteration),
+            ):
+                key = f"ptc:{identity}"
+                assert key in screen.values
+                screen.refresh_fields(key)
+                await pilot.press(*(["enter"] * steps))
+                await pilot.pause()
+            draft = screen.draft()
+            screen.dismiss()
+            await pilot.pause()
+            saved = await config.update_tool_execution(draft)
+            assert saved.ptc.enabled
+            assert saved.ptc.tools == (
+                {} if iteration else {"ouro.host/tools/Read": False, "plan:ExitPlanMode": True}
+            )

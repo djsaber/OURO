@@ -52,10 +52,10 @@ async def test_growing_sparse_history_reuses_closed_frames_and_replays_input(
                 sid, run, messages=(MessageRecord("assistant", "continued"),)
             )
             with patch.object(inspection, "_tokens", wraps=inspection._tokens) as estimate:
-                request = await h.pipeline.prepare_turn(attempt)
+                request = (await h.pipeline.prepare_turn(attempt)).request
             assert call("stable") not in estimate.call_args_list
             assert call("after gap") not in estimate.call_args_list
-            fresh = await h.context.prepare(h.sessions.get(sid), attempt.snapshot)
+            fresh = (await h.context.prepare(h.sessions.get(sid), attempt.snapshot)).request
             assert request.header.context == fresh.header.context
             h.store.ledger.commit_turn_step(sid, run, messages=(), request_header=request.header)
             full = h.context.inspect(sid, content=True)
@@ -93,8 +93,8 @@ async def test_growing_request_matches_fresh_input_through_tools_and_summary(hom
             attempt.attach(run)
             for additions in ((), (call, note), (receipt,)):
                 h.store.ledger.commit_turn_step(sid, run, messages=additions)
-                request = await h.pipeline.prepare_turn(attempt)
-                fresh = await h.context.prepare(h.sessions.get(sid), attempt.snapshot)
+                request = (await h.pipeline.prepare_turn(attempt)).request
+                fresh = (await h.context.prepare(h.sessions.get(sid), attempt.snapshot)).request
                 assert request.frames == fresh.frames
                 assert request.header.context == fresh.header.context
             expected = [provider_message(m) for f in request.frames for m in f.messages]
@@ -103,7 +103,7 @@ async def test_growing_request_matches_fresh_input_through_tools_and_summary(hom
             h.store.ledger.commit_compaction(
                 sid, CompactionRecord(sid, 0, initial[-1].message_id, "earlier turns")
             )
-            compacted = await h.pipeline.prepare_turn(attempt)
+            compacted = (await h.pipeline.prepare_turn(attempt)).request
             assert [m.content for f in compacted.frames for m in f.messages] == [
                 "earlier turns",
                 call.content,
