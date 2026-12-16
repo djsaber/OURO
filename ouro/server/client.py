@@ -6,6 +6,7 @@ import os
 import socket
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from itertools import batched
 from pathlib import Path
 from typing import Any, Self
 from urllib.parse import quote, urlencode
@@ -147,6 +148,24 @@ class EngineClient:
         return tuple(
             SkillPackage(**item) for item in await self.request("GET", "/v1/skills/packages")
         )
+
+    async def resource_names(
+        self, session_id: str, resource_ids: tuple[str, ...]
+    ) -> dict[str, str]:
+        """Keep request targets bounded even for large selections."""
+        path = f"/v1/sessions/{quote(session_id, safe='')}/resources"
+        selected = dict.fromkeys(resource_ids)
+        names: dict[str, str] = {}
+        for batch in batched(selected, 100, strict=False):
+            query = urlencode({"ids": ",".join(batch)})
+            rows = await self.request("GET", f"{path}?{query}")
+            # Older engines ignore the filter and return all visible resources.
+            for row in rows:
+                if (rid := row["resource_id"]) in selected:
+                    names[rid] = row["name"]
+            if len(names) == len(selected):
+                break
+        return names
 
     async def tree_members(self, session_id: str, *, from_catalog: bool = False) -> tuple[str, ...]:
         base = "/v1/sessions/" + quote(session_id, safe="")

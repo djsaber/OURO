@@ -4,7 +4,7 @@ import io
 import pytest
 
 from ouro.app.context import CompactionSettings
-from ouro.kernel.errors import ConflictError
+from ouro.kernel.errors import ConflictError, MediaCapacityError
 from ouro.kernel.message import MessageRecord, context_frames
 from ouro.kernel.run import RunRecord
 from ouro.kernel.session import QueuedInput
@@ -138,6 +138,33 @@ async def test_media_selection_survives_restart_and_reads_only_retained_bytes(ho
             h.store.query.list_messages(sid).messages[0].content[0]["resource_id"]
             == first.resource_id
         )
+
+
+def test_driver_receipt_does_not_release_media_from_an_open_model_exchange(home):
+    with home(ImageProvider()) as h:
+        h.context.media.capacity = 1
+        frames = context_frames(
+            (
+                MessageRecord(
+                    "user", [{"type": "image", "media_type": "image/png", "uri": "YWJj"}], seq=1
+                ),
+                MessageRecord(
+                    "assistant",
+                    [{"type": "tool_call", "tool_call_id": "read"}],
+                    seq=2,
+                    turn_id="turn",
+                ),
+                MessageRecord(
+                    "tool_result",
+                    [{"type": "tool_result", "tool_call_id": "read", "producer": "driver"}],
+                    seq=3,
+                    turn_id="turn",
+                ),
+                MessageRecord("assistant", "waiting", seq=4, turn_id="turn"),
+            )
+        )
+        with pytest.raises(MediaCapacityError):
+            h.context.media.prepare(h.create(), frozenset({"image"}), frames, 0)
 
 
 async def test_oversized_pending_media_fails_before_opening_resources_or_sending_request(

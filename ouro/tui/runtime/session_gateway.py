@@ -210,15 +210,7 @@ class SessionGateway:
     async def input_attachments(
         self, session_id: str, resource_ids: tuple[str, ...]
     ) -> tuple[InputFile, ...]:
-        if not resource_ids:
-            return ()
-        url = session(session_id) + "/resources"
-        query = urlencode({"ids": ",".join(resource_ids)})
-        # Keep the unfiltered request for selections beyond the HTTP header budget.
-        if len(query) < 60 * 1024:
-            url += "?" + query
-        rows = await self.engine.request("GET", url)
-        names = {r["resource_id"]: r["name"] for r in rows}
+        names = await self.engine.resource_names(session_id, resource_ids)
         return tuple(InputAttachment(resource_id=r, name=names[r]) for r in resource_ids)
 
     async def input_accepted(self, session_id: str, input_id: str) -> bool:

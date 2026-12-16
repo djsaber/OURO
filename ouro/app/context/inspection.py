@@ -115,29 +115,15 @@ def record_input(
     last_seq = history[count - 1].seq if count and "through_message_id" in skeletons[-1] else 0
     pending = history[count:]
     sources = {m.message_id: m for m in pending if m.kind != "summary"}
-    # Only an intervening third message can separate a tool call from its receipt.
-    if any(len(f.messages) > 2 for f in request.frames[offset:]) and any(
-        isinstance(m.content, list) for m in pending
-    ):
-        request = replace(
-            request,
-            frames=request.frames[:offset]
-            + tuple(
-                AtomicFrame(provider_order(f.messages)) if len(f.messages) > 2 else f
-                for f in request.frames[offset:]
-            ),
+    tail = request.frames[offset:]
+    if any(isinstance(m.content, list) for m in pending):
+        # Only an intervening third message can separate a tool call from its receipt.
+        tail = tuple(
+            AtomicFrame(provider_order(f.messages)) if len(f.messages) > 2 else f for f in tail
         )
-    for frame in request.frames[offset:]:
-        # Never freeze the open frame, a reordered exchange, or a projection
-        # (e.g. an upload whose file may change before the next request).
-        if run_history and (
-            frame is request.frames[-1]
-            or count + len(frame.messages) > len(run_history.messages)
-            or any(
-                message is not run_history.messages[i]
-                for i, message in enumerate(frame.messages, count)
-            )
-        ):
+        request = replace(request, frames=request.frames[:offset] + tail)
+    for index, frame in enumerate(tail, offset):
+        if run_history and not run_history.can_reuse(index, frame):
             run_history.prefix = HistoryPrefix(
                 tuple(frame_sizes), count, tuple(item.copy() for item in skeletons)
             )

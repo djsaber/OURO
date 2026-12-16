@@ -275,14 +275,11 @@ class ContextBuilder:
                         duration_seconds=monotonic() - started,
                     ),
                 )
+                # The summary replaced the prefix from this attempt.
+                history = None
         if prompt:
             prepared = replace(prepared, system_prompt="\n\n".join(filter(None, (prefix, prompt))))
-            prepared, fixed, sizes = record_input(
-                prepared,
-                messages,
-                budget,
-                run_history=history if prepared.header.context["previous_id"] == previous else None,
-            )
+            prepared, fixed, sizes = record_input(prepared, messages, budget, run_history=history)
             total = fixed + sum(sizes)
         if budget and total > budget.input_tokens:
             raise ContextBlockedError("Context exceeds the model input budget")

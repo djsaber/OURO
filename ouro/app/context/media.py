@@ -5,7 +5,7 @@ from collections.abc import Iterator
 from dataclasses import replace
 
 from ouro.kernel.errors import MediaCapacityError
-from ouro.kernel.message import AtomicFrame, MessageRecord
+from ouro.kernel.message import AtomicFrame, MessageRecord, pending_requests
 from ouro.kernel.ports.storage import ResourceStorePort
 from ouro.kernel.values import JsonObject
 
@@ -30,32 +30,16 @@ def _blocks(message: MessageRecord) -> Iterator[JsonObject]:
 
 def _pending_index(frames: tuple[AtomicFrame, ...]) -> int:
     """Protect unfinished tool exchanges when older media must be elided."""
-    pending_index = 0
-    open_calls: dict[tuple[str | None, str | None, str], int] = {}
-    for index, frame in enumerate(frames):
-        for message in frame.messages:
-            if isinstance(message.content, list):
-                for block in message.content:
-                    call_id = block.get("tool_call_id")
-                    if isinstance(call_id, str):
-                        key = (message.run_id, message.turn_id, call_id)
-                        if block.get("type") == "tool_call":
-                            open_calls[key] = index
-                        elif block.get("type") == "tool_result":
-                            open_calls.pop(key, None)
-            if (
-                message.role == "assistant"
-                and message.turn_id
-                and not message.meta.get("incomplete")
-            ):
-                pending_index = index
-                if message is frame.messages[-1] and not (
-                    isinstance(message.content, list)
-                    and any(b.get("type") == "tool_call" for b in message.content)
-                ):
-                    pending_index += 1
-
-    return min(pending_index, min(open_calls.values(), default=pending_index))
+    # context_frames keeps every open exchange in the same atomic frame.
+    for index in range(len(frames) - 1, -1, -1):
+        messages = frames[index].messages
+        for message in reversed(messages):
+            if message.role != "assistant" or not message.turn_id or message.meta.get("incomplete"):
+                continue
+            if message is messages[-1] and not pending_requests(messages):
+                return index + 1
+            return index
+    return 0
 
 
 class MediaProjection:

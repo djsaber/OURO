@@ -7,19 +7,18 @@ from ouro.tui.workspace.composer.input import Composer
 from tests.tui.helpers import run_conversation, run_ready_app, wait_until
 
 
-async def test_restore_only_selected_attachments_in_input_order(window_client, tmp_path):
+async def test_restore_attachments_in_input_order(window_client, tmp_path):
     client = await window_client(tmp_path)
     sid = (await client.request("POST", "/v1/sessions"))["meta"]["session_id"]
     url = f"/v1/sessions/{sid}/resources"
     ids = []
-    for name in ("unused.txt", "one.txt", "two.txt"):
+    for name in ("one.txt", "two.txt"):
         path = tmp_path / name
         path.write_text(name)
         ref = await client.request("POST", url + "/import", path=str(path))
         ids.append(ref["resource_id"])
-    (tmp_path / "resources" / sid / ids[0]).unlink()
     host = HostClient(lambda _: None, client=client)
-    selected = await host.sessions.input_attachments(sid, (ids[2], ids[1], ids[2]))
+    selected = await host.sessions.input_attachments(sid, (ids[1], ids[0], ids[1]))
     assert [file.name for file in selected] == ["two.txt", "one.txt", "two.txt"]
 
 

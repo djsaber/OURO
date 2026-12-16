@@ -33,17 +33,12 @@ class SkillRoot:
     workspace: Path | None = None
     package: SkillPackage | None = None
 
-    def __post_init__(self) -> None:
-        if self.package is None:
-            object.__setattr__(self, "path", self.path.expanduser().resolve())
-
     def with_loading_policy(self, policy: SkillDiscoveryConfig) -> SkillRoot:
         if self.source == "plugin":
             return self
         domain = self.origin if self.origin in SKILL_DOMAINS else "ouro"
         granularity: SkillGranularity = "global" if self.source == "user" else "project"
-        enabled = policy.loads(domain, granularity)
-        return self if enabled == self.enabled else replace(self, enabled=enabled)
+        return replace(self, enabled=policy.loads(domain, granularity))
 
     @property
     def scope(self) -> str:
@@ -185,11 +180,7 @@ def catalog_from_sources(
     catalog = load_skill_catalog(
         (
             SkillLoader(
-                root.path,
-                default_source=root.source,
-                default_origin=root.origin,
-                scope=root.scope,
-                resolved=True,
+                root.path, default_source=root.source, default_origin=root.origin, scope=root.scope
             )
             for root in roots
             if root.enabled and root.package is None
@@ -223,10 +214,10 @@ def default_skill_roots(
     config = config or SkillConfigManager(ouro_home).discovery()
 
     user_roots = [
-        SkillRoot(profile_home / ".agents" / "skills", "user", "agents"),
-        SkillRoot(profile_home / ".claude" / "skills", "user", "claude"),
-        SkillRoot(profile_home / ".codex" / "skills", "user", "codex"),
-        SkillRoot(ouro_home / "skills", "user", "ouro"),
+        _native_root(profile_home / ".agents" / "skills", "user", "agents"),
+        _native_root(profile_home / ".claude" / "skills", "user", "claude"),
+        _native_root(profile_home / ".codex" / "skills", "user", "codex"),
+        _native_root(ouro_home / "skills", "user", "ouro"),
     ]
     user_paths = {root.path for root in user_roots}
     if workspace is not None:
@@ -236,10 +227,10 @@ def default_skill_roots(
         []
         if workspace is None
         else [
-            SkillRoot(workspace / ".agents" / "skills", "workspace", "agents", workspace=workspace),
-            SkillRoot(workspace / ".claude" / "skills", "workspace", "claude", workspace=workspace),
-            SkillRoot(workspace / ".codex" / "skills", "workspace", "codex", workspace=workspace),
-            SkillRoot(workspace / ".ouro" / "skills", "workspace", "ouro", workspace=workspace),
+            _native_root(workspace / ".agents" / "skills", "workspace", "agents"),
+            _native_root(workspace / ".claude" / "skills", "workspace", "claude"),
+            _native_root(workspace / ".codex" / "skills", "workspace", "codex"),
+            _native_root(workspace / ".ouro" / "skills", "workspace", "ouro"),
         ]
     )
     # User directories retain their scope even when cwd exposes them as workspace roots.
@@ -253,15 +244,13 @@ def default_skill_roots(
         path = Path(item.path).expanduser()
         if not path.is_absolute():
             path = base / path
-        root = SkillRoot(
-            path, item.source, workspace=workspace if item.source == "workspace" else None
-        )
-        if item.source == "workspace" and not root.path.is_relative_to(base):
+        path = path.resolve()
+        if item.source == "workspace" and not path.is_relative_to(base):
             continue
-        configured.append(root)
+        configured.append(SkillRoot(path, item.source, "configured"))
 
     roots = [
-        root
+        replace(root, workspace=workspace) if root.source == "workspace" else root
         for root in [*user_roots, *workspace_roots, *configured]
         if root.source != "workspace" or root.path not in user_paths
     ]
@@ -275,3 +264,11 @@ def _ouro_home(home: str | Path | None) -> Path:
         .expanduser()
         .resolve()
     )
+
+
+def _native_root(
+    path: Path,
+    source: SkillSource,
+    origin: SkillOrigin,
+) -> SkillRoot:
+    return SkillRoot(path.resolve(), source, origin)

@@ -24,6 +24,16 @@ class RunHistory:
     frames: tuple[AtomicFrame, ...] = ()
     prefix: HistoryPrefix = HistoryPrefix()
 
+    def can_reuse(self, index: int, frame: AtomicFrame) -> bool:
+        """Only closed frames with their original messages in ledger order are stable."""
+        if index >= len(self.frames) - 1:
+            return False
+        original = self.frames[index]
+        return frame is original or (
+            len(frame.messages) == len(original.messages)
+            and all(a is b for a, b in zip(frame.messages, original.messages, strict=True))
+        )
+
     def load(self, query: ContextQueryPort, session: SessionSnapshot) -> None:
         sid = session.meta.session_id
         compaction_id = session.state.active_compaction_id

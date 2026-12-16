@@ -280,6 +280,24 @@ async def test_lost_response_header_reopens_reads_without_replaying_writes(tmp_p
         assert requests == [b"POST", b"GET"]
 
 
+async def test_large_resource_selection_skips_unrelated_files(tmp_path):
+    from io import BytesIO
+
+    async with windows(tmp_path, PausedProvider()) as (engine, _, client, _):
+        sid = (await client.request("POST", "/v1/sessions"))["meta"]["session_id"]
+        unused, first, last = (
+            engine.sessions.resources.put(sid, BytesIO(b"data"), name=name, media_type="text/plain")
+            for name in ("unused", "first", "last")
+        )
+        (tmp_path / "resources" / sid / unused.resource_id).unlink()
+        missing = tuple(f"res_{index:032x}" for index in range(2000))
+        ids = (first.resource_id, *missing, last.resource_id)
+        assert await client.resource_names(sid, ids) == {
+            first.resource_id: "first",
+            last.resource_id: "last",
+        }
+
+
 async def test_welcome_upload_is_admitted_with_the_first_input(tmp_path):
     from io import BytesIO
 
