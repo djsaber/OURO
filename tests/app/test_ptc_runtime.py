@@ -17,6 +17,7 @@ from ouro.kernel.ports.provider import StreamChunk
 from ouro.kernel.ports.tools import ProgramCompleted, ToolRequest
 from ouro.kernel.program import ProgramError
 from ouro.kernel.session import QueuedInput, SessionMeta, SessionUiMeta
+from ouro.kernel.tool import ToolDefinition
 from tests.app.support import Script, program_directory, reply
 from tests.app.test_engine import call
 from tests.app.test_engine_extensions import session
@@ -84,6 +85,17 @@ async def test_builtin_ptc_routes_keep_user_facing_results_native(tmp_path):
         assert native.isdisjoint(program)
 
 
+@pytest.mark.parametrize("is_error", [False, True])
+async def test_run_code_guide_example_handles_tool_results(is_error):
+    (entry,), prompt, _ = program_directory().split((ToolDefinition("Read", "read"),), "")
+    assert 'r["is_error"]' in entry.description and 'r["content"]' in entry.description
+    code = prompt.split("```python\n", 1)[1].split("```", 1)[0]
+    async with aclosing(MontyRuntime()) as runtime:
+        assert await runtime.start(code, SUBMITTED) == ToolRequest("Read", {"path": "README.md"})
+        result = await runtime.resume({"is_error": is_error, "content": "text"})
+        assert result == ProgramCompleted({"error": "text"} if is_error else "text")
+
+
 async def test_spec_example_runs_through_actual_glob_read_and_monty(tmp_path):
     enable(tmp_path)
     specs = tmp_path / "docs/specs"
@@ -147,6 +159,33 @@ async def test_real_runtime_explains_failures_without_echoing_arguments(code, er
         assert "private" not in str(error.value)
         for detail in details:
             assert detail in str(error.value)
+
+
+@pytest.mark.parametrize(
+    "field", ["content", "is_error", "structured", "output_truncated", "resources"]
+)
+async def test_call_attribute_error_suggests_the_matching_dict_key(field):
+    async with aclosing(MontyRuntime()) as runtime:
+        code = f'r = call("Read", {{"path": "private"}})\nprint(r.{field})'
+        await runtime.start(code, SUBMITTED)
+        with pytest.raises(ProgramError) as error:
+            await runtime.resume({"content": "private"})
+        assert error.value.code == "runtime_error"
+        assert "AttributeError at line 2, column 7" in str(error.value)
+        assert f'r["{field}"]' in str(error.value)
+        assert "private" not in str(error.value)
+
+
+@pytest.mark.parametrize(
+    "tail", ["r.unknown", 'r["content"].content', 'raise AttributeError(r["content"])']
+)
+async def test_unrelated_attribute_error_does_not_expose_tool_output_or_suggest_keys(tail):
+    async with aclosing(MontyRuntime()) as runtime:
+        await runtime.start(f'r = call("Read")\n{tail}', SUBMITTED)
+        with pytest.raises(ProgramError) as error:
+            await runtime.resume({"content": "private"})
+        assert "AttributeError" in str(error.value)
+        assert "private" not in str(error.value) and "call()" not in str(error.value)
 
 
 async def test_real_cancel_during_resume_reaps_worker_before_return(monkeypatch):

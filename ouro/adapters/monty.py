@@ -237,6 +237,13 @@ class MontyRuntime:
                 message += f". {exc.display('msg')}"
             elif isinstance(error, KeyError):
                 message += ". Check the key or use dict.get() for optional fields"
+            elif isinstance(error, AttributeError) and self._pending is not None:
+                # Monty reports the last column relative to the last line of the expression.
+                last = (frame.source_line or "").rsplit("\n", 1)[-1][: frame.end_column - 1]
+                field = last.rpartition(".")[2].strip()
+                keys = ("content", "is_error", "structured", "resources", "output_truncated")
+                if field in keys and error.args == (f"'dict' object has no attribute '{field}'",):
+                    message += f'. call() returns a Python dict. Use r["{field}"] for this key'
         return ProgramError("runtime_error", message + ".")
 
     async def _event(self, operation: Awaitable[Any]) -> ToolRequest | ProgramCompleted:

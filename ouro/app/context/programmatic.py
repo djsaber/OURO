@@ -11,8 +11,17 @@ from ouro.kernel.tool import ToolDefinition, use_ptc
 _GUIDE = """<programmatic_tools>
 Use RunCode alone. Call listed tools sequentially with call(name, arguments) or call(name).
 Arguments are a JSON object. Approval may pause execution. Use deterministic iteration for replay.
-A result has content (text), structured (object unless specified), is_error, output_truncated and
-resources (ref, type, media_type). Business errors are data. Host denials and faults stop execution.
+call() returns a Python dict. Use square brackets to access its keys.
+When Read is listed, you can use this example.
+```python
+r = call("Read", {"path": "README.md"})
+if r["is_error"]:
+    return {"error": r["content"]}
+return r["content"]
+```
+r["content"] is text. r["structured"] is an object unless specified. Check r["output_truncated"]
+for incomplete output. r["resources"] lists dicts with ref, type and media_type.
+Business errors are data. Host denials and faults stop execution.
 After an exclusive call, consume its result and return without calling another tool.
 Return JSON directly. To attach resources return {"value": JSON, "resources": ["2/1"]} with
 refs from this program. A lone {"value": JSON} also unwraps to its value.

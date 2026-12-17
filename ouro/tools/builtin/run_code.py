@@ -15,8 +15,11 @@ def builtin_run_code_definition() -> ToolDefinition:
         name=RUN_CODE_TOOL_NAME,
         identity=f"ouro.host/tools/{RUN_CODE_TOOL_NAME}",
         description=(
-            "Run Python in a fresh Monty sandbox with libraries including json, math and re. "
-            "Use call(name, arguments) for external operations. Check is_error. "
+            "Run code in a fresh Monty sandbox that supports a subset of Python and its "
+            "standard library, including json, math and re. Use the listed tools to access "
+            "host files, processes, environment variables and system information. "
+            "r = call(name, arguments) returns a Python dict. "
+            'Check r["is_error"] and read r["content"] or r["structured"] with square brackets. '
             "Return a JSON value or finish with an expression. Tuples become arrays on return. "
             "Printed text is used when the result is None. The clock and random seed are fixed "
             "at submission for replay. Committed actions survive later errors."
