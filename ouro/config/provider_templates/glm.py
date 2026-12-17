@@ -113,6 +113,5 @@ TEMPLATES: tuple[ProviderTemplate, ...] = (
         ),
         documentation_url="https://docs.bigmodel.cn/cn/guide/start/model-overview",
         verified_on=_VERIFIED_ON,
-        revision=12,
     ),
 )

@@ -43,7 +43,6 @@ async def settle(
     before_hook: Callable[[], None],
     *,
     interrupted: bool,
-    legacy_observed: set[tuple[str, str, int]],
 ) -> Settlement:
     changes = []
     stamps = []
@@ -52,7 +51,7 @@ async def settle(
     for call, result in zip(batch.latest, results, strict=True):
         edits: list[ModeMutation] = []
         stamp = None
-        if interrupted or call.key in legacy_observed:
+        if interrupted:
             if result.control is not None:
                 skipped.append(call.tool_call_id)
         elif call.status == "completed":

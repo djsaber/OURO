@@ -207,7 +207,8 @@ def truncate(db: sqlite3.Connection, sid: str, before: str, expected: str) -> Tr
     at = stamp(now())
     for row in db.execute(
         "SELECT * FROM runs WHERE session_id=? AND history_epoch=? "
-        "AND (active_batch_id IS NOT NULL OR json_extract(checkpoint_json,'$.tool_protocol')=2)",
+        "AND (active_batch_id IS NOT NULL "
+        "OR json_extract(checkpoint_json,'$.submission') IS NOT NULL)",
         (sid, session["history_epoch"]),
     ).fetchall():
         discarded = discard_progress(db, records.run_record(row))

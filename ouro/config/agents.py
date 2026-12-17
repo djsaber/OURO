@@ -37,7 +37,6 @@ class AgentRuntimeConfig(OuroModel):
 
 
 class AgentDefinitionsConfig(OuroModel):
-    revision: int = Field(default=0, ge=0)
     runtime: AgentRuntimeConfig = Field(default_factory=AgentRuntimeConfig)
     disabled_agent_ids: tuple[str, ...] = ()
     definitions: tuple[AgentProfile, ...] = Field(
@@ -67,9 +66,10 @@ class AgentDefinitionsConfigManager:
     def file(self) -> JsonConfigFile:
         return self._file
 
-    def snapshot(self) -> AgentDefinitionsConfig:
+    @staticmethod
+    def parse_raw(raw_document: Mapping[str, object]) -> AgentDefinitionsConfig:
         try:
-            raw = self._file.read().get("agents", {})
+            raw = raw_document.get("agents", {})
             if raw is None:
                 raw = {}
             if not isinstance(raw, Mapping):
@@ -80,80 +80,60 @@ class AgentDefinitionsConfigManager:
                 "invalid agents config: persisted data failed validation"
             ) from exc
 
+    def snapshot(self) -> AgentDefinitionsConfig:
+        return self.parse_raw(self._file.read())
+
     @atomic_config_update
-    def create(
-        self,
-        definition: AgentProfile,
-        *,
-        expected_revision: int,
-    ) -> AgentDefinitionsConfig:
+    def create(self, definition: AgentProfile) -> AgentDefinitionsConfig:
         if definition.agent_id in RESERVED_AGENT_IDS:
             raise ConfigError(f"agent_id is reserved: {definition.agent_id}")
         if definition.model == DEFAULT_MODEL:
             ProviderConfigManager(self._file.root).require_default_route()
-        current = self._require_revision(expected_revision)
+        current = self.snapshot()
         if any(item.agent_id == definition.agent_id for item in current.definitions):
             raise ConfigError(f"agent definition already exists: {definition.agent_id}")
         return self._save(
-            current.model_copy(
-                update={
-                    "revision": current.revision + 1,
-                    "definitions": (*current.definitions, definition),
-                }
-            )
+            runtime=current.runtime,
+            disabled_agent_ids=current.disabled_agent_ids,
+            definitions=(*current.definitions, definition),
         )
 
     @atomic_config_update
-    def update(
-        self,
-        definition: AgentProfile,
-        *,
-        expected_revision: int,
-    ) -> AgentDefinitionsConfig:
+    def update(self, definition: AgentProfile) -> AgentDefinitionsConfig:
         if definition.agent_id in RESERVED_AGENT_IDS:
             raise ConfigError(f"builtin agent definition is immutable: {definition.agent_id}")
         if definition.model == DEFAULT_MODEL:
             ProviderConfigManager(self._file.root).require_default_route()
-        current = self._require_revision(expected_revision)
+        current = self.snapshot()
         if not any(item.agent_id == definition.agent_id for item in current.definitions):
             raise ConfigError(f"agent definition not found: {definition.agent_id}")
         return self._save(
-            AgentDefinitionsConfig(
-                revision=current.revision + 1,
-                runtime=current.runtime,
-                disabled_agent_ids=current.disabled_agent_ids,
-                definitions=tuple(
-                    definition if item.agent_id == definition.agent_id else item
-                    for item in current.definitions
-                ),
-            )
+            runtime=current.runtime,
+            disabled_agent_ids=current.disabled_agent_ids,
+            definitions=tuple(
+                definition if item.agent_id == definition.agent_id else item
+                for item in current.definitions
+            ),
         )
 
     @atomic_config_update
-    def delete(self, agent_id: str, *, expected_revision: int) -> AgentDefinitionsConfig:
+    def delete(self, agent_id: str) -> AgentDefinitionsConfig:
         if agent_id in RESERVED_AGENT_IDS:
             raise ConfigError(f"builtin agent definition is immutable: {agent_id}")
-        current = self._require_revision(expected_revision)
+        current = self.snapshot()
         if not any(item.agent_id == agent_id for item in current.definitions):
             raise ConfigError(f"agent definition not found: {agent_id}")
         return self._save(
-            AgentDefinitionsConfig(
-                revision=current.revision + 1,
-                runtime=current.runtime,
-                disabled_agent_ids=tuple(
-                    item for item in current.disabled_agent_ids if item != agent_id
-                ),
-                definitions=tuple(
-                    item for item in current.definitions if item.agent_id != agent_id
-                ),
-            )
+            runtime=current.runtime,
+            disabled_agent_ids=tuple(
+                item for item in current.disabled_agent_ids if item != agent_id
+            ),
+            definitions=tuple(item for item in current.definitions if item.agent_id != agent_id),
         )
 
     @atomic_config_update
-    def set_enabled(
-        self, agent_id: str, *, enabled: bool, expected_revision: int
-    ) -> AgentDefinitionsConfig:
-        current = self._require_revision(expected_revision)
+    def set_enabled(self, agent_id: str, *, enabled: bool) -> AgentDefinitionsConfig:
+        current = self.snapshot()
         if agent_id not in RESERVED_AGENT_IDS and not any(
             item.agent_id == agent_id for item in current.definitions
         ):
@@ -164,52 +144,39 @@ class AgentDefinitionsConfigManager:
         else:
             disabled.add(agent_id)
         return self._save(
-            current.model_copy(
-                update={
-                    "revision": current.revision + 1,
-                    "disabled_agent_ids": tuple(sorted(disabled)),
-                }
-            )
+            runtime=current.runtime,
+            disabled_agent_ids=tuple(sorted(disabled)),
+            definitions=current.definitions,
         )
 
     @atomic_config_update
-    def update_runtime(
-        self,
-        runtime: AgentRuntimeConfig,
-        *,
-        expected_revision: int,
-    ) -> AgentDefinitionsConfig:
-        current = self._require_revision(expected_revision)
-        try:
-            validated = AgentRuntimeConfig.model_validate(runtime.model_dump())
-        except ValueError as exc:
-            raise ConfigError(f"invalid Agent runtime config: {exc}") from exc
+    def update_runtime(self, runtime: AgentRuntimeConfig) -> AgentDefinitionsConfig:
+        current = self.snapshot()
         return self._save(
-            AgentDefinitionsConfig(
-                revision=current.revision + 1,
-                runtime=validated,
-                disabled_agent_ids=current.disabled_agent_ids,
-                definitions=current.definitions,
-            )
+            runtime=runtime,
+            disabled_agent_ids=current.disabled_agent_ids,
+            definitions=current.definitions,
         )
 
-    def _require_revision(self, expected_revision: int) -> AgentDefinitionsConfig:
-        current = self.snapshot()
-        if current.revision != expected_revision:
-            raise ConfigError(
-                f"agents revision conflict: expected {expected_revision}, found {current.revision}"
-            )
-        return current
-
-    def _save(self, config: AgentDefinitionsConfig) -> AgentDefinitionsConfig:
+    def _save(
+        self,
+        *,
+        runtime: AgentRuntimeConfig,
+        disabled_agent_ids: tuple[str, ...],
+        definitions: tuple[AgentProfile, ...],
+    ) -> AgentDefinitionsConfig:
         try:
-            validated = AgentDefinitionsConfig.model_validate(config.model_dump())
+            config = AgentDefinitionsConfig(
+                runtime=runtime,
+                disabled_agent_ids=disabled_agent_ids,
+                definitions=definitions,
+            )
         except ValidationError as exc:
             raise ConfigError(f"invalid agents config: {exc}") from exc
         raw = deepcopy(self._file.read())
-        raw["agents"] = validated.model_dump(mode="json")
+        raw["agents"] = config.model_dump(mode="json")
         self._file.write(raw)
-        return validated
+        return config
 
 
 __all__ = [

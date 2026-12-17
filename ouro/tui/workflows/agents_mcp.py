@@ -46,24 +46,18 @@ class AgentWorkflows:
                 return _agent_definition_choices(catalog.definitions, theme=self._ui.theme())
             return None
 
-        async def select_action(
-            definition: AgentDefinitionView, revision: int, action: str
-        ) -> None:
+        async def select_action(definition: AgentDefinitionView, action: str) -> None:
             nonlocal catalog
             agent_id = definition.agent_id
             if action == "edit":
-                saved = await self.configure_agent_definition(
-                    agent_id, expected_revision=revision, menu=menu
-                )
+                saved = await self.configure_agent_definition(agent_id, menu=menu)
             elif action == "delete":
-                saved = await self._delete_agent_definition(
-                    agent_id, expected_revision=revision, menu=menu
-                )
+                saved = await self._delete_agent_definition(agent_id, menu=menu)
             else:
                 saved = None
                 with self._ui.reporting("Could not update the subagent"):
                     saved = await self._ui.client.config.set_agent_definition_enabled(
-                        agent_id, enabled=not definition.enabled, expected_revision=revision
+                        agent_id, enabled=not definition.enabled
                     )
             if saved is not None:
                 catalog = saved
@@ -94,7 +88,7 @@ class AgentWorkflows:
                         destructive=definition.editable,
                     ),
                 ),
-                on_select=partial(select_action, definition, catalog.revision),
+                on_select=partial(select_action, definition),
             )
 
         choices = await refresh_definitions()
@@ -113,7 +107,6 @@ class AgentWorkflows:
         self,
         agent_id: str | None = None,
         *,
-        expected_revision: int | None = None,
         menu: ChoiceScreen,
     ) -> AgentDefinitionCatalogView | None:
         from ouro.tui.workflows.agent_forms import AgentDefinitionConfigurationScreen
@@ -121,8 +114,6 @@ class AgentWorkflows:
         config = self._ui.client.config
         title = "Could not load subagent settings"
         try:
-            if expected_revision is None:
-                expected_revision = (await config.agent_definition_catalog()).revision
             existing = await config.agent_definition(agent_id) if agent_id is not None else None
             screen = AgentDefinitionConfigurationScreen(
                 await config.agent_definition_tools(),
@@ -140,14 +131,13 @@ class AgentWorkflows:
             return await config.save_agent_definition(
                 agent_id,
                 cast(TuiAgentDefinitionConfiguration, draft),
-                expected_revision=expected_revision,
             )
         except Exception as exc:
             self._ui.notify_error(exc, title=title)
             return None
 
     async def _delete_agent_definition(
-        self, agent_id: str, *, expected_revision: int, menu: ChoiceScreen
+        self, agent_id: str, *, menu: ChoiceScreen
     ) -> AgentDefinitionCatalogView | None:
         if not await ConfirmationScreen.ask(
             menu,
@@ -159,10 +149,7 @@ class AgentWorkflows:
         ):
             return None
         with self._ui.reporting("Could not delete the subagent"):
-            saved = await self._ui.client.config.delete_agent_definition(
-                agent_id, expected_revision=expected_revision
-            )
-            return saved
+            return await self._ui.client.config.delete_agent_definition(agent_id)
         return None
 
 

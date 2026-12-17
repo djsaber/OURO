@@ -85,39 +85,28 @@ class ExecutionSettings:
         draft: PromptDraft,
         *,
         entry_id: str | None = None,
-        expected_revision: int,
     ) -> SystemPromptConfigView:
-        snapshot = self.prompts.save_entry(
-            kind, draft, entry_id=entry_id, expected_revision=expected_revision
-        )
+        snapshot = self.prompts.save_entry(kind, draft, entry_id=entry_id)
         return self._prompt_view(
             snapshot, change=configuration_change("prompts", "saved", "next_request")
         )
 
-    def remove_prompt(
-        self, kind: PromptKind, entry_id: str, *, expected_revision: int
-    ) -> SystemPromptConfigView:
-        snapshot = self.prompts.remove_entry(kind, entry_id, expected_revision=expected_revision)
+    def remove_prompt(self, kind: PromptKind, entry_id: str) -> SystemPromptConfigView:
+        snapshot = self.prompts.remove_entry(kind, entry_id)
         return self._prompt_view(
             snapshot, change=configuration_change("prompts", "removed", "next_request")
         )
 
     def set_prompt_enabled(
-        self, kind: PromptKind, entry_id: str, enabled: bool, *, expected_revision: int
+        self, kind: PromptKind, entry_id: str, enabled: bool
     ) -> SystemPromptConfigView:
-        snapshot = self.prompts.set_enabled(
-            kind, entry_id, enabled, expected_revision=expected_revision
-        )
+        snapshot = self.prompts.set_enabled(kind, entry_id, enabled)
         return self._prompt_view(
             snapshot, change=configuration_change("prompts", "saved", "next_request")
         )
 
-    def move_prompt(
-        self, kind: PromptKind, entry_id: str, position: int, *, expected_revision: int
-    ) -> SystemPromptConfigView:
-        snapshot = self.prompts.move_entry(
-            kind, entry_id, position, expected_revision=expected_revision
-        )
+    def move_prompt(self, kind: PromptKind, entry_id: str, position: int) -> SystemPromptConfigView:
+        snapshot = self.prompts.move_entry(kind, entry_id, position)
         return self._prompt_view(
             snapshot, change=configuration_change("prompts", "reordered", "next_request")
         )
@@ -242,7 +231,6 @@ class ExecutionSettings:
         snapshot = self.agents.snapshot()
         return AgentRuntimeConfigView(
             config_path=str(self.agents.file.path),
-            revision=snapshot.revision,
             **snapshot.runtime.model_dump(),
             change=change,
         )
@@ -250,7 +238,6 @@ class ExecutionSettings:
     def update_agent_runtime(
         self,
         *,
-        expected_revision: int,
         allowed_agent_id_patterns: tuple[str, ...] | None = None,
         allowed_model_patterns: tuple[str, ...] | None = None,
         allowed_execution_modes: tuple[ExecutionMode, ...] | None = None,
@@ -276,7 +263,7 @@ class ExecutionSettings:
             )
         except ValueError as exc:
             raise ConfigError(f"invalid Agent runtime config: {exc}") from exc
-        self.agents.update_runtime(runtime, expected_revision=expected_revision)
+        self.agents.update_runtime(runtime)
         return self.agent_runtime_config(
             change=configuration_change("agents", "runtime_updated", "next_runtime")
         )

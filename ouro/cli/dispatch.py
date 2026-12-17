@@ -232,7 +232,6 @@ def _config_command(args: argparse.Namespace) -> int:
 
     if args.config_command == "agents":
         return commands.show_agent_runtime_config(
-            expected_revision=args.expected_revision,
             allowed_agent_id_patterns=args.allowed_agent_id_patterns,
             allowed_model_patterns=args.allowed_model_patterns,
             allowed_execution_modes=args.allowed_execution_modes,

@@ -396,7 +396,7 @@ class SessionGateway:
         body = candidate.model_dump(mode="json", context={"include_secrets": True})
         url = "/v1/plugins/" + escape(candidate.plugin_id)
         changes = dict(config=body["values"], credential_refs=body["credential_refs"])
-        row = await self.engine.request("PATCH", url, revision=candidate.revision, **changes)
+        row = await self.engine.request("PATCH", url, **changes)
         await self.refresh_commands()
         return decode.plugin_result(row)
 

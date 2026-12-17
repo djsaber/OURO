@@ -59,17 +59,17 @@ class MCPConfigStore:
         return self._file.path
 
     def snapshot(self) -> MCPConfigSnapshot:
-        servers = self._servers_from_raw(self._file.read())
+        servers = self.parse_raw(self._file.read())
         return MCPConfigSnapshot(
             servers=tuple(servers[server_id] for server_id in sorted(servers)),
             config_path=self.config_path,
         )
 
     def get(self, server_id: str) -> MCPServerConfig | None:
-        return self._servers_from_raw(self._file.read()).get(server_id)
+        return self.parse_raw(self._file.read()).get(server_id)
 
     def find_by_name(self, name: str) -> MCPServerConfig | None:
-        return self._find_by_name(self._servers_from_raw(self._file.read()), name)
+        return self._find_by_name(self.parse_raw(self._file.read()), name)
 
     def require_name(self, name: str) -> MCPServerConfig:
         if config := self.find_by_name(name):
@@ -89,7 +89,7 @@ class MCPConfigStore:
         self, server_id: str | None, update: MCPServerConfigUpdate, *, by_name: bool = False
     ) -> tuple[MCPServerConfig | None, MCPServerConfig]:
         raw = self._file.read()
-        servers = self._servers_from_raw(raw)
+        servers = self.parse_raw(raw)
         if by_name:
             if not server_id or not server_id.strip():
                 raise ConfigError("MCP display name must not be blank")
@@ -107,7 +107,7 @@ class MCPConfigStore:
     ) -> MCPServerConfig | None:
         """Undo only values still owned by a failed live configuration change."""
         raw = self._file.read()
-        servers = self._servers_from_raw(raw)
+        servers = self.parse_raw(raw)
         current = servers.get(saved.server_id)
         if current is None:
             return None
@@ -190,7 +190,7 @@ class MCPConfigStore:
     @atomic_config_update
     def remove(self, server_id: str, *, by_name: bool = False) -> MCPServerConfig:
         raw = self._file.read()
-        servers = self._servers_from_raw(raw)
+        servers = self.parse_raw(raw)
         if by_name:
             previous = self._find_by_name(servers, server_id)
             if previous is None:
@@ -203,7 +203,8 @@ class MCPConfigStore:
         self._write(raw, servers)
         return removed
 
-    def _servers_from_raw(self, raw: Mapping[str, Any]) -> dict[str, MCPServerConfig]:
+    @classmethod
+    def parse_raw(cls, raw: Mapping[str, Any]) -> dict[str, MCPServerConfig]:
         section = raw.get("mcp", {})
         if not isinstance(section, Mapping):
             raise ConfigError("mcp config must be an object")
@@ -225,7 +226,7 @@ class MCPConfigStore:
                 servers[server_id] = MCPServerConfig.model_validate(payload)
             except ValidationError as exc:
                 raise ConfigError(f"invalid MCP server config: {_validation_summary(exc)}") from exc
-        self._validate_names(servers)
+        cls._validate_names(servers)
         return servers
 
     @staticmethod

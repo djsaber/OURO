@@ -75,7 +75,7 @@ Use `ouro plugin show dev.example.starter --home ./.ouro-dev` to inspect this in
 
 ### Configure a plugin
 
-In the terminal, open Plugins, choose an installed plugin, and open Settings. Edit values in the form or JSON editor. Choose Validate to check the draft and Apply to publish it. If another window changes the installation, reload its settings before reapplying your edits.
+In the terminal, open Plugins, choose an installed plugin, and open Settings. Edit values in the form or JSON editor. Choose Validate to check the draft and Apply to publish it.
 
 To try file editing from the CLI, run these commands from the OURO repository root. Edit `draft.json` after exporting it. Inspect the preview before running the final command.
 
@@ -86,7 +86,7 @@ ouro plugin configure dev.ouro.configuration_playground --home ./.ouro-dev --fil
 ouro plugin configure dev.ouro.configuration_playground --home ./.ouro-dev --file ./draft.json
 ```
 
-The exported draft contains the owner ID, editing revision, values and credential bindings. Public output masks inline credentials. Explicit export includes their saved values in a private file. An environment reference takes the form `env:VARIABLE`. The plugin resolves it in the engine process.
+The exported draft contains the owner ID, values and credential bindings. Public output masks inline credentials. Explicit export includes their saved values in a private file. An environment reference takes the form `env:VARIABLE`. The plugin resolves it in the engine process.
 
 ### Update or remove an installation
 

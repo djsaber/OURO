@@ -17,7 +17,6 @@ from ouro.kernel.driver import (
     RunDriver,
     RunDriverContext,
 )
-from ouro.kernel.errors import ConflictError
 from ouro.kernel.message import public_message
 from ouro.kernel.ports.extensions import (
     CommandSpec,
@@ -720,13 +719,10 @@ class ExtensionHost:
         *,
         enabled: bool | None = None,
         config: JsonObject | None = None,
-        expected_revision: str | None = None,
         credentials: JsonObject | None = None,
     ) -> bool:
         async with self.lock:
             current = self.store.get(owner)
-            if expected_revision is not None and current.revision != expected_revision:
-                raise ConflictError("Plugin configuration changed while editing")
             package = replace(current, enabled=current.enabled if enabled is None else enabled)
             if credentials is not None:
                 package = replace(package, credentials=credentials)
@@ -736,7 +732,7 @@ class ExtensionHost:
                 )
             if package == current:
                 return False
-            await self._publish(owner, replace(package, revision=new_id()))
+            await self._publish(owner, package)
             return True
 
     async def update(self, owner: str, path: Path) -> None:
@@ -744,7 +740,7 @@ class ExtensionHost:
             current = self.store.get(owner)
             target = self.store.prepare(path, owner)
             try:
-                package = replace(current, path=target, revision=new_id())
+                package = replace(current, path=target)
                 if package.enabled or package.config or package.credentials:
                     package = self.store.configured(package, package.config)
                 await self._publish(owner, package)
@@ -762,10 +758,8 @@ class ExtensionHost:
     def configuration(self, owner: str) -> JsonObject:
         return self.store.configuration(owner)
 
-    def preview(
-        self, owner: str, config: JsonObject, credentials: JsonObject, revision: str | None = None
-    ) -> JsonObject:
-        return self.store.preview(owner, config, credentials, revision)
+    def preview(self, owner: str, config: JsonObject, credentials: JsonObject) -> JsonObject:
+        return self.store.preview(owner, config, credentials)
 
     async def collect(self) -> list[str]:
         async with self.lock:

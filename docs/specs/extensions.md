@@ -135,9 +135,9 @@ The schema may declare `x-ouro-credentials`, an object keyed by package-local sl
 
 ### Editing and publication
 
-The editor captures the owner and its current revision. A draft contains the complete values object and credential bindings. Preview returns field-specific issues, normalized values and whether applying the draft changes the settings.
+The editor captures the owner, values object and credential bindings. Preview returns field-specific issues, normalized values and whether applying the draft changes the settings.
 
-Save compares the revision at publication time. A stale editor can reload the current settings. Configuration for a disabled package is stored locally. Saving for an active package prepares its registration and publishes the catalog and settings together. A failed candidate leaves the current registration usable. The next run attempt sees the published capabilities.
+Configuration for a disabled package is stored locally. Saving for an active package prepares its registration and publishes the catalog and settings together. A failed candidate leaves the current registration usable. The next run attempt sees the published capabilities.
 
 The CLI exposes `plugin configuration OWNER` and `plugin configure OWNER`. The TUI uses the same shared local engine for editing and preview. The form supports typed scalar controls and JSON editing for compound values. Validation and save failures keep the draft available to the user.
 

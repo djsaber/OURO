@@ -33,7 +33,7 @@ def test_cli_prompt_management_preserves_content_and_uses_only_enabled_entries(t
     assert code == 0 and payload["config"]["replacements"][0]["enabled"]
 
 
-def test_cli_invalid_or_stale_prompt_edits_do_not_write(tmp_path, capsys):
+def test_cli_invalid_prompt_edits_do_not_write(tmp_path, capsys):
     prefix = ["config", "prompt", "--home", str(tmp_path), "--json"]
     assert main([*prefix, "add", "addition", "--text", "A"]) == 0
     capsys.readouterr()
@@ -42,7 +42,6 @@ def test_cli_invalid_or_stale_prompt_edits_do_not_write(tmp_path, capsys):
     for args in (
         ["edit", "addition", "2", "--text", "Missing"],
         ["edit", "addition", "1", "--text", " "],
-        ["edit", "addition", "1", "--text", "New", "--expected-revision", "0"],
         ["edit", "addition", "1", "--file", str(tmp_path / "missing")],
         ["move", "addition", "1", "2"],
     ):

@@ -47,7 +47,6 @@ class AgentDispatchPolicyScreen(FormScreen):
     ) -> None:
         self._initial_tui_theme = theme
         policy = config.spawn_policy
-        self._revision = config.revision
         self._models = models
         self._allowed_model_keys = {model.key for model in models if policy.allows_model(model.key)}
         toggles: dict[str, bool] = {
@@ -88,7 +87,6 @@ class AgentDispatchPolicyScreen(FormScreen):
         if not execution_modes:
             raise ValueError("At least one execution mode is required")
         return TuiAgentRuntimeConfiguration(
-            expected_revision=self._revision,
             allowed_model_patterns=tuple(sorted(self._allowed_model_keys)),
             allowed_execution_modes=cast(tuple[ExecutionMode, ...], execution_modes),
             allow_write=self.toggles["agent-policy-write"],

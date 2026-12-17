@@ -1,6 +1,4 @@
 import json
-from concurrent.futures import ThreadPoolExecutor
-from threading import Barrier
 
 import pytest
 from pydantic import ValidationError
@@ -16,22 +14,19 @@ def test_prompt_selection_order_and_independent_persistence(tmp_path):
     manager = PromptConfigManager(tmp_path)
     assert manager.snapshot().config.resolve_system_prompt() == DEFAULT_SYSTEM_PROMPT
     ids = {}
-    for revision, (kind, entry) in enumerate(
+    for kind, entry in (
+        ("replacement", PromptEntry(id="one", text="First base", enabled=True)),
+        ("replacement", PromptEntry(id="two", text="Second base", enabled=True)),
         (
-            ("replacement", PromptEntry(id="one", text="First base", enabled=True)),
-            ("replacement", PromptEntry(id="two", text="Second base", enabled=True)),
-            (
-                "addition",
-                PromptEntry(id="a", description="Never send this label", text="A", enabled=True),
-            ),
-            ("addition", PromptEntry(id="off", text="Hidden")),
-            ("addition", PromptEntry(id="b", text="B", enabled=True)),
-        )
+            "addition",
+            PromptEntry(id="a", description="Never send this label", text="A", enabled=True),
+        ),
+        ("addition", PromptEntry(id="off", text="Hidden")),
+        ("addition", PromptEntry(id="b", text="B", enabled=True)),
     ):
         saved = manager.save_entry(
             kind,
             PromptDraft.model_validate(entry.model_dump(exclude={"id"})),
-            expected_revision=revision,
         )
         ids[entry.id] = saved.config.entries(kind)[-1].id
     config = PromptConfigManager(tmp_path).snapshot().config
@@ -40,18 +35,17 @@ def test_prompt_selection_order_and_independent_persistence(tmp_path):
     assert config.additional_system_prompt == "A\n\nB"
     assert config.resolve_system_prompt("CLI override") == "CLI override"
     assert config.resolve_system_prompt("") == ""
-    moved = manager.move_entry("addition", ids["b"], 1, expected_revision=5).config
+    moved = manager.move_entry("addition", ids["b"], 1).config
     assert moved.additional_system_prompt == "B\n\nA"
-    disabled = manager.set_enabled("replacement", ids["two"], False, expected_revision=6).config
+    disabled = manager.set_enabled("replacement", ids["two"], False).config
     assert disabled.resolve_system_prompt() == DEFAULT_SYSTEM_PROMPT
     updated = manager.save_entry(
         "addition",
         PromptDraft(text="Edited", enabled=True),
         entry_id=ids["a"],
-        expected_revision=7,
     ).config
     assert [entry.id for entry in updated.additions] == [ids["b"], ids["a"], ids["off"]]
-    removed = manager.remove_entry("addition", ids["b"], expected_revision=8).config
+    removed = manager.remove_entry("addition", ids["b"]).config
     assert removed.additional_system_prompt == "Edited"
     assert JsonConfigFile(tmp_path).read() == {"unrelated": {"keep": True}}
     assert (tmp_path / "config" / "prompts.json").exists()
@@ -70,9 +64,6 @@ def test_prompt_selection_order_and_independent_persistence(tmp_path):
         {"additions": [{"id": "a", "text": " "}]},
         {"additions": [{"id": "a"}]},
         {"additions": [{"id": "a", "text": "ok", "enabled": "false"}]},
-        {"system": "old format"},
-        {"unknown": True},
-        {"revision": -1},
     ],
 )
 def test_invalid_prompt_file_is_rejected_without_modification(tmp_path, raw):
@@ -90,9 +81,7 @@ def test_shared_prompt_configuration_is_rejected_at_its_own_boundary(tmp_path, r
     path.parent.mkdir()
     path.write_text(json.dumps(raw), encoding="utf-8")
     manager = PromptConfigManager(tmp_path)
-    saved = manager.save_entry(
-        "addition", PromptDraft(text="Current prompt", enabled=True), expected_revision=0
-    )
+    saved = manager.save_entry("addition", PromptDraft(text="Current prompt", enabled=True))
     assert manager.snapshot().config == saved.config
     assert saved.config.additional_system_prompt == "Current prompt"
     assert json.loads(path.read_text(encoding="utf-8")) == raw
@@ -111,13 +100,11 @@ def test_prompt_content_is_required_and_description_is_optional():
 def test_framework_generates_stable_ids_and_drafts_do_not_accept_them(tmp_path):
     manager = PromptConfigManager(tmp_path)
     draft = PromptDraft(text="Same content")
-    first = manager.save_entry("addition", draft, expected_revision=0).config.additions[0]
-    second = manager.save_entry("addition", draft, expected_revision=1).config.additions[1]
+    first = manager.save_entry("addition", draft).config.additions[0]
+    second = manager.save_entry("addition", draft).config.additions[1]
     assert first.id != second.id
     assert first.id.startswith("prompt_")
-    updated = manager.save_entry(
-        "addition", PromptDraft(text="Edited"), entry_id=first.id, expected_revision=2
-    ).config
+    updated = manager.save_entry("addition", PromptDraft(text="Edited"), entry_id=first.id).config
     assert updated.additions[0].id == first.id
     assert PromptConfigManager(tmp_path).snapshot().config == updated
     with pytest.raises(ValidationError):
@@ -126,46 +113,45 @@ def test_framework_generates_stable_ids_and_drafts_do_not_accept_them(tmp_path):
         PromptEntry.model_validate({"text": "Missing persisted identity"})
 
 
-def test_stale_or_invalid_mutations_preserve_prompt_file(tmp_path):
+def test_invalid_mutations_preserve_prompt_file(tmp_path):
     manager = PromptConfigManager(tmp_path)
     entry = PromptDraft(text="A", enabled=True)
-    saved = manager.save_entry("replacement", entry, expected_revision=0)
+    saved = manager.save_entry("replacement", entry)
     entry_id = saved.config.replacements[0].id
     before = manager.config_path.read_bytes()
     for operation in (
-        lambda: manager.save_entry("replacement", entry, entry_id="missing", expected_revision=1),
-        lambda: manager.remove_entry("replacement", "missing", expected_revision=1),
-        lambda: manager.move_entry("replacement", entry_id, 0, expected_revision=1),
-        lambda: manager.set_enabled("replacement", entry_id, False, expected_revision=0),
+        lambda: manager.save_entry("replacement", entry, entry_id="missing"),
+        lambda: manager.remove_entry("replacement", "missing"),
+        lambda: manager.move_entry("replacement", entry_id, 0),
     ):
         with pytest.raises(ConfigError):
             operation()
         assert manager.config_path.read_bytes() == before
 
 
-def test_concurrent_prompt_writers_reject_stale_revision(tmp_path):
-    ready = Barrier(2, timeout=10)
-
-    def save(identity):
-        manager = PromptConfigManager(tmp_path)
-        revision = manager.snapshot().config.revision
-        ready.wait()
-        try:
-            manager.save_entry(
-                "replacement",
-                PromptDraft(text=identity, enabled=True),
-                expected_revision=revision,
-            )
-        except ConfigError as exc:
-            if "revision conflict" not in str(exc):
-                raise
-            return None
-        return identity
-
-    with ThreadPoolExecutor(max_workers=2) as executor:
-        results = list(executor.map(save, ("a", "b")))
-    [winner] = [identity for identity in results if identity is not None]
-    config = PromptConfigManager(tmp_path).snapshot().config
-    assert config.revision == 1
-    assert [entry.text for entry in config.replacements] == [winner]
-    assert config.system_prompt == winner
+def test_prompt_config_ignores_unknown_fields_and_drops_them_on_save(tmp_path):
+    file = JsonConfigFile(tmp_path, name="prompts.json")
+    file.write(
+        {
+            "prompts": {
+                "extra_section_key": 3,
+                "replacements": [
+                    {
+                        "id": "base",
+                        "text": "Saved prompt",
+                        "enabled": True,
+                        "extra_entry_key": True,
+                    }
+                ],
+                "additions": [],
+            }
+        }
+    )
+    manager = PromptConfigManager(tmp_path)
+    loaded = manager.snapshot().config
+    assert loaded.system_prompt == "Saved prompt"
+    manager.save_entry("addition", PromptDraft(text="Extra", enabled=True))
+    persisted = file.read()["prompts"]
+    assert "extra_section_key" not in persisted
+    assert "extra_entry_key" not in persisted["replacements"][0]
+    assert manager.snapshot().config.additional_system_prompt == "Extra"

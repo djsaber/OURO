@@ -16,7 +16,7 @@ from ouro.kernel.ports.provider import model_identity
 from ouro.kernel.ports.storage import SessionLedgerPort, SessionQueryPort
 from ouro.kernel.run import TOOL_EXECUTION_FAILED, RunRecord
 from ouro.kernel.session import ModeMutation, QueuedInput, select_input_batch
-from ouro.kernel.submission import Submission, clear_submission, model_calls
+from ouro.kernel.submission import Submission, clear_submission
 from ouro.kernel.tool import ToolBatchView, ToolCallRecord, ToolOutcomeRecord, parse_tool_arguments
 from ouro.kernel.values import Json, JsonObject, now
 
@@ -358,26 +358,17 @@ class TurnPipeline:
             facts = attempt.next_checkpoint() | plan.checkpoint(
                 activations=[m.activation_id for m in session.modes.modes]
             )
-        elif facts.get("tool_protocol") == 2:
+        else:
+            if active and facts.get("phase") != "tools":
+                raise ConflictError("unknown outcome without a tool checkpoint")
+            if "submission" not in facts:
+                raise ConflictError("missing tool submission checkpoint")
             if source == "recovery" or "program" in facts:
                 message = self.response_message(attempt) if facts["producer"] == "model" else None
                 plan = Submission.restore(facts, message)
             else:
                 data = cast(JsonObject, facts["submission"])
                 plan = Submission(str(data["id"]), str(data["turn_id"]), "model", calls)
-        else:
-            # Unversioned exchanges retain their original single batch and attempt numbers.
-            if active:
-                if facts.get("phase") != "tools":
-                    raise ConflictError("unknown outcome without a tool checkpoint")
-                calls = active.latest
-            elif facts.get("phase") == "model_tools":
-                calls = model_calls(self.response_message(attempt))
-            if not calls:
-                raise ConflictError("missing legacy tool submission")
-            plan = Submission(
-                calls[0].batch_id, calls[0].batch_id, str(facts.get("producer", "model")), calls
-            )
         if facts.get("phase") != "tools" or source == "driver":
             pending = replace(attempt.run, checkpoint=facts | {"phase": "tools", "driver": driver})
             self.ledger.commit_turn_step(sid, pending, messages=())
@@ -409,9 +400,7 @@ class TurnPipeline:
                 partial(self._publish, attempt, plan, end),
                 active=active,
                 answers=answers,
-                permitted=plan.permitted_behaviors(len(group))
-                if facts.get("tool_protocol") == 2
-                else None,
+                permitted=plan.permitted_behaviors(len(group)),
             )
             if result.suspended:
                 return result
@@ -439,51 +428,28 @@ class TurnPipeline:
             )
             skipped = f"Tool not executed because {reason}."
         facts = plan.advance(attempt.run.checkpoint or {}, end, skipped=skipped)
-        publication = publish_receipts(
+        return publish_receipts(
             settlement,
             plan.turn_id,
             attempt.run.driver_id if plan.producer == "driver" else None,
             facts,
             ToolBatchView(plan.skipped_calls(facts), ()),
         )
-        if facts.get("tool_protocol") != 2:
-            facts["results"] = [
-                {
-                    "id": o.tool_call_id,
-                    "batch": o.batch_id,
-                    "attempt": o.attempt,
-                    "result": o.result,
-                    "is_error": o.is_error,
-                }
-                for o in publication.results
-            ]
-        return publication
 
     def committed_results(self, attempt: RunAttempt) -> tuple[ToolOutcomeRecord, ...]:
         facts = attempt.run.checkpoint or {}
-        if facts.get("tool_protocol") == 2:
-            message = self.response_message(attempt) if facts["producer"] == "model" else None
-            plan = Submission.restore(facts, message)
-            end = cast(int, facts["next_index"])
-            results = self.tools.committed(attempt, plan.identity, plan.calls[:end])
-            if "skipped" in facts:
-                suffix = plan.skipped_calls(facts)
-                results += ToolBatchView(suffix, ()).results()
-            if len(results) != len(plan.calls):
-                raise ConflictError("incomplete tool history")
-            return results
-        rows = facts.get("results")
-        return (
-            tuple(
-                ToolOutcomeRecord(str(r["batch"]), str(r["id"]), int(n), v, bool(r.get("is_error")))
-                for r in rows
-                if isinstance(r, dict)
-                and isinstance(n := r.get("attempt"), int)
-                and isinstance(v := r.get("result"), dict)
-            )
-            if isinstance(rows, list)
-            else ()
-        )
+        if "submission" not in facts:
+            return ()
+        message = self.response_message(attempt) if facts["producer"] == "model" else None
+        plan = Submission.restore(facts, message)
+        end = cast(int, facts["next_index"])
+        results = self.tools.committed(attempt, plan.identity, plan.calls[:end])
+        if "skipped" in facts:
+            suffix = plan.skipped_calls(facts)
+            results += ToolBatchView(suffix, ()).results()
+        if len(results) != len(plan.calls):
+            raise ConflictError("incomplete tool history")
+        return results
 
     async def may_finish(self, attempt: RunAttempt, response_id: str, text: str) -> bool:
         session = self.query.get_session(attempt.session_id)

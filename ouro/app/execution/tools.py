@@ -100,7 +100,6 @@ class ToolBatchExecutor:
         marker = checkpoint.get("settling_batch_id")
         if marker is not None and (marker != batch_id or active is None):
             raise ConflictError("settlement checkpoint does not match active batch")
-        legacy_observed = set()
         if active is None:
             self.persist(attempt, calls)
             pending = [c for c in calls if c.status == "ready"]
@@ -122,8 +121,6 @@ class ToolBatchExecutor:
                 elif call.status.startswith("waiting_"):
                     if call.tool_call_id in (answers or {}):
                         pending.append(call)
-                elif checkpoint.get("tool_protocol") != 2:
-                    legacy_observed.add(call.key)
             if updates:
                 self.persist(attempt, tuple(updates))
         async with asyncio.TaskGroup() as group:
@@ -159,7 +156,6 @@ class ToolBatchExecutor:
             batch,
             lambda: self._mark(attempt, batch_id),
             interrupted=marker is not None,
-            legacy_observed=legacy_observed,
         )
         attempt.check_cancelled()
         publication = publish(settlement)

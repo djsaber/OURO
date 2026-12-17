@@ -311,7 +311,7 @@ async def test_plugin_json_editing_stays_single_line_and_preserves_full_values(
             assert "".join(segment.text for segment in lines[0]).startswith(label)
 
 
-async def test_validation_and_conflict_keep_draft_until_explicit_reload(screen_and_gateway):
+async def test_validation_keeps_draft_until_explicit_reload(screen_and_gateway):
     screen, service = screen_and_gateway
     app = ChoiceApp()
     async with app.run_test(size=(80, 28)):
@@ -333,9 +333,6 @@ async def test_validation_and_conflict_keep_draft_until_explicit_reload(screen_a
         competing = (await service.plugin_configuration("dev.ouro.echo")).candidate()
         competing.values = {"count": 6}
         await service.configure_plugin(competing)
-        await screen._select_choice("save")
-        assert app.screen is screen and screen._draft.values["count"] == 4
-        assert screen._issues[-1].code == "configuration_conflict"
         worker = app.run_worker(screen._select_choice("reload"))
         await wait_for_screen(app, ConfirmationScreen, title="CONFIRM RELOAD CONFIGURATION")
         await app.screen._select_choice("__confirmation_cancel__")
@@ -346,9 +343,6 @@ async def test_validation_and_conflict_keep_draft_until_explicit_reload(screen_a
         await app.screen._select_choice(ConfirmationScreen.CONFIRM_VALUE)
         await wait_for_workers(app, [worker])
         assert screen._draft.values["count"] == 6
-        assert (
-            screen._draft.revision == (await service.plugin_configuration("dev.ouro.echo")).revision
-        )
 
 
 @pytest.mark.parametrize("value", ["NaN", "Infinity", "1e9999", "[1, NaN]"])

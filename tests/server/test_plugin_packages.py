@@ -58,8 +58,6 @@ async def test_package_update_keeps_readers_and_replaces_one_installed_package(t
         async with asyncio.timeout(3):
             while len(list((tmp_path / "home/extensions/packages").iterdir())) != 1:
                 await asyncio.sleep(0.01)
-        with pytest.raises(ConflictError):
-            await a.request("PATCH", URL, config={"label": "stale"}, revision=original["revision"])
         rows = await b.request("GET", "/v1/plugins")
         assert [row["version"] for row in rows if row["name"] == OWNER] == ["2"]
         stable = await b.request("GET", URL + "/configuration")
@@ -96,11 +94,7 @@ async def test_disable_update_remove_and_reinstall_own_one_configuration(tmp_pat
             await a.request("GET", URL + "/configuration")
         await b.publish_plugin(str(package))
         current = await a.request("GET", URL + "/configuration")
-        assert (
-            current["values"] == {"label": "default"} and current["revision"] != config["revision"]
-        )
-        with pytest.raises(ConflictError):
-            await a.request("PATCH", URL, config={"label": "orphan"}, revision=config["revision"])
+        assert current["values"] == {"label": "default"}
         with pytest.raises(ValueError, match="removed"):
             await b.request("DELETE", "/v1/plugins/goal")
         with pytest.raises(ValueError, match="reserved"):

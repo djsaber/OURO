@@ -27,9 +27,7 @@ class PackageAdmin(ExtensionHostPort, Protocol):
     def startup_diagnostics(self) -> tuple[JsonObject, ...]: ...
     def installed(self) -> list[JsonObject]: ...
     def configuration(self, owner: str) -> JsonObject: ...
-    def preview(
-        self, owner: str, config: JsonObject, credentials: JsonObject, revision: str | None = None
-    ) -> JsonObject: ...
+    def preview(self, owner: str, config: JsonObject, credentials: JsonObject) -> JsonObject: ...
     async def update(self, owner: str, path: Path) -> None: ...
     async def restart(self, owner: str) -> None: ...
     async def collect(self) -> list[str]: ...
@@ -51,7 +49,6 @@ class PackageAdmin(ExtensionHostPort, Protocol):
         *,
         enabled: bool | None = None,
         config: JsonObject | None = None,
-        expected_revision: str | None = None,
         credentials: JsonObject | None = None,
     ) -> bool: ...
 
@@ -85,14 +82,12 @@ class Plugins:
         *,
         enabled: bool | None = None,
         config: JsonObject | None = None,
-        expected_revision: str | None = None,
         credentials: JsonObject | None = None,
     ) -> bool:
         changed = await self.host.configure(
             owner,
             enabled=enabled,
             config=config,
-            expected_revision=expected_revision,
             credentials=credentials,
         )
         if changed and enabled is False:

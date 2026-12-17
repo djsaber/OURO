@@ -99,7 +99,6 @@ TEMPLATES: tuple[ProviderTemplate, ...] = (
         endpoints=_endpoints(codex=True),
         documentation_url="https://learn.chatgpt.com/docs/models",
         verified_on=_VERIFIED_ON,
-        revision=18,
     ),
     ProviderTemplate(
         template_id="openai",
@@ -119,6 +118,5 @@ TEMPLATES: tuple[ProviderTemplate, ...] = (
         endpoints=_endpoints(codex=False),
         documentation_url="https://developers.openai.com/api/docs/models",
         verified_on=_VERIFIED_ON,
-        revision=16,
     ),
 )

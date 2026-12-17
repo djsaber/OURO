@@ -132,7 +132,6 @@ class ProviderView(ApplicationDTO):
     endpoints: list[ProviderEndpointView] = Field(default_factory=list)
     template_id: str | None = None
     template_origin: ProviderTemplateOrigin | None = None
-    template_revision: int | None = None
 
     @property
     def endpoint_count(self) -> int:
@@ -224,7 +223,6 @@ class RunBudgetConfigView(ApplicationDTO):
 
 class AgentRuntimeConfigView(ApplicationDTO):
     config_path: str
-    revision: int
     spawn_policy: SpawnPolicy
     change: ConfigurationChange | None = None
 

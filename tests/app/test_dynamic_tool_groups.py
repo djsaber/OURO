@@ -78,7 +78,7 @@ async def test_read_only_restrictions_require_local_mcp_authority(tmp_path, monk
     factory = FakeFactory(server)
     monkeypatch.setattr("ouro.mcp.manager._default_client_factory", lambda: factory)
     AgentDefinitionsConfigManager(tmp_path).update_runtime(
-        AgentRuntimeConfig(spawn_policy=SpawnPolicy(allow_write=False)), expected_revision=0
+        AgentRuntimeConfig(spawn_policy=SpawnPolicy(allow_write=False))
     )
     provider = Script()
     async with build_engine(tmp_path, providers={"default": lambda _: provider}) as engine:

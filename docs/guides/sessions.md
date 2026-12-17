@@ -63,7 +63,7 @@ Use `session archive` to organize the list. `session remove` moves the confirmed
 
 ## Check delegation settings
 
-Before delegating a task, inspect the available agent definitions, tools, and routing policy. Use the current revision when changing settings that require one. To inspect a session tree, replace `<session_id>` with its actual ID.
+Before delegating a task, inspect the available agent definitions, tools, and routing policy. To inspect a session tree, replace `<session_id>` with its actual ID.
 
 ```bash
 ouro agent definition list --home ./.ouro-dev

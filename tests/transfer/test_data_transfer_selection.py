@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 from io import BytesIO
 from zipfile import ZipFile
 
@@ -10,9 +9,8 @@ from ouro.adapters.sqlite import SQLiteStore
 from ouro.adapters.sqlite.query import SessionQueries
 from ouro.kernel.message import MessageRecord
 from ouro.kernel.run import RunRecord
-from ouro.transfer.archive import DataTransferError
 from ouro.transfer.service import DataTransferRequest, DataTransferService
-from tests.transfer.transfer_data import create_session, session_titles
+from tests.transfer.transfer_data import create_session
 
 
 def test_export_selection_reads_catalog_without_opening_sessions(tmp_path, monkeypatch):
@@ -76,24 +74,3 @@ def test_import_selection_reads_only_selection_member(tmp_path, monkeypatch, ind
     assert [(item.identity, item.label) for item in items] == [("ses_one", "One")]
     assert len(reads) == 2
     assert not target.exists()
-
-
-def test_import_rejects_mismatched_selection_index_before_writes(tmp_path):
-    create_session(tmp_path / "source", "ses_one", "One")
-    archive = tmp_path / "sessions.zip"
-    DataTransferService(tmp_path / "source").transfer(
-        DataTransferRequest(action="export", kind="sessions", path=archive)
-    )
-    with ZipFile(archive) as reader:
-        members = {entry.filename: reader.read(entry) for entry in reader.infolist()}
-    index = json.loads(members["index.json"])
-    index["items"][0]["identity"] = "ses_wrong"
-    members["index.json"] = json.dumps(index).encode()
-    with ZipFile(archive, "w") as writer:
-        for name, content in members.items():
-            writer.writestr(name, content)
-    with pytest.raises(DataTransferError, match="index does not match"):
-        DataTransferService(tmp_path / "target").transfer(
-            DataTransferRequest(action="import", kind="sessions", path=archive)
-        )
-    assert session_titles(tmp_path / "target") == {}

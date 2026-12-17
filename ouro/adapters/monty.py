@@ -3,15 +3,13 @@
 import asyncio
 import os
 import signal
-import subprocess
 import sys
 import tokenize
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from datetime import datetime
-from functools import lru_cache
 from importlib import import_module
-from importlib.metadata import distribution, version
+from importlib.metadata import distribution
 from io import StringIO
 from pathlib import Path
 from typing import Any
@@ -32,36 +30,22 @@ def worker_path() -> Path:
     raise FileNotFoundError("No Monty worker in the installed runtime manifest")
 
 
-@lru_cache(maxsize=1)
-def _verify_binary(path: Path, revision: tuple[int, int, int]) -> None:
-    # Recheck the installed file on each admission. Spawn only for a new binary.
-    runtime = subprocess.check_output([path, "--version"], text=True, timeout=2)
-    if runtime.strip() != "monty-runtime 1.7.0":
-        raise ValueError("unqualified worker")
-
-
 def require_runtime() -> None:
     """Called only for an explicit opt-in or resuming an admitted program."""
     try:
         if sys.platform not in {"win32", "linux", "darwin"}:
             raise ValueError(f"unsupported worker platform {sys.platform}")
-        for package in ("pydantic-monty", "pydantic-monty-runtime", "pydantic-monty-client"):
-            if version(package) != "1.7.0":
-                raise ValueError(f"unqualified {package} version")
         import_module("pydantic_monty")
-        psutil = import_module("psutil")
-        if not (7, 2) <= psutil.version_info < (8,):
-            raise ValueError("psutil >=7.2,<8 required")
-        binary = worker_path()
-        info = binary.stat()
-        _verify_binary(binary, (info.st_ino, info.st_mtime_ns, info.st_size))
+        import_module("psutil")
+        if not worker_path().is_file():
+            raise FileNotFoundError("Monty worker binary not found")
         if sys.platform == "linux":
             os.close(os.pidfd_open(os.getpid()))
             if not hasattr(signal, "pidfd_send_signal"):
                 raise ValueError("pidfd_send_signal unavailable")
-    except (ImportError, OSError, AttributeError, ValueError, subprocess.SubprocessError) as exc:
+    except (ImportError, OSError, AttributeError, ValueError) as exc:
         raise ConfigError(
-            f"PTC requires Monty 1.7.0 and its managed worker. Install ouro-agent[ptc]. {exc}"
+            f"PTC requires Monty and its managed worker. Install ouro-agent[ptc]. {exc}"
         ) from exc
 
 

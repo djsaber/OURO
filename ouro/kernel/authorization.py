@@ -30,17 +30,12 @@ class CallAuthorization:
         cls, call: ToolCallRecord, definition: ToolDefinition, answer: JsonObject | None
     ) -> Self | ToolCallRecord:
         binding = call.binding
-        current = definition.binding
-        if not call.host:
-            # Legacy admissions stored the advertised effect and omitted resumability.
-            current.pop("resumable", None)
-            current["effect"] = definition.effect
-        if binding is not None and binding != current:
+        if binding is not None and binding != definition.binding:
             return call.failure("binding_changed", "pending tool binding changed")
 
         interaction = call.interaction or {}
         approved = interaction.get("approved") is True
-        if not call.host or binding is None:
+        if binding is None:
             call = replace(call, interaction=interaction | {"binding": definition.binding})
         if call.status == "waiting_approval":
             if answer is None or answer.get("approved") is not True:

@@ -40,7 +40,7 @@ Explicit removal requires an idle session and an unused resource. Message refere
 
 Captured workspace media and inline tool observations become session-owned internal files with the corresponding durable message or outcome. They participate in transfer, branching and reference checks. A retry of outcome persistence uses the observed result. The attachment picker lists user uploads.
 
-ZIP export writes one entry per selected resource and records the size and SHA-256 digest of the bytes it streams. Import verifies each selected entry before publication. Ordinary reads and single-file exports use the file directly.
+ZIP export writes one entry per selected resource. Import validates each entry before publication. Ordinary reads and single-file exports use the file directly.
 
 ## Prepare a request
 

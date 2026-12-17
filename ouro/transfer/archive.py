@@ -12,7 +12,7 @@ from tempfile import NamedTemporaryFile
 from typing import Any, Literal, get_args
 from zipfile import ZIP_DEFLATED, BadZipFile, ZipFile, ZipInfo
 
-from pydantic import ConfigDict, ValidationError, field_validator
+from pydantic import ConfigDict, ValidationError
 
 from ouro.kernel.errors import OuroError
 from ouro.serialization import OuroModel
@@ -37,19 +37,12 @@ class DataTransferError(OuroError):
 
 
 class ArchiveManifest(OuroModel):
-    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True, strict=True)
 
-    format: Literal["ouro-data"] = "ouro-data"
-    version: Literal[1, 2, 3] = 1
+    format: Literal["ouro-data"]
+    version: Literal[1, 3]
     kind: DataKind
     data: dict[str, Any]
-
-    @field_validator("version", mode="before")
-    @classmethod
-    def require_current_version(cls, value: object) -> int:
-        if type(value) is not int or value not in (1, 2, 3):
-            raise ValueError("unsupported archive version")
-        return value
 
 
 @dataclass(frozen=True)
@@ -67,8 +60,6 @@ class ArchiveSelectionItem(OuroModel):
 class ArchiveIndex(OuroModel):
     """Optional, disposable selection projection; never authoritative import data."""
 
-    format: Literal["ouro-data-index"]
-    version: Literal[1]
     kind: DataKind
     items: tuple[ArchiveSelectionItem, ...] = ()
 
@@ -97,10 +88,8 @@ def _checked_entries(archive: ZipFile) -> list[ZipInfo]:
 
 def _read_manifest(content: bytes) -> ArchiveManifest:
     manifest = ArchiveManifest.model_validate_json(content)
-    if manifest.version != 1 and manifest.kind != "sessions":
+    if manifest.version != (3 if manifest.kind == "sessions" else 1):
         raise DataTransferError("unsupported archive version")
-    if manifest.model_fields_set != {"format", "version", "kind", "data"}:
-        raise DataTransferError("archive manifest must declare its format and version")
     return manifest
 
 

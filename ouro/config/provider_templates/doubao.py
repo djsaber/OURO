@@ -71,6 +71,5 @@ TEMPLATES: tuple[ProviderTemplate, ...] = (
         ),
         documentation_url="https://console.volcengine.com/ark/region:cn-beijing/docs/model-list",
         verified_on=_VERIFIED_ON,
-        revision=9,
     ),
 )

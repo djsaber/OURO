@@ -2,7 +2,6 @@ import asyncio
 import subprocess
 import sys
 import textwrap
-from importlib.metadata import PackageNotFoundError
 
 import pytest
 
@@ -110,27 +109,14 @@ def test_page_factories_load_only_the_selected_renderer(selected):
 
 def test_missing_theme_dependency_has_an_actionable_reason(monkeypatch):
     def missing(_name):
-        raise PackageNotFoundError("numpy")
+        raise ModuleNotFoundError("No module named 'numpy'", name="numpy")
 
-    monkeypatch.setattr(theme_styles, "version", missing)
+    monkeypatch.setattr(theme_styles, "import_module", missing)
     assert "ouro-agent[themes]" in theme_styles.check_requirements()
-
-
-@pytest.mark.parametrize("installed", ["2.3.2", "3.0.0", "invalid"])
-def test_incompatible_theme_dependency_is_not_imported(monkeypatch, installed):
-    monkeypatch.setattr(theme_styles, "version", lambda _name: installed)
-
-    def unexpected_import(_name):
-        pytest.fail("incompatible extension must not be loaded")
-
-    monkeypatch.setattr(theme_styles, "import_module", unexpected_import)
-    assert "incompatible" in theme_styles.check_requirements()
 
 
 @pytest.mark.parametrize("error", [ImportError("missing symbol"), OSError("invalid binary")])
 def test_broken_extension_keeps_its_loading_diagnostic(monkeypatch, error):
-    monkeypatch.setattr(theme_styles, "version", lambda _name: "2.3.3")
-
     def broken(_name):
         raise error
 
@@ -139,8 +125,6 @@ def test_broken_extension_keeps_its_loading_diagnostic(monkeypatch, error):
 
 
 def test_dependency_programming_errors_are_not_hidden(monkeypatch):
-    monkeypatch.setattr(theme_styles, "version", lambda _name: "2.3.3")
-
     def broken(_name):
         raise RuntimeError("unexpected extension bug")
 
@@ -154,9 +138,9 @@ async def test_missing_builtin_dependency_keeps_tui_usable_and_preferences_intac
     window_client, tmp_path, monkeypatch, selected
 ):
     def missing(_name):
-        raise PackageNotFoundError("numpy")
+        raise ModuleNotFoundError("No module named 'numpy'", name="numpy")
 
-    monkeypatch.setattr(theme_styles, "version", missing)
+    monkeypatch.setattr(theme_styles, "import_module", missing)
     store = TuiPreferencesStore(tmp_path, themes=TUI_THEMES)
     store.save(TuiPreferences(welcome_style=selected))
     app = OuroTuiApp(client=await window_client(tmp_path, two_routes=True))
@@ -185,7 +169,6 @@ async def test_missing_builtin_dependency_keeps_tui_usable_and_preferences_intac
 
 
 def test_available_dependency_can_be_used_without_an_extra_activation_flag(monkeypatch):
-    monkeypatch.setattr(theme_styles, "version", lambda _name: "2.3.3")
     imports = []
     monkeypatch.setattr(theme_styles, "import_module", lambda name: imports.append(name))
     assert theme_styles.check_requirements() is None

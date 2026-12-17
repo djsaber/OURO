@@ -1,6 +1,5 @@
 """One consistent session tree, including side-effect facts and session-owned files."""
 
-import hashlib
 import json
 import logging
 import sqlite3
@@ -19,7 +18,7 @@ from ouro.kernel.ports.storage import SessionBundle
 from ouro.kernel.session import ActiveMode, SessionMeta, SessionModeState
 from ouro.kernel.values import new_id, now
 
-from . import records, tool_protocol
+from . import records
 from .database import Database, encode, stamp
 from .resources import content_path, publish_content, resource_transaction, session_directory
 
@@ -50,16 +49,14 @@ def _entry(ref: dict[str, Any]) -> str:
     return f"resources/{ref['session_id']}/{ref['resource_id']}/{ref['name']}"
 
 
-def _transfer(source: BinaryIO, target: BinaryIO, limit: int) -> tuple[str, int]:
-    digest = hashlib.sha256()
+def _transfer(source: BinaryIO, target: BinaryIO, limit: int) -> int:
     size = 0
     while chunk := source.read(1024 * 1024):
         size += len(chunk)
         if size > limit:
             raise InvalidBundleError("archive exceeds transfer limits")
-        digest.update(chunk)
         target.write(chunk)
-    return digest.hexdigest(), size
+    return size
 
 
 def export_bundle(database: Database, session_id: str) -> SessionBundle:
@@ -111,10 +108,7 @@ def export_selection(database: Database, ids: tuple[str, ...]) -> tuple[SessionB
             for ref in tables["session_resources"]:
                 path = content_path(directory, ref["session_id"], ref["resource_id"], ref["name"])
                 with path.open("rb") as source, archive.open(_entry(ref), "w") as target:
-                    ref["digest"], ref["size"] = _transfer(
-                        source, cast(BinaryIO, target), remaining
-                    )
-                    remaining -= ref["size"]
+                    remaining -= _transfer(source, cast(BinaryIO, target), remaining)
             manifest = encode(
                 {
                     "format": "ouro-data",
@@ -125,8 +119,6 @@ def export_selection(database: Database, ids: tuple[str, ...]) -> tuple[SessionB
             ).encode()
             index = encode(
                 {
-                    "format": "ouro-data-index",
-                    "version": 1,
                     "kind": "sessions",
                     "items": [
                         {"identity": r["session_id"], "label": r["title"] or "Untitled session"}
@@ -166,10 +158,9 @@ def _manifest(
         or data.get("format") != "ouro-data"
         or data.get("kind") != "sessions"
         or type(data.get("version")) is not int
-        or data["version"] not in (1, 2, 3)
+        or data["version"] != 3
     ):
         raise InvalidBundleError("unsupported session bundle")
-    version = data["version"]
     data = data["data"]
     roots, tables = data["root_session_ids"], data["records"]
     if (
@@ -192,15 +183,6 @@ def _manifest(
         scope = "parent_session_id" if table == "delegations" else "session_id"
         if any(row[scope] not in sessions for row in rows):
             raise InvalidBundleError("external session reference")
-    if "index.json" in archive.namelist():
-        index = json.loads(archive.read("index.json"))
-        items = [
-            {"identity": r["session_id"], "label": r["title"] or "Untitled session"}
-            for r in tables["sessions"]
-            if r["kind"] == "primary"
-        ]
-        if index != {"format": "ouro-data-index", "version": 1, "kind": "sessions", "items": items}:
-            raise InvalidBundleError("selection index does not match the session manifest")
     previous_compactions: set[tuple[str, str]] = set()
     for c in tables["compactions"]:
         if (
@@ -209,7 +191,18 @@ def _manifest(
         ):
             raise InvalidBundleError("invalid compaction lineage")
         previous_compactions.add((c["session_id"], c["compaction_id"]))
-    tool_protocol.validate_archive(tables, version)
+    for row in tables["tool_calls"]:
+        if row["interaction_json"]:
+            interaction = json.loads(row["interaction_json"])
+            if not isinstance(interaction, dict):
+                raise InvalidBundleError("invalid tool interaction")
+            if row["status"].startswith("waiting_"):
+                # Imported observations are historical evidence, never local permission.
+                interaction.pop("approved", None)
+                interaction.pop("approval", None)
+                row["interaction_json"] = encode(interaction)
+    if any(row["is_error"] not in (0, 1) for row in tables["tool_outcomes"]):
+        raise InvalidBundleError("invalid tool outcome")
     owners: dict[tuple, set[str]] = {}
     for row in tables["outcome_resources"]:
         ownership_key = (
@@ -243,17 +236,10 @@ def _manifest(
                 raise InvalidBundleError("embedded tool media requires an owned resource")
     entries_expected = {"manifest.json"}
     for ref in tables["session_resources"]:
-        digest, size = ref["digest"], ref["size"]
-        if (
-            not isinstance(digest, str)
-            or len(digest) != 64
-            or any(c not in "0123456789abcdef" for c in digest)
-            or type(size) is not int
-            or size < 0
-            or _entry(ref) in entries_expected
-        ):
+        entry = _entry(ref)
+        if entry in entries_expected:
             raise InvalidBundleError("invalid resource reference")
-        entries_expected.add(_entry(ref))
+        entries_expected.add(entry)
     if set(archive.namelist()) - {"index.json"} != entries_expected:
         raise InvalidBundleError("invalid archive content inventory")
     return roots, tables
@@ -383,9 +369,7 @@ def import_selection(
                     continue
                 path = Path(temporary) / str(len(files))
                 with archive.open(_entry(ref)) as source, path.open("wb") as stream:
-                    actual = _transfer(cast(BinaryIO, source), stream, _MAX_BYTES)
-                if actual != (ref.pop("digest"), ref.pop("size")):
-                    raise InvalidBundleError("resource bytes do not match manifest")
+                    _transfer(cast(BinaryIO, source), stream, _MAX_BYTES)
                 files[ref["session_id"], ref["resource_id"]] = path
             with resource_transaction(database, durable=existing == "replace") as (db, rollback):
                 db.execute("PRAGMA defer_foreign_keys=ON")
@@ -444,9 +428,10 @@ def import_selection(
                     cols = tuple(r["name"] for r in db.execute(f"PRAGMA table_info({table})"))
                     expected = set(cols)
                     for row in tables[table]:
-                        if row.keys() != expected:
+                        if not expected <= row.keys():
                             raise InvalidBundleError(f"invalid {table} fields")
-                        for name, value in row.items():
+                        for name in cols:
+                            value = row[name]
                             if name.endswith("_json") and value is not None:
                                 payload = json.loads(value)
                                 expected_type = (

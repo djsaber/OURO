@@ -35,7 +35,7 @@ The server includes `wait_id` in pending approval and question views. CLI, termi
 
 ## Programmatic tool calling (PTC)
 
-Install the optional `ouro-agent[ptc]` extra in the environment running OURO. Source checkouts can use `uv sync --extra ptc` and `uv run --extra ptc ouro`. The qualification matrix covered Python 3.14 on Windows x64, Linux x86_64 with pidfd support, and macOS arm64 and x86_64. PTC requires Monty, its client and worker at 1.7.0 and `psutil>=7.2,<8`. The host checks these dependencies when enabling PTC, preparing a default model request with PTC enabled and starting or rebuilding a program. An unavailable worker raises a configuration error. The engine and settings UI can still open so the user can disable PTC. Disabled installations can run without these packages.
+Install the optional `ouro-agent[ptc]` extra in the environment running OURO. Source checkouts can use `uv sync --extra ptc` and `uv run --extra ptc ouro`. The qualification matrix covered Python 3.14 on Windows x64, Linux x86_64 with pidfd support, and macOS arm64 and x86_64. PTC requires `pydantic-monty` (with its worker binary) and `psutil`. The host checks these dependencies when enabling PTC, preparing a default model request with PTC enabled and starting or rebuilding a program. An unavailable worker raises a configuration error. The engine and settings UI can still open so the user can disable PTC. Disabled installations can run without these packages.
 
 ```sh
 ouro config tool-execution --ptc on

@@ -41,7 +41,6 @@ class AgentDefinitionDetail(AgentDefinitionView):
 
 class AgentDefinitionCatalogView(ApplicationDTO):
     policy_restart_required: bool = False
-    revision: int
     definitions: tuple[AgentDefinitionView, ...] = ()
     effective_from: Literal["next_decision"] = "next_decision"
 
@@ -90,7 +89,6 @@ class AgentProfiles:
     def list(self) -> AgentDefinitionCatalogView:
         config = self.store.snapshot()
         return AgentDefinitionCatalogView(
-            revision=config.revision,
             policy_restart_required=self.policy != config.runtime.spawn_policy,
             definitions=tuple(
                 self._view(p, config) for p in (GENERAL_AGENT_DEFINITION, *config.definitions)
@@ -118,7 +116,6 @@ class AgentProfiles:
         system_prompt: str,
         tool_selection: ToolSelection,
         model: str | None,
-        expected_revision: int,
     ) -> AgentDefinitionCatalogView:
         if missing := sorted(set(tool_selection.names) - self.names):
             raise ConfigError("unknown selected tools: " + ", ".join(missing))
@@ -131,33 +128,28 @@ class AgentProfiles:
             model=model,
         )
         if agent_id is None:
-            self.store.create(profile, expected_revision=expected_revision)
+            self.store.create(profile)
         else:
             current = next(
                 (p for p in self.store.snapshot().definitions if p.agent_id == agent_id), None
             )
             if current:
                 profile = replace(profile, default_budget=current.default_budget)
-            self.store.update(profile, expected_revision=expected_revision)
+            self.store.update(profile)
         return self.list()
 
-    def delete(self, agent_id: str, *, expected_revision: int) -> AgentDefinitionCatalogView:
-        self.store.delete(agent_id, expected_revision=expected_revision)
+    def delete(self, agent_id: str) -> AgentDefinitionCatalogView:
+        self.store.delete(agent_id)
         return self.list()
 
-    def set_enabled(
-        self, agent_id: str, *, enabled: bool, expected_revision: int
-    ) -> AgentDefinitionCatalogView:
-        self.store.set_enabled(agent_id, enabled=enabled, expected_revision=expected_revision)
+    def set_enabled(self, agent_id: str, *, enabled: bool) -> AgentDefinitionCatalogView:
+        self.store.set_enabled(agent_id, enabled=enabled)
         return self.list()
 
-    def copy_builtin(
-        self, agent_id: str, *, name: str, expected_revision: int
-    ) -> AgentDefinitionCatalogView:
+    def copy_builtin(self, agent_id: str, *, name: str) -> AgentDefinitionCatalogView:
         if agent_id != GENERAL_AGENT_DEFINITION.agent_id:
             raise ConfigError(f"builtin agent definition not found: {agent_id}")
         self.store.create(
             replace(GENERAL_AGENT_DEFINITION, name=name, agent_id=self.new_id(name)),
-            expected_revision=expected_revision,
         )
         return self.list()

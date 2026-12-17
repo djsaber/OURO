@@ -10,7 +10,7 @@ from typing import Any
 from urllib.parse import quote
 
 from ouro.cli.io import print_json, report_error
-from ouro.kernel.errors import ConflictError, OuroError
+from ouro.kernel.errors import OuroError
 from ouro.local import resolve_home
 from ouro.local.permissions import reject_link, restrict_to_user
 
@@ -74,9 +74,6 @@ def add_plugin_parser(subparsers: argparse._SubParsersAction) -> None:
     configure.add_argument(
         "--credentials",
         help='JSON slot bindings: "env:VARIABLE" or {"type":"inline","value":"key"}',
-    )
-    configure.add_argument(
-        "--expected-revision", help="Require this configuration editing baseline"
     )
     _add_plugin_mutation_args(configure)
 
@@ -313,12 +310,8 @@ async def _configuration(args: Namespace, home: Path) -> dict[str, Any]:
         body["values"] = json.loads(args.values)
     if args.credentials:
         body["credential_refs"] = json.loads(args.credentials)
-    if args.expected_revision is not None:
-        body["revision"] = args.expected_revision
     candidate = PluginConfigurationCandidate.model_validate(body)
-    preview = store.preview(
-        args.plugin_id, body["values"], body["credential_refs"], candidate.revision
-    )
+    preview = store.preview(args.plugin_id, body["values"], body["credential_refs"])
     if args.preview or not preview["valid"]:
         candidate = candidate.model_copy(update={"values": preview["values"]})
         return {k: preview[k] for k in ("valid", "issues", "changed")} | {
@@ -326,19 +319,12 @@ async def _configuration(args: Namespace, home: Path) -> dict[str, Any]:
             "scope": "current_host",
         }
     async with await EngineClient.connect(home) as client:
-        try:
-            saved = await client.request(
-                "PATCH",
-                base,
-                config=candidate.values,
-                credential_refs=body["credential_refs"],
-                revision=candidate.revision,
-            )
-        except ConflictError as exc:
-            return {
-                "valid": False,
-                "issues": [{"code": "configuration_conflict", "message": str(exc)}],
-            }
+        saved = await client.request(
+            "PATCH",
+            base,
+            config=candidate.values,
+            credential_refs=body["credential_refs"],
+        )
     return {
         "plugin_id": args.plugin_id,
         "status": saved["status"],

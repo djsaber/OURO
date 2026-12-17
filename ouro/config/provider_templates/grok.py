@@ -44,6 +44,5 @@ TEMPLATES: tuple[ProviderTemplate, ...] = (
         ),
         documentation_url="https://docs.x.ai/developers/grok-4-7",
         verified_on=_VERIFIED_ON,
-        revision=9,
     ),
 )

@@ -28,7 +28,6 @@ _MODELS: dict[str, dict[str, object]] = {
 
 TEMPLATES: tuple[ProviderTemplate, ...] = (
     ProviderTemplate(
-        revision=5,
         template_id="cohere",
         display_name="Cohere",
         description="Cohere's OpenAI-compatible API with the multilingual Command A+ model.",

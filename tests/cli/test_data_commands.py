@@ -49,7 +49,6 @@ def test_data_cli_round_trips_personal_prompts_without_restart_notice(tmp_path, 
     PromptConfigManager(source).save_entry(
         "replacement",
         PromptDraft(description="Portable", text="Use this system prompt", enabled=True),
-        expected_revision=0,
     )
     archive = tmp_path / "prompts.zip"
 

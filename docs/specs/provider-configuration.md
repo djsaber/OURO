@@ -22,15 +22,14 @@ Inspect each endpoint's declared image, audio, video, and reasoning controls. Th
 
 ## Local template catalog
 
-OURO keeps a local catalog at `config/provider-templates.json` in each home. Shipped definitions and revision metadata live in `ouro/config/provider_templates/`. Catalog edits affect future creation. They do not verify remote access. An existing provider retains its settings until edited or reset.
+OURO keeps a local catalog at `config/provider-templates.json` in each home. Shipped definitions live in `ouro/config/provider_templates/`. Catalog edits affect future creation. They do not verify remote access. An existing provider retains its settings until edited or reset.
 
 ### File format
 
-The catalog maps `template_id` to a template. The following abbreviated example illustrates schema version 7. Its endpoint list and fingerprint are illustrative.
+The catalog maps `template_id` to a template. The following abbreviated example illustrates the file layout. Its endpoint list and fingerprint are illustrative.
 
 ```json
 {
-  "schema_version": 7,
   "templates": {
     "openai": {
       "template_id": "openai",
@@ -41,7 +40,6 @@ The catalog maps `template_id` to a template. The following abbreviated example 
       "credential_env": "OPENAI_API_KEY",
       "base_url": "https://api.openai.com/v1",
       "default_endpoint": "gpt-6.2-sol",
-      "revision": 13,
       "endpoints": [
         {
           "endpoint_id": "gpt-6.2-sol",
@@ -51,7 +49,6 @@ The catalog maps `template_id` to a template. The following abbreviated example 
       ],
       "meta": {
         "origin": "inline",
-        "baseline_revision": 13,
         "baseline_fingerprint": "sha256:…",
         "deprecated": false,
         "enabled": true
@@ -61,11 +58,10 @@ The catalog maps `template_id` to a template. The following abbreviated example 
 }
 ```
 
-A schema version describes the whole file layout. A template revision describes one shipped definition. The metadata has five fields.
+The metadata has four fields.
 
 - `origin` identifies a shipped (`inline`) or user-defined (`custom`) entry.
-- `baseline_revision` records the most recent shipped revision considered.
-- `baseline_fingerprint` records the normalized shipped content against which local changes are detected.
+- `baseline_fingerprint` records the normalized shipped content against which upstream updates and local changes are detected.
 - `deprecated` marks a shipped entry withdrawn from the installed catalog.
 - `enabled` is a user preference. A disabled entry stays on disk but is unavailable for creation.
 
@@ -73,20 +69,18 @@ Custom entries have no shipped baseline. The fingerprint excludes template metad
 
 ### Initialization and validation
 
-The first load materializes the shipped definitions, their revisions, and fingerprints. New entries start enabled. The reader checks the root structure, template identity, connection, endpoint collection, and default endpoint. A bad entry produces a diagnostic without discarding valid neighbors.
-
-For an older supported file layout, OURO first copies the original to `provider-templates.backup-v<version>-<unique-id>.json` in the same directory and then builds the current catalog. A failed backup or replacement preserves the original. A newer unsupported schema stays untouched.
+The first load materializes the shipped definitions and their content fingerprints. New entries start enabled. The reader checks the root structure, template identity, connection, endpoint collection, and default endpoint. A bad entry produces a diagnostic without discarding valid neighbors.
 
 Invalid JSON or inaccessible storage causes a diagnostic and an in-memory fallback to the installed definitions. Repair the file at its original path. The loader does not replace an unreadable file with defaults.
 
 ### Content updates
 
-Loading a current-format catalog compares entries independently.
+Loading the catalog compares entries independently by content fingerprint.
 
 - A missing shipped entry is added. Deleting a shipped template by hand therefore does not suppress it. Disable it instead.
-- Missing baseline metadata leaves the entry unchanged. Equal or lower shipped revisions require no update.
-- For a newer shipped revision, an unchanged entry receives the new definition and baseline. Its enabled flag survives.
-- A locally edited entry keeps all its business fields. The loader advances the acknowledged revision and retains the comparison fingerprint. The same revision does not prompt on every load.
+- Missing baseline metadata leaves the entry unchanged. Matching shipped fingerprints require no update.
+- When the shipped definition changes, an unchanged local entry receives the new definition and updated baseline fingerprint. Its enabled flag survives.
+- A locally edited entry keeps all its business fields and retains its baseline fingerprint, while emitting a notice that the shipped catalog was updated.
 - A withdrawn shipped entry remains on disk with its deprecation flag. Reintroduction clears the flag. A new shipped ID that conflicts with a custom entry leaves the custom version in place and issues a warning.
 
 Updates apply to whole entries. A failed write leaves the prior baseline available for retry. Removing a custom entry deletes it permanently.

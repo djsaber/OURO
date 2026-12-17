@@ -164,7 +164,6 @@ def test_portable_tree_roundtrip_from_child_without_host_or_source_files(tmp_pat
 @pytest.mark.parametrize(
     "damage",
     [
-        "content",
         "unsafe_filename",
         "cross_tree",
         "reserved_child",
@@ -203,9 +202,7 @@ def test_rejected_archive_leaves_no_sessions_or_resources(tmp_path, damage):
     manifest = json.loads(files["manifest.json"])
     records = manifest["data"]["records"]
     entry = f"resources/{sid}/{resource.resource_id}/{resource.name}"
-    if damage == "content":
-        files[entry] = b"altered"
-    elif damage == "unsafe_filename":
+    if damage == "unsafe_filename":
         records["session_resources"][0]["name"] = "../other.txt"
         files[f"resources/{sid}/{resource.resource_id}/../other.txt"] = files.pop(entry)
     elif damage == "cross_tree":

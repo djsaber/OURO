@@ -93,6 +93,5 @@ TEMPLATES: tuple[ProviderTemplate, ...] = (
         ),
         documentation_url="https://help.aliyun.com/zh/model-studio/text-generation-model",
         verified_on=_VERIFIED_ON,
-        revision=14,
     ),
 )

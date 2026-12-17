@@ -55,7 +55,6 @@ def provider_config_to_public_dict(
             {
                 "template_id": provider.template.template_id,
                 "origin": provider.template.origin,
-                "revision": provider.template.revision,
             }
             if provider.template is not None
             else None

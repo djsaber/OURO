@@ -14,7 +14,6 @@ from .tool import ToolBatchView, ToolCallRecord, ToolDefinition, ToolOutcomeReco
 from .values import Json, JsonObject, new_id
 
 RUN_CODE_TOOL_NAME = "RunCode"
-CONTRACT = "ptc/v2"
 
 
 class ProgramError(ValueError):
@@ -112,7 +111,6 @@ class ProgramProgress:
     parent: ToolCallRecord
     bindings: JsonObject
     activations: tuple[str, ...]
-    contract: str = CONTRACT
     settled_step: int = 0
     decision: str | None = None
     stop: ProgramError | None = None
@@ -124,12 +122,7 @@ class ProgramProgress:
         if parent.tool_call_id != data["parent_call_id"]:
             raise ConflictError("program checkpoint belongs to another request")
         count = data["settled_step"]
-        if (
-            not isinstance(data["contract"], str)
-            or not data["contract"]
-            or type(count) is not int
-            or count < 0
-        ):
+        if type(count) is not int or count < 0:
             raise ValueError("invalid program checkpoint")
         modes = data["mode_activations"]
         if not isinstance(modes, list) or not all(isinstance(a, str) for a in modes):
@@ -154,7 +147,6 @@ class ProgramProgress:
             parent,
             bindings,
             tuple(cast(list[str], modes)),
-            data["contract"],
             count,
             decision,
             ProgramError(str(stop["code"]), str(stop["message"])) if stop else None,
@@ -164,7 +156,6 @@ class ProgramProgress:
         data: JsonObject = {
             "parent_call_id": self.parent.tool_call_id,
             "bindings": self.bindings,
-            "contract": self.contract,
             "settled_step": self.settled_step,
             "mode_activations": list(self.activations),
         }
@@ -193,54 +184,7 @@ class ProgramProgress:
         ):
             raise ValueError("invalid program step")
 
-    def validate_history(
-        self, facts: JsonObject, calls: list[ToolCallRecord], active: str | None
-    ) -> None:
-        """Check imported history without replaying the program or projecting resources."""
-        count = self.settled_step
-        if (
-            facts["next_index"] != 0
-            or facts["phase"] not in {"model_tools", "tools"}
-            or len({c.batch_id for c in calls}) != len(calls)
-        ):
-            raise ValueError("invalid program checkpoint")
-        # The budget can pause an admitted parent before its first source check.
-        if calls or self.stop:
-            program_source(self.parent)
-            if facts["phase"] == "model_tools":
-                raise ValueError("program started before dispatch")
-        if self.stop:
-            if active or len(calls) not in {count, count + 1}:
-                raise ValueError("invalid stopped program")
-        elif len(calls) != count + int(bool(active)):
-            raise ValueError("invalid program progress")
-
-        for step, call in enumerate(calls, 1):
-            self.check_step(call, step)
-            if step <= count and call.status != "completed":
-                raise ValueError("unsettled program prefix")
-            if step < len(calls) and call.host["exclusive"]:
-                raise ValueError("step after exclusive call")
-        if bool(self.decision) != bool(count and calls[count - 1].host["exclusive"]):
-            raise ValueError("decision does not match settled prefix")
-        if len(calls) > count:
-            current = calls[count]
-            if active and (
-                current.batch_id != active
-                or (current.interaction or {}).get("mode_activations") != list(self.activations)
-            ):
-                raise ValueError("wrong active program step")
-            if (self.stop or facts.get("settling_batch_id")) and current.status not in {
-                "completed",
-                "aborted",
-                "failed",
-                "unknown_outcome",
-            }:
-                raise ValueError("unfinished program step")
-
     def source(self) -> str:
-        if self.contract != CONTRACT:
-            raise ProgramError("incompatible_contract", "Program execution contract changed.")
         return program_source(self.parent)
 
     def new_step(self, request: ToolRequest, definition: ToolDefinition | None) -> ToolCallRecord:

@@ -21,10 +21,6 @@ class InvalidConfigDataError(ConfigError, PersistenceError):
     """Saved configuration cannot satisfy the current contract and needs recovery."""
 
 
-class UnsupportedDataVersionError(PersistenceError):
-    """Persisted data uses a format this build does not support."""
-
-
 class SessionNotFoundError(OuroError):
     """A requested canonical session does not exist."""
 

@@ -106,7 +106,7 @@ jobs:
         shell: bash
         run: |
           for wheel in dist/ouro_agent-*.whl; do
-            uv run --isolated --no-project --with "$wheel" python -I dev/check_distribution.py
+            uv run --isolated --no-project --with "$wheel" --with packaging python -I dev/check_distribution.py
             uv run --isolated --no-project --with "$wheel[ptc]" python -I -c 'from ouro.adapters.monty import require_runtime; require_runtime()'
-            uv run --isolated --no-project --find-links dist --with "$wheel[themes]" python -I dev/check_distribution.py --themes
+            uv run --isolated --no-project --find-links dist --with "$wheel[themes]" --with packaging python -I dev/check_distribution.py --themes
           done

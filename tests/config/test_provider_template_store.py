@@ -8,7 +8,6 @@ import pytest
 import ouro.config.providers.template_store as store_module
 from ouro.config.provider_templates import ProviderTemplate, provider_templates
 from ouro.config.providers.template_store import (
-    SCHEMA_VERSION,
     ProviderTemplateStore,
     template_fingerprint,
 )
@@ -33,7 +32,7 @@ def _write_json(tmp_path: Path, root: dict) -> None:
 
 
 def _revise(template: ProviderTemplate, **updates: object) -> ProviderTemplate:
-    return template.model_copy(update={"revision": template.revision + 1, **updates})
+    return template.model_copy(update=updates)
 
 
 def _fake_inline(monkeypatch, templates: tuple[ProviderTemplate, ...]) -> None:
@@ -54,7 +53,6 @@ def _custom_entry() -> dict:
         "endpoints": [{"endpoint_id": "default", "model_id": "my-model"}],
         "documentation_url": "https://gw.example.test/docs",
         "verified_on": "2026-08-18",
-        "revision": 1,
         "meta": {"origin": "custom"},
     }
 
@@ -67,12 +65,12 @@ def test_catalog_materializes_missing_file_from_inline_catalog(tmp_path) -> None
     assert {entry.template.template_id for entry in snapshot.entries} == set(_INLINE_BY_ID)
     assert any("created" in notice for notice in snapshot.notices)
     root = _read_json(tmp_path)
-    assert root["schema_version"] == SCHEMA_VERSION
+    assert set(root) == {"templates"}
     for template_id, template in _INLINE_BY_ID.items():
         entry = root["templates"][template_id]
         meta = entry["meta"]
         assert meta["origin"] == "inline"
-        assert meta["baseline_revision"] == template.revision
+        assert set(meta) == {"origin", "baseline_fingerprint", "deprecated", "enabled"}
         assert meta["deprecated"] is False
         assert meta["enabled"] is True
         business = {key: value for key, value in entry.items() if key != "meta"}
@@ -115,17 +113,18 @@ def test_formatting_only_edits_still_upgrade_to_new_inline_revision(tmp_path, mo
 
     openai = next(entry for entry in snapshot.entries if entry.template.template_id == "openai")
     assert openai.template.display_name == "OpenAI v2"
-    assert any("updated to inline revision" in notice for notice in snapshot.notices)
+    assert any("updated from the inline catalog" in notice for notice in snapshot.notices)
     entry = _read_json(tmp_path)["templates"]["openai"]
     assert entry["display_name"] == "OpenAI v2"
-    assert entry["meta"]["baseline_revision"] == bumped.revision
+    assert entry["meta"]["baseline_fingerprint"] == template_fingerprint(
+        bumped.model_dump(mode="json")
+    )
 
 
-def test_qwen_revision_upgrade_replaces_incomplete_cached_template(tmp_path, monkeypatch) -> None:
+def test_qwen_upgrade_replaces_incomplete_cached_template(tmp_path, monkeypatch) -> None:
     latest = _INLINE_BY_ID["qwen"]
     incomplete = latest.model_copy(
         update={
-            "revision": 2,
             "endpoints": tuple(
                 endpoint for endpoint in latest.endpoints if endpoint.endpoint_id != "qwen3.7-plus"
             ),
@@ -150,12 +149,14 @@ def test_qwen_revision_upgrade_replaces_incomplete_cached_template(tmp_path, mon
     qwen = next(entry for entry in upgraded.entries if entry.template.template_id == "qwen")
     assert qwen.template.endpoints == latest.endpoints
     assert qwen.template.endpoint("qwen3.7-plus").model_id == "qwen3.7-plus"
-    assert any("updated to inline revision" in notice for notice in upgraded.notices)
+    assert any("updated from the inline catalog" in notice for notice in upgraded.notices)
     entry = _read_json(tmp_path)["templates"]["qwen"]
-    assert entry["meta"]["baseline_revision"] == latest.revision
+    assert entry["meta"]["baseline_fingerprint"] == template_fingerprint(
+        latest.model_dump(mode="json")
+    )
 
 
-def test_user_modified_template_is_preserved_with_revision_advanced(tmp_path, monkeypatch) -> None:
+def test_user_modified_template_is_preserved_when_inline_changes(tmp_path, monkeypatch) -> None:
     store = ProviderTemplateStore(tmp_path)
     store.catalog()
     root = _read_json(tmp_path)
@@ -177,11 +178,7 @@ def test_user_modified_template_is_preserved_with_revision_advanced(tmp_path, mo
     assert openai.template.display_name == "My OpenAI fork"
     assert any("keeps the user version" in notice for notice in snapshot.notices)
     meta = _read_json(tmp_path)["templates"]["openai"]["meta"]
-    assert meta["baseline_revision"] == bumped.revision
     assert meta["baseline_fingerprint"] == materialized_fingerprint
-
-    again = store.catalog()
-    assert not any("keeps the user version" in notice for notice in again.notices)
 
 
 def test_overwrite_replaces_business_fields_but_keeps_user_metadata(tmp_path, monkeypatch) -> None:
@@ -290,23 +287,6 @@ def test_syntax_error_falls_back_to_inline_without_touching_file(tmp_path) -> No
     assert _file_path(tmp_path).read_text(encoding="utf-8") == "{ not json"
 
 
-def test_newer_structure_version_is_rejected_without_writing(tmp_path) -> None:
-    store = ProviderTemplateStore(tmp_path)
-    store.catalog()
-    root = _read_json(tmp_path)
-    root["schema_version"] = SCHEMA_VERSION + 98
-    root["future_root"] = {"kept": True}
-    root["templates"]["openai"]["future_field"] = 7
-    _write_json(tmp_path, root)
-    written_text = _file_path(tmp_path).read_text(encoding="utf-8")
-
-    snapshot = store.catalog()
-
-    assert {entry.template.template_id for entry in snapshot.entries} == set(_INLINE_BY_ID)
-    assert any("unsupported provider template schema" in notice for notice in snapshot.notices)
-    assert _file_path(tmp_path).read_text(encoding="utf-8") == written_text
-
-
 def test_unknown_fields_and_root_keys_survive_synchronized_rewrites(tmp_path, monkeypatch) -> None:
     store = ProviderTemplateStore(tmp_path)
     store.catalog()
@@ -336,7 +316,7 @@ def test_unknown_fields_and_root_keys_survive_synchronized_rewrites(tmp_path, mo
 
 
 def test_empty_templates_object_refills_from_inline(tmp_path) -> None:
-    _write_json(tmp_path, {"schema_version": SCHEMA_VERSION})
+    _write_json(tmp_path, {})
     store = ProviderTemplateStore(tmp_path)
 
     snapshot = store.catalog()
@@ -344,41 +324,6 @@ def test_empty_templates_object_refills_from_inline(tmp_path) -> None:
     assert {entry.template.template_id for entry in snapshot.entries} == set(_INLINE_BY_ID)
     assert any("added from the inline catalog" in notice for notice in snapshot.notices)
     assert set(_read_json(tmp_path)["templates"]) == set(_INLINE_BY_ID)
-
-
-@pytest.mark.parametrize("version", [0, 3])
-def test_old_structure_version_is_backed_up_and_recreated(tmp_path, version, monkeypatch) -> None:
-    store = ProviderTemplateStore(tmp_path)
-    store.catalog()
-    root = _read_json(tmp_path)
-    root["schema_version"] = version
-    root["templates"]["openai"]["display_name"] = "User template"
-    _write_json(tmp_path, root)
-    original = _file_path(tmp_path).read_bytes()
-
-    def fail(*args, **kwargs):
-        raise OSError("fixture backup failure")
-
-    with monkeypatch.context() as patch:
-        patch.setattr(store_module.shutil, "copy2", fail)
-        failed = store.catalog()
-    assert any("could not recreate" in notice for notice in failed.notices)
-    assert _file_path(tmp_path).read_bytes() == original
-
-    snapshot = store.catalog()
-
-    assert {entry.template.template_id for entry in snapshot.entries} == set(_INLINE_BY_ID)
-    assert any("backed up" in notice for notice in snapshot.notices)
-    root = _read_json(tmp_path)
-    assert root["schema_version"] == SCHEMA_VERSION
-    assert root["templates"]["openai"]["display_name"] == _INLINE_BY_ID["openai"].display_name
-    backups = list(_file_path(tmp_path).parent.glob("provider-templates.backup-*.json"))
-    assert len(backups) == 1
-    assert backups[0].read_bytes() == original
-    current = _file_path(tmp_path).read_bytes()
-    assert store.catalog().notices == ()
-    assert _file_path(tmp_path).read_bytes() == current
-    assert list(_file_path(tmp_path).parent.glob("provider-templates.backup-*.json")) == backups
 
 
 def test_get_is_case_insensitive_and_reports_available_templates(tmp_path) -> None:
@@ -411,7 +356,9 @@ def test_restore_replaces_user_overlay_with_inline_content(tmp_path, monkeypatch
     assert restored.display_name == "OpenAI v2"
     entry = _read_json(tmp_path)["templates"]["openai"]
     assert entry["display_name"] == "OpenAI v2"
-    assert entry["meta"]["baseline_revision"] == bumped.revision
+    assert entry["meta"]["baseline_fingerprint"] == template_fingerprint(
+        bumped.model_dump(mode="json")
+    )
     settled = store.catalog()
     assert not any("openai" in notice for notice in settled.notices)
 
@@ -441,7 +388,7 @@ def test_plaintext_credential_in_template_produces_notice(tmp_path) -> None:
     assert glm.template.endpoints[0].request_options["api_key"] == "sk-live-secret"
 
 
-@pytest.mark.parametrize("missing", ["baseline_revision", "baseline_fingerprint", "meta"])
+@pytest.mark.parametrize("missing", ["baseline_fingerprint", "meta"])
 def test_catalog_does_not_invent_missing_content_baseline(tmp_path, monkeypatch, missing):
     store = ProviderTemplateStore(tmp_path)
     store.catalog()
@@ -461,22 +408,3 @@ def test_catalog_does_not_invent_missing_content_baseline(tmp_path, monkeypatch,
     store.catalog()
 
     assert _file_path(tmp_path).read_bytes() == before
-
-
-@pytest.mark.parametrize("version", [None, 0, 3, SCHEMA_VERSION + 1])
-def test_restore_recreates_old_templates_and_preserves_unsupported_files(tmp_path, version):
-    store = ProviderTemplateStore(tmp_path)
-    store.catalog()
-    root = _read_json(tmp_path)
-    root["schema_version"] = version
-    _write_json(tmp_path, root)
-    before = _file_path(tmp_path).read_bytes()
-    if version in (0, 3):
-        assert store.restore("openai") == _INLINE_BY_ID["openai"]
-        assert _read_json(tmp_path)["schema_version"] == SCHEMA_VERSION
-        backup = next(_file_path(tmp_path).parent.glob("provider-templates.backup-*.json"))
-        assert backup.read_bytes() == before
-    else:
-        with pytest.raises(ConfigError, match="unsupported provider template schema"):
-            store.restore("openai")
-        assert _file_path(tmp_path).read_bytes() == before

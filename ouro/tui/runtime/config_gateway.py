@@ -267,38 +267,26 @@ class ConfigGateway:
         draft: PromptDraft,
         *,
         entry_id: str | None = None,
-        expected_revision: int,
     ) -> views.SystemPromptConfigView:
         return await self._write(
             self._local.execution.save_prompt,
             kind,
             draft,
             entry_id=entry_id,
-            expected_revision=expected_revision,
         )
 
-    async def remove_prompt(
-        self, kind: PromptKind, entry_id: str, *, expected_revision: int
-    ) -> views.SystemPromptConfigView:
-        return await self._write(
-            self._local.execution.remove_prompt, kind, entry_id, expected_revision=expected_revision
-        )
+    async def remove_prompt(self, kind: PromptKind, entry_id: str) -> views.SystemPromptConfigView:
+        return await self._write(self._local.execution.remove_prompt, kind, entry_id)
 
     async def set_prompt_enabled(
-        self, kind: PromptKind, entry_id: str, enabled: bool, *, expected_revision: int
+        self, kind: PromptKind, entry_id: str, enabled: bool
     ) -> views.SystemPromptConfigView:
-        change = self._local.execution.set_prompt_enabled
-        return await self._write(
-            change, kind, entry_id, enabled, expected_revision=expected_revision
-        )
+        return await self._write(self._local.execution.set_prompt_enabled, kind, entry_id, enabled)
 
     async def move_prompt(
-        self, kind: PromptKind, entry_id: str, position: int, *, expected_revision: int
+        self, kind: PromptKind, entry_id: str, position: int
     ) -> views.SystemPromptConfigView:
-        move = self._local.execution.move_prompt
-        return await self._write(
-            move, kind, entry_id, position, expected_revision=expected_revision
-        )
+        return await self._write(self._local.execution.move_prompt, kind, entry_id, position)
 
     async def update_tool_execution(
         self, draft: m.TuiToolExecutionConfiguration
@@ -329,32 +317,24 @@ class ConfigGateway:
         self,
         agent_id: str | None,
         draft: m.TuiAgentDefinitionConfiguration,
-        *,
-        expected_revision: int,
     ) -> AgentDefinitionCatalogView:
         return await self._write(
             (await self._agent_profiles()).save,
             agent_id=agent_id,
             **{f.name: getattr(draft, f.name) for f in fields(draft)},
-            expected_revision=expected_revision,
         )
 
     async def set_agent_definition_enabled(
-        self, agent_id: str, *, enabled: bool, expected_revision: int
+        self, agent_id: str, *, enabled: bool
     ) -> AgentDefinitionCatalogView:
         return await self._write(
             (await self._agent_profiles()).set_enabled,
             agent_id,
             enabled=enabled,
-            expected_revision=expected_revision,
         )
 
-    async def delete_agent_definition(
-        self, agent_id: str, *, expected_revision: int
-    ) -> AgentDefinitionCatalogView:
-        return await self._write(
-            (await self._agent_profiles()).delete, agent_id, expected_revision=expected_revision
-        )
+    async def delete_agent_definition(self, agent_id: str) -> AgentDefinitionCatalogView:
+        return await self._write((await self._agent_profiles()).delete, agent_id)
 
     async def mcp_configurations(self) -> tuple[views.MCPServerConfigView, ...]:
         return await to_thread(lambda: tuple(self._local.mcp.mcp_catalog().servers))

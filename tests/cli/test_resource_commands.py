@@ -102,7 +102,7 @@ def test_resource_cli_round_trip_and_session_export_manifest(tmp_path, capsys) -
         content = f"resources/{session.session_id}/{resource_id}/{source.name}"
         assert set(exported.namelist()) == {"manifest.json", "index.json", content}
         index = json.loads(exported.read("index.json"))
-        assert index["format"] == "ouro-data-index" and index["version"] == 1
+        assert index["kind"] == "sessions" and len(index["items"]) == 1
         assert exported.read(content) == b"resource body"
 
     assert (

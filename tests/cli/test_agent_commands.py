@@ -32,8 +32,6 @@ def test_agent_definition_cli_default_model_requires_system_route(tmp_path, caps
         "Read carefully.",
         "--model",
         "default",
-        "--expected-revision",
-        "0",
         "--home",
         str(tmp_path),
         "--json",
@@ -62,7 +60,6 @@ def test_agent_definition_cli_crud_and_tool_compatibility_without_provider(
     )
     assert code == 0
     assert listed["status"] == "ok"
-    assert listed["catalog"]["revision"] == 0
     assert listed["catalog"]["definitions"][0]["agent_id"] == "general"
 
     code, tools = _json_command(
@@ -85,8 +82,6 @@ def test_agent_definition_cli_crud_and_tool_compatibility_without_provider(
             "Read only.",
             "--tool",
             "Read",
-            "--expected-revision",
-            "0",
             "--home",
             home,
             "--json",
@@ -94,7 +89,6 @@ def test_agent_definition_cli_crud_and_tool_compatibility_without_provider(
         capsys,
     )
     assert code == 0
-    assert created["catalog"]["revision"] == 1
     assert created["catalog"]["effective_from"] == "next_decision"
 
     reader_id = created["catalog"]["definitions"][1]["agent_id"]
@@ -120,8 +114,6 @@ def test_agent_definition_cli_crud_and_tool_compatibility_without_provider(
             "--system-prompt",
             "Research only.",
             "--all-tools",
-            "--expected-revision",
-            "1",
             "--home",
             home,
             "--json",
@@ -129,7 +121,6 @@ def test_agent_definition_cli_crud_and_tool_compatibility_without_provider(
         capsys,
     )
     assert code == 0
-    assert updated["catalog"]["revision"] == 2
 
     code, copied = _json_command(
         [
@@ -139,8 +130,6 @@ def test_agent_definition_cli_crud_and_tool_compatibility_without_provider(
             "general",
             "--name",
             "General Copy",
-            "--expected-revision",
-            "2",
             "--home",
             home,
             "--json",
@@ -148,7 +137,6 @@ def test_agent_definition_cli_crud_and_tool_compatibility_without_provider(
         capsys,
     )
     assert code == 0
-    assert copied["catalog"]["revision"] == 3
 
     code, deleted = _json_command(
         [
@@ -156,8 +144,6 @@ def test_agent_definition_cli_crud_and_tool_compatibility_without_provider(
             "definition",
             "delete",
             reader_id,
-            "--expected-revision",
-            "3",
             "--home",
             home,
             "--json",
@@ -165,7 +151,6 @@ def test_agent_definition_cli_crud_and_tool_compatibility_without_provider(
         capsys,
     )
     assert code == 0
-    assert deleted["catalog"]["revision"] == 4
 
     code, rejected = _json_command(
         [
@@ -173,8 +158,6 @@ def test_agent_definition_cli_crud_and_tool_compatibility_without_provider(
             "definition",
             "delete",
             "general",
-            "--expected-revision",
-            "4",
             "--home",
             home,
             "--json",
@@ -295,29 +278,19 @@ def test_agent_runtime_cli_uses_application_services_and_stable_dtos(tmp_path, c
     assert tree["tree"] == asyncio.run(_host_tree(home, str(parent["session_id"])))
 
 
-def test_agent_runtime_config_cli_is_revisioned_and_typed(tmp_path, capsys) -> None:
+def test_agent_runtime_config_cli_is_typed(tmp_path, capsys) -> None:
     home = str(tmp_path)
     code, initial = _json_command(
         ["config", "agents", "--home", home, "--json"],
         capsys,
     )
     assert code == 0
-    assert initial["agents"]["revision"] == 0
-
-    code, missing_revision = _json_command(
-        ["config", "agents", "--allow-agent", "general", "--home", home, "--json"],
-        capsys,
-    )
-    assert code == 2
-    assert missing_revision["status"] == "failed"
-    assert missing_revision["error_type"] == "ConfigError"
+    assert initial["agents"]["spawn_policy"]["allowed_agent_id_patterns"] == ["*"]
 
     code, updated = _json_command(
         [
             "config",
             "agents",
-            "--expected-revision",
-            "0",
             "--allow-agent",
             "general",
             "--allow-agent",
@@ -335,7 +308,6 @@ def test_agent_runtime_config_cli_is_revisioned_and_typed(tmp_path, capsys) -> N
         capsys,
     )
     assert code == 0
-    assert updated["agents"]["revision"] == 1
     assert updated["agents"]["spawn_policy"]["allowed_agent_id_patterns"] == [
         "general",
         "review-*",

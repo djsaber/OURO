@@ -5,7 +5,6 @@ import os
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
 
 from pydantic import Field, ValidationError, field_validator
 
@@ -60,7 +59,6 @@ class TuiPendingInput(InputContent):
 class TuiInputDrafts(OuroModel):
     """Welcome draft plus an MRU window of Session-owned drafts."""
 
-    schema_version: Literal[4] = 4
     welcome: InputContent = Field(default_factory=InputContent)
     sessions: tuple[TuiSessionDraft, ...] = ()
     welcome_resource_id: str | None = Field(default=None, pattern=r"^ses_[0-9a-f]{32}$")

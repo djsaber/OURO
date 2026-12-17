@@ -586,19 +586,18 @@ async def test_failed_worker_start_is_not_model_feedback(tmp_path, monkeypatch):
 
 
 def test_environment_is_rechecked_after_success(monkeypatch, tmp_path):
-    import psutil
-
     from ouro.adapters import monty
     from ouro.kernel.errors import ConfigError
 
-    monkeypatch.setattr(psutil, "version_info", (7, 2, 5))
     monty.require_runtime()
     with monkeypatch.context() as changes:
-        changes.setattr(monty, "version", lambda p: "1.6.0")
-        with pytest.raises(ConfigError, match="unqualified"):
+        changes.setattr(
+            monty, "import_module", lambda name: (_ for _ in ()).throw(ImportError(name))
+        )
+        with pytest.raises(ConfigError, match="pydantic_monty"):
             monty.require_runtime()
     monkeypatch.setattr(monty, "worker_path", lambda: tmp_path / "missing-worker")
-    with pytest.raises(ConfigError, match="Monty 1.7.0"):
+    with pytest.raises(ConfigError, match="Monty worker"):
         monty.require_runtime()
 
 

@@ -100,7 +100,7 @@ def test_ptc_cli_fails_atomically_without_a_qualified_worker(tmp_path, capsys, m
     monkeypatch.setattr(monty, "worker_path", lambda: tmp_path / "missing")
     assert main([*args, "--ptc", "on"]) != 0
     error = json.loads(capsys.readouterr().out)
-    assert error["status"] == "failed" and "Monty 1.7.0" in str(error)
+    assert error["status"] == "failed" and "Monty" in str(error)
     assert not ToolExecutionConfigManager(tmp_path).snapshot().ptc.enabled
     assert main([*args, "--ptc", "off"]) == 0
 
@@ -140,7 +140,7 @@ async def test_runtime_validation_is_lazy_and_strict_when_enabling(tmp_path, mon
     def missing(name):
         raise ImportError("missing package")
 
-    monkeypatch.setattr(monty, "version", missing)
+    monkeypatch.setattr(monty, "import_module", missing)
     async with build_engine(tmp_path):
         pass
     config = ToolExecutionConfigManager(tmp_path)
@@ -150,7 +150,7 @@ async def test_runtime_validation_is_lazy_and_strict_when_enabling(tmp_path, mon
     async with build_engine(tmp_path, providers={"default": lambda _: script}) as engine:
         await session(engine, "go")
         run = await engine.runs.serve_one()
-        assert run.termination_reason == "failed" and "Monty 1.7.0" in run.error
+        assert run.termination_reason == "failed" and "Monty" in run.error
         assert not script.requests
         settings = build_configuration(tmp_path).execution
         settings.update_tool_execution(mode="parallel")

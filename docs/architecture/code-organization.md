@@ -10,7 +10,7 @@ Find the operation you want to change, then follow its entry point to the module
 | Accept input | `ouro/app/sessions/` | The ledger commits the input receipt, resource ownership and queue position. |
 | Admit files | `ouro/app/sessions/attachments.py` | The receipt identifies uploads by resource ID. Request preparation resolves the current path and bytes for the requesting session. |
 | Publish resources | `ouro/adapters/sqlite/resources.py` | Uploads, tool observations and branch copies publish independent files with the owning rows. |
-| Transfer session trees | `ouro/adapters/sqlite/archive.py` | ZIP entries carry the selected files, their transfer sizes and SHA-256 digests. |
+| Transfer session trees | `ouro/adapters/sqlite/archive.py` | ZIP entries carry the selected session files. |
 | Schedule and drive a turn | [Execution engine](../../ouro/app/execution/engine.py) | `SessionScheduler` queues eligible sessions. `RunAttempt` supplies the session scope and capabilities to the turn pipeline. |
 | Prepare model input | [PreparedTurn](../../ouro/app/context/__init__.py) | Keep the request, resolved provider and private program directory together until the model response is admitted. |
 | Group calls | [Submission](../../ouro/kernel/submission.py) | Freeze targets and batch boundaries, advance the cursor and reconstruct skipped receipts. |
@@ -30,7 +30,7 @@ Find the operation you want to change, then follow its entry point to the module
 
 The composition root wires concrete storage, provider, tool and extension implementations. Domain code uses the standard library. Application use cases depend on inner contracts. The SQLite adapter maps those contracts to indexed columns, transactions and resource files. Architecture tests check source dependencies, cycles and interface sizes. [Architecture tests](../../tests/architecture/)
 
-The normalized database identifies its layout with SQLite application ID and user version 8. The writer upgrades version 7 transactionally. Session archive manifests use [version 3](../specs/data-transfer.md). The database adapter opens its own layout and creates a fresh database for a new home.
+The normalized database identifies its layout with SQLite application ID and user version 8. Session archive manifests use [version 3](../specs/data-transfer.md). The database adapter opens its own layout and creates a fresh database for a new home.
 
 ## Terminal host
 

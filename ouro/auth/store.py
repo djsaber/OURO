@@ -37,10 +37,7 @@ class FileCredentialStore:
             reject_link(self.directory)
             reject_link(path)
             record = CredentialRecord.model_validate_json(read_text_atomic(path))
-            if (
-                record.credential_id != credential_id
-                or "format_version" not in record.model_fields_set
-            ):
+            if record.credential_id != credential_id:
                 raise AuthError("credential_store_error")
             return record
         except FileNotFoundError:

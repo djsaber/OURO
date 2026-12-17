@@ -2,7 +2,6 @@ import subprocess
 import sys
 import textwrap
 from dataclasses import replace
-from importlib.metadata import PackageNotFoundError
 from types import SimpleNamespace
 
 import pytest
@@ -57,31 +56,29 @@ def test_tui_import_and_basic_page_do_not_require_extensions(block_extension):
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-def test_missing_distribution_does_not_import_extension_code(monkeypatch):
+def test_missing_extension_reports_unavailable(monkeypatch):
     def missing(_name):
-        raise PackageNotFoundError("ouro-tui-themes")
+        raise ModuleNotFoundError("not installed", name="ouro_tui_themes")
 
-    monkeypatch.setattr(theme_packages, "version", missing)
-    monkeypatch.setattr(theme_packages, "import_module", lambda _: pytest.fail("unexpected import"))
+    monkeypatch.setattr(theme_packages, "import_module", missing)
     styles, reason = theme_packages.load_theme_packages()
     assert not styles
     assert "not installed" in reason and "ouro-agent[themes]" in reason
 
 
-@pytest.mark.parametrize("installed", ["0.0.1", "0.3.6.post1", "0.4.0", "invalid"])
-def test_incompatible_distribution_is_rejected_before_import(monkeypatch, installed):
-    monkeypatch.setattr(theme_packages, "version", lambda _: installed)
-    monkeypatch.setattr(theme_packages, "import_module", lambda _: pytest.fail("unexpected import"))
+def test_incompatible_extension_import_reports_incompatible(monkeypatch):
+    def incompatible(_name):
+        raise ModuleNotFoundError("missing core api", name="ouro.tui.old_api")
+
+    monkeypatch.setattr(theme_packages, "import_module", incompatible)
     styles, reason = theme_packages.load_theme_packages()
     assert not styles
     assert "incompatible" in reason
 
 
-@pytest.mark.parametrize("installed", [theme_packages.THEME_PACKAGE_VERSION, "99.0.0"])
-def test_matching_distribution_supplies_style_metadata(monkeypatch, installed):
+def test_installed_extension_supplies_style_metadata(monkeypatch):
     styles = (replace(WELCOME_STYLES["basic"], style_id="installed-scene"),)
     packages = (ThemePackage("installed", "Installed", "Installed themes.", "Tests", styles),)
-    monkeypatch.setattr(theme_packages, "version", lambda _: installed)
     monkeypatch.setattr(
         theme_packages, "import_module", lambda _: SimpleNamespace(PACKAGES=packages)
     )
@@ -90,8 +87,6 @@ def test_matching_distribution_supplies_style_metadata(monkeypatch, installed):
 
 @pytest.mark.parametrize("missing", ["ouro_tui_themes", "ouro_tui_themes.packs", "internal_bug"])
 def test_only_missing_package_modules_are_reported_as_unavailable(monkeypatch, missing):
-    monkeypatch.setattr(theme_packages, "version", lambda _: theme_packages.THEME_PACKAGE_VERSION)
-
     def fail(_name):
         raise ModuleNotFoundError("missing module", name=missing)
 
@@ -101,7 +96,7 @@ def test_only_missing_package_modules_are_reported_as_unavailable(monkeypatch, m
             theme_packages.load_theme_packages()
     else:
         styles, reason = theme_packages.load_theme_packages()
-        assert not styles and "could not load" in reason
+        assert not styles and "not installed" in reason
 
 
 def test_shared_requirements_are_checked_once_and_do_not_change_known_identities():

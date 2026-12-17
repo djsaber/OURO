@@ -130,7 +130,7 @@ def test_complete_items_survive_persistence_and_replace_canonical_reconstruction
         restored = ModelMessage.model_validate(provider_message(persisted))
     request = encode([restored])
     assert request["input"] == output
-    assert "scope" not in request and "format_version" not in request
+    assert "scope" not in request
     assert "canonical display" not in str(request)
     request["input"][0]["content"][0]["text"] = "changed"
     assert restored.provider_continuation.blocks[0]["items"] == output
@@ -191,11 +191,8 @@ def test_function_call_without_optional_item_id_survives_persistence_and_replay(
     [
         ("scope", [], "invalid_continuation"),
         ("scope", "test-account", "invalid_continuation"),
-        ("format_version", 2, "invalid_continuation"),
-        ("format_version", True, "invalid_continuation"),
         ("items", [], "invalid_continuation"),
         ("items", [{"type": "new-executable-kind"}], "unsupported_output_item"),
-        ("extra", True, "invalid_continuation"),
     ],
 )
 def test_malformed_matching_continuation_is_rejected(field, value, code):

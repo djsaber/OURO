@@ -491,7 +491,6 @@ class TuiToolExecutionConfiguration:
 
 @dataclass(frozen=True, slots=True)
 class TuiAgentRuntimeConfiguration:
-    expected_revision: int
     allowed_model_patterns: tuple[str, ...]
     allowed_execution_modes: tuple[ExecutionMode, ...]
     allow_write: bool

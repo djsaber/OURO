@@ -50,21 +50,18 @@ async def test_prompt_editor_requires_content_and_preserves_multiline_and_cancel
 
 async def test_prompt_actions_manage_order_activation_edit_and_delete(window_client, tmp_path):
     facade = build_configuration(tmp_path)
-    for revision, (kind, entry) in enumerate(
+    for kind, entry in (
+        ("replacement", PromptEntry(id="base", text="Base", enabled=True)),
+        ("replacement", PromptEntry(id="other", text="Other")),
         (
-            ("replacement", PromptEntry(id="base", text="Base", enabled=True)),
-            ("replacement", PromptEntry(id="other", text="Other")),
-            (
-                "addition",
-                PromptEntry(id="first", description="First annotation", text="First", enabled=True),
-            ),
-            ("addition", PromptEntry(id="last", text="Last", enabled=True)),
-        )
+            "addition",
+            PromptEntry(id="first", description="First annotation", text="First", enabled=True),
+        ),
+        ("addition", PromptEntry(id="last", text="Last", enabled=True)),
     ):
         facade.execution.save_prompt(
             kind,
             PromptDraft.model_validate(entry.model_dump(exclude={"id"})),
-            expected_revision=revision,
         )
     app = OuroTuiApp(client=await window_client(tmp_path, two_routes=True))
 
@@ -115,9 +112,7 @@ async def test_prompt_actions_manage_order_activation_edit_and_delete(window_cli
         await pilot.press("escape", "escape")
 
 
-async def test_prompt_creation_and_stale_editor_do_not_overwrite_other_changes(
-    window_client, tmp_path
-):
+async def test_prompt_creation_and_editing(window_client, tmp_path):
     app = OuroTuiApp(client=await window_client(tmp_path, two_routes=True))
     facade = build_configuration(tmp_path)
     notes = []
@@ -159,19 +154,12 @@ async def test_prompt_creation_and_stale_editor_do_not_overwrite_other_changes(
         assert config.additions[0].text == "hi"
         await choose("hi", title="PROMPT · hi")
         await choose("Edit", title="EDIT ADDITIONAL GUIDANCE")
-        facade.execution.save_prompt(
-            "addition",
-            PromptDraft(text="External edit", enabled=True),
-            entry_id=entry_id,
-            expected_revision=config.revision,
-        )
         await choose("Content")
         await pilot.press("ctrl+u", "x", "enter")
         await choose("Save", title="PROMPTS")
         await wait_for_menu_action(pilot, menu)
-        assert facade.execution.system_prompt().config.additions[0].text == "External edit"
-        assert any("revision conflict" in str(item.message) for item in notes)
-        await choose("External edit", title="PROMPT · External edit")
+        assert facade.execution.system_prompt().config.additions[0].text == "x"
+        await choose("x", title="PROMPT · x")
         await choose("Disable", title="PROMPTS")
         assert facade.execution.system_prompt().config.additional_system_prompt == ""
         await pilot.press("escape", "escape")

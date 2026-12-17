@@ -51,18 +51,15 @@ def add_agent_parser(subparsers: argparse._SubParsersAction) -> None:
         )
         command.add_argument("--all-tools", action="store_true")
         command.add_argument("--tool", dest="tool_names", action="append", default=[])
-        command.add_argument("--expected-revision", type=int, required=True)
         _add_agent_output_args(command)
 
     delete = definition_commands.add_parser("delete", help="Delete a user Agent definition")
     delete.add_argument("agent_id")
-    delete.add_argument("--expected-revision", type=int, required=True)
     _add_agent_output_args(delete)
 
     copy = definition_commands.add_parser("copy", help="Copy a builtin Agent definition")
     copy.add_argument("agent_id")
     copy.add_argument("--name", required=True)
-    copy.add_argument("--expected-revision", type=int, required=True)
     _add_agent_output_args(copy)
 
     list_agents = commands.add_parser("list", help="List durable subagents")
@@ -187,7 +184,6 @@ async def _definition_command(args: argparse.Namespace) -> tuple[dict[str, Any],
             system_prompt=args.system_prompt,
             tool_selection=_tool_selection(args),
             model=args.model,
-            expected_revision=args.expected_revision,
         )
     elif command == "update":
         current = definitions.get(args.agent_id)
@@ -204,19 +200,11 @@ async def _definition_command(args: argparse.Namespace) -> tuple[dict[str, Any],
                 if args.model is not None
                 else current.model
             ),
-            expected_revision=args.expected_revision,
         )
     elif command == "delete":
-        catalog = definitions.delete(
-            args.agent_id,
-            expected_revision=args.expected_revision,
-        )
+        catalog = definitions.delete(args.agent_id)
     elif command == "copy":
-        catalog = definitions.copy_builtin(
-            args.agent_id,
-            name=args.name,
-            expected_revision=args.expected_revision,
-        )
+        catalog = definitions.copy_builtin(args.agent_id, name=args.name)
     else:
         raise AssertionError(f"unknown agent definition command: {command}")
     dumped_catalog = catalog.model_dump(mode="json")
@@ -305,7 +293,7 @@ def _definition_catalog_text(catalog: dict[str, Any]) -> str:
     definitions = catalog["definitions"]
     if not definitions:
         return "No agent definitions."
-    lines = [f"Agent definitions (revision {catalog['revision']}):"]
+    lines = ["Agent definitions:"]
     for item in definitions:
         lines.append(
             f"- {item['agent_id']} {item['name']} [{item['source']}] [{item['compatibility']}]"

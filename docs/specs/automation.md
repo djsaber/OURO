@@ -75,7 +75,7 @@ A main session can delegate a bounded task to a child session. `SpawnAgent` crea
 
 ### Admission
 
-An `AgentProfile` defines an ID, instructions, tools, and optional model and budget. `SpawnPolicy` controls agent selection, permitted routes, execution modes, writes, and MCP access. Settings use revisions to prevent concurrent changes from silently replacing one another.
+An `AgentProfile` defines an ID, instructions, tools, and optional model and budget. `SpawnPolicy` controls agent selection, permitted routes, execution modes, writes, and MCP access.
 
 `SpawnAgent` requires `agent_id` and a nonempty `task`. It accepts a description, an execution mode, and up to 16 distinct resource references. An unavailable definition, model, or explicitly requested tool causes admission to fail.
 

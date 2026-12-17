@@ -24,7 +24,7 @@ def install(home, source):
     return store
 
 
-def test_cli_configuration_export_preview_apply_and_offline_conflict(tmp_path, capsys):
+def test_cli_configuration_export_preview_and_apply(tmp_path, capsys):
     source = tmp_path / "package"
     home = tmp_path / "home"
     store = install(home, source)
@@ -36,7 +36,7 @@ def test_cli_configuration_export_preview_apply_and_offline_conflict(tmp_path, c
     view = json.loads(capsys.readouterr().out)
     assert view["schema_document"]["properties"]["count"]["type"] == "integer"
     candidate = json.loads(exported.read_text(encoding="utf-8"))
-    assert candidate["revision"] == view["revision"]
+    assert candidate["plugin_id"] == view["name"]
     candidate["values"] = {"count": 6}
     exported.write_text(json.dumps(candidate), encoding="utf-8")
     before = store.index.read_bytes()
@@ -47,9 +47,8 @@ def test_cli_configuration_export_preview_apply_and_offline_conflict(tmp_path, c
     assert store.index.read_bytes() == before
     assert main(command) == 0
     assert json.loads(capsys.readouterr().out)["outcome"] == "saved"
-    assert main(command) == 1
-    conflict = json.loads(capsys.readouterr().out)
-    assert conflict["issues"][-1]["code"] == "configuration_conflict"
+    assert main(command) == 0
+    assert json.loads(capsys.readouterr().out)["outcome"] == "unchanged"
     assert main(["plugin", "configure", "dev.ouro.other", "--file", str(exported), *suffix]) != 0
     assert "target" in json.loads(capsys.readouterr().out)["error"]
 

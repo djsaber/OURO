@@ -109,7 +109,6 @@ def provider_view(provider: ProviderConfig, *, is_default: bool) -> ProviderView
         ],
         template_id=provider.template.template_id if provider.template is not None else None,
         template_origin=(provider.template.origin if provider.template is not None else None),
-        template_revision=(provider.template.revision if provider.template is not None else None),
     )
 
 

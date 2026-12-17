@@ -54,7 +54,7 @@ def _icon_url(root: Path, icon: str | None) -> str | None:
     try:
         with _icon_path(root, icon).open("rb") as source:
             content = source.read(512 * 1024 + 1)
-    except (OSError, ValueError):
+    except OSError, ValueError:
         return None
     if len(content) > 512 * 1024 or not content.startswith(b"\x89PNG\r\n\x1a\n"):
         return None
@@ -68,7 +68,6 @@ class PluginStateFormatError(PersistenceError):
 class PackageSettings(TypedDict):
     directory: str | None
     credentials: JsonObject
-    revision: str
     enabled: bool
     config: JsonObject
 
@@ -79,7 +78,6 @@ class Package:
     path: Path
     enabled: bool
     config: JsonObject
-    revision: str = field(default_factory=new_id)
     credentials: JsonObject = field(default_factory=dict, repr=False)
 
 
@@ -111,7 +109,6 @@ class PluginStore:
             and isinstance(row.get("enabled"), bool)
             and isinstance(row.get("config"), dict)
             and isinstance(row.get("credentials"), dict)
-            and isinstance(row.get("revision"), str)
             and (
                 row.get("directory") is None
                 or (
@@ -150,9 +147,9 @@ class PluginStore:
             if row["directory"] and owner not in self.builtins
         }
         return tuple(
-            Package(owner, path, row["enabled"], row["config"], row["revision"], row["credentials"])
+            Package(owner, path, row["enabled"], row["config"], row["credentials"])
             if (row := settings.get(owner))
-            else Package(owner, path, True, {}, revision="builtin")
+            else Package(owner, path, True, {})
             for owner, path in sorted(paths.items())
         )
 
@@ -242,8 +239,11 @@ class PluginStore:
         project_info = metadata.get("project", {})
         authors = project_info.get("authors", [])
         if not isinstance(authors, list) or any(
-            not isinstance(author, dict) or
-            ("name" in author and not (isinstance(author["name"], str) and author["name"].strip()))
+            not isinstance(author, dict)
+            or (
+                "name" in author
+                and not (isinstance(author["name"], str) and author["name"].strip())
+            )
             for author in authors
         ):
             raise ValueError("project.authors requires author tables with nonblank names")
@@ -263,24 +263,15 @@ class PluginStore:
         return {
             "issues": [asdict(issue) for issue in issues],
             "name": owner,
-            "revision": package.revision,
             "values": package.config,
             "credential_refs": package.credentials,
             "enabled": package.enabled,
             "schema": self.schema(package),
         }
 
-    def preview(
-        self, owner: str, config: JsonObject, credentials: JsonObject, revision: str | None = None
-    ) -> JsonObject:
+    def preview(self, owner: str, config: JsonObject, credentials: JsonObject) -> JsonObject:
         current = self.get(owner)
         values, issues = self.validate(current, config, credentials)
-        if revision is not None and revision != current.revision:
-            issues = (
-                ConfigurationIssue(
-                    "/revision", "configuration_conflict", "Settings changed while editing."
-                ),
-            )
         return {
             "valid": not issues,
             "issues": [asdict(i) for i in issues],
@@ -346,7 +337,6 @@ class PluginStore:
             "directory": None if package.owner_id in self.builtins else package.path.name,
             "enabled": package.enabled,
             "config": package.config,
-            "revision": package.revision,
         }
         self._write(settings)
 

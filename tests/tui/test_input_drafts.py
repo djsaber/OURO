@@ -120,9 +120,9 @@ def test_editing_and_reloading_a_draft_preserves_its_attachment_selection(tmp_pa
 def test_old_draft_format_is_diagnosed_without_rewriting_it(tmp_path):
     store = TuiInputDraftStore(tmp_path)
     store.path.parent.mkdir(parents=True)
-    original = '{"schema_version": 1, "welcome": "old draft"}'
+    original = '{"welcome": "old draft"}'
     store.path.write_text(original, encoding="utf-8")
-    with pytest.raises(ConfigError, match="schema_version"):
+    with pytest.raises(ConfigError, match="invalid TUI input drafts"):
         store.load()
     assert store.path.read_text(encoding="utf-8") == original
 
@@ -145,17 +145,15 @@ def test_welcome_reference_survives_restart_with_its_workspace_binding(tmp_path)
 @pytest.mark.parametrize(
     "raw",
     (
-        {"schema_version": 4, "sessions": [{"session_id": "", "text": "draft"}]},
-        {"schema_version": 4, "sessions": [{"session_id": "ses_1", "text": ""}]},
+        {"sessions": [{"session_id": "", "text": "draft"}]},
+        {"sessions": [{"session_id": "ses_1", "text": ""}]},
         {
-            "schema_version": 4,
             "sessions": [
                 {"session_id": "ses_1", "text": "first"},
                 {"session_id": "ses_1", "text": "second"},
             ],
         },
         {
-            "schema_version": 4,
             "sessions": [
                 {"session_id": f"ses_{index}", "text": "draft"}
                 for index in range(MAX_SESSION_DRAFTS + 1)

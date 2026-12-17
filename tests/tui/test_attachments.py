@@ -389,7 +389,7 @@ async def test_transient_commands_preserve_attachment_spans():
 async def test_unsupported_draft_file_is_not_overwritten_by_new_input(window_client, tmp_path):
     path = tmp_path / "config" / "tui-input-drafts.json"
     path.parent.mkdir(parents=True)
-    original = b'{"schema_version":2,"welcome":"old draft","sessions":[]}'
+    original = b'{"welcome":"old draft","sessions":[]}'
     path.write_bytes(original)
     app = OuroTuiApp(client=await window_client(tmp_path, configured=True))
     async with run_ready_app(app) as pilot:

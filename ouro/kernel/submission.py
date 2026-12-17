@@ -14,10 +14,8 @@ def clear_submission(checkpoint: JsonObject) -> JsonObject:
     """Discard a consumed or abandoned submission, retaining run-wide counters."""
     facts = checkpoint.copy()
     for key in (
-        "results",
         "submission",
         "program",
-        "tool_protocol",
         "next_index",
         "settling_batch_id",
         "skipped",
@@ -149,7 +147,7 @@ class Submission:
                 }
                 for c in self.calls
             ]
-        return {"tool_protocol": 2, "producer": self.producer, "next_index": 0, "submission": data}
+        return {"producer": self.producer, "next_index": 0, "submission": data}
 
     @classmethod
     def restore(cls, checkpoint: JsonObject, message: MessageRecord | None) -> Submission:
@@ -196,8 +194,7 @@ class Submission:
     ) -> JsonObject:
         """Advance after one group, including the single parent of a program."""
         facts = checkpoint.copy()
-        if facts.get("tool_protocol") == 2:
-            facts["next_index"] = end
+        facts["next_index"] = end
         if skipped is not None:
             facts["skipped"] = skipped
         if end == len(self.calls) or skipped is not None:

@@ -210,7 +210,6 @@ async def test_tui_exports_personal_prompt_configuration(tmp_path, monkeypatch):
     PromptConfigManager(home).save_entry(
         "addition",
         PromptDraft(description="Portable", text="Keep answers concise", enabled=True),
-        expected_revision=0,
     )
     app = OuroTuiApp(home=home)
     async with run_ready_app(app, size=(100, 35)) as pilot:

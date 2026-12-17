@@ -18,6 +18,7 @@ from ouro.config.endpoints import (
 from ouro.config.provider_headers import ProviderHeaderValue, parse_provider_headers
 from ouro.config.reasoning import EndpointReasoningConfig, ReasoningProfileConfig
 from ouro.kernel.content import MediaModality, input_modalities
+from ouro.kernel.errors import ConfigError
 from ouro.kernel.reasoning import (
     ReasoningCapability,
     ReasoningRequest,
@@ -482,7 +483,6 @@ class ProviderTemplateBinding(OuroModel):
 
     template_id: str
     origin: ProviderTemplateOrigin
-    revision: int = Field(ge=1)
     endpoints: tuple[ProviderTemplateEndpointBinding, ...] = Field(default_factory=tuple)
 
     @field_validator("template_id")
@@ -655,6 +655,21 @@ class ProviderConfigSnapshot:
 
     def provider(self, provider_id: str) -> ProviderConfig | None:
         return next((item for item in self.providers if item.provider_id == provider_id), None)
+
+    def require_default_route(self) -> str:
+        """Return the explicitly selected user route, excluding the Faux fallback."""
+
+        provider = self.provider(self.default_provider_id)
+        if (
+            provider is None
+            or provider.provider_id == BUILTIN_FAUX_PROVIDER_ID
+            or not provider.enabled
+        ):
+            raise ConfigError("system default endpoint is not configured")
+        endpoint = provider.endpoint()
+        if endpoint is None:
+            raise ConfigError("system default endpoint is not configured")
+        return f"{provider.provider_id}/{endpoint.endpoint_id}"
 
 
 def normalize_provider_config(provider: ProviderConfig) -> ProviderConfig:

@@ -62,6 +62,5 @@ TEMPLATES: tuple[ProviderTemplate, ...] = (
         ),
         documentation_url="https://api-docs.deepseek.com/quick_start/pricing/",
         verified_on=_VERIFIED_ON,
-        revision=13,
     ),
 )

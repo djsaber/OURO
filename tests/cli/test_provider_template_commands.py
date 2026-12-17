@@ -238,12 +238,10 @@ def test_provider_reset_restores_builtin_provider(tmp_path, capsys) -> None:
 
     assert code == 0
     payload = json.loads(capsys.readouterr().out)
-    revision = get_provider_template("openai").revision
     assert payload["operation"] == "reset"
     assert payload["provider"]["template"] == {
         "template_id": "openai",
         "origin": "inline",
-        "revision": revision,
     }
     assert payload["provider"]["display_name"] == get_provider_template("openai").display_name
     assert payload["provider"]["provider_id"] == provider_id

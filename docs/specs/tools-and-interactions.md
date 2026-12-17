@@ -10,7 +10,7 @@ With PTC enabled, `AskUser`, `ViewImage`, `TodoList` and `SpawnAgent` default to
 
 The default loop offers a single `RunCode` entry when the filtered program directory is nonempty. A visible name collision blocks the request. Sending another call alongside this exclusive entry rejects the whole response before any tool starts.
 
-The sole argument, `code`, is Python running in its own Monty 1.7.0 worker. Call tools sequentially with `call("Read", {"path": "file.txt"})`, `call("Read", path="file.txt")` or `call("GetGoal")`. Use the object form for arbitrary keys. Tool access follows the current directory, permissions and approvals. The worker has no direct access to host files, processes, network or environment.
+The sole argument, `code`, is Python running in its own Monty worker. Call tools sequentially with `call("Read", {"path": "file.txt"})`, `call("Read", path="file.txt")` or `call("GetGoal")`. Use the object form for arbitrary keys. Tool access follows the current directory, permissions and approvals. The worker has no direct access to host files, processes, network or environment.
 
 Use deterministic iteration. The clock is frozen at the assistant message timestamp, which also seeds the program's pseudorandom generator. On recovery the host rebuilds the program using those same inputs. It reuses recorded tool results and skips sleeps in the replayed prefix. Cancellation interrupts the worker and waits for cleanup.
 

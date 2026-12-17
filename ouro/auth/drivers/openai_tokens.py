@@ -10,7 +10,7 @@ from datetime import datetime, timedelta
 from typing import Any, Literal
 
 import httpx
-from pydantic import Field, field_validator
+from pydantic import ConfigDict, Field, field_validator
 
 from ouro.auth.contracts import (
     AuthError,
@@ -58,17 +58,11 @@ def _header_text(value: object) -> str:
 
 
 class OpenAITokenPayload(AuthModel):
-    format_version: Literal[1] = 1
+    model_config = ConfigDict(extra="ignore")
+
     access_token: str = Field(repr=False)
     refresh_token: str = Field(repr=False)
     account_id: str
-
-    @field_validator("format_version", mode="before")
-    @classmethod
-    def current_version(cls, value: object) -> object:
-        if type(value) is not int or value != 1:
-            raise ValueError("unsupported OpenAI credential format")
-        return value
 
     @field_validator("access_token", "refresh_token", "account_id", mode="before")
     @classmethod
@@ -78,8 +72,6 @@ class OpenAITokenPayload(AuthModel):
 
 def read_payload(grant: CredentialGrant) -> OpenAITokenPayload:
     try:
-        if "format_version" not in grant.secret_payload:
-            raise ValueError
         payload = OpenAITokenPayload.model_validate(grant.secret_payload)
         if grant.identity is None or grant.identity.account_id != payload.account_id:
             raise ValueError

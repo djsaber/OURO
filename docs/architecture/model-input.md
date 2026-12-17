@@ -16,7 +16,7 @@ The terminal reserves a session ID for a welcome draft. A prepared upload alread
 
 Branching copies the referenced files into the destination session's directory. An editable fork also copies the files required by its draft. Delegated sessions own their received files. Recycling moves the selected directories into the tree's trash record. Cleanup operates on the owning directory.
 
-The SQLite adapter stages incoming bytes and publishes files with the corresponding rows. ZIP export streams each current file into its own entry while computing a byte count and SHA-256 digest. Import checks those values before publication. Failed replacement restores the previous directory and rolls back the database transaction.
+The SQLite adapter stages incoming bytes and publishes files with the corresponding rows. ZIP export streams each current file into its own entry. Import stages and validates archive entries before publication. Failed replacement restores the previous directory and rolls back the database transaction.
 
 The [archive tests](../../tests/storage/test_archive.py) cover file transfer and rollback.
 
@@ -38,7 +38,7 @@ The [RunCode built-in](../../ouro/tools/builtin/run_code.py) defines the program
 
 [Bootstrap](../../ouro/bootstrap.py) supplies the [Monty adapter](../../ouro/adapters/monty.py) through the [ProgramRuntime port](../../ouro/kernel/ports/tools.py). Each execution or reconstruction owns an isolated worker. The [program coordinator](../../ouro/app/execution/programmatic.py) passes each tool request to the shared executor. Settlement commits the step and its mode changes without publishing a message. Only then can the worker consume the result.
 
-[ProgramProgress](../../ouro/kernel/program.py) records the settled step, active modes and any committed exclusive decision. The checkpoint retains that decision so a later failure or abort can still report it. Archive import checks the recorded steps against the parent and frozen bindings. A budget pause can precede the first source check. In that case the host validates the source on continuation.
+[ProgramProgress](../../ouro/kernel/program.py) records the settled step, active modes and any committed exclusive decision. The checkpoint retains that decision so a later failure or abort can still report it. A budget pause can precede the first source check. In that case the host validates the source on continuation.
 
 When recovery requires replay, the coordinator starts a fresh worker with the original program and uses the persisted assistant timestamp for its clock and random seed. It compares each request with the corresponding settled step in the ledger and returns the recorded outcome to the worker. A mismatch stops execution. The ledger publishes one receipt for `RunCode`. Intermediate outcomes remain in storage and stay out of subsequent model requests.
 

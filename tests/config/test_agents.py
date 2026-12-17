@@ -24,23 +24,18 @@ def _definition(agent_id: str = "reviewer") -> AgentProfile:
     )
 
 
-def test_agent_definition_config_crud_uses_expected_revision(tmp_path) -> None:
+def test_agent_definition_config_crud(tmp_path) -> None:
     manager = AgentDefinitionsConfigManager(tmp_path)
-    assert manager.snapshot().revision == 0
+    assert manager.snapshot().definitions == ()
 
-    created = manager.create(_definition(), expected_revision=0)
-    assert created.revision == 1
+    created = manager.create(_definition())
     assert [item.agent_id for item in created.definitions] == ["reviewer"]
 
     renamed = replace(_definition(), name="Code reviewer")
-    updated = manager.update(renamed, expected_revision=1)
-    assert updated.revision == 2
+    updated = manager.update(renamed)
     assert updated.definitions[0].name == "Code reviewer"
 
-    with pytest.raises(ConfigError, match="revision conflict"):
-        manager.delete("reviewer", expected_revision=1)
-    deleted = manager.delete("reviewer", expected_revision=2)
-    assert deleted.revision == 3
+    deleted = manager.delete("reviewer")
     assert deleted.definitions == ()
 
 
@@ -50,7 +45,7 @@ def test_agent_definition_config_rejects_builtin_override_and_ignores_unknown_fi
     manager = AgentDefinitionsConfigManager(tmp_path)
 
     with pytest.raises(ConfigError, match="reserved"):
-        manager.create(_definition("general"), expected_revision=0)
+        manager.create(_definition("general"))
 
     path = tmp_path / "config" / "agents.json"
     path.parent.mkdir(parents=True)
@@ -58,7 +53,6 @@ def test_agent_definition_config_rejects_builtin_override_and_ignores_unknown_fi
         json.dumps(
             {
                 "agents": {
-                    "revision": 0,
                     "definitions": [{**_definition().snapshot(), "extra": True}],
                 }
             }
@@ -76,24 +70,20 @@ def test_agent_definition_mutation_preserves_other_config_sections(tmp_path) -> 
     path.parent.mkdir(parents=True)
     path.write_text('{"prompts":{"system":"keep"}}', encoding="utf-8")
 
-    AgentDefinitionsConfigManager(tmp_path).create(_definition(), expected_revision=0)
+    AgentDefinitionsConfigManager(tmp_path).create(_definition())
 
     assert json.loads(path.read_text(encoding="utf-8"))["prompts"] == {"system": "keep"}
 
 
 def test_agent_definition_limit_is_rejected_before_persisting_invalid_config(tmp_path) -> None:
     manager = AgentDefinitionsConfigManager(tmp_path)
-    for revision in range(MAX_USER_AGENT_DEFINITIONS):
-        manager.create(_definition(f"reviewer-{revision}"), expected_revision=revision)
+    for index in range(MAX_USER_AGENT_DEFINITIONS):
+        manager.create(_definition(f"reviewer-{index}"))
 
     with pytest.raises(ConfigError, match="invalid agents config"):
-        manager.create(
-            _definition("one-too-many"),
-            expected_revision=MAX_USER_AGENT_DEFINITIONS,
-        )
+        manager.create(_definition("one-too-many"))
 
     snapshot = manager.snapshot()
-    assert snapshot.revision == MAX_USER_AGENT_DEFINITIONS
     assert len(snapshot.definitions) == MAX_USER_AGENT_DEFINITIONS
 
 
@@ -102,21 +92,17 @@ def test_agent_runtime_config_defaults_and_update_preserve_definitions(tmp_path)
     initial = manager.snapshot()
     assert initial.runtime.spawn_policy.allowed_agent_id_patterns == ("*",)
 
-    created = manager.create(_definition(), expected_revision=0)
+    created = manager.create(_definition())
     updated = manager.update_runtime(
         AgentRuntimeConfig(
             spawn_policy=SpawnPolicy(
                 allowed_agent_id_patterns=("review*",),
             ),
         ),
-        expected_revision=created.revision,
     )
 
-    assert updated.revision == 2
     assert updated.definitions == created.definitions
     assert updated.runtime.spawn_policy.allowed_agent_id_patterns == ("review*",)
-    with pytest.raises(ConfigError, match="revision conflict"):
-        manager.update_runtime(AgentRuntimeConfig(), expected_revision=1)
 
 
 def test_agent_runtime_config_rejects_invalid_spawn_policy(tmp_path) -> None:
@@ -130,7 +116,7 @@ def test_agent_runtime_config_rejects_invalid_spawn_policy(tmp_path) -> None:
         {"spawn_policy": {"allowed_model_patterns": []}},
     ):
         path.write_text(
-            json.dumps({"agents": {"revision": 0, "runtime": runtime}}),
+            json.dumps({"agents": {"runtime": runtime}}),
             encoding="utf-8",
         )
         with pytest.raises(ConfigError, match="invalid agents config"):

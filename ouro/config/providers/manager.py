@@ -49,11 +49,17 @@ class ProviderConfigManager:
         """
         return self._file.mutation(timeout=timeout, cancel_event=cancel_event)
 
-    def snapshot(self, *, include_builtin: bool = True) -> ProviderConfigSnapshot:
-        raw = self.load_raw()
+    @classmethod
+    def parse_raw(
+        cls,
+        raw: Mapping[str, Any],
+        *,
+        include_builtin: bool = True,
+        config_path: Path = Path(),
+    ) -> ProviderConfigSnapshot:
         try:
-            configured = self._configured_providers(raw)
-            default_provider_id = self._default_provider_id(raw, configured)
+            configured = cls._configured_providers(raw)
+            default_provider_id = cls._default_provider_id(raw, configured)
             if (
                 default_provider_id != BUILTIN_FAUX_PROVIDER_ID
                 and default_provider_id not in configured
@@ -69,7 +75,12 @@ class ProviderConfigManager:
         return ProviderConfigSnapshot(
             default_provider_id=default_provider_id,
             providers=tuple(providers[key] for key in sorted(providers)),
-            config_path=self.config_path,
+            config_path=config_path,
+        )
+
+    def snapshot(self, *, include_builtin: bool = True) -> ProviderConfigSnapshot:
+        return self.parse_raw(
+            self.load_raw(), include_builtin=include_builtin, config_path=self.config_path
         )
 
     def get_provider(
@@ -96,13 +107,7 @@ class ProviderConfigManager:
     def require_default_route(self) -> str:
         """Return the explicitly selected user route, excluding the Faux fallback."""
 
-        provider = self.default_provider()
-        if provider.provider_id == BUILTIN_FAUX_PROVIDER_ID or not provider.enabled:
-            raise ConfigError("system default endpoint is not configured")
-        endpoint = provider.endpoint()
-        if endpoint is None:
-            raise ConfigError("system default endpoint is not configured")
-        return f"{provider.provider_id}/{endpoint.endpoint_id}"
+        return self.snapshot().require_default_route()
 
     def resolve_runtime_options(
         self,
@@ -698,7 +703,8 @@ class ProviderConfigManager:
     def load_raw(self) -> dict[str, Any]:
         return self._file.read()
 
-    def _configured_providers(self, raw: Mapping[str, Any]) -> dict[str, ProviderConfig]:
+    @classmethod
+    def _configured_providers(cls, raw: Mapping[str, Any]) -> dict[str, ProviderConfig]:
         providers: dict[str, ProviderConfig] = {}
         unsupported = sorted(set(raw) - {"providers"})
         if unsupported:
@@ -718,7 +724,7 @@ class ProviderConfigManager:
                     if not isinstance(item, Mapping):
                         raise ConfigError(f"provider config must be an object: {provider_id}")
                     provider = provider_config_from_mapping(provider_id, item)
-                    self._reject_reserved_provider(provider)
+                    cls._reject_reserved_provider(provider)
                     providers[provider.provider_id] = provider
             else:
                 raise ConfigError("providers.items must be an object")
@@ -732,8 +738,8 @@ class ProviderConfigManager:
         if provider.provider_type == "faux" or provider.protocol == "faux":
             raise ConfigError("provider type is reserved for the built-in Faux provider: faux")
 
+    @staticmethod
     def _default_provider_id(
-        self,
         raw: Mapping[str, Any],
         configured: Mapping[str, ProviderConfig],
     ) -> str:

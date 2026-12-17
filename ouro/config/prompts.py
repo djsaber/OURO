@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Self
@@ -36,13 +37,14 @@ class PromptDraft(OuroModel):
 
 
 class PromptEntry(PromptDraft):
+    model_config = ConfigDict(extra="ignore")
+
     id: str = Field(pattern=r"^[a-z0-9]+(?:[-_][a-z0-9]+)*$", max_length=64)
 
 
 class PromptConfig(OuroModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
+    model_config = ConfigDict(frozen=True)
 
-    revision: int = Field(default=0, ge=0, strict=True)
     replacements: tuple[PromptEntry, ...] = ()
     additions: tuple[PromptEntry, ...] = ()
 
@@ -89,16 +91,20 @@ class PromptConfigManager:
         self.root = self._file.root
         self.config_path = self._file.path
 
-    def snapshot(self) -> PromptConfigSnapshot:
-        raw = self._file.read()
+    @staticmethod
+    def parse_raw(raw: Mapping[str, object]) -> PromptConfig:
         if raw.keys() - {"prompts"}:
             raise ConfigError("prompts.json only supports the prompts section")
         try:
-            config = PromptConfig.model_validate(raw.get("prompts", {}))
+            return PromptConfig.model_validate(raw.get("prompts", {}))
         except ValidationError as exc:
             errors = exc.errors(include_input=False, include_url=False, include_context=False)
             raise ConfigError(f"invalid prompts config: {errors}") from exc
-        return PromptConfigSnapshot(config=config, config_path=self.config_path)
+
+    def snapshot(self) -> PromptConfigSnapshot:
+        return PromptConfigSnapshot(
+            config=self.parse_raw(self._file.read()), config_path=self.config_path
+        )
 
     @atomic_config_update
     def save_entry(
@@ -107,13 +113,11 @@ class PromptConfigManager:
         draft: PromptDraft,
         *,
         entry_id: str | None = None,
-        expected_revision: int,
     ) -> PromptConfigSnapshot:
-        current = self._require_revision(expected_revision)
+        current = self.snapshot().config
         entries = list(current.entries(kind))
-        values = PromptDraft.model_validate(draft.model_dump())
         entry = PromptEntry(
-            id=new_id("prompt") if entry_id is None else entry_id, **values.model_dump()
+            id=new_id("prompt") if entry_id is None else entry_id, **draft.model_dump()
         )
         if entry_id is None:
             entries.append(entry)
@@ -128,19 +132,15 @@ class PromptConfigManager:
         return self._save(current, kind, entries)
 
     @atomic_config_update
-    def remove_entry(
-        self, kind: PromptKind, entry_id: str, *, expected_revision: int
-    ) -> PromptConfigSnapshot:
-        current = self._require_revision(expected_revision)
+    def remove_entry(self, kind: PromptKind, entry_id: str) -> PromptConfigSnapshot:
+        current = self.snapshot().config
         entries = list(current.entries(kind))
         entries.pop(self._entry_index(entries, entry_id))
         return self._save(current, kind, entries)
 
     @atomic_config_update
-    def set_enabled(
-        self, kind: PromptKind, entry_id: str, enabled: bool, *, expected_revision: int
-    ) -> PromptConfigSnapshot:
-        current = self._require_revision(expected_revision)
+    def set_enabled(self, kind: PromptKind, entry_id: str, enabled: bool) -> PromptConfigSnapshot:
+        current = self.snapshot().config
         entries = list(current.entries(kind))
         index = self._entry_index(entries, entry_id)
         entries = [
@@ -154,24 +154,14 @@ class PromptConfigManager:
         return self._save(current, kind, entries)
 
     @atomic_config_update
-    def move_entry(
-        self, kind: PromptKind, entry_id: str, position: int, *, expected_revision: int
-    ) -> PromptConfigSnapshot:
-        current = self._require_revision(expected_revision)
+    def move_entry(self, kind: PromptKind, entry_id: str, position: int) -> PromptConfigSnapshot:
+        current = self.snapshot().config
         entries = list(current.entries(kind))
         index = self._entry_index(entries, entry_id)
         if not 1 <= position <= len(entries):
             raise ConfigError(f"prompt position must be between 1 and {len(entries)}")
         entries.insert(position - 1, entries.pop(index))
         return self._save(current, kind, entries)
-
-    def _require_revision(self, expected_revision: int) -> PromptConfig:
-        current = self.snapshot().config
-        if current.revision != expected_revision:
-            raise ConfigError(
-                f"prompts revision conflict: expected {expected_revision}, found {current.revision}"
-            )
-        return current
 
     @staticmethod
     def _entry_index(entries: list[PromptEntry], entry_id: str) -> int:
@@ -183,14 +173,11 @@ class PromptConfigManager:
     def _save(
         self, current: PromptConfig, kind: PromptKind, entries: list[PromptEntry]
     ) -> PromptConfigSnapshot:
-        field = "replacements" if kind == "replacement" else "additions"
-        raw = {
-            **current.model_dump(),
-            field: [entry.model_dump() for entry in entries],
-            "revision": current.revision + 1,
-        }
         try:
-            validated = PromptConfig.model_validate(raw)
+            validated = PromptConfig(
+                replacements=tuple(entries) if kind == "replacement" else current.replacements,
+                additions=tuple(entries) if kind == "addition" else current.additions,
+            )
         except ValidationError as exc:
             raise ConfigError(f"invalid prompts config: {exc}") from exc
         self._file.write({"prompts": validated.model_dump(mode="json")})

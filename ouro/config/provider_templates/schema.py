@@ -47,7 +47,6 @@ class ProviderTemplate(OuroModel):
     endpoints: tuple[ProviderEndpointConfig, ...]
     documentation_url: str
     verified_on: str
-    revision: int = Field(default=1, ge=1)
 
     _validate_headers = field_validator("headers", mode="before")(parse_provider_headers)
 
@@ -152,7 +151,6 @@ class ProviderTemplate(OuroModel):
                 template=ProviderTemplateBinding(
                     template_id=self.template_id,
                     origin=origin,
-                    revision=self.revision,
                     endpoints=tuple(
                         ProviderTemplateEndpointBinding(
                             template_endpoint_id=key, configured_endpoint_id=item.endpoint_id

@@ -90,7 +90,7 @@ Input tokens already include cached tokens. Output tokens already include reason
 
 ### Native continuation
 
-A `ProviderContinuationArtifact` identifies the provider, protocol, and model. Its single version 1 envelope records `format_version`, `scope`, and an ordered array of complete native `items`. Delta text is never used to construct replay items.
+A `ProviderContinuationArtifact` identifies the provider, protocol, and model. Its envelope records `scope` and an ordered array of complete native `items`. Delta text is never used to construct replay items.
 
 An incompatible route or account scope uses ordinary saved messages and tool calls. Compatible replay validates the envelope and checks call IDs, names, parsed arguments, and order against the session. A malformed compatible envelope or conflicting tool frame is an error.
 

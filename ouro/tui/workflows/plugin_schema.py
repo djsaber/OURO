@@ -11,7 +11,6 @@ from ouro.config.plugin_settings import (
     PluginConfigurationResult,
     PluginConfigurationView,
 )
-from ouro.kernel.errors import ConflictError
 from ouro.kernel.values import ConfigurationIssue
 from ouro.serialization import InlinePluginCredential
 from ouro.tui.terminal.theme import DEFAULT_TUI_THEME, TuiTheme, theme_for
@@ -337,11 +336,6 @@ class PluginConfigurationScreen(FormScreen):
                     applied = await self._apply(result.candidate)
                 self.dismiss(applied)  # type: ignore[arg-type]
                 return
-        except ConflictError as exc:
-            self._issues = (
-                *self._issues,
-                ConfigurationIssue("/", "configuration_conflict", str(exc)),
-            )
         except Exception as exc:
             self.notify(str(exc), severity="error", markup=False)
         finally:

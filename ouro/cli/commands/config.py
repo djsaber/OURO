@@ -42,9 +42,6 @@ def add_config_parser(subparsers: argparse._SubParsersAction) -> None:
         command.add_argument("kind", choices=("replacement", "addition"))
         if action != "add":
             command.add_argument("number", type=int, help="Prompt number shown in the list")
-        command.add_argument(
-            "--expected-revision", type=int, help="Reject stale configuration edits"
-        )
         if action in {"add", "edit"}:
             command.add_argument("--description", help="Optional display-only annotation")
             content = command.add_mutually_exclusive_group(required=action == "add")
@@ -162,7 +159,6 @@ def add_config_parser(subparsers: argparse._SubParsersAction) -> None:
         help="Inspect or set first-release subagent policy",
     )
     agents_parser.add_argument("--home", metavar="HOME", help="Override OURO_HOME")
-    agents_parser.add_argument("--expected-revision", type=int)
     agents_parser.add_argument(
         "--allow-agent",
         dest="allowed_agent_id_patterns",
@@ -561,7 +557,6 @@ def show_run_budget_config(
 def show_agent_runtime_config(
     *,
     home: str | Path | None = None,
-    expected_revision: int | None = None,
     allowed_agent_id_patterns: list[str] | None = None,
     allowed_model_patterns: list[str] | None = None,
     allowed_execution_modes: list[ExecutionMode] | None = None,
@@ -582,11 +577,8 @@ def show_agent_runtime_config(
             allow_mcp,
         )
     )
-    if has_update and expected_revision is None:
-        raise ConfigError("--expected-revision is required for Agent runtime updates")
     config = (
         facade.execution.update_agent_runtime(
-            expected_revision=expected_revision,
             allowed_agent_id_patterns=(
                 tuple(allowed_agent_id_patterns) if allowed_agent_id_patterns is not None else None
             ),
@@ -599,7 +591,7 @@ def show_agent_runtime_config(
             allow_write=allow_write,
             allow_mcp=allow_mcp,
         )
-        if has_update and expected_revision is not None
+        if has_update
         else facade.execution.agent_runtime_config()
     )
 
@@ -619,7 +611,6 @@ def show_agent_runtime_config(
     print(
         "\n".join(
             [
-                f"Agent config revision: {config.revision}",
                 "Allowed agent ids: " + ", ".join(config.spawn_policy.allowed_agent_id_patterns),
                 "Allowed models: " + ", ".join(config.spawn_policy.allowed_model_patterns),
                 "Execution modes: " + ", ".join(config.spawn_policy.allowed_execution_modes),

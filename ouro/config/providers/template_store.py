@@ -2,19 +2,17 @@
 
 The inline catalog in ``provider_templates`` stays the single source of truth.
 This store materializes it into ``config/provider-templates.json`` and
-compares each local entry with its shipped revision. Local changes survive
-updates within the current schema. Older schema files are backed up and rebuilt.
+compares each local entry with its shipped content baseline so local edits
+survive catalog updates.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
-import shutil
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Literal
-from uuid import uuid4
 
 from pydantic import ValidationError
 
@@ -29,14 +27,11 @@ from ouro.config.provider_templates import (
 from ouro.kernel.errors import ConfigError
 from ouro.serialization import OuroModel
 
-SCHEMA_VERSION = 7
-
 
 class ProviderTemplateMeta(OuroModel):
     """Overlay metadata persisted under ``meta`` for one template entry."""
 
     origin: Literal["inline", "custom"]
-    baseline_revision: int | None = None
     baseline_fingerprint: str | None = None
     deprecated: bool = False
     enabled: bool = True
@@ -138,7 +133,6 @@ def _normalize_meta(
     """Read ``meta`` tolerantly; missing or mistyped fields fall back to safe defaults."""
 
     origin = "inline" if template_id in inline_ids else "custom"
-    baseline_revision: int | None = None
     baseline_fingerprint: str | None = None
     deprecated = False
     enabled = True
@@ -146,9 +140,6 @@ def _normalize_meta(
         stored_origin = raw_meta.get("origin")
         if stored_origin in ("inline", "custom"):
             origin = stored_origin
-        stored_revision = raw_meta.get("baseline_revision")
-        if type(stored_revision) is int:
-            baseline_revision = stored_revision
         stored_fingerprint = raw_meta.get("baseline_fingerprint")
         if isinstance(stored_fingerprint, str) and stored_fingerprint:
             baseline_fingerprint = stored_fingerprint
@@ -163,7 +154,6 @@ def _normalize_meta(
         )
     return ProviderTemplateMeta(
         origin="inline",
-        baseline_revision=baseline_revision,
         baseline_fingerprint=baseline_fingerprint,
         deprecated=deprecated,
         enabled=enabled,
@@ -174,7 +164,6 @@ def _fresh_loaded(template: ProviderTemplate) -> _LoadedTemplate:
     business = template.model_dump(mode="json")
     meta = ProviderTemplateMeta(
         origin="inline",
-        baseline_revision=template.revision,
         baseline_fingerprint=template_fingerprint(business),
     )
     raw = {**business, "meta": meta.model_dump(mode="json")}
@@ -187,7 +176,6 @@ def _apply_inline_template(item: _LoadedTemplate, inline_template: ProviderTempl
     business = inline_template.model_dump(mode="json")
     meta = ProviderTemplateMeta(
         origin="inline",
-        baseline_revision=inline_template.revision,
         baseline_fingerprint=template_fingerprint(business),
         enabled=item.meta.enabled,
     )
@@ -200,10 +188,6 @@ def _apply_inline_template(item: _LoadedTemplate, inline_template: ProviderTempl
 
 def _sync_meta(item: _LoadedTemplate) -> None:
     item.raw["meta"] = item.meta.model_dump(mode="json")
-
-
-def _is_schema_version(value: Any) -> bool:
-    return type(value) is int and value >= 0
 
 
 class ProviderTemplateStore:
@@ -246,12 +230,6 @@ class ProviderTemplateStore:
                 raise ConfigError(
                     f"cannot restore until the provider template file is fixed: {exc}"
                 ) from exc
-            version = raw_root.get("schema_version")
-            if not _is_schema_version(version) or version != SCHEMA_VERSION:
-                raise ConfigError(
-                    f"unsupported provider template schema: found {version!r}, "
-                    f"expected {SCHEMA_VERSION}"
-                )
             templates_raw = raw_root.get("templates")
             if not isinstance(templates_raw, dict):
                 templates_raw = {}
@@ -283,34 +261,6 @@ class ProviderTemplateStore:
                 inline,
                 notices,
                 "provider template file root is invalid: 'templates' must be an object",
-            )
-        local_schema = raw_root.get("schema_version")
-        if not _is_schema_version(local_schema):
-            return self._inline_fallback(
-                inline,
-                notices,
-                f"provider template file has an invalid schema_version: {local_schema!r}",
-            )
-        assert isinstance(local_schema, int)
-
-        if local_schema < SCHEMA_VERSION:
-            backup = self._file.path.with_name(
-                f"provider-templates.backup-v{local_schema}-{uuid4().hex}.json"
-            )
-            try:
-                shutil.copy2(self._file.path, backup)
-                notices.append(f"previous provider templates backed up at {backup}")
-                return self._materialize(inline, notices)
-            except (OSError, ConfigError) as exc:
-                return self._inline_fallback(
-                    inline, notices, f"could not recreate provider template file: {exc}"
-                )
-        if local_schema != SCHEMA_VERSION:
-            return self._inline_fallback(
-                inline,
-                notices,
-                f"unsupported provider template schema: found {local_schema}, "
-                f"expected {SCHEMA_VERSION}; the local file was left unchanged",
             )
         loaded = self._load_templates(templates_raw, inline_ids, notices)
         self._upgrade_content(raw_root, templates_raw, loaded, inline, notices)
@@ -406,31 +356,19 @@ class ProviderTemplateStore:
                 notices.append(
                     f"provider template '{template_id}' is available again; deprecated flag cleared"
                 )
-            baseline = item.meta.baseline_revision
-            if (
-                baseline is None
-                or item.meta.baseline_fingerprint is None
-                or baseline > inline_template.revision
-            ):
+            shipped = template_fingerprint(inline_template.model_dump(mode="json"))
+            baseline = item.meta.baseline_fingerprint
+            if baseline is None or baseline == shipped:
                 continue
-            if baseline == inline_template.revision:
-                continue
-            if template_fingerprint(_business(item.raw)) != item.meta.baseline_fingerprint:
-                item.meta.baseline_revision = inline_template.revision
-                _sync_meta(item)
-                changed = True
+            if template_fingerprint(_business(item.raw)) != baseline:
                 notices.append(
                     f"provider template '{template_id}' keeps the user version;"
-                    f" the inline catalog moved to revision {inline_template.revision}"
-                    f" (drop local changes to adopt it)"
+                    " the inline catalog was updated (drop local changes to adopt it)"
                 )
             else:
                 _apply_inline_template(item, inline_template)
                 changed = True
-                notices.append(
-                    f"provider template '{template_id}' updated to inline revision"
-                    f" {inline_template.revision}"
-                )
+                notices.append(f"provider template '{template_id}' updated from the inline catalog")
 
         for template_id, item in loaded.items():
             if template_id in inline or item.template is None:
@@ -457,10 +395,7 @@ class ProviderTemplateStore:
         loaded = {
             template_id: _LoadedTemplate(
                 raw=template.model_dump(mode="json"),
-                meta=ProviderTemplateMeta(
-                    origin="inline",
-                    baseline_revision=template.revision,
-                ),
+                meta=ProviderTemplateMeta(origin="inline"),
                 template=template,
             )
             for template_id, template in inline.items()
@@ -494,11 +429,6 @@ class ProviderTemplateStore:
         preserved_root: Mapping[str, Any],
         templates_raw: Mapping[str, Any],
     ) -> None:
-        root = {
-            key: value
-            for key, value in preserved_root.items()
-            if key not in ("schema_version", "templates")
-        }
-        root["schema_version"] = SCHEMA_VERSION
+        root = {key: value for key, value in preserved_root.items() if key != "templates"}
         root["templates"] = dict(templates_raw)
         self._file.write(root)

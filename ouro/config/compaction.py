@@ -101,11 +101,10 @@ class CompactionConfigManager:
             return self._store(document, config)
 
     def _store(self, document: dict[str, Any], config: CompactionConfig) -> CompactionConfig:
-        validated = self._parse(config.model_dump())
-        if validated.model.use_default_model:
+        if config.model.use_default_model:
             ProviderConfigManager(self.file.root).require_default_route()
-        document["compaction"] = validated.model_dump(mode="json", exclude_none=True)
-        return validated
+        document["compaction"] = config.model_dump(mode="json", exclude_none=True)
+        return config
 
     def set_model(self, model: CompactionModelConfig) -> CompactionConfig:
         with self.file.edit() as document:

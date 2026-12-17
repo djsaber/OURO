@@ -20,7 +20,6 @@ from ouro.config.provider_models import (
 from ouro.config.provider_templates import ProviderTemplate, get_provider_template
 from ouro.config.providers.codec import provider_config_from_mapping, provider_config_to_public_dict
 from ouro.config.providers.manager import ProviderConfigManager
-from ouro.config.providers.template_store import SCHEMA_VERSION, ProviderTemplateStore
 from ouro.kernel.errors import ConfigError, CredentialError
 from ouro.kernel.values import new_id
 from ouro.providers.factory import build_runtime_adapter
@@ -401,19 +400,3 @@ def test_managed_template_rejects_api_key_and_static_template_may_omit_env(
     assert not manager.config_path.exists()
     static = manager.create_from_template(subscription_template(auth_driver="static"))
     assert static.credential_ref.type == "none"
-
-
-def test_old_template_schema_is_recreated_from_current_catalog(tmp_path):
-    store = ProviderTemplateStore(tmp_path)
-    current = store.catalog()
-    path = current.config_path
-    old = json.loads(path.read_text(encoding="utf-8"))
-    old["schema_version"] = SCHEMA_VERSION - 1
-    path.write_text(json.dumps(old), encoding="utf-8")
-    before = path.read_bytes()
-    snapshot = store.catalog()
-    assert any("backed up" in notice for notice in snapshot.notices)
-    assert json.loads(path.read_text("utf-8"))["schema_version"] == SCHEMA_VERSION
-    assert snapshot.entries == current.entries
-    backup = next(path.parent.glob("provider-templates.backup-*.json"))
-    assert backup.read_bytes() == before

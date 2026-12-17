@@ -68,9 +68,6 @@ def register(ctx):
         assert not calls.exists()
         assert await host.configure(OWNER, enabled=True)
         assert calls.read_text() == "1"
-        revision = host.configuration(OWNER)["revision"]
         assert not await host.configure(OWNER, enabled=True, config={"value": 1})
-        assert host.configuration(OWNER)["revision"] == revision
-        assert await host.configure(OWNER, config={"value": 2}, expected_revision=revision)
+        assert await host.configure(OWNER, config={"value": 2})
         assert calls.read_text() == "12"
-        assert host.configuration(OWNER)["revision"] != revision

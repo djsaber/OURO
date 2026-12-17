@@ -275,7 +275,7 @@ async def test_lost_response_header_reopens_reads_without_replaying_writes(tmp_p
                 with pytest.raises(ConnectionError):
                     await client.request("POST", "/v1/sessions")
                 assert client.endpoint == expired
-                assert await client.request("GET", "/health") == {"version": 1}
+                assert await client.request("GET", "/health") == {"ok": True}
                 assert client.endpoint == live.endpoint
         assert requests == [b"POST", b"GET"]
 

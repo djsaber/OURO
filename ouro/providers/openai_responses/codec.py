@@ -85,7 +85,7 @@ def continuation_from_output(
         provider_id=provider_id,
         protocol=PROTOCOL,
         model_id=model_id,
-        blocks=({"format_version": 1, "scope": list(scope), "items": deepcopy(items)},),
+        blocks=({"scope": list(scope), "items": deepcopy(items)},),
     )
 
 
@@ -107,10 +107,7 @@ def _replay_if_compatible(
         raise OpenAIResponsesError("invalid_continuation")
     envelope = artifact.blocks[0]
     if (
-        set(envelope) != {"format_version", "scope", "items"}
-        or type(envelope.get("format_version")) is not int
-        or envelope["format_version"] != 1
-        or not isinstance(envelope.get("scope"), list)
+        not isinstance(envelope.get("scope"), list)
         or not envelope["scope"]
         or any(not isinstance(part, str) or not part for part in envelope["scope"])
         or not isinstance(envelope.get("items"), list)

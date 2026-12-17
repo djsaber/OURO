@@ -6,7 +6,7 @@ A client can close a conversation while a run continues in the shared engine. A 
 
 ## Engine discovery and startup
 
-The client reads `engine.json` from the selected home and sends an authenticated `GET /health` with a 100 ms deadline. A healthy endpoint returns `{"version":1}`. The endpoint record contains the PID, loopback host, port, start time and a random 256-bit bearer token. The publisher applies an owner-only DACL on Windows or mode 0600 on POSIX before atomically replacing the record.
+The client reads `engine.json` from the selected home and sends an authenticated `GET /health` with a 100 ms deadline. A healthy endpoint returns `{"ok":true}`. The endpoint record contains the PID, loopback host, port, start time and a random 256-bit bearer token. The publisher applies an owner-only DACL on Windows or mode 0600 on POSIX before atomically replacing the record.
 
 Clients elect a launcher with `engine.start.lock`. The server holds `engine.lock` for its lifetime. A failed probe leads to another check under the launch lock. Only the process holding the lifetime lock can publish or remove the endpoint. Closing a client releases its subscriptions. The engine finishes queued work independently and exits after a full idle interval without active requests, subscriptions or running work.
 

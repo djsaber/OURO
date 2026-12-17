@@ -25,7 +25,7 @@ def run_prompt_command(args: argparse.Namespace) -> int:
     if args.json:
         print_json({"status": "ok", **view.model_dump(mode="json")})
     else:
-        print(f"Config: {view.config_path} (revision {view.config.revision})")
+        print(f"Config: {view.config_path}")
         for kind in ("replacement", "addition"):
             entries = view.config.replacements if kind == "replacement" else view.config.additions
             print(f"{kind.title()} prompts:")
@@ -48,9 +48,6 @@ def _execute(args: argparse.Namespace) -> SystemPromptConfigView:
     action = args.prompt_command or "list"
     if action == "list":
         return view
-    revision = args.expected_revision
-    if revision is None:
-        revision = view.config.revision
     current = None
     if action != "add":
         entries = view.config.entries(args.kind)
@@ -71,17 +68,12 @@ def _execute(args: argparse.Namespace) -> SystemPromptConfigView:
             args.kind,
             PromptDraft.model_validate(values),
             entry_id=current.id if current is not None else None,
-            expected_revision=revision,
         )
     assert current is not None
     if action == "remove":
-        return facade.execution.remove_prompt(args.kind, current.id, expected_revision=revision)
+        return facade.execution.remove_prompt(args.kind, current.id)
     if action in {"enable", "disable"}:
-        return facade.execution.set_prompt_enabled(
-            args.kind, current.id, action == "enable", expected_revision=revision
-        )
+        return facade.execution.set_prompt_enabled(args.kind, current.id, action == "enable")
     if action == "move":
-        return facade.execution.move_prompt(
-            args.kind, current.id, args.position, expected_revision=revision
-        )
+        return facade.execution.move_prompt(args.kind, current.id, args.position)
     raise AssertionError(f"unknown prompt command: {action}")

@@ -216,7 +216,7 @@ async def test_rebuild_uses_original_request_and_resumes_the_edited_attempt_once
 
 @pytest.mark.parametrize(
     "change",
-    ["prefix", "current", "early", "binding", "permission", "contract", "new_tool", "declined"],
+    ["prefix", "current", "early", "binding", "permission", "new_tool", "declined"],
 )
 async def test_recovery_checks_history_before_any_authorized_side_effect(home, change):
     original = ToolRequest("Read", {"a": [1, 2], "b": True})
@@ -230,10 +230,6 @@ async def test_recovery_checks_history_before_any_authorized_side_effect(home, c
         waiting = await h.engine.resume(*ids)
         assert waiting.status == "suspended"
         pending = current(h, ids)
-        if change == "contract":
-            facts = waiting.checkpoint
-            facts["program"]["contract"] = "incompatible"
-            h.store.ledger.commit_turn_step(ids[0], waiting, messages=())
     with home(Script(reply()), runtime) as h:
         configure(h, program)
         assert (await h.engine.resume(*ids)).status == "suspended"
@@ -262,7 +258,7 @@ async def test_recovery_checks_history_before_any_authorized_side_effect(home, c
         assert block["is_error"] and block["status"] == "failed"
         assert len(runtime.invocations) == (2 if change == "new_tool" else 1)
         assert history.started_count == len(runtime.invocations)
-        if change in ("declined", "contract"):
+        if change == "declined":
             assert program.starts == 1
         assert program.closes == program.starts
 

@@ -69,7 +69,7 @@ async def _probe(home: Path, http: httpx.AsyncClient) -> Endpoint | None:
             return None
         async with asyncio.timeout(0.1):
             reply = await http.get(endpoint.url + "/health", headers=endpoint.headers)
-            return endpoint if reply.is_success and reply.json() == {"version": 1} else None
+            return endpoint if reply.is_success and reply.json() == {"ok": True} else None
     except httpx.HTTPError, TimeoutError, OSError, ValueError, TypeError:
         return None
 

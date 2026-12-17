@@ -92,7 +92,7 @@ async def dispatch(
         case "GET", ["v1", "startup"]:
             return {"diagnostics": engine.plugins.host.startup_diagnostics}
         case "GET", ["health"]:
-            return {"version": 1}
+            return {"ok": True}
         case "POST", ["v1", "sessions"]:
             meta = SessionMeta(
                 **{
@@ -357,7 +357,7 @@ async def dispatch(
             return {"name": owner, "removed": True}
         case "POST", ["v1", "plugins", owner, "preview"]:
             return engine.plugins.host.preview(
-                owner, body["values"], body.get("credential_refs", {}), body.get("revision")
+                owner, body["values"], body.get("credential_refs", {})
             )
         case "GET", ["v1", "plugins", owner, "configuration"]:
             return engine.plugins.host.configuration(owner)
@@ -371,7 +371,6 @@ async def dispatch(
                 owner,
                 enabled=body.get("enabled"),
                 config=body.get("config"),
-                expected_revision=body.get("revision"),
                 credentials=body.get("credential_refs"),
             )
             return next(p for p in engine.plugins.installed() if p["name"] == owner) | {

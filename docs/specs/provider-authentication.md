@@ -67,7 +67,7 @@ Each OURO home owns its managed credentials. The file store provides restricted 
 
 The ID is `cred_` followed by 32 lowercase hexadecimal digits. The store derives `credentials/<credential_id>.json` and a sibling `.lock` file from the ID. Callers supply an ID, never an arbitrary path.
 
-A version 1 record includes the credential and driver IDs, revision, status, and applicable identity, expiry, and secret payload. An active record requires secret material. A logged-out record retains no secret, expiry, or account summary. Public summaries contain only safe metadata. A display name or account ID does not establish entitlement.
+A stored record includes the credential and driver IDs, revision, status, and applicable identity, expiry, and secret payload. An active record requires secret material. A logged-out record retains no secret, expiry, or account summary. Public summaries contain only safe metadata. A display name or account ID does not establish entitlement.
 
 Records are plain text protected by filesystem permissions. POSIX directories use mode 0700 and files use 0600. Windows uses a protected access control list for the current process user. The store restricts the empty temporary file before writing secrets, flushes and synchronizes it, then replaces the target atomically. A permission failure prevents writing. A failed replacement preserves the prior file.
 
@@ -137,7 +137,7 @@ The built-in `openai-codex` driver exposes `browser`. Trusted application setup 
 
 The listener binds to `127.0.0.1:1455`. The redirect URI is `http://localhost:1455/auth/callback`. An occupied port fails setup without disturbing the existing listener. The callback must use the expected GET path and a single matching state. Token exchange and refresh share one decoder.
 
-The version 1 secret payload contains only `format_version`, `access_token`, `refresh_token`, and `account_id`. The public account ID must match the payload. The driver rejects malformed or header-unsafe values. It produces a Bearer header and `ChatGPT-Account-Id`. OAuth tokens and raw identity tokens stay out of public results.
+The secret payload contains only `access_token`, `refresh_token`, and `account_id`. The public account ID must match the payload. The driver rejects malformed or header-unsafe values. It produces a Bearer header and `ChatGPT-Account-Id`. OAuth tokens and raw identity tokens stay out of public results.
 
 Initial authorization requires both tokens. Refresh requires a new access token and keeps the old refresh token if the response omits its replacement. Explicit null is invalid for a replacement token. A supplied `expires_in` must be a positive integer no greater than one year. Missing or null expiry means unknown.
 

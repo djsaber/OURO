@@ -64,7 +64,7 @@ class ToolCallRecord:
         return self.batch_id, self.tool_call_id, self.attempt
 
     def with_host(self, **facts: Json) -> ToolCallRecord:
-        host: JsonObject = {"version": 2, "submission_id": self.batch_id}
+        host: JsonObject = {"submission_id": self.batch_id}
         return replace(
             self, interaction=(self.interaction or {}) | {"_host": host | self.host | facts}
         )
@@ -72,12 +72,7 @@ class ToolCallRecord:
     @property
     def binding(self) -> JsonObject | None:
         binding = (self.interaction or {}).get("binding")
-        if not isinstance(binding, dict):
-            return None
-        if "batch_behavior" in binding:
-            # v7 included scheduling policy in target identity.
-            return {k: v for k, v in binding.items() if k != "batch_behavior"}
-        return binding
+        return binding if isinstance(binding, dict) else None
 
     def edited(self, arguments: JsonObject) -> ToolCallRecord:
         """Replay compares the original request even after multiple edits."""
@@ -209,9 +204,7 @@ class ToolDefinition:
     ptc_by_default: bool = field(default=True, kw_only=True)
 
     def __post_init__(self) -> None:
-        if self.batch_behavior == "compatible":
-            object.__setattr__(self, "batch_behavior", "serial")
-        elif self.batch_behavior not in {"serial", "parallel", "exclusive"}:
+        if self.batch_behavior not in {"serial", "parallel", "exclusive"}:
             raise ValueError("invalid tool batch behavior")
         if self.permission_control == "tool" and self.permission_mode == "approval":
             raise ValueError("tool-controlled permission must be auto or deny")
@@ -253,7 +246,6 @@ def validate_call_facts(
     if host is not None:
         if (
             not isinstance(host, dict)
-            or host.get("version") != 2
             or not isinstance(host.get("submission_id"), str)
             or not host["submission_id"]
         ):

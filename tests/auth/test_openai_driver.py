@@ -171,13 +171,10 @@ async def test_refresh_failures_preserve_material_and_only_rejection_marks_reaut
 @pytest.mark.parametrize(
     "payload",
     [
-        {"format_version": 2},
-        {"format_version": True},
         {"access_token": "bad\r\nheader"},
         {"refresh_token": None},
         {"account_id": "bad\u007faccount"},
         {"account_id": "other"},
-        {"unexpected": "secret"},
     ],
 )
 async def test_invalid_owned_payload_never_reaches_refresh_http(payload):
@@ -196,7 +193,7 @@ async def test_invalid_owned_payload_never_reaches_refresh_http(payload):
         assert encode_error.value.code == refresh_error.value.code == "authentication_required"
 
 
-def test_missing_payload_version_wrong_driver_and_inactive_records_fail_closed():
+def test_wrong_driver_and_inactive_records_fail_closed():
     driver = OpenAICodexDriver(client_id="test-client")
     saved = record()
     for state in ("logged_out", "reauth_required"):
@@ -206,11 +203,13 @@ def test_missing_payload_version_wrong_driver_and_inactive_records_fail_closed()
     with pytest.raises(AuthError) as failure:
         driver.encode(saved.model_copy(update={"driver_id": "another-driver"}))
     assert failure.value.code == "credential_conflict"
-    payload = dict(saved.secret_payload)
-    payload.pop("format_version")
-    with pytest.raises(AuthError) as failure:
-        driver.encode(saved.model_copy(update={"secret_payload": payload}))
-    assert failure.value.code == "authentication_required"
+
+
+def test_openai_payload_ignores_unknown_fields():
+    driver = OpenAICodexDriver(client_id="test-client")
+    saved = record()
+    extended = saved.model_copy(update={"secret_payload": {"extra": 1, **saved.secret_payload}})
+    assert driver.encode(extended) == driver.encode(saved)
 
 
 async def test_only_verified_browser_method_is_exposed():

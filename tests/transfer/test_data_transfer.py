@@ -60,7 +60,6 @@ def _configure(home: Path) -> None:
             description="Review changes",
             system_prompt="Review carefully",
         ),
-        expected_revision=0,
     )
     ProviderTemplateStore(home).catalog()
 
@@ -72,7 +71,6 @@ def test_configuration_round_trip_replacement_and_domain_isolation(tmp_path, kin
     PromptConfigManager(target).save_entry(
         "replacement",
         PromptDraft(text="Keep target settings", enabled=True),
-        expected_revision=0,
     )
     archive = tmp_path / "config.zip"
     transfer(source, "export", kind, archive)
@@ -84,30 +82,25 @@ def test_configuration_round_trip_replacement_and_domain_isolation(tmp_path, kin
     with pytest.raises(DataTransferError, match="exists"):
         transfer(target, "import", kind, archive)
     transfer(target, "import", kind, archive, replace=True)
-    if kind == "agents":
-        assert AgentDefinitionsConfigManager(target).snapshot().revision == 2
     assert not (source / "config" / "config.json").exists()
 
 
-def test_prompt_configuration_round_trip_rebases_revision_and_applies_without_restart(tmp_path):
+def test_prompt_configuration_round_trip_applies_without_restart(tmp_path):
     source, target = tmp_path / "source", tmp_path / "target"
     source_prompts = PromptConfigManager(source)
     source_prompts.save_entry(
         "replacement",
         PromptDraft(description="Primary", text="Use the source prompt", enabled=True),
-        expected_revision=0,
     )
     source_prompts.save_entry(
         "addition",
         PromptDraft(description="Appendix", text="Preserve this addition", enabled=True),
-        expected_revision=1,
     )
     target_prompts = PromptConfigManager(target)
-    for revision in range(3):
+    for index in range(3):
         target_prompts.save_entry(
             "addition",
-            PromptDraft(text=f"Target prompt {revision}"),
-            expected_revision=revision,
+            PromptDraft(text=f"Target prompt {index}"),
         )
 
     archive = tmp_path / "prompts.zip"
@@ -117,27 +110,25 @@ def test_prompt_configuration_round_trip_rebases_revision_and_applies_without_re
 
     result = transfer(target, "import", "prompts", archive, replace=True)
 
-    expected = source_prompts.snapshot().config.model_copy(update={"revision": 4})
-    assert target_prompts.snapshot().config == expected
+    assert target_prompts.snapshot().config == source_prompts.snapshot().config
     assert result.count == 1
     assert not result.restart_required
 
 
 def test_invalid_prompt_archive_cannot_change_target(tmp_path):
     prompts = PromptConfigManager(tmp_path)
-    prompts.save_entry(
-        "replacement", PromptDraft(text="Keep this prompt", enabled=True), expected_revision=0
-    )
+    prompts.save_entry("replacement", PromptDraft(text="Keep this prompt", enabled=True))
     before = prompts.config_path.read_bytes()
     archive = tmp_path / "invalid-prompts.zip"
     write_archive(
         archive,
         DataArchive(
             ArchiveManifest(
+                format="ouro-data",
+                version=1,
                 kind="prompts",
                 data={
                     "prompts": {
-                        "revision": 1,
                         "replacements": [
                             {"id": "first", "text": "First", "enabled": True},
                             {"id": "second", "text": "Second", "enabled": True},
@@ -164,6 +155,8 @@ def test_invalid_configuration_archive_cannot_change_target(tmp_path):
         archive,
         DataArchive(
             ArchiveManifest(
+                format="ouro-data",
+                version=1,
                 kind="mcp",
                 data={
                     "mcp": {"servers": {"bad": {"transport": "invalid", "secret": "sensitive"}}},
@@ -291,7 +284,7 @@ def test_running_session_export_recovers_when_work_finishes(tmp_path):
     assert transfer(tmp_path, "export", "sessions", path).count == 1
 
 
-def test_only_selected_resources_are_verified_before_session_publication(tmp_path):
+def test_only_selected_resources_are_staged_for_session_import(tmp_path, monkeypatch):
     source, target = tmp_path / "source", tmp_path / "target"
     create_session(source, "ses_media")
     create_session(source, "ses_other")
@@ -299,16 +292,17 @@ def test_only_selected_resources_are_verified_before_session_publication(tmp_pat
         ref = store.resources.put("ses_media", BytesIO(b"data"), name="blob", media_type="binary")
     path = tmp_path / "archive.zip"
     transfer(source, "export", "sessions", path)
-    data = read_archive(path)
-    data.files[f"resources/ses_media/{ref.resource_id}/{ref.name}"] = b"edit"
-    write_archive(path, data, replace=True)
-    with pytest.raises(DataTransferError, match="bytes do not match"):
-        transfer(target, "import", "sessions", path)
-    assert not session_titles(target)
+    opened: list[str] = []
+    original_open = ZipFile.open
+
+    def track_open(archive, name, *args, **kwargs):
+        opened.append(name if isinstance(name, str) else name.filename)
+        return original_open(archive, name, *args, **kwargs)
+
+    monkeypatch.setattr(ZipFile, "open", track_open)
     assert transfer(target, "import", "sessions", path, ids=("ses_other",)).count == 1
-    with pytest.raises(DataTransferError, match="bytes do not match"):
-        transfer(target, "import", "sessions", path, ids=("ses_media",))
     assert set(session_titles(target)) == {"ses_other"}
+    assert f"resources/ses_media/{ref.resource_id}/{ref.name}" not in opened
 
 
 def test_export_transfers_current_bytes_after_same_size_edit(tmp_path):
@@ -467,7 +461,12 @@ def test_unsafe_archive_paths_are_rejected(tmp_path, name):
 def test_wrong_archive_kind_never_reads_content_files(tmp_path, monkeypatch):
     path = tmp_path / "wrong-kind.zip"
     write_archive(
-        path, DataArchive(ArchiveManifest(kind="skills", data={}), {"file": b"data"}), replace=False
+        path,
+        DataArchive(
+            ArchiveManifest(format="ouro-data", version=1, kind="skills", data={}),
+            {"file": b"data"},
+        ),
+        replace=False,
     )
     read = ZipFile.read
 
@@ -770,7 +769,15 @@ def test_transfer_selection_lists_sources_without_importing(tmp_path):
 )
 def test_archive_detection_uses_manifest_without_creating_target(tmp_path, kind):
     archive = tmp_path / "unrelated-name.zip"
-    write_archive(archive, DataArchive(ArchiveManifest(kind=kind, data={})), replace=False)
+    write_archive(
+        archive,
+        DataArchive(
+            ArchiveManifest(
+                format="ouro-data", version=3 if kind == "sessions" else 1, kind=kind, data={}
+            )
+        ),
+        replace=False,
+    )
     target = tmp_path / "target"
     service = DataTransferService(target)
     assert service.archive_kind(archive) == kind

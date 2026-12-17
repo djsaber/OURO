@@ -16,12 +16,9 @@ from ouro.kernel.session import SessionCatalogIssue, SessionListQuery, SessionMe
 from ouro.kernel.values import now
 
 
-def test_older_store_keeps_run_order_when_the_clock_moves_backwards(tmp_path):
+def test_store_keeps_run_order_when_the_clock_moves_backwards(tmp_path):
     with SQLiteStore(tmp_path) as store:
         sid = store.ledger.create_session(SessionMeta(), SessionUiMeta()).meta.session_id
-        with store._db.transaction(write=True) as db:
-            db.execute("DROP INDEX runs_session")
-            db.execute("CREATE INDEX runs_session ON runs(session_id,created_at DESC)")
         for kind, age in (("agent", 0), ("agent", 1), ("compaction", 2)):
             run = RunRecord(sid, 0, kind=kind, created_at=now() - timedelta(days=age))
             active = store.ledger.start_run(sid, run, consumed_input_ids=(), messages=())
@@ -32,10 +29,6 @@ def test_older_store_keeps_run_order_when_the_clock_moves_backwards(tmp_path):
         assert reopened.query.get_run(sid).run_id == latest_agent
         [summary] = reopened.query.list_sessions(SessionListQuery())
         assert summary.recent_run_id == run.run_id and summary.run_count == 3
-        with reopened._db.transaction() as db:
-            assert [r["name"] for r in db.execute("PRAGMA index_info(runs_session)")] == [
-                "session_id"
-            ]
 
 
 @pytest.mark.parametrize("model", [None, "unavailable/endpoint"])

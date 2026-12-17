@@ -224,7 +224,6 @@ TEMPLATES: tuple[ProviderTemplate, ...] = tuple(
         ),
         documentation_url="https://opencode.ai/docs/console/go/",
         verified_on=_VERIFIED_ON,
-        revision=6,
     )
     for template_id, label, protocol, gateway, api_path, default_model, model_defaults in (
         (

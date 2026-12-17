@@ -141,6 +141,5 @@ TEMPLATES: tuple[ProviderTemplate, ...] = (
         ),
         documentation_url="https://platform.claude.com/docs/en/models/overview",
         verified_on=_VERIFIED_ON,
-        revision=11,
     ),
 )

@@ -4,7 +4,7 @@ from pathlib import Path
 
 from textual.worker import Worker
 
-from ouro.kernel.errors import OuroError, UnsupportedDataVersionError
+from ouro.kernel.errors import OuroError
 from ouro.tui.runtime.models import TuiBootstrap
 from ouro.tui.ui.menu import loading_menu
 from ouro.tui.ui.widgets import StatusLine
@@ -164,8 +164,6 @@ class Workspace:
         if self.resume_session_id is not None:
             try:
                 await self.sessions.open_session(self.resume_session_id)
-            except UnsupportedDataVersionError:
-                raise
             except Exception as exc:  # noqa: BLE001 - invalid persisted selection is recoverable.
                 await self.sessions.show_welcome(refresh_status=False)
                 session_load_error = (self.resume_session_id, exc)

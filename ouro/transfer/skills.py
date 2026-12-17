@@ -213,7 +213,12 @@ def _export_skills(home: Path, identities: tuple[str, ...]) -> DataArchive:
                 if path.stat().st_mode & 0o111:
                     executables.append(archive_path)
     data = SkillArchiveData(names=folder_names, executable_files=tuple(executables))
-    return DataArchive(ArchiveManifest(kind="skills", data=data.model_dump(mode="json")), files)
+    return DataArchive(
+        ArchiveManifest(
+            format="ouro-data", version=1, kind="skills", data=data.model_dump(mode="json")
+        ),
+        files,
+    )
 
 
 def import_skills(home: Path, archive: DataArchive, *, replace: bool) -> int:

@@ -114,7 +114,6 @@ class PromptWorkflows:
                         await self._ui.client.config.save_prompt(
                             kind,
                             cast(PromptDraft, draft),
-                            expected_revision=current.config.revision,
                         )
                         self._ui.notify(
                             "Prompt saved. The change applies from the next model request."
@@ -126,7 +125,7 @@ class PromptWorkflows:
             return await refresh()
 
         async def action(
-            kind: PromptKind, entry: PromptEntry, position: int, revision: int, value: str
+            kind: PromptKind, entry: PromptEntry, position: int, value: str
         ) -> tuple[Choice, ...] | None:
             try:
                 if value == "edit":
@@ -137,18 +136,16 @@ class PromptWorkflows:
                         kind,
                         cast(PromptDraft, draft),
                         entry_id=entry.id,
-                        expected_revision=revision,
                     )
                 elif value == "toggle":
                     await self._ui.client.config.set_prompt_enabled(
-                        kind, entry.id, not entry.enabled, expected_revision=revision
+                        kind, entry.id, not entry.enabled
                     )
                 elif value in {"up", "down"}:
                     await self._ui.client.config.move_prompt(
                         kind,
                         entry.id,
                         position + (-1 if value == "up" else 1),
-                        expected_revision=revision,
                     )
                 elif value == "delete":
                     if not await ConfirmationScreen.ask(
@@ -158,13 +155,11 @@ class PromptWorkflows:
                         confirm_label="Delete",
                     ):
                         return None
-                    await self._ui.client.config.remove_prompt(
-                        kind, entry.id, expected_revision=revision
-                    )
+                    await self._ui.client.config.remove_prompt(kind, entry.id)
                 else:
                     return None
                 self._ui.notify("Prompt changes saved. They apply from the next model request.")
-            except Exception as exc:  # noqa: BLE001 - revision and I/O errors stay visible.
+            except Exception as exc:  # noqa: BLE001 - config and I/O errors stay visible.
                 self._ui.notify_error(exc, title="Prompt settings")
             menu.pop_page(choices=await refresh(), initial_value=f"{kind}:{entry.id}")
             return None
@@ -173,7 +168,6 @@ class PromptWorkflows:
             entries = current.config.entries(kind)
             entry = next(item for item in entries if item.id == entry_id)
             position = entries.index(entry) + 1
-            revision = current.config.revision
 
             menu.push_page(
                 title=f"PROMPT · {prompt_label(entry)}",
@@ -196,7 +190,7 @@ class PromptWorkflows:
                     Choice("down", "Move down", disabled=position == len(entries)),
                     Choice("delete", "Delete", accent=self._ui.theme().danger, destructive=True),
                 ),
-                on_select=partial(action, kind, entry, position, revision),
+                on_select=partial(action, kind, entry, position),
             )
 
         menu.push_page(

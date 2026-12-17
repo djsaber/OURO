@@ -65,6 +65,5 @@ TEMPLATES: tuple[ProviderTemplate, ...] = (
         ),
         documentation_url="https://platform.minimax.cn/docs/api-reference/text-openai-api",
         verified_on=_VERIFIED_ON,
-        revision=8,
     ),
 )

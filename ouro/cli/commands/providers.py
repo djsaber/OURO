@@ -551,7 +551,6 @@ def _provider_to_public(provider: ProviderView) -> dict[str, Any]:
             {
                 "template_id": provider.template_id,
                 "origin": provider.template_origin,
-                "revision": provider.template_revision,
             }
             if provider.template_id is not None
             else None

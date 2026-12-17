@@ -54,11 +54,8 @@ def test_credential_id_is_not_a_path(tmp_path: Path, credential_id: str) -> None
 @pytest.mark.parametrize(
     "update",
     [
-        {"format_version": 2},
-        {"format_version": True},
         {"revision": 0},
         {"revision": "1"},
-        {"unexpected": "fixture-secret"},
         {"state": "ready"},
         {"state": "logged_out"},
         {"secret_payload": {}},
@@ -90,7 +87,7 @@ def test_corrupt_json_does_not_leak_partial_secret(tmp_path: Path) -> None:
     assert "fixture-secret" not in str(failure.value)
 
 
-def test_missing_format_is_not_inferred_and_queries_do_not_create_storage(tmp_path: Path) -> None:
+def test_queries_do_not_create_storage_and_missing_required_fields_fail(tmp_path: Path) -> None:
     store = FileCredentialStore(tmp_path)
     original = record()
     assert store.list_ids() == ()
@@ -99,10 +96,23 @@ def test_missing_format_is_not_inferred_and_queries_do_not_create_storage(tmp_pa
     store.write(original)
     path = store.directory / f"{original.credential_id}.json"
     raw = original.model_dump()
-    raw.pop("format_version")
+    raw.pop("driver_id")
     path.write_text(json.dumps(raw), encoding="utf-8")
     with pytest.raises(AuthError):
         store.read(original.credential_id)
+
+
+def test_credential_record_ignores_unknown_fields(tmp_path: Path) -> None:
+    store = FileCredentialStore(tmp_path)
+    original = record()
+    store.write(original)
+    path = store.directory / f"{original.credential_id}.json"
+    path.write_text(json.dumps({"extra": "ignored", **original.model_dump()}), encoding="utf-8")
+    loaded = store.read(original.credential_id)
+    assert loaded == original
+    assert loaded is not None
+    store.write(loaded)
+    assert "extra" not in json.loads(path.read_text(encoding="utf-8"))
 
 
 def test_unreadable_directory_is_not_reported_as_an_empty_credential_list(

@@ -32,7 +32,6 @@ class PluginConfigurationCandidate(OuroModel):
     model_config = ConfigDict(strict=True, allow_inf_nan=False)
 
     plugin_id: str
-    revision: str
     values: dict[str, JsonValue]
     credential_refs: dict[str, PluginCredentialBinding]
 
@@ -46,7 +45,6 @@ class CredentialSlot(OuroModel):
 
 class PluginConfigurationView(OuroModel):
     name: str
-    revision: str
     enabled: bool
     values: dict[str, JsonValue]
     credential_refs: dict[str, PluginCredentialBinding]
@@ -63,7 +61,6 @@ class PluginConfigurationView(OuroModel):
     def candidate(self) -> PluginConfigurationCandidate:
         return PluginConfigurationCandidate(
             plugin_id=self.name,
-            revision=self.revision,
             values=self.values.copy(),
             credential_refs=self.credential_refs.copy(),
         )
@@ -95,5 +92,3 @@ class PluginCommandView(OuroModel):
     usage: str = ""
     argument_options: tuple[PluginCommandArgumentView, ...] = ()
     requires_session: bool = False
-
-

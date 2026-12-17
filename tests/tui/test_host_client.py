@@ -663,7 +663,7 @@ async def test_host_installs_and_configures_user_plugin(window_client, tmp_path:
         assert detail.values == {"mode": "safe"}
         assert detail.credential_refs == {}
         preview = await host.sessions.preview_plugin_configuration(view.candidate())
-        assert not preview.valid and preview.issues[0].code == "configuration_conflict"
+        assert not preview.valid and preview.issues[0].code == "required"
     finally:
         await host.close()
 

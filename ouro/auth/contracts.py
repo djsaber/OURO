@@ -7,7 +7,7 @@ from threading import Event, Lock
 from time import monotonic
 from typing import Literal, Protocol, Self
 
-from pydantic import AwareDatetime, ConfigDict, Field, JsonValue, field_validator, model_validator
+from pydantic import AwareDatetime, ConfigDict, Field, JsonValue, model_validator
 
 from ouro.kernel.errors import CredentialError
 from ouro.serialization import OuroModel
@@ -72,6 +72,8 @@ class AuthModel(OuroModel):
 class CredentialIdentity(AuthModel):
     """Display and routing metadata, never proof of subscription entitlement."""
 
+    model_config = ConfigDict(extra="ignore")
+
     display_name: str | None = None
     account_id: str | None = None
     workspace_id: str | None = None
@@ -86,7 +88,7 @@ class CredentialGrant(AuthModel):
 
 
 class CredentialRecord(AuthModel):
-    format_version: Literal[1] = 1
+    model_config = ConfigDict(extra="ignore")
     credential_id: str = Field(pattern=CREDENTIAL_ID_PATTERN)
     driver_id: str = Field(min_length=1, pattern=AUTH_ID_PATTERN)
     revision: int = Field(ge=1, strict=True)
@@ -94,13 +96,6 @@ class CredentialRecord(AuthModel):
     expires_at: AwareDatetime | None = None
     identity: CredentialIdentity | None = None
     secret_payload: dict[str, JsonValue] = Field(default_factory=dict, repr=False)
-
-    @field_validator("format_version", mode="before")
-    @classmethod
-    def require_current_format(cls, value: object) -> object:
-        if type(value) is not int or value != 1:
-            raise ValueError("unsupported credential format")
-        return value
 
     @model_validator(mode="after")
     def validate_state(self) -> Self:
