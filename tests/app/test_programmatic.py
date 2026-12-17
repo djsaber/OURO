@@ -622,7 +622,7 @@ async def test_resource_replay_keeps_step_identity_and_fails_if_the_file_disappe
         assert (await h.engine.resume(*ids)).status == "suspended"
         pending = current(h, ids)
         [first] = program.inputs
-        [resource] = (tmp_path / "resources" / ids[0]).iterdir()
+        [resource] = (tmp_path / "resources" / ids[0]).glob("*/*")
         if missing:
             resource.unlink()
     with home(Script(reply()), runtime) as h:

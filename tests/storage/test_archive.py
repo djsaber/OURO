@@ -138,7 +138,7 @@ def test_portable_tree_roundtrip_from_child_without_host_or_source_files(tmp_pat
         )
         with source.query.export_session_bundle("child") as archive:
             file = archive.read()
-        assert len(list((tmp_path / "source" / "resources").glob("*/*"))) == 2
+        assert len(list((tmp_path / "source" / "resources").glob("*/*/*"))) == 2
     with SQLiteStore(tmp_path / "target") as restored:
         assert restored.query.import_session_bundle(io.BytesIO(file)) == root
         assert restored.query.get_session(sid).modes.modes == (mode,)
@@ -165,6 +165,7 @@ def test_portable_tree_roundtrip_from_child_without_host_or_source_files(tmp_pat
     "damage",
     [
         "content",
+        "unsafe_filename",
         "cross_tree",
         "reserved_child",
         "missing_resource",
@@ -201,9 +202,12 @@ def test_rejected_archive_leaves_no_sessions_or_resources(tmp_path, damage):
             files = {name: archive.read(name) for name in archive.namelist()}
     manifest = json.loads(files["manifest.json"])
     records = manifest["data"]["records"]
-    entry = f"resources/{sid}/{resource.resource_id}"
+    entry = f"resources/{sid}/{resource.resource_id}/{resource.name}"
     if damage == "content":
         files[entry] = b"altered"
+    elif damage == "unsafe_filename":
+        records["session_resources"][0]["name"] = "../other.txt"
+        files[f"resources/{sid}/{resource.resource_id}/../other.txt"] = files.pop(entry)
     elif damage == "cross_tree":
         records["messages"][0]["session_id"] = "outside"
     elif damage == "missing_resource":
@@ -239,12 +243,35 @@ def test_materialization_reads_current_bytes_and_requires_session_ownership(stor
     ref = store.resources.put(
         sid, io.BytesIO(b"first"), name="file", media_type="application/octet-stream"
     )
-    (tmp_path / "resources" / sid / ref.resource_id).write_bytes(b"longer content")
+    (tmp_path / "resources" / sid / ref.resource_id / ref.name).write_bytes(b"longer content")
     with store.resources.open(sid, ref.resource_id) as stream:
         assert stream.read() == b"longer content"
     assert store.resources.list(sid)[0].size == len(b"longer content")
     with pytest.raises(MissingRecordError), store.resources.open("other", ref.resource_id):
         pass
+
+
+def test_same_name_uploads_keep_independent_editable_files(store, sid, tmp_path):
+    name = "项目 报告.v2.xlsx"
+    first, second = (
+        store.resources.put(sid, io.BytesIO(data), name=name, media_type="application/octet-stream")
+        for data in (b"first", b"second")
+    )
+    folder = tmp_path / "resources" / sid
+    first_file = folder / first.resource_id / name
+    second_file = folder / second.resource_id / name
+    assert first_file.read_bytes() == b"first"
+    assert second_file.read_bytes() == b"second"
+    second_file.write_bytes(b"edited")
+    assert store.remove_resource(sid, first.resource_id)
+    assert not first_file.parent.exists()
+    with store.query.export_session_bundle(sid) as bundle, SQLiteStore(tmp_path / "copy") as copy:
+        copy.query.import_session_bundle(bundle)
+        [restored] = copy.resources.list(sid)
+        assert restored.name == name and restored.size == len(b"edited")
+        assert (
+            tmp_path / "copy" / "resources" / sid / second.resource_id / name
+        ).read_bytes() == b"edited"
 
 
 def test_failure_publishing_second_file_rolls_back_whole_tree(tmp_path, monkeypatch):
@@ -335,7 +362,7 @@ def test_failed_archive_replacement_restores_edited_file_and_metadata(tmp_path, 
     with SQLiteStore(tmp_path) as store:
         sid = store.ledger.create_session(SessionMeta(), SessionUiMeta("original")).meta.session_id
         ref = store.resources.put(sid, io.BytesIO(b"first"), name="note", media_type="text/plain")
-        path = tmp_path / "resources" / sid / ref.resource_id
+        path = tmp_path / "resources" / sid / ref.resource_id / ref.name
         with store.query.export_session_bundle(sid) as bundle:
             path.write_bytes(b"edited")
             store.ledger.update_metadata(sid, ui={"title": "current"})

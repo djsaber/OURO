@@ -211,7 +211,7 @@ def test_session_round_trip_with_request_and_attachment(tmp_path, settled):
     assert transfer(source, "export", "sessions", path).count == 1
     with ZipFile(path) as stream:
         manifest = json.loads(stream.read("manifest.json"))
-        assert manifest["version"] == 2 and manifest["data"]["root_session_ids"] == [sid]
+        assert manifest["version"] == 3 and manifest["data"]["root_session_ids"] == [sid]
     assert transfer(target, "import", "sessions", path).count == 1
     with SQLiteStore(target) as store:
         view = store.query.get_latest_request(sid)
@@ -300,7 +300,7 @@ def test_only_selected_resources_are_verified_before_session_publication(tmp_pat
     path = tmp_path / "archive.zip"
     transfer(source, "export", "sessions", path)
     data = read_archive(path)
-    data.files["resources/ses_media/" + ref.resource_id] = b"edit"
+    data.files[f"resources/ses_media/{ref.resource_id}/{ref.name}"] = b"edit"
     write_archive(path, data, replace=True)
     with pytest.raises(DataTransferError, match="bytes do not match"):
         transfer(target, "import", "sessions", path)
@@ -317,7 +317,7 @@ def test_export_transfers_current_bytes_after_same_size_edit(tmp_path):
     with SQLiteStore(home) as store:
         ref = store.resources.put("ses_media", BytesIO(b"data"), name="file", media_type="binary")
     transfer(home, "export", "sessions", path)
-    (home / "resources" / "ses_media" / ref.resource_id).write_bytes(b"edit")
+    (home / "resources" / "ses_media" / ref.resource_id / ref.name).write_bytes(b"edit")
     transfer(home, "export", "sessions", path, replace=True)
     target = tmp_path / "destination"
     transfer(target, "import", "sessions", path)

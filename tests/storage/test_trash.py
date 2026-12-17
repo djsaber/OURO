@@ -46,9 +46,8 @@ def test_tree_membership_and_failed_publication_preserve_all_facts(tmp_path):
         assert [row.session_id for row in store.query.list_sessions(SessionListQuery())] == [
             "independent"
         ]
-        media = (
-            tmp_path / "trash" / "sessions" / tree.trash_id / "resources" / "side" / ref.resource_id
-        )
+        trash = tmp_path / "trash" / "sessions" / tree.trash_id
+        media = trash / "resources" / "side" / ref.resource_id / ref.name
         assert not (tmp_path / "resources" / "side").exists()
         assert media.read_bytes() == b"receipt"
         with closing(sqlite3.connect(tmp_path / "ouro.db", isolation_level=None)) as db:

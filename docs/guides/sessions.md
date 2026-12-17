@@ -46,6 +46,8 @@ ouro run --session <session_id> --resource <resource_id> --home ./.ouro-dev "Sum
 ouro resource export <session_id> <resource_id> ./copy.txt --home ./.ouro-dev
 ```
 
+You can edit the session copy directly at `./.ouro-dev/resources/<session_id>/<resource_id>/context.txt`. Each upload keeps its original filename in a separate directory. Keep that path in place so OURO can find the file on the next read.
+
 ## Inspect and maintain history
 
 ```bash

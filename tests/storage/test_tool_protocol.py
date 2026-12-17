@@ -138,7 +138,7 @@ def test_old_archive_cannot_claim_host_semantics_and_reexports_ambiguous_failure
         first = copy.query.get_active_tool_batch(sid, rid).calls[0]
         assert first.status == "failed" and not first.host
         current = manifest(copy, sid)
-        assert current["version"] == 2
+        assert current["version"] == 3
     with SQLiteStore(tmp_path / "again") as target:
         target.query.import_session_bundle(bundle(current))
         assert target.query.get_active_tool_batch(sid, rid).calls[0] == first

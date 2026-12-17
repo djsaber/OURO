@@ -178,7 +178,7 @@ def test_late_observation_survives_undo_and_transfer_without_reopening_history(t
                 manifest = json.loads(archive.read("manifest.json"))["data"]["records"]
                 assert manifest["tool_calls"][0]["status"] == "unknown_outcome"
                 assert "base64" not in manifest["tool_outcomes"][0]["result_json"]
-                assert archive.read(f"resources/{sid}/{ref.resource_id}") == b"a"
+                assert archive.read(f"resources/{sid}/{ref.resource_id}/{ref.name}") == b"a"
             bundle.seek(0)
             copy.query.import_session_bundle(bundle)
             with pytest.raises(ResourceInUseError):

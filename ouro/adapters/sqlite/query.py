@@ -25,7 +25,7 @@ from ouro.kernel.tool import ToolBatchView, ToolOutcomeRecord
 
 from . import archive, catalog, records
 from .database import Database, required
-from .resources import content_path
+from .resources import resource_refs
 from .tools import active_batch, load_calls
 from .usage import usage_entry
 
@@ -209,23 +209,14 @@ class SessionQueries:
         self, session_id: str, run_id: str, outcome: ToolOutcomeRecord
     ) -> dict[str, ResourceRef]:
         with self.db.transaction() as db:
-            directory = self.db.home / "resources"
-            return {
-                rid: ResourceRef(
-                    rid,
-                    content_path(directory, session_id, rid).stat().st_size,
-                    name,
-                    mime,
-                    datetime.fromisoformat(created),
-                    bool(internal),
-                )
-                for rid, name, mime, created, internal in db.execute(
-                    "SELECT resource_id,name,media_type,created_at,internal FROM outcome_resources "
-                    "JOIN session_resources USING(session_id,resource_id) "
-                    "WHERE (session_id,run_id,batch_id,tool_call_id,attempt)=(?,?,?,?,?)",
-                    (session_id, run_id, *outcome.key),
-                )
-            }
+            rows = db.execute(
+                "SELECT resource_id,name,media_type,created_at,internal FROM outcome_resources "
+                "JOIN session_resources USING(session_id,resource_id) "
+                "WHERE (session_id,run_id,batch_id,tool_call_id,attempt)=(?,?,?,?,?)",
+                (session_id, run_id, *outcome.key),
+            )
+            refs = resource_refs(self.db.home / "resources", session_id, rows)
+            return {ref.resource_id: ref for ref in refs}
 
     def get_active_tool_batch(
         self, session_id: str, run_id: str, *, include_outcomes: bool = True

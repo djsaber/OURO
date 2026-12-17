@@ -24,7 +24,7 @@ async def test_request_preview_reuses_text_but_reprojects_media_within_an_attemp
             h.store.resources.put(sid, io.BytesIO(data), name="icon.png", media_type="image/png")
             for data in (b"unused", b"icon")
         ]
-        (tmp_path / "resources" / sid / unused.resource_id).unlink()
+        (tmp_path / "resources" / sid / unused.resource_id / unused.name).unlink()
         item = QueuedInput({"resource_ids": [image.resource_id]})
         await h.sessions.enqueue(sid, item)
         assert h.sessions.cancel_input(sid, item.input_id)
@@ -290,7 +290,7 @@ async def test_upload_media_is_resolved_from_the_current_session_file(home, tmp_
         ref = h.store.resources.put(sid, io.BytesIO(first), name="icon.png", media_type="image/png")
         await h.sessions.enqueue(sid, QueuedInput({"resource_ids": [ref.resource_id]}))
         assert (await h.engine.serve_one()).status == "completed"
-        path = tmp_path / "resources" / sid / ref.resource_id
+        path = tmp_path / "resources" / sid / ref.resource_id / ref.name
         path.write_bytes(edited)
         await h.sessions.enqueue(sid, QueuedInput({"text": "Review the image"}))
         assert (await h.engine.serve_one()).status == "completed"
@@ -314,7 +314,7 @@ async def test_missing_upload_does_not_block_another_image_in_the_same_receipt(h
             sid, QueuedInput({"resource_ids": [note.resource_id, image.resource_id]})
         )
         assert (await h.engine.serve_one()).status == "completed"
-        (tmp_path / "resources" / sid / note.resource_id).unlink()
+        (tmp_path / "resources" / sid / note.resource_id / note.name).unlink()
         await h.sessions.enqueue(sid, QueuedInput({"text": "Describe the chart"}))
         assert (await h.engine.serve_one()).status == "completed"
         receipt = provider.requests[-1].frames[0].messages[0]
@@ -334,7 +334,7 @@ async def test_edited_uploads_share_one_preview_budget_and_report_missing_files(
         await h.sessions.enqueue(sid, item)
         assert (await h.engine.serve_one()).status == "completed"
         assert "tail" in provider.requests[0].frames[0].messages[0].text
-        first = tmp_path / "resources" / sid / refs[0].resource_id
+        first = tmp_path / "resources" / sid / refs[0].resource_id / refs[0].name
         first.write_bytes(b"x" * 8192)
         await h.sessions.enqueue(sid, QueuedInput({"text": "Check both files"}))
         assert (await h.engine.serve_one()).status == "completed"

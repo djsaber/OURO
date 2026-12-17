@@ -4,7 +4,7 @@ The [context builder](../../ouro/app/context/__init__.py) assembles a model requ
 
 ## Session files
 
-A session owns one ordinary file per upload at `OURO_HOME/resources/<session_id>/<resource_id>`. SQLite records the session, resource ID, display name, media type, creation time and visibility. The directory and resource ID determine the path. File size comes from the filesystem. Identical uploads have independent identities and bytes.
+Each upload is an ordinary editable file at `OURO_HOME/resources/<session_id>/<resource_id>/<filename>`. The resource directory keeps same-name uploads separate. SQLite records the filename alongside the session, resource ID, media type, creation time and visibility. Opening a file uses the filename from the ownership query. The filesystem supplies its current size and content.
 
 ### Admission and editing
 

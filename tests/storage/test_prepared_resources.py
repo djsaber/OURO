@@ -34,6 +34,9 @@ def test_first_input_adopts_only_its_resources_and_rolls_back_on_failure(tmp_pat
         assert store.resources.list("draft") == [a]
         assert store.resources.list("draft", prepared=True) == [b]
         store.resources.release_prepared("draft", ())
+        draft = tmp_path / "resources" / "draft"
+        assert not (draft / b.resource_id).exists()
+        assert (draft / a.resource_id / "note.txt").read_bytes() == b"shared"
         store.ledger.trash_tree("draft", ("draft",))
         with store.resources.open("other", other.resource_id, prepared=True) as retained:
             assert retained.read() == b"shared"

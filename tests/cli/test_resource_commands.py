@@ -34,6 +34,8 @@ def test_resource_cli_round_trip_and_session_export_manifest(tmp_path, capsys) -
     resource_id = imported["resource"]["resource_id"]
     assert imported["resource"]["source"]["name"] == "source.txt"
     assert str(source.parent) not in json.dumps(imported)
+    directory = tmp_path / "resources" / session.session_id / resource_id
+    assert (directory / source.name).read_bytes() == source.read_bytes()
 
     assert (
         main(
@@ -97,7 +99,7 @@ def test_resource_cli_round_trip_and_session_export_manifest(tmp_path, capsys) -
         assert resource["resource_id"] == resource_id
         assert resource["name"] == source.name
         assert str(source.parent) not in json.dumps(resource)
-        content = f"resources/{session.session_id}/{resource_id}"
+        content = f"resources/{session.session_id}/{resource_id}/{source.name}"
         assert set(exported.namelist()) == {"manifest.json", "index.json", content}
         index = json.loads(exported.read("index.json"))
         assert index["format"] == "ouro-data-index" and index["version"] == 1
@@ -120,3 +122,4 @@ def test_resource_cli_round_trip_and_session_export_manifest(tmp_path, capsys) -
     )
     removed = json.loads(capsys.readouterr().out)
     assert removed["content_collected"] is True
+    assert not directory.exists()

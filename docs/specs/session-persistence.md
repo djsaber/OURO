@@ -6,9 +6,9 @@ A home keeps the facts needed to reconstruct a conversation and resume eligible 
 
 One engine home owns `ouro.db`. SQLite stores sessions, queued inputs and receipts, ordered messages, runs, tool facts, mode activations, delegations, task executions and measured usage. Each operation enters through the corresponding kernel storage port. Callers address records by their domain identities. SQLite foreign keys, uniqueness constraints and write transactions enforce ownership.
 
-Each session owns an ordinary file at `resources/<session_id>/<resource_id>` for each upload. A reference records identity, name, media type, creation time and visibility. Size and content come from the current file. The version 2 session ZIP manifest records the length and SHA-256 digest of the bytes streamed at export. Import verifies both before publishing the selected trees.
+Each session owns an ordinary file at `resources/<session_id>/<resource_id>/<filename>` for each upload. A reference records identity, filename, media type, creation time and visibility. Size and content come from the current file. The session ZIP manifest records the length and SHA-256 digest of the bytes streamed at export. Import verifies both before publishing the selected trees.
 
-SQLite user version 8 opens version 7 in a write transaction. It validates the old status and observation pairs and removes any legacy data in newly reserved fields before advancing the version. A failed upgrade rolls back. Older writers reject version 8. Session transfer accepts manifest versions 1 and 2 and exports version 2. The selection index keeps its own version 1.
+SQLite user version 8 opens version 7 in a write transaction. It validates the old status and observation pairs and removes any legacy data in newly reserved fields before advancing the version. A failed upgrade rolls back. Older writers reject version 8. Session transfer exports version 3. Older manifests without attachments remain readable. The selection index keeps its own version 1.
 
 An untagged historical `failed` with an error observation retains its ambiguous origin across exports. It supplies no retry permission or direct run failure cause. A legacy in-flight exchange keeps its single batch, binding, waits, recorded counts and prior attempts. The next decision uses the new protocol.
 

@@ -431,7 +431,7 @@ async def test_long_text_paste_uploads_and_restores_on_both_pages(
         assert attachment.kind == "upload" and attachment.text_offset == 7
         assert re.fullmatch(r"pasted-text_[0-9a-f]{32}\.txt", attachment.name)
         identity = origin or app.workspace.inputs.drafts.welcome_resource_id
-        file = root / "resources" / identity / attachment.resource_id
+        file = root / "resources" / identity / attachment.resource_id / attachment.name
         assert file.read_bytes() == text.encode("utf-8")
         assert app.client.selection.session_id == origin
         with SQLiteStore(root) as store:

@@ -46,7 +46,7 @@ def test_reopen_after_interrupted_resource_move(tmp_path, phase):
         with store.query.export_session_bundle("s") as bundle:
             (tmp_path / "bundle.zip").write_bytes(bundle.read())
         store.ledger.update_metadata("s", ui={"title": "local"})
-        (tmp_path / "resources" / "s" / ref.resource_id).write_bytes(b"old")
+        (tmp_path / "resources" / "s" / ref.resource_id / ref.name).write_bytes(b"old")
     worker = """
 import os, sys
 from pathlib import Path

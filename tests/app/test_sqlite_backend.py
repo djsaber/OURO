@@ -42,18 +42,18 @@ def test_branch_and_source_recycle_their_own_resource_directories(tmp_path):
             SessionMeta(), SessionUiMeta(), fork=SessionFork(source, message.message_id, "branch")
         ).meta.session_id
         assert store.resources.list(branch) == [ref]
-        branch_file = tmp_path / "resources" / branch / ref.resource_id
+        branch_file = tmp_path / "resources" / branch / ref.resource_id / ref.name
         branch_file.write_bytes(b"edited")
         recycled = store.ledger.trash_tree(branch, (branch,))
         trash = tmp_path / "trash" / "sessions"
-        assert not branch_file.parent.exists()
-        saved = trash / recycled.trash_id / "resources" / branch / ref.resource_id
+        assert not branch_file.parent.parent.exists()
+        saved = trash / recycled.trash_id / "resources" / branch / ref.resource_id / ref.name
         assert saved.read_bytes() == b"edited"
         with store.resources.open(source, ref.resource_id) as content:
             assert content.read() == b"portable blob"
         discarded = store.ledger.trash_tree(source, (source,))
         assert not (tmp_path / "resources" / source).exists()
         assert (
-            trash / discarded.trash_id / "resources" / source / ref.resource_id
+            trash / discarded.trash_id / "resources" / source / ref.resource_id / ref.name
         ).read_bytes() == b"portable blob"
         assert not store.query.list_sessions(SessionListQuery(archived=None))

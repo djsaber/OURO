@@ -47,7 +47,7 @@ _MAX_FILES = 10_000
 
 
 def _entry(ref: dict[str, Any]) -> str:
-    return f"resources/{ref['session_id']}/{ref['resource_id']}"
+    return f"resources/{ref['session_id']}/{ref['resource_id']}/{ref['name']}"
 
 
 def _transfer(source: BinaryIO, target: BinaryIO, limit: int) -> tuple[str, int]:
@@ -107,10 +107,9 @@ def export_selection(database: Database, ids: tuple[str, ...]) -> tuple[SessionB
             remaining = _MAX_BYTES
             if len(tables["session_resources"]) + 2 > _MAX_FILES:
                 raise InvalidBundleError("archive exceeds transfer limits")
+            directory = database.home / "resources"
             for ref in tables["session_resources"]:
-                path = content_path(
-                    database.home / "resources", ref["session_id"], ref["resource_id"]
-                )
+                path = content_path(directory, ref["session_id"], ref["resource_id"], ref["name"])
                 with path.open("rb") as source, archive.open(_entry(ref), "w") as target:
                     ref["digest"], ref["size"] = _transfer(
                         source, cast(BinaryIO, target), remaining
@@ -120,7 +119,7 @@ def export_selection(database: Database, ids: tuple[str, ...]) -> tuple[SessionB
                 {
                     "format": "ouro-data",
                     "kind": "sessions",
-                    "version": 2,
+                    "version": 3,
                     "data": {"root_session_ids": roots, "records": tables},
                 }
             ).encode()
@@ -167,7 +166,7 @@ def _manifest(
         or data.get("format") != "ouro-data"
         or data.get("kind") != "sessions"
         or type(data.get("version")) is not int
-        or data["version"] not in (1, 2)
+        or data["version"] not in (1, 2, 3)
     ):
         raise InvalidBundleError("unsupported session bundle")
     version = data["version"]
@@ -555,9 +554,9 @@ def import_selection(
                     )
                 for ref in tables["session_resources"]:
                     path = files[ref["session_id"], ref["resource_id"]]
-                    target = content_path(directory, ref["session_id"], ref["resource_id"])
-                    if target.exists():
-                        raise ConflictError("resource path already exists")
+                    target = content_path(
+                        directory, ref["session_id"], ref["resource_id"], ref["name"]
+                    )
                     publish_content(path, target, rollback)
                 result = SessionImport(
                     [

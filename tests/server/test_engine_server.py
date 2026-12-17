@@ -289,7 +289,7 @@ async def test_large_resource_selection_skips_unrelated_files(tmp_path):
             engine.sessions.resources.put(sid, BytesIO(b"data"), name=name, media_type="text/plain")
             for name in ("unused", "first", "last")
         )
-        (tmp_path / "resources" / sid / unused.resource_id).unlink()
+        (tmp_path / "resources" / sid / unused.resource_id / unused.name).unlink()
         missing = tuple(f"res_{index:032x}" for index in range(2000))
         ids = (first.resource_id, *missing, last.resource_id)
         assert await client.resource_names(sid, ids) == {
@@ -327,7 +327,7 @@ async def test_welcome_upload_is_admitted_with_the_first_input(tmp_path):
         receipt = provider.requests[0].frames[0].messages[0]
         assert receipt.message_id == msgs[0]["message_id"]
         assert "transcript notes" in receipt.text
-        assert str(tmp_path / "resources" / "draft" / ref.resource_id) in receipt.text
+        assert str(tmp_path / "resources" / "draft" / ref.resource_id / ref.name) in receipt.text
         provider.advance.set()
         provider.finish.set()
 
@@ -542,10 +542,10 @@ async def test_delegation_owner_controls_work_across_windows_and_files_are_priva
             assert await b.request("GET", agents + "/handles?parent=" + child) == []
             assert await a.request("GET", agents + "/interactions") == []
             assert await a.request("GET", agents + "/navigation?run=unknown&call=unknown") is None
-            child_path = tmp_path / "resources" / child / rid
+            child_path = tmp_path / "resources" / child / rid / source.name
             assert child_path.read_bytes() == b"private"
             child_path.write_bytes(b"annotated")
-            assert (tmp_path / "resources" / sid / rid).read_bytes() == b"private"
+            assert (tmp_path / "resources" / sid / rid / source.name).read_bytes() == b"private"
             with pytest.raises(ValueError, match="primary"):
                 await b.request("GET", f"/v1/agents/{child}/tree")
             with pytest.raises(ConflictError, match="primary"):

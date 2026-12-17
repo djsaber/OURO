@@ -19,7 +19,7 @@ The terminal's `/export` command exports the open session. The Data menu handles
 
 ## Validate an archive
 
-Session archives use `manifest.json` with `kind` set to `sessions` and `version` set to 2. Readers also accept version 1. The optional version 1 `index.json` must agree with the manifest. A file has one entry at `resources/<session_id>/<resource_id>`. The resource row holds its display name. Skill files use `skills/<package>/`.
+Session archives use `manifest.json` with `kind` set to `sessions` and `version` set to 3. The optional version 1 `index.json` must agree with the manifest. Each file has one entry at `resources/<session_id>/<resource_id>/<filename>`, using the filename in its resource row. Imports require this layout. Skill files use `skills/<package>/`.
 
 An archive can contain private tool observations and pending program bindings. The reader validates the submission, parent identity, step order, ownership, active wait, committed prefix and budget bounds. Imported approvals are historical records. The importer removes authorization from pending calls so the destination host can apply its own approval policy.
 

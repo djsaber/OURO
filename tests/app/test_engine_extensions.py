@@ -303,7 +303,7 @@ async def test_session_upload_tracks_native_tool_edits_across_model_requests(tmp
             ).resource_id
 
         rid, other_rid = upload(sid), upload(other)
-        path = tmp_path / "resources" / sid / rid
+        path = tmp_path / "resources" / sid / rid / "notes.txt"
         script.rounds.extend(
             [
                 measured(call("Edit", {"path": str(path), "old": "first", "new": "final"})),

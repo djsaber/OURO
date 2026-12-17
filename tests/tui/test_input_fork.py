@@ -64,10 +64,12 @@ async def test_fork_and_edit_restore_complete_input_without_reupload(
         branch = app.client.selection.session_id
         assert branch and branch != root
         assert composer.input_content == original
-        branch_file = tmp_path / "resources" / branch / rid
+        branch_file = tmp_path / "resources" / branch / rid / source.name
         assert branch_file.read_text() == "Uploaded evidence."
         branch_file.write_text("Branch edits.")
-        assert (tmp_path / "resources" / root / rid).read_text() == "Uploaded evidence."
+        assert (
+            tmp_path / "resources" / root / rid / source.name
+        ).read_text() == "Uploaded evidence."
         await pilot.press("enter")
         await wait_until(
             lambda: (

@@ -26,7 +26,7 @@ A submission accepts up to 16 files and may have an empty body. `Enter` sends a 
 
 ## Resource ownership
 
-Every upload has a stable resource ID within a session. The content is an ordinary file at `OURO_HOME/resources/<session_id>/<resource_id>`. A session owns its directory. Two identical uploads occupy separate files even when their display names match. SQLite stores the display name, media type, creation time and internal visibility. The filesystem supplies the current length and content.
+Every upload keeps its original filename, including any extensions, at `OURO_HOME/resources/<session_id>/<resource_id>/<filename>`. Each upload gets its own resource directory, so files with the same name can be edited independently. SQLite stores the filename, media type, creation time and internal visibility. The filesystem supplies the current length and content.
 
 The welcome draft reserves a session ID. Uploads under this identity occupy their final paths and have rows in `prepared_resources`. The draft stays outside the session catalog until the first input succeeds. Admission promotes the selected references into `session_resources` in the session creation transaction. Failure leaves the draft available for retry. The host releases prepared resources according to its draft retention policy. For an established session, an expected history epoch prevents a delayed upload from attaching to a different history.
 
@@ -34,7 +34,7 @@ The welcome draft reserves a session ID. Uploads under this identity occupy thei
 
 The CLI and terminal accept regular files up to 100 MiB. A successful upload publishes a single file with its ownership record. The initial source path and the session path are independent. Listing and exporting a resource use its current filesystem state. Opening a resource by ID requires the owning session. Read, Edit, Write, Shell, MCP and plugin tools use normal filesystem paths and the same authorization rules as for other files.
 
-Explicit removal requires an idle session and an unused resource. Message references, pending or held inputs and retained tool outcomes keep their files alive. Removing a resource deletes that session's file. Recycling a tree moves its session directories under `trash/sessions/<trash_id>/resources/` and retains its database records. Rollback restores the directories to their owners. A branch or delegated session receives its own files at creation or delivery. Editing or recycling the source leaves each recipient's bytes intact.
+Explicit removal requires an idle session and an unused resource. Message references, pending or held inputs and retained tool outcomes keep their files alive. Removing a resource deletes the file and its resource directory if empty. Recycling a tree moves its session directories under `trash/sessions/<trash_id>/resources/` and retains its database records. Rollback restores the directories to their owners. A branch or delegated session receives its own files at creation or delivery. Editing or recycling the source leaves each recipient's bytes intact.
 
 ### Captured media and transfer
 
