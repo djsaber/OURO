@@ -2,6 +2,14 @@
 
 Releases appear newest first. Commands, storage formats, and compatibility notes apply to the version shown.
 
+## 0.5.0 — 2026-12-17
+
+- Added optional programmatic tool calling. OURO can search across files, filter matches, and return just the relevant passages in one step. Choose which tools can work together in Tool settings.
+- Made long conversations faster to open and smoother to scroll while replies arrive. Tool arguments stay on one line as you resize the terminal.
+- Kept edits tied to the selected message when switching between sessions with similar histories.
+- Preserved original attachment names when exporting and importing sessions. Files with the same name remain separate.
+- Improved progress updates when child agents start or resume work. Retrying an interrupted task now delivers the result to the parent conversation more reliably.
+
 ## 0.4.12 — 2026-12-10
 
 - Added `/context` to inspect the last model request, read its full reply, and copy the preview. The context indicator now shows the request's cache hit rate.
