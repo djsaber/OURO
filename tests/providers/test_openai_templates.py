@@ -14,6 +14,8 @@ from ouro.serialization.messages import ModelMessage
 from ouro.serialization.provider import ProviderContext
 from tests.providers.responses_fixtures import message, terminal
 
+_DEVELOPER_MESSAGE_MODELS = ("gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol")
+
 
 @pytest.mark.parametrize(
     "model_id",
@@ -78,7 +80,7 @@ async def test_openai_preset_sends_native_responses_tools_and_reasoning(
     assert len(requests) == 1
     payload = requests[0]
     assert payload["model"] == model_id
-    if model_id in {"gpt-6.2-astra", "gpt-6.2-sol"}:
+    if model_id in _DEVELOPER_MESSAGE_MODELS:
         assert "instructions" not in payload
         assert payload["input"][0] == {
             "type": "message",
@@ -100,7 +102,7 @@ async def test_openai_preset_sends_native_responses_tools_and_reasoning(
 @pytest.mark.parametrize("template_id", ["openai", "openai-codex"])
 def test_model_effort_limits_are_enforced_before_requests(template_id):
     template = get_provider_template(template_id)
-    for model_id in ("gpt-6-astra", "gpt-6.2-astra", "gpt-6.2-sol"):
+    for model_id in ("gpt-6-astra", *_DEVELOPER_MESSAGE_MODELS):
         capability = template.endpoint(model_id).reasoning.capability
         with pytest.raises(ValueError, match="always on"):
             resolve_reasoning(capability, ReasoningRequest(mode="disabled"))
@@ -116,15 +118,22 @@ def test_model_effort_limits_are_enforced_before_requests(template_id):
             resolve_reasoning(capability, ReasoningRequest(effort="minimal"))
 
 
-@pytest.mark.parametrize("model_id", ["gpt-6.2-astra", "gpt-6.2-sol"])
+@pytest.mark.parametrize("model_id", _DEVELOPER_MESSAGE_MODELS)
 @pytest.mark.parametrize(
     ("template_id", "structured_output"), [("openai", True), ("openai-codex", False)]
 )
-def test_gpt_62_templates_use_native_context_and_provider_capabilities(
+def test_developer_message_models_use_native_context_and_provider_capabilities(
     template_id, model_id, structured_output
 ):
     endpoint = get_provider_template(template_id).endpoint(model_id)
     assert endpoint.system_prompt_message_role == "developer"
+    assert endpoint.reasoning.capability.supported_efforts == (
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+    )
     assert endpoint.context_window == 1_050_000
     assert endpoint.max_output_tokens is None
     assert endpoint.supports_tools

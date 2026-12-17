@@ -8,7 +8,7 @@ from ouro.config.provider_templates.schema import ProviderTemplate
 from ouro.config.reasoning import openai_responses_effort_reasoning
 from ouro.kernel.reasoning import ReasoningRequest
 
-_VERIFIED_ON = "2026-11-19"
+_VERIFIED_ON = "2026-12-17"
 _DEFAULT_MODEL = "gpt-6.2-sol"
 
 _OPENAI_55_REASONING = openai_responses_effort_reasoning(
@@ -34,6 +34,11 @@ _OPENAI_ALWAYS_ON_REASONING = openai_responses_effort_reasoning(
 _MODEL_DEFAULTS = {"context_window": 1_050_000, "supports_image_input": True}
 
 _MODELS: dict[str, dict[str, object]] = {
+    "gpt-6.3-astra": {
+        "display_name": "GPT-6.3 Astra",
+        "reasoning": _OPENAI_ALWAYS_ON_REASONING,
+        "system_prompt_message_role": "developer",
+    },
     "gpt-6.2-astra": {
         "display_name": "GPT-6.2 Astra",
         "reasoning": _OPENAI_ALWAYS_ON_REASONING,
@@ -94,13 +99,13 @@ TEMPLATES: tuple[ProviderTemplate, ...] = (
         endpoints=_endpoints(codex=True),
         documentation_url="https://learn.chatgpt.com/docs/models",
         verified_on=_VERIFIED_ON,
-        revision=17,
+        revision=18,
     ),
     ProviderTemplate(
         template_id="openai",
         display_name="OpenAI",
         description=(
-            "OpenAI Responses API with GPT-6.2 Astra and Sol, GPT-6.1 Sol, and earlier models. "
+            "OpenAI Responses API with GPT-6.3 Astra, GPT-6.2 Astra and Sol, and earlier models. "
             "Local context window 1050000 with no configured output limit. "
             "GPT-6 tool calling requires Responses. "
             "Image input is supported by the OURO Responses adapter."
@@ -114,6 +119,6 @@ TEMPLATES: tuple[ProviderTemplate, ...] = (
         endpoints=_endpoints(codex=False),
         documentation_url="https://developers.openai.com/api/docs/models",
         verified_on=_VERIFIED_ON,
-        revision=15,
+        revision=16,
     ),
 )
