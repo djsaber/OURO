@@ -2,9 +2,10 @@
 
 from datetime import UTC, datetime
 
-from rich.cells import get_character_cell_size
+from rich.cells import cell_len, split_text
 from rich.text import Text
 from textual import events
+from textual.geometry import Size
 from textual.timer import Timer
 from textual.widgets import Static
 
@@ -50,9 +51,6 @@ _ACTIVE_TOOL_STATUSES = frozenset(
 _FAILED_TOOL_STATUSES = frozenset({"failed", "aborted"})
 
 
-_TOOL_ARGUMENT_STREAM_WINDOW_CELLS = 48
-
-
 class ToolActivityRow(RangeSelectionOnly, Static):
     def __init__(
         self,
@@ -78,6 +76,15 @@ class ToolActivityRow(RangeSelectionOnly, Static):
     def on_mount(self) -> None:
         self._sync_timer()
         self._render_tool(layout=False)
+
+    def get_content_height(self, container: Size, viewport: Size, width: int) -> int:
+        if self._tool.status == "streaming":
+            return 1
+        return super().get_content_height(container, viewport, width)
+
+    def on_resize(self) -> None:
+        if self._tool.status == "streaming":
+            self._render_tool(layout=False)
 
     def on_unmount(self) -> None:
         if self._timer is not None:
@@ -174,6 +181,7 @@ class ToolActivityRow(RangeSelectionOnly, Static):
                 frame=self._frame,
                 theme=theme,
                 highlighted=self._hovered,
+                stream_width=self.size.width if self._tool.status == "streaming" else None,
             ),
             layout=layout,
         )
@@ -206,18 +214,7 @@ def _prepare_tool_text(
     """Prepare data-dependent text once per activity, agent or theme change."""
 
     if tool.status == "streaming":
-        text = Text(no_wrap=True, overflow="ellipsis")
-        text.append(tool.name, style=theme.text_lowlight)
-        if tool.argument_stream_tail is not None:
-            text.append(
-                theme.inline_separator,
-                style=theme.text_lowlight,
-            )
-            text.append(
-                _tool_argument_stream_window(tool.argument_stream_tail),
-                style=theme.text_lowlight,
-            )
-        return text, Text()
+        return Text(tool.name, style=theme.text_lowlight), Text()
 
     presentation = present_tool(tool, theme=theme)
     is_spawn_agent = tool.name.casefold() == "spawnagent"
@@ -284,6 +281,7 @@ def _render_tool_text(
     frame: int,
     theme: TuiTheme,
     highlighted: bool,
+    stream_width: int | None = None,
 ) -> Text:
     text = Text(no_wrap=True, overflow="ellipsis")
     if tool.status in _ACTIVE_TOOL_STATUSES:
@@ -294,28 +292,20 @@ def _render_tool_text(
     text.append_text(prepared[0])
     elapsed = _tool_elapsed_seconds(tool)
     elapsed_label = format_duration(elapsed) if elapsed is not None else None
-    if elapsed_label is not None and elapsed_label != "0ms":
-        text.append(
-            f"{theme.inline_separator}{elapsed_label}",
-            style=theme.text_lowlight,
-        )
+    separator = theme.inline_separator
+    duration = f"{separator}{elapsed_label}" if elapsed_label and elapsed_label != "0ms" else ""
+    if tool.status == "streaming" and tool.argument_stream_tail:
+        tail = tool.argument_stream_tail.translate(_SINGLE_LINE_TRANSLATION)
+        if stream_width is not None:
+            available = max(0, stream_width - text.cell_len - cell_len(separator + duration))
+            _, tail = split_text(tail, max(0, cell_len(tail) - available))
+        if tail.strip():
+            text.append(separator + tail, style=theme.text_lowlight)
+    text.append(duration, style=theme.text_lowlight)
+    if stream_width:
+        text.truncate(stream_width)
     text.append_text(prepared[1])
     return theme.highlight_text(text) if highlighted else text
-
-
-def _tool_argument_stream_window(value: str) -> str:
-    """Return the rightmost argument cells in a fixed-width sliding window."""
-
-    value = value.translate(_SINGLE_LINE_TRANSLATION)
-    used = 0
-    start = len(value)
-    for index in range(len(value) - 1, -1, -1):
-        width = get_character_cell_size(value[index])
-        if used + width > _TOOL_ARGUMENT_STREAM_WINDOW_CELLS:
-            break
-        used += width
-        start = index
-    return f"{value[start:]}{' ' * (_TOOL_ARGUMENT_STREAM_WINDOW_CELLS - used)}"
 
 
 def _tool_is_clickable(tool: RuntimeToolCallActivity, *, run_id: str | None) -> bool:

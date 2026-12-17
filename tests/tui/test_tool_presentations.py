@@ -17,7 +17,8 @@ from ouro.tui.terminal.presentation import present_tool
 from ouro.tui.terminal.theme import DEFAULT_TUI_THEME
 from ouro.tui.workspace.conversation.history import ConversationHistory
 from ouro.tui.workspace.conversation.history_models import TranscriptEntry
-from ouro.tui.workspace.conversation.tools import _tool_activity_text
+from ouro.tui.workspace.conversation.tools import ToolActivityRow, _tool_activity_text
+from tests.tui.helpers import resize_terminal
 
 
 def _tool(
@@ -310,15 +311,29 @@ def test_streaming_tool_fills_argument_window_without_execution_details() -> Non
     assert "\n" not in rendered
 
 
-def test_streaming_tool_window_keeps_the_latest_fixed_width_tail() -> None:
-    tool = replace(_tool("Write", status="streaming"), argument_stream_tail=f"discard-{'x' * 48}")
-    overflow_window = _tool_activity_text(
-        tool,
-        frame=0,
-        theme=DEFAULT_TUI_THEME,
-    ).plain
-    assert "discard" not in overflow_window
-    assert overflow_window.endswith("x" * 48)
+@pytest.mark.asyncio
+async def test_streaming_tool_keeps_latest_arguments_on_one_line_across_resizes() -> None:
+    tool = replace(
+        _tool("Write", status="streaming"),
+        argument_stream_tail="x" * 150 + "最新\r\n\t参数",
+    )
+    app = App[None]()
+    app.tui_theme = replace(DEFAULT_TUI_THEME, spinner_frames=("*",))
+    async with app.run_test() as pilot:
+        row = ToolActivityRow(tool, run_id=None)
+        row.styles.margin = (0, 2)
+        await app.mount(row)
+        for width in (120, 36, 100):
+            await resize_terminal(pilot, width, 8)
+            assert row.size.height == 1
+            line = row.render_line(0).text.rstrip()
+            assert "Write" in line
+            assert line.endswith("最新   参数")
+            assert cell_len(line) == row.size.width
+
+        await resize_terminal(pilot, 10, 8)
+        assert row.size.height == 1
+        assert row.render_line(0).text == "* Wri…"
 
 
 @pytest.mark.parametrize("tool_name", ["Read", "SpawnAgent"])
