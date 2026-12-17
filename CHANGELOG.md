@@ -9,6 +9,7 @@ Releases appear newest first. Commands, storage formats, and compatibility notes
 - Kept edits tied to the selected message when switching between sessions with similar histories.
 - Preserved original attachment names when exporting and importing sessions. Files with the same name remain separate.
 - Improved progress updates when child agents start or resume work. Retrying an interrupted task now delivers the result to the parent conversation more reliably.
+- Update the optional welcome themes to 0.5.0 to keep using Horizon, Quantum veil, and Matrix.
 
 ## 0.4.12 — 2026-12-10
 

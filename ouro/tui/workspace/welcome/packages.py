@@ -12,7 +12,7 @@ from packaging.version import InvalidVersion, Version
 
 from ouro.tui.workspace.welcome import ThemePackage
 
-THEME_PACKAGE_VERSION = "0.4.1"
+THEME_PACKAGE_VERSION = "0.5.0"
 INSTALL_HINT = "Install ouro-agent[themes] in the OURO environment and restart the TUI."
 
 
