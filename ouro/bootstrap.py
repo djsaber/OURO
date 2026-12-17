@@ -411,7 +411,12 @@ def build_engine(
             executor,
             files,
             policy.queued_inputs.consumption_mode,
-            Programs(MontyRuntime, program_directory),
+            Programs(
+                lambda: MontyRuntime(
+                    max_output_chars=settings.resolver.snapshot().tool_execution.max_output_chars
+                ),
+                program_directory,
+            ),
         )
         runs = RunEngine(events, host, pipeline, scheduler, budget)
         sessions = Sessions(

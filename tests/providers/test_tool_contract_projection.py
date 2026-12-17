@@ -102,8 +102,17 @@ async def test_protocols_send_and_persist_the_same_host_tool_contract(tmp_path, 
 
 
 @pytest.mark.parametrize("protocol", ["responses", "chat_completions", "messages"])
-async def test_program_only_delivers_the_selected_value_to_wire_compaction_and_archive(
-    tmp_path, protocol
+@pytest.mark.parametrize(
+    "tail,expected",
+    [
+        ('return {"value":row["structured"]["choice"]}', "PUBLIC_CHOICE"),
+        ('return {"rows": [{row["content"]}]}', "$.rows[0] has type set"),
+        ('open(row["content"])', "open() is unavailable at line 2"),
+        ('raise NameError(row["content"])', "NameError at line 2"),
+    ],
+)
+async def test_program_only_delivers_the_result_or_diagnostic_to_wire_compaction_and_archive(
+    tmp_path, protocol, tail, expected
 ):
     pytest.importorskip("pydantic_monty")
     from ouro.adapters.monty import MontyRuntime
@@ -114,9 +123,7 @@ async def test_program_only_delivers_the_selected_value_to_wire_compaction_and_a
 
     marked = "PRIVATE_CHILD_OBSERVATION"
     binding = "PRIVATE_ADMISSION_ID"
-    arguments = {
-        "code": 'row=call("lookup-1",{"-C":1})\nreturn {"value":row["structured"]["choice"]}'
-    }
+    arguments = {"code": 'row=call("lookup-1",{"-C":1})\n' + tail}
     first = {
         "responses": terminal([call(name="RunCode", arguments=json.dumps(arguments))])["response"],
         "chat_completions": {
@@ -207,17 +214,17 @@ async def test_program_only_delivers_the_selected_value_to_wire_compaction_and_a
             await h.sessions.enqueue(sid, QueuedInput({"text": "Run the query"}))
             done = await h.engine.serve_one()
             assert done.status == "completed", done.error
-            assert len(requests) == 2 and "PUBLIC_CHOICE" in str(requests[-1])
+            assert len(requests) == 2 and expected in str(requests[-1])
             assert "call-1" in str(requests[-1])
             assert all(len(r["tools"]) == 1 and "RunCode" in str(r["tools"]) for r in requests)
             assert "<evil>" not in str(requests)
             inspection = h.context.inspect(sid, content=True)
-            assert "PUBLIC_CHOICE" in str(inspection)
+            assert expected in str(inspection)
             h.context.needs_compaction = lambda _: True
             await h.sessions.enqueue(sid, QueuedInput({"text": "next"}))
             assert (await h.engine.serve_one()).status == "completed"
             [summary] = host.compactions
-            assert "PUBLIC_CHOICE" in str(summary)
+            assert expected in str(summary)
             assert not summary.tools and "<programmatic_tools>" not in summary.system_prompt
             data = manifest(store, sid)
             records = data["data"]["records"]
@@ -227,4 +234,4 @@ async def test_program_only_delivers_the_selected_value_to_wire_compaction_and_a
         with SQLiteStore(tmp_path / "restore") as restored:
             restored.query.import_session_bundle(bundle(data))
             history = restored.query.list_messages(sid).messages
-            assert marked not in str(history) and "PUBLIC_CHOICE" in str(history)
+            assert marked not in str(history) and expected in str(history)

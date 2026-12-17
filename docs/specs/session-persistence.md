@@ -62,7 +62,7 @@ The original order, binding and group boundaries are frozen. `next_index` is a l
 
 ### Program checkpoints
 
-An admitted program adds a private checkpoint with its parent ID, frozen bindings, execution contract, settled step, next mode activations and exchange usage. Each child gets its own batch. Settlement commits effects, progress and accounting without a message. An interrupted post-tool hook leaves the observation for audit and stops the program without replaying the callback. Recovery matches original arguments recursively with ordered arrays, unordered object keys and distinct booleans and numbers. An edited approval supplies the actual execution arguments. Prior steps consume no additional call or exchange budget.
+An admitted program adds a private checkpoint with its parent ID, frozen bindings, execution contract, settled step and next mode activations. Each child gets its own batch. Settlement commits effects and progress without a message. An interrupted post-tool hook leaves the observation for audit and stops the program without replaying the callback. Recovery matches original arguments recursively with ordered arrays, unordered object keys and distinct booleans and numbers. An edited approval supplies the actual execution arguments. Replay reuses prior results without dispatching the same calls again.
 
 A committed exclusive decision and any terminal warning survive the interval between closing the child batch and publishing its parent. Takeover or cancellation preserves the warning in the single parent receipt. After publication the default loop resumes from that receipt without loading child outcomes. A custom Driver still receives its own tool results on recovery.
 

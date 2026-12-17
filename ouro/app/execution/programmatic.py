@@ -1,8 +1,10 @@
 """Advance one admitted program. The interpreter never owns a tool or an approval."""
 
+import asyncio
 from collections.abc import Callable
 from contextlib import aclosing
 from dataclasses import dataclass, replace
+from datetime import datetime
 from typing import cast
 
 from ouro.app.context.programmatic import ProgramDirectory
@@ -14,10 +16,10 @@ from ouro.kernel.ports.tools import ProgramCompleted, ProgramRuntime, ToolReques
 from ouro.kernel.program import ProgramError
 from ouro.kernel.submission import Submission, interrupted_call, tool_receipt
 from ouro.kernel.tool import ToolBatchView, ToolCallRecord, ToolOutcomeRecord
-from ouro.kernel.values import JsonObject
+from ouro.kernel.values import JsonObject, now
 
 from .attempt import RunAttempt
-from .limits import RunLimits
+from .limits import BudgetExhausted, RunLimits
 from .settlement import Publication, Settlement
 from .tools import ToolBatchExecutor
 
@@ -33,6 +35,7 @@ class ProgramExecution:
         self,
         attempt: RunAttempt,
         plan: Submission,
+        submitted_at: datetime,
         tools: ToolBatchExecutor,
         limits: RunLimits,
         programs: Callable[[], ProgramRuntime],
@@ -41,6 +44,7 @@ class ProgramExecution:
     ) -> None:
         self.attempt = attempt
         self.plan = plan
+        self.submitted_at = submitted_at
         self.tools = tools
         self.limits = limits
         self.programs = programs
@@ -112,21 +116,28 @@ class ProgramExecution:
             prefix = ptc.settled_prefix(history, count)
         value = None
         step = 0
-        # Rebuild the logical total once from the bytes actually exchanged, including imports.
-        used = 0
+        # Pure computation may never yield another tool request. Enforce the run's own
+        # deadline inside the interpreter without interrupting a tool's commit.
+        run = self.attempt.run
+        deadline = None
+        if run.budget and run.budget.max_elapsed_seconds is not None:
+            remaining = run.budget.max_elapsed_seconds - (now() - run.created_at).total_seconds()
+            deadline = asyncio.get_running_loop().time() + remaining
         while True:
             self.attempt.check_cancelled()
+            timer = asyncio.timeout_at(deadline)
             try:
-                event = await (
-                    runtime.start(code, ptc.LIMITS) if value is None else runtime.resume(value)
-                )
-            except ProgramError as exc:
-                if exc.code == "step_limit" and step >= count and self.progress.decision:
-                    raise ptc.exclusive_violation() from exc
-                raise
-            except ConfigError:
+                async with timer:
+                    event = await (
+                        runtime.start(code, self.submitted_at, count + int(active is not None))
+                        if value is None
+                        else runtime.resume(value)
+                    )
+            except ProgramError, ConfigError:
                 raise
             except Exception as exc:
+                if timer.expired():
+                    raise BudgetExhausted("elapsed_time") from exc
                 raise ProgramError(
                     "runtime_error", f"Program execution failed ({type(exc).__name__})."
                 ) from exc
@@ -135,35 +146,27 @@ class ProgramExecution:
             if isinstance(event, ToolRequest):
                 if step > count and self.progress.decision:
                     raise ptc.exclusive_violation()
-                size = ptc.request_bytes(event)
+                ptc.validate_request(event)
             elif not isinstance(event, ProgramCompleted):
                 raise ProgramError("invalid_request", "Unexpected interpreter event.")
             if step <= count:
                 call, outcome = prefix[step - 1]
                 ptc.match_request(step, event, call)
                 value = self._project(call, outcome)
-                used = ptc.charge(used, size + len(ptc.encode(value)))
                 continue
             if active:
                 ptc.match_request(step, event, active.latest[0])
             if isinstance(event, ProgramCompleted):
                 return ptc.final_result(event.value, self.delivered)
-            if step > ptc.LIMITS.steps:
-                raise ProgramError("step_limit", f"Program exceeds {ptc.LIMITS.steps} steps.")
-            try:
-                ptc.charge(used, size)
-            except ProgramError as exc:
-                raise ProgramError(exc.code, f"Step {step} was not dispatched. {exc}") from exc
             self._check_limits()
             call = (
                 active.latest[0]
                 if active
                 else self.progress.new_step(event, self.attempt.snapshot.tools.get(event.name))
             )
-            committed = await self._step(call, active, answers, size, used)
+            committed = await self._step(call, active, answers)
             if committed is None:
                 return None
-            used = self.progress.exchange_bytes
             value = committed
             active = answers = None
 
@@ -185,8 +188,6 @@ class ProgramExecution:
         call: ToolCallRecord,
         active: ToolBatchView | None,
         answers: dict[str, JsonObject] | None,
-        size: int = 0,
-        used: int = 0,
     ) -> JsonObject | None:
         value = None
         progress = self.progress
@@ -200,9 +201,6 @@ class ProgramExecution:
                     actual, outcome, settlement.next_activations, interrupted=settlement.interrupted
                 )
                 value = self._project(actual, outcome)
-                progress = replace(
-                    progress, exchange_bytes=ptc.charge(used, size + len(ptc.encode(value)))
-                )
             except ProgramError as exc:
                 progress = replace(progress, stop=exc)
             facts = (self.attempt.run.checkpoint or {}) | {"program": progress.checkpoint()}

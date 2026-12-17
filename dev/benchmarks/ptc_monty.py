@@ -17,6 +17,7 @@ import statistics
 import subprocess
 import sys
 import tempfile
+from datetime import UTC, datetime
 from importlib.metadata import version
 from pathlib import Path
 from time import perf_counter
@@ -26,31 +27,17 @@ import pydantic_monty as monty
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-from ouro.adapters.monty import (  # noqa: E402
-    POLICY,
-    managed_session,
-    program_body,
-    worker_limits,
-    worker_path,
-)
-from ouro.kernel import program as ptc  # noqa: E402
+from ouro.adapters.monty import managed_session, program_body, worker_path  # noqa: E402
 
 WORKER = worker_path()
-STEPS = ptc.LIMITS.steps
-BYTES = {
-    "source": ptc.SOURCE_BYTES,
-    "step": ptc.STEP_BYTES,
-    "exchange": ptc.EXCHANGE_BYTES,
-    "final": ptc.FINAL_BYTES,
-}
-LIMITS = worker_limits(ptc.LIMITS)
-POOL = dict(binary_path=WORKER, min_processes=0, max_processes=1, request_timeout=2.0)
+SUBMITTED = datetime(2026, 1, 1, tzinfo=UTC)
+STEPS = 40
 REPLAY = """
 import json
 import re
 labels = sorted(json.loads('["z","b","a"]'))
 errors, refs, lengths = [], [], []
-for i in range(32):
+for i in range(STEPS):
     row = call("lookup-1", {"-C": i, "keys": labels, "prior": refs[-1:]})
     if row["is_error"]:
         errors.append(i)
@@ -61,7 +48,7 @@ for i in range(32):
 return {"value": {"errors": errors, "size": sum(lengths),
                   "tags": re.findall("[a-z]+", json.dumps(labels))},
         "resources": refs}
-"""
+""".replace("STEPS", str(STEPS))
 
 
 def elapsed(start):
@@ -74,14 +61,7 @@ def encode(value):
     ).encode()
 
 
-def check_size(kind, size):
-    if size > BYTES[kind]:
-        raise ValueError(f"{kind} exceeds {BYTES[kind]} bytes")
-    return size
-
-
 def fixture(body):
-    check_size("source", len(body.encode()))
     return program_body(body)[0]
 
 
@@ -110,7 +90,7 @@ async def example():
     names = ["a.md", "b.md", "c.md", "d.md", "e.md", "skip.md"]
     outputs = []
     for error in (False, True):
-        async with managed_session(LIMITS) as (session, _, advance):
+        async with managed_session(SUBMITTED) as (session, _, advance):
             step = await advance(session.feed_start(fixture(body)))
             assert request(step) == ["Glob", {"path": "docs/specs", "pattern": "*.md"}]
             step = await advance(step.resume({"return_value": result(error=error, matches=names)}))
@@ -132,14 +112,14 @@ async def example():
                     "failed": ["b.md"],
                     "incomplete": ["c.md", "d.md"],
                 }
-            assert step.output == {"value": expected}
+            assert step.output == expected
             outputs.append(step.output)
     return outputs
 
 
-async def classify(code, *, clock="wall"):
+async def classify(code):
     # Inspect the first suspension only. Never mount files, supply an OS callback or auto-resume.
-    async with managed_session(LIMITS, clock=clock) as (session, _, advance):
+    async with managed_session(SUBMITTED) as (session, _, advance):
         try:
             step = await advance(session.feed_start(code, print_callback=lambda *_: None))
         except monty.MontyRuntimeError as exc:
@@ -165,13 +145,7 @@ async def restrictions():
             "process": "import subprocess\nsubprocess.getoutput('echo fixture')",
             "host_object": "host",
             "other_function": "other()",
-            "clock": "import time\ntime.time()",
-            "monotonic": "import time\ntime.monotonic()",
-            "date": "from datetime import datetime\ndatetime.now()",
             "entropy": "import os\nos.urandom(1)",
-            "random": "import random\nrandom.random()",
-            "sleep": "import time\ntime.sleep(1)",
-            "async_sleep": "import asyncio\nawait asyncio.sleep(1)",
         }
         observations = {key: await classify(code) for key, code in checks.items()}
         for key, event in observations.items():
@@ -182,7 +156,8 @@ async def restrictions():
                 "AttributeError",
             }, (key, event)
         assert await classify("import time\ntime.process_time() == time.thread_time() == 0") == "ok"
-        assert await classify("print('discard this text')\nTrue") == "ok"
+        assert await classify("import datetime\ndatetime.date.today().year == 2026") == "ok"
+        assert await classify("import random\n0 <= random.random() < 1") == "ok"
         return observations
 
 
@@ -202,90 +177,6 @@ async def libraries():
     events = {name: await classify(f"import {name}\n{expr}") for name, expr in expressions.items()}
     assert events["json"] == events["re"] == "ok"
     return events
-
-
-async def limits():
-    measured = {}
-    for kind, body, expected in (
-        ("loop", "while True: pass", "TimeoutError"),
-        ("heap", "[0] * 10_000_000", "MemoryError"),
-        ("recursion", "def f(n): return f(n+1)\nf(0)", "RecursionError"),
-    ):
-        start = perf_counter()
-        outcome = await classify(body)
-        assert outcome == expected, (kind, outcome)
-        measured[kind] = [outcome, elapsed(start)]
-    async with managed_session(LIMITS) as (session, _, advance):
-        step = await advance(
-            session.feed_start(f"for i in range({STEPS + 1}): call('test', {{'i': i}})")
-        )
-        for i in range(STEPS):
-            assert request(step) == ["test", {"i": i}]
-            try:
-                step = await advance(step.resume({"return_value": {}}))
-            except monty.MontyRuntimeError as exc:
-                assert i == STEPS - 1 and "suspension limit" in str(exc)
-                measured["suspensions"] = str(exc)
-                break
-        else:
-            raise AssertionError("allowed an extra suspension")
-    try:
-        start = perf_counter()
-        outcome = await classify("while True: pass", clock="cpu")
-        assert outcome == "TimeoutError"
-        measured["cpu"] = [outcome, elapsed(start)]
-    except monty.MontyConfigurationError as exc:
-        if sys.platform == "linux" or "CPU execution clock" not in str(exc):
-            raise
-        measured["cpu"] = str(exc)
-    async with managed_session(LIMITS) as (session, _, advance):
-        step = await advance(session.feed_start("call('wait', {})"))
-        assert request(step) == ["wait", {}]
-        await asyncio.sleep(1.1)
-        assert (await advance(step.resume({"return_value": 42}))).output == 42
-        measured["paused_secs"] = 1.1
-    # Isolate the feed clock by tightening it below the turn limit.
-    async with managed_session(LIMITS | {"max_feed_duration_secs": 0.05}) as (session, _, advance):
-        step = await advance(session.feed_start("call('next', {})\nwhile True: pass"))
-        assert request(step) == ["next", {}]
-        try:
-            await advance(step.resume({"return_value": 1}))
-        except monty.MontyRuntimeError as exc:
-            assert isinstance(exc.exception(), TimeoutError) and "feed time limit" in str(exc)
-            measured["feed"] = str(exc)
-        else:
-            raise AssertionError("feed time limit not enforced")
-    return measured
-
-
-async def byte_limits():
-    # Exercise exact UTF-8 boundaries through the real protocol, with all bytes in structured.
-    for name, limit in BYTES.items():
-        try:
-            check_size(name, limit + 1)
-        except ValueError:
-            continue
-        raise AssertionError(f"oversize {name} accepted")
-    chars, extra = divmod(BYTES["final"] - len(encode({"value": ""})), len("界".encode()))
-    prefix = (
-        'for i in range(8):\n    call("edge", {})\n'
-        f'return {{"value":"界" * {chars} + "x" * {extra}}}\n#'
-    )
-    source = prefix + "x" * (BYTES["source"] - len(prefix.encode()))
-    async with managed_session(LIMITS) as (session, _, advance):
-        step = await advance(session.feed_start(fixture(source)))
-        total = 0
-        for _ in range(8):
-            call = request(step)
-            assert call == ["edge", {}]
-            size = BYTES["step"] - len(encode(call)) - len(encode(result(data="")))
-            row = result(data="x" * size)
-            delta = check_size("step", len(encode(call)) + len(encode(row)))
-            total = check_size("exchange", total + delta)
-            step = await advance(step.resume({"return_value": row}))
-        assert total == BYTES["exchange"]
-        assert check_size("final", len(encode(step.output))) == BYTES["final"]
-    return BYTES
 
 
 async def observe_exit(worker):
@@ -315,13 +206,9 @@ async def wait_for_cpu(workers):
                 return ticks
 
 
-# Distinguish cancellation from the sandbox's own timeout.
-CANCEL_LIMITS = LIMITS | {"max_turn_duration_secs": 1.5, "max_feed_duration_secs": 1.5}
-
-
 async def native_cancel():
-    async with monty.AsyncMonty(**POOL) as pool:
-        async with pool.checkout(os_policy=POLICY, limits=CANCEL_LIMITS) as session:
+    async with monty.AsyncMonty(binary_path=WORKER, min_processes=0, max_processes=1) as pool:
+        async with pool.checkout(limits={"max_feed_duration_secs": 1.5}) as session:
             step = await session.feed_start("call('ready', {})\nwhile True: pass")
             assert request(step) == ["ready", {}]
             worker = psutil.Process(session.worker_pid)
@@ -344,7 +231,7 @@ async def native_cancel():
 PHASES = ("startup", "feed", "resume", "suspended")
 
 
-async def run_fixture(phase, ready, proceed, limits):
+async def run_fixture(phase, ready, proceed):
     async def opening(worker):
         if phase == "startup":
             # Local checkout spawns synchronously. Pause at handoff, before the first Configure.
@@ -352,7 +239,7 @@ async def run_fixture(phase, ready, proceed, limits):
             async with asyncio.timeout(4):
                 await proceed.wait()
 
-    async with managed_session(limits, opening) as (session, worker, advance):
+    async with managed_session(SUBMITTED, opening) as (session, worker, advance):
         if phase == "startup":
             raise AssertionError("startup cancellation reached the program")
         if phase == "feed":
@@ -373,14 +260,14 @@ async def run_fixture(phase, ready, proceed, limits):
         raise AssertionError("computation did not cancel")
 
 
-async def cancel_group(phases, limits):
+async def cancel_group(phases):
     loop = asyncio.get_running_loop()
     concurrent = "survivor" in phases
     ready = {phase: loop.create_future() for phase in phases}
     proceed = {phase: asyncio.Event() for phase in phases}
     async with asyncio.timeout(8), asyncio.TaskGroup() as group:
         tasks = {
-            phase: group.create_task(run_fixture(phase, ready[phase], proceed[phase], limits))
+            phase: group.create_task(run_fixture(phase, ready[phase], proceed[phase]))
             for phase in phases
         }
         await asyncio.gather(*ready.values())
@@ -415,15 +302,14 @@ async def cancellation(case):
     if case == "native":
         return await native_cancel()
     if case in PHASES:
-        return await cancel_group((case,), CANCEL_LIMITS)
+        return await cancel_group((case,))
     # A separate owner must retain its own child and its exact exit status.
     with subprocess.Popen(
         [sys.executable, "-I", "-c", "import sys; sys.stdin.read(1); sys.exit(37)"],
         stdin=subprocess.PIPE,
     ) as other:
         try:
-            limits = LIMITS if case == "stress" else CANCEL_LIMITS
-            row = await cancel_group((*PHASES, "survivor"), limits)
+            row = await cancel_group((*PHASES, "survivor"))
             assert other.poll() is None
         finally:
             other.stdin.close()
@@ -460,7 +346,7 @@ async def replay(session, case, stop_at, advance):
         trace.append(call)
         if i + 1 == stop_at:
             return trace, None, total
-        payload = "x" * (252 * 1024 if case == "large" and i < 8 else 1)
+        payload = "x" * (320 * 1024 if case == "large" and i < 8 else 1)
         error = i % 7 == 3
         media = [f"{i + 1}/1"] if i in (1, 8, 21) else []
         row = result(error=error, refs=media, data=payload)
@@ -469,8 +355,7 @@ async def replay(session, case, stop_at, advance):
         else:
             refs.extend(media)
             size += len(payload)
-        delta = check_size("step", len(encode(call)) + len(encode(row)))
-        total = check_size("exchange", total + delta)
+        total += len(encode(call)) + len(encode(row))
         step = await advance(step.resume({"return_value": row}))
     assert step.output == {
         "value": {"errors": errors, "size": size, "tags": ["a", "b", "z"]},
@@ -485,7 +370,7 @@ async def measure(case):
     stops = [STEPS, STEPS, STEPS, None] if case == "waits" else [None]
     for stop_at in stops:
         start = perf_counter()
-        async with managed_session(LIMITS) as (session, worker, advance):
+        async with managed_session(SUBMITTED) as (session, worker, advance):
             trace, output, total = await replay(session, case, stop_at, advance)
             durations.append(elapsed(start))
             if sys.platform != "darwin":
@@ -603,8 +488,6 @@ async def check_runtime(report):
     report["example"] = await example()
     report["libraries"] = await libraries()
     report["os_requests"] = await restrictions()
-    report["interrupts"] = await limits()
-    report["byte_limits"] = await byte_limits()
 
 
 def qualify(args, report):
@@ -626,10 +509,7 @@ def qualify(args, report):
     report.update(
         packages=packages,
         seeds=list(range(args.samples)),
-        limits=LIMITS,
-        cancel_control_limits=CANCEL_LIMITS,
-        request_timeout=POOL["request_timeout"],
-        os_policy=POLICY,
+        submitted_at=SUBMITTED.isoformat(),
     )
     asyncio.run(check_runtime(report))
     for case in CASES:

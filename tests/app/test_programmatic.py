@@ -11,7 +11,7 @@ from ouro.kernel.errors import ConflictError
 from ouro.kernel.message import MessageRecord
 from ouro.kernel.ports.extensions import HookRegistration, SessionModeSpec
 from ouro.kernel.ports.tools import ProgramCompleted, ToolRequest, ToolWait
-from ouro.kernel.program import LIMITS, program_checkpoint
+from ouro.kernel.program import program_checkpoint
 from ouro.kernel.run import RunRecord
 from ouro.kernel.submission import Submission, model_calls
 from ouro.kernel.tool import ToolDefinition, ToolOutcomeRecord
@@ -25,8 +25,8 @@ class Program:
         self.starts = self.closes = 0
         self.inputs = []
 
-    async def start(self, code, limits):
-        assert code == "fixed program" and limits == LIMITS
+    async def start(self, code, submitted_at, replay_steps):
+        assert code == "fixed program"
         self.starts += 1
         self.inputs = []
         return self.events[0]
@@ -325,7 +325,7 @@ async def test_cancellation_closes_only_the_parent_and_releases_scope(home, at):
             return ToolWait("waiting_user", {"question": "continue?"})
 
     class Compute(Program):
-        async def start(self, code, limits):
+        async def start(self, code, submitted_at, replay_steps):
             self.starts += 1
             entered.set()
             await asyncio.Future()
@@ -357,14 +357,10 @@ async def test_cancellation_closes_only_the_parent_and_releases_scope(home, at):
 @pytest.mark.parametrize(
     "bad",
     [
-        ProgramCompleted(None),
         ProgramCompleted({"value": float("inf")}),
-        ProgramCompleted({"value": None, "extra": 0}),
         ProgramCompleted({"value": {1: "integer key"}}),
-        ProgramCompleted({"value": "文" * 22000}),
         ProgramCompleted({"value": True, "resources": ["2/1"]}),
         ToolRequest("Read", {"bad": {1, 2}}),
-        ToolRequest("Read", {"x": "文" * 90000}),
         ToolRequest("RunCode", {}),
         object(),
     ],
@@ -379,26 +375,22 @@ async def test_untrusted_program_events_fail_closed(home, bad):
         assert not h.runtime.invocations and not history.outcomes and program.closes == 1
 
 
-@pytest.mark.parametrize(
-    ("size", "calls", "code"),
-    [(256 * 1024, 1, "step_limit"), (252 * 1024, 9, "exchange_limit"), (1, 32, "step_limit")],
-)
-async def test_exchange_includes_structured_and_stops_before_further_calls(home, size, calls, code):
+async def test_large_structured_results_reach_the_program_without_entering_the_prompt(home):
     class Large(Runtime):
         async def invoke(self, session, call, *, answer):
             return ToolOutcomeRecord(
-                *call.key, {"content": "ok", "structured": {"data": "x" * size}}
+                *call.key, {"content": "ok", "structured": {"data": "x" * 300000}}
             )
 
-    program = Program(*([READ] * 33), DONE)
+    program = Program(*([READ] * 9), DONE)
     with home(Script(reply()), Large()) as h:
         ids = admit(h, program)
         end = await h.engine.resume(*ids)
-        assert end.status == "completed", end.error
         parent, history = receipt(h, ids)
-        assert parent["result"]["structured"]["error_code"] == code
-        assert history.started_count == end.checkpoint["tool_count"] == calls
-        assert len(program.inputs) == (calls - 1 if size > 1 else calls)
+        assert not parent["is_error"]
+        assert history.started_count == end.checkpoint["tool_count"] == 9
+        assert [len(row["structured"]["data"]) for row in program.inputs] == [300000] * 9
+        assert "x" * 100 not in str(h.host.provider.requests)
 
 
 @pytest.mark.parametrize("forged", [None, "res_unknown", "file:///bad", "/etc/file", "1/3", "3/1"])
@@ -518,7 +510,7 @@ async def test_only_the_current_wait_can_continue_and_reapproval_keeps_the_answe
 @pytest.mark.parametrize("failure", ["start", "resume"])
 async def test_interpreter_fault_closes_scope_and_does_not_leak_error_details(home, failure):
     class Broken(Program):
-        async def start(self, code, limits):
+        async def start(self, code, submitted_at, replay_steps):
             if failure == "start":
                 raise TimeoutError("private")
             return READ

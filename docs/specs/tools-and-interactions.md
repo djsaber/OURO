@@ -10,24 +10,21 @@ With PTC enabled, `AskUser`, `ViewImage`, `TodoList` and `SpawnAgent` default to
 
 The default loop offers a single `RunCode` entry when the filtered program directory is nonempty. A visible name collision blocks the request. Sending another call alongside this exclusive entry rejects the whole response before any tool starts.
 
-The model supplies a Python function body as the only argument, `code`. Each execution uses its own managed Monty 1.7.0 process. Multiline literals keep their original whitespace. Monty supports branches, loops, early returns, local functions, lambdas, iterators, containers and a subset of Python libraries including `json`, `math` and `re`. Use deterministic iteration and exchange JSON values. Only `call(name, arguments)` can request an external operation. The host refuses OS requests, name lookups and other external functions. Printing produces no model output. Cancellation interrupts the owned worker and waits for protocol completion and process cleanup.
+The sole argument, `code`, is Python running in its own Monty 1.7.0 worker. Call tools sequentially with `call("Read", {"path": "file.txt"})`, `call("Read", path="file.txt")` or `call("GetGoal")`. Use the object form for arbitrary keys. Tool access follows the current directory, permissions and approvals. The worker has no direct access to host files, processes, network or environment.
 
-| Limit | Maximum |
-|---|---|
-| UTF-8 function body | 16 KiB |
-| Sequential calls | 32 |
-| Name, arguments and full result projection including structured data and reference metadata | 256 KiB per step, 2 MiB per program |
-| Final JSON | 64 KiB |
-| Distinct selected resources | 16, totaling at most 20 MiB |
-| Interpreter heap and recursion | 16 MiB and 64 levels |
-| Execution wall time | 250 ms per segment, 1 s per execution or reconstruction |
-| Worker request timeout and sleep allowance | 2 s and zero |
+Use deterministic iteration. The clock is frozen at the assistant message timestamp, which also seeds the program's pseudorandom generator. On recovery the host rebuilds the program using those same inputs. It reuses recorded tool results and skips sleeps in the replayed prefix. Cancellation interrupts the worker and waits for cleanup.
+
+PTC adds no quotas to the source, steps, exchanges, return value or resources. Monty defaults apply, including its recursion, suspension and per-sleep limits. Individual tool limits and model context budgets still apply. A configured `run_budget.max_elapsed_seconds` pauses the run even during pure computation. Without it, a nonterminating computation requires cancellation. OURO sets no separate heap limit on the worker.
 
 The original tool applies its own output limits first. A settled `completed` step yields JSON with `content`, `structured`, `is_error`, `resources` and `output_truncated`. A program can aggregate errors and return success. Host rejection, broken contracts, implementation faults, unknown effects, interrupted settlement and cancellation stop execution without a value for the step.
 
-Return `{"value": ...}` with optional `"resources": ["2/1"]`. The example selects the first resource from step two. The host checks delivery and ownership in the same session, run and outcome. It reuses existing resources in first-selection order. Paths, URIs and database IDs cannot select resources. The parent receipt contains the JSON value as text and any selected media. Invalid or oversized output produces a bounded failure receipt.
+Return a finite JSON value directly or use a final expression. Returned tuples become JSON arrays, including nested tuples from `list(itertools.combinations(items, 2))`. Use string keys for objects and lists for arrays in `call()` arguments. If the result is `None`, printed text becomes the result when available, subject to the configured tool text limit. With no output the result is JSON `null`.
 
-After an exclusive step the program may consume the result and return. Any further call stops before dispatch and requires a new decision. Every subsequent parent failure or abort reports the committed step and business outcome, even if the result exceeded the exchange limit. A bounded decision summary can carry a user's choice or feedback. Existing changes remain committed.
+When a host operation is unavailable, the diagnostic names the operation and its line in the submitted program. For incompatible data, the diagnostic identifies the argument or return value and points to the offending field, such as `$.rows[0]` for a set that needs conversion to a list.
+
+The exact object `{"value": data}` still delivers just `data`. Use `{"value": data, "resources": ["2/1"]}` to select the first resource from step two. The host checks delivery and ownership in the same session, run and outcome. It reuses existing resources in first-selection order. Paths, URIs and database IDs cannot select resources. The parent receipt contains the JSON value as text and any selected media.
+
+After an exclusive step the program may consume the result and return. Any further call stops before dispatch and requires a new decision. Every subsequent parent failure or abort reports the committed step and business outcome. A bounded decision summary can carry a user's choice or feedback. Existing changes remain committed.
 
 ### Program example
 
@@ -36,7 +33,7 @@ This `RunCode` body searches the first 30 lines of up to five files. It reports 
 ```python
 listing = call("Glob", {"path": "docs/specs", "pattern": "*.md"})
 if listing["is_error"]:
-    return {"value": {"status": "listing_failed", "hits": []}}
+    return {"status": "listing_failed", "hits": []}
 
 names = listing["structured"]["matches"][:5]
 hits, failed, incomplete = [], [], []
@@ -52,8 +49,8 @@ for name in names:
             or (next_line is not None and next_line <= 30)):
         incomplete.append(name)
 
-return {"value": {"checked": len(names) - len(failed), "hits": hits,
-                  "failed": failed, "incomplete": incomplete}}
+return {"checked": len(names) - len(failed), "hits": hits,
+        "failed": failed, "incomplete": incomplete}
 ```
 
 ## Permissions

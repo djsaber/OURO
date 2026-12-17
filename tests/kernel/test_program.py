@@ -1,19 +1,17 @@
+import json
+
 import pytest
 
 from ouro.kernel.message import ResourceRef
+from ouro.kernel.ports.tools import ToolRequest
 from ouro.kernel.program import (
-    EXCHANGE_BYTES,
-    FINAL_BYTES,
-    LIMITS,
-    MEDIA_BYTES,
-    STEP_BYTES,
     ProgramError,
-    charge,
     committed_decision,
     final_result,
     program_source,
     project,
     settled_prefix,
+    validate_request,
 )
 from ouro.kernel.tool import (
     ToolBatchView,
@@ -79,28 +77,56 @@ def test_exclusive_diagnostic_never_falls_back_to_raw_output():
     assert "secret" not in text and "committed with success" in text
 
 
-def test_utf8_limits_accept_exact_capacity_only():
-    assert LIMITS.steps == 32 and EXCHANGE_BYTES == 8 * STEP_BYTES
-    code = "文" * 5461 + "x"
+def test_source_is_nonempty_utf8():
+    def source(code):
+        return program_source(ToolCallRecord("b", "c", 0, "RunCode", {"code": code}))
 
-    def source(s):
-        return program_source(ToolCallRecord("b", "c", 0, "RunCode", {"code": s}))
-
-    assert source(code) == code
-    assert charge(EXCHANGE_BYTES - STEP_BYTES, STEP_BYTES) == EXCHANGE_BYTES
-    text = "x" * (FINAL_BYTES - len('{"value":""}'))
-    assert final_result({"value": text}, {})["content"] == '"' + text + '"'
-    for call in (
-        lambda: source(code + "x"),
-        lambda: charge(0, STEP_BYTES + 1),
-        lambda: charge(EXCHANGE_BYTES, 1),
-        lambda: final_result({"value": text + "x"}, {}),
-    ):
+    text = "# " + "x" * 50000 + "\n42"
+    assert source(text) == text
+    for invalid in ("  ", "\ud800", None):
         with pytest.raises(ProgramError):
-            call()
+            source(invalid)
 
 
-def test_files_and_media_must_be_owned_and_fit_the_distinct_delivery_budget():
+def test_nested_tuple_results_are_json_arrays_even_inside_the_resource_envelope():
+    rows = ({"pair": (1, None)}, [("abc", False)])
+    for result in (rows, {"value": rows}, {"value": rows, "resources": []}):
+        assert json.loads(final_result(result, {})["content"]) == [
+            {"pair": [1, None]},
+            [["abc", False]],
+        ]
+
+
+@pytest.mark.parametrize(
+    "bad,details",
+    [
+        ({"private"}, ("set", "list")),
+        (float("nan"), ("finite",)),
+        (float("inf"), ("finite",)),
+        ({1: "private", "1": 2}, ("int", "string keys")),
+        (b"private", ("bytes",)),
+    ],
+)
+def test_invalid_result_locates_the_field_without_echoing_the_value(bad, details):
+    with pytest.raises(ProgramError) as error:
+        final_result({"value": {"rows": (0, {"a.b": bad})}}, {})
+    assert error.value.code == "invalid_json"
+    text = str(error.value)
+    assert '$.rows[1]["a.b"]' in text and "private" not in text
+    assert all(part in text for part in details)
+
+
+def test_arguments_must_be_json_before_dispatch_and_replay():
+    with pytest.raises(ProgramError, match=r"call\(\) at \$\.arguments\.rows\[0\].*tuple.*list"):
+        validate_request(ToolRequest("lookup", {"rows": [(1, 2)]}))
+    validate_request(ToolRequest("lookup", {"rows": [[1, 2]]}))
+    with pytest.raises(ProgramError, match="UTF-8"):
+        validate_request(ToolRequest("\ud800", {}))
+    with pytest.raises(ProgramError, match="UTF-8"):
+        final_result(("\ud800",), {})
+
+
+def test_files_and_media_must_be_owned_and_are_deduplicated_in_order():
     refs = {str(i): ResourceRef(str(i), 1, "private", "text/plain") for i in range(1, 18)}
     outcome = ToolOutcomeRecord("b", "c", 1, {"resource_refs": list(refs)})
     with pytest.raises(ProgramError):
@@ -112,9 +138,6 @@ def test_files_and_media_must_be_owned_and_fit_the_distinct_delivery_budget():
         "content": "0",
         "resource_refs": ["3", "1"],
     }
-    with pytest.raises(ProgramError):
-        final_result({"value": 0, "resources": list(delivered)}, delivered)
-    refs["1"] = ResourceRef("1", MEDIA_BYTES + 1, "large", "audio/wav")
-    project(2, outcome, refs, delivered)
-    with pytest.raises(ProgramError):
-        final_result({"value": 0, "resources": ["2/1"]}, delivered)
+    assert final_result({"value": 0, "resources": list(delivered)}, delivered)[
+        "resource_refs"
+    ] == list(refs)

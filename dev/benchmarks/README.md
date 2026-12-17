@@ -10,9 +10,9 @@ The [Monty probe](ptc_monty.py) runs a file search with simulated tool results i
 uv run --no-project --no-build --python 3.14 dev/benchmarks/ptc_monty.py --samples 8 --output ../ptc-monty.json
 ```
 
-The probe checks the managed lifecycle at startup, during initial and resumed computation, and at suspension. It repeats 256 groups of five concurrent sessions under the production limits. Every cancelled worker must be gone when cancellation returns, within one second. The surviving session and an unrelated child must retain their results. Windows measurements include thread and handle counts after 11 and 32 seconds of idle time.
+The probe checks the managed lifecycle at startup, during initial and resumed computation, and at suspension. It repeats 256 groups of five concurrent sessions using the production adapter. Every cancelled worker must be gone when cancellation returns, within one second. The surviving session and an unrelated child must retain their results. Windows measurements include thread and handle counts after 11 and 32 seconds of idle time.
 
-The probe uses the [program limits](../../ouro/kernel/program.py) and shares source handling, limit mapping, worker discovery and cancellation with the [production adapter](../../ouro/adapters/monty.py). The native cancellation control runs separately. Its timing and `native_cleanup_ok` stay in the report for comparison. The [workflow](../../.github/workflows/ptc-phase0.yml) verifies all four targets and compares their cold replay traces and outputs. Running the probe leaves PTC disabled.
+The probe shares source handling, replay policy, worker discovery and cancellation with the [production adapter](../../ouro/adapters/monty.py). The native cancellation control runs separately. Its timing and `native_cleanup_ok` stay in the report for comparison. The [workflow](../../.github/workflows/ptc-phase0.yml) verifies all four targets and compares their cold replay traces and outputs. Running the probe leaves PTC disabled.
 
 ## Engine and storage
 

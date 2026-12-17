@@ -343,7 +343,7 @@ async def test_program_bundle_rebuilds_only_valid_pending_steps(tmp_path):
         waiting = current(h, ids)
         data = manifest(store, ids[0])
     with SQLiteStore(tmp_path / "good") as store:
-        # Older projections may have charged different bytes. Replay enforces the current limit.
+        # Older checkpoints include exchange accounting. Only the recorded calls matter.
         row = data["data"]["records"]["runs"][0]
         facts = json.loads(row["checkpoint_json"])
         facts["program"]["exchange_bytes"] = 2 * 1024**2
@@ -361,7 +361,6 @@ async def test_program_bundle_rebuilds_only_valid_pending_steps(tmp_path):
         for corruption in (
             "parent_call_id",
             "settled_step",
-            "exchange_bytes",
             "step",
             "exclusive",
             "bindings",
@@ -392,7 +391,6 @@ async def test_program_bundle_rebuilds_only_valid_pending_steps(tmp_path):
                 facts["program"][corruption] = {
                     "parent_call_id": "wrong",
                     "settled_step": 0,
-                    "exchange_bytes": 0,
                     "bindings": {},
                 }[corruption]
                 row["checkpoint_json"] = json.dumps(facts)

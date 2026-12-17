@@ -5,25 +5,21 @@ import os
 import signal
 import subprocess
 import sys
+import tokenize
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
+from datetime import datetime
 from functools import lru_cache
 from importlib import import_module
 from importlib.metadata import distribution, version
+from io import StringIO
 from pathlib import Path
 from typing import Any
 
 from ouro.kernel.errors import ConfigError
-from ouro.kernel.ports.tools import ProgramCompleted, ProgramLimits, ToolRequest
+from ouro.kernel.ports.tools import ProgramCompleted, ToolRequest
 from ouro.kernel.program import ProgramError
 from ouro.kernel.values import JsonObject
-
-POLICY = {
-    "datetime": "call_host",
-    "random_start": "call_host",
-    "sleep": "call_host",
-    "process_time": "zero",
-}
 
 
 def worker_path() -> Path:
@@ -99,11 +95,8 @@ async def finish_operation(
 
 @asynccontextmanager
 async def managed_session(
-    limits: dict[str, Any],
+    submitted_at: datetime,
     on_open: Callable[[Any], Awaitable[None]] | None = None,
-    *,
-    clock: str = "wall",
-    timeout: float = 2.0,
 ) -> AsyncIterator[tuple[Any, Any, Callable[[Awaitable[Any]], Awaitable[Any]]]]:
     monty = import_module("pydantic_monty")
     psutil = import_module("psutil")
@@ -115,11 +108,11 @@ async def managed_session(
                 binary_path=worker_path(),
                 min_processes=0,
                 max_processes=1,
-                request_timeout=timeout,
-                execution_clock=clock,
             )
         )
-        session = await stack.enter_async_context(pool.checkout(os_policy=POLICY, limits=limits))
+        # Both inputs must be identical when rebuilding the original tool requests.
+        policy = {"datetime": submitted_at, "random_start": {"seed": submitted_at.isoformat()}}
+        session = await stack.enter_async_context(pool.checkout(os_policy=policy))
         pid = session.worker_pid
         if type(pid) is not int or pid <= 0 or pid == os.getpid():
             raise ConfigError("PTC requires a dedicated Monty worker")
@@ -153,37 +146,46 @@ async def managed_session(
         await finish_operation(stack.aclose())
 
 
-def worker_limits(limits: ProgramLimits) -> dict[str, int | float]:
-    return {
-        "max_memory": limits.heap_bytes,
-        "max_recursion_depth": limits.call_depth,
-        "max_feed_duration_secs": limits.execution_ms / 1000,
-        "max_turn_duration_secs": limits.segment_ms / 1000,
-        "max_suspensions": limits.steps,
-        "max_total_sleep_secs": 0,
-    }
-
-
 def program_body(code: str) -> tuple[str, int]:
-    # Monty accepts top-level returns. Preserve every byte of multiline literals.
-    # An indented body needs a suite. Discard any bare final expression.
     first = next((s for s in code.splitlines() if s.strip() and not s.lstrip().startswith("#")), "")
-    prefix = "if True:\n" if first[:1].isspace() else ""
-    return prefix + code + "\nNone", int(bool(prefix))
+    indent = first[: len(first) - len(first.lstrip())]
+    if not indent:
+        return code, 0
+    # Monty only returns a bare final expression at module level. Dedent code
+    # lines, leaving the contents of multiline string tokens untouched.
+    lines = code.split("\n")
+    start = True
+    with suppress(tokenize.TokenError, SyntaxError):  # Let Monty report syntax errors.
+        for token in tokenize.generate_tokens(StringIO(code).readline):
+            row = token.start[0] - 1
+            if start and row < len(lines):
+                lines[row] = lines[row].removeprefix(indent)
+            start = token.type in (tokenize.NEWLINE, tokenize.NL)
+    return "\n".join(lines), len(indent)
 
 
 class MontyRuntime:
-    def __init__(self) -> None:
+    def __init__(self, *, max_output_chars: int | None = None) -> None:
         require_runtime()
         self._monty = import_module("pydantic_monty")
         self._stack = AsyncExitStack()
         self._pending: Any = None
+        self._output = StringIO()
+        self._max_output_chars = max_output_chars
         self._advance: Callable[[Awaitable[Any]], Awaitable[Any]]
 
-    async def start(self, code: str, limits: ProgramLimits) -> ToolRequest | ProgramCompleted:
+    def _print(self, stream: str, text: str) -> None:
+        if self._max_output_chars is not None:
+            # Retain one extra character to detect truncation across print callbacks.
+            text = text[: self._max_output_chars + 1 - self._output.tell()]
+        self._output.write(text)
+
+    async def start(
+        self, code: str, submitted_at: datetime, replay_steps: int = 0
+    ) -> ToolRequest | ProgramCompleted:
         try:
             session, _, self._advance = await self._stack.enter_async_context(
-                managed_session(worker_limits(limits))
+                managed_session(submitted_at)
             )
         except ConfigError:
             raise
@@ -191,44 +193,116 @@ class MontyRuntime:
             raise ConfigError(
                 f"Cannot start the managed Monty worker ({type(exc).__name__})."
             ) from exc
-        body, self._offset = program_body(code)
-        self._steps = limits.steps
-        return await self._event(session.feed_start(body, print_callback=lambda *_: None))
+        self._body, self._indent = program_body(code)
+        self._replay_steps = replay_steps
+        return await self._event(session.feed_start(self._body, print_callback=self._print))
 
     async def resume(self, result: JsonObject) -> ToolRequest | ProgramCompleted:
         return await self._event(self._pending.resume({"return_value": result}))
+
+    def _line(self, event: Any) -> int:
+        # Monty's offsets count UTF-8 bytes.
+        return 1 + self._body.encode().count(b"\n", 0, event.position.start)
+
+    def _denied(self, event: Any) -> ProgramError:
+        operation = f"{event.function_name}()"
+        match event.function_name:
+            case "__import__":
+                hint = "Use a regular import statement, e.g. import re."
+            case "open" | "Path.read_text" | "Path.write_text":
+                hint = "Use call() with Read or Write if available."
+            case "Path.iterdir":
+                operation = "Directory listing with os.listdir() or Path.iterdir()"
+                hint = "Use call() with Glob if available."
+            case _:
+                hint = "Use call() with an available tool for external operations."
+        return ProgramError(
+            "sandbox_denied", f"{operation} is unavailable at line {self._line(event)}. {hint}"
+        )
+
+    def _runtime_error(self, exc: Any) -> ProgramError:
+        error = exc.exception()
+        message = type(error).__name__
+        if frames := exc.traceback():
+            frame = frames[-1]
+            message += f" at line {frame.line}, column {frame.column + self._indent}"
+            # A program can raise any exception with a child tool's output as its message.
+            # Show parser diagnostics and identify names from submitted code only.
+            source = (frame.source_line or "")[frame.column - 1 : frame.end_column - 1]
+            if isinstance(error, SyntaxError) and frame.function_name is None:
+                message += f". {exc.display('msg')}"
+            elif isinstance(error, NameError) and source.isidentifier():
+                message += f". {source!r} is not defined"
+            elif isinstance(error, ImportError) and source.startswith(("import ", "from ")):
+                message += f". {exc.display('msg')}"
+            elif isinstance(error, KeyError):
+                message += ". Check the key or use dict.get() for optional fields"
+        return ProgramError("runtime_error", message + ".")
 
     async def _event(self, operation: Awaitable[Any]) -> ToolRequest | ProgramCompleted:
         monty = self._monty
         try:
             event = await self._advance(operation)
+            while not isinstance(event, monty.MontyComplete):
+                if isinstance(event, monty.AsyncNameLookupSnapshot):
+                    # Let Python handle undefined names and unavailable imports in try/except.
+                    event = await self._advance(event.resume())
+                elif not isinstance(event, monty.AsyncFunctionSnapshot):
+                    raise ProgramError(
+                        "sandbox_denied",
+                        f"Cannot await an external future at line {self._line(event)}.",
+                    )
+                elif event.is_os_function and event.function_name == "import":
+                    event = await self._advance(event.resume_not_handled())
+                elif event.is_os_function and event.function_name in (
+                    "system.sleep",
+                    "system.async_sleep",
+                ):
+                    if not self._replay_steps:
+                        await asyncio.sleep(event.args[0])
+                    event = await self._advance(event.resume({"return_value": None}))
+                elif (
+                    not event.is_os_function
+                    and event.function_name == "call"
+                    and event.object_id is None
+                ):
+                    return self._suspend(event)
+                else:
+                    raise self._denied(event)
         except monty.MontyConfigurationError as exc:
             raise ConfigError("Monty rejected the worker configuration.") from exc
         except (monty.MontySyntaxError, monty.MontyRuntimeError) as exc:
-            frames = exc.traceback()
-            location = f" at line {max(1, frames[-1].line - self._offset)}" if frames else ""
-            if isinstance(exc.exception(), RuntimeError) and exc.display("msg").startswith(
-                "suspension limit "
-            ):
-                raise ProgramError(
-                    "step_limit", f"Program exceeds {self._steps} steps{location}."
-                ) from None
+            raise self._runtime_error(exc) from None
+        output = event.output
+        if output is None and self._output.tell():
+            output = self._output.getvalue()
+            limit = self._max_output_chars
+            if limit is not None and len(output) > limit:
+                marker = "\n...[tool output truncated]"[:limit]
+                output = output[: limit - len(marker)] + marker
+        return ProgramCompleted(output)
+
+    def _suspend(self, event: Any) -> ToolRequest:
+        args, kwargs = event.args, event.kwargs
+        # A positional tool name leaves "name" available as a tool argument.
+        if not args and "name" in kwargs:
+            args = (kwargs.pop("name"),)
+        if len(args) == 2 and not kwargs:
+            request = ToolRequest(args[0], args[1])
+        elif len(args) == 1:
+            request = ToolRequest(
+                args[0], kwargs["arguments"] if kwargs.keys() == {"arguments"} else kwargs
+            )
+        else:
             raise ProgramError(
-                "runtime_error", f"{type(exc.exception()).__name__}{location}."
-            ) from None
-        if isinstance(event, monty.MontyComplete):
-            return ProgramCompleted(event.output)
-        if (
-            isinstance(event, monty.AsyncFunctionSnapshot)
-            and not event.is_os_function
-            and event.function_name == "call"
-            and event.object_id is None
-            and not event.kwargs
-            and len(event.args) == 2
-        ):
-            self._pending = event
-            return ToolRequest(*event.args)
-        raise ProgramError("sandbox_denied", "Only call(name, arguments) may access the host.")
+                "invalid_request",
+                f"Invalid call() at line {self._line(event)}. Use call(name), "
+                "call(name, arguments) or call(name, **kwargs).",
+            )
+        if self._replay_steps:
+            self._replay_steps -= 1
+        self._pending = event
+        return request
 
     async def aclose(self) -> None:
         self._pending = None

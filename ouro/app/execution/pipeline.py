@@ -345,6 +345,7 @@ class TurnPipeline:
         sid, rid = attempt.session_id, attempt.run.run_id
         active = self.query.get_active_tool_batch(sid, rid)
         facts = attempt.run.checkpoint or {}
+        message = None
         if source == "driver":
             if not calls:
                 return DriverToolResult(False)
@@ -358,7 +359,7 @@ class TurnPipeline:
                 activations=[m.activation_id for m in session.modes.modes]
             )
         elif facts.get("tool_protocol") == 2:
-            if source == "recovery":
+            if source == "recovery" or "program" in facts:
                 message = self.response_message(attempt) if facts["producer"] == "model" else None
                 plan = Submission.restore(facts, message)
             else:
@@ -382,11 +383,12 @@ class TurnPipeline:
             self.ledger.commit_turn_step(sid, pending, messages=())
             attempt.run = pending
         if "program" in facts:
-            if self.programs is None or attempt.run.driver_id != "default":
+            if self.programs is None or attempt.run.driver_id != "default" or message is None:
                 raise ConflictError("program runtime unavailable for this run")
             return await ProgramExecution(
                 attempt,
                 plan,
+                message.created_at,
                 self.tools,
                 self.limits,
                 self.programs.runtime,

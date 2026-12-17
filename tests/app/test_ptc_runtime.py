@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 from contextlib import aclosing
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -14,13 +15,15 @@ from ouro.adapters.monty import MontyRuntime
 from ouro.bootstrap import build_configuration, build_engine
 from ouro.kernel.ports.provider import StreamChunk
 from ouro.kernel.ports.tools import ProgramCompleted, ToolRequest
-from ouro.kernel.program import LIMITS, ProgramError
+from ouro.kernel.program import ProgramError
 from ouro.kernel.session import QueuedInput, SessionMeta, SessionUiMeta
 from tests.app.support import Script, program_directory, reply
 from tests.app.test_engine import call
 from tests.app.test_engine_extensions import session
 
 pytest.importorskip("pydantic_monty")
+
+SUBMITTED = datetime(2026, 12, 1, tzinfo=UTC)
 
 
 def request(code):
@@ -114,26 +117,36 @@ async def test_spec_example_runs_through_actual_glob_read_and_monty(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "code",
+    "code,error_code,details",
     [
-        "import os\nreturn {'value':os.getenv('HOME')}",
-        "import socket\nsocket.socket()",
-        "import subprocess\nsubprocess.run([])",
-        "import datetime\ndatetime.datetime.now()",
-        "import random\nrandom.random()",
-        "import time\ntime.sleep(1)",
-        "open('anything')",
-        "return {'value': unknown_host_name}",
-        "call('Read', a={})",
-        "call('Read')",
-        "while True: pass",
-        "return {'value':[0]*10000000}",
+        ("import os\nos.getenv('private')", "sandbox_denied", ("os.getenv", "line 2", "call(")),
+        ("import socket\nsocket.socket()", "runtime_error", ("socket", "line 1")),
+        ("import subprocess\nsubprocess.run([])", "runtime_error", ("subprocess", "line 1")),
+        (
+            "    x = '这是一段较长的中文字符串'\n    open('private')\n    x",
+            "sandbox_denied",
+            ("open", "line 2", "Read", "Write"),
+        ),
+        ("import os\nos.listdir('private')", "sandbox_denied", ("os.listdir", "line 2", "Glob")),
+        ("__import__('re')", "sandbox_denied", ("__import__", "line 1", "import re")),
+        ("return {'value': unknown_host_name}", "runtime_error", ("unknown_host_name", "line 1")),
+        ("call()", "invalid_request", ("line 1", "call(name")),
+        ("pass\ncall('Read', {}, {})", "invalid_request", ("line 2", "call(name")),
+        ("other_host_function()", "sandbox_denied", ("other_host_function", "line 1", "call(")),
+        ("{}['private']", "runtime_error", ("KeyError", "line 1", "dict.get")),
+        ("def f(:\n    pass", "runtime_error", ("SyntaxError", "line 1", "column 7", "parameter")),
+        ("raise SyntaxError('private')", "runtime_error", ("SyntaxError", "line 1")),
+        ("raise ImportError('private')", "runtime_error", ("ImportError", "line 1")),
     ],
 )
-async def test_real_runtime_denies_unsupported_access_or_overrun(code):
+async def test_real_runtime_explains_failures_without_echoing_arguments(code, error_code, details):
     async with aclosing(MontyRuntime()) as runtime:
-        with pytest.raises(ProgramError):
-            await runtime.start(code, LIMITS)
+        with pytest.raises(ProgramError) as error:
+            await runtime.start(code, SUBMITTED)
+        assert error.value.code == error_code
+        assert "private" not in str(error.value)
+        for detail in details:
+            assert detail in str(error.value)
 
 
 async def test_real_cancel_during_resume_reaps_worker_before_return(monkeypatch):
@@ -151,7 +164,7 @@ async def test_real_cancel_during_resume_reaps_worker_before_return(monkeypatch)
 
     async def run():
         async with aclosing(MontyRuntime()) as runtime:
-            step = await runtime.start("call('Test',{})\nwhile True: pass", LIMITS)
+            step = await runtime.start("call('Test',{})\nwhile True: pass", SUBMITTED)
             assert step == ToolRequest("Test", {})
             await runtime.resume({})
 
@@ -169,6 +182,68 @@ async def test_real_cancel_during_resume_reaps_worker_before_return(monkeypatch)
         assert not workers[0].is_running()
 
 
+async def test_run_deadline_pauses_computation_even_without_a_tool_request(tmp_path):
+    enable(tmp_path)
+    build_configuration(tmp_path).execution.update_run_budget(max_elapsed_seconds=1)
+    script = Script(request("while True: pass"))
+    async with build_engine(tmp_path, providers={"default": lambda _: script}) as engine:
+        sid = await session(engine, "compute")
+        async with asyncio.timeout(5):
+            run = await engine.runs.serve_one()
+        assert run.termination_reason == "paused" and run.error == "elapsed_time"
+        assert run.checkpoint["program"]["settled_step"] == 0
+        assert not receipts(engine, sid)
+
+
+async def test_replay_skips_only_waits_before_recorded_requests(monkeypatch):
+    waits = []
+
+    async def sleep(delay):
+        waits.append(delay)
+
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    code = """
+import time, asyncio
+time.sleep(2)
+call("GetGoal")
+await asyncio.sleep(3)
+call(name="Read", arguments={"path": "next"})
+"""
+    async with aclosing(MontyRuntime()) as runtime:
+        assert await runtime.start(code, SUBMITTED, replay_steps=1) == ToolRequest("GetGoal", {})
+        assert await runtime.resume({}) == ToolRequest("Read", {"path": "next"})
+    assert waits == [3]
+
+
+async def test_positional_tool_name_does_not_shadow_a_name_argument():
+    async with aclosing(MontyRuntime()) as runtime:
+        event = await runtime.start('call("lookup", name="Alice")', SUBMITTED)
+        assert event == ToolRequest("lookup", {"name": "Alice"})
+
+
+async def test_optional_import_can_fall_back_inside_the_program():
+    code = """
+try:
+    import missing_library
+except ImportError:
+    return "fallback"
+"""
+    async with aclosing(MontyRuntime()) as runtime:
+        assert await runtime.start(code, SUBMITTED) == ProgramCompleted("fallback")
+
+
+async def test_print_fallback_respects_configured_tool_output_limit(tmp_path):
+    enable(tmp_path)
+    build_configuration(tmp_path).execution.update_tool_execution(max_output_chars=1024)
+    script = Script(request("print('x' * 1024, end='')\nprint('tail')"), reply())
+    async with build_engine(tmp_path, providers={"default": lambda _: script}) as engine:
+        sid = await session(engine, "print")
+        assert (await engine.runs.serve_one()).status == "completed"
+        [parent] = receipts(engine, sid)
+        text = json.loads(parent["result"]["content"])
+        assert len(text) == 1024 and text.endswith("[tool output truncated]")
+
+
 async def test_real_runtime_replay_data_and_line_numbers():
     async with aclosing(MontyRuntime()) as runtime:
         event = await runtime.start(
@@ -180,7 +255,7 @@ async def test_real_runtime_replay_data_and_line_numbers():
                 return {"value":re.findall("[a-z]+",a["content"])}
             return {"value":0}
         """,
-            LIMITS,
+            SUBMITTED,
         )
         assert event == ToolRequest("lookup-1", {"-C": [1, 2]})
         assert await runtime.resume({"is_error": True, "content": "abc123"}) == ProgramCompleted(
@@ -188,26 +263,35 @@ async def test_real_runtime_replay_data_and_line_numbers():
         )
     async with aclosing(MontyRuntime()) as runtime:
         with pytest.raises(ProgramError, match="line 2"):
-            await runtime.start("x=0\nreturn {'value':1/x}", LIMITS)
+            await runtime.start("x=0\nreturn {'value':1/x}", SUBMITTED)
 
 
-async def test_real_suspension_cap_is_a_host_limit():
-    async with aclosing(MontyRuntime()) as runtime:
-        event = await runtime.start("for i in range(33): call('Read', {})", LIMITS)
-        for _ in range(31):
-            assert event == ToolRequest("Read", {})
-            event = await runtime.resume({})
-        with pytest.raises(ProgramError, match="32 steps") as error:
-            await runtime.resume({})
-        assert error.value.code == "step_limit"
+async def test_batch_reads_return_a_full_page_without_reissuing_the_program(tmp_path):
+    enable(tmp_path)
+    (tmp_path / "page").write_text("x" * 80000)
+    code = """
+for i in range(33):
+    row = call("Read", path="page")
+row["content"]
+"""
+    script = Script(request(code), reply())
+    async with build_engine(tmp_path, providers={"default": lambda _: script}) as engine:
+        sid = await session(engine, "read", workspace=str(tmp_path), approval_mode="auto")
+        end = await engine.runs.serve_one()
+        [parent] = receipts(engine, sid)
+        assert end.checkpoint["tool_count"] == 33
+        assert not parent["is_error"], parent
+        assert json.loads(parent["result"]["content"]) == "1\t" + "x" * 80000
 
 
 async def launch(path):
     code = """
+import random, datetime
+stamp = datetime.datetime.now().isoformat().replace(":", "-") + str(random.random())
 reads = []
 for name in ["input.txt", "missing.txt", "last.txt"]:
     reads.append(call("Read", {"path":name}))
-w = call("Write", {"path":"a.txt","content":reads[0]["content"],"mode":"append"})
+w = call("Write", {"path":stamp + ".txt","content":reads[0]["content"],"mode":"append"})
 answer = call("AskUser", {"questions":[{"id":"c","header":"Choice","question":"Choose",
     "options":[{"label":"A","description":"a"},{"label":"B","description":"b"}]}]})
 errors = [r["is_error"] for r in reads]
@@ -319,16 +403,14 @@ async def test_exit_plan_mode_native_and_real_monty(tmp_path, ptc, violate, larg
         assert not engine.sessions.get(sid).modes.modes
         assert done.checkpoint["tool_count"] == 1
         [result] = receipts(engine, sid)
-        assert result["is_error"] == (violate or large)
+        assert result["is_error"] == violate
         assert "decision_summary" not in result["result"]
         text = result["result"]["content"]
-        if ptc and not (violate or large):
+        if ptc and not violate:
             assert json.loads(text) == "B"
         else:
             assert "Selected option: B" in text
-        if large:
-            assert "256 KiB" in text
-        if violate or large:
+        if violate:
             assert "committed" in text and "PRIVATE PLAN" not in text
             assert len(text) <= 1024 and str(path) not in text
             assert not (tmp_path / "forbidden").exists()
@@ -392,7 +474,7 @@ return {"value": rows}
 
 @pytest.mark.parametrize("indent", ["", "    "])
 async def test_monty_preserves_multiline_arguments_and_local_python(indent):
-    literal = "first\nsecond\n  third\n"
+    literal = "first\nsecond\n  third\n    fourth\n"
     code = f'''
 {indent}from json import loads
 {indent}import math
@@ -402,23 +484,43 @@ async def test_monty_preserves_multiline_arguments_and_local_python(indent):
 {indent}f = lambda x: twice(x) + math.sqrt(4)
 {indent}text = """{literal}"""
 {indent}call("Write", {{"content": text, "count": f(first)}})
-{indent}return {{"value": text}}
+{indent}{{"value": text}}
 '''
     async with aclosing(MontyRuntime()) as runtime:
-        event = await runtime.start(code, LIMITS)
+        event = await runtime.start(code, SUBMITTED)
         assert event == ToolRequest("Write", {"content": literal, "count": 8})
         assert await runtime.resume({}) == ProgramCompleted({"value": literal})
 
 
-@pytest.mark.parametrize("code", ["{'value': 1}", "return {'value': {1, 2}}"])
-async def test_non_json_or_missing_return_is_rejected_by_host(tmp_path, code):
+@pytest.mark.parametrize(
+    "code,expected",
+    [
+        ("return 42", 42),
+        ("    x = 3\n    x + 1", 4),
+        ("return 'x', 42", ["x", 42]),
+        ("list(zip([1, 2], ['a', 'b']))", [[1, "a"], [2, "b"]]),
+        (
+            "import itertools\npairs = list(itertools.combinations([1,2,3], 2))\n"
+            "return {'value': {'combinations': pairs}}",
+            {"combinations": [[1, 2], [1, 3], [2, 3]]},
+        ),
+        ("[1, 2]", [1, 2]),
+        ("return {'value': 1, 'unit': 'm'}", {"value": 1, "unit": "m"}),
+        ("return None", None),
+        ("print('hello')", "hello\n"),
+        ("print('hidden')\nreturn 0", 0),
+        ("{'value': 1}", 1),
+    ],
+)
+async def test_program_returns_json_or_printed_output(tmp_path, code, expected):
     enable(tmp_path)
     script = Script(request(code), reply())
     async with build_engine(tmp_path, providers={"default": lambda _: script}) as engine:
         sid = await session(engine, "compute")
         assert (await engine.runs.serve_one()).status == "completed"
         [parent] = receipts(engine, sid)
-        assert parent["is_error"]
+        assert not parent["is_error"], parent
+        assert json.loads(parent["result"]["content"]) == expected
 
 
 async def test_failed_worker_start_is_not_model_feedback(tmp_path, monkeypatch):
@@ -461,10 +563,8 @@ def test_environment_is_rechecked_after_success(monkeypatch, tmp_path):
         monty.require_runtime()
 
 
-@pytest.mark.parametrize(
-    "tail", ["return None", "return {'value':1/0}", "return {'value':'z'*70000}"]
-)
-async def test_goal_decision_survives_invalid_return_runtime_error_and_size_limit(tmp_path, tail):
+@pytest.mark.parametrize("tail", ["return {1, 2}", "return 1/0"])
+async def test_goal_decision_survives_non_json_and_runtime_error(tmp_path, tail):
     enable(tmp_path, **{"goal:CreateGoal": True})
     code = 'call("CreateGoal", {"objective":"PRIVATE OBJECTIVE"})\n' + tail
     script = Script(request(code), reply())

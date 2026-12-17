@@ -21,9 +21,9 @@ The terminal's `/export` command exports the open session. The Data menu handles
 
 Session archives use `manifest.json` with `kind` set to `sessions` and `version` set to 3. The optional version 1 `index.json` must agree with the manifest. Each file has one entry at `resources/<session_id>/<resource_id>/<filename>`, using the filename in its resource row. Imports require this layout. Skill files use `skills/<package>/`.
 
-An archive can contain private tool observations and pending program bindings. The reader validates the submission, parent identity, step order, ownership, active wait, committed prefix and budget bounds. Imported approvals are historical records. The importer removes authorization from pending calls so the destination host can apply its own approval policy.
+An archive can contain private tool observations and pending program bindings. The reader validates the submission, parent identity, step order, ownership, active wait and committed prefix. Imported approvals are historical records. The importer removes authorization from pending calls so the destination host can apply its own approval policy.
 
-Import runs no program and does not project historical tool results. Explicit continuation checks the runtime, matches the original requests and accounts for the actual exchange bytes once while rebuilding the program. Only the parent receipt enters model history.
+Import runs no program and does not project historical tool results. Explicit continuation checks the runtime, matches the original requests and reuses the recorded outcomes while rebuilding the program. Only the parent receipt enters model history.
 
 The reader limits the archive to 10,000 entries and 512 MiB uncompressed. It rejects traversal, absolute or reserved paths, links, nonregular files, encryption, duplicates, and case collisions. It checks the inventory against the manifest and writes validated entries into fresh staging space. Each selected resource must match its recorded size and SHA-256 digest.
 

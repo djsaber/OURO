@@ -3,24 +3,18 @@
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
+from math import isfinite
 from typing import cast
 
 from .errors import ConflictError
 from .message import ResourceRef
-from .ports.tools import ProgramLimits, ToolRequest
+from .ports.tools import ToolRequest
 from .submission import Submission, interrupted_call
 from .tool import ToolBatchView, ToolCallRecord, ToolDefinition, ToolOutcomeRecord, same_json
 from .values import Json, JsonObject, new_id
 
 RUN_CODE_TOOL_NAME = "RunCode"
 CONTRACT = "ptc/v2"
-LIMITS = ProgramLimits()
-SOURCE_BYTES = 16 * 1024
-STEP_BYTES = 256 * 1024
-EXCHANGE_BYTES = 2 * 1024**2
-FINAL_BYTES = 64 * 1024
-MAX_RESOURCES = 16
-MEDIA_BYTES = 20 * 1024**2
 
 
 class ProgramError(ValueError):
@@ -75,13 +69,10 @@ def program_source(parent: ToolCallRecord) -> str:
     if set(parent.arguments) != {"code"} or not isinstance(code, str) or not code.strip():
         raise ProgramError("invalid_code", "RunCode requires a nonempty code string.")
     try:
-        if len(code.encode()) <= SOURCE_BYTES:
-            return code
+        code.encode()
     except UnicodeError:
-        pass
-    raise ProgramError(
-        "invalid_code", f"Source must be valid UTF-8 within {SOURCE_BYTES // 1024} KiB."
-    )
+        raise ProgramError("invalid_code", "Source must be valid UTF-8.") from None
+    return code
 
 
 def settled_prefix(
@@ -123,7 +114,6 @@ class ProgramProgress:
     activations: tuple[str, ...]
     contract: str = CONTRACT
     settled_step: int = 0
-    exchange_bytes: int = 0
     decision: str | None = None
     stop: ProgramError | None = None
 
@@ -133,14 +123,12 @@ class ProgramProgress:
         data = cast(JsonObject, facts["program"])
         if parent.tool_call_id != data["parent_call_id"]:
             raise ConflictError("program checkpoint belongs to another request")
-        count, used = data["settled_step"], data["exchange_bytes"]
+        count = data["settled_step"]
         if (
             not isinstance(data["contract"], str)
             or not data["contract"]
             or type(count) is not int
-            or not 0 <= count <= LIMITS.steps
-            or type(used) is not int
-            or not 0 <= used <= EXCHANGE_BYTES
+            or count < 0
         ):
             raise ValueError("invalid program checkpoint")
         modes = data["mode_activations"]
@@ -168,7 +156,6 @@ class ProgramProgress:
             tuple(cast(list[str], modes)),
             data["contract"],
             count,
-            used,
             decision,
             ProgramError(str(stop["code"]), str(stop["message"])) if stop else None,
         )
@@ -179,7 +166,6 @@ class ProgramProgress:
             "bindings": self.bindings,
             "contract": self.contract,
             "settled_step": self.settled_step,
-            "exchange_bytes": self.exchange_bytes,
             "mode_activations": list(self.activations),
         }
         if self.decision:
@@ -215,7 +201,6 @@ class ProgramProgress:
         if (
             facts["next_index"] != 0
             or facts["phase"] not in {"model_tools", "tools"}
-            or len(calls) > LIMITS.steps
             or len({c.batch_id for c in calls}) != len(calls)
         ):
             raise ValueError("invalid program checkpoint")
@@ -227,7 +212,7 @@ class ProgramProgress:
         if self.stop:
             if active or len(calls) not in {count, count + 1}:
                 raise ValueError("invalid stopped program")
-        elif len(calls) != count + int(bool(active)) or bool(count) != bool(self.exchange_bytes):
+        elif len(calls) != count + int(bool(active)):
             raise ValueError("invalid program progress")
 
         for step, call in enumerate(calls, 1):
@@ -340,39 +325,64 @@ def exclusive_violation() -> ProgramError:
     )
 
 
-def _json_tree(value: object) -> bool:
-    if type(value) is dict:
-        return all(type(k) is str and _json_tree(v) for k, v in value.items())
-    if type(value) is list:
-        return all(_json_tree(v) for v in value)
-    return value is None or type(value) in (int, float, bool, str)
-
-
-def encode(value: object, *, untrusted: bool = False) -> bytes:
-    try:
-        if untrusted and not _json_tree(value):
-            raise ValueError
-        return json.dumps(
-            value, ensure_ascii=False, allow_nan=False, separators=(",", ":")
-        ).encode()
-    except TypeError, ValueError, RecursionError, OverflowError:
-        raise ProgramError("invalid_json", "Expected finite UTF-8 JSON data.") from None
-
-
-def request_bytes(request: ToolRequest) -> int:
-    if type(request.name) is not str or not request.name or type(request.arguments) is not dict:
-        raise ProgramError("invalid_request", "Expected call(name, arguments).")
-    return len(encode([request.name, request.arguments], untrusted=True))
-
-
-def charge(total: int, size: int) -> int:
-    if size > STEP_BYTES:
-        raise ProgramError("step_limit", f"Step exchange exceeds {STEP_BYTES // 1024} KiB.")
-    if total + size > EXCHANGE_BYTES:
-        raise ProgramError(
-            "exchange_limit", f"Program exchange exceeds {EXCHANGE_BYTES // 1024**2} MiB."
+def _check_json(value: object, path: str, *, arguments: bool) -> None:
+    if isinstance(value, dict):
+        for key, item in value.items():
+            # json.dumps would silently merge e.g. 1 and "1" into the same key.
+            if not isinstance(key, str):
+                raise ProgramError(
+                    "invalid_json", f"{path} has a {type(key).__name__} key. Use string keys."
+                )
+            field = f".{key}" if key.isidentifier() else f"[{json.dumps(key)}]"
+            _check_json(item, path + field, arguments=arguments)
+    elif isinstance(value, (list, tuple)):
+        # Returned tuples serialize as arrays. Tool arguments reach the handler as-is.
+        if arguments and isinstance(value, tuple):
+            raise ProgramError("invalid_json", f"{path} is a tuple. Pass a list to call().")
+        for i, item in enumerate(value):
+            _check_json(item, f"{path}[{i}]", arguments=arguments)
+    elif isinstance(value, float):
+        if not isfinite(value):
+            raise ProgramError(
+                "invalid_json", f"{path} is non-finite. Use a finite number or None."
+            )
+    elif value is not None and not isinstance(value, (str, int)):
+        hint = (
+            "Convert it to a list."
+            if isinstance(value, (set, frozenset))
+            else "Convert it to a string or another JSON value."
         )
-    return total + size
+        raise ProgramError(
+            "invalid_json",
+            f"{path} has type {type(value).__name__}, which JSON cannot encode. {hint}",
+        )
+
+
+def _json_text(value: object, *, arguments: bool = False) -> str:
+    label = "call()" if arguments else "Return value"
+    try:
+        _check_json(value, f"{label} at $", arguments=arguments)
+        text = json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+        text.encode()
+        return text
+    except ProgramError:
+        raise
+    except RecursionError:
+        raise ProgramError("invalid_json", f"{label} is cyclic or nested too deeply.") from None
+    except UnicodeError:
+        raise ProgramError("invalid_json", f"{label} contains invalid UTF-8 text.") from None
+    except TypeError, ValueError, OverflowError:
+        raise ProgramError("invalid_json", f"{label} cannot be encoded as JSON.") from None
+
+
+def validate_request(request: ToolRequest) -> None:
+    if type(request.name) is not str or not request.name:
+        raise ProgramError("invalid_request", "call() requires a nonempty tool name string.")
+    if type(request.arguments) is not dict:
+        raise ProgramError(
+            "invalid_request", "Pass a JSON object as the second argument to call()."
+        )
+    _json_text({"name": request.name, "arguments": request.arguments}, arguments=True)
 
 
 @dataclass(frozen=True, slots=True)
@@ -433,14 +443,11 @@ def project(
 
 
 def final_result(value: object, delivered: Mapping[str, DeliveredResource]) -> JsonObject:
-    if type(value) is not dict or "value" not in value or value.keys() - {"value", "resources"}:
-        raise ProgramError("invalid_return", "Return value and optional resources only.")
-    if len(encode(value, untrusted=True)) > FINAL_BYTES:
-        raise ProgramError(
-            "delivery_limit",
-            f"Final JSON exceeds {FINAL_BYTES // 1024} KiB. Return a smaller value.",
-        )
-    refs = value.get("resources", [])
+    # Only the original envelope selects resources. Other objects are ordinary data.
+    refs = []
+    if isinstance(value, dict) and value.keys() in ({"value"}, {"value", "resources"}):
+        refs = value.get("resources", [])
+        value = value["value"]
     if not isinstance(refs, list):
         raise ProgramError("invalid_resource", "Expected a list of resource references.")
     selected: dict[str, DeliveredResource] = {}
@@ -449,15 +456,7 @@ def final_result(value: object, delivered: Mapping[str, DeliveredResource]) -> J
             raise ProgramError("invalid_resource", "Resource was not delivered to this program.")
         item = delivered[ref]
         selected.setdefault(item.resource.resource_id, item)
-    if (
-        len(selected) > MAX_RESOURCES
-        or sum(i.resource.size for i in selected.values()) > MEDIA_BYTES
-    ):
-        raise ProgramError(
-            "delivery_limit",
-            f"Return at most {MAX_RESOURCES} resources and {MEDIA_BYTES // 1024**2} MiB of media.",
-        )
-    text = encode(value["value"]).decode()
+    text = _json_text(value)
     parts: list[Json] = [{"type": "text", "text": text}]
     parts.extend(item.block for item in selected.values() if item.block)
     return {"content": parts if len(parts) > 1 else text, "resource_refs": list(selected)}
