@@ -26,6 +26,14 @@ def _registry() -> ToolRegistry:
     return registry
 
 
+@pytest.mark.parametrize("executable", [None, "rg"])
+def test_packaged_tool_schemas_pass_external_registration(monkeypatch, executable):
+    monkeypatch.setattr("ouro.tools.builtin.search.registration.detect_ripgrep", lambda: executable)
+    packaged = ToolRegistry.with_builtins()
+    validated = _registry()
+    assert packaged.definitions() == validated.definitions()
+
+
 def test_run_code_is_exclusive_and_only_available_through_program_admission():
     entry = builtin_run_code_definition()
     assert entry.source == "builtin" and entry.batch_behavior == "exclusive"
@@ -204,7 +212,9 @@ async def test_sync_tool_handler_does_not_block_the_event_loop() -> None:
 
 
 def test_registry_rejects_invalid_tool_schema() -> None:
-    registry = ToolRegistry()
+    registry = ToolRegistry.with_builtins()
+    original = registry.definitions()
+    revision = registry.revision
     tool = Tool(
         definition=ToolDefinition(
             name="Broken",
@@ -219,6 +229,10 @@ def test_registry_rejects_invalid_tool_schema() -> None:
 
     with pytest.raises(ValueError, match="invalid parameters_schema for tool Broken"):
         registry.register(tool)
+    with pytest.raises(ValueError, match="invalid parameters_schema for tool Broken"):
+        registry.replace(("Read",), (tool,))
+    assert registry.definitions() == original
+    assert registry.revision == revision
 
 
 def test_registry_replacement_is_atomic_when_new_contribution_conflicts() -> None:

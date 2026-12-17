@@ -1,10 +1,11 @@
 import asyncio
 from contextlib import aclosing
+from dataclasses import replace
 from datetime import timedelta
 
 import pytest
 
-from ouro.bootstrap import build_engine
+from ouro.bootstrap import build_engine, plugin_store
 from ouro.config.providers.manager import ProviderConfigManager
 from ouro.kernel.context import ModelRequestHeader, RequestSettlement
 from ouro.kernel.errors import ConflictError
@@ -111,6 +112,26 @@ async def test_disabling_mode_owner_releases_exclusivity_and_held_command_batch(
         await engine.plugins.configure("goal", enabled=True)
         assert (await engine.plugins.command(sid, "goal", "status"))["data"]["goal"] is None
         assert not engine.sessions.query.list_queued_inputs(sid)
+
+
+async def test_restart_releases_disabled_modes_across_pages_and_archives(tmp_path):
+    async with build_engine(tmp_path) as engine:
+        affected = []
+        for index in range(101):
+            ui = SessionUiMeta(archived=index % 2 == 0)
+            sid = engine.sessions.create(SessionMeta(), ui).meta.session_id
+            await engine.plugins.command(sid, "plan", "on")
+            affected.append(sid)
+        other = engine.sessions.create(SessionMeta(), SessionUiMeta()).meta.session_id
+        await engine.plugins.command(other, "goal", "Keep this goal")
+        await engine.plugins.command(other, "goal", "pause")
+
+    # Simulate shutdown after the settings commit but before mode cleanup.
+    store = plugin_store(tmp_path)
+    store.save(replace(store.get("plan"), enabled=False))
+    async with build_engine(tmp_path) as engine:
+        assert all(not engine.sessions.get(sid).modes.modes for sid in affected)
+        assert [m.owner_id for m in engine.sessions.get(other).modes.modes] == ["goal"]
 
 
 async def test_registration_invalidation_waits_for_complete_catalog(tmp_path, monkeypatch):

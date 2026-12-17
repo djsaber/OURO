@@ -8,9 +8,9 @@ import math
 import secrets
 from collections.abc import Callable
 from datetime import datetime, timedelta
+from typing import TYPE_CHECKING
 from urllib.parse import urlencode
 
-import httpx
 from pydantic import AnyUrl
 
 from ouro.auth.authorization import TaskAuthorizationAttempt
@@ -24,6 +24,9 @@ from ouro.auth.driver_contracts import (
 from ouro.auth.drivers.openai_callback import CallbackReceiver
 from ouro.auth.drivers.openai_tokens import ISSUER, OpenAITokenClient, read_payload
 from ouro.kernel.values import now as utc_now
+
+if TYPE_CHECKING:
+    import httpx
 
 SCOPES = "openid profile email offline_access"
 

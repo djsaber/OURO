@@ -234,6 +234,7 @@ class SessionListQuery:
     statuses: tuple[str, ...] = ()
     text: str | None = None
     sort: Literal["pinned", "updated_desc", "created_desc", "title"] = "pinned"
+    mode_owners: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

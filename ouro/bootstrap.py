@@ -9,31 +9,9 @@ from dataclasses import asdict, dataclass, replace
 from functools import partial
 from pathlib import Path
 from shutil import rmtree
+from typing import TYPE_CHECKING
 
 from ouro.adapters.monty import MontyRuntime, require_runtime
-from ouro.adapters.plugins.host import ExtensionHost, NativeCatalog, NativeModels, NativeTools
-from ouro.adapters.plugins.instructions import AgentInstructionLoader
-from ouro.adapters.plugins.store import PluginStore
-from ouro.adapters.sqlite import SESSION_ACCESS_LOCK, SQLiteStore
-from ouro.app.agents import Agents, AgentTools
-from ouro.app.agents.delegation import AgentConfiguration
-from ouro.app.agents.recovery import Recovery
-from ouro.app.context import ContextBuilder
-from ouro.app.context.media import MediaProjection
-from ouro.app.context.programmatic import ProgramDirectory
-from ouro.app.context.summary import CompactionSettings
-from ouro.app.engine import OuroEngine
-from ouro.app.events import EventBus
-from ouro.app.execution.engine import RunEngine, SessionScheduler
-from ouro.app.execution.limits import RunLimits
-from ouro.app.execution.pipeline import TurnPipeline
-from ouro.app.execution.programmatic import Programs
-from ouro.app.execution.tools import ToolBatchExecutor
-from ouro.app.plugins import Plugins
-from ouro.app.sessions import Sessions
-from ouro.app.sessions.attachments import InputFiles
-from ouro.app.settings import Settings
-from ouro.app.tasks import Tasks
 from ouro.auth.credentials import CredentialService
 from ouro.auth.driver_contracts import AuthDriver
 from ouro.auth.operations import ProviderAuthService
@@ -67,9 +45,6 @@ from ouro.kernel.values import JsonObject, new_id
 from ouro.local import resolve_home
 from ouro.local.locks import FileAccessLock
 from ouro.local.processes.commands import run_process
-from ouro.mcp.manager import MCPManager
-from ouro.mcp.models import MCPServerConfig
-from ouro.mcp.runtime import MCPRuntimeResource
 from ouro.mcp.settings import MCPSettings
 from ouro.provider_routing import (
     BUILTIN_SERVICE_POLICIES,
@@ -77,21 +52,14 @@ from ouro.provider_routing import (
     local_auth_drivers,
     provider_bindings,
 )
-from ouro.providers.engine import EngineProvider
-from ouro.sdk.plugins import MCP
-from ouro.serialization.provider import ModelMetadata, ProviderCheckResult, RuntimeAdapter
 from ouro.skills import available_skills
 from ouro.skills.context import SkillDirectory
 from ouro.skills.management import SkillManagement
-from ouro.tools.base import ToolExecutionContext
-from ouro.tools.builtin import (
-    builtin_agent_tool_definitions,
-    builtin_run_code_definition,
-    builtin_tools,
-)
-from ouro.tools.engine import EngineTools
-from ouro.tools.registry import ToolRegistry
-from ouro.tools.schema import tool_argument_error
+
+if TYPE_CHECKING:
+    from ouro.adapters.plugins.store import PluginStore
+    from ouro.app.engine import OuroEngine
+    from ouro.serialization.provider import ProviderCheckResult, RuntimeAdapter
 
 
 class EngineSettings:
@@ -168,6 +136,9 @@ class ConfiguredProviders:
             if options.credential_ref:
                 config["api_key"] = CredentialResolver().resolve(options.credential_ref)
             return lambda request: factory(config | request)
+        from ouro.providers.engine import EngineProvider
+        from ouro.serialization.provider import ModelMetadata, RuntimeAdapter
+
         key = options.model_dump_json()
         if key not in self.adapters:
             adapter = self.build(options)
@@ -206,6 +177,38 @@ def build_engine(
     providers: Mapping[str, ModelProviderFactory] | None = None,
     agents: Mapping[str, AgentDefinition] | None = None,
 ) -> OuroEngine:
+    from ouro.adapters.plugins.host import ExtensionHost, NativeCatalog, NativeModels, NativeTools
+    from ouro.adapters.plugins.instructions import AgentInstructionLoader
+    from ouro.adapters.sqlite import SESSION_ACCESS_LOCK, SQLiteStore
+    from ouro.app.agents import Agents, AgentTools
+    from ouro.app.agents.delegation import AgentConfiguration
+    from ouro.app.agents.recovery import Recovery
+    from ouro.app.context import ContextBuilder
+    from ouro.app.context.media import MediaProjection
+    from ouro.app.context.programmatic import ProgramDirectory
+    from ouro.app.context.summary import CompactionSettings
+    from ouro.app.engine import OuroEngine
+    from ouro.app.events import EventBus
+    from ouro.app.execution.engine import RunEngine, SessionScheduler
+    from ouro.app.execution.limits import RunLimits
+    from ouro.app.execution.pipeline import TurnPipeline
+    from ouro.app.execution.programmatic import Programs
+    from ouro.app.execution.tools import ToolBatchExecutor
+    from ouro.app.plugins import Plugins
+    from ouro.app.sessions import Sessions
+    from ouro.app.sessions.attachments import InputFiles
+    from ouro.app.settings import Settings
+    from ouro.app.tasks import Tasks
+    from ouro.mcp.manager import MCPManager
+    from ouro.mcp.models import MCPServerConfig
+    from ouro.mcp.runtime import MCPRuntimeResource
+    from ouro.sdk.plugins import MCP
+    from ouro.tools.base import ToolExecutionContext
+    from ouro.tools.builtin import builtin_agent_tool_definitions, builtin_run_code_definition
+    from ouro.tools.engine import EngineTools
+    from ouro.tools.registry import ToolRegistry
+    from ouro.tools.schema import tool_argument_error
+
     root = (home or Path.home() / ".ouro").expanduser().resolve()
     stack = AsyncExitStack()
     local = ExitStack()
@@ -265,9 +268,7 @@ def build_engine(
             ),
             store.resources,
         )
-        registry = ToolRegistry()
-        for tool in builtin_tools():
-            registry.register(tool)
+        registry = ToolRegistry.with_builtins()
         run_code = builtin_run_code_definition()
         mcp = MCPRuntimeResource.from_config(root, registry)
         stack.push_async_callback(mcp.close)
@@ -486,6 +487,7 @@ async def check_wire_provider(home: Path, options: ProviderRuntimeOptions) -> Pr
 
 
 def plugin_store(home: Path) -> PluginStore:
+    from ouro.adapters.plugins.store import PluginStore
     from ouro.local.permissions import restrict_to_user
 
     builtins = Path(__file__).parent / "builtin_plugins"

@@ -3,6 +3,7 @@
 from collections.abc import Iterable
 from copy import deepcopy
 from dataclasses import replace
+from typing import Self
 
 from ouro.kernel.delegation import require_unreserved_tool_name
 from ouro.tools.base import Tool, ToolDefinition
@@ -14,10 +15,24 @@ class ToolRegistry:
         self._tools: dict[str, Tool] = {}
         self.revision = 0
 
+    @classmethod
+    def with_builtins(cls) -> Self:
+        """Packaged schemas are checked in tests. All incoming definitions go through replace."""
+        from ouro.tools.builtin import builtin_tools
+
+        registry = cls()
+        registry._replace((), builtin_tools(), check_schemas=False)
+        return registry
+
     def register(self, tool: Tool) -> None:
         self.replace((), (tool,))
 
     def replace(self, previous_names: Iterable[str], tools: Iterable[Tool]) -> None:
+        self._replace(previous_names, tools, check_schemas=True)
+
+    def _replace(
+        self, previous_names: Iterable[str], tools: Iterable[Tool], *, check_schemas: bool
+    ) -> None:
         removed = set(previous_names)
         updated = {name: tool for name, tool in self._tools.items() if name not in removed}
         for tool in tools:
@@ -30,7 +45,8 @@ class ToolRegistry:
                 raise ValueError(f"tool resumable contract does not match resume handler: {name}")
             if definition.supports_unattended and not definition.resumable:
                 raise ValueError("unattended tool input handling requires a resumable tool")
-            validate_tool_definition(definition)
+            if check_schemas:
+                validate_tool_definition(definition)
             identity = definition.identity or f"ouro.host/tools/{name}"
             registered = replace(deepcopy(definition), identity=identity)
             updated[name] = replace(tool, definition=registered)

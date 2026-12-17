@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from contextlib import contextmanager
 from io import StringIO
 
@@ -164,11 +165,21 @@ def test_run_tui_sets_title_before_starting_textual(
         finally:
             calls.append("guard:exit")
 
+    async def connect(home):
+        assert home == tmp_path
+        calls.append("connect")
+        try:
+            await asyncio.Future()
+        finally:
+            calls.append("cancel")
+
+    monkeypatch.setattr("ouro.server.client.EngineClient.connect", connect)
+
     class FakeApp:
         def __init__(self, **_kwargs: object) -> None:
             calls.append("app")
 
-        def run(self) -> int:
+        async def run_async(self) -> int:
             calls.append("run")
             return 0
 
@@ -180,4 +191,4 @@ def test_run_tui_sets_title_before_starting_textual(
     monkeypatch.setattr("ouro.tui.app.OuroTuiApp", FakeApp)
 
     assert entry.run_tui(home=tmp_path) == 0
-    assert calls == ["guard:enter", "title:OURO", "app", "run", "guard:exit"]
+    assert calls == ["guard:enter", "title:OURO", "connect", "app", "run", "cancel", "guard:exit"]

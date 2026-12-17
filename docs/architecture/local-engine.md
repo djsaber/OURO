@@ -10,6 +10,10 @@ The client reads `engine.json` from the selected home and sends an authenticated
 
 Clients elect a launcher with `engine.start.lock`. The server holds `engine.lock` for its lifetime. A failed probe leads to another check under the launch lock. Only the process holding the lifetime lock can publish or remove the endpoint. Closing a client releases its subscriptions. The engine finishes queued work independently and exits after a full idle interval without active requests, subscriptions or running work.
 
+A terminal window starts discovery after its first feedback frame. On a cold start the engine process initializes while the window imports Textual. The window awaits the connection in its startup worker, where it can report a failure or handle cancellation.
+
+The plugin host reports disabled owners as it loads the enabled packages. Recovery selects sessions with modes belonging to those owners, including archived sessions. It collects the matching IDs before releasing modes because each release changes the set of matches. Queue recovery still runs after mode cleanup.
+
 ## Session operations
 
 All requests carry the endpoint token in the HTTP Authorization header. Request and response bodies use UTF-8 JSON.

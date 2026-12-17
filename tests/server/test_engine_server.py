@@ -15,7 +15,7 @@ from ouro.kernel.message import MessageRecord
 from ouro.kernel.ports.provider import StreamChunk
 from ouro.kernel.run import RunRecord
 from ouro.server.client import EngineClient
-from ouro.server.discovery import Endpoint, discover, publish
+from ouro.server.discovery import Endpoint, _probe, discover, publish
 from ouro.server.http import EngineServer
 
 
@@ -200,6 +200,21 @@ async def test_disconnect_keeps_run_alive_and_other_window_can_abort(tmp_path):
             }:
                 pass
         await asyncio.wait_for(server.wait_idle(), 2)
+
+
+async def test_discovery_accepts_only_the_authenticated_loopback_endpoint(tmp_path):
+    async with build_engine(tmp_path) as engine, EngineServer(engine) as server:
+        endpoint = Endpoint(os.getpid(), "127.0.0.1", server.port, server.token, "")
+        for bad in (
+            replace(endpoint, token="wrong"),
+            replace(endpoint, token=server.token + "\r\nX-Extra: unsafe"),
+            replace(endpoint, host="localhost"),
+            replace(endpoint, port=65536),
+        ):
+            publish(tmp_path / "engine.json", bad)
+            assert await _probe(tmp_path) is None
+        publish(tmp_path / "engine.json", endpoint)
+        assert await _probe(tmp_path) == endpoint
 
 
 async def test_auto_start_single_owner_authentication_and_idle_exit(tmp_path):

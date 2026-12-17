@@ -582,16 +582,19 @@ class ExtensionHost:
             await stack.aclose()
             raise
 
-    async def start(self) -> None:
+    async def start(self) -> set[str]:
         async with self.lock:
             if self.started:
-                return
+                return set()
             loaded = {}
+            disabled = set()
             self.startup_diagnostics = self.store.recover_settings()
             try:
                 for package in self.store.list():
                     if package.enabled:
                         loaded[package.owner_id] = await self._load(package)
+                    else:
+                        disabled.add(package.owner_id)
                 catalog = Catalog(self, loaded)
             except BaseException:
                 for instance in reversed(loaded.values()):
@@ -599,6 +602,7 @@ class ExtensionHost:
                 raise
             self.packages, self.catalog = loaded, catalog
             self.started = True
+            return disabled
 
     async def _retire(self, package: LoadedPackage) -> None:
         await package.drained.wait()

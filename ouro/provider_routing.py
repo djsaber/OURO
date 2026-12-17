@@ -2,6 +2,7 @@ from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from threading import Event
+from typing import TYPE_CHECKING
 
 from ouro.auth.contracts import AuthError, CommitGuard
 from ouro.auth.credentials import CredentialService
@@ -19,9 +20,10 @@ from ouro.config.provider_models import (
 )
 from ouro.config.providers.manager import ProviderConfigManager
 from ouro.kernel.errors import ConfigError
-from ouro.providers import build_runtime_adapter
-from ouro.providers.authentication import ProviderRequestPolicy
-from ouro.serialization.provider import RuntimeAdapter
+from ouro.kernel.request_context import ProviderRequestPolicy
+
+if TYPE_CHECKING:
+    from ouro.serialization.provider import RuntimeAdapter
 
 type AdapterBuilder = Callable[[ProviderRuntimeOptions], RuntimeAdapter]
 
@@ -57,7 +59,7 @@ def authenticated_adapter_builder(
     drivers: tuple[AuthDriver, ...],
     policies: tuple[ProviderServicePolicy, ...],
     *,
-    static_builder: AdapterBuilder = build_runtime_adapter,
+    static_builder: AdapterBuilder | None = None,
 ) -> AdapterBuilder:
     driver_by_id = {driver.descriptor.driver_id: driver for driver in drivers}
     policy_by_id = {policy.policy_id: policy for policy in policies}
@@ -79,15 +81,17 @@ def authenticated_adapter_builder(
                 )
 
     def build(options: ProviderRuntimeOptions) -> RuntimeAdapter:
+        from ouro.providers import build_runtime_adapter
+
         policy = policy_by_id.get(options.service_policy or "")
         if options.service_policy is not None and policy is None:
             raise ConfigError("provider service registration is unavailable")
         if options.auth_driver in (None, "static"):
-            return (
-                build_runtime_adapter(options, request_policy=policy.requests)
-                if policy is not None
-                else static_builder(options)
-            )
+            if policy is not None:
+                return build_runtime_adapter(options, request_policy=policy.requests)
+            if static_builder is not None:
+                return static_builder(options)
+            return build_runtime_adapter(options)
         driver = driver_by_id.get(options.auth_driver)
         if driver is None or policy is None:
             raise ConfigError("managed authentication registration is unavailable")

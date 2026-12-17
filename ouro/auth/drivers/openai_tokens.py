@@ -7,9 +7,8 @@ import base64
 import json
 from collections.abc import Callable
 from datetime import datetime, timedelta
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
-import httpx
 from pydantic import ConfigDict, Field, field_validator
 
 from ouro.auth.contracts import (
@@ -20,6 +19,9 @@ from ouro.auth.contracts import (
     CredentialIdentity,
 )
 from ouro.kernel.values import now as utc_now
+
+if TYPE_CHECKING:
+    import httpx
 
 OAuthFailure = Literal[
     "invalid_response",
@@ -180,6 +182,8 @@ class OpenAITokenClient:
             raise OpenAIOAuthError(failure.reason, code=code, status=failure.status) from None
 
     async def _post(self, data: dict[str, str]) -> dict[str, Any]:
+        import httpx
+
         form = {**data, "client_id": self.client_id}
         try:
             async with asyncio.timeout(30):

@@ -7,7 +7,6 @@ from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import quote, urlencode
 
-import httpx
 from rich.text import Text
 
 from ouro.config import plugin_settings as plugins_api
@@ -201,7 +200,7 @@ class SessionGateway:
             try:
                 ref = await self.engine.request("POST", url, path=str(path.absolute()), **options)
                 imported.append(InputAttachment(resource_id=ref["resource_id"], name=ref["name"]))
-            except (OSError, ValueError, httpx.HTTPError) as exc:
+            except (OSError, ValueError) as exc:
                 on_error(f"{path.name}: {exc}")
         if epoch is not None and (await self.session_view(target_id)).history_epoch != epoch:
             raise ConflictError("Session history changed while importing attachments")
@@ -232,10 +231,10 @@ class SessionGateway:
                 url = "/v1/sessions"
                 options.update(create, session_id=sid, input=body)
             await self.engine.request("POST", url, input_id=iid, **options)
-        except OSError, httpx.TransportError:
+        except OSError:
             try:
                 delivered = await self.input_accepted(sid, iid)
-            except (OSError, httpx.TransportError) as exc:
+            except OSError as exc:
                 raise InputDeliveryUnknown(str(exc)) from exc
             if not delivered:
                 raise

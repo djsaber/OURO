@@ -2,11 +2,14 @@ from __future__ import annotations
 
 from collections.abc import Set
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from ouro.kernel.errors import SkillActivationError
 from ouro.serialization.input import InputContent, InputSkillReference
-from ouro.serialization.messages import SkillActivationContent
 from ouro.skills import SkillCatalog, SkillDirectory, SkillMetadata, read_skill_activation
+
+if TYPE_CHECKING:
+    from ouro.serialization.messages import SkillActivationContent
 
 
 def _selected_skill(
@@ -85,6 +88,8 @@ def resolve_draft_skills(
 def resolve_user_activation(
     catalog: SkillCatalog, request: InputSkillReference, *, disabled_scopes: Set[str] = frozenset()
 ) -> SkillActivationContent:
+    from ouro.serialization.messages import SkillActivationContent
+
     metadata = _selected_skill(catalog, request, disabled_scopes=disabled_scopes)
     try:
         name, instructions = read_skill_activation(metadata)

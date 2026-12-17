@@ -62,7 +62,11 @@ uv run --frozen --extra themes python -m dev.benchmarks.startup --repeat 5
 uv run --frozen --extra themes python -m dev.benchmarks.tui_history --snapshot observation.json --repeat 3
 ```
 
-The startup probe uses a fresh interpreter, temporary home and loopback engine. It times imports, connection, construction, bootstrap, keyboard readiness and the first headless refresh. The history probe reads an exported `SessionObservationSnapshot`, projects it and measures initial rendering, cache reuse and expansion. The optional `--strips-output` file includes conversation content. Use a synthetic snapshot for paired runs and compare the full byte streams. Keep both exports outside the repository. The [history buffer](../../ouro/tui/workspace/conversation/buffer.py) indexes rows, the [layout scheduler](../../ouro/tui/workspace/conversation/layout.py) prepares batches and the [renderer](../../ouro/tui/workspace/conversation/renderer.py) produces the strips. Compare preparation, frame and loop latency separately at P50, P95 and P99.
+The startup probe uses a fresh interpreter, temporary home and loopback engine. It times imports, connection, construction, bootstrap, keyboard readiness and the first headless refresh. It runs import and connection serially to isolate their costs. The [interactive entry point](../../ouro/tui/entry.py) overlaps engine launch with Textual imports, so measure the entry point separately for user-visible latency. Both paths require the composer to be enabled and focused.
+
+For paired measurements, use the same probe with `--root` pointing to each checkout. The probe gives the engine 1.5 seconds of idle time to survive mounting and rejects a sample if the window reconnects to a different process. Only `process_and_shutdown_ms` includes the idle wait after closing the window.
+
+The history probe reads an exported `SessionObservationSnapshot`, projects it and measures initial rendering, cache reuse and expansion. The optional `--strips-output` file includes conversation content. Use a synthetic snapshot for paired runs and compare the full byte streams. Keep both exports outside the repository. The [history buffer](../../ouro/tui/workspace/conversation/buffer.py) indexes rows, the [layout scheduler](../../ouro/tui/workspace/conversation/layout.py) prepares batches and the [renderer](../../ouro/tui/workspace/conversation/renderer.py) produces the strips. Compare preparation, frame and loop latency separately at P50, P95 and P99.
 
 ## Welcome screen and typing
 

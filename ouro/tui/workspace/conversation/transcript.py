@@ -6,7 +6,6 @@ from typing import Any, Literal, cast
 
 from ouro.kernel.message import MessageRecord
 from ouro.serialization.input import InputContent, InputFile
-from ouro.serialization.messages import SkillActivationContent
 from ouro.tui.runtime.decoders import timestamp
 from ouro.tui.runtime.models import CompactionRecord, RuntimeToolCallActivity
 from ouro.tui.runtime.status import RunPresentation
@@ -123,6 +122,8 @@ def editable_input_content(
     message: MessageRecord, attachments: tuple[InputFile, ...] | list[dict[str, Any]]
 ) -> InputContent:
     """Restore editor elements without turning display labels or harness notices into user text."""
+    from ouro.serialization.messages import SkillActivationContent
+
     return InputContent(
         text="" if message.meta.get("semantic_tag") == "attachments" else message.text,
         attachments=cast(Any, attachments),

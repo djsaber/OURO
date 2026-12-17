@@ -2,10 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 from shutil import copyfileobj
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
-from ouro.adapters.sqlite import SQLiteStore
-from ouro.adapters.sqlite.archive import SessionImport
 from ouro.kernel.errors import ConflictError, InvalidBundleError, MissingRecordError
 from ouro.serialization import ApplicationDTO, Diagnostic
 from ouro.transfer.archive import (
@@ -18,6 +16,9 @@ from ouro.transfer.archive import (
     read_archive_index,
     write_archive,
 )
+
+if TYPE_CHECKING:
+    from ouro.adapters.sqlite.archive import SessionImport
 
 TransferAction = Literal["export", "import"]
 
@@ -108,6 +109,8 @@ class DataTransferService:
                     DataTransferItem(identity=item.identity, label=item.label)
                     for item in index.items
                 )
+            from ouro.adapters.sqlite import SQLiteStore
+
             with SQLiteStore(self.home) as store:
                 return tuple(
                     DataTransferItem(identity=sid, label=title or "Untitled session")
@@ -134,6 +137,8 @@ class DataTransferService:
         skipped = replaced = 0
         try:
             if request.kind == "sessions":
+                from ouro.adapters.sqlite import SQLiteStore
+
                 with SQLiteStore(self.home) as store:
                     if request.action == "export":
                         bundle, count = store.export_sessions(request.identities)

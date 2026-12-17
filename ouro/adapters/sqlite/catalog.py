@@ -1,5 +1,6 @@
 """Indexed session catalog and host-facing summary projections."""
 
+import json
 import sqlite3
 from datetime import datetime
 
@@ -56,6 +57,12 @@ def list_sessions(db: sqlite3.Connection, query: SessionListQuery) -> list[Catal
             "AND EXISTS(SELECT 1 FROM queued_inputs q "
             "WHERE q.session_id=s.session_id AND q.status='pending'))"
         )
+    if query.mode_owners:
+        conditions.append(
+            "s.session_id IN (SELECT session_id FROM session_modes "
+            "WHERE owner_id IN (SELECT value FROM json_each(?)))"
+        )
+        args.append(json.dumps(query.mode_owners))
     if query.side_of is not None:
         conditions.append("l.source_id=? AND l.kind='side'")
         args.append(query.side_of)

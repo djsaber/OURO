@@ -1,13 +1,12 @@
 from __future__ import annotations
 
 from heapq import nsmallest
-from typing import Any
-
-from jsonschema import ValidationError  # type: ignore[import-untyped]
-from jsonschema.exceptions import SchemaError  # type: ignore[import-untyped]
-from jsonschema.validators import validator_for  # type: ignore[import-untyped]
+from typing import TYPE_CHECKING, Any
 
 from ouro.kernel.tool import ToolDefinition
+
+if TYPE_CHECKING:
+    from jsonschema import ValidationError  # type: ignore[import-untyped]
 
 
 def validate_tool_definition(definition: ToolDefinition) -> None:
@@ -31,6 +30,8 @@ def tool_argument_error(
 ) -> str | None:
     """Return a deterministic, model-readable validation error, if any."""
 
+    from jsonschema.validators import validator_for  # type: ignore[import-untyped]
+
     validator_type = validator_for(definition.parameters_schema)
     validator = validator_type(definition.parameters_schema)
     errors = nsmallest(3, validator.iter_errors(arguments), key=_validation_error_key)
@@ -42,15 +43,22 @@ def tool_argument_error(
         subject = f"arguments.{location}" if location else "arguments"
         messages.append(f"{subject}: {error.message}")
     properties = definition.parameters_schema.get("properties")
-    if isinstance(properties, dict) and properties and any(
-        not error.absolute_path and error.validator in {"required", "additionalProperties"}
-        for error in errors
+    if (
+        isinstance(properties, dict)
+        and properties
+        and any(
+            not error.absolute_path and error.validator in {"required", "additionalProperties"}
+            for error in errors
+        )
     ):
         messages.append(f"Declared parameter names: {', '.join(properties)}")
     return "; ".join(messages)
 
 
 def _check_schema(schema: dict[str, Any], *, tool_name: str, schema_name: str) -> None:
+    from jsonschema.exceptions import SchemaError  # type: ignore[import-untyped]
+    from jsonschema.validators import validator_for  # type: ignore[import-untyped]
+
     try:
         validator_for(schema).check_schema(schema)
     except SchemaError as exc:

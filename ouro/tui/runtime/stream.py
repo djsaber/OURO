@@ -1,7 +1,7 @@
 """Read ordered engine events and project the active conversation in memory."""
 
 import asyncio
-from collections.abc import AsyncGenerator, AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable
 from dataclasses import dataclass, replace
 from datetime import datetime
 from io import StringIO
@@ -170,10 +170,17 @@ def _context(row: dict[str, Any]) -> SessionContextStatus:
     )
 
 
+type EngineConnection = EngineClient | Awaitable[EngineClient]
+
+
 class WindowStreams:
     """Keep the window connected until all SSE readers have exited."""
 
-    def __init__(self, engine: EngineClient | None):
+    def __init__(self, engine: EngineConnection | None):
+        self._pending: Awaitable[EngineClient] | None = None
+        if isinstance(engine, Awaitable):
+            self._pending = engine
+            engine = None
         self._engine = engine
         self.readers: set[asyncio.Task[None]] = set()
         self.servers: tuple[McpServerStatus, ...] = ()
@@ -185,7 +192,10 @@ class WindowStreams:
         return self._engine
 
     async def connect(self, home: Path) -> None:
-        if self._engine is None:
+        if self._pending is not None:
+            pending, self._pending = self._pending, None
+            self._engine = await pending
+        elif self._engine is None:
             self._engine = await EngineClient.connect(home)
 
     async def close(self) -> None:

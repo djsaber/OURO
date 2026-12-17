@@ -92,6 +92,18 @@ async def test_startup_animation_stops_on_failure_and_unmount():
         assert screen._timer._task is None
 
 
+async def test_early_connection_error_reaches_the_startup_screen(tmp_path):
+    connection = asyncio.get_running_loop().create_future()
+    connection.set_exception(ConnectionError("Engine unavailable"))
+    app = OuroTuiApp(home=tmp_path, client=connection)
+    async with app.run_test(size=(80, 24)) as pilot:
+        await app.workers.wait_for_complete([w for w in app.workers if w.name == "tui-start"])
+        message = app.screen.query_one("#startup-message", Static).render().plain
+        assert "Engine unavailable" in message
+        await pilot.press("ctrl+q")
+    assert app.return_value == 0
+
+
 @pytest.mark.parametrize("key", ["ctrl+c", "ctrl+q"])
 async def test_startup_exit_keeps_feedback_visible_until_owned_construction_settles(
     tmp_path, window_client, monkeypatch, key

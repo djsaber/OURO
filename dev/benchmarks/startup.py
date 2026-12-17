@@ -11,6 +11,7 @@ from time import perf_counter
 _SAMPLE = """
 import asyncio
 import json
+import os
 import tempfile
 from pathlib import Path
 from time import perf_counter
@@ -25,8 +26,12 @@ phases = {}
 
 async def sample():
     with tempfile.TemporaryDirectory(prefix="ouro-startup-") as home:
+        # Skill discovery also inspects profile directories outside OURO_HOME.
+        os.environ["USERPROFILE"] = os.environ["HOME"] = home
         began = perf_counter()
-        client = await EngineClient.connect(Path(home), idle_timeout=0.2)
+        # Leave the engine alive through mounting, before the first window request.
+        client = await EngineClient.connect(Path(home), idle_timeout=1.5)
+        pid = client.endpoint.pid
         connected = perf_counter()
         phases["engine_connect_ms"] = (connected - began) * 1000
         app = OuroTuiApp(home=home, client=client)
@@ -46,6 +51,7 @@ async def sample():
             await app.workers.wait_for_complete(
                 [worker for worker in app.workers if worker.name == "tui-start"]
             )
+            assert client.endpoint.pid == pid, "engine restarted while mounting the TUI"
             assert not app.query_one(Composer).disabled
             assert app.focused is app.query_one(Composer)
             interactive = perf_counter()

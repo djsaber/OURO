@@ -17,7 +17,6 @@ from textual.worker import Worker
 
 from ouro.kernel.session import ApprovalMode as SessionApprovalMode
 from ouro.kernel.session import InteractionMode
-from ouro.local import resolve_home
 from ouro.tui.runtime.client import HostClient
 from ouro.tui.runtime.models import (
     TuiLifecycleStatus,
@@ -53,7 +52,7 @@ from ouro.tui.workspace.welcome import (
 from ouro.tui.workspace.window import load_window
 
 if TYPE_CHECKING:
-    from ouro.server.client import EngineClient
+    from ouro.tui.runtime.stream import EngineConnection
 
 _LOG = logging.getLogger(__name__)
 StartupScreen = startup_screen_class()
@@ -116,10 +115,9 @@ class OuroTuiApp(App[int]):
         resume_session_id: str | None = None,
         theme: TuiTheme | None = None,
         welcome_packages: tuple[ThemePackage, ...] = (),
-        client: EngineClient | None = None,
+        client: EngineConnection | None = None,
         startup: TerminalStartup | None = None,
     ) -> None:
-        home = home if home is not None or client is None else client.home
         self.startup_terminal = startup
         self.input_surface: WelcomePanel | None = None
 
@@ -129,7 +127,7 @@ class OuroTuiApp(App[int]):
 
         self.client = HostClient(
             publish,
-            home=resolve_home(home),
+            home=home,
             system_prompt=system_prompt,
             approval_mode=approval_mode,
             interaction_mode=interaction_mode,
@@ -137,13 +135,13 @@ class OuroTuiApp(App[int]):
             client=client,
         )
 
-        self.window = load_window(self, self.client, home, theme, welcome_packages)
+        self.window = load_window(self, self.client, self.client.home, theme, welcome_packages)
         self.state = self.window.state
         super().__init__()
         self.startup_screen = StartupScreen()
         self.console.push_theme(self.window.theme.rich_theme())
         self.workspace = Workspace(
-            self.window, home, resume_session_id, self.startup_screen.show_error
+            self.window, self.client.home, resume_session_id, self.startup_screen.show_error
         )
 
     @property

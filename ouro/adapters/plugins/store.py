@@ -14,7 +14,6 @@ from typing import Any, TypedDict, cast
 from ouro.kernel.errors import ConfigError, ConflictError, MissingRecordError, PersistenceError
 from ouro.kernel.values import ConfigurationIssue, JsonObject, new_id
 
-from .schema import ConfigurationSchema
 from .sources import copy_configuration_values
 
 
@@ -32,6 +31,8 @@ def check_package(path: Path) -> JsonObject:
     except SyntaxError as exc:
         raise ValueError(f"Invalid plugin.py at line {exc.lineno}: {exc.msg}") from exc
     if (schema := path / "configuration.schema.json").is_file():
+        from .schema import ConfigurationSchema
+
         ConfigurationSchema(json.loads(schema.read_text("utf-8")))
     metadata = PluginStore.metadata(path)
     if (icon := metadata.get("icon")) is not None and not _icon_path(path, icon).is_file():
@@ -295,6 +296,8 @@ class PluginStore:
         if document is None:
             values = cast(JsonObject, copy_configuration_values(config))
         else:
+            from .schema import ConfigurationSchema
+
             schema = ConfigurationSchema(document)
             values = cast(JsonObject, schema.normalize(config))
             issues.extend(schema.validate(values))

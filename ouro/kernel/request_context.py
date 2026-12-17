@@ -4,6 +4,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
 
+from .usage import BillingMode
+
 REQUEST_CONTEXT_KEYS = frozenset(
     {
         "session.id",
@@ -28,6 +30,15 @@ class ProviderRequestContext:
         if any(not isinstance(value, str) or not value for value in self.values.values()):
             raise ValueError("request context values must be nonempty strings")
         object.__setattr__(self, "values", MappingProxyType(dict(self.values)))
+
+
+@dataclass(frozen=True)
+class ProviderRequestPolicy:
+    """Trusted service capabilities and error classification for a provider request."""
+
+    quota_error_codes: frozenset[str] = frozenset()
+    billing_mode: BillingMode = "unknown"
+    supports_output_limit: bool = True
 
 
 @dataclass(slots=True)

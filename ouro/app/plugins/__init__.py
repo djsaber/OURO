@@ -70,6 +70,10 @@ class Plugins:
         self.events = events
         self.usage = usage
 
+    async def start(self) -> None:
+        disabled = await self.host.start()
+        self.release_disabled(disabled)
+
     def install(self, path: Path, owner: str) -> None:
         self.host.install(path, owner)
 
@@ -101,24 +105,23 @@ class Plugins:
     def release_disabled(self, owners: set[str]) -> None:
         if not owners:
             return
-        for archived in (False, True):
-            offset = 0
-            while rows := self.query.list_sessions(
-                SessionListQuery(archived=archived, offset=offset)
-            ):
-                for row in rows:
-                    if isinstance(row, SessionCatalogIssue):
-                        continue
-                    session = self.query.get_session(row.session_id)
-                    for owner in {m.owner_id for m in session.modes.modes} & owners:
-                        modes, aborted = SessionMode.release_owner(
-                            self.ledger, self.query, session, owner
-                        )
-                        self._publish_modes(row.session_id, modes, aborted)
-                        session = self.query.get_session(row.session_id)
-                        if self.query.list_queued_inputs(row.session_id):
-                            self.runs.scheduler.wake(row.session_id)
-                offset += len(rows)
+        # Releasing a mode removes its session from this query. Finish paging before writing.
+        affected: list[str] = []
+        offset = 0
+        while rows := self.query.list_sessions(
+            SessionListQuery(archived=None, mode_owners=tuple(owners), offset=offset)
+        ):
+            affected.extend(r.session_id for r in rows if not isinstance(r, SessionCatalogIssue))
+            offset += len(rows)
+
+        for sid in affected:
+            session = self.query.get_session(sid)
+            for owner in {m.owner_id for m in session.modes.modes} & owners:
+                modes, aborted = SessionMode.release_owner(self.ledger, self.query, session, owner)
+                self._publish_modes(sid, modes, aborted)
+                session = self.query.get_session(sid)
+            if self.query.list_queued_inputs(sid):
+                self.runs.scheduler.wake(sid)
 
     def _publish_modes(self, session_id: str, modes: SessionModeState, aborted: str | None) -> None:
         with self.events.session(session_id) as channel:

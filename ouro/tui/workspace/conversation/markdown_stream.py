@@ -1,11 +1,20 @@
 """Incremental Markdown block boundaries and line rendering."""
 
+from functools import cache
 from itertools import pairwise
+from typing import TYPE_CHECKING
 
-from markdown_it import MarkdownIt
+if TYPE_CHECKING:
+    from markdown_it import MarkdownIt
 
-_MARKDOWN_PARSER = MarkdownIt().enable("table")
-_MARKDOWN_PARSER.core.ruler.enableOnly(["normalize", "block"])
+
+@cache
+def _block_parser() -> MarkdownIt:
+    from markdown_it import MarkdownIt
+
+    parser = MarkdownIt().enable("table")
+    parser.core.ruler.enableOnly(["normalize", "block"])
+    return parser
 
 
 _ATOMIC_BLOCKS = frozenset({"fence", "hr", "code_block", "html_block"})
@@ -21,7 +30,7 @@ def _block_starts(source: str) -> list[int]:
     """Line indexes where complete top-level markdown blocks begin."""
     return [
         token.map[0]
-        for token in _MARKDOWN_PARSER.parse(source)
+        for token in _block_parser().parse(source)
         if token.level == 0
         and token.map is not None
         and (token.type.endswith("_open") or token.type in _ATOMIC_BLOCKS)

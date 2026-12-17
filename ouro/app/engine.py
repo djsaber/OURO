@@ -59,10 +59,7 @@ class OuroEngine:
     async def __aenter__(self) -> Self:
         try:
             await self.start_resources()
-            await self.plugins.host.start()
-            self.plugins.release_disabled(
-                {str(p["name"]) for p in self.plugins.installed() if not p["enabled"]}
-            )
+            await self.plugins.start()
             self.observer = asyncio.create_task(self.sessions.observe_hooks())
             await asyncio.sleep(0)
             await self.recovery.recover()

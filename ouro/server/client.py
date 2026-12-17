@@ -8,13 +8,16 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from itertools import batched
 from pathlib import Path
-from typing import Any, Self
+from typing import TYPE_CHECKING, Any, Self
 from urllib.parse import quote, urlencode
 
 from ouro.kernel.errors import ConfigError, ConflictError, MissingRecordError, TreeMembershipChanged
-from ouro.kernel.ports.extensions import SkillPackage
 
 from .discovery import Endpoint, discover
+from .transport import send_request
+
+if TYPE_CHECKING:
+    from ouro.kernel.ports.extensions import SkillPackage
 
 
 class EngineClient:
@@ -61,19 +64,7 @@ class EngineClient:
             try:
                 await loop.sock_connect(conn, ("127.0.0.1", endpoint.port))
                 connected = True
-                headers = (
-                    f"{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n"
-                    f"Authorization: Bearer {endpoint.token}\r\n"
-                    f"Content-Type: application/json\r\nContent-Length: {len(content)}\r\n"
-                    "Connection: close\r\n\r\n"
-                )
-                await loop.sock_sendall(conn, headers.encode("ascii") + content)
-                head = bytearray()
-                while b"\r\n\r\n" not in head:
-                    chunk = await loop.sock_recv(conn, 8192)
-                    if not chunk or len(head) > 65536:
-                        raise ConnectionError("Incomplete engine response headers")
-                    head.extend(chunk)
+                response = await send_request(conn, endpoint.token, method, path, content)
                 break
             except BaseException as exc:
                 self.sockets.discard(conn)
@@ -87,16 +78,7 @@ class EngineClient:
                     raise
                 self.endpoint = await discover(self.home, idle_timeout=self.idle_timeout)
         try:
-            header, _, rest = head.partition(b"\r\n\r\n")
-            status = int(header.split(b" ", 2)[1])
-
-            async def chunks() -> AsyncIterator[bytes]:
-                if rest:
-                    yield bytes(rest)
-                while data := await loop.sock_recv(conn, 65536):
-                    yield data
-
-            yield status, chunks()
+            yield response
         finally:
             self.sockets.discard(conn)
             conn.close()
@@ -145,6 +127,8 @@ class EngineClient:
         )
 
     async def declared_skills(self) -> tuple[SkillPackage, ...]:
+        from ouro.kernel.ports.extensions import SkillPackage
+
         return tuple(
             SkillPackage(**item) for item in await self.request("GET", "/v1/skills/packages")
         )

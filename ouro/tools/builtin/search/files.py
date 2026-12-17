@@ -7,16 +7,14 @@ import re
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath, PureWindowsPath
-
-from pathspec import GitIgnoreSpec
-from wcmatch import glob as wcglob
+from typing import TYPE_CHECKING
 
 from ouro.tools.base import ToolExecutionContext
 
+if TYPE_CHECKING:
+    from pathspec import GitIgnoreSpec
+
 _MAX_SEARCHABLE_FILE_BYTES = 32 * 1_024 * 1_024
-
-
-_GLOB_FLAGS = wcglob.GLOBSTAR | wcglob.BRACE | wcglob.DOTGLOB | wcglob.CASE
 
 
 _IGNORE_FILENAMES = (".gitignore", ".ignore", ".rgignore")
@@ -129,7 +127,10 @@ def iter_files(
 
 
 def _translate(pattern: str) -> tuple[re.Pattern[str], ...]:
-    inclusive, exclusive = wcglob.translate([pattern], flags=_GLOB_FLAGS)
+    from wcmatch import glob as wcglob
+
+    flags = wcglob.GLOBSTAR | wcglob.BRACE | wcglob.DOTGLOB | wcglob.CASE
+    inclusive, exclusive = wcglob.translate([pattern], flags=flags)
     if exclusive:
         raise ValueError(f"glob pattern must not use negation: {pattern!r}")
     return tuple(re.compile(expression) for expression in inclusive)
@@ -206,6 +207,8 @@ class IgnoreRules:
         return chain
 
     def _read_specs(self, directory: Path) -> dict[str, GitIgnoreSpec]:
+        from pathspec import GitIgnoreSpec
+
         specs: dict[str, GitIgnoreSpec] = {}
         for filename in _IGNORE_FILENAMES:
             candidate = directory / filename

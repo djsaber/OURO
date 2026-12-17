@@ -151,9 +151,12 @@ from ouro.kernel.session import SessionMeta, SessionUiMeta, QueuedInput
 
 async def run():
     async with build_engine(Path(sys.argv[1])) as engine:
+        deferred = {"httpx", "ouro.providers", "jsonschema", "pathspec", "wcmatch"}
+        assert not deferred & sys.modules.keys()
         session = engine.sessions.create(SessionMeta(), SessionUiMeta())
         await engine.sessions.enqueue(session.meta.session_id, QueuedInput({"text": "Hello"}))
         assert (await engine.serve_one()).status == "completed"
+        assert "httpx" not in sys.modules
 
 
 asyncio.run(run())
@@ -185,7 +188,7 @@ def test_startup_and_tool_registration_do_not_load_pillow(setup):
     )
 
 
-def test_tui_startup_does_not_load_unopened_configuration_editors():
+def test_tui_startup_defers_engine_renderers_and_configuration_editors():
     subprocess.run(
         [
             sys.executable,
@@ -193,6 +196,11 @@ def test_tui_startup_does_not_load_unopened_configuration_editors():
             """
 import sys
 import ouro.tui.app
+for module in (
+    "ouro.app.engine", "ouro.adapters.sqlite", "ouro.tools.engine", "ouro.providers",
+    "httpx", "jsonschema", "markdown_it",
+):
+    assert module not in sys.modules, module
 for name in (
     "agent_forms", "settings_forms", "provider_auth", "endpoint_form", "provider_forms",
     "plugin_schema",

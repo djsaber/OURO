@@ -37,7 +37,7 @@ from ouro.tui.runtime.models import (
 from ouro.tui.runtime.session_gateway import SessionGateway
 from ouro.tui.runtime.state import WindowSelection
 from ouro.tui.runtime.status import model_display_label
-from ouro.tui.runtime.stream import TuiSessionObservation, WindowStreams
+from ouro.tui.runtime.stream import EngineConnection, TuiSessionObservation, WindowStreams
 
 
 class NoInputModels(ConfigError):
@@ -55,11 +55,13 @@ class HostClient:
         system_prompt: str | None = None,
         approval_mode: SessionApprovalMode = "inherit",
         interaction_mode: InteractionMode = "interactive",
-        client: EngineClient | None = None,
+        client: EngineConnection | None = None,
         configuration: LocalSettings | None = None,
         publish_status_changed: Callable[[], None] | None = None,
     ) -> None:
-        root = resolve_home(home if home is not None or client is None else client.home)
+        if home is None and isinstance(client, EngineClient):
+            home = client.home
+        self.home = resolve_home(home)
         self._publish_lifecycle = publish_lifecycle
         self._system_prompt = system_prompt
         self._defaults = m.TuiDraftConfiguration(
@@ -70,11 +72,10 @@ class HostClient:
         self.selection = WindowSelection(
             approval_mode, interaction_mode, ReasoningRequest(), self.changed
         )
-        self._home = root
         self.stream = WindowStreams(client)
         self.sessions = SessionGateway(self.selection, self.stream)
         self.config = ConfigGateway(
-            root,
+            self.home,
             configuration,
             self.sessions.capabilities,
             self.sessions.declarations,
@@ -85,7 +86,7 @@ class HostClient:
     async def start(self) -> m.TuiBootstrap:
         if self.started:
             raise RuntimeError("The window is already connected")
-        await self.stream.connect(self._home)
+        await self.stream.connect(self.home)
         self.selection.workspace = str(Path.cwd())
         await asyncio.gather(
             self.stream.refresh_mcp(),

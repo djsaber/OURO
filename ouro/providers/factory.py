@@ -3,7 +3,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from typing import Any, TypedDict
+from typing import TYPE_CHECKING, Any, TypedDict
 
 from ouro.auth.request_auth import RequestAuthenticator
 from ouro.config.credentials import CredentialRef, CredentialResolver
@@ -22,15 +22,14 @@ from ouro.config.providers.runtime import validate_runtime_auth
 from ouro.config.reasoning import EndpointReasoningConfig
 from ouro.kernel.errors import ConfigError
 from ouro.kernel.reasoning import ReasoningRequest
+from ouro.kernel.request_context import ProviderRequestPolicy
 from ouro.kernel.usage import BillingMode
-from ouro.providers.anthropic_messages.adapter import AnthropicMessagesProvider
-from ouro.providers.authentication import ProviderRequestPolicy
 from ouro.providers.faux import FauxProvider
-from ouro.providers.http_provider import HTTPConnection
-from ouro.providers.openai_chat_completions.adapter import OpenAIChatCompletionsProvider
-from ouro.providers.openai_responses.adapter import OpenAIResponsesProvider
 from ouro.providers.reasoning import ReasoningPayloadEncoder
 from ouro.serialization.provider import ModelMetadata, Provider, RuntimeAdapter
+
+if TYPE_CHECKING:
+    from ouro.providers.http_provider import HTTPConnection
 
 
 @dataclass(frozen=True)
@@ -149,6 +148,8 @@ class _HTTPOptions(TypedDict):
 
 
 def _http_options(context: ProviderBuildContext) -> _HTTPOptions:
+    from ouro.providers.http_provider import HTTPConnection
+
     options = context.options
     assert context.base_url is not None
     return _HTTPOptions(
@@ -171,6 +172,8 @@ def _http_options(context: ProviderBuildContext) -> _HTTPOptions:
 
 
 def _build_openai_chat_completions(context: ProviderBuildContext) -> RuntimeAdapter:
+    from ouro.providers.openai_chat_completions.adapter import OpenAIChatCompletionsProvider
+
     provider = OpenAIChatCompletionsProvider(
         reasoning_text_field=context.options.reasoning_text_field,
         **_http_options(context),
@@ -179,11 +182,15 @@ def _build_openai_chat_completions(context: ProviderBuildContext) -> RuntimeAdap
 
 
 def _build_anthropic_messages(context: ProviderBuildContext) -> RuntimeAdapter:
+    from ouro.providers.anthropic_messages.adapter import AnthropicMessagesProvider
+
     provider = AnthropicMessagesProvider(**_http_options(context))
     return RuntimeAdapter(provider, context.model)
 
 
 def _build_openai_responses(context: ProviderBuildContext) -> RuntimeAdapter:
+    from ouro.providers.openai_responses.adapter import OpenAIResponsesProvider
+
     provider = OpenAIResponsesProvider(
         system_prompt_message_role=context.options.system_prompt_message_role,
         **_http_options(context),

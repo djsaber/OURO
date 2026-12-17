@@ -4,19 +4,20 @@ from __future__ import annotations
 
 from ouro.tools.base import Tool
 from ouro.tools.builtin.agents import builtin_agent_tool_definitions
-from ouro.tools.builtin.ask_user import builtin_ask_user_tool
-from ouro.tools.builtin.files import builtin_file_tools
 from ouro.tools.builtin.run_code import builtin_run_code_definition
-from ouro.tools.builtin.search import builtin_search_tools
-from ouro.tools.builtin.shell import builtin_command_tools
-from ouro.tools.builtin.todolist import builtin_todolist_tool
-from ouro.tools.builtin.view_image import builtin_view_image_tool
 
 __all__ = ["builtin_agent_tool_definitions", "builtin_run_code_definition", "builtin_tools"]
 
 
 def builtin_tools() -> list[Tool]:
     """Tools with handlers that the native registry can dispatch directly."""
+    from ouro.tools.builtin.ask_user import builtin_ask_user_tool
+    from ouro.tools.builtin.files import builtin_file_tools
+    from ouro.tools.builtin.search import builtin_search_tools
+    from ouro.tools.builtin.shell import builtin_command_tools
+    from ouro.tools.builtin.todolist import builtin_todolist_tool
+    from ouro.tools.builtin.view_image import builtin_view_image_tool
+
     return [
         *builtin_file_tools(),
         builtin_view_image_tool(),

@@ -3,8 +3,6 @@
 from io import StringIO
 from pathlib import Path
 
-import yaml
-
 from ouro.kernel.skill import SkillPackageId
 from ouro.skills.models import (
     PluginSkillOwner,
@@ -15,13 +13,14 @@ from ouro.skills.models import (
     package_identity,
 )
 
-_SAFE_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 _INDEX_FIELDS = {"name", "description"}
 
 
 def _index_fields(text: str) -> dict[str, object] | None:
     """Resolve YAML aliases and merges, interpreting only the two catalog fields."""
-    loader = _SAFE_LOADER(text)
+    import yaml
+
+    loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)(text)
     try:
         node = loader.get_single_node()
         if node is None:
@@ -50,6 +49,8 @@ def read_skill_metadata(
     plugin: PluginSkillOwner | None = None,
     document: str | None = None,
 ) -> SkillMetadata | SkillDiagnostic:
+    import yaml
+
     identity = identity or package_identity(location)
 
     def error(code: str, message: str) -> SkillDiagnostic:

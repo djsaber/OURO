@@ -495,7 +495,7 @@ def tool_sources(monkeypatch):
             ("ContractControlledTest", "user_plugin", "dev.ouro.user", True),
         )
     ]
-    monkeypatch.setattr("ouro.bootstrap.builtin_tools", lambda: tools)
+    monkeypatch.setattr("ouro.tools.builtin.builtin_tools", lambda: tools)
 
 
 @pytest.mark.asyncio

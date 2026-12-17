@@ -2,13 +2,12 @@ from __future__ import annotations
 
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
 
 import httpx
 
 from ouro.auth.request_auth import AuthError, RequestAuthenticator, RequestAuthSnapshot
 from ouro.kernel.errors import ConfigError
-from ouro.kernel.usage import BillingMode
+from ouro.kernel.request_context import ProviderRequestPolicy as ProviderRequestPolicy
 from ouro.providers.http_transport import ProviderResponseTimeout, ProviderTransportError
 from ouro.serialization.provider import ProviderStreamEvent
 
@@ -29,15 +28,6 @@ _SAFE_NETWORK_ERRORS = (
     (httpx.ProtocolError, "protocol_error", "Model HTTP protocol error (ProtocolError)."),
     (httpx.RequestError, "network_error", "Model network request failed."),
 )
-
-
-@dataclass(frozen=True)
-class ProviderRequestPolicy:
-    """Service facts supplied by trusted composition rather than wire codecs or login type."""
-
-    quota_error_codes: frozenset[str] = frozenset()
-    billing_mode: BillingMode = "unknown"
-    supports_output_limit: bool = True
 
 
 class ProviderRequestError(ProviderTransportError):
