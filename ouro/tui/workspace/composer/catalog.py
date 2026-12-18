@@ -161,7 +161,7 @@ TUI_COMMANDS: tuple[TuiCommand, ...] = (
     TuiCommand(
         "/approval",
         TOOL_APPROVAL_LABEL,
-        "Choose when tools need your approval",
+        "Choose how to handle tool approvals and questions",
         "[inherit|auto|approval|deny|afk]",
         argument_options=tuple(
             TuiCommandArgument(value, description)

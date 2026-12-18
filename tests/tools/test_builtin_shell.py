@@ -219,57 +219,11 @@ def test_builtin_tool_list_exposes_exactly_the_detected_shell(monkeypatch, shell
         assert command_definitions == []
         return
     assert len(command_definitions) == 1
-    assert command_definitions[0].name == shell.tool_name
-    assert command_definitions[0].display_name == shell.display_name
-    assert command_definitions[0].execution_variant == shell.kind
-
-
-@pytest.mark.parametrize(
-    ("shell", "required_guidance"),
-    [
-        (
-            CommandShell("bash", "/bin/bash", "Bash", "Bash"),
-            ("Bash syntax only", "pipefail", "command -v", "Unmatched globs"),
-        ),
-        (
-            CommandShell("powershell", "C:/pwsh.exe", "PowerShell", "PowerShell 7"),
-            (
-                "PowerShell syntax only",
-                "full cmdlet names",
-                "Pipelines carry objects",
-                "-LiteralPath",
-                "$LASTEXITCODE",
-                "Get-Command",
-            ),
-        ),
-        (
-            CommandShell("sh", "/bin/sh", "Sh", "POSIX sh"),
-            ("portable sh syntax", "[[ ... ]]", "command -v", "Pipeline status"),
-        ),
-        (
-            CommandShell(
-                "cmd",
-                "C:/Windows/cmd.exe",
-                "CommandPrompt",
-                "Windows Command Prompt",
-            ),
-            ("cmd syntax only", "metacharacters", "%NAME%", "where.exe"),
-        ),
-    ],
-)
-def test_shell_contract_exposes_dialect_specific_pitfalls(
-    shell: CommandShell,
-    required_guidance: tuple[str, ...],
-) -> None:
-    definition = builtin_command_tool(shell).definition
-
+    definition = command_definitions[0]
     assert definition.name == shell.tool_name
     assert definition.display_name == shell.display_name
     assert definition.execution_variant == shell.kind
-    assert "non-interactive" in definition.description
-    assert "variables and directory changes do not persist" in definition.description
-    assert "Prefer Read/Write/Edit/Glob/Grep" in definition.description
-    assert all(text in definition.description for text in required_guidance)
+    assert shell.display_name in definition.description
     properties = definition.parameters_schema["properties"]
     assert isinstance(properties, dict)
     assert all(

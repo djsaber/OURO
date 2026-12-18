@@ -8,24 +8,20 @@ GET_GOAL_DESCRIPTION = (
 )
 
 CREATE_GOAL_DESCRIPTION = (
-    "Create a goal only when the user, system or developer explicitly asks to start one. "
-    "Keep the requested scope. Only one unfinished goal is allowed. Continue a matching "
-    "active goal."
+    "Start a persistent goal when explicitly requested by the user, system or developer. "
+    "Keep the requested scope and success criteria. Reuse a matching unfinished goal."
 )
 
 UPDATE_GOAL_DESCRIPTION = (
-    "Resume paused or blocked work only when the request and evidence justify it. Wait for "
-    "success before continuing. An exhausted budget or unavailable budget usage needs user "
-    "action. Mark complete only after verifying all required work. Mark blocked only if the "
-    "same obstacle prevents progress for three consecutive goal turns and user input or an "
-    "external change is needed. Count one turn per start, resume or automatic continuation. "
-    "Tool retries add no turns. Restart the count on resume. After complete or blocked "
-    "succeeds, report the status and stop."
+    "Mark an active goal complete when verified, or blocked if further progress requires "
+    "outside action. To resume paused or blocked work, set status to active and wait for "
+    "success. Budget changes require the user."
 )
 
-_ACTIVE_INSTRUCTIONS = """Continue from existing progress within the user's scope and constraints.
-An answer ending does not finish the goal: use UpdateGoal when complete or blocked applies.
-Use GetGoal when you need the exact objective, report, or current usage."""
+_ACTIVE_INSTRUCTIONS = """Work toward the requested outcome from the latest progress.
+Use GetGoal for the exact objective, report or usage. Check each deliverable against the
+objective and correct gaps. Use UpdateGoal to record completion or a genuine blocker.
+A reply alone leaves the goal active."""
 
 _STOPPED_INSTRUCTIONS = """The goal is stopped. Handle the user's current request normally.
 Conversation and tool use do not resume goal work. If the current request and evidence justify
@@ -35,7 +31,7 @@ before continuing goal work."""
 _EVENTS = {
     "updated": (
         "The user has changed this goal. Use the updated objective below, keeping relevant "
-        "progress and constraints. Start a fresh assessment of obstacles for this objective."
+        "progress and constraints. Reassess what remains against the new objective."
     ),
     "cancelled": (
         "The user has cancelled this goal. There is no current goal. "
@@ -94,8 +90,9 @@ def goal_tool_result(goal: GoalRecord, *, tokens_used: int | None) -> str:
 
 def continuation_prompt(goal: GoalRecord, *, tokens_used: int | None) -> str:
     text = (
-        "The goal is still active. Review the latest results and continue from existing progress. "
-        "Use UpdateGoal if complete or blocked applies; otherwise take the next useful action."
+        "The goal is still active. Check the latest evidence against the objective. "
+        "Resolve remaining gaps and verify the result, or use UpdateGoal to report "
+        "verified completion or a blocker that requires outside action."
     )
     if goal.token_budget is not None:
         text += f"\n\n{usage_description(goal.token_budget, tokens_used)}"

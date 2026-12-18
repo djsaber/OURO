@@ -221,6 +221,7 @@ class Tool:
     definition: ToolDefinition
     handler: ToolHandler
     resume_handler: ToolResumeHandler | None = None
+    unattended_reply: str | None = None
 
     def __post_init__(self) -> None:
         for name, handler, arity in (

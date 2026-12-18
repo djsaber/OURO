@@ -251,19 +251,10 @@ def build_engine(
         def system_prompt(session: SessionSnapshot) -> str:
             link = delegation.authority(session)
             prompt = prompts.snapshot().config
-            return "\n\n".join(
-                filter(
-                    None,
-                    (
-                        compose_system_prompt(
-                            prompt.resolve_system_prompt(
-                                routes.prompt_override(session.meta.model_route)
-                            ),
-                            prompt.additional_system_prompt,
-                        ),
-                        link.definition.get("system_prompt") if link else None,
-                    ),
-                )
+            return compose_system_prompt(
+                prompt.resolve_system_prompt(routes.prompt_override(session.meta.model_route)),
+                prompt.additional_system_prompt,
+                link.definition.get("system_prompt", "") if link else "",
             )
 
         def budget(session: SessionSnapshot) -> RunBudget | None:

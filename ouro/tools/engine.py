@@ -137,5 +137,9 @@ class EngineTools:
             validate_arguments=self.validate_arguments,
         )
         if isinstance(result, ToolInputRequest):
-            return ToolWait("waiting_user", {"request": result.model_dump(mode="json")})
+            return ToolWait(
+                "waiting_user",
+                {"request": result.model_dump(mode="json")},
+                unattended_reply=tool.unattended_reply,
+            )
         return call.outcome(result.model_dump(mode="json", exclude_none=True), result.is_error)

@@ -1,7 +1,6 @@
 """Review a request before acting and summarize the resulting conversation."""
 
 from ouro.sdk.plugins import (
-    Batch,
     Capabilities,
     Command,
     DriverContext,
@@ -22,19 +21,24 @@ async def request_review(session: Session, argument: str) -> Result:
     return Result("Review queued.", inputs=(Input(argument, role="user", driver_id="review"),))
 
 
-def tool_summary(batch: Resume | Batch) -> str:
-    return "\n".join(str(item["result"].get("content", item["result"])) for item in batch.results)
-
-
 async def review(context: DriverContext, resume: Resume | None) -> Finished | Suspended:
-    if resume:
-        return Finished(tool_summary(resume))
-    notes = await context.request_model(prompt="Review the user's request before acting.", tools=())
-    action = await context.request_model(prompt="Act on the review and the user's request.")
-    if not action.has_tools:
-        return Finished(action.text, action.response_id)
-    batch = await context.execute_model_tools(action.response_id, checkpoint={"review": notes.text})
-    return Suspended() if batch.suspended else Finished(tool_summary(batch))
+    if resume is None:
+        await context.request_model(
+            prompt="Identify the requested deliverables and how to check each one.",
+            tools=(),
+        )
+    while True:
+        action = await context.request_model(
+            prompt=(
+                "Deliver the requested work. Check the results against the review, "
+                "correct gaps and report verified outcomes or remaining blockers."
+            )
+        )
+        if not action.has_tools:
+            return Finished(action.text, action.response_id)
+        batch = await context.execute_model_tools(action.response_id, checkpoint="review")
+        if batch.suspended:
+            return Suspended()
 
 
 async def summarize(request: ModelRequest) -> str:

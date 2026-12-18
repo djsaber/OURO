@@ -427,10 +427,10 @@ MODEL_THINKING_LABEL = "Model thinking"
 
 APPROVAL_DESCRIPTIONS = {
     "inherit": "Use the default approval setting",
-    "auto": "Run tools without approval prompts",
+    "auto": "Auto-approve tools and wait for your answers",
     "approval": "Ask before tools that need permission",
     "deny": "Block tools that need permission",
-    "afk": "Apply the away-mode approval settings",
+    "afk": "Auto-approve tools and let the agent decide",
 }
 
 PERMISSION_LABELS = {

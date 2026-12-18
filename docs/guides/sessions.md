@@ -35,6 +35,8 @@ ouro abort <session_id> --home ./.ouro-dev
 
 Answer questions in the terminal. A normal follow-up waits in the queue. To steer a running session at its next eligible model request, use `ouro run --home ./.ouro-dev --session <session_id> --queue-mode steer "Check the tests first"`.
 
+Use `/approval auto` to approve eligible tools while keeping questions interactive. Use `/approval afk` for [unattended work](../specs/automation.md#unattended-execution). When the agent calls `AskUser`, OURO tells it you are away and asks it to decide from context. Switch back to `/approval auto` to answer future questions yourself.
+
 ## Attach and retrieve files
 
 Use `@file` in the terminal to reference a local path. To keep a separate copy, import a file into the session. Replace `<resource_id>` with the returned ID. Model support for file content depends on the selected endpoint.

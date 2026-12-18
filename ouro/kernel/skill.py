@@ -28,8 +28,9 @@ AGENT_SKILLS_PROMPT_TEMPLATE = """
 ## Agent Skills
 
 <skills-instructions>
-Choose a skill by its description and read the full SKILL.md at its listed path before using
-it. Resolve references and scripts relative to that file's directory and load them as needed.
+Use skills relevant to the request. If the instructions are already supplied, use them directly.
+Otherwise read the selected SKILL.md at its listed path. Resolve references and scripts relative
+to its directory as needed.
 </skills-instructions>
 
 <available-skills>

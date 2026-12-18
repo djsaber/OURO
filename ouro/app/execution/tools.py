@@ -236,9 +236,10 @@ class ToolBatchExecutor:
             return
 
         session = self.query.get_session(attempt.session_id)
+        unattended = session.meta.interaction_mode == "unattended"
         decision = review.decide(
             runtime.permission(session, review.call, definition),
-            unattended=session.meta.interaction_mode == "unattended",
+            unattended=unattended,
         )
         if isinstance(decision, ToolCallRecord):
             self.persist(attempt, (decision,))
@@ -266,19 +267,13 @@ class ToolBatchExecutor:
             attempt, session, runtime, running, answer, prior=bool(call.started_at)
         )
         if isinstance(result, ToolWait):
-            # Only interaction payload fields cross the runtime boundary.
+            # Only these fields can be published or persisted as a pending interaction.
             data = {
                 k: v
                 for k, v in result.interaction.items()
                 if k in {"request", "question", "delegation_id", "owner_activation_id"}
             }
-            action = (
-                "answer"
-                if result.status == "waiting_user" and not definition.resumable
-                else "resume"
-            )
-            waiting = running.wait(result.status, action, data)
-            if result.status == "waiting_user" and session.meta.interaction_mode == "unattended":
+            if result.status == "waiting_user" and unattended:
                 attempt.activity.publish(
                     "ask_user_requested",
                     {
@@ -287,6 +282,11 @@ class ToolBatchExecutor:
                         "request": data,
                     },
                 )
+                if result.unattended_reply is not None:
+                    self._record_return(
+                        attempt, running, running.outcome({"content": result.unattended_reply})
+                    )
+                    return
                 if (
                     not definition.resumable
                     or not definition.supports_unattended
@@ -298,7 +298,7 @@ class ToolBatchExecutor:
                     return
                 await self._invoke(
                     attempt,
-                    waiting,
+                    running.wait(result.status, "resume", data),
                     {
                         "kind": "unattended",
                         "resolved_by": "host_policy",
@@ -307,7 +307,9 @@ class ToolBatchExecutor:
                     },
                 )
             else:
-                self._record_return(attempt, running, waiting)
+                question = result.status == "waiting_user" and not definition.resumable
+                action = "answer" if question else "resume"
+                self._record_return(attempt, running, running.wait(result.status, action, data))
         elif result is not None:
             self._record_return(attempt, running, result)
 

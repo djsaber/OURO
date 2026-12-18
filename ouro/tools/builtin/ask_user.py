@@ -6,6 +6,7 @@ from typing import Annotated, Literal, Self
 
 from pydantic import Field, JsonValue, field_validator, model_validator
 
+from ouro.prompts import AFK_CONTEXT_PROMPT
 from ouro.serialization import OuroModel
 from ouro.tools.base import (
     Tool,
@@ -25,11 +26,11 @@ ASK_USER_REQUEST_TYPE = "ask_user"
 class AskUserOption(OuroModel):
     label: str = Field(
         min_length=1,
-        description="1-5 words. Put the recommended option first and suffix it '(Recommended)'.",
+        description="Short, distinct choice.",
     )
     description: str = Field(
         min_length=1,
-        description="One sentence on the trade-off.",
+        description="Explain the consequence of this choice.",
     )
 
     @field_validator("label", "description")
@@ -87,7 +88,7 @@ class AskUserArguments(OuroModel):
     questions: tuple[AskUserQuestion, ...] = Field(
         min_length=1,
         max_length=3,
-        description="Related questions to ask together; prefer one.",
+        description="Related decisions for the user.",
     )
 
     @model_validator(mode="after")
@@ -131,8 +132,8 @@ def parse_builtin_ask_user_request(
 
 
 _ASK_USER_DESCRIPTION = (
-    "Ask when missing information or preferences materially affect the work and cannot be "
-    "discovered. Wait for the answers before taking dependent steps."
+    "Ask the user to resolve a consequential choice that context cannot answer. "
+    "Execution waits for a reply in interactive sessions."
 )
 
 
@@ -148,6 +149,7 @@ def builtin_ask_user_tool() -> Tool:
             ptc_by_default=False,
         ),
         handler=_ask_user,
+        unattended_reply=AFK_CONTEXT_PROMPT,
     )
 
 

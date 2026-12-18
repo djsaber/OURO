@@ -84,7 +84,7 @@ Sequential mode and a parallel limit of one both isolate every call. Each batch 
 | `failed` | The host rejected the operation or could rule out an external change after a failure |
 | `aborted`, `unknown_outcome` | Stopped or unable to verify the effect |
 
-Each new question or approval receives a host-generated `wait_id`. A client echoes the observed ID. The engine checks the session, run, history epoch, batch, call, attempt, wait type and ID under the execution lock. An old answer cannot resolve a later question on the same attempt. Legacy waits without an ID accept the original identity. A synchronous delegation waits for its own delegation ID.
+Each pending question or approval receives a host-generated `wait_id`. A client echoes the observed ID. The engine checks the session, run, history epoch, batch, call, attempt, wait type and ID under the execution lock. An old answer cannot resolve a later question on the same attempt. Legacy waits without an ID accept the original identity. A synchronous delegation waits for its own delegation ID.
 
 The host records what to do after the wait separately from the reason for waiting. Approval can release an initial execution, delivery of an ordinary answer or continuation of a resumable tool. It preserves any pending answer. A hook that changes approved arguments invalidates the approval. Once started, arguments are fixed. Every continuation checks the bound target and current authority.
 
@@ -103,7 +103,7 @@ The argument model generates the published JSON schema. Integer fields accept ex
 - Read returns numbered UTF-8 text, using a one-based offset. Each page contains at most 1,000 lines or 100,000 UTF-8 bytes. A truncated result reports the next offset.
 - Write overwrites or appends UTF-8 content and creates missing parent directories. Edit replaces the first literal match by default or all matches when requested.
 - TodoList takes the full list each time. An empty array clears the displayed list. Null is invalid. Each result belongs to that call.
-- AskUser raises an interaction.
+- `AskUser` waits for a reply in interactive sessions, including those with automatic tool approval. In [AFK mode](automation.md#unattended-execution) it returns `is_error=false` with guidance in `result.content` to decide independently. The result omits `structured.answer`.
 - `SpawnAgent` lists the enabled profiles allowed by the spawn policy. If none qualify, OURO omits it from the catalog. `SendAgentMessage` and `InterruptAgent` remain available for [existing child sessions](automation.md#delegation-to-child-agents).
 - The command tool uses the detected shell. On Windows the order is PowerShell 7, Windows PowerShell, then Command Prompt. On POSIX it is Bash, then sh. No supported shell means no command tool.
 

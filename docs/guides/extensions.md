@@ -10,6 +10,8 @@ Review the instructions before use and keep credentials out of them.
 
 The built-in `agent_context` plugin loads `AGENTS.md` from the user's `.agents` directory, the OURO home, and each directory from the Git root down to the session workspace. More specific instructions take precedence. Outside a Git repository the project search stops at the workspace. The combined limit is 32 KiB.
 
+Use project instructions for shared constraints, deliverables and checks that are specific to the repository. For example, “For storage changes, preserve existing records. Include a regression test that opens an older database and verifies the records after restart.” The [default prompt](running.md#customize-the-prompt) already asks the model to correct and recheck its work.
+
 ### Install a skill
 
 Create a folder such as `team-review` under `OURO_HOME/skills` for personal use or `.ouro/skills` in the workspace for project use. Put a `SKILL.md` file directly inside it. Give the file a YAML header and instructions.
@@ -20,7 +22,8 @@ name: review
 description: Check a proposed change for missing tests.
 ---
 
-Identify the observable behavior and list any untested failure cases.
+Report gaps in coverage for the changed behavior. For each gap, identify a failure a user
+could encounter and an assertion that would catch it. Check existing tests before reporting it.
 ```
 
 Use the same home and workspace to locate, inspect, and enable the package.

@@ -4,16 +4,26 @@ OURO can start work on a schedule, continue a session toward a goal or hand a bo
 
 ## Unattended execution
 
-`ouro --afk` selects unattended operation for new terminal sessions. Use `ouro run --afk "List the project files"` for one request or `ouro session afk <session_id> on` for an existing session. Use `off` to disable it. Automated tasks support the same policy.
+AFK combines `approval_mode=auto` with `interaction_mode=unattended`. Switching it on or off leaves the system prompt and past tool results unchanged. The policy applies when a tool needs approval or asks for input. Changing the setting does not resolve an existing wait.
 
-AFK combines `approval_mode=auto` with `interaction_mode=unattended`. Setting only `--approval-mode auto` can still leave work waiting for a human answer.
+| Command | Effect |
+|---|---|
+| `ouro --afk` | Start new terminal sessions in AFK mode. |
+| `ouro run --afk "List the project files"` | Save AFK mode on the new session or the session selected by `--session`, then submit the request. |
+| `ouro session afk <session_id> on` | Enable AFK for an existing session. |
+| `ouro session afk <session_id> off` | Restore inherited tool approval and interactive questions. |
+| `/approval afk` in the terminal | Enable automatic approval and unattended work. |
+| `/approval auto` in the terminal | Enable automatic approval and interactive questions. |
+
+The CLI option `run --approval-mode auto` changes only tool approval. On an existing AFK session, use `session afk <session_id> off` to restore interactive questions.
 
 - A denial, invalid argument, or mode restriction still blocks the call.
-- An eligible approval is resolved with `resolved_by=host_policy` and `resolver_id=ouro.afk`.
-- A resumable tool that declares `supports_unattended` receives a resolution with `kind=unattended`. The engine checks permission again before resuming.
-- A tool without that capability, or one that asks again on resume, returns `UserInputUnavailable` to the model. No human answer is recorded.
+- Eligible tools run automatically. If a call still requires approval, the engine records `resolved_by=host_policy` and `resolver_id=ouro.afk`.
+- Only the built-in `AskUser` returns the AFK guidance. Its tool result tells the agent that the user is away and asks it to decide from context within the authorized scope. The call completes immediately without recording a human answer.
+- A resumable tool that declares `supports_unattended` receives a resolution with `kind=unattended`. The engine checks permission again before resuming. For example, `ExitPlanMode` applies its own plan confirmation policy.
+- Other tools that require user input return `UserInputUnavailable`. The same applies if a tool asks again on resume.
 
-An `ask_user_requested` event with `will_suspend=false` indicates that the run will proceed without waiting for a person. The tool decides how to handle that outcome. Child waits, budget limits, cancellation, and service failures still apply. Check the workspace, writable paths, credentials, and enabled plugins before using AFK.
+An `ask_user_requested` event with `will_suspend=false` indicates that the run will proceed without waiting for a person. Child waits, budget limits, cancellation, and service failures still apply. Check the workspace, writable paths, credentials, and enabled plugins before using AFK.
 
 ## Scheduled tasks
 
@@ -33,7 +43,7 @@ A task is an editable schedule. An execution is a single claimed occurrence. The
 
 `dispatch_due` skips tasks with an active execution. With `session_mode=new`, each occurrence gets a session. With `reuse`, a task can use its last session and waits if that session is busy.
 
-The target specifies the instruction, workspace, model, reasoning, approval policy, and session mode. AFK combines automatic approval with unattended interaction. The session engine records tool effects and model usage as it does for interactive input.
+The target specifies the instruction, workspace, model, reasoning, approval policy, and session mode. Scheduled tasks default to [AFK](#unattended-execution). The session engine records tool effects and model usage as it does for interactive input.
 
 ### Outcomes
 
@@ -65,7 +75,9 @@ A new limit must exceed known consumption. A completed goal cannot be resumed or
 
 ### Automatic progress
 
-`GetGoal` reads the objective, `CreateGoal` creates one, and `UpdateGoal` reports progress and evidence. An active goal can become `complete` or `blocked`. Tool results must match the current activation.
+`GetGoal` reads the objective, `CreateGoal` creates one, and `UpdateGoal` changes its status. The model is asked to correct gaps and verify each deliverable. A `complete` report should describe the outcome and evidence. A `blocked` report should explain what was achieved, why no authorized progress remains and what would allow work to resume. There is no minimum number of attempts.
+
+The engine checks the activation, status transition and presence of a nonblank report. The model judges the evidence. A paused or blocked goal must successfully transition to `active` before work resumes.
 
 The completion hook acts only on the goal held by that run. Reaching the limit sets `budget_exhausted`. Abnormal termination, unreliable usage under a finite budget, or an automatic turn without tool calls pauses the goal and records why. Otherwise, an active goal can schedule another input.
 

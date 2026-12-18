@@ -27,18 +27,12 @@ _COMPARE_PARAMETERS = {
 _EMPTY_PARAMETERS = {"type": "object", "additionalProperties": False}
 
 _EXPLORE = (
-    "Load the ui-workbench skill. Explore three interface directions that differ in layout, "
-    "hierarchy, and interaction rather than just decoration. Create three self-contained "
-    "first-screen HTML prototypes in the workspace and a comparison manifest. Build the offline "
-    "board with ui_workbench__compare, describe the main trade-off of each direction, and ask the "
-    "user to choose before changing the actual implementation."
+    "Use the ui-workbench skill to deliver an offline comparison board and recommend a "
+    "direction for the brief. Check that the board includes the intended designs."
 )
 _REVIEW = (
-    "Load the ui-workbench skill. Review the requested interface in two passes: visual hierarchy "
-    "and usability. When approved and configured, capture desktop and mobile evidence with "
-    "ui_workbench__capture. Check one relevant keyboard or pointer flow, distinguish measured "
-    "findings from manual judgments and untested cases, and report prioritized issues with "
-    "evidence. Do not modify the implementation during the review. Ask for a target if unclear."
+    "Use the ui-workbench skill for a read-only review of the requested interface. "
+    "Prioritize findings by user impact and identify the evidence and any untested states."
 )
 
 
@@ -108,7 +102,7 @@ class WorkbenchPlugin:
                     ),
                     sdk.Command(
                         "explore",
-                        "Start a three-direction interface design exploration.",
+                        "Compare distinct interface designs for a brief.",
                         _explore,
                         usage="<design brief>",
                     ),

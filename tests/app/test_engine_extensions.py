@@ -110,6 +110,77 @@ async def test_registered_driver_configuration_skill_and_compaction(tmp_path):
         assert "Final decision." in engine.sessions.query.list_compactions(sid)[0].summary
 
 
+async def test_review_driver_rechecks_a_corrected_file_after_approval(tmp_path):
+    target = tmp_path / "report.txt"
+    target.write_text("draft", encoding="utf-8")
+    script = Script(
+        reply("The report should contain the result."),
+        measured(call("Read", {"path": str(target)})),
+        measured(call("Write", {"path": str(target), "mode": "append", "content": " verified"})),
+        measured(call("Read", {"path": str(target)})),
+        reply("The report now contains the result."),
+    )
+    async with build_engine(tmp_path, providers={"default": lambda _: script}) as engine:
+        await install(engine, "review-driver")
+        sid = engine.sessions.create(SessionMeta(), SessionUiMeta()).meta.session_id
+        await engine.plugins.command(sid, "review", "Check and fix the report.")
+        run = await engine.serve_one()
+        assert run.suspend_reason == "approval", run.error
+        assert target.read_text(encoding="utf-8") == "draft"
+        [pending] = engine.sessions.query.get_active_tool_batch(sid, run.run_id).calls
+        done = await engine.answer_call(
+            sid,
+            run.run_id,
+            pending.batch_id,
+            pending.tool_call_id,
+            pending.attempt,
+            {"approved": True},
+            wait_id=pending.wait_id,
+        )
+        assert done.status == "completed", done.error
+        assert target.read_text(encoding="utf-8") == "draft verified"
+        receipt = script.requests[-1].frames[-1].messages[-1].content[0]
+        assert receipt["name"] == "Read" and "draft verified" in receipt["result"]["content"]
+        messages = engine.sessions.query.list_messages(sid).messages
+        assert messages[-1].text == "The report now contains the result."
+
+
+async def test_delegating_driver_checks_both_reader_results_before_answering(tmp_path):
+    script = Script(
+        reply("Assess the release."),
+        reply("Build passed."),
+        reply("Coverage missing."),
+        measured(call("Read", {"path": str(tmp_path / "coverage.xml")})),
+        reply("The build passed but coverage is unverified."),
+    )
+    async with build_engine(tmp_path, providers={"default": lambda _: script}) as engine:
+        await install(engine, "delegating-driver")
+        sid = engine.sessions.create(SessionMeta(), SessionUiMeta()).meta.session_id
+        await engine.sessions.enqueue(
+            sid, QueuedInput({"text": "Assess the release.", "driver_id": "delegate"})
+        )
+        parent = await engine.serve_one()
+        assert parent.suspend_reason == "child_wait", parent.error
+        for _ in range(2):
+            assert engine.busy
+            child = await engine.serve_one()
+            assert child.status == "completed", child.error
+        done = engine.sessions.query.get_run(sid, parent.run_id)
+        assert done.status == "completed", done.error
+        assert len(engine.agents.relations.list_delegations(sid)) == 2
+        review = script.requests[-2]
+        results = [
+            m.content[0]["result"]["content"]
+            for frame in review.frames
+            for m in frame.messages
+            if m.role == "tool_result"
+        ]
+        assert any("Build passed." in result for result in results)
+        assert any("Coverage missing." in result for result in results)
+        messages = engine.sessions.query.list_messages(sid).messages
+        assert messages[-1].text == "The build passed but coverage is unverified."
+
+
 @pytest.mark.asyncio
 async def test_release_multiple_activations_targets_only_owned_user_wait(tmp_path):
     plugin = tmp_path / "modes"

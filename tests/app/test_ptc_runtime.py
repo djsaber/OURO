@@ -18,6 +18,7 @@ from ouro.kernel.ports.tools import ProgramCompleted, ToolRequest
 from ouro.kernel.program import ProgramError
 from ouro.kernel.session import QueuedInput, SessionMeta, SessionUiMeta
 from ouro.kernel.tool import ToolDefinition
+from ouro.prompts import AFK_CONTEXT_PROMPT
 from tests.app.support import Script, program_directory, reply
 from tests.app.test_engine import call
 from tests.app.test_engine_extensions import session
@@ -321,6 +322,24 @@ row["content"]
         assert end.checkpoint["tool_count"] == 33
         assert not parent["is_error"], parent
         assert json.loads(parent["result"]["content"]) == "1\t" + "x" * 80000
+
+
+async def test_programmatic_ask_user_receives_afk_guidance_as_tool_content(tmp_path):
+    enable(tmp_path, **{"ouro.host/tools/AskUser": True})
+    code = """
+return call("AskUser", {"questions":[{"id":"c","header":"Choice","question":"Choose",
+    "options":[{"label":"A","description":"a"},{"label":"B","description":"b"}]}]})
+"""
+    script = Script(request(code), reply())
+    async with build_engine(tmp_path, providers={"default": lambda _: script}) as engine:
+        sid = await session(engine, "Choose.", interaction_mode="unattended")
+        run = await engine.serve_one()
+        assert run.status == "completed", run.error
+        [parent] = receipts(engine, sid)
+        result = json.loads(parent["result"]["content"])
+        assert result["is_error"] is False and result["content"] == AFK_CONTEXT_PROMPT
+        assert "answer" not in result["structured"]
+        assert all(AFK_CONTEXT_PROMPT not in req.system_prompt for req in script.requests)
 
 
 async def launch(path):

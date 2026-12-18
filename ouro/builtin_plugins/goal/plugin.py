@@ -247,7 +247,15 @@ def register(context_: PluginContext) -> PluginRegistration:
                         "type": "object",
                         "properties": {
                             "status": {"enum": ["active", "complete", "blocked"]},
-                            "report": {"type": "string", "minLength": 1},
+                            "report": {
+                                "type": "string",
+                                "minLength": 1,
+                                "description": (
+                                    "For complete, give the results and verification evidence. "
+                                    "For blocked, state progress, the obstacle and what would "
+                                    "unblock it. For active, explain what enables resumption."
+                                ),
+                            },
                         },
                         "required": ["status", "report"],
                     },

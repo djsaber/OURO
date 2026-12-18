@@ -32,30 +32,22 @@ _PLAN_WRITERS = {
 }
 
 ENTER_PLAN_MODE_DESCRIPTION = (
-    "Enter plan mode when scope or design needs agreement before implementation. Use read-only "
-    "tools and write only the designated plan file. Skip small, well-specified edits."
+    "Enter read-only planning when the user requests plan review or a design decision "
+    "needs agreement before implementation."
 )
 
 EXIT_PLAN_MODE_DESCRIPTION = (
-    "Submit the completed plan file for review. Use AskUser for missing requirements. Begin "
-    "implementation only after the plan is accepted."
+    "Submit the current plan file for review. The dialog handles acceptance, revision and "
+    "rejection. Options can offer up to three distinct implementation choices."
 )
 
 _PLAN_ENDED = "Plan mode ended. Other tool permissions still apply."
-_PLAN_INSTRUCTIONS = """Plan mode is active. Investigate with read-only tools. Use Write or Edit
-only for the exact plan file below; no other file may be changed. Shell commands and other tools
-that can make changes, or whose effects are unspecified, are unavailable in this mode.
-Tool approval does not override these restrictions.
+_PLAN_INSTRUCTIONS = """Plan mode is active. Deliver an actionable plan in the file below.
+Cover the intended outcome, proposed changes, material trade-offs and how to verify success.
+Check feasibility against available evidence and address review feedback before resubmitting.
 
-1. Read the relevant files and clarify missing requirements with AskUser when needed.
-2. Develop a concrete recommendation, check key assumptions, and identify trade-offs.
-3. Write an actionable implementation plan and verification steps to the plan file.
-4. Call ExitPlanMode for review. Begin implementation only after it confirms plan mode has ended.
-
-If the plan offers distinct implementation alternatives, pass up to three as ExitPlanMode options.
-Acceptance, revision, and rejection are already provided by the review dialog; do not make them
-options or ask for plan approval through ordinary text or AskUser. Questions about requirements
-must be self-contained rather than assuming the user has read the plan file.
+Use read-only tools and Write or Edit only the designated plan file. Use ExitPlanMode for
+review. Implementation requires both an end to plan mode and authorization for the work.
 
 Plan file: {plan_path}"""
 
@@ -184,7 +176,8 @@ def register(context: PluginContext) -> PluginRegistration:
                     "Plan mode ended automatically in unattended mode. Choose an approach from the "
                     "available evidence and proceed within the authorized scope."
                     if answer.get("kind") == "unattended"
-                    else "The user accepted the plan. Proceed with implementation."
+                    else "The user accepted the plan. Plan mode ended. Continue within the "
+                    "authorized scope."
                 )
                 + f"\nPlan saved to: {path}\n"
                 + (

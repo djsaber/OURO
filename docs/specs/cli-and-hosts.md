@@ -4,7 +4,7 @@ Run `ouro` to open the full-screen terminal or `ouro run --print "hello"` to sub
 
 ## Command scope
 
-Top-level `--session`, `--approval-mode`, and `--afk` apply to the terminal. For a single request, place them after `run`. An explicit approval mode and `--afk` are mutually exclusive.
+Top-level `--session`, `--approval-mode`, and `--afk` apply to the terminal. For a CLI request, place them after `run`. The command saves the selected approval mode or [AFK preset](automation.md#unattended-execution) on the session, including when reopening one with `--session`. An explicit approval mode and `--afk` are mutually exclusive.
 
 The selected home identifies a shared local engine. Short storage operations can run locally. The terminal uses `ConfigGateway` for static configuration, account management, and offline transfer. `SessionGateway` connects to the engine for sessions, plugins, tasks, MCP, and usage.
 

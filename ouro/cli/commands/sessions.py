@@ -145,7 +145,14 @@ def add_session_parser(subparsers: argparse._SubParsersAction) -> None:
         help="Enable or disable AFK mode for a session",
     )
     afk_parser.add_argument("session_id", help="Session id")
-    afk_parser.add_argument("state", choices=["on", "off"], help="AFK mode state")
+    afk_parser.add_argument(
+        "state",
+        choices=["on", "off"],
+        help=(
+            "Use on for automatic approval and unattended work, "
+            "off for inherited approval and interactive questions"
+        ),
+    )
     add_command_options(afk_parser)
 
     for command, help_text in (

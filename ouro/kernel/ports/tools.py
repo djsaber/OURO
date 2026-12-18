@@ -32,6 +32,7 @@ class ProgramRuntime(Protocol):
 class ToolWait:
     status: Literal["waiting_child", "waiting_user"]
     interaction: JsonObject
+    unattended_reply: str | None = None
 
 
 class ToolRuntimePort(Protocol):

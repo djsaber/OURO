@@ -72,6 +72,8 @@ Automatic compaction requires `0 < target_ratio < trigger_ratio <= 1`. At the tr
 
 The engine tries the primary strategy and then any configured fallback. `builtin.llm_summary` needs an active run and can incur model charges. Plugin strategies come from the current execution snapshot. Blank summaries are invalid. If the revised request still exceeds capacity, `ContextBlockedError` prevents submission.
 
+The built-in summary request offers no tools. It asks for one `<summary>...</summary>` block preserving the current objective, acceptance criteria, confirmed effects, unresolved failures and remaining work. Tool calls and missing or empty summary blocks fail this strategy.
+
 A `CompactionRecord` stores the session, history epoch, `through_message_id`, summary, `previous_id`, media boundary, trigger, and strategy. The storage transaction checks the epoch and predecessor. The new summary becomes active without deleting original messages. Truncation follows the chain to a summary whose covered endpoint still exists.
 
 ## Verification

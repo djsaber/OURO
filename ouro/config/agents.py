@@ -20,8 +20,8 @@ GENERAL_AGENT_DEFINITION = AgentProfile(
     name="General",
     description="A general-purpose subagent for a bounded delegated task.",
     system_prompt=(
-        "Work independently on the delegated task. Use only the available tools and return "
-        "a concise result with evidence, verification, and unresolved questions."
+        "Complete the delegated task within its scope. Check the result against the brief, "
+        "correct any gaps and return the deliverable with evidence and remaining blockers."
     ),
     tool_selection=ToolSelection(mode="all"),
 )

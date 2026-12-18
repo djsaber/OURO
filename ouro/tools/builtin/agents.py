@@ -49,7 +49,9 @@ def builtin_agent_tool_definitions(
     if options:
         add(
             SPAWN_AGENT,
-            "Delegate a task to the child identified by agent_id",
+            "Delegate to the child selected by agent_id. Give it a self-contained task, "
+            "deliverable and acceptance criteria. Sync waits for the result. Async returns "
+            "a handle and delivers the result later.",
             {
                 "agent_id": {"oneOf": options},
                 "task": {"type": "string"},

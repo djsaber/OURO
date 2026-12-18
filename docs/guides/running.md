@@ -51,11 +51,15 @@ The model and protocol can still impose limits. Saving a setting leaves active r
 
 ### Customize the prompt
 
-An enabled replacement supplies the base instruction. With no active replacement, OURO uses the default. Enabled additions follow in order. Descriptions help identify entries in the editor. The model receives the text.
+By default, OURO asks the model to check each deliverable against the requested outcome, fix gaps and verify the result before answering. For example, “Fix CSV export and show that names containing commas survive a round trip. Preserve the column order.” The model can choose how to check this and report any missing evidence.
+
+This self-check runs within the ordinary conversation. It adds no mandatory second model call. The model's ability to verify a result depends on the available tools and evidence. Use [Goal](../specs/automation.md#session-goals) for automatic continuation across turns. Tool approvals and budgets still apply.
+
+Use an addition to keep the default behavior and include your own criteria. An enabled replacement supplies the whole base instruction. `ouro run --system-prompt` overrides that base for the invocation. Enabled additions follow in order. Descriptions identify entries in the editor. The model receives the text.
 
 ```bash
 ouro config prompt --help
-ouro config prompt add addition --home ./.ouro-dev --description "Answer style" --text "Give the conclusion first and then the evidence." --enabled
+ouro config prompt add addition --home ./.ouro-dev --description "CSV exports" --text "Check that CSV exports preserve column order and quoted values." --enabled
 ouro config prompt list --home ./.ouro-dev
 ```
 

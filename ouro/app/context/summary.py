@@ -50,7 +50,7 @@ async def summarize(
     selected = model_identity(getattr(provider, "model_identity", {}))
     instruction = AtomicFrame((MessageRecord("user", SUMMARIZATION_PROMPT),))
     prepared, _, _ = record_input(
-        replace(request, header=header, frames=(*request.frames, instruction)), history
+        replace(request, header=header, frames=(*request.frames, instruction), tools=()), history
     )
     header = prepared.header
     ledger.commit_turn_step(meta.session_id, run, messages=(), request_header=header)

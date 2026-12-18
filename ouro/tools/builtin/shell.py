@@ -223,45 +223,17 @@ async def _execute_command(
 
 
 def _shell_description(shell: CommandShell) -> str:
+    process = f"Run a command in a fresh non-interactive {shell.display_name} process. "
     if shell.kind in ("powershell", "windows_powershell"):
-        edition = "PowerShell 7+" if shell.kind == "powershell" else "Windows PowerShell"
         return (
-            f"Run tests, builds or Git in non-interactive {edition} (-NoProfile). "
-            "Prefer Read/Write/Edit/Glob/Grep for files. Use PowerShell syntax only. "
-            "Each call starts fresh: variables and directory changes do not persist. "
-            "Use full cmdlet names and -LiteralPath for literal paths. Pipelines carry objects. "
-            "Cmdlet errors stop execution. Check programs with Get-Command and native exit "
-            "codes with $LASTEXITCODE before continuing."
+            process + "Profiles are disabled. Cmdlet errors stop execution. Check native exit "
+            "codes with $LASTEXITCODE. Use -LiteralPath for literal paths."
         )
     if shell.kind == "bash":
-        return (
-            "Run non-interactive Bash commands for tests, builds, version control, or system "
-            "inspection. Prefer Read/Write/Edit/Glob/Grep for file work. Each call starts "
-            "fresh; variables and directory changes do not persist. Use Bash syntax only. "
-            "Profiles are disabled; "
-            "pipefail is enabled. Quote paths and variable expansions; use -- before operands "
-            "that may start with '-'. Verify optional programs with command -v. Unmatched "
-            "globs stay literal. Use && for dependent steps; semicolons continue after failure."
-        )
+        return process + "No profiles. Bash uses pipefail. Unmatched globs stay literal."
     if shell.kind == "sh":
-        return (
-            "Run non-interactive POSIX sh commands for tests, builds, version control, or "
-            "system inspection. Prefer Read/Write/Edit/Glob/Grep for file work. Each call "
-            "starts fresh; variables and directory changes do not persist. Use portable sh "
-            "syntax: no Bash arrays, "
-            "[[ ... ]], brace expansion, or process substitution. Quote paths and variable "
-            "expansions; use -- before operands that may start with '-'. Verify optional "
-            "programs with command -v. Pipeline status is the last command's status; check "
-            "critical stages explicitly."
-        )
-    return (
-        "Run non-interactive Windows cmd.exe commands for tests, builds, version control, "
-        "or system inspection. Prefer Read/Write/Edit/Glob/Grep for file work. Each call "
-        "starts fresh; variables and directory changes do not persist. Use cmd syntax only. "
-        "Quote paths with spaces; "
-        "escape metacharacters &, |, (, ), <, >, ^ when literal. Use %NAME% for environment "
-        "variables and && for dependent steps. Verify optional programs with where.exe."
-    )
+        return process + "Pipeline status follows the last command. Bash extensions may be absent."
+    return process + "Use %NAME% for environment variables and && for dependent commands."
 
 
 def _command_description(shell: CommandShell) -> str:

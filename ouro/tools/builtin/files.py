@@ -127,8 +127,7 @@ def builtin_file_tools() -> list[Tool]:
                 name="Write",
                 description=(
                     "Create, overwrite or append UTF-8 text, creating parent directories as "
-                    "needed. Check existing text before overwriting. Use Edit for targeted "
-                    "changes."
+                    "needed. Overwrite replaces the entire file."
                 ),
                 parameters_schema=tool_parameters(_WriteArguments),
                 result_schema=result_schema(
@@ -143,9 +142,8 @@ def builtin_file_tools() -> list[Tool]:
             definition=ToolDefinition(
                 name="Edit",
                 description=(
-                    "Read the relevant lines first, then replace exact text in an existing "
-                    "UTF-8 file. Match whitespace exactly. LF and CRLF are equivalent for "
-                    "matching."
+                    "Replace exact text in an existing UTF-8 file. Whitespace matters. "
+                    "LF and CRLF are equivalent for matching."
                 ),
                 parameters_schema=tool_parameters(_EditArguments),
                 result_schema=result_schema(

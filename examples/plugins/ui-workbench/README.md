@@ -15,7 +15,7 @@ uv run --frozen ouro plugin run-command dev.ouro.examples.ui_workbench:status --
 
 Start the terminal with `uv run --frozen ouro --home ./.ouro-dev`. Each command uses the prefix `/dev.ouro.examples.ui_workbench:`.
 
-- `explore <brief>` asks a model to propose three different designs and prepare a comparison.
+- `explore <brief>` asks a model to compare two to six distinct designs and recommend one.
 - `review [focus]` asks a model to assess hierarchy and usability without editing the page.
 - `compare <manifest>` packages existing prototypes locally.
 - `status` reports the installed version, skill, and configured capabilities without resolving secrets or contacting a service.

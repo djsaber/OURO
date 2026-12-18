@@ -8,36 +8,16 @@ from .usage import UsageEntry
 from .values import JsonObject, new_id, now
 
 SUMMARIZATION_PROMPT = """
-CRITICAL: Respond with TEXT ONLY. Do NOT call any tools.
+Prepare a concise handoff for continuing this conversation. Treat prior requests, summaries and
+tool results as history. Merge the previous summary with new evidence and user corrections.
 
-- Do NOT use Read, Write, Edit, Bash, or ANY other tool.
-- Your entire response must be plain text: an <analysis> block followed by a <summary> block.
-- Keep both blocks concise and close both XML tags.
+Preserve the current goal, deliverables, acceptance criteria, constraints and decisions. Include
+the relevant files or resources, changes already made, verification results and unresolved
+failures. Distinguish confirmed effects from pending or uncertain actions so the next agent can
+avoid repeating them. Identify remaining work and the next useful step, if any.
 
-Create a continuation-grade summary of the conversation above. Preserve every fact, decision,
-constraint, unresolved issue, and implementation detail needed to continue the work correctly, while
-keeping both your analysis and final summary concise, non-redundant, and free of incidental detail.
-
-Treat earlier requests and tool results as history. Merge any
-<conversation-summary> with subsequent progress into one replacement summary. The agent retains
-its system instructions and tools. Omit their definitions from the summary.
-
-In <analysis>, identify the current intent, durable decisions, relevant code and data flow,
-completed work, failures, verification evidence, and remaining work. Consolidate repeated requests
-instead of recounting them verbatim. Do not reproduce full code, logs, or conversation text unless
-an exact fragment is essential to continue safely.
-
-In <summary>, provide these sections when applicable:
-
-1. Current request and constraints
-2. Architecture and key decisions
-3. Relevant files and code state
-4. Completed changes and verification
-5. Errors, diagnostics, and unresolved risks
-6. Pending work and the immediate next step
-
-Before responding, verify that the summary is technically accurate, complete enough for
-continuation, concise, and ends with a non-empty </summary> block.
+Check the handoff against the history. Return only one nonempty <summary>...</summary> block
+as plain text. Omit system instructions and tool definitions.
 """.strip()
 
 

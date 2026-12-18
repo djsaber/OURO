@@ -61,7 +61,7 @@ them exactly; unsupported requests fail before an HTTP request is sent.""",
     run_policy.add_argument(
         "--afk",
         action="store_true",
-        help="Apply the unattended AFK policy preset before running",
+        help="Save automatic approval and unattended operation for this session",
     )
     run_parser.add_argument(
         "--queue-mode",

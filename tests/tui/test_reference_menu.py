@@ -42,7 +42,11 @@ async def test_large_file_menu_drains_arrow_bursts_then_filters_and_selects(
         await pilot.press("space")
         assert app.window.attachment_picker.selected == [entries[79].path]
         composer.set_attachment_query("file-00079")
-        await pilot.pause()
+        await wait_until(
+            lambda: popup.scroll_y == 0 and entries[79].path.name in screen_text(app),
+            pilot,
+            description="filtered file visible after the menu scrolls back",
+        )
         assert popup.selected_argument.checked
         visible = screen_text(app)
         assert entries[79].path.name in visible

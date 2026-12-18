@@ -2,13 +2,107 @@ from pathlib import Path
 
 import pytest
 
-from ouro.bootstrap import build_engine
+from ouro.bootstrap import build_configuration, build_engine
+from ouro.config.prompts import PromptDraft
 from ouro.kernel.ports.provider import StreamChunk
-from ouro.kernel.session import SessionMeta, SessionUiMeta
+from ouro.kernel.session import QueuedInput, SessionMeta, SessionUiMeta
+from ouro.prompts import AFK_CONTEXT_PROMPT, DEFAULT_SYSTEM_PROMPT
 
 from .support import Script
 from .test_engine import call, reply
 from .test_engine_extensions import measured, session
+
+
+@pytest.mark.parametrize("replacement", [None, "Review reports."])
+async def test_switching_afk_preserves_the_system_prompt(tmp_path, replacement):
+    provider = Script(reply("Ready."), reply("Working."), reply("Ready again."))
+    config = build_configuration(tmp_path).execution
+    config.save_prompt("addition", PromptDraft(text="Use the test data.", enabled=True))
+    if replacement:
+        config.save_prompt("replacement", PromptDraft(text=replacement, enabled=True))
+    async with build_engine(tmp_path, providers={"default": lambda _: provider}) as engine:
+        sid = await session(engine, "Start.", approval_mode="auto")
+        assert (await engine.serve_one()).status == "completed"
+        initial = provider.requests[0].system_prompt
+        assert initial.startswith(replacement or DEFAULT_SYSTEM_PROMPT)
+        assert "Use the test data." in initial and AFK_CONTEXT_PROMPT not in initial
+
+        for mode in ("unattended", "interactive"):
+            engine.sessions.update_meta(sid, {"interaction_mode": mode})
+            await engine.sessions.enqueue(sid, QueuedInput({"text": "Continue."}))
+            assert (await engine.serve_one()).status == "completed"
+            assert provider.requests[-1].system_prompt == initial
+            assert provider.requests[-1].tools == provider.requests[0].tools
+
+
+async def test_afk_replies_only_in_the_builtin_ask_user_result(tmp_path):
+    question = {
+        "id": "scope",
+        "header": "Scope",
+        "question": "Which scope?",
+        "options": [{"label": name, "description": name} for name in ("Local", "Global")],
+    }
+    ask = measured(call("AskUser", {"questions": [question]}))
+    provider = Script(ask, reply("Using local scope."), ask)
+    async with build_engine(tmp_path, providers={"default": lambda _: provider}) as engine:
+        sid = await session(
+            engine, "Pick a scope.", approval_mode="auto", interaction_mode="unattended"
+        )
+        with engine.events.observations() as events:
+            run = await engine.serve_one()
+        assert run.status == "completed", run.error
+        observed = [events.get_nowait() for _ in range(events.qsize())]
+        [event] = [e for e in observed if e.kind == "ask_user_requested"]
+        assert event.payload["will_suspend"] is False
+
+        before, after = provider.requests
+        assert before.system_prompt == after.system_prompt
+        assert AFK_CONTEXT_PROMPT not in before.system_prompt
+        assert all(AFK_CONTEXT_PROMPT not in m.text for f in after.frames for m in f.messages)
+        message = after.frames[-1].messages[-1]
+        assert message.role == "tool_result"
+        [receipt] = message.content
+        assert receipt["name"] == "AskUser" and receipt["is_error"] is False
+        assert receipt["result"]["content"] == AFK_CONTEXT_PROMPT
+        assert "answer" not in receipt["result"].get("structured", {})
+
+        engine.sessions.update_meta(sid, {"interaction_mode": "interactive"})
+        await engine.sessions.enqueue(sid, QueuedInput({"text": "Pick again."}))
+        pending = await engine.serve_one()
+        assert pending.suspend_reason == "user_input"
+        query = engine.sessions.query
+        [question_call] = query.get_active_tool_batch(sid, pending.run_id).latest
+        assert question_call.wait_id
+        engine.sessions.update_meta(sid, {"interaction_mode": "unattended"})
+        [still_pending] = query.get_active_tool_batch(sid, pending.run_id).latest
+        assert still_pending.status == "waiting_user"
+        assert still_pending.wait_id == question_call.wait_id
+
+
+async def test_afk_preserves_ask_user_validation_errors(tmp_path):
+    provider = Script(measured(call("AskUser", {"questions": []})), reply("Done."))
+    async with build_engine(tmp_path, providers={"default": lambda _: provider}) as engine:
+        await session(engine, "Pick a scope.", interaction_mode="unattended")
+        assert (await engine.serve_one()).status == "completed"
+        [receipt] = provider.requests[-1].frames[-1].messages[-1].content
+        assert receipt["is_error"] and receipt["status"] == "failed"
+        assert "questions" in receipt["result"]["error"]
+
+
+async def test_builtin_compaction_only_offers_tools_for_task_work(tmp_path):
+    provider = Script(
+        reply("Test failed."), reply("Investigating."), reply("<summary>Test failed.</summary>")
+    )
+    async with build_engine(tmp_path, providers={"default": lambda _: provider}) as engine:
+        sid = await session(engine, "Check the patch.")
+        assert (await engine.serve_one()).status == "completed"
+        await engine.sessions.enqueue(sid, QueuedInput({"text": "Find the cause."}))
+        assert (await engine.serve_one()).status == "completed"
+        run, record = await engine.runs.compact(sid)
+        assert run.status == "completed", run.error
+        assert record.summary == "Test failed."
+        task, _, summary = provider.requests
+        assert task.tools and not summary.tools
 
 
 @pytest.mark.asyncio
@@ -44,6 +138,7 @@ async def test_plan_denies_outside_write_and_resolves_unattended_review(tmp_path
         assert results[0]["is_error"] and "plan" in str(results[0]["result"]).lower()
         assert results[2]["result"]["structured"]["resolved_by"] == "host_policy"
         assert "unattended" in results[2]["result"]["content"]
+        assert all(AFK_CONTEXT_PROMPT not in item["result"].get("content", "") for item in results)
         assert not engine.sessions.get(sid).modes.modes
 
 

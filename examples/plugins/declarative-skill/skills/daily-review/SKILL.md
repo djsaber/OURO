@@ -3,5 +3,5 @@ name: daily-review
 description: Turn a short activity log into a focused daily review.
 ---
 
-Summarize outcomes, unresolved questions, and the three most useful next actions. Keep claims tied
-to the activity log supplied by the user.
+Summarize what changed, what remains open and the most useful next actions. Check each outcome
+against the supplied activity log and distinguish proposals from completed work.
