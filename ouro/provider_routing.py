@@ -1,6 +1,10 @@
-from collections.abc import Callable, Generator
-from contextlib import contextmanager
+import hashlib
+import json
+import secrets
+from collections.abc import Callable, Generator, Mapping
+from contextlib import AsyncExitStack, contextmanager
 from dataclasses import dataclass
+from pathlib import Path
 from threading import Event
 from typing import TYPE_CHECKING
 
@@ -10,17 +14,22 @@ from ouro.auth.driver_contracts import AuthDriver
 from ouro.auth.drivers.openai_codex import OpenAICodexDriver
 from ouro.auth.managed_requests import ManagedRequestAuthenticator, RequestTarget
 from ouro.auth.operations import ProviderAuthBinding
+from ouro.config.credentials import CredentialResolver
 from ouro.config.file import ConfigMutationTimeout
 from ouro.config.provider_models import (
     SUPPORTED_PROVIDER_TYPES,
     ProviderConfig,
     ProviderRuntimeOptions,
+    is_plugin_protocol,
     provider_type_spec,
     resolve_provider_connection,
 )
 from ouro.config.providers.manager import ProviderConfigManager
+from ouro.config.reasoning import REASONING_REQUEST
 from ouro.kernel.errors import ConfigError
+from ouro.kernel.ports.provider import ModelProviderFactory
 from ouro.kernel.request_context import ProviderRequestPolicy
+from ouro.kernel.values import JsonObject
 
 if TYPE_CHECKING:
     from ouro.serialization.provider import RuntimeAdapter
@@ -161,3 +170,103 @@ def _binding_guard(config: ProviderConfigManager, provider_id: str, expected: tu
             raise AuthError("authorization_configuration_error") from None
 
     return guard
+
+
+class ConfiguredProviders:
+    """Resolve configured model routes and cache authenticated runtime adapters."""
+
+    def __init__(
+        self,
+        home: Path,
+        *,
+        build: AdapterBuilder,
+    ) -> None:
+        self.endpoints = ProviderConfigManager(home)
+        self.build = build
+        self.adapters: dict[str, RuntimeAdapter] = {}
+        self.resources = AsyncExitStack()
+        self.key = secrets.token_bytes(32)
+        self.invocations: dict[str, tuple[ProviderRuntimeOptions, str | None]] = {}
+
+    def invocation(self, route: str, overrides: JsonObject, prompt: str | None) -> str:
+        provider, _, endpoint = route.partition("/")
+        values: JsonObject = {}
+        if route != "default":
+            values["provider_id"] = provider
+            if endpoint and "provider_id" not in overrides:
+                values["endpoint_id"] = endpoint
+        options = ProviderRuntimeOptions.model_validate(values | overrides)
+        if prompt is None and options.model_fields_set <= {"provider_id", "endpoint_id"}:
+            return "/".join(filter(None, (options.provider_id, options.endpoint_id))) or "default"
+        identity = json.dumps(
+            [options.model_dump(mode="json", exclude_unset=True), prompt], sort_keys=True
+        )
+        key = (
+            "@invocation/"
+            + hashlib.blake2b(identity.encode(), key=self.key, digest_size=16).hexdigest()
+        )
+        self.invocations[key] = options, prompt
+        return key
+
+    def prompt_override(self, route: str | None) -> str | None:
+        return (
+            self.invocations[route][1] if route in self.invocations and route is not None else None
+        )
+
+    def resolve(
+        self, route: str, extensions: Mapping[str, ModelProviderFactory]
+    ) -> ModelProviderFactory:
+        provider_id, _, endpoint_id = route.partition("/")
+        selected = (
+            ProviderRuntimeOptions()
+            if route == "default"
+            else ProviderRuntimeOptions(provider_id=provider_id, endpoint_id=endpoint_id or None)
+        )
+        if route.startswith("@invocation/"):
+            if route not in self.invocations:
+                raise ConfigError("Temporary provider options expired when the engine stopped")
+            selected, _prompt = self.invocations[route]
+        options = self.endpoints.resolve_runtime_options(selected)
+        if options.protocol and is_plugin_protocol(options.protocol):
+            factory = extensions.get(options.protocol)
+            if factory is None:
+                raise ConfigError(f"Provider protocol is unavailable: {options.protocol}")
+            config = options.model_dump(
+                mode="json", exclude_none=True, exclude={"credential_ref", "api_key_env"}
+            )
+            if options.credential_ref:
+                config["api_key"] = CredentialResolver().resolve(options.credential_ref)
+            return lambda request: factory(config | request)
+        from ouro.providers.engine import EngineProvider
+        from ouro.serialization.provider import ModelMetadata, RuntimeAdapter
+
+        key = options.model_dump_json()
+        if key not in self.adapters:
+            adapter = self.build(options)
+            if close := getattr(adapter.provider, "close", None):
+                self.resources.push_async_callback(close)
+            self.adapters[key] = adapter
+        adapter = self.adapters[key]
+
+        def provider(request: JsonObject) -> EngineProvider:
+            reasoning = request.get("reasoning")
+            current = (
+                adapter.with_reasoning(REASONING_REQUEST.validate_python(reasoning))
+                if reasoning
+                else adapter
+            )
+            overrides = {
+                k: request[k] for k in ("temperature", "max_output_tokens") if k in request
+            }
+            if overrides:
+                current = RuntimeAdapter(
+                    current.provider,
+                    ModelMetadata.model_validate(current.model.model_dump() | overrides),
+                )
+            return EngineProvider(current)
+
+        return provider
+
+    async def close(self) -> None:
+        await self.resources.aclose()
+        self.adapters.clear()

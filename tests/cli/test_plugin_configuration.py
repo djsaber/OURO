@@ -33,7 +33,9 @@ def test_cli_configuration_export_preview_and_apply(tmp_path, capsys):
     assert (
         main(["plugin", "configuration", "dev.ouro.echo", "--export", str(exported), *suffix]) == 0
     )
-    view = json.loads(capsys.readouterr().out)
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["status"] == "ok"
+    view = payload["configuration"]
     assert view["schema_document"]["properties"]["count"]["type"] == "integer"
     candidate = json.loads(exported.read_text(encoding="utf-8"))
     assert candidate["plugin_id"] == view["name"]
@@ -112,3 +114,22 @@ def test_cli_inline_keys_are_redacted_in_output_and_preserved_in_explicit_export
     assert payload["credential_refs"]["optional"]["value"] == secret
     assert main(["plugin", "configure", "dev.ouro.echo", "--file", str(exported), *suffix]) == 0
     assert json.loads(capsys.readouterr().out)["outcome"] == "unchanged"
+
+    managed_target = home / "config" / "agents.json"
+    managed_target.parent.mkdir(parents=True, exist_ok=True)
+    managed_target.write_text('{"agents": {}}\n', encoding="utf-8")
+    assert (
+        main(
+            [
+                "plugin",
+                "configuration",
+                "dev.ouro.echo",
+                "--export",
+                str(managed_target),
+                *suffix,
+            ]
+        )
+        != 0
+    )
+    assert "managed data paths" in capsys.readouterr().out
+    assert managed_target.read_text(encoding="utf-8") == '{"agents": {}}\n'

@@ -11,6 +11,7 @@ from ouro.kernel.ports.storage import (
     ToolHistoryPort,
     UsageLedgerPort,
 )
+from ouro.local.home import resolve_home
 from ouro.local.locks import FileAccessLock
 
 from . import archive, trash
@@ -29,7 +30,7 @@ class SQLiteStore:
     """Open the storage ports on one OURO home. Close the store after its consumers stop."""
 
     def __init__(self, home: Path | None = None) -> None:
-        self._db = Database(Path.home() / ".ouro" if home is None else home)
+        self._db = Database(resolve_home(home))
         try:
             trash.recover(self._db)
         except BaseException:

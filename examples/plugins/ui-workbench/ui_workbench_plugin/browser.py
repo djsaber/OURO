@@ -8,7 +8,7 @@ import ipaddress
 import json
 import re
 import struct
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncGenerator, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -420,7 +420,7 @@ async def _close_session(client: httpx.AsyncClient, opening: asyncio.Task[str]) 
 
 
 @asynccontextmanager
-async def _session(client: httpx.AsyncClient, browser: str, viewport: str) -> AsyncIterator[str]:
+async def _session(client: httpx.AsyncClient, browser: str, viewport: str) -> AsyncGenerator[str]:
     # If cancellation races the POST, let the bounded request resolve so we can delete its ID.
     opening = asyncio.create_task(_open_session(client, browser, viewport))
     completed = False

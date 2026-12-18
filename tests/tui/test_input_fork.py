@@ -17,7 +17,7 @@ async def test_restore_attachments_in_input_order(window_client, tmp_path):
         path.write_text(name)
         ref = await client.request("POST", url + "/import", path=str(path))
         ids.append(ref["resource_id"])
-    host = HostClient(lambda _: None, client=client)
+    host = HostClient(client=client)
     selected = await host.sessions.input_attachments(sid, (ids[1], ids[0], ids[1]))
     assert [file.name for file in selected] == ["two.txt", "one.txt", "two.txt"]
 

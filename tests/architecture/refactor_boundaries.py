@@ -55,13 +55,14 @@ def _dependencies(source: list[str], target: str, graph: dict[str, set[str]]) ->
             "ouro.local.locks",
             "ouro.local.permissions",
         }
-        if target != "ouro.app.engine" and not endpoint_files:
+        client_home = source[2:] == ["client"] and target == "ouro.local.home"
+        if target != "ouro.app.engine" and not endpoint_files and not client_home:
             return f"server imports {target}"
     if root == "adapters":
         if dest == "adapters" and source[2:3] != parts[2:3]:
             return f"cross-adapter import {target}"
-        if source[2:] == ["sqlite"] and target == "ouro.local.locks":
-            return None  # The store entry point reserves the engine home for replacement.
+        if source[2:] == ["sqlite"] and target in {"ouro.local.home", "ouro.local.locks"}:
+            return None  # The store entry point resolves home and reserves replacement locks.
         if dest not in {"kernel", "adapters"} and not (
             source[2:3] == ["plugins"] and dest == "sdk"
         ):

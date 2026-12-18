@@ -27,7 +27,7 @@ from ouro.tui.ui.menu_parts import Choice
 from ouro.tui.workflows.context import Notify
 
 
-class ArchivePathScreen(FormScreen):
+class ArchivePathScreen(FormScreen[str]):
     """Browse archive files or choose an export folder using the shared menu."""
 
     def __init__(self, *, directory: Path, filename: str | None) -> None:
@@ -162,7 +162,7 @@ class DataTransferProgress:
     error: str | None = None
 
 
-class DataTransferScreen(FormScreen):
+class DataTransferScreen(FormScreen[str]):
     """Choose transfer settings without composing flags or typing record identities."""
 
     def __init__(

@@ -79,9 +79,9 @@ class ToolBatchExecutor:
         attempt.activity.set_state({"tools": tool_activity(batch, attempt.run.checkpoint)})
 
     def _mark(self, attempt: RunAttempt, batch_id: str) -> None:
-        checkpoint = attempt.run.checkpoint or {}
-        if checkpoint.get("settling_batch_id") is None:
-            marked = replace(attempt.run, checkpoint=checkpoint | {"settling_batch_id": batch_id})
+        checkpoint = attempt.run.checkpoint_state
+        if checkpoint.settling_batch_id is None:
+            marked = attempt.run.with_checkpoint(checkpoint.mark_settling(batch_id))
             self.ledger.commit_turn_step(attempt.session_id, marked, messages=())
             attempt.run = marked
 
@@ -96,8 +96,8 @@ class ToolBatchExecutor:
         answers: dict[str, JsonObject] | None = None,
     ) -> DriverToolResult:
         batch_id = calls[0].batch_id
-        checkpoint = attempt.run.checkpoint or {}
-        marker = checkpoint.get("settling_batch_id")
+        checkpoint = attempt.run.checkpoint_state
+        marker = checkpoint.settling_batch_id
         if marker is not None and (marker != batch_id or active is None):
             raise ConflictError("settlement checkpoint does not match active batch")
         if active is None:
@@ -111,7 +111,7 @@ class ToolBatchExecutor:
             updates = []
             for call in latest:
                 if call.status == "running":
-                    if checkpoint.get("phase") != "tools":
+                    if checkpoint.phase != "tools":
                         raise ConflictError("unknown outcome without a tool checkpoint")
                     updates.append(
                         call.failure("interrupted", "Execution interrupted.", uncertain=True)
@@ -380,8 +380,6 @@ class ToolBatchExecutor:
         except ToolNotDispatched as exc:
             failed = running.failure("not_dispatched", redact_text(str(exc)), uncertain=prior)
         except UnknownToolOutcome as exc:
-            if getattr(exc, "propagate_cancel", False):
-                raise asyncio.CancelledError from exc
             failed = running.failure("interrupted", redact_text(str(exc)), uncertain=True)
         except Exception as exc:
             code = (

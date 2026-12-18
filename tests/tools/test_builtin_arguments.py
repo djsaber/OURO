@@ -16,7 +16,7 @@ from ouro.tools.schema import tool_argument_error
             ("replace_all",),
         ),
         ("Glob", {"pattern": "*", "include_ignored": "false"}, ("include_ignored",)),
-        ("Grep", {"pattern": "original", "-n": 0}, ("-n",)),
+        ("Grep", {"pattern": "original", "-i": 0}, ("-i",)),
         ("TodoList", {}, ("todos",)),
         ("TodoList", {"todos": None}, ("todos",)),
         (

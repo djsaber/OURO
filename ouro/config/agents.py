@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from copy import deepcopy
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Self
 
@@ -9,7 +10,7 @@ from pydantic import Field, ValidationError, model_validator
 
 from ouro.config.file import JsonConfigFile, atomic_config_update
 from ouro.config.providers.manager import ProviderConfigManager
-from ouro.kernel.delegation import AgentProfile, SpawnPolicy, ToolSelection
+from ouro.kernel.delegation import AgentProfile, ExecutionMode, SpawnPolicy, ToolSelection
 from ouro.kernel.errors import ConfigError, InvalidConfigDataError
 from ouro.kernel.session import DEFAULT_MODEL
 from ouro.serialization import OuroModel
@@ -99,19 +100,29 @@ class AgentDefinitionsConfigManager:
         )
 
     @atomic_config_update
-    def update(self, definition: AgentProfile) -> AgentDefinitionsConfig:
+    def update(
+        self, definition: AgentProfile, *, preserve_budget: bool = False
+    ) -> AgentDefinitionsConfig:
         if definition.agent_id in RESERVED_AGENT_IDS:
             raise ConfigError(f"builtin agent definition is immutable: {definition.agent_id}")
         if definition.model == DEFAULT_MODEL:
             ProviderConfigManager(self._file.root).require_default_route()
         current = self.snapshot()
-        if not any(item.agent_id == definition.agent_id for item in current.definitions):
+        existing = next(
+            (item for item in current.definitions if item.agent_id == definition.agent_id), None
+        )
+        if existing is None:
             raise ConfigError(f"agent definition not found: {definition.agent_id}")
+        updated = (
+            replace(definition, default_budget=existing.default_budget)
+            if preserve_budget
+            else definition
+        )
         return self._save(
             runtime=current.runtime,
             disabled_agent_ids=current.disabled_agent_ids,
             definitions=tuple(
-                definition if item.agent_id == definition.agent_id else item
+                updated if item.agent_id == definition.agent_id else item
                 for item in current.definitions
             ),
         )
@@ -158,6 +169,40 @@ class AgentDefinitionsConfigManager:
             definitions=current.definitions,
         )
 
+    @atomic_config_update
+    def update_runtime_policy(
+        self,
+        *,
+        allowed_agent_id_patterns: tuple[str, ...] | None = None,
+        allowed_model_patterns: tuple[str, ...] | None = None,
+        allowed_execution_modes: tuple[ExecutionMode, ...] | None = None,
+        allow_write: bool | None = None,
+        allow_mcp: bool | None = None,
+    ) -> AgentDefinitionsConfig:
+        current = self.snapshot()
+        policy_updates = {
+            name: value
+            for name, value in (
+                ("allowed_agent_id_patterns", allowed_agent_id_patterns),
+                ("allowed_model_patterns", allowed_model_patterns),
+                ("allowed_execution_modes", allowed_execution_modes),
+                ("allow_write", allow_write),
+                ("allow_mcp", allow_mcp),
+            )
+            if value is not None
+        }
+        try:
+            runtime = AgentRuntimeConfig.model_validate(
+                {"spawn_policy": asdict(current.runtime.spawn_policy) | policy_updates}
+            )
+        except ValueError as exc:
+            raise ConfigError(f"invalid Agent runtime config: {exc}") from exc
+        return self._save(
+            runtime=runtime,
+            disabled_agent_ids=current.disabled_agent_ids,
+            definitions=current.definitions,
+        )
+
     def _save(
         self,
         *,
@@ -175,7 +220,7 @@ class AgentDefinitionsConfigManager:
             raise ConfigError(f"invalid agents config: {exc}") from exc
         raw = deepcopy(self._file.read())
         raw["agents"] = config.model_dump(mode="json")
-        self._file.write(raw)
+        self._file._write_unlocked(raw)
         return config
 
 

@@ -10,7 +10,7 @@ from textual.app import ComposeResult
 from textual.containers import Vertical
 
 from ouro.kernel.message import MessageRecord
-from ouro.tui.runtime.models import AgentTreeNode, RuntimeToolCallActivity, TuiSystemStatus
+from ouro.tui.runtime.models import AgentTreeNode, RuntimeToolCallActivity
 from ouro.tui.runtime.status import RunPresentation
 from ouro.tui.terminal.rendering import RangeSelectionOnly
 from ouro.tui.workspace.conversation.buffer import HistoryBuffer
@@ -41,7 +41,6 @@ class ConversationView(TranscriptViewport):
         *,
         reasoning_expanded: bool = True,
         welcome_state_changed: Callable[[bool], None] | None = None,
-        system_status_changed: Callable[[TuiSystemStatus], None] | None = None,
         show_harness_messages: bool = False,
         collapse_traces: bool = True,
     ) -> None:
@@ -56,7 +55,6 @@ class ConversationView(TranscriptViewport):
         self.show_harness_messages = show_harness_messages
         self.hide_inherited = False
         self._welcome_state_changed = welcome_state_changed
-        self._system_status_changed = system_status_changed
         self._live_turn = AssistantTurn(reasoning_expanded=reasoning_expanded)
         self._live_turn.display = False
         self._transcript = _ConversationTranscript(
@@ -64,7 +62,6 @@ class ConversationView(TranscriptViewport):
             self._live_turn,
             id="conversation-transcript",
         )
-        self._system_status = TuiSystemStatus()
         self._showing_welcome: bool | None = None
 
         self._assistant: AssistantTurn | None = None
@@ -86,11 +83,6 @@ class ConversationView(TranscriptViewport):
         self._tools.clear()
         self._current_run_id = None
         self.anchor()
-
-    def set_system_status(self, status: TuiSystemStatus) -> None:
-        self._system_status = status
-        if self._system_status_changed is not None:
-            self._system_status_changed(status)
 
     @property
     def showing_welcome(self) -> bool:

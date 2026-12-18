@@ -65,7 +65,6 @@ async def test_host_new_session_reuses_previous_session_workspace(
 ) -> None:
     monkeypatch.chdir(tmp_path)
     host = HostClient(
-        lambda _status: None,
         client=await window_client(tmp_path, two_routes=True),
     )
     selected = tmp_path / "selected"
@@ -106,7 +105,6 @@ async def test_host_rejects_submission_without_configured_model(
     window_client, tmp_path: Path
 ) -> None:
     host = HostClient(
-        lambda _status: None,
         client=await window_client(tmp_path),
     )
     await host.start()
@@ -124,7 +122,6 @@ async def test_host_rejects_missing_or_non_directory_workspace(
     window_client, tmp_path: Path
 ) -> None:
     host = HostClient(
-        lambda _status: None,
         client=await window_client(tmp_path, two_routes=True),
     )
     file_path = tmp_path / "file.txt"
@@ -146,7 +143,6 @@ async def test_host_new_session_reuses_previous_session_model(
     tmp_path: Path,
 ) -> None:
     host = HostClient(
-        lambda _status: None,
         client=await window_client(tmp_path, two_routes=True),
     )
     await host.start()
@@ -178,7 +174,6 @@ async def test_host_new_session_keeps_welcome_model_selection(
     tmp_path: Path,
 ) -> None:
     host = HostClient(
-        lambda _status: None,
         client=await window_client(tmp_path, two_routes=True),
     )
     await host.start()
@@ -207,7 +202,6 @@ async def test_host_new_session_ignores_unreadable_previous_session(
     damaged_payload: str | None,
 ) -> None:
     host = HostClient(
-        lambda _status: None,
         client=await window_client(tmp_path, two_routes=True),
     )
     await host.start()
@@ -245,7 +239,6 @@ async def test_host_deleting_current_session_invalidates_current_pointer(
     tmp_path: Path,
 ) -> None:
     host = HostClient(
-        lambda _status: None,
         client=await window_client(tmp_path, two_routes=True),
     )
     await host.start()
@@ -292,7 +285,6 @@ async def test_host_configures_provider_endpoint_through_application_facade(
     assert base_id is not None
     configuration.models.use_provider(provider_id)
     host = HostClient(
-        lambda _status: None,
         client=await window_client(tmp_path),
         configuration=configuration,
     )
@@ -368,7 +360,6 @@ async def test_first_tui_endpoint_does_not_choose_default_provider(
     provider_id = created.changed_provider_id
     assert provider_id is not None
     host = HostClient(
-        lambda _status: None,
         client=await window_client(tmp_path),
         configuration=configuration,
     )
@@ -411,7 +402,6 @@ async def test_host_configures_preset_and_custom_providers(
 ) -> None:
     configuration = build_configuration(tmp_path)
     host = HostClient(
-        lambda _status: None,
         client=await window_client(tmp_path),
         configuration=configuration,
     )
@@ -515,7 +505,7 @@ async def test_host_rejects_overrides_for_contract_controlled_plugin_tools(tmp_p
     await client.publish_plugin(str(package), owner="controlled")
     await client.request("PATCH", "/v1/plugins/controlled", enabled=True)
     configuration = build_configuration(tmp_path)
-    host = HostClient(lambda _: None, client=client, configuration=configuration)
+    host = HostClient(client=client, configuration=configuration)
     await host.start()
     try:
         with pytest.raises(
@@ -533,7 +523,6 @@ async def test_host_tool_catalog_includes_search_and_todolist_as_host_builtins(
     tmp_path: Path,
 ) -> None:
     host = HostClient(
-        lambda _status: None,
         client=await window_client(tmp_path, configured=True),
         configuration=build_configuration(tmp_path),
     )
@@ -555,7 +544,7 @@ async def test_host_plugin_queries_allow_other_window_work(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, query: str, window_client
 ) -> None:
     client = await window_client(tmp_path)
-    host = HostClient(lambda _: None, client=client)
+    host = HostClient(client=client)
     await host.start()
     request = client.request
     entered, release = asyncio.Event(), asyncio.Event()
@@ -585,7 +574,6 @@ async def test_host_manages_plugins_through_shared_engine(
     tmp_path: Path,
 ) -> None:
     host = HostClient(
-        lambda _status: None,
         client=await window_client(tmp_path),
         configuration=build_configuration(tmp_path),
     )
@@ -640,7 +628,6 @@ async def test_host_installs_and_configures_user_plugin(window_client, tmp_path:
         encoding="utf-8",
     )
     host = HostClient(
-        lambda _status: None,
         client=await window_client(tmp_path),
         configuration=build_configuration(tmp_path),
     )
@@ -672,7 +659,6 @@ async def test_host_installs_and_configures_user_plugin(window_client, tmp_path:
 async def test_host_creates_mcp_configuration(window_client, tmp_path: Path) -> None:
     configuration = build_configuration(tmp_path)
     host = HostClient(
-        lambda _status: None,
         client=await window_client(tmp_path, configured=True),
         configuration=configuration,
     )
@@ -721,7 +707,6 @@ async def test_host_manages_discovered_skill_policy(window_client, tmp_path: Pat
     )
     configuration = build_configuration(tmp_path)
     host = HostClient(
-        lambda _status: None,
         client=await window_client(tmp_path, configured=True),
         configuration=configuration,
     )
@@ -764,7 +749,6 @@ async def test_host_updates_skill_directory_sources_and_live_runtime(
     )
     configuration = build_configuration(tmp_path)
     host = HostClient(
-        lambda _status: None,
         client=await window_client(tmp_path, configured=True),
         configuration=configuration,
     )
@@ -803,7 +787,6 @@ async def test_host_skill_catalog_tracks_live_plugin_skills(window_client, tmp_p
 
     _write_skill_plugin(source)
     host = HostClient(
-        lambda _status: None,
         client=await window_client(tmp_path),
         configuration=build_configuration(tmp_path),
     )
@@ -857,7 +840,6 @@ async def test_host_skill_catalog_tracks_live_plugin_skills(window_client, tmp_p
 async def test_host_persists_queued_input_consumption_mode(window_client, tmp_path: Path) -> None:
     configuration = build_configuration(tmp_path)
     host = HostClient(
-        lambda _status: None,
         client=await window_client(tmp_path, configured=True),
         configuration=configuration,
     )
@@ -887,7 +869,6 @@ async def test_host_persists_complete_compaction_options_and_requires_session(
     )
     configuration = build_configuration(tmp_path)
     host = HostClient(
-        lambda _status: None,
         client=await window_client(tmp_path, configured=True, reasoning=reasoning),
         configuration=configuration,
     )
@@ -930,7 +911,7 @@ async def test_host_resolves_plugin_commands_and_creates_required_session(tmp_pa
     package = Path(__file__).parents[2] / "examples" / "plugins" / "inprocess-command"
     installed = await client.publish_plugin(str(package))
     await client.request("PATCH", "/v1/plugins/" + installed["name"], enabled=True)
-    host = HostClient(lambda _: None, client=client)
+    host = HostClient(client=client)
     await host.start()
     try:
         result = await host.sessions.execute_plugin_command("hello", "world")
@@ -957,7 +938,7 @@ async def test_plugin_command_failure_preserves_created_session(tmp_path, window
     )
     await client.publish_plugin(str(package), owner="command")
     await client.request("PATCH", "/v1/plugins/command", enabled=True)
-    host = HostClient(lambda _: None, client=client)
+    host = HostClient(client=client)
     await host.start()
     try:
         with pytest.raises(ValueError, match="command failed after Session creation"):
@@ -986,7 +967,7 @@ async def test_host_submits_plugin_input_batch_as_one_run(tmp_path, window_clien
     )
     await client.publish_plugin(str(package), owner="batch")
     await client.request("PATCH", "/v1/plugins/batch", enabled=True)
-    host = HostClient(lambda _: None, client=client)
+    host = HostClient(client=client)
     await host.start()
     try:
         result = await host.sessions.execute_plugin_command("draft-goal", "ship")
@@ -1017,7 +998,6 @@ async def test_host_configuration_reads_do_not_block_the_event_loop(
     manifest.parent.mkdir(parents=True)
     manifest.write_text("---\nname: demo\ndescription: Current skill.\n---\n", encoding="utf-8")
     host = HostClient(
-        lambda _status: None,
         client=await window_client(tmp_path),
         configuration=configuration,
     )

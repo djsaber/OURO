@@ -25,12 +25,7 @@ def _main(argv: Sequence[str] | None = None) -> int:
 
     with TerminalStartup(enabled=not arguments) as startup:
         from ouro.cli.io import report_error
-        from ouro.kernel.errors import (
-            ConflictError,
-            InvalidBundleError,
-            MissingRecordError,
-            OuroError,
-        )
+        from ouro.kernel.errors import OuroError
 
         args = None
         try:
@@ -57,7 +52,7 @@ def _main(argv: Sequence[str] | None = None) -> int:
             from ouro.cli.dispatch import dispatch
 
             return dispatch(args)
-        except (OuroError, ConflictError, InvalidBundleError, MissingRecordError, OSError) as exc:
+        except (OuroError, ValueError, KeyError, RuntimeError, OSError) as exc:
             startup.close()
             return report_error(
                 exc,

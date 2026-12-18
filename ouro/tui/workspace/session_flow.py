@@ -78,7 +78,7 @@ class SessionFlow:
                 status.workspace = await selection.set_workspace(workspace)
                 status.system = replace(status.system, workspace=status.workspace)
                 self.win.app.query_one(BrandHeader).set_context(workspace=status.workspace)
-                self.win.app.query_one(ConversationView).set_system_status(status.system)
+                self.win.set_welcome_system_status(status.system)
             except (OuroError, ValueError) as exc:
                 self.win.notify_error("Could not restore the workspace", exc, severity="warning")
         await self.win.app.query_one(ConversationView).show_welcome()
@@ -130,7 +130,7 @@ class SessionFlow:
                 session_state.title = DEFAULT_SESSION_TITLE
                 status.workspace = self.win.client.selection.workspace or status.system.workspace
                 status.system = replace(status.system, workspace=status.workspace)
-                self.win.app.query_one(ConversationView).set_system_status(status.system)
+                self.win.set_welcome_system_status(status.system)
                 self.win.app.query_one(BrandHeader).set_context(
                     session_title=session_state.title,
                     workspace=status.workspace,

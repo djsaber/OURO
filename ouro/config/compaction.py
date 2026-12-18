@@ -17,7 +17,7 @@ from ouro.serialization import OuroModel
 class CompactionModelConfig(OuroModel):
     """Route selection and independent request settings for each summary call."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", frozen=True)
 
     provider_id: str | None = None
     endpoint_id: str | None = None
@@ -62,7 +62,7 @@ class CompactionRequestChanges(TypedDict, total=False):
 
 
 class CompactionConfig(OuroModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", frozen=True)
 
     strategy_id: str = "builtin.llm_summary"
     fallback_strategy_id: str | None = None
@@ -154,7 +154,3 @@ class CompactionConfigManager:
             updated = self._store(document, config.model_copy(update={"model": model}))
             self.file.write(document)
             return updated
-
-
-def compaction_config_to_public_dict(config: CompactionConfig) -> dict[str, object]:
-    return config.model_dump(mode="json", exclude_none=True)

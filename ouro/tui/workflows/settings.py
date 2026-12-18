@@ -3,11 +3,7 @@ from typing import cast
 
 from ouro.config import QueuedInputConsumptionMode
 from ouro.kernel.permissions import PermissionMode
-from ouro.tui.runtime.models import (
-    TuiCompactionConfiguration,
-    TuiToolConfiguration,
-    TuiToolExecutionConfiguration,
-)
+from ouro.tui.runtime.models import TuiToolConfiguration
 from ouro.tui.ui.menu import ChoiceScreen
 from ouro.tui.ui.menu_parts import Choice
 from ouro.tui.workflows.context import WorkflowContext
@@ -121,9 +117,7 @@ class ConfigurationWorkflows:
             draft = await menu.open_child(screen)
             if draft is None:
                 return
-            saved = await config.save_compaction_configuration(
-                cast(TuiCompactionConfiguration, draft)
-            )
+            saved = await config.save_compaction_configuration(draft)
             route = (
                 f"{saved.model.provider_id}/{saved.model.endpoint_id}"
                 if saved.model.has_dedicated_endpoint
@@ -162,7 +156,7 @@ class ConfigurationWorkflows:
             draft = await menu.open_child(screen)
             if draft is None:
                 return
-            updated = await config.update_tool_execution(cast(TuiToolExecutionConfiguration, draft))
+            updated = await config.update_tool_execution(draft)
             self._ui.notify(
                 f"Tool settings saved. The next group of tools will use {updated.mode} mode.",
                 markup=False,

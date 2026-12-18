@@ -56,7 +56,7 @@ TASK_STATUS_LABELS = {
 _DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 
 
-class TaskConfigurationScreen(FormScreen):
+class TaskConfigurationScreen(FormScreen[TaskConfiguration]):
     """Edit a draft; application validation and persistence occur only on Save."""
 
     def __init__(
@@ -420,7 +420,7 @@ class TaskWorkflows:
             draft = await menu.open_child(screen)
             if draft is None:
                 return
-            await self._ui.client.sessions.save_task(cast(TaskConfiguration, draft), existing=task)
+            await self._ui.client.sessions.save_task(draft, existing=task)
             await self._sync_task_status()
             self._ui.notify("Task saved")
 

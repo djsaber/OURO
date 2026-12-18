@@ -41,7 +41,9 @@ OURO_IMPORT_ALLOWLIST: dict[str, frozenset[str]] = {
             "tui",
         }
     ),
-    "config": frozenset({"kernel", "local.io", "local.locks", "prompts", "serialization"}),
+    "config": frozenset(
+        {"kernel", "local.home", "local.io", "local.locks", "prompts", "serialization"}
+    ),
     "local": frozenset({"local.home"}),
     "local.home": frozenset(),
     "local.io": frozenset({"kernel", "serialization"}),
@@ -54,9 +56,11 @@ OURO_IMPORT_ALLOWLIST: dict[str, frozenset[str]] = {
     "providers": frozenset({"auth", "config", "kernel", "serialization"}),
     "sdk": frozenset(),
     "serialization": frozenset({"kernel"}),
-    "skills": frozenset({"config", "kernel", "prompts", "serialization"}),
+    "skills": frozenset({"config", "kernel", "local.home", "prompts", "serialization"}),
     "tools": frozenset({"kernel", "local.processes", "serialization"}),
-    "transfer": frozenset({"adapters", "config", "kernel", "mcp", "serialization", "skills"}),
+    "transfer": frozenset(
+        {"adapters", "config", "kernel", "local.home", "mcp", "serialization", "skills"}
+    ),
     "tui": frozenset(
         {
             "auth",
@@ -64,6 +68,7 @@ OURO_IMPORT_ALLOWLIST: dict[str, frozenset[str]] = {
             "config",
             "kernel",
             "local",
+            "local.home",
             "local.io",
             "mcp",
             "sdk",

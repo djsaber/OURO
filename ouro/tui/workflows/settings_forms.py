@@ -18,10 +18,15 @@ from ouro.tui.ui.form import FieldSpec, FormScreen, SaveAction, positive_float, 
 from ouro.tui.ui.menu import ChoiceScreen
 from ouro.tui.ui.menu_list import matches_filter
 from ouro.tui.ui.menu_parts import Choice
-from ouro.tui.workflows.model_choices import _RUNTIME_MODEL, ModelSourceMenu
+from ouro.tui.workflows.model_choices import (
+    _RUNTIME_MODEL,
+    REASONING_REQUESTS,
+    ModelSourceMenu,
+    reasoning_value,
+)
 
 
-class CompactionConfigurationScreen(FormScreen):
+class CompactionConfigurationScreen(FormScreen[TuiCompactionConfiguration]):
     """Edit compaction policy through the shared grouped inline menu."""
 
     def __init__(
@@ -47,7 +52,7 @@ class CompactionConfigurationScreen(FormScreen):
             conversation=Choice(_RUNTIME_MODEL, "Conversation model", group="MODEL SOURCE"),
             theme=theme,
         )
-        reasoning = _reasoning_value(config.model.reasoning)
+        reasoning = reasoning_value(config.model.reasoning)
         configured_capability = self._model(configured_model)
         reasoning_options = _compaction_reasoning_options(configured_capability)
         if reasoning not in reasoning_options:
@@ -197,15 +202,11 @@ class CompactionConfigurationScreen(FormScreen):
         return self._model_menu.model(key)
 
 
-def _reasoning_value(request: ReasoningRequest | None) -> str:
-    if request is None:
-        return "default"
-    return request.effort or request.mode
-
-
 def _reasoning_request(value: str) -> ReasoningRequest | None:
+    if value == "default":
+        return None
     try:
-        return _REASONING_REQUESTS[value]
+        return REASONING_REQUESTS[value]
     except KeyError as exc:
         raise ValueError(f"Unsupported thinking option: {value}") from exc
 
@@ -242,7 +243,7 @@ _TOOL_SOURCE_LABELS = {
 _TOOL_SOURCE_ORDER = {"Unavailable": 0, "Built-in": 1, "MCP": 2, "Plugin": 3}
 
 
-class ToolConfigurationScreen(FormScreen):
+class ToolConfigurationScreen(FormScreen[TuiToolExecutionConfiguration]):
     """Manage tool execution and permissions in one grouped menu."""
 
     _MODES = ("sequential", "parallel")
@@ -446,19 +447,6 @@ def _tool_permission_choices(
 
 
 _NO_FALLBACK = "__ouro_no_fallback__"
-
-
-_REASONING_REQUESTS: dict[str, ReasoningRequest | None] = {
-    "default": None,
-    "enabled": ReasoningRequest(mode="enabled"),
-    "disabled": ReasoningRequest(mode="disabled"),
-    "minimal": ReasoningRequest(mode="enabled", effort="minimal"),
-    "low": ReasoningRequest(mode="enabled", effort="low"),
-    "medium": ReasoningRequest(mode="enabled", effort="medium"),
-    "high": ReasoningRequest(mode="enabled", effort="high"),
-    "xhigh": ReasoningRequest(mode="enabled", effort="xhigh"),
-    "max": ReasoningRequest(mode="enabled", effort="max"),
-}
 
 
 def _optional_positive_int(raw: str, label: str) -> int | None:

@@ -7,7 +7,6 @@ from ouro.config.views import (
     ConfigurationChange,
     MCPConfigCatalogView,
     MCPConnectionCheckView,
-    MCPServerConfigInput,
     MCPServerConfigView,
 )
 from ouro.kernel.errors import ConfigError
@@ -56,12 +55,8 @@ class MCPSettings:
     def save_mcp_server(
         self,
         server_id: str | None,
-        update: MCPServerConfigUpdate | MCPServerConfigInput,
+        update: MCPServerConfigUpdate,
     ) -> MCPServerConfigView:
-        if isinstance(update, MCPServerConfigInput):
-            update = MCPServerConfigUpdate.model_validate(
-                update.model_dump(mode="python", exclude_unset=True)
-            )
         return mcp_server_view(self.store.update(server_id, update))
 
     def remove_mcp_server(self, server_id: str) -> MCPConfigCatalogView:

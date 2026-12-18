@@ -2,9 +2,8 @@
 
 import asyncio
 import json
-import os
 import socket
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from itertools import batched
 from pathlib import Path
@@ -12,6 +11,7 @@ from typing import TYPE_CHECKING, Any, Self
 from urllib.parse import quote, urlencode
 
 from ouro.kernel.errors import ConfigError, ConflictError, MissingRecordError, TreeMembershipChanged
+from ouro.local.home import resolve_home
 
 from .discovery import Endpoint, discover
 from .transport import send_request
@@ -31,7 +31,7 @@ class EngineClient:
 
     @classmethod
     async def connect(cls, home: Path | None = None, *, idle_timeout: float | None = 30) -> Self:
-        directory = (home or Path(os.environ.get("OURO_HOME") or Path.home() / ".ouro")).resolve()
+        directory = resolve_home(home).resolve()
         return cls(
             await discover(directory, idle_timeout=idle_timeout),
             home=directory,
@@ -52,7 +52,7 @@ class EngineClient:
     @asynccontextmanager
     async def _exchange(
         self, method: str, path: str, body: dict[str, Any] | None = None
-    ) -> AsyncIterator[tuple[int, AsyncIterator[bytes]]]:
+    ) -> AsyncGenerator[tuple[int, AsyncIterator[bytes]]]:
         loop = asyncio.get_running_loop()
         content = json.dumps(body, separators=(",", ":")).encode() if body else b""
         for attempt in range(2):
@@ -198,7 +198,7 @@ class EngineClient:
     @asynccontextmanager
     async def stream(
         self, session_id: str, *, view: str | None = None, reuse_history: bool = False
-    ) -> AsyncIterator[AsyncIterator[dict[str, Any]]]:
+    ) -> AsyncGenerator[AsyncIterator[dict[str, Any]]]:
         path = f"/v1/sessions/{quote(session_id, safe='')}/stream"
         params = {"view": view} if view else {}
         if reuse_history:
@@ -209,7 +209,7 @@ class EngineClient:
     @asynccontextmanager
     async def events(
         self, path: str, *, params: dict[str, str] | None = None
-    ) -> AsyncIterator[AsyncIterator[dict[str, Any]]]:
+    ) -> AsyncGenerator[AsyncIterator[dict[str, Any]]]:
         if params:
             path += "?" + urlencode(params)
         async with self._exchange("GET", path) as (status, chunks):

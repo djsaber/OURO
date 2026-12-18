@@ -5,13 +5,13 @@ import sys
 from pathlib import Path
 from typing import Any, Literal
 
-from ouro.cli.arguments import canonical_choice
+from ouro.cli.arguments import add_home_option, canonical_choice
 from ouro.cli.commands.provider_parser import add_provider_args
 from ouro.cli.io import print_json, report_error
 from ouro.config.provider_models import ProviderRuntimeOptions
 from ouro.kernel.errors import MissingRecordError, OuroError
 from ouro.kernel.permissions import SESSION_APPROVAL_MODES
-from ouro.kernel.run import TOOL_EXECUTION_FAILED
+from ouro.kernel.run import TOOL_EXECUTION_FAILED, public_run_status
 from ouro.kernel.session import ApprovalMode, InteractionMode
 from ouro.kernel.values import new_id
 from ouro.local import resolve_home
@@ -40,7 +40,7 @@ them exactly; unsupported requests fail before an HTTP request is sent.""",
         "--print", dest="json", action="store_false", default=False, help="Print final text"
     )
     mode.add_argument("--json", action="store_true", help="Print JSON result")
-    run_parser.add_argument("--home", dest="run_home", metavar="HOME", help="Override OURO_HOME")
+    add_home_option(run_parser)
 
     run_parser.add_argument("--session", dest="session_id", help="Continue an existing session")
     run_parser.add_argument(
@@ -103,8 +103,6 @@ async def run_prompt(
     interaction_mode: InteractionMode | None = None,
     resource_refs: list[str] | None = None,
 ) -> int:
-    import httpx
-
     from ouro.server.client import EngineClient
 
     printer = None if json_mode else _RunPrinter()
@@ -151,7 +149,7 @@ async def run_prompt(
                 session = await client.request("GET", base)
                 await client.request("POST", base + "/inputs", payload=payload, **options)
             outcome = await client.follow_input(session_id, input_id, printer)
-    except (OuroError, MissingRecordError, ValueError, OSError, httpx.HTTPError) as exc:
+    except (OuroError, MissingRecordError, ValueError, OSError) as exc:
         return report_error(exc, json_mode=json_mode)
     run = outcome["run"]
     status = run_status(run)
@@ -182,11 +180,11 @@ async def run_prompt(
 
 
 def run_status(run: dict[str, Any]) -> str:
-    return run["termination_reason"] or {
-        "approval": "waiting_approval",
-        "user_input": "waiting_user",
-        "child_wait": "waiting_child",
-    }.get(run["suspend_reason"], run["status"])
+    return public_run_status(
+        run["status"],
+        run.get("suspend_reason"),
+        run.get("termination_reason"),
+    )
 
 
 def _run_exit_code(status: str, error_code: str | None) -> int:

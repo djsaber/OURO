@@ -3,25 +3,17 @@
 from __future__ import annotations
 
 import argparse
-import sys
 from pathlib import Path
 
 from ouro.bootstrap import build_configuration
-from ouro.cli.io import error_exit_code, print_json
+from ouro.cli.io import print_json
 from ouro.config.prompts import PromptDraft
 from ouro.config.views import SystemPromptConfigView
-from ouro.kernel.errors import ConfigError, OuroError
+from ouro.kernel.errors import ConfigError
 
 
 def run_prompt_command(args: argparse.Namespace) -> int:
-    try:
-        view = _execute(args)
-    except (OuroError, OSError, ValueError) as exc:
-        if args.json:
-            print_json({"status": "error", "error": str(exc)})
-        else:
-            print(str(exc), file=sys.stderr)
-        return error_exit_code(exc) if isinstance(exc, OuroError) else 2
+    view = _execute(args)
     if args.json:
         print_json({"status": "ok", **view.model_dump(mode="json")})
     else:

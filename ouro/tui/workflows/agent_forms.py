@@ -14,7 +14,6 @@ from ouro.kernel.permissions import PermissionMode
 from ouro.kernel.session import DEFAULT_MODEL
 from ouro.kernel.tool import ToolEffect
 from ouro.tui.runtime.models import (
-    TuiAgentDefinitionConfiguration,
     TuiAgentRuntimeConfiguration,
     TuiMCPServerConfiguration,
 )
@@ -35,7 +34,7 @@ def agent_definition_status(definition: AgentDefinitionView, *, theme: TuiTheme)
     return theme.inline_separator.join(labels)
 
 
-class AgentDispatchPolicyScreen(FormScreen):
+class AgentDispatchPolicyScreen(FormScreen[TuiAgentRuntimeConfiguration]):
     """Edit the global subagent dispatch ceiling through shared choice pages."""
 
     def __init__(
@@ -49,6 +48,12 @@ class AgentDispatchPolicyScreen(FormScreen):
         policy = config.spawn_policy
         self._models = models
         self._allowed_model_keys = {model.key for model in models if policy.allows_model(model.key)}
+        self._initial_allowed_model_keys = frozenset(self._allowed_model_keys)
+        self._initial_modes = tuple(
+            mode for mode in ("sync", "async") if mode in policy.allowed_execution_modes
+        )
+        self._initial_allow_write = policy.allow_write
+        self._initial_allow_mcp = policy.allow_mcp
         toggles: dict[str, bool] = {
             "agent-policy-sync": "sync" in policy.allowed_execution_modes,
             "agent-policy-async": "async" in policy.allowed_execution_modes,
@@ -77,7 +82,8 @@ class AgentDispatchPolicyScreen(FormScreen):
         )
 
     def draft(self) -> TuiAgentRuntimeConfiguration:
-        if not self._allowed_model_keys:
+        models_changed = self._allowed_model_keys != self._initial_allowed_model_keys
+        if models_changed and not self._allowed_model_keys:
             raise ValueError("At least one allowed model is required")
         execution_modes = tuple(
             mode
@@ -87,10 +93,24 @@ class AgentDispatchPolicyScreen(FormScreen):
         if not execution_modes:
             raise ValueError("At least one execution mode is required")
         return TuiAgentRuntimeConfiguration(
-            allowed_model_patterns=tuple(sorted(self._allowed_model_keys)),
-            allowed_execution_modes=cast(tuple[ExecutionMode, ...], execution_modes),
-            allow_write=self.toggles["agent-policy-write"],
-            allow_mcp=self.toggles["agent-policy-mcp"],
+            allowed_model_patterns=(
+                tuple(sorted(self._allowed_model_keys)) if models_changed else None
+            ),
+            allowed_execution_modes=(
+                cast(tuple[ExecutionMode, ...], execution_modes)
+                if execution_modes != self._initial_modes
+                else None
+            ),
+            allow_write=(
+                self.toggles["agent-policy-write"]
+                if self.toggles["agent-policy-write"] != self._initial_allow_write
+                else None
+            ),
+            allow_mcp=(
+                self.toggles["agent-policy-mcp"]
+                if self.toggles["agent-policy-mcp"] != self._initial_allow_mcp
+                else None
+            ),
         )
 
     def _model_choices(self) -> tuple[Choice, ...]:
@@ -128,7 +148,7 @@ class AgentDispatchPolicyScreen(FormScreen):
         yield FieldSpec("agent-policy-mcp", "MCP tools", "CAPABILITIES", "toggle")
 
 
-class AgentDefinitionConfigurationScreen(FormScreen):
+class AgentDefinitionConfigurationScreen(FormScreen[AgentProfileContent]):
     """Create or edit one user AgentDefinition and its tool selection."""
 
     _TOOL_PREFIX = "agent-definition-tool:"
@@ -185,7 +205,7 @@ class AgentDefinitionConfigurationScreen(FormScreen):
             if model is not None:
                 self.values[key] = model
 
-    def draft(self) -> TuiAgentDefinitionConfiguration:
+    def draft(self) -> AgentProfileContent:
         if (
             self.values["agent-definition-model"] == DEFAULT_MODEL
             and self._system_default_model is None
@@ -206,7 +226,7 @@ class AgentDefinitionConfigurationScreen(FormScreen):
                 else ()
             ),
         )
-        definition = AgentProfileContent(
+        return AgentProfileContent(
             name=self.values["agent-definition-name"],
             description=self.values["agent-definition-description"],
             system_prompt=self.values["agent-definition-prompt"],
@@ -216,13 +236,6 @@ class AgentDefinitionConfigurationScreen(FormScreen):
                 if self.values["agent-definition-model"] == _RUNTIME_MODEL
                 else self.values["agent-definition-model"]
             ),
-        )
-        return TuiAgentDefinitionConfiguration(
-            name=definition.name,
-            description=definition.description,
-            system_prompt=definition.system_prompt,
-            tool_selection=definition.tool_selection,
-            model=definition.model,
         )
 
     def fields(self) -> Iterable[FieldSpec | Choice]:
@@ -282,7 +295,7 @@ class AgentDefinitionConfigurationScreen(FormScreen):
         )
 
 
-class MCPConfigurationScreen(FormScreen):
+class MCPConfigurationScreen(FormScreen[TuiMCPServerConfiguration]):
     """Edit MCP settings through the shared grouped inline-edit menu."""
 
     _TRANSPORTS = ("stdio", "http", "sse")

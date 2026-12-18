@@ -55,8 +55,6 @@ async def control_run(
     arguments: dict[str, object] | None = None,
     json_mode: bool = False,
 ) -> int:
-    import httpx
-
     from ouro.server.client import EngineClient
 
     base = "/v1/sessions/" + quote(session_id, safe="")
@@ -97,7 +95,7 @@ async def control_run(
                     answer=answer,
                 )
             outcome = await client.request("GET", url + "/result")
-    except (OuroError, ValueError, MissingRecordError, httpx.HTTPError, OSError) as exc:
+    except (OuroError, ValueError, MissingRecordError, OSError) as exc:
         return report_error(exc, json_mode=json_mode)
     run = outcome["run"]
     status = run_status(run)

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -12,6 +11,7 @@ from ouro.config.skills import (
 )
 from ouro.kernel.errors import SkillManagementError
 from ouro.kernel.ports.extensions import SkillPackage as RegisteredSkill
+from ouro.local.home import resolve_home
 from ouro.skills.loader import SkillLoader, load_skill_catalog
 from ouro.skills.models import (
     PluginSkillOwner,
@@ -258,12 +258,7 @@ def default_skill_roots(
 
 
 def _ouro_home(home: str | Path | None) -> Path:
-    root_value = home if home is not None else os.environ.get("OURO_HOME")
-    return (
-        (Path(root_value) if root_value is not None else Path.home() / ".ouro")
-        .expanduser()
-        .resolve()
-    )
+    return resolve_home(home).resolve()
 
 
 def _native_root(

@@ -28,7 +28,7 @@ async def test_unavailable_session_model_can_be_replaced(
     tmp_path: Path, window_client, with_history: bool
 ) -> None:
     client = await window_client(tmp_path, two_routes=True)
-    host = HostClient(lambda _status: None, client=client)
+    host = HostClient(client=client)
     await host.start()
     try:
         await host.select_model("local/recent")
@@ -135,7 +135,7 @@ async def test_configured_route_changes_do_not_block_session_loading(
     )
     configuration.models.use_provider(original.changed_provider_id)
     client = await window_client(tmp_path)
-    host = HostClient(lambda _status: None, client=client)
+    host = HostClient(client=client)
     await host.start()
     try:
         result = await host.submit("Saved conversation")

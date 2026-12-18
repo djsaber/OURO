@@ -394,7 +394,7 @@ class SessionLedger:
                 elif (
                     resume_if_pending
                     and previous.termination_reason in {"failed", "paused"}
-                    and (previous.checkpoint or {}).get("phase") in {"tools", "model_tools"}
+                    and previous.checkpoint_state.has_active_tools
                 ) or history.pending_exchanges(db, session_id, run_id=previous.run_id):
                     if not resume_if_pending:
                         raise ConflictError("continue the unfinished tool exchange")
@@ -416,8 +416,8 @@ class SessionLedger:
                         (s["delegation_id"], run.run_id),
                     ).fetchone()
                 ):
-                    run = replace(
-                        run, checkpoint=(run.checkpoint or {}) | {"delivery_id": new_id("delivery")}
+                    run = run.with_checkpoint(
+                        run.checkpoint_state.with_delivery(new_id("delivery"))
                     )
                 db.execute(
                     "UPDATE runs SET status='running',termination_reason=NULL,error=NULL,"
@@ -491,8 +491,8 @@ class SessionLedger:
                     raise ConflictError("run is no longer active")
                 return
             _advance(db, session_id, run)
-            if run.checkpoint and run.checkpoint.get("phase") == "request":
-                boundary = run.checkpoint.get("media_elided_through_seq")
+            if run.checkpoint_state.phase == "request":
+                boundary = run.checkpoint_state.media_elided_through_seq
                 if isinstance(boundary, int):
                     db.execute(
                         "UPDATE sessions SET media_elided_through_seq=? WHERE session_id=? "

@@ -112,12 +112,10 @@ def test_provider_templates_command_reports_template_file_notices(
 def test_restore_template_command_drops_local_modifications(tmp_path, capsys) -> None:
     config_dir = tmp_path / "config"
     config_dir.mkdir(parents=True)
-    assert main(["provider", "templates", "--home", str(tmp_path), "--json"]) == 0
-    capsys.readouterr()
     path = config_dir / "provider-templates.json"
-    root = json.loads(path.read_text(encoding="utf-8"))
-    root["templates"]["glm"]["display_name"] = "My GLM"
-    path.write_text(json.dumps(root), encoding="utf-8")
+    glm = get_provider_template("glm").model_dump(mode="json")
+    glm["display_name"] = "My GLM"
+    path.write_text(json.dumps({"templates": {"glm": glm}}), encoding="utf-8")
 
     code = main(["provider", "restore-template", "glm", "--home", str(tmp_path), "--json"])
 
@@ -125,8 +123,7 @@ def test_restore_template_command_drops_local_modifications(tmp_path, capsys) ->
     payload = json.loads(capsys.readouterr().out)
     assert payload["status"] == "ok"
     assert payload["template"]["display_name"] == "Zhipu GLM"
-    restored = json.loads(path.read_text(encoding="utf-8"))
-    assert restored["templates"]["glm"]["display_name"] == "Zhipu GLM"
+    assert not path.exists()
 
 
 def test_provider_add_integrated_type_persists_complete_default_route(

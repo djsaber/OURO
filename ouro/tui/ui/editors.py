@@ -3,7 +3,7 @@
 import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
-from typing import Literal
+from typing import Any, Literal
 
 from textual import events, work
 from textual.binding import Binding
@@ -39,7 +39,7 @@ class CredentialEditor:
         return "[KEY]" if self.source == "inline" else "[ENV]"
 
 
-class EditableChoiceScreen(ChoiceScreen):
+class EditableChoiceScreen[ScreenResultT = str](ChoiceScreen[ScreenResultT]):
     """Edit the selected choice label in place without opening another screen."""
 
     CURSOR_BLINK_INTERVAL = 0.5
@@ -498,7 +498,7 @@ class ConfirmationScreen(ChoiceScreen):
 
     @classmethod
     async def ask(
-        cls, menu: ChoiceScreen, title: str, message: str, confirm_label: str = "Confirm"
+        cls, menu: ChoiceScreen[Any], title: str, message: str, confirm_label: str = "Confirm"
     ) -> bool:
         screen = cls(title=title, message=message, confirm_label=confirm_label)
         return await menu.open_child(screen) == cls.CONFIRM_VALUE

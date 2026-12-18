@@ -2,9 +2,9 @@
 
 import json
 import math
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from ouro.tui.terminal.theme import theme_for
 from ouro.tui.ui.editors import EditableChoiceScreen
@@ -20,7 +20,7 @@ class FieldSpec:
     options: tuple[str, ...] = ()
     placeholder: str = ""
     description: str = ""
-    visible_when: Callable[[FormScreen], bool] | None = None
+    visible_when: Callable[[FormScreen[Any]], bool] | None = None
     trailing: str | None = None
     empty: str = ""
     lines: int = 1
@@ -31,7 +31,7 @@ class FieldSpec:
     badges: tuple[str, str] | None = None
     number: Literal["integer", "float"] | None = None
 
-    def row(self, form: FormScreen) -> Choice:
+    def row(self, form: FormScreen[Any]) -> Choice:
         value = form.values.get(self.key, "")
         trailing = self.trailing
         state = self.enabled
@@ -73,7 +73,7 @@ class SaveAction:
 _SAVE = SaveAction()
 
 
-class FormScreen(EditableChoiceScreen):
+class FormScreen[DraftT = object](EditableChoiceScreen[DraftT]):
     """Keep edits local until Save. Escape cancels the active edit before closing the draft."""
 
     def __init__(
@@ -134,7 +134,7 @@ class FormScreen(EditableChoiceScreen):
             )
         return tuple(rows)
 
-    def draft(self) -> object:
+    def draft(self) -> DraftT:
         result: dict[str, object] = {}
         for key, field in self._fields.items():
             value = self.values.get(key, "")
@@ -148,7 +148,7 @@ class FormScreen(EditableChoiceScreen):
                 result[key] = number(value, field.label)
             else:
                 result[key] = value
-        return result
+        return cast(DraftT, result)
 
     def error_message(self, error: Exception) -> str:
         return str(error)
@@ -162,7 +162,7 @@ class FormScreen(EditableChoiceScreen):
             return
         if self._save and selected == self._save.key:
             try:
-                result: Any = self.draft()
+                result = self.draft()
             except (ValueError, KeyError) as exc:
                 self._show_hint(self.error_message(exc))
                 return
@@ -201,6 +201,31 @@ def json_value(raw: str, label: str) -> object | None:
         return json.loads(normalized)
     except json.JSONDecodeError as exc:
         raise ValueError(f"{label} must be valid JSON: {exc.msg}") from exc
+
+
+def json_text(value: Mapping[str, object]) -> str:
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def json_object(raw: str, label: str) -> dict[str, object]:
+    normalized = raw.strip()
+    if not normalized:
+        return {}
+    try:
+        parsed = json.loads(normalized)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"{label} must be valid JSON") from exc
+    if not isinstance(parsed, dict):
+        raise ValueError(f"{label} must be a JSON object")
+    return parsed
+
+
+def json_summary(raw: str, label: str = "Request options") -> str:
+    try:
+        value = json_object(raw, label)
+    except ValueError:
+        return "Invalid JSON"
+    return "None" if not value else f"{len(value)} fields"
 
 
 def positive_int(raw: str, label: str) -> int:

@@ -314,7 +314,7 @@ class ModelControls:
         values = _available_reasoning_values(state)
         if len(values) < 2:
             return
-        await self.set_reasoning(_next_cycle_value(values, _reasoning_value(state.effective)))
+        await self.set_reasoning(_next_cycle_value(values, reasoning_value(state.effective)))
 
     async def edit_reasoning(self) -> None:
         try:
@@ -325,7 +325,7 @@ class ModelControls:
             return
         choices = reasoning_choices(
             state.capability,
-            selected=_reasoning_value(state.effective),
+            selected=reasoning_value(state.effective),
             requested=state.requested,
             theme=self.nav.theme(),
         )
@@ -363,7 +363,9 @@ def _next_cycle_value(values: Sequence[str], current: str) -> str:
     return values[(values.index(current) + 1) % len(values)] if current in values else values[0]
 
 
-def _reasoning_value(request: ReasoningRequest) -> str:
+def reasoning_value(request: ReasoningRequest | None) -> str:
+    if request is None:
+        return "default"
     return request.effort or request.mode
 
 

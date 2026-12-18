@@ -5,14 +5,15 @@ from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Unpack
 
-from ouro.cli.arguments import canonical_choice, parse_output_limit
-from ouro.cli.io import print_json, reports_ouro_errors
+from ouro.cli.arguments import add_home_option, canonical_choice, parse_output_limit
+from ouro.cli.io import print_json
 from ouro.config import QueuedInputConsumptionMode
 from ouro.config.compaction import CompactionRequestChanges
 from ouro.config.skills import SKILL_DOMAINS, SKILL_GRANULARITIES
 from ouro.kernel.delegation import ExecutionMode
 from ouro.kernel.errors import ConfigError
 from ouro.kernel.permissions import PermissionMode
+from ouro.kernel.reasoning import REASONING_EFFORTS
 from ouro.kernel.tool import ToolExecutionMode
 
 if TYPE_CHECKING:
@@ -30,12 +31,12 @@ def add_config_parser(subparsers: argparse._SubParsersAction) -> None:
     config_subparsers = config_parser.add_subparsers(dest="config_command", required=True)
 
     prompt_parser = config_subparsers.add_parser("prompt", help="Manage personal system prompts")
-    prompt_parser.add_argument("--home", help="Override OURO_HOME")
+    add_home_option(prompt_parser)
     prompt_parser.add_argument("--json", action="store_true")
     prompt_subparsers = prompt_parser.add_subparsers(dest="prompt_command")
     for action in ("list", "add", "edit", "remove", "enable", "disable", "move"):
         command = prompt_subparsers.add_parser(action)
-        command.add_argument("--home", default=argparse.SUPPRESS, help="Override OURO_HOME")
+        add_home_option(command)
         command.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
         if action == "list":
             continue
@@ -57,7 +58,7 @@ def add_config_parser(subparsers: argparse._SubParsersAction) -> None:
         "permissions",
         help="Inspect or set tool and plugin permission modes",
     )
-    permissions_parser.add_argument("--home", metavar="HOME", help="Override OURO_HOME")
+    add_home_option(permissions_parser)
     permission_target = permissions_parser.add_mutually_exclusive_group()
     permission_target.add_argument("--tool", help="Tool name")
     permission_target.add_argument("--plugin", help="Plugin id")
@@ -75,7 +76,7 @@ def add_config_parser(subparsers: argparse._SubParsersAction) -> None:
     skills_parser.add_argument(
         "--workspace", default=".", metavar="PATH", help="Workspace for skill sources"
     )
-    skills_parser.add_argument("--home", metavar="HOME", help="Override OURO_HOME")
+    add_home_option(skills_parser)
     for action in ("enable", "disable"):
         for group, choices in (
             ("domain", SKILL_DOMAINS),
@@ -93,7 +94,7 @@ def add_config_parser(subparsers: argparse._SubParsersAction) -> None:
         "tool-execution",
         help="Inspect or set tool batch execution policy",
     )
-    tool_execution_parser.add_argument("--home", metavar="HOME", help="Override OURO_HOME")
+    add_home_option(tool_execution_parser)
     tool_execution_parser.add_argument(
         "--mode",
         choices=["sequential", "parallel"],
@@ -128,7 +129,7 @@ def add_config_parser(subparsers: argparse._SubParsersAction) -> None:
         "queued-inputs",
         help="Inspect or set queued input consumption policy",
     )
-    queued_inputs_parser.add_argument("--home", metavar="HOME", help="Override OURO_HOME")
+    add_home_option(queued_inputs_parser)
     queued_inputs_parser.add_argument(
         "--consumption-mode",
         type=canonical_choice({"one-by-one": "one_by_one", "all-at-once": "all_at_once"}),
@@ -142,7 +143,7 @@ def add_config_parser(subparsers: argparse._SubParsersAction) -> None:
         "run-budget",
         help="Inspect or set optional per-run soft limits",
     )
-    run_budget_parser.add_argument("--home", metavar="HOME", help="Override OURO_HOME")
+    add_home_option(run_budget_parser)
     run_budget_parser.add_argument("--max-model-rounds", type=int, default=None)
     run_budget_parser.add_argument("--max-input-tokens", type=int, default=None)
     run_budget_parser.add_argument("--max-output-tokens", type=int, default=None)
@@ -158,7 +159,7 @@ def add_config_parser(subparsers: argparse._SubParsersAction) -> None:
         "agents",
         help="Inspect or set first-release subagent policy",
     )
-    agents_parser.add_argument("--home", metavar="HOME", help="Override OURO_HOME")
+    add_home_option(agents_parser)
     agents_parser.add_argument(
         "--allow-agent",
         dest="allowed_agent_id_patterns",
@@ -211,7 +212,7 @@ Summary request settings apply to every selected route.
 The automatic summary output limit uses the compaction target and summary model window.
 --runtime-endpoint keeps summary request settings; --clear resets the route and settings.""",
     )
-    compaction_parser.add_argument("--home", metavar="HOME", help="Override OURO_HOME")
+    add_home_option(compaction_parser)
     compaction_parser.add_argument("--provider", dest="provider_id", help="Provider id")
     compaction_parser.add_argument("--endpoint", dest="endpoint_id", help="Endpoint id")
     compaction_parser.add_argument(
@@ -244,7 +245,7 @@ The automatic summary output limit uses the compaction target and summary model 
     )
     compaction_parser.add_argument(
         "--thinking-effort",
-        choices=("minimal", "low", "medium", "high", "xhigh", "max"),
+        choices=REASONING_EFFORTS,
         default=None,
         help="Dedicated-model reasoning effort; implies enabled when mode is omitted",
     )
@@ -256,7 +257,6 @@ The automatic summary output limit uses the compaction target and summary model 
     compaction_parser.add_argument("--json", action="store_true", help="Print JSON")
 
 
-@reports_ouro_errors
 def show_permissions_config(
     *,
     home: str | Path | None = None,
@@ -307,7 +307,6 @@ def show_permissions_config(
     return 0
 
 
-@reports_ouro_errors
 def show_skill_discovery_config(
     *,
     home: str | Path | None = None,
@@ -350,7 +349,6 @@ def show_skill_discovery_config(
     return 0
 
 
-@reports_ouro_errors
 def show_compaction_config(
     *,
     home: str | Path | None = None,
@@ -423,7 +421,6 @@ def _ptc_override(raw: str) -> tuple[str, bool | None]:
     return key, choices[route]
 
 
-@reports_ouro_errors
 def show_tool_execution_config(
     *,
     home: str | Path | None = None,
@@ -472,7 +469,6 @@ def show_tool_execution_config(
     return 0
 
 
-@reports_ouro_errors
 def show_queued_input_config(
     *,
     home: str | Path | None = None,
@@ -501,7 +497,6 @@ def show_queued_input_config(
     return 0
 
 
-@reports_ouro_errors
 def show_run_budget_config(
     *,
     home: str | Path | None = None,
@@ -553,7 +548,6 @@ def show_run_budget_config(
     return 0
 
 
-@reports_ouro_errors
 def show_agent_runtime_config(
     *,
     home: str | Path | None = None,

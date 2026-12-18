@@ -91,7 +91,7 @@ class Recovery:
     def _deliver(self, link: DelegationRecord, run: RunRecord) -> None:
         status = terminal_status(run)
         result = self._collect(link, run)
-        delivery_id = (run.checkpoint or {}).get("delivery_id")
+        delivery_id = run.checkpoint_state.delivery_id
         if isinstance(delivery_id, str):
             result["delivery_id"] = delivery_id
         else:

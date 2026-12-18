@@ -5,6 +5,7 @@ from shutil import copyfileobj
 from typing import TYPE_CHECKING, Literal
 
 from ouro.kernel.errors import ConflictError, InvalidBundleError, MissingRecordError
+from ouro.local.home import is_managed_data_path
 from ouro.serialization import ApplicationDTO, Diagnostic
 from ouro.transfer.archive import (
     DATA_KINDS,
@@ -194,23 +195,7 @@ class DataTransferService:
         )
 
     def _validate_export_destination(self, path: Path) -> None:
-        destination = path.resolve()
-        root = self.home.resolve()
-        if any(
-            destination.is_relative_to(root / directory)
-            for directory in (
-                "config",
-                "resources",
-                "skills",
-                "credentials",
-                "locks",
-                "trash",
-                "plugins",
-            )
-        ) or destination in {
-            root / name
-            for name in ("ouro.db", "ouro.db-wal", "ouro.db-shm", "ouro.db-journal", "engine.json")
-        }:
+        if is_managed_data_path(self.home, path):
             raise DataTransferError("export destination must be outside OURO's managed data paths")
 
 

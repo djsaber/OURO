@@ -49,7 +49,6 @@ class HostClient:
 
     def __init__(
         self,
-        publish_lifecycle: m.LifecyclePublisher,
         *,
         home: str | Path | None = None,
         system_prompt: str | None = None,
@@ -62,7 +61,6 @@ class HostClient:
         if home is None and isinstance(client, EngineClient):
             home = client.home
         self.home = resolve_home(home)
-        self._publish_lifecycle = publish_lifecycle
         self._system_prompt = system_prompt
         self._defaults = m.TuiDraftConfiguration(
             approval_mode=approval_mode, interaction_mode=interaction_mode
@@ -93,13 +91,9 @@ class HostClient:
             self.sessions.refresh_commands(notify=False),
             self.config.start(),
         )
-        if any(record.status == "connecting" for record in self.sessions.mcp_servers()):
-            self._publish_lifecycle(m.TuiLifecycleStatus(activity="mcp_connecting", detail=""))
         self.started = True
-        models, model, report = await asyncio.gather(
-            self.config.models(), self.config.default_model(), self.sessions.startup_report()
-        )
-        return m.TuiBootstrap(models, model, report, await self._status(models))
+        models, model = await asyncio.gather(self.config.models(), self.config.default_model())
+        return m.TuiBootstrap(models, model, await self._status(models))
 
     async def close(self) -> None:
         self.started = False

@@ -30,7 +30,7 @@ Each home stores its settings under `config/`. Use `--home` to select the intend
 
 - `config.json` holds tool permissions, execution limits, budgets, queued input, compaction, and skill discovery.
 - `providers.json` holds model providers, endpoints, default routes, and credential references.
-- `provider-templates.json` holds the local template catalog and update metadata.
+- `provider-templates.json` holds optional user template overrides and custom templates (absent by default).
 - `mcp.json` defines external tool servers.
 - `agents.json` defines agents and delegation rules.
 - `prompts.json` contains replacement and additional instructions.

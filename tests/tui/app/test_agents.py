@@ -5,6 +5,8 @@ from textual.app import App
 from textual.widgets import Input, OptionList
 
 from ouro.config.agent_profiles import AgentToolOptionView
+from ouro.config.views import AgentRuntimeConfigView
+from ouro.kernel.delegation import SpawnPolicy
 from ouro.kernel.message import MessageRecord
 from ouro.kernel.values import now
 from ouro.tui.app import OuroTuiApp
@@ -23,6 +25,15 @@ from ouro.tui.workspace.conversation.transcript import project_transcript_entrie
 from ouro.tui.workspace.conversation.view import ConversationView
 from tests.tui.helpers import current_menu, run_ready_app, wait_for_menu_action
 from tests.tui.helpers import wait_for_screen as _wait_for_screen
+
+
+def test_permission_change_preserves_policy_when_no_models_are_available():
+    config = AgentRuntimeConfigView(
+        config_path="agents.json", spawn_policy=SpawnPolicy(allowed_model_patterns=("team/*",))
+    )
+    screen = AgentDispatchPolicyScreen(config, models=())
+    screen.toggles["agent-policy-mcp"] = False
+    assert screen.draft() == TuiAgentRuntimeConfiguration(allow_mcp=False)
 
 
 @pytest.mark.asyncio
@@ -229,8 +240,10 @@ async def test_subagent_policy_uses_shared_grouped_inline_menu(
 
         assert len(results) == 1
         assert isinstance(results[0], TuiAgentRuntimeConfiguration)
-        assert results[0].allowed_model_patterns == (models[0].key,)
+        assert results[0].allowed_model_patterns is None
+        assert results[0].allowed_execution_modes is None
         assert results[0].allow_write is False
+        assert results[0].allow_mcp is None
 
 
 @pytest.mark.asyncio

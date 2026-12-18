@@ -8,7 +8,6 @@ import pytest
 from PIL import Image
 
 import ouro.tools.builtin.view_image as view_image
-from ouro.kernel.cancellation import AbortSignal
 from ouro.kernel.content import ImageContent
 from ouro.kernel.errors import UnknownToolOutcome
 from ouro.tools import ToolExecutionContext, ToolInvocation, ToolRegistry, builtin_tools
@@ -231,13 +230,13 @@ async def test_image_processing_keeps_event_loop_responsive_and_honors_cancellat
         return original_read(path)
 
     monkeypatch.setattr(view_image, "_read_image", slow_read)
-    signal = AbortSignal()
-    task = asyncio.create_task(execute(path, context=ToolExecutionContext(signal=signal)))
+    context = ToolExecutionContext()
+    task = asyncio.create_task(execute(path, context=context))
     try:
         assert await asyncio.to_thread(entered.wait, 2)
         assert not task.done()
         if abort:
-            signal.abort("cancel image inspection")
+            context.cancel("cancel image inspection")
     finally:
         release.set()
     if abort:

@@ -6,7 +6,7 @@ from typing import Any
 
 from ouro.config import plugin_settings as plugin
 from ouro.config.endpoints import EndpointOptions
-from ouro.config.views import MCPServerConfigInput, PermissionConfigView
+from ouro.config.views import PermissionConfigView
 from ouro.kernel.context import ContextBudget
 from ouro.kernel.message import MessageRecord
 from ouro.kernel.reasoning import ReasoningRequest
@@ -472,6 +472,8 @@ def endpoint_options(draft: TuiEndpointConfiguration) -> EndpointOptions:
 
 
 def mcp_options(draft: TuiMCPServerConfiguration) -> dict[str, Any]:
+    from ouro.mcp import MCPServerConfigUpdate
+
     values = {
         f.name: getattr(draft, f.name)
         for f in fields(draft)
@@ -479,7 +481,7 @@ def mcp_options(draft: TuiMCPServerConfiguration) -> dict[str, Any]:
     }
     if draft.target is not None:
         values["command" if draft.transport == "stdio" else "url"] = draft.target
-    return MCPServerConfigInput(**values).model_dump(mode="json", exclude_unset=True)
+    return MCPServerConfigUpdate(**values).model_dump(mode="json", exclude_unset=True)
 
 
 def interaction_payload(item: PendingInteraction, answer: dict[str, Any]) -> dict[str, Any]:

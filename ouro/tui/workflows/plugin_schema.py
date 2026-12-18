@@ -163,7 +163,7 @@ def _example(schema: JsonValue, document: dict[str, JsonValue], *, depth: int) -
     return None
 
 
-class PluginConfigurationScreen(FormScreen):
+class PluginConfigurationScreen(FormScreen[PluginConfigurationResult]):
     """Edit a full application draft with shared menus, inputs and explicit application."""
 
     def __init__(

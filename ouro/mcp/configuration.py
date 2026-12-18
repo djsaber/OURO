@@ -25,7 +25,7 @@ class MCPConfigSnapshot(OuroModel):
 class MCPServerConfigUpdate(OuroModel):
     """Fields supplied by a configuration client for one atomic update."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", frozen=True)
 
     name: str | None = None
     transport: MCPTransport | None = None

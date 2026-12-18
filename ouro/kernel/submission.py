@@ -10,20 +10,6 @@ from .tool import ToolBatchView, ToolCallRecord, ToolDefinition, ToolOutcomeReco
 from .values import Json, JsonObject, new_id
 
 
-def clear_submission(checkpoint: JsonObject) -> JsonObject:
-    """Discard a consumed or abandoned submission, retaining run-wide counters."""
-    facts = checkpoint.copy()
-    for key in (
-        "submission",
-        "program",
-        "next_index",
-        "settling_batch_id",
-        "skipped",
-    ):
-        facts.pop(key, None)
-    return facts
-
-
 def model_calls(message: MessageRecord) -> tuple[ToolCallRecord, ...]:
     return tuple(
         ToolCallRecord(

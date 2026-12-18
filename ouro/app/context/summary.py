@@ -12,7 +12,7 @@ from ouro.kernel.context import (
 from ouro.kernel.message import AtomicFrame, MessageRecord
 from ouro.kernel.model_completion import model_completion_failure
 from ouro.kernel.ports.extensions import CapabilitySnapshot
-from ouro.kernel.ports.provider import model_identity
+from ouro.kernel.ports.provider import collect_stream, model_identity
 from ouro.kernel.ports.storage import SessionLedgerPort
 from ouro.kernel.run import RunRecord
 from ouro.kernel.session import SessionMeta
@@ -53,53 +53,42 @@ async def summarize(
         replace(request, header=header, frames=(*request.frames, instruction)), history
     )
     header = prepared.header
-    parts: list[str] = []
-    called_tool = False
     ledger.commit_turn_step(meta.session_id, run, messages=(), request_header=header)
-    stream = None
     summary = ""
     usage = None
     try:
-        stream = provider.stream(prepared)
-        async for chunk in stream:
-            detail = chunk.detail or {}
-            if chunk.kind == "done":
-                identity = model_identity(selected, detail)
-                usage = chunk.usage_entry(header, meta, run, "compaction", identity)
-                if called_tool:
-                    raise ValueError("summary provider attempted to call a tool")
-                if error := detail.get("completion_error"):
-                    raise ValueError(str(error))
-                failure = model_completion_failure(
-                    str(detail.get("finish_reason", "unknown")),
-                    has_text=bool("".join(parts).strip()),
-                    has_tool_calls=False,
-                )
-                if failure:
-                    raise ValueError(failure.message)
-                match = re.search(r"<summary>(.*?)</summary>", "".join(parts), re.DOTALL)
-                if match is None or not (summary := match.group(1).strip()):
-                    raise ValueError("summary response did not contain a non-empty <summary> block")
-                break
-            if chunk.kind == "error" or detail.get("completion_error"):
-                raise ValueError(chunk.text or str(detail))
-            if chunk.kind == "tool_call_delta":
-                called_tool = True
-            if chunk.kind == "text_delta":
-                parts.append(chunk.text)
-        else:
-            raise ValueError("summary stream ended before completion")
-    finally:
-        try:
-            if close := getattr(stream, "aclose", None):
-                await close()
-        finally:
-            ledger.commit_turn_step(
-                meta.session_id,
-                run,
-                messages=(),
-                request_header=RequestSettlement(header.request_id, usage, None, not summary),
+        async with collect_stream(provider.stream(prepared)) as collected:
+            if collected.error is not None:
+                raise ValueError(collected.error)
+            if not collected.completed:
+                raise ValueError("summary stream ended before completion")
+            detail = collected.detail
+            identity = model_identity(selected, detail)
+            usage = (
+                collected.usage.for_session(header, meta, run, "compaction", identity)
+                if collected.usage is not None
+                else None
             )
+            if collected.has_tool_calls:
+                raise ValueError("summary provider attempted to call a tool")
+            failure = model_completion_failure(
+                str(detail.get("finish_reason", "unknown")),
+                has_text=bool(collected.text.strip()),
+                has_tool_calls=False,
+                has_reasoning=collected.has_reasoning,
+            )
+            if failure:
+                raise ValueError(failure.message)
+            match = re.search(r"<summary>(.*?)</summary>", collected.text, re.DOTALL)
+            if match is None or not (summary := match.group(1).strip()):
+                raise ValueError("summary response did not contain a non-empty <summary> block")
+    finally:
+        ledger.commit_turn_step(
+            meta.session_id,
+            run,
+            messages=(),
+            request_header=RequestSettlement(header.request_id, usage, None, not summary),
+        )
     return CompactionRecord(
         meta.session_id,
         run.history_epoch,

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated
 
 from pydantic import ConfigDict, Field, StrictBool
 
@@ -75,7 +75,3 @@ class ToolExecutionConfigManager:
                 self._check_ptc()
             document[name] = saved.model_dump(mode="json")
         return saved
-
-
-def tool_execution_config_to_public_dict(config: ToolExecutionConfig) -> dict[str, Any]:
-    return config.model_dump(mode="json")

@@ -1,8 +1,6 @@
 from collections.abc import Sequence
-from typing import cast
 
 from ouro.config.views import ProviderEndpointView, ProviderView
-from ouro.tui.runtime.models import TuiEndpointConfiguration
 from ouro.tui.terminal.theme import DEFAULT_TUI_THEME, TuiTheme
 from ouro.tui.ui.editors import ConfirmationScreen
 from ouro.tui.ui.menu import ChoiceScreen
@@ -223,13 +221,12 @@ class EndpointWorkflows:
         draft = await menu.open_child(screen)
         if draft is None:
             return
-        endpoint_draft = cast(TuiEndpointConfiguration, draft)
         with self._ui.reporting("Could not save the endpoint"):
             saved = (
-                await self._ui.client.config.add_endpoint(provider.provider_id, endpoint_draft)
+                await self._ui.client.config.add_endpoint(provider.provider_id, draft)
                 if existing is None
                 else await self._ui.client.config.update_endpoint(
-                    provider.provider_id, existing.endpoint_id, endpoint_draft
+                    provider.provider_id, existing.endpoint_id, draft
                 )
             )
             action = "added" if existing is None else "saved"

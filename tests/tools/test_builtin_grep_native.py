@@ -5,7 +5,6 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from ouro.kernel.cancellation import AbortSignal
 from ouro.tools import (
     ProcessResult,
     ToolExecutionAborted,
@@ -14,11 +13,7 @@ from ouro.tools import (
     builtin_tools,
 )
 from ouro.tools.builtin.search import registration, ripgrep
-from ouro.tools.builtin.search.registration import (
-    builtin_grep_tool,
-    builtin_ripgrep_tool,
-    detect_ripgrep,
-)
+from ouro.tools.builtin.search.registration import builtin_grep_tool, detect_ripgrep
 from ouro.tools.schema import tool_argument_error
 
 
@@ -50,10 +45,13 @@ async def test_registry_binds_both_search_tools_with_one_detection(
     tool = tools["Grep"]
     assert tool.definition.effect == "read_only"
     assert tool.definition.permission_mode == "auto"
-    assert tool.definition.metadata.get("grep_backend") == ("ripgrep" if executable else None)
-    assert {"multiline", "type", "exclude_dirs"} <= tool.definition.parameters_schema[
-        "properties"
-    ].keys()
+    assert {"multiline", "type", "exclude_dirs", "fixed_strings", "head_limit", "offset"} <= (
+        tool.definition.parameters_schema["properties"].keys()
+    )
+    assert not (
+        {"-A", "-B", "-n", "timeout_seconds"}
+        & tool.definition.parameters_schema["properties"].keys()
+    )
     (tmp_path / "one.txt").write_text("needle", encoding="utf-8")
     workspace = tmp_path / "workspace" if external else tmp_path
     workspace.mkdir(exist_ok=True)
@@ -80,16 +78,14 @@ async def test_registry_binds_both_search_tools_with_one_detection(
     detect.assert_called_once_with()
 
 
-def test_definition_does_not_depend_on_executable_location():
-    assert (
-        builtin_ripgrep_tool("/bin/rg").definition
-        == builtin_ripgrep_tool("C:/bin/rg.exe").definition
-    )
+def test_definition_is_identical_across_backends():
+    assert builtin_grep_tool(None).definition == builtin_grep_tool("/bin/rg").definition
+    assert builtin_grep_tool("/bin/rg").definition == builtin_grep_tool("C:/bin/rg.exe").definition
 
 
-@pytest.mark.parametrize("options", [{"-C": -1}, {"-i": 1}, {"timeout_seconds": 0}, {"args": []}])
+@pytest.mark.parametrize("options", [{"-C": -1}, {"-i": 1}, {"-A": 1}, {"timeout_seconds": 5}])
 async def test_invalid_arguments_never_start_processes(tmp_path, options):
-    tool = builtin_ripgrep_tool("unused")
+    tool = builtin_grep_tool("/native/rg")
     invocation = _call(pattern="x", **options)
     context = ToolExecutionContext(workspace=tmp_path)
     context.run_process = AsyncMock()
@@ -105,9 +101,9 @@ async def test_process_arguments_are_literal_and_configuration_is_disabled(tmp_p
     target = tmp_path / "- with spaces.txt"
     target.write_text("needle", encoding="utf-8")
     context = ToolExecutionContext(workspace=tmp_path)
-    context.run_process = AsyncMock(return_value=ProcessResult("hit", "", 0))
+    context.run_process = AsyncMock(return_value=ProcessResult("", "", 1))
     pattern = "--pre=program; $(command) | &"
-    result = await builtin_ripgrep_tool("/native/rg").execute(
+    result = await builtin_grep_tool("/native/rg").execute(
         _call(pattern=pattern, path=target.name, fixed_strings=True, **{"-i": True}),
         context=context,
     )
@@ -115,8 +111,8 @@ async def test_process_arguments_are_literal_and_configuration_is_disabled(tmp_p
     call = context.run_process.call_args
     argv = call.args[0]
     assert argv[0] == "/native/rg"
+    assert "--json" in argv and "--no-config" in argv and "-i" in argv
     assert argv[-4:] == ["-e", pattern, "--", f"./{target.name}"]
-    assert "-i" in argv and "--no-config" in argv
     assert call.kwargs["cwd"] == tmp_path
 
 
@@ -124,20 +120,16 @@ async def test_process_arguments_are_literal_and_configuration_is_disabled(tmp_p
     "process, error, expected",
     [
         (ProcessResult("", "", 1), False, "No matches found."),
-        (ProcessResult("partial", "invalid regex", 2), True, "invalid regex"),
-        (ProcessResult("partial", "", -1, timed_out=True), True, "Search timed out."),
-        (ProcessResult("partial", "", 0, stdout_truncated=True), False, "narrow the path"),
+        (ProcessResult("", "invalid regex", 2), True, "invalid regex"),
+        (ProcessResult("", "", -1, timed_out=True), True, "Search timed out."),
     ],
 )
-async def test_native_exit_and_truncation_semantics(tmp_path, process, error, expected):
+async def test_native_exit_and_timeout_semantics(tmp_path, process, error, expected):
     context = ToolExecutionContext(workspace=tmp_path)
     context.run_process = AsyncMock(return_value=process)
-    result = await builtin_ripgrep_tool("unused").execute(_call(pattern="x"), context=context)
+    result = await builtin_grep_tool("/native/rg").execute(_call(pattern="x"), context=context)
     assert result.is_error is error
     assert expected in result.content
-    assert result.exit_code == process.returncode
-    assert result.structured["stdout_truncated"] == process.stdout_truncated
-    assert result.structured["timed_out"] == process.timed_out
     context.run_process.assert_awaited_once()
 
 
@@ -147,16 +139,15 @@ async def test_paths_and_sensitive_files_are_checked_before_execution(tmp_path):
     (workspace / ".env.local").write_text("secret", encoding="utf-8")
     context = ToolExecutionContext(workspace=workspace)
     context.run_process = AsyncMock()
-    tool = builtin_ripgrep_tool("unused")
+    tool = builtin_grep_tool("/native/rg")
     result = await tool.execute(_call(pattern="x", path=".env.local"), context=context)
     assert result.is_error and "sensitive" in result.content
     context.run_process.assert_not_called()
 
 
 async def test_aborted_search_does_not_spawn_a_process(tmp_path):
-    signal = AbortSignal()
-    signal.abort("cancel search")
-    context = ToolExecutionContext(workspace=tmp_path, signal=signal)
+    context = ToolExecutionContext(workspace=tmp_path)
+    context.cancel("cancel search")
     context.run_process = AsyncMock()
     with pytest.raises(ToolExecutionAborted, match="cancel search"):
         await builtin_grep_tool(registration.detect_ripgrep()).execute(
@@ -170,7 +161,7 @@ def native_tool():
     executable = shutil.which("rg")
     if executable is None:
         pytest.skip("ripgrep is not installed")
-    return builtin_ripgrep_tool(executable)
+    return builtin_grep_tool(executable)
 
 
 def _write(root, path, content="needle\n"):
@@ -180,74 +171,75 @@ def _write(root, path, content="needle\n"):
     return target
 
 
-async def test_real_search_preserves_exclusions_and_ignore_override(tmp_path, native_tool):
-    for name in (
-        "visible.txt",
-        ".hidden.txt",
-        "ignored.txt",
-        "nested/.env.local",
-        ".env",
-        ".git/data",
-    ):
-        _write(tmp_path, name)
+async def test_python_and_ripgrep_backends_match_on_core_semantics(tmp_path, native_tool):
+    _write(tmp_path, "visible.txt", "needle\n")
+    _write(tmp_path, ".hidden.txt", "needle\n")
+    _write(tmp_path, "ignored.txt", "needle\n")
+    _write(tmp_path, "nested/.env.local", "needle\n")
+    _write(tmp_path, ".env", "needle\n")
+    _write(tmp_path, ".git/data", "needle\n")
     _write(tmp_path, ".gitignore", "ignored.txt\n")
+    _write(tmp_path, "src/main.py", "hello\nworld\nNEEDLE.*\nafter\n")
+    _write(tmp_path, "src/notes.txt", "hello\nworld\n")
+
+    py_tool = builtin_grep_tool(None)
     context = ToolExecutionContext(workspace=tmp_path)
-    result = await native_tool.execute(_call(pattern="needle"), context=context)
-    assert not result.is_error
-    assert "visible.txt" in result.content and ".hidden.txt" in result.content
-    assert "ignored.txt" not in result.content
-    assert ".env" not in result.content and "data" not in result.content
-    result = await native_tool.execute(
-        _call(pattern="needle", include_ignored=True, glob="*"), context=context
+
+    queries = [
+        {"pattern": "needle", "glob": "*.txt"},
+        {"pattern": "needle", "glob": "*.txt", "include_ignored": True},
+        {"pattern": "hello", "glob": "*.txt", "type": "py"},
+        {"pattern": "hello", "glob": "src/**", "type": "py"},
+        {"pattern": "hello.*world", "multiline": True, "output_mode": "count_matches"},
+        {
+            "pattern": "needle.*",
+            "fixed_strings": True,
+            "output_mode": "content",
+            "-C": 1,
+            "-i": True,
+        },
+        {"pattern": "hello", "output_mode": "content", "head_limit": 1, "offset": 1},
+    ]
+    for query in queries:
+        py_result = await py_tool.execute(_call(**query), context=context)
+        rg_result = await native_tool.execute(_call(**query), context=context)
+        assert py_result.is_error == rg_result.is_error is False
+        assert py_result.structured == rg_result.structured
+        assert py_result.content == rg_result.content
+
+    # Specifically verify the 3 former divergences stay aligned:
+    ignored_glob = await native_tool.execute(_call(pattern="needle", glob="*.txt"), context=context)
+    assert "ignored.txt" not in ignored_glob.structured["files"]
+    intersect = await native_tool.execute(
+        _call(pattern="hello", glob="*.txt", type="py"), context=context
     )
-    assert "ignored.txt" in result.content
-    assert ".env" not in result.content and "data" not in result.content
-
-
-async def test_real_search_content_counts_and_literal_patterns(tmp_path, native_tool):
-    _write(tmp_path, "a space.txt", "before\nNEEDLE.*\nafter\nneedle\n")
-    _write(tmp_path, "unmatched.txt", "absent\n")
-    context = ToolExecutionContext(workspace=tmp_path)
-    result = await native_tool.execute(
-        _call(
-            pattern="needle.*", fixed_strings=True, output_mode="content", **{"-C": 1, "-i": True}
-        ),
+    assert intersect.structured["total"] == 0
+    multiline_count = await native_tool.execute(
+        _call(pattern="hello.*world", multiline=True, output_mode="count_matches"),
         context=context,
     )
-    assert not result.is_error
-    assert "a space.txt:2:NEEDLE.*" in result.content
-    assert "a space.txt-1-before" in result.content and "a space.txt-3-after" in result.content
-    result = await native_tool.execute(
-        _call(pattern="needle", output_mode="count_matches", **{"-i": True}),
-        context=context,
-    )
-    assert "a space.txt:2" in result.content
-    assert "unmatched.txt" not in result.content
-    assert not (await native_tool.execute(_call(pattern="missing"), context=context)).is_error
-    assert (await native_tool.execute(_call(pattern="["), context=context)).is_error
+    assert multiline_count.structured["total"] == 4
 
 
-async def test_real_explicit_file_bypasses_filters_and_dash_is_a_filename(tmp_path, native_tool):
+async def test_real_explicit_file_and_large_file_skip(tmp_path, native_tool, monkeypatch):
     _write(tmp_path, "-")
     result = await native_tool.execute(
         _call(pattern="needle", path="-", glob="*.py"),
         context=ToolExecutionContext(workspace=tmp_path),
     )
     assert not result.is_error
-    assert "-" in result.content and "No matches" not in result.content
+    assert result.structured["files"] == ["-"]
 
-
-async def test_real_search_skips_large_files_even_when_explicit(tmp_path, native_tool, monkeypatch):
     monkeypatch.setattr(ripgrep, "_MAX_SEARCHABLE_FILE_BYTES", 32)
     _write(tmp_path, "large.txt", "needle\n" * 10)
     _write(tmp_path, "small.txt")
     context = ToolExecutionContext(workspace=tmp_path)
     result = await native_tool.execute(_call(pattern="needle"), context=context)
     assert not result.is_error
-    assert "small.txt" in result.content and "large.txt" not in result.content
+    assert "small.txt" in result.structured["files"]
+    assert "large.txt" not in result.structured["files"]
     result = await native_tool.execute(_call(pattern="needle", path="large.txt"), context=context)
-    assert not result.is_error
-    assert result.content == "No matches found."
+    assert not result.is_error and result.content == "No matches found."
 
 
 async def test_real_search_skips_directory_symlinks(tmp_path, native_tool, make_symlink):
@@ -256,33 +248,42 @@ async def test_real_search_skips_directory_symlinks(tmp_path, native_tool, make_
     _write(root, "visible.txt")
     _write(outside, "external.txt")
     make_symlink(root / "link", outside, directory=True)
-    assert (root / "link" / "external.txt").is_file()
     result = await native_tool.execute(
         _call(pattern="needle"), context=ToolExecutionContext(workspace=root)
     )
     assert not result.is_error
-    assert "visible.txt" in result.content and "external.txt" not in result.content
+    assert result.structured["files"] == ["visible.txt"]
 
 
-async def test_real_ripgrep_type_glob_multiline_and_config_isolation(tmp_path, monkeypatch):
-    executable = shutil.which("rg")
-    if executable is None:
-        pytest.skip("ripgrep is not installed")
-    tool = builtin_ripgrep_tool(executable)
+async def test_real_ripgrep_ignores_external_config_and_reports_invalid_regex(
+    tmp_path, native_tool, monkeypatch
+):
     _write(tmp_path, "src/main.py", "hello\nworld\n")
-    _write(tmp_path, "src/main.txt", "hello\nworld\n")
     config = _write(tmp_path, "config", "--glob=!*.py\n")
     monkeypatch.setenv("RIPGREP_CONFIG_PATH", str(config))
-    result = await tool.execute(
+    context = ToolExecutionContext(workspace=tmp_path)
+    result = await native_tool.execute(
         _call(pattern="hello.*world", multiline=True, type="py", output_mode="content"),
-        context=ToolExecutionContext(workspace=tmp_path),
+        context=context,
     )
     assert not result.is_error
-    assert "main.py:1:hello" in result.content and "main.py:2:world" in result.content
-    assert "main.txt" not in result.content
-    result = await tool.execute(
-        _call(pattern="hello", glob="src/**", type="py"),
-        context=ToolExecutionContext(workspace=tmp_path),
-    )
-    assert not result.is_error
-    assert "main.py" in result.content and "main.txt" in result.content
+    assert result.content == "src/main.py:1:hello\nsrc/main.py:2:world"
+    bad = await native_tool.execute(_call(pattern="["), context=context)
+    assert bad.is_error
+
+
+@pytest.mark.parametrize("offset", [0, 1, 2])
+async def test_content_page_keeps_context_across_adjacent_hits_and_directories(
+    tmp_path, native_tool, offset
+):
+    _write(tmp_path, "nested/a.txt", "hit 1\nhit 2\nafter\n")
+    _write(tmp_path, "z.txt", "hit 3\n")
+    query = _call(pattern="hit", output_mode="content", head_limit=1, offset=offset, **{"-C": 1})
+    context = ToolExecutionContext(workspace=tmp_path)
+    expected = await builtin_grep_tool(None).execute(query, context=context)
+    actual = await native_tool.execute(query, context=context)
+    assert actual.structured == expected.structured
+    assert actual.content == expected.content
+    assert f"hit {offset + 1}" in actual.content
+    if offset < 2:
+        assert "hit 1" in actual.content and "hit 2" in actual.content

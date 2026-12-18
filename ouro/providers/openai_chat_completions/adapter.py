@@ -49,12 +49,15 @@ class OpenAIChatCompletionsProvider(ChatMessageProvider):
         reasoning_encoder: ReasoningPayloadEncoder | None = None,
         reasoning_text_field: Literal["reasoning_content", "reasoning"] | None = None,
     ) -> None:
-        self.authenticator = self._request_authenticator(api_key, authenticator)
-        self.request_policy = request_policy or ProviderRequestPolicy()
-        super().__init__(connection, transport)
-        self.request_options = dict(request_options or {})
-        self.reasoning_encoder = reasoning_encoder or ReasoningPayloadEncoder(None)
-        self.api_key = api_key
+        super().__init__(
+            connection,
+            transport,
+            api_key=api_key,
+            authenticator=authenticator,
+            request_policy=request_policy,
+            request_options=request_options,
+            reasoning_encoder=reasoning_encoder,
+        )
         self.reasoning_text_field = reasoning_text_field
 
     def _message_payload(

@@ -1,5 +1,5 @@
 import asyncio
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import replace
 
@@ -14,7 +14,12 @@ from ouro.kernel.driver import (
 )
 from ouro.kernel.errors import ConflictError, ContextBlockedError
 from ouro.kernel.ports.extensions import ExtensionHostPort
-from ouro.kernel.run import TOOL_EXECUTION_FAILED, RunBudget, RunRecord, TerminationReason
+from ouro.kernel.run import (
+    TOOL_EXECUTION_FAILED,
+    RunBudget,
+    RunRecord,
+    TerminationReason,
+)
 from ouro.kernel.session import (
     SessionCatalogIssue,
     SessionListQuery,
@@ -88,7 +93,7 @@ class DriverContext:
         return await self.pipeline.execute_tool_batch(self.attempt, calls, checkpoint)
 
     def _require_closed(self) -> None:
-        if (self.attempt.run.checkpoint or {}).get("phase") in {"model_tools", "tools"}:
+        if self.attempt.run.checkpoint_state.has_active_tools:
             raise ConflictError("finish the current tool submission first")
 
     async def execute_tools(
@@ -123,7 +128,7 @@ class RunEngine:
         self.on_start: Callable[[RunRecord], None] | None = None
 
     @asynccontextmanager
-    async def open_attempt(self, session_id: str) -> AsyncIterator[RunAttempt]:
+    async def open_attempt(self, session_id: str) -> AsyncGenerator[RunAttempt]:
         try:
             async with RunAttempt(session_id, self.events, self.host) as attempt:
                 yield attempt
@@ -397,9 +402,8 @@ class RunEngine:
         context = DriverContext(attempt, self.pipeline)
         try:
             resume = None
-            checkpoint = attempt.run.checkpoint or {}
-            rounds = checkpoint.get("rounds", 0)
-            attempt.rounds = rounds if isinstance(rounds, int) else 0
+            checkpoint = attempt.run.checkpoint_state
+            attempt.rounds = checkpoint.rounds
             if attempt.run.abort_requested:
                 await self.pipeline.settle_run(
                     attempt,
@@ -410,11 +414,11 @@ class RunEngine:
                 batch = self.pipeline.query.get_active_tool_batch(
                     attempt.session_id, attempt.run.run_id
                 )
-                phase = checkpoint.get("phase")
+                phase = checkpoint.phase
                 if phase in {"model_tools", "assistant"} and attempt.run.driver_id != "default":
                     raise BudgetExhausted("driver decision interrupted before checkpoint")
-                if batch or phase in {"tools", "model_tools"}:
-                    driver_state = "turn" if phase == "model_tools" else checkpoint.get("driver")
+                if batch or checkpoint.has_active_tools:
+                    driver_state = "turn" if phase == "model_tools" else checkpoint.driver
                     result = await self.pipeline.execute_tool_batch(
                         attempt, (), driver_state, answers=answers, source="recovery"
                     )
@@ -432,7 +436,7 @@ class RunEngine:
                         return attempt.run
                 elif phase == "after_tools" and attempt.run.driver_id != "default":
                     resume = DriverResume(
-                        checkpoint.get("driver"), self.pipeline.committed_results(attempt)
+                        checkpoint.driver, self.pipeline.committed_results(attempt)
                     )
             driver = (
                 InnerAgentLoop(context.may_finish)
@@ -474,9 +478,8 @@ class RunEngine:
                 saved = self.pipeline.query.get_run(attempt.session_id, attempt.run.run_id)
                 if saved.status != "running":
                     raise
-                attempt.run = replace(
-                    saved,
-                    checkpoint=(saved.checkpoint or {}) | {"error_code": TOOL_EXECUTION_FAILED},
+                attempt.run = saved.with_checkpoint(
+                    saved.checkpoint_state.with_error_code(TOOL_EXECUTION_FAILED)
                 )
             ended = replace(
                 attempt.run.transition("terminated", termination_reason=reason),

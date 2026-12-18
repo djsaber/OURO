@@ -34,7 +34,7 @@ _MODEL_DEFAULTS = {
 _MODELS: dict[str, dict[str, object]] = {
     _DEFAULT_MODEL: {"display_name": "DeepSeek V4 Pro"},
     "deepseek-flash": {
-        "display_name": "DeepSeek V4.1 Flash 1017",
+        "display_name": "DeepSeek Flash",
         "supports_image_input": True,
     },
 }
@@ -45,7 +45,7 @@ TEMPLATES: tuple[ProviderTemplate, ...] = (
         template_id="deepseek",
         display_name="DeepSeek",
         description=(
-            "DeepSeek's Chat Completions API with V4 Pro and V4.1 Flash 1017 (deepseek-flash). "
+            "DeepSeek's Chat Completions API with V4 Pro and Flash. "
             "No request output limit is configured."
         ),
         provider_type="deepseek",

@@ -6,7 +6,7 @@ from datetime import datetime
 from ouro.kernel.errors import ConflictError, ToolResultContractError
 from ouro.kernel.program import RUN_CODE_TOOL_NAME
 from ouro.kernel.run import RunRecord
-from ouro.kernel.submission import clear_submission, interrupted_call
+from ouro.kernel.submission import interrupted_call
 from ouro.kernel.tool import (
     ToolBatchView,
     ToolCallRecord,
@@ -34,11 +34,8 @@ def _call(row: sqlite3.Row) -> ToolCallRecord:
 
 def discard_progress(db: sqlite3.Connection, run: RunRecord) -> RunRecord:
     starts = abort_batch(db, run.session_id, run.run_id)
-    facts = clear_submission(run.checkpoint or {})
-    if starts:
-        count = facts.get("tool_count", 0)
-        facts["tool_count"] = (count if isinstance(count, int) else 0) + starts
-    return replace(run, checkpoint=facts or None)
+    cleared = run.checkpoint_state.clear_submission().add_tool_starts(starts)
+    return run.with_checkpoint(cleared)
 
 
 def abort_batch(db: sqlite3.Connection, sid: str, run_id: str) -> int:

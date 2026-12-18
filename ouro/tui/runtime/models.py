@@ -1,6 +1,6 @@
 """Immutable records for engine data and window configuration intent."""
 
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Literal, cast, get_args
@@ -9,7 +9,7 @@ from ouro.config import EndpointReasoningConfig, ProviderProtocol, ProviderType
 from ouro.config.models import AvailableModel, ModelReasoningState
 from ouro.config.views import MCPTransportInput
 from ouro.kernel.context import ContextBudget
-from ouro.kernel.delegation import ExecutionMode, ToolSelection
+from ouro.kernel.delegation import ExecutionMode
 from ouro.kernel.message import MessageRecord
 from ouro.kernel.permissions import PermissionMode, ToolPermissionControl
 from ouro.kernel.reasoning import ReasoningRequest
@@ -21,7 +21,7 @@ from ouro.kernel.task import AgentTaskTarget
 from ouro.kernel.tool import CallStatus, ToolEffect, ToolExecutionMode
 from ouro.kernel.usage import UsageSummary
 from ouro.kernel.values import now
-from ouro.serialization import ApplicationStartupReport, ToolSource
+from ouro.serialization import ToolSource
 from ouro.tui.runtime.status import RuntimeActivity, SupervisorRunStatus
 
 type RuntimeToolCallStatus = CallStatus | Literal["streaming", "cancelling"]
@@ -349,19 +349,10 @@ class TaskCounts:
     failed_executions: int = 0
 
 
-LifecyclePublisher = Callable[["TuiLifecycleStatus"], None]
-
-
 TuiApprovalPreset = Literal["inherit", "auto", "approval", "deny", "afk"]
 
 
 TUI_APPROVAL_PRESETS = cast(tuple[TuiApprovalPreset, ...], get_args(TuiApprovalPreset))
-
-
-@dataclass(frozen=True, slots=True)
-class TuiLifecycleStatus:
-    activity: str
-    detail: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -491,19 +482,10 @@ class TuiToolExecutionConfiguration:
 
 @dataclass(frozen=True, slots=True)
 class TuiAgentRuntimeConfiguration:
-    allowed_model_patterns: tuple[str, ...]
-    allowed_execution_modes: tuple[ExecutionMode, ...]
-    allow_write: bool
-    allow_mcp: bool
-
-
-@dataclass(frozen=True, slots=True)
-class TuiAgentDefinitionConfiguration:
-    name: str
-    description: str
-    system_prompt: str
-    tool_selection: ToolSelection
-    model: str | None
+    allowed_model_patterns: tuple[str, ...] | None = None
+    allowed_execution_modes: tuple[ExecutionMode, ...] | None = None
+    allow_write: bool | None = None
+    allow_mcp: bool | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -567,7 +549,6 @@ class TuiPluginCommandExecution:
 class TuiBootstrap:
     models: tuple[AvailableModel, ...]
     current_model: AvailableModel
-    startup_report: ApplicationStartupReport
     system_status: TuiSystemStatus = TuiSystemStatus()
 
 

@@ -345,7 +345,7 @@ async def dispatch(
             )
         case "POST", ["v1", "plugins", owner, "restart"]:
             await engine.plugins.host.restart(owner)
-            return next(p for p in engine.plugins.installed() if p["name"] == owner)
+            return engine.plugins.describe(owner)
         case "POST", ["v1", "plugins", owner]:
             engine.plugins.install(Path(body["path"]), owner)
             return {"name": owner, "enabled": False}
@@ -362,10 +362,7 @@ async def dispatch(
         case "GET", ["v1", "plugins", owner, "configuration"]:
             return engine.plugins.host.configuration(owner)
         case "GET", ["v1", "plugins", owner]:
-            for installed in engine.plugins.installed():
-                if installed["name"] == owner:
-                    return installed
-            raise MissingRecordError(owner)
+            return engine.plugins.describe(owner)
         case "PATCH", ["v1", "plugins", owner]:
             changed = await engine.plugins.configure(
                 owner,
@@ -373,9 +370,7 @@ async def dispatch(
                 config=body.get("config"),
                 credentials=body.get("credential_refs"),
             )
-            return next(p for p in engine.plugins.installed() if p["name"] == owner) | {
-                "changed": changed
-            }
+            return engine.plugins.describe(owner) | {"changed": changed}
         case "GET", ["v1", "plugins"]:
             return engine.plugins.installed()
         case _:

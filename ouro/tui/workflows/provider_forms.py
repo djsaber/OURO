@@ -1,4 +1,3 @@
-import json
 from collections.abc import Iterable
 from dataclasses import dataclass
 
@@ -8,7 +7,15 @@ from ouro.config.provider_models import default_api_path, resolve_provider_conne
 from ouro.config.views import ProviderTemplateView, ProviderView
 from ouro.tui.runtime.models import TuiProviderConfiguration
 from ouro.tui.terminal.theme import DEFAULT_TUI_THEME, TuiTheme, theme_for
-from ouro.tui.ui.form import FieldSpec, FormScreen, SaveAction, positive_float
+from ouro.tui.ui.form import (
+    FieldSpec,
+    FormScreen,
+    SaveAction,
+    json_object,
+    json_summary,
+    json_text,
+    positive_float,
+)
 from ouro.tui.ui.menu_parts import Choice, CredentialEdit, credential_trailing
 
 _PROTOCOL_LABELS: dict[ProviderProtocol, str] = {
@@ -69,7 +76,7 @@ CUSTOM_PROVIDER_PROFILES = tuple(
 )
 
 
-class ProviderConfigurationScreen(FormScreen):
+class ProviderConfigurationScreen(FormScreen[TuiProviderConfiguration]):
     """Edit provider settings through the shared grouped inline-edit menu."""
 
     def __init__(
@@ -90,7 +97,7 @@ class ProviderConfigurationScreen(FormScreen):
                 profile.provider_type, profile.protocol, self._auth_driver
             ).protocol
         )
-        provider_options = _json_text(existing.provider_options if existing is not None else {})
+        provider_options = json_text(existing.provider_options if existing is not None else {})
         values = {
             "provider-api-key": "",
             "provider-api-key-env": _credential_environment(existing),
@@ -156,9 +163,9 @@ class ProviderConfigurationScreen(FormScreen):
         if api_key and api_key_env:
             raise ValueError("Use either an API key or an environment variable")
         timeout = positive_float(self.values["provider-timeout"], "Request timeout")
-        provider_options = _json_object(self.values["provider-options"], "Request defaults")
+        provider_options = json_object(self.values["provider-options"], "Request defaults")
         headers_text = self.values["provider-headers"]
-        headers = _json_object(headers_text, "Request headers") if headers_text else None
+        headers = json_object(headers_text, "Request headers") if headers_text else None
         if headers is not None:
             parse_provider_headers(headers)
         return TuiProviderConfiguration(
@@ -259,7 +266,7 @@ class ProviderConfigurationScreen(FormScreen):
             "Request defaults",
             "ADVANCED",
             "json",
-            trailing=_json_summary(v["provider-options"]),
+            trailing=json_summary(v["provider-options"]),
             placeholder="Enter a JSON object",
         )
 
@@ -298,31 +305,6 @@ def _credential_environment(existing: ProviderView | None) -> str:
         if reference.startswith("env:"):
             return reference.removeprefix("env:")
     return ""
-
-
-def _json_text(value: dict[str, object]) -> str:
-    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
-
-
-def _json_object(raw: str, label: str) -> dict[str, object]:
-    normalized = raw.strip()
-    if not normalized:
-        return {}
-    try:
-        parsed = json.loads(normalized)
-    except json.JSONDecodeError as exc:
-        raise ValueError(f"{label} must be valid JSON") from exc
-    if not isinstance(parsed, dict):
-        raise ValueError(f"{label} must be a JSON object")
-    return parsed
-
-
-def _json_summary(raw: str) -> str:
-    try:
-        value = _json_object(raw, "Request options")
-    except ValueError:
-        return "Invalid JSON"
-    return "None" if not value else f"{len(value)} fields"
 
 
 def _service_notice_choices(notice: str | None) -> tuple[Choice, ...]:

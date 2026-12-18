@@ -50,14 +50,17 @@ class AnthropicMessagesProvider(ChatMessageProvider):
         request_options: Mapping[str, Any] | None = None,
         reasoning_encoder: ReasoningPayloadEncoder | None = None,
     ) -> None:
-        self.authenticator = self._request_authenticator(api_key, authenticator)
-        self.request_policy = request_policy or ProviderRequestPolicy()
+        super().__init__(
+            connection,
+            transport,
+            api_key=api_key,
+            authenticator=authenticator,
+            request_policy=request_policy,
+            request_options=request_options,
+            reasoning_encoder=reasoning_encoder,
+        )
         if not self.request_policy.supports_output_limit:
             raise ValueError("Messages protocol requires a request output limit")
-        super().__init__(connection, transport)
-        self.request_options = dict(request_options or {})
-        self.reasoning_encoder = reasoning_encoder or ReasoningPayloadEncoder(None)
-        self.api_key = api_key
 
     def _api_key_headers(self, api_key: str) -> dict[str, str]:
         return {"x-api-key": api_key}

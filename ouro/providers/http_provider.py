@@ -5,18 +5,22 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import AsyncGenerator, Mapping
 from contextlib import aclosing
+from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any
 
 from ouro.auth.request_auth import RequestAuthenticator, StaticRequestAuthenticator
 from ouro.config.provider_headers import ProviderHeaderValue
 from ouro.kernel.request_context import ProviderRequestContext, ProviderRetryPolicy
+from ouro.providers.authentication import ProviderRequestPolicy
+from ouro.providers.connection_check import check_connection_events
 from ouro.providers.headers import ProviderHeaderResolver
 from ouro.providers.http_transport import HttpxProviderHTTPTransport, ProviderHTTPTransport
+from ouro.providers.reasoning import ReasoningPayloadEncoder
 from ouro.providers.request_context import model_request_context
 from ouro.providers.retrying import stream_with_retries
 from ouro.serialization.messages import ModelMessage
-from ouro.serialization.provider import ModelMetadata, ProviderStreamEvent
+from ouro.serialization.provider import ModelMetadata, ProviderCheckResult, ProviderStreamEvent
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,7 +39,20 @@ class HTTPModelProvider(ABC):
 
     default_api_path: str
 
-    def __init__(self, connection: HTTPConnection, transport: ProviderHTTPTransport | None) -> None:
+    def __init__(
+        self,
+        connection: HTTPConnection,
+        transport: ProviderHTTPTransport | None,
+        *,
+        api_key: str | None = None,
+        authenticator: RequestAuthenticator | None = None,
+        request_policy: ProviderRequestPolicy | None = None,
+        request_options: Mapping[str, Any] | None = None,
+        reasoning_encoder: ReasoningPayloadEncoder | None = None,
+    ) -> None:
+        self.authenticator = self._request_authenticator(api_key, authenticator)
+        self.request_policy = request_policy or ProviderRequestPolicy()
+        self.api_key = api_key
         self.provider_id = connection.provider_id or self.provider_id
         self.base_url = connection.base_url.rstrip("/")
         path = self.default_api_path if connection.api_path is None else connection.api_path
@@ -46,6 +63,8 @@ class HTTPModelProvider(ABC):
         self.header_resolver = ProviderHeaderResolver(connection.headers)
         self.redact_errors = bool(connection.headers)
         self.retry_policy = connection.retry_policy or ProviderRetryPolicy()
+        self.request_options = deepcopy(dict(request_options or {}))
+        self.reasoning_encoder = reasoning_encoder or ReasoningPayloadEncoder(None)
 
     def _request_authenticator(
         self, api_key: str | None, authenticator: RequestAuthenticator | None
@@ -103,3 +122,21 @@ class HTTPModelProvider(ABC):
         async with aclosing(attempts):
             async for event in attempts:
                 yield event
+
+    def _connection_check_request(self, model: ModelMetadata) -> tuple[ModelMetadata, str]:
+        return model, "Reply OK."
+
+    async def check_connection(
+        self, model: ModelMetadata, *, request_context: ProviderRequestContext | None = None
+    ) -> ProviderCheckResult:
+        request_context = model_request_context(model, request_context, purpose="connection_check")
+        check_model, prompt = self._connection_check_request(model)
+        return await check_connection_events(
+            self.stream(
+                model=check_model,
+                messages=[ModelMessage.text(role="user", text=prompt)],
+                request_context=request_context,
+            ),
+            provider_id=self.provider_id,
+            model=model,
+        )

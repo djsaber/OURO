@@ -21,6 +21,7 @@ from ouro.config.agent_profiles import (
 from ouro.config.models import AvailableModel, ModelCatalog, ModelReasoningState
 from ouro.config.prompts import PromptDraft, PromptKind
 from ouro.kernel.cancellation import run_blocking
+from ouro.kernel.delegation import AgentProfileContent
 from ouro.kernel.errors import ConfigError
 from ouro.kernel.permissions import PermissionMode
 from ouro.kernel.ports.extensions import SkillPackage
@@ -316,12 +317,16 @@ class ConfigGateway:
     async def save_agent_definition(
         self,
         agent_id: str | None,
-        draft: m.TuiAgentDefinitionConfiguration,
+        draft: AgentProfileContent,
     ) -> AgentDefinitionCatalogView:
         return await self._write(
             (await self._agent_profiles()).save,
             agent_id=agent_id,
-            **{f.name: getattr(draft, f.name) for f in fields(draft)},
+            name=draft.name,
+            description=draft.description,
+            system_prompt=draft.system_prompt,
+            tool_selection=draft.tool_selection,
+            model=draft.model,
         )
 
     async def set_agent_definition_enabled(

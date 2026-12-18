@@ -6,7 +6,6 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from ouro.kernel.cancellation import AbortSignal
 from ouro.tools import ProcessResult, ToolExecutionAborted, ToolExecutionContext, ToolInvocation
 from ouro.tools.builtin.search import builtin_search_tools
 from ouro.tools.builtin.search.glob import search_glob
@@ -121,11 +120,10 @@ async def test_native_glob_checks_arguments_before_spawning(tmp_path):
 
 
 async def test_streamed_glob_observes_cancellation(tmp_path):
-    signal = AbortSignal()
-    context = ToolExecutionContext(workspace=tmp_path, signal=signal)
+    context = ToolExecutionContext(workspace=tmp_path)
 
     async def run(*args, on_output, **kwargs):
-        signal.abort("cancel enumeration")
+        context.cancel("cancel enumeration")
         await on_output("stdout", b"./file.py\0")
         pytest.fail("cancelled enumeration must stop collecting files")
 

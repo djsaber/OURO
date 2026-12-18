@@ -262,7 +262,7 @@ def matches_filter(choice: Choice, normalized_needle: str) -> bool:
     )
 
 
-class MenuPanel(ModalScreen[str | None]):
+class MenuPanel[ScreenResultT = str](ModalScreen[ScreenResultT | None]):
     """Size the menu frame and restore it when a child closes."""
 
     _title: str

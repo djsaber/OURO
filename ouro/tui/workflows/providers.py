@@ -1,8 +1,7 @@
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING
 
 from ouro.config.views import ProviderView
-from ouro.tui.runtime.models import TuiProviderConfiguration
 from ouro.tui.terminal.theme import DEFAULT_TUI_THEME, TuiTheme
 from ouro.tui.ui.editors import ConfirmationScreen
 from ouro.tui.ui.menu import ChoiceScreen
@@ -128,9 +127,8 @@ class ProviderWorkflows:
         draft = await (menu.open_child(screen) if menu is not None else self._ui.choose(screen))
         if draft is None:
             return
-        provider_draft = cast(TuiProviderConfiguration, draft)
         with self._ui.reporting("Could not add the provider"):
-            provider = await self._ui.client.config.add_provider(provider_draft)
+            provider = await self._ui.client.config.add_provider(draft)
             suffix = (
                 f"Preset endpoints: {provider.endpoint_count}"
                 if provider.endpoint_count
@@ -236,11 +234,8 @@ class ProviderWorkflows:
         draft = await menu.open_child(screen)
         if draft is None:
             return
-        provider_draft = cast(TuiProviderConfiguration, draft)
         with self._ui.reporting("Provider settings"):
-            saved = await self._ui.client.config.update_provider(
-                provider.provider_id, provider_draft
-            )
+            saved = await self._ui.client.config.update_provider(provider.provider_id, draft)
             self._ui.notify(
                 f"Saved {saved.display_name}. The provider settings apply from the next request.",
                 markup=False,

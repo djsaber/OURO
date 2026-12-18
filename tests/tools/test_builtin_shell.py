@@ -12,7 +12,6 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from ouro.kernel.cancellation import AbortSignal
 from ouro.tools import (
     ProcessResult,
     ToolExecutionAborted,
@@ -531,9 +530,7 @@ async def test_process_boundary_timeout_releases_inherited_pipes_within_deadline
 
 @pytest.mark.asyncio
 async def test_process_boundary_abort_releases_process_tree() -> None:
-    signal = AbortSignal()
     context = ToolExecutionContext(
-        signal=signal,
         max_output_chars=1024,
         poll_interval=0.01,
     )
@@ -544,7 +541,7 @@ async def test_process_boundary_abort_releases_process_tree() -> None:
         )
     )
     await sleep(0.1)
-    signal.abort("test abort")
+    context.cancel("test abort")
 
     with pytest.raises(ToolExecutionAborted, match="test abort"):
         await running

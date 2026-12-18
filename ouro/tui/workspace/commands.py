@@ -267,7 +267,7 @@ class Commands:
         status.workspace = workspace
         status.system = replace(status.system, workspace=workspace)
         self.win.app.query_one(BrandHeader).set_context(workspace=workspace)
-        self.win.app.query_one(ConversationView).set_system_status(status.system)
+        self.win.set_welcome_system_status(status.system)
         self.inputs.set_input_drafts(
             self.inputs.drafts.model_copy(update={"welcome_workspace": workspace})
         )

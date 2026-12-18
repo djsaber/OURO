@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any, Literal, Unpack
 
 from ouro.bootstrap import build_configuration
-from ouro.cli.io import print_json, report_error, reports_ouro_errors
+from ouro.cli.io import print_json, report_error
 from ouro.config import ProviderProtocol, ProviderType
 from ouro.config.endpoints import EndpointChanges, EndpointOptions
 from ouro.config.provider_models import ProviderRuntimeOptions, is_plugin_protocol
@@ -68,7 +68,6 @@ async def check_provider_connection(
     return 0 if result["ok"] else 3
 
 
-@reports_ouro_errors
 def list_provider_configs(
     *,
     home: str | Path | None = None,
@@ -103,7 +102,6 @@ def list_provider_configs(
     return 0
 
 
-@reports_ouro_errors
 def list_provider_templates(
     template_id: str | None = None,
     *,
@@ -121,7 +119,6 @@ def list_provider_templates(
     lines = ["Provider templates:"]
     for template in public:
         models = ",".join(endpoint["model_id"] for endpoint in template["endpoints"])
-        deprecated = " deprecated" if template.get("deprecated") else ""
         credential = (
             f"env:{template['credential_env']}"
             if template.get("credential_env") is not None
@@ -130,7 +127,7 @@ def list_provider_templates(
             else "managed"
         )
         lines.append(
-            f"- {template['template_id']} ({template['display_name']}){deprecated} "
+            f"- {template['template_id']} ({template['display_name']}) "
             f"type={template['provider_type']} protocol={template['protocol']} "
             f"default={template['default_endpoint']} "
             f"endpoints={len(template['endpoints'])} models={models} "
@@ -143,7 +140,6 @@ def list_provider_templates(
     return 0
 
 
-@reports_ouro_errors
 def restore_provider_template(
     template_id: str,
     *,
@@ -164,7 +160,6 @@ def restore_provider_template(
     return 0
 
 
-@reports_ouro_errors
 def show_provider_config(
     provider_id: str | None = None,
     *,
@@ -207,7 +202,6 @@ def show_provider_config(
     return 0
 
 
-@reports_ouro_errors
 def mutate_provider_config(
     operation: Literal["add", "update", "replace", "reset"],
     provider_id: str | None,
@@ -298,7 +292,6 @@ def mutate_provider_config(
     return 0
 
 
-@reports_ouro_errors
 def use_provider_config(
     provider_id: str,
     *,
@@ -323,7 +316,6 @@ def use_provider_config(
     return 0
 
 
-@reports_ouro_errors
 def remove_provider_config(
     provider_id: str,
     *,
@@ -346,7 +338,6 @@ def remove_provider_config(
     return 0
 
 
-@reports_ouro_errors
 def list_provider_endpoints(
     provider_id: str,
     *,
@@ -382,7 +373,6 @@ def list_provider_endpoints(
     return 0
 
 
-@reports_ouro_errors
 def show_provider_endpoint(
     provider_id: str,
     endpoint_id: str | None = None,
@@ -413,7 +403,6 @@ def show_provider_endpoint(
     return 0
 
 
-@reports_ouro_errors
 def create_provider_endpoint(
     provider_id: str,
     *,
@@ -444,7 +433,6 @@ def create_provider_endpoint(
     return 0
 
 
-@reports_ouro_errors
 def update_provider_endpoint(
     provider_id: str,
     endpoint_id: str,
@@ -476,7 +464,6 @@ def update_provider_endpoint(
     return 0
 
 
-@reports_ouro_errors
 def use_provider_endpoint(
     provider_id: str,
     endpoint_id: str,
@@ -499,7 +486,6 @@ def use_provider_endpoint(
     return 0
 
 
-@reports_ouro_errors
 def remove_provider_endpoint(
     provider_id: str,
     endpoint_id: str,

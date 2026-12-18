@@ -363,7 +363,7 @@ async def test_catalog_removal_preserves_unreadable_text_and_binary_columns(tmp_
                 "UPDATE sessions SET title=CAST(x'ff' AS TEXT),tags_json=x'80' WHERE session_id=?",
                 (sid,),
             )
-            host = HostClient(lambda *_: None, home=tmp_path, client=client)
+            host = HostClient(home=tmp_path, client=client)
             entries = {entry.session_id: entry for entry in await host.sessions.list_sessions()}
             assert (
                 entries[neighbor].title == "Healthy neighbor"

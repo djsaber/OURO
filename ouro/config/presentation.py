@@ -20,7 +20,6 @@ from ouro.config.provider_headers import public_provider_headers
 from ouro.config.provider_models import resolve_provider_connection
 from ouro.config.views import (
     CompactionConfigView,
-    CompactionModelConfigView,
     ConfigurationChange,
     ConfigurationEffectiveFrom,
     ConfigurationSection,
@@ -144,11 +143,7 @@ def endpoint_catalog_view(
     )
 
 
-def provider_template_view(
-    template: ProviderTemplate,
-    *,
-    deprecated: bool = False,
-) -> ProviderTemplateView:
+def provider_template_view(template: ProviderTemplate) -> ProviderTemplateView:
     return ProviderTemplateView(
         template_id=template.template_id,
         display_name=template.display_name,
@@ -170,7 +165,6 @@ def provider_template_view(
         ],
         documentation_url=template.documentation_url,
         verified_on=template.verified_on,
-        deprecated=deprecated,
     )
 
 
@@ -209,6 +203,6 @@ def compaction_view(
         strategy_id=config.strategy_id,
         fallback_strategy_id=config.fallback_strategy_id,
         policy=asdict(config.policy),
-        model=CompactionModelConfigView.model_validate(config.model.model_dump()),
+        model=config.model,
         change=change,
     )

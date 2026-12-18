@@ -8,7 +8,7 @@ from ouro.kernel.provider_input import provider_message, provider_tool
 from ouro.kernel.request_context import ProviderRequestContext
 from ouro.kernel.values import JsonObject
 from ouro.serialization.messages import ModelMessage
-from ouro.serialization.provider import ProviderContext, RuntimeAdapter
+from ouro.serialization.provider import RuntimeAdapter
 
 
 class EngineProvider:
@@ -38,16 +38,18 @@ class EngineProvider:
         if model.endpoint_id:
             facts["endpoint.id"] = model.endpoint_id
         tools = [provider_tool(t) for t in request.tools]
-        context = ProviderContext(
+        messages = [
+            ModelMessage.model_validate(provider_message(m))
+            for frame in request.frames
+            for m in frame.messages
+        ]
+        events = self.adapter.provider.stream(
+            model=model,
             system_prompt=request.system_prompt,
-            messages=[
-                ModelMessage.model_validate(provider_message(m))
-                for frame in request.frames
-                for m in frame.messages
-            ],
+            messages=messages,
             tools=tools,
+            request_context=ProviderRequestContext(facts),
         )
-        events = self.adapter.stream(context, request_context=ProviderRequestContext(facts))
         try:
             async for event in events:
                 detail: JsonObject = {

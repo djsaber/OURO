@@ -1,11 +1,10 @@
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from typing import Unpack
 
 from ouro.config import (
     AgentDefinitionsConfigManager,
-    AgentRuntimeConfig,
     CompactionConfig,
     CompactionConfigManager,
     CompactionModelConfig,
@@ -244,26 +243,13 @@ class ExecutionSettings:
         allow_write: bool | None = None,
         allow_mcp: bool | None = None,
     ) -> AgentRuntimeConfigView:
-        current = self.agents.snapshot()
-        policy = current.runtime.spawn_policy
-        policy_updates = {
-            name: value
-            for name, value in (
-                ("allowed_agent_id_patterns", allowed_agent_id_patterns),
-                ("allowed_model_patterns", allowed_model_patterns),
-                ("allowed_execution_modes", allowed_execution_modes),
-                ("allow_write", allow_write),
-                ("allow_mcp", allow_mcp),
-            )
-            if value is not None
-        }
-        try:
-            runtime = AgentRuntimeConfig.model_validate(
-                {"spawn_policy": asdict(policy) | policy_updates}
-            )
-        except ValueError as exc:
-            raise ConfigError(f"invalid Agent runtime config: {exc}") from exc
-        self.agents.update_runtime(runtime)
+        self.agents.update_runtime_policy(
+            allowed_agent_id_patterns=allowed_agent_id_patterns,
+            allowed_model_patterns=allowed_model_patterns,
+            allowed_execution_modes=allowed_execution_modes,
+            allow_write=allow_write,
+            allow_mcp=allow_mcp,
+        )
         return self.agent_runtime_config(
             change=configuration_change("agents", "runtime_updated", "next_runtime")
         )

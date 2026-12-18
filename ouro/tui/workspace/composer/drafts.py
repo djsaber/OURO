@@ -1,7 +1,6 @@
 """Durable input drafts owned exclusively by the TUI."""
 
 import json
-import os
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -10,6 +9,7 @@ from pydantic import Field, ValidationError, field_validator
 
 from ouro.kernel.errors import ConfigError
 from ouro.kernel.values import new_id
+from ouro.local.home import resolve_home
 from ouro.local.io import read_text_atomic, write_json_atomic, write_model_atomic
 from ouro.serialization import OuroModel
 from ouro.serialization.input import InputContent, UserMessageEdit
@@ -256,9 +256,7 @@ class TuiInputDraftStore:
     """Read and atomically replace the TUI input-draft artifact."""
 
     def __init__(self, root: str | Path | None = None) -> None:
-        root_value = root if root is not None else os.environ.get("OURO_HOME")
-        ouro_home = Path(root_value) if root_value is not None else Path.home() / ".ouro"
-        self.path = ouro_home / "config" / "tui-input-drafts.json"
+        self.path = resolve_home(root) / "config" / "tui-input-drafts.json"
 
     def _read(self) -> dict[str, object]:
         try:

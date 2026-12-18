@@ -5,30 +5,6 @@ from functools import partial
 from typing import Any
 
 
-class AbortSignal:
-    def __init__(self) -> None:
-        self._requested = asyncio.Event()
-        self._reason = "User aborted"
-
-    @property
-    def reason(self) -> str:
-        return self._reason
-
-    def abort(self, reason: str = "User aborted") -> None:
-        self._reason = reason
-        self._requested.set()
-
-    def is_aborted(self) -> bool:
-        return self._requested.is_set()
-
-    async def wait(self) -> None:
-        await self._requested.wait()
-
-
-def is_aborted(signal: object | None) -> bool:
-    return isinstance(signal, AbortSignal) and signal.is_aborted()
-
-
 async def settle_owned_tasks(*tasks: asyncio.Future[Any]) -> bool:
     """Wait for owned tasks to finish despite repeated owner cancellation.
 
@@ -46,27 +22,6 @@ async def settle_owned_tasks(*tasks: asyncio.Future[Any]) -> bool:
     return owner_cancelled
 
 
-class CallbackCancelled(RuntimeError):
-    """Cancellation revoked publication; an owned callback may still have returned a value."""
-
-    def __init__(
-        self, result: object = None, *, reason: str = "callback completed after cancellation"
-    ) -> None:
-        super().__init__(reason)
-        self.result = result
-        self.reason = reason
-
-
-async def invoke_callback(
-    handler: Callable[..., Any],
-    *args: Any,
-    **kwargs: Any,
-) -> Any:
-    """Invoke a callback without letting synchronous work block the event loop."""
-
-    return await _invoke_callback(handler, args, kwargs, owned=False)
-
-
 async def invoke_owned_callback(
     handler: Callable[..., Any],
     *args: Any,
@@ -75,7 +30,24 @@ async def invoke_owned_callback(
 ) -> Any:
     """Own callback completion and revoke scoped access before cancellation settles."""
 
-    return await _invoke_callback(handler, args, kwargs, owned=True, on_cancel=on_cancel)
+    callback = partial(handler, *args, **kwargs)
+    if inspect.iscoroutinefunction(handler):
+        result = callback()
+    else:
+        result = await _await_owned(
+            asyncio.create_task(asyncio.to_thread(callback)),
+            cancel_task=False,
+            on_cancel=on_cancel,
+        )
+    if inspect.isawaitable(result):
+
+        async def await_result() -> Any:
+            return await result
+
+        return await _await_owned(
+            asyncio.create_task(await_result()), cancel_task=True, on_cancel=on_cancel
+        )
+    return result
 
 
 async def run_blocking[ResultT](
@@ -100,38 +72,6 @@ async def run_blocking[ResultT](
         raise
 
 
-async def _invoke_callback(
-    handler: Callable[..., Any],
-    args: tuple[Any, ...],
-    kwargs: dict[str, Any],
-    *,
-    owned: bool,
-    on_cancel: Callable[[], None] | None = None,
-) -> Any:
-    callback = partial(handler, *args, **kwargs)
-    if inspect.iscoroutinefunction(handler):
-        result = callback()
-    elif owned:
-        result = await _await_owned(
-            asyncio.create_task(asyncio.to_thread(callback)),
-            cancel_task=False,
-            on_cancel=on_cancel,
-        )
-    else:
-        result = await asyncio.to_thread(callback)
-    if inspect.isawaitable(result):
-        if not owned:
-            return await result
-
-        async def await_result() -> Any:
-            return await result
-
-        return await _await_owned(
-            asyncio.create_task(await_result()), cancel_task=True, on_cancel=on_cancel
-        )
-    return result
-
-
 async def _await_owned(
     task: asyncio.Task[Any], *, cancel_task: bool, on_cancel: Callable[[], None] | None
 ) -> Any:
@@ -144,31 +84,15 @@ async def _await_owned(
         if cancel_task:
             task.cancel()
         await settle_owned_tasks(task)
-        if task.cancelled():
-            raise
-        result = task.result()
-        if inspect.iscoroutine(result):
-            result.close()
-            result = None
-        raise CallbackCancelled(result) from None
-
-
-async def invoke_bounded_callback[InputT](
-    handler: Callable[[InputT], Any],
-    argument: InputT,
-    *,
-    timeout_seconds: float,
-) -> Any:
-    """Invoke an async callback directly or isolate a synchronous one in a thread."""
-
-    async with asyncio.timeout(timeout_seconds):
-        return await invoke_callback(handler, argument)
+        if not task.cancelled() and task.exception() is None:
+            # A synchronous handler may return a coroutine after cancellation.
+            result = task.result()
+            if inspect.iscoroutine(result):
+                result.close()
+        raise
 
 
 __all__ = [
-    "CallbackCancelled",
-    "invoke_bounded_callback",
-    "invoke_callback",
     "invoke_owned_callback",
     "run_blocking",
 ]

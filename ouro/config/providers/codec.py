@@ -8,58 +8,14 @@ from ouro.config.credentials import CredentialRef
 from ouro.config.endpoints import (
     ProviderEndpointConfig,
     endpoint_config_from_mapping,
-    endpoint_config_to_public_dict,
     endpoint_config_to_raw,
-    redact_sensitive_mapping,
 )
-from ouro.config.provider_headers import public_provider_headers
 from ouro.config.provider_models import (
     ProviderConfig,
     normalize_provider_config,
 )
 from ouro.kernel.errors import ConfigError
 from ouro.kernel.request_context import ProviderRetryPolicy
-
-
-def provider_config_to_public_dict(
-    provider: ProviderConfig,
-    *,
-    is_default: bool = False,
-) -> dict[str, Any]:
-    """Render a credential-safe representation for CLI and API consumers."""
-
-    return {
-        "provider_id": provider.provider_id,
-        "display_name": provider.display_name,
-        "provider_type": provider.provider_type,
-        "protocol": provider.protocol,
-        "auth_driver": provider.auth_driver,
-        "credential": provider.credential_ref.display(),
-        "enabled": provider.enabled,
-        "timeout": provider.timeout_seconds,
-        "base_url": provider.base_url,
-        "api_path": provider.api_path,
-        "default": is_default,
-        "default_endpoint": provider.default_endpoint,
-        "endpoint_count": len(provider.endpoints),
-        "provider_options": redact_sensitive_mapping(provider.extra),
-        "headers": public_provider_headers(provider.headers),
-        "endpoints": [
-            {
-                **endpoint_config_to_public_dict(endpoint),
-                "default": endpoint.endpoint_id == provider.default_endpoint,
-            }
-            for endpoint in provider.endpoints
-        ],
-        "template": (
-            {
-                "template_id": provider.template.template_id,
-                "origin": provider.template.origin,
-            }
-            if provider.template is not None
-            else None
-        ),
-    }
 
 
 def provider_config_from_mapping(

@@ -121,3 +121,13 @@ def test_agent_runtime_config_rejects_invalid_spawn_policy(tmp_path) -> None:
         )
         with pytest.raises(ConfigError, match="invalid agents config"):
             manager.snapshot()
+
+
+def test_partial_runtime_policy_updates_merge_atomically(tmp_path) -> None:
+    first = AgentDefinitionsConfigManager(tmp_path)
+    second = AgentDefinitionsConfigManager(tmp_path)
+    first.update_runtime_policy(allow_write=False)
+    merged = second.update_runtime_policy(allow_mcp=False)
+    assert merged.runtime.spawn_policy.allow_write is False
+    assert merged.runtime.spawn_policy.allow_mcp is False
+    assert merged.runtime.spawn_policy.allowed_model_patterns == ("*",)

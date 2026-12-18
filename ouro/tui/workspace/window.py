@@ -379,7 +379,7 @@ class Window:
         if status.workspace is None and bootstrap.system_status.workspace is not None:
             status.workspace = bootstrap.system_status.workspace
             self.app.query_one(BrandHeader).set_context(workspace=status.workspace)
-        self.app.query_one(ConversationView).set_system_status(status.system)
+        self.set_welcome_system_status(status.system)
 
     def start_welcome_status_refresh(self) -> None:
         if not self.welcome_status_visible():
@@ -421,7 +421,7 @@ class Window:
         if status == self.state.status.system:
             return
         self.state.status.system = status
-        self.app.query_one(ConversationView).set_system_status(status)
+        self.set_welcome_system_status(status)
 
     async def refresh_welcome_status(self) -> None:
         if not self.welcome_status_visible():
@@ -462,7 +462,7 @@ class Window:
             return
         if status != self.state.status.system:
             self.state.status.system = status
-            self.app.query_one(ConversationView).set_system_status(status)
+            self.set_welcome_system_status(status)
 
     def welcome_status_visible(self) -> bool:
         return self.surface_available() and self.app.query_one(WelcomePanel).has_class(
@@ -486,7 +486,7 @@ class Window:
             model_count=len(models),
         )
         if self.surface_available():
-            self.app.query_one(ConversationView).set_system_status(status.system)
+            self.set_welcome_system_status(status.system)
         return models
 
     async def sync_task_status(self) -> None:
@@ -499,7 +499,7 @@ class Window:
                 return
             if counts != status.system.task_counts or error != status.system.task_error:
                 status.system = replace(status.system, task_counts=counts, task_error=error)
-                self.app.query_one(ConversationView).set_system_status(status.system)
+                self.set_welcome_system_status(status.system)
 
     async def check_styles(self) -> None:
         await run_blocking(self.requirements.check_all, self.styles.values())

@@ -17,7 +17,6 @@ from ouro.kernel.run import RunRecord
 from ouro.kernel.task import TaskExecution, TaskRecord
 from ouro.kernel.usage import UsageReport
 from ouro.kernel.values import Json, JsonObject
-from ouro.serialization import ApplicationStartupReport
 from ouro.serialization.input import InputAttachment, InputFile, SourceHistory
 from ouro.server.client import EngineClient
 from ouro.tui.runtime import decoders as decode
@@ -54,9 +53,6 @@ class SessionGateway:
 
     async def declarations(self) -> tuple[SkillPackage, ...]:
         return await self.engine.declared_skills()
-
-    async def startup_report(self) -> ApplicationStartupReport:
-        return ApplicationStartupReport(**await self.engine.request("GET", "/v1/startup"))
 
     async def session_view(self, session_id: str) -> m.SessionView:
         return decode.read_session(await self.engine.request("GET", session(session_id)))

@@ -11,10 +11,10 @@ from itertools import islice
 from pathlib import Path
 from typing import Annotated, Literal
 
-from pydantic import Field
+from pydantic import BeforeValidator, Field
 
 from ouro.tools.base import ToolExecutionContext, ToolInvocation, ToolResult
-from ouro.tools.builtin.common import BuiltinArguments, JsonInteger, _tool_result
+from ouro.tools.builtin.common import BuiltinArguments, JsonInteger, _json_integer, _tool_result
 from ouro.tools.builtin.search.files import (
     _MAX_SEARCHABLE_FILE_BYTES,
     DirectoryExclusions,
@@ -58,30 +58,31 @@ _FILE_TYPES: dict[str, tuple[str, ...]] = {
 
 
 GREP_DESCRIPTION = (
-    "Search file contents by Python regex. Includes hidden files. Skips .env, .env.*, binary "
-    "or unreadable files and files over 32 MiB. Directory searches skip symlinks and VCS metadata."
+    "Search file contents by regex (or literal text with fixed_strings). Includes hidden files. "
+    "Skips .env, .env.*, binary or unreadable files and files over 32 MiB. Directory searches "
+    "skip symlinks and VCS metadata."
 )
 
 
 class _GrepArguments(BuiltinArguments):
     pattern: str = Field(
         min_length=1,
-        description="Python regex. Escape metacharacters for literal matches.",
+        description="Regular expression to search for. Use fixed_strings for literal text.",
     )
     path: str | None = Field(
         default=None,
         min_length=1,
         description=(
-            "File or directory. Required without a workspace. An explicit file bypasses "
-            "ignore rules and glob/type filters."
+            "File or directory. Omit to search the workspace. Required without a workspace. "
+            "An explicit file bypasses ignore rules and glob/type filters."
         ),
     )
     glob: str | None = Field(
         default=None,
         min_length=1,
         description=(
-            "Case-sensitive glob. '*.ts' matches basenames. Patterns containing / match "
-            "absolute paths, e.g. '**/src/**/*.ts'."
+            "Case-sensitive glob intersected with type and ignore rules. '*.ts' matches basenames; "
+            "patterns containing / match paths relative to path, e.g. 'src/**/*.ts'."
         ),
     )
     file_type: str | None = Field(
@@ -96,37 +97,23 @@ class _GrepArguments(BuiltinArguments):
     output_mode: Literal["content", "files_with_matches", "count_matches"] = Field(
         default="files_with_matches",
         description=(
-            "files_with_matches lists newest files first. content returns lines and context. "
-            "count_matches counts matching lines per file and in total."
+            "files_with_matches lists newest files first. content returns path:line:text and "
+            "context. count_matches counts matching lines per file and in total."
         ),
     )
-    after: JsonInteger = Field(
-        default=0,
-        alias="-A",
-        ge=0,
-        description="Lines after each match in content mode.",
-    )
-    before: JsonInteger = Field(
-        default=0,
-        alias="-B",
-        ge=0,
-        description="Lines before each match in content mode.",
-    )
-    context: JsonInteger | None = Field(
+    context: Annotated[int, Field(ge=0), BeforeValidator(_json_integer)] | None = Field(
         default=None,
         alias="-C",
-        ge=0,
-        description="Lines on both sides in content mode. Overrides -A and -B.",
+        description="Lines on both sides of each match in content mode.",
     )
     ignore_case: bool = Field(
         default=False,
         alias="-i",
         description="Case-insensitive search.",
     )
-    show_numbers: bool = Field(
-        default=True,
-        alias="-n",
-        description="Show line numbers in content mode.",
+    fixed_strings: bool = Field(
+        default=False,
+        description="Match pattern literally instead of as a regular expression.",
     )
     head_limit: JsonInteger = Field(
         default=_DEFAULT_HEAD_LIMIT,
@@ -158,86 +145,48 @@ class _GrepArguments(BuiltinArguments):
     )
 
 
-def _grep(
-    invocation: ToolInvocation,
-    context: ToolExecutionContext,
-) -> ToolResult:
+def _grep(invocation: ToolInvocation, context: ToolExecutionContext) -> ToolResult:
     arguments = _GrepArguments.model_validate(invocation.arguments)
-    exclude_dirs = DirectoryExclusions.parse(arguments.exclude_dirs)
-    pattern = arguments.pattern
-    context_before = arguments.context if arguments.context is not None else arguments.before
-    context_after = arguments.context if arguments.context is not None else arguments.after
-    ignore_case, show_numbers = arguments.ignore_case, arguments.show_numbers
-    multiline, include_ignored = arguments.multiline, arguments.include_ignored
-    output_mode = arguments.output_mode
-    head_limit, offset = arguments.head_limit, arguments.offset
-    name_filter = compile_name_glob(arguments.glob) if arguments.glob is not None else None
-    type_filter = (
-        compile_type_filter(arguments.file_type) if arguments.file_type is not None else None
-    )
     target = _path_arg(arguments.path, context)
-    if target.is_file():
-        if is_sensitive_file(target.name):
-            return _tool_result(
-                invocation,
-                content="Grep does not search sensitive files such as .env.",
-                is_error=True,
-            )
-        try:
-            result = grep_single_file(
-                target,
-                pattern,
-                ignore_case=ignore_case,
-                multiline=multiline,
-                context_before=context_before,
-                context_after=context_after,
-                check_cancelled=context.raise_if_aborted,
-                collect_content=output_mode == "content",
-                stop_after_first=output_mode == "files_with_matches",
-            )
-        except OSError as error:
-            return _tool_result(invocation, content=str(error), is_error=True)
-    else:
-        if not target.is_dir():
-            return _tool_result(
-                invocation,
-                content=f"search path is not a file or directory: {target}",
-                is_error=True,
-            )
-        result = search_grep(
-            target,
-            pattern,
-            ignore_case=ignore_case,
-            multiline=multiline,
-            name_filter=name_filter,
-            type_filter=type_filter,
-            include_ignored=include_ignored,
-            context_before=context_before,
-            context_after=context_after,
-            check_cancelled=context.raise_if_aborted,
-            collect_content=output_mode == "content",
-            stop_after_first=output_mode == "files_with_matches",
-            exclude_dirs=exclude_dirs,
-        )
-    return _render_grep(
-        invocation,
-        result,
-        output_mode=output_mode,
-        show_numbers=show_numbers,
-        head_limit=head_limit,
-        offset=offset,
+    pattern = re.escape(arguments.pattern) if arguments.fixed_strings else arguments.pattern
+    entries: Iterable[FileEntry]
+    exclusions = DirectoryExclusions.parse(arguments.exclude_dirs)
+    file_filter = (
+        build_file_filter(arguments.glob, arguments.file_type) if target.is_dir() else None
     )
+    try:
+        explicit = target.is_file()
+        if explicit:
+            if is_sensitive_file(target.name):
+                raise ValueError("Grep does not search sensitive files such as .env.")
+            entries = (FileEntry(path=target, relative=target.name, mtime=target.stat().st_mtime),)
+        elif target.is_dir():
+            entries = iter_files(
+                target,
+                include_ignored=arguments.include_ignored,
+                check_cancelled=context.raise_if_aborted,
+                file_filter=file_filter,
+                exclude_dirs=exclusions,
+            )
+        else:
+            raise ValueError(f"search path is not a file or directory: {target}")
+        regex = _compile_search_regex(
+            pattern, ignore_case=arguments.ignore_case, multiline=arguments.multiline
+        )
+        result = _search_entries(entries, regex, arguments, context.raise_if_aborted, explicit)
+    except (OSError, ValueError) as error:
+        return _tool_result(invocation, content=str(error), is_error=True)
+    return _render_grep(invocation, result, arguments)
 
 
 def _render_grep(
     invocation: ToolInvocation,
     result: GrepResult,
-    *,
-    output_mode: Literal["content", "files_with_matches", "count_matches"],
-    show_numbers: bool,
-    head_limit: int,
-    offset: int,
+    arguments: _GrepArguments,
 ) -> ToolResult:
+    output_mode = arguments.output_mode
+    head_limit = arguments.head_limit
+    offset = arguments.offset
     if result.total == 0:
         return _tool_result(
             invocation,
@@ -261,7 +210,6 @@ def _render_grep(
     return _render_content(
         invocation,
         result,
-        show_numbers=show_numbers,
         head_limit=head_limit,
         offset=offset,
     )
@@ -319,16 +267,15 @@ def _render_content(
     invocation: ToolInvocation,
     result: GrepResult,
     *,
-    show_numbers: bool,
     head_limit: int,
     offset: int,
 ) -> ToolResult:
-    page = _page(result.matches, head_limit=head_limit, offset=offset)
+    page = result.matches
     lines: list[str] = []
     for entry_matches in _group_by_file(page):
-        lines.extend(_render_file_block(entry_matches, show_numbers=show_numbers))
+        lines.extend(_render_file_block(entry_matches))
     emitted = offset + len(page)
-    if emitted < result.total:
+    if emitted < min(result.total, _MAX_COLLECTED_MATCHES):
         limit_note = head_limit if head_limit > 0 else len(page)
         lines.append(
             f"Results truncated to {limit_note} lines (total: {result.total}). "
@@ -363,17 +310,13 @@ def _group_by_file(matches: tuple[MatchedLine, ...] | list[MatchedLine]):
 
 def _render_file_block(
     group: tuple[FileEntry, list[MatchedLine]],
-    *,
-    show_numbers: bool,
 ) -> list[str]:
     entry, matches = group
     records: dict[int, tuple[str, str]] = {}
     for match in matches:
-        for number, text in match.before:
+        for number, text in match.context:
             records.setdefault(number, ("context", text))
         records[match.number] = ("match", match.text)
-        for number, text in match.after:
-            records.setdefault(number, ("context", text))
 
     lines: list[str] = []
     previous: int | None = None
@@ -382,8 +325,7 @@ def _render_file_block(
             lines.append("--")
         kind, text = records[number]
         separator = ":" if kind == "match" else "-"
-        label = f"{entry.relative}{separator}{number}" if show_numbers else entry.relative
-        lines.append(f"{label}{separator}{text}")
+        lines.append(f"{entry.relative}{separator}{number}{separator}{text}")
         previous = number
     return lines
 
@@ -399,8 +341,7 @@ class MatchedLine:
     entry: FileEntry
     number: int
     text: str
-    before: tuple[tuple[int, str], ...] = ()
-    after: tuple[tuple[int, str], ...] = ()
+    context: tuple[tuple[int, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -448,24 +389,16 @@ def compile_type_filter(file_type: str) -> tuple[re.Pattern[str], ...]:
     return tuple(compiled)
 
 
-def search_grep(
-    root: Path,
-    pattern: str,
-    *,
-    ignore_case: bool,
-    multiline: bool,
-    name_filter: NameGlob | None,
-    type_filter: tuple[re.Pattern[str], ...] | None,
-    include_ignored: bool,
-    context_before: int,
-    context_after: int,
-    check_cancelled: Callable[[], None] | None = None,
-    collect_content: bool = True,
-    stop_after_first: bool = False,
-    exclude_dirs: DirectoryExclusions | None = None,
-) -> GrepResult:
-    regex = _compile_search_regex(pattern, ignore_case=ignore_case, multiline=multiline)
-    root_prefix = root.as_posix().rstrip("/") + "/"
+def build_file_filter(
+    glob: str | None,
+    file_type: str | None,
+) -> Callable[[str], bool] | None:
+    """Build the canonical glob/type intersection filter over root-relative POSIX paths."""
+
+    name_filter = compile_name_glob(glob) if glob is not None else None
+    type_filter = compile_type_filter(file_type) if file_type is not None else None
+    if name_filter is None and type_filter is None:
+        return None
 
     def file_filter(relative: str) -> bool:
         name = relative.rsplit("/", 1)[-1]
@@ -473,62 +406,68 @@ def search_grep(
             name_filter is None
             or _matches_any(
                 name_filter.matchers,
-                root_prefix + relative if name_filter.anchored else name,
+                relative if name_filter.anchored else name,
             )
         ) and (type_filter is None or _matches_any(type_filter, name))
 
-    entries = iter_files(
-        root,
-        include_ignored=include_ignored,
-        check_cancelled=check_cancelled,
-        file_filter=file_filter if name_filter is not None or type_filter is not None else None,
-        exclude_dirs=exclude_dirs,
+    return file_filter
+
+
+def _content_window(arguments: _GrepArguments) -> range:
+    """Zero-based match positions to retain across files, in path traversal order."""
+    end = (
+        arguments.offset + arguments.head_limit if arguments.head_limit else _MAX_COLLECTED_MATCHES
     )
-    return _search_entries(
-        entries,
-        regex,
-        multiline=multiline,
-        context_before=context_before,
-        context_after=context_after,
-        collect_content=collect_content,
-        check_cancelled=check_cancelled,
-        stop_after_first=stop_after_first,
-    )
+    return range(min(arguments.offset, _MAX_COLLECTED_MATCHES), min(end, _MAX_COLLECTED_MATCHES))
+
+
+def _content_lines(
+    entry: FileEntry, numbers: Iterable[int], line_at: Callable[[int], str], last: int, span: int
+) -> Iterator[MatchedLine]:
+    """Copy each context line at most once, including adjacent hits outside this page."""
+    previous_end = 0
+    for number in numbers:
+        start = max(previous_end + 1, number - span)
+        end = min(last, number + span)
+        context = (
+            tuple((i, line_at(i)) for i in range(start, end + 1) if i != number) if span else ()
+        )
+        yield MatchedLine(entry=entry, number=number, text=line_at(number), context=context)
+        previous_end = end
 
 
 def _search_entries(
     entries: Iterable[FileEntry],
     regex: re.Pattern[str],
-    *,
-    multiline: bool,
-    context_before: int,
-    context_after: int,
-    collect_content: bool,
-    check_cancelled: Callable[[], None] | None,
-    stop_after_first: bool,
-    explicit_target: bool = False,
+    arguments: _GrepArguments,
+    check_cancelled: Callable[[], None],
+    explicit_target: bool,
 ) -> GrepResult:
+    multiline = arguments.multiline
+    collect_content = arguments.output_mode == "content"
+    stop_after_first = arguments.output_mode == "files_with_matches"
+    window = _content_window(arguments)
+    if collect_content:
+        # Match ripgrep --sort path before applying the page window.
+        entries = sorted(entries, key=lambda item: item.relative.split("/"))
     matches: list[MatchedLine] = []
     file_counts: list[FileMatchCount] = []
     total = 0
     literal = _literal_pattern(regex) if not multiline else None
     literal_exists = (
         stop_after_first
-        and not collect_content
         and literal is not None
         and literal != ""
         and not any(char in literal for char in "\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029")
     )
     for entry in entries:
-        if check_cancelled is not None:
-            check_cancelled()
+        check_cancelled()
         text = (
             _read_searchable_text(entry.path, required=True)
             if explicit_target
             else _read_searchable_text(entry.path)
         )
-        if check_cancelled is not None:
-            check_cancelled()
+        check_cancelled()
         if text is None:
             continue
         if literal is not None and literal not in text:
@@ -540,20 +479,19 @@ def _search_entries(
         lines = text.splitlines()
         numbers = _matched_line_numbers(lines, regex, multiline=multiline, literal=literal)
         count = 0
-        if stop_after_first and not collect_content:
+        if stop_after_first:
             count = int(next(numbers, None) is not None)
         elif collect_content:
-            for number in islice(numbers, _MAX_COLLECTED_MATCHES - len(matches)):
+            skipped = max(0, window.start - total)
+            count = sum(1 for _ in islice(numbers, skipped))
+            page = islice(numbers, max(0, window.stop - total - count))
+
+            def line_at(number: int, source: list[str] = lines) -> str:
+                return source[number - 1]
+
+            for match in _content_lines(entry, page, line_at, len(lines), arguments.context or 0):
+                matches.append(match)
                 count += 1
-                matches.append(
-                    MatchedLine(
-                        entry=entry,
-                        number=number,
-                        text=lines[number - 1],
-                        before=_context(lines, number, -context_before) if context_before else (),
-                        after=_context(lines, number, context_after) if context_after else (),
-                    )
-                )
             count += sum(1 for _ in numbers)
         elif not multiline:
             count = (
@@ -563,53 +501,14 @@ def _search_entries(
             )
         else:
             count = sum(1 for _ in numbers)
-        if count:
+        if count and not collect_content:
             file_counts.append(FileMatchCount(entry=entry, count=count))
-            total += count
+        total += count
     return GrepResult(
         matches=tuple(matches),
         total=total,
-        collection_capped=collect_content and total > len(matches),
+        collection_capped=collect_content and total > _MAX_COLLECTED_MATCHES,
         file_counts=tuple(file_counts),
-    )
-
-
-def grep_single_file(
-    path: Path,
-    pattern: str,
-    *,
-    ignore_case: bool,
-    multiline: bool,
-    context_before: int,
-    context_after: int,
-    check_cancelled: Callable[[], None] | None = None,
-    collect_content: bool = True,
-    stop_after_first: bool = False,
-) -> GrepResult:
-    """Search one explicitly named file; ignore rules and glob filters do not apply."""
-
-    if check_cancelled is not None:
-        check_cancelled()
-    regex = _compile_search_regex(pattern, ignore_case=ignore_case, multiline=multiline)
-    try:
-        stat = path.stat()
-    except OSError:
-        stat = None
-    entry = FileEntry(
-        path=path,
-        relative=path.name,
-        mtime=stat.st_mtime if stat is not None else 0.0,
-    )
-    return _search_entries(
-        (entry,),
-        regex,
-        explicit_target=True,
-        multiline=multiline,
-        context_before=context_before,
-        context_after=context_after,
-        collect_content=collect_content,
-        check_cancelled=check_cancelled,
-        stop_after_first=stop_after_first,
     )
 
 
@@ -662,18 +561,6 @@ def _line_start_offsets(lines: list[str]) -> list[int]:
         offsets.append(position)
         position += len(line) + 1
     return offsets
-
-
-def _context(lines: list[str], number: int, span: int) -> tuple[tuple[int, str], ...]:
-    if span == 0:
-        return ()
-    if span < 0:
-        start = max(1, number + span)
-        stop = number
-    else:
-        start = number + 1
-        stop = min(len(lines), number + span) + 1
-    return tuple((index, lines[index - 1]) for index in range(start, stop))
 
 
 def _read_searchable_text(path: Path, *, required: bool = False) -> str | None:

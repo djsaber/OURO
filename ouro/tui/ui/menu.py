@@ -24,7 +24,7 @@ from ouro.tui.ui.menu_parts import (
 )
 
 
-class ChoiceScreen(MenuPanel):
+class ChoiceScreen[ScreenResultT = str](MenuPanel[ScreenResultT]):
     """Navigate a stack of pages on one menu panel."""
 
     DEFAULT_HINT = DEFAULT_TUI_THEME.inline_separator.join(
@@ -380,7 +380,7 @@ class ChoiceScreen(MenuPanel):
 
         select = self._settings.get("on_select")
         if select is None:
-            self.dismiss(selected)
+            self.dismiss(cast(ScreenResultT, selected))
             return
         revision = self.page_revision
         choices = await select(selected)

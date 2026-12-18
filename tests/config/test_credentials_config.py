@@ -12,9 +12,9 @@ from ouro.config import (
     endpoint_config_to_public_dict,
     mapped_reasoning,
     openai_chat_completions_effort_reasoning,
-    provider_config_to_public_dict,
 )
 from ouro.config.endpoints import endpoint_config_from_mapping
+from ouro.config.presentation import provider_view
 from ouro.config.provider_models import default_api_path
 from ouro.kernel.errors import ConfigError, CredentialError, InvalidConfigDataError
 from ouro.kernel.reasoning import ReasoningRequest, resolve_reasoning
@@ -68,7 +68,7 @@ def test_endpoint_public_output_redacts_sensitive_extension_values() -> None:
 
 
 def test_provider_options_are_redacted_in_public_output() -> None:
-    public = provider_config_to_public_dict(
+    public = provider_view(
         ProviderConfig(
             provider_id="custom",
             display_name="Custom",
@@ -79,10 +79,11 @@ def test_provider_options_are_redacted_in_public_output() -> None:
                 "nested": {"password": "password-value"},
                 "top_p": 0.8,
             },
-        )
+        ),
+        is_default=False,
     )
 
-    assert public["provider_options"] == {
+    assert public.provider_options == {
         "api_key": "***",
         "nested": {"password": "***"},
         "top_p": 0.8,

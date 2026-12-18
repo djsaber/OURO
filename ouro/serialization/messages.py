@@ -171,10 +171,6 @@ class ModelMessage(MessageSemantics):
         return self
 
     @classmethod
-    def from_record(cls, message: object) -> ModelMessage:
-        return cls.model_validate(message, from_attributes=True)
-
-    @classmethod
     def text(
         cls,
         *,

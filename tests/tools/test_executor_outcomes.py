@@ -1,8 +1,8 @@
 import asyncio
+import threading
 
 import pytest
 
-from ouro.kernel.cancellation import AbortSignal
 from ouro.kernel.content import TextContent
 from ouro.kernel.errors import ToolResultContractError
 from ouro.serialization.interactions import AnswerResolution
@@ -15,7 +15,6 @@ from ouro.tools import (
     ToolRegistry,
     ToolResult,
 )
-from ouro.tools.base import ToolExecutionInterrupted
 from ouro.tools.engine import invoke_native
 
 
@@ -111,10 +110,9 @@ async def test_published_native_result_owns_its_nested_content(tmp_path, resume)
 
 
 @pytest.mark.parametrize("stage", ["execute", "resume"])
-@pytest.mark.parametrize("cancel_caller", [False, True])
-async def test_cancellation_settles_the_handler_before_returning(stage, cancel_caller):
+async def test_cancellation_settles_async_handler_before_returning(stage):
     started, finalized = asyncio.Event(), asyncio.Event()
-    signal = AbortSignal()
+    context = ToolExecutionContext()
 
     async def handler(invocation, *args):
         started.set()
@@ -123,20 +121,46 @@ async def test_cancellation_settles_the_handler_before_returning(stage, cancel_c
         finally:
             finalized.set()
 
-    execution = asyncio.create_task(
-        invoke(stage, handler, context=ToolExecutionContext(signal=signal))
-    )
+    execution = asyncio.create_task(invoke(stage, handler, context=context))
     try:
         await asyncio.wait_for(started.wait(), 5)
-        if cancel_caller:
-            execution.cancel()
-        else:
-            signal.abort("stop")
-        with pytest.raises(ToolExecutionInterrupted) as error:
+        execution.cancel()
+        with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(execution, 5)
-        assert error.value.propagate_cancel == cancel_caller
-        if not cancel_caller:
-            assert error.value.reason == "stop"
+        assert context.is_aborted
+        assert finalized.is_set()
+    finally:
+        execution.cancel()
+        await asyncio.gather(execution, return_exceptions=True)
+
+
+@pytest.mark.parametrize("returns_late", [False, True])
+async def test_cancellation_signals_sync_handler_and_settles_thread(returns_late):
+    started, finalized = threading.Event(), threading.Event()
+    observed_cancel = threading.Event()
+
+    def handler(invocation, *args):
+        context = args[-1]
+        started.set()
+        try:
+            assert context.cancel_event.wait(5)
+            observed_cancel.set()
+            if returns_late:
+                return ToolResult(
+                    tool_call_id=invocation.tool_call_id, tool_name="Probe", content="late"
+                )
+            context.raise_if_aborted()
+        finally:
+            finalized.set()
+        pytest.fail("the tool context did not report cancellation")
+
+    execution = asyncio.create_task(invoke("execute", handler, context=ToolExecutionContext()))
+    try:
+        assert await asyncio.to_thread(started.wait, 5)
+        execution.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(execution, 5)
+        assert observed_cancel.is_set()
         assert finalized.is_set()
     finally:
         execution.cancel()

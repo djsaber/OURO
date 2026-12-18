@@ -4,13 +4,19 @@ from __future__ import annotations
 
 import argparse
 
-from ouro.cli.arguments import add_command_options, parse_json_object, parse_output_limit
+from ouro.cli.arguments import (
+    add_command_options,
+    add_home_option,
+    parse_json_object,
+    parse_output_limit,
+)
 from ouro.config.provider_models import CONFIGURABLE_PROVIDER_TYPES
 from ouro.config.reasoning import (
     REASONING_EFFORT_PRESETS,
     EndpointReasoningConfig,
     reasoning_effort_preset,
 )
+from ouro.kernel.reasoning import REASONING_EFFORTS
 
 
 def add_provider_parser(subparsers: argparse._SubParsersAction) -> None:
@@ -59,15 +65,12 @@ then create its model route with 'ouro provider endpoint add'.""",
         "restore-template",
         help="Restore a provider template to the inline catalog version",
         description=(
-            "Drop local modifications for one provider template in"
-            " provider-templates.json and re-apply the reviewed inline content."
+            "Remove any local override for one provider template in"
+            " provider-templates.json so the reviewed inline definition applies."
         ),
     )
     provider_restore_template_parser.add_argument("template_id", help="Template id")
-    provider_restore_template_parser.add_argument(
-        "--home", metavar="HOME", help="Override OURO_HOME"
-    )
-    provider_restore_template_parser.add_argument("--json", action="store_true", help="Print JSON")
+    add_command_options(provider_restore_template_parser)
 
     provider_add_parser = provider_subparsers.add_parser(
         "add",
@@ -237,7 +240,7 @@ def _add_endpoint_mutation_args(
     *,
     model_required: bool,
 ) -> None:
-    parser.add_argument("--home", metavar="HOME", help="Override OURO_HOME")
+    add_home_option(parser)
     parser.add_argument("--name", dest="display_name", help="Optional display name")
     route_group = parser.add_argument_group("model route")
     route_group.add_argument(
@@ -335,7 +338,7 @@ def _add_provider_auth_parser(subparsers: argparse._SubParsersAction) -> None:
             parser.add_argument("credential_id", help="Credential id from 'provider auth list'")
         elif command != "list":
             parser.add_argument("provider_id", help="Configured Provider id")
-        parser.add_argument("--home", default=argparse.SUPPRESS, help="Override OURO_HOME")
+        add_home_option(parser)
         parser.add_argument("--json", action="store_true", help="One final JSON result on stdout")
         if command == "login":
             parser.add_argument(
@@ -378,7 +381,7 @@ def _add_provider_mutation_args(
     *,
     enabled_default: bool | None,
 ) -> None:
-    parser.add_argument("--home", metavar="HOME", help="Override OURO_HOME")
+    add_home_option(parser)
     parser.add_argument(
         "--model",
         help="Set the default endpoint model id (integrated types only)",
@@ -530,13 +533,10 @@ def add_provider_args(
     )
     reasoning_group.add_argument(
         "--thinking-effort",
-        choices=_THINKING_EFFORTS,
+        choices=REASONING_EFFORTS,
         default=None,
         help="Exact reasoning effort; implies enabled when mode is omitted",
     )
-
-
-_THINKING_EFFORTS = ("minimal", "low", "medium", "high", "xhigh", "max")
 
 
 ENDPOINT_CAPABILITY_FLAGS = {

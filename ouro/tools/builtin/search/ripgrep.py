@@ -1,106 +1,47 @@
-"""Native Grep arguments, process execution, and result presentation."""
+"""Native ripgrep accelerator sharing the canonical Grep contract."""
 
 from __future__ import annotations
 
+import base64
+import json
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Any, Literal
 
-from pydantic import BeforeValidator, Field
-
-from ouro.kernel.values import now as utc_now
 from ouro.tools.base import ProcessResult, ToolExecutionContext, ToolInvocation, ToolResult
-from ouro.tools.builtin.common import BuiltinArguments, _json_integer, _tool_result
+from ouro.tools.builtin.common import _tool_result
 from ouro.tools.builtin.search.files import (
     _MAX_SEARCHABLE_FILE_BYTES,
     DirectoryExclusions,
+    FileEntry,
     _path_arg,
     is_sensitive_file,
 )
+from ouro.tools.builtin.search.grep import (
+    _MAX_COLLECTED_MATCHES,
+    FileMatchCount,
+    GrepResult,
+    MatchedLine,
+    _content_lines,
+    _content_window,
+    _GrepArguments,
+    _render_grep,
+    build_file_filter,
+)
 
-
-class _RipgrepArguments(BuiltinArguments):
-    pattern: str = Field(
-        min_length=1,
-        description=(
-            "Ripgrep regex. Use fixed_strings for literal text. Lookaround and backreferences "
-            "are unsupported."
-        ),
-    )
-    path: str | None = Field(
-        default=None,
-        min_length=1,
-        description=(
-            "File or directory. Omit to search the workspace. Required without a workspace. "
-            "An explicit file bypasses ignore and file filters."
-        ),
-    )
-    glob: str | None = Field(
-        default=None,
-        min_length=1,
-        description=(
-            "Glob relative to path, e.g. 'src/**/*.py' or '!*.min.js'. A positive glob "
-            "overrides ignore and type filters."
-        ),
-    )
-    output_mode: Literal["content", "files_with_matches", "count_matches"] = Field(
-        default="files_with_matches",
-        description=(
-            "content returns path:line:text. count_matches counts matching lines per file."
-        ),
-    )
-    context: Annotated[int, Field(ge=0), BeforeValidator(_json_integer)] | None = Field(
-        default=None,
-        alias="-C",
-        description="Lines around each match in content mode.",
-    )
-    ignore_case: bool = Field(default=False, alias="-i", description="Case-insensitive search.")
-    fixed_strings: bool = Field(
-        default=False,
-        description="Match pattern literally.",
-    )
-    include_ignored: bool = Field(
-        default=False,
-        description="Include files excluded by .gitignore, .ignore or .rgignore.",
-    )
-    timeout_seconds: float = Field(
-        default=30.0,
-        gt=0,
-        description="Time limit for the whole search.",
-    )
-    file_type: str | None = Field(
-        default=None,
-        alias="type",
-        min_length=1,
-        description="Ripgrep file type, e.g. py, rust or ts.",
-    )
-    multiline: bool = Field(
-        default=False,
-        description=(
-            "Allow matches across lines, including . matching newlines. count_matches then "
-            "counts matches."
-        ),
-    )
-    exclude_dirs: list[Annotated[str, Field(min_length=1)]] = Field(
-        default_factory=list,
-        description=(
-            "Skip directory names at any depth or paths relative to the search root, even with "
-            "include_ignored. Case-sensitive literals, e.g. node_modules or vendor/generated."
-        ),
-    )
+_RIPGREP_TIMEOUT_SECONDS = 30.0
 
 
 def _ripgrep_arguments(
     executable: str,
-    arguments: _RipgrepArguments,
+    arguments: _GrepArguments,
     target: Path,
     exclusions: DirectoryExclusions,
 ) -> list[str]:
     argv = [
         executable,
+        "--json",
+        "--crlf",
         "--no-config",
-        "--color=never",
-        "--no-heading",
-        "--with-filename",
         "--hidden",
         "--no-follow",
         "--max-filesize",
@@ -116,21 +57,15 @@ def _ripgrep_arguments(
         argv.append("--fixed-strings")
     if arguments.ignore_case:
         argv.append("-i")
-    if arguments.output_mode == "files_with_matches":
-        argv.append("-l")
-    elif arguments.output_mode == "count_matches":
-        argv.append("-c")
-    else:
-        argv.append("-n")
-        if arguments.context:
-            argv += ["-C", str(arguments.context)]
     if arguments.multiline:
         argv += ["--multiline", "--multiline-dotall"]
+    if arguments.output_mode == "files_with_matches":
+        argv += ["--max-count", "1"]
+    elif arguments.output_mode == "content":
+        argv += ["--sort", "path"]
+        if arguments.context:
+            argv += ["-C", str(arguments.context)]
     if target.is_dir():
-        if arguments.glob is not None:
-            argv += ["--glob", arguments.glob]
-        if arguments.file_type is not None:
-            argv += ["--type", arguments.file_type]
         for excluded in (".env", ".env.*", ".git", ".hg", ".svn"):
             argv += ["--glob", f"!{excluded}"]
         for values, prefix in ((exclusions.names, "**/"), (exclusions.paths, "/")):
@@ -140,9 +75,107 @@ def _ripgrep_arguments(
     return [*argv, "-e", arguments.pattern, "--", "." if target.is_dir() else f"./{target.name}"]
 
 
+def _rg_text(field: dict[str, Any]) -> str:
+    if "text" in field and isinstance(field["text"], str):
+        return field["text"]
+    if "bytes" in field and isinstance(field["bytes"], str):
+        return base64.b64decode(field["bytes"]).decode("utf-8", errors="replace")
+    return ""
+
+
+class _RipgrepCollector:
+    """Parse ripgrep --json events into the canonical GrepResult structure."""
+
+    def __init__(self, target: Path, arguments: _GrepArguments) -> None:
+        self._target = target
+        self._is_dir = target.is_dir()
+        self._file_filter = (
+            build_file_filter(arguments.glob, arguments.file_type) if self._is_dir else None
+        )
+        self._mode = arguments.output_mode
+        self._window = _content_window(arguments)
+        self._span = arguments.context or 0
+        self._pending = bytearray()
+        self._entry: FileEntry | None = None
+        self._numbers: list[int] = []
+        self._lines: dict[int, str] = {}
+        self._seen = 0
+        self._matches: list[MatchedLine] = []
+        self._file_counts: list[FileMatchCount] = []
+        self._total = 0
+
+    def feed_bytes(self, chunk: bytes) -> None:
+        self._pending.extend(chunk)
+        start = 0
+        while (end := self._pending.find(b"\n", start)) >= 0:
+            self._consume_line(self._pending[start:end])
+            start = end + 1
+        del self._pending[:start]
+
+    def finish(self) -> GrepResult:
+        if self._pending:
+            self._consume_line(self._pending)
+        return GrepResult(
+            matches=tuple(self._matches),
+            total=self._total,
+            collection_capped=self._mode == "content" and self._total > _MAX_COLLECTED_MATCHES,
+            file_counts=tuple(self._file_counts),
+        )
+
+    def _consume_line(self, line: bytearray) -> None:
+        event = json.loads(line)
+        kind, data = event["type"], event["data"]
+        if kind == "begin":
+            relative = _rg_text(data["path"]).replace("\\", "/").removeprefix("./")
+            if self._file_filter and not self._file_filter(relative):
+                return
+            path = self._target / relative if self._is_dir else self._target
+            try:
+                mtime = path.stat().st_mtime if self._mode == "files_with_matches" else 0.0
+            except OSError:
+                mtime = 0.0
+            self._entry = FileEntry(
+                path=path, relative=relative if self._is_dir else path.name, mtime=mtime
+            )
+        elif self._entry is not None and kind == "end":
+            if data["binary_offset"] is None:
+                count = 1 if self._mode == "files_with_matches" else data["stats"]["matched_lines"]
+                if self._mode != "content":
+                    self._file_counts.append(FileMatchCount(entry=self._entry, count=count))
+                self._total += count
+                if self._numbers:
+                    self._matches.extend(
+                        _content_lines(
+                            self._entry,
+                            self._numbers,
+                            self._lines.__getitem__,
+                            max(self._lines),
+                            self._span,
+                        )
+                    )
+            self._entry = None
+            self._numbers.clear()
+            self._lines.clear()
+            self._seen = 0
+        elif self._entry is not None and self._mode == "content" and kind in ("match", "context"):
+            # Keep just this page and the neighboring lines needed by its context.
+            if self._total >= self._window.stop:
+                return
+            for number, text in enumerate(
+                _rg_text(data["lines"]).splitlines() or [""], data["line_number"]
+            ):
+                position = self._total + self._seen
+                if self._window.start - self._span <= position < self._window.stop + self._span:
+                    self._lines[number] = text
+                if kind == "match":
+                    if position in self._window:
+                        self._numbers.append(number)
+                    self._seen += 1
+
+
 async def _execute_ripgrep(
     executable: str,
-    arguments: _RipgrepArguments,
+    arguments: _GrepArguments,
     invocation: ToolInvocation,
     context: ToolExecutionContext,
 ) -> ToolResult:
@@ -159,40 +192,25 @@ async def _execute_ripgrep(
             content="Grep does not search sensitive files such as .env.",
             is_error=True,
         )
+    collector = _RipgrepCollector(target, arguments)
     if target.is_file() and target.stat().st_size > _MAX_SEARCHABLE_FILE_BYTES:
         result = ProcessResult("", "", 1)
     else:
+
+        async def on_output(stream: Literal["stdout", "stderr"], chunk: bytes) -> None:
+            context.raise_if_aborted()
+            if stream == "stdout":
+                collector.feed_bytes(chunk)
+
         result = await context.run_process(
             _ripgrep_arguments(executable, arguments, target, exclusions),
             cwd=target if target.is_dir() else target.parent,
-            timeout_seconds=arguments.timeout_seconds,
+            timeout_seconds=_RIPGREP_TIMEOUT_SECONDS,
+            on_output=on_output,
         )
-    is_error = result.timed_out or result.returncode not in (0, 1)
-    content = result.stdout.rstrip("\n")
-    if not content and not is_error:
-        content = "No matches found."
-    if result.stderr:
-        content += f"\nstderr:\n{result.stderr}"
     if result.timed_out:
-        content += "\nSearch timed out."
-    if result.stdout_truncated or result.stderr_truncated:
-        content += "\nResults truncated; narrow the path or pattern."
-    return ToolResult(
-        tool_call_id=invocation.tool_call_id,
-        tool_name=invocation.tool_name,
-        content=content,
-        is_error=is_error,
-        structured={
-            "kind": "grep",
-            "backend": "ripgrep",
-            "mode": arguments.output_mode,
-            "stdout": result.stdout,
-            "stderr": result.stderr,
-            "returncode": result.returncode,
-            "stdout_truncated": result.stdout_truncated,
-            "stderr_truncated": result.stderr_truncated,
-            "timed_out": result.timed_out,
-        },
-        exit_code=result.returncode,
-        ended_at=utc_now(),
-    )
+        return _tool_result(invocation, content="Search timed out.", is_error=True)
+    if result.returncode not in (0, 1):
+        message = result.stderr.strip() or f"Grep failed with exit code {result.returncode}."
+        return _tool_result(invocation, content=message, is_error=True)
+    return _render_grep(invocation, collector.finish(), arguments)

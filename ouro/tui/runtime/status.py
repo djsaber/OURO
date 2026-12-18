@@ -36,13 +36,10 @@ RuntimeActivity = Literal[
     "streaming_reasoning",
     "streaming_text",
     "streaming_tool_call",
-    "finalizing_response",
-    "preparing_tools",
     "waiting_approval",
     "waiting_user",
     "waiting_child",
     "executing_tools",
-    "committing_results",
     "compacting",
     "cancelling",
     "completed",
@@ -58,14 +55,7 @@ def model_display_label(model: AvailableModel) -> str:
 
 
 def run_display_status(run: RunRecord) -> SupervisorRunStatus:
-    if run.status == "terminated":
-        assert run.termination_reason is not None
-        return run.termination_reason
-    if run.status == "suspended":
-        if run.suspend_reason == "approval":
-            return "waiting_approval"
-        return "waiting_user" if run.suspend_reason == "user_input" else "waiting_child"
-    return run.status
+    return run.public_status
 
 
 def format_duration(seconds: float) -> str:
@@ -137,7 +127,7 @@ def project_run_presentation(
     models: Iterable[AvailableModel] = (),
 ) -> RunPresentation:
     available_models = tuple(models)
-    checkpoint: dict[str, Any] = run.checkpoint or {}
+    checkpoint = run.checkpoint_state
     requests = tuple(
         ModelRequestPresentation(
             message_id=message.message_id,
@@ -171,8 +161,8 @@ def project_run_presentation(
         if requests
         else _presented_model_name(
             available_models,
-            endpoint_id=checkpoint.get("endpoint_id"),
-            model_id=checkpoint.get("model_id") or checkpoint.get("model_route"),
+            endpoint_id=checkpoint.endpoint_id,
+            model_id=checkpoint.model_id or checkpoint.model_route,
         )
     )
     duration = (

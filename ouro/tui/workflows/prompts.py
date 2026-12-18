@@ -46,7 +46,7 @@ def prompt_choices(config: PromptConfig) -> tuple[Choice, ...]:
     return tuple(choices)
 
 
-class PromptEntryScreen(FormScreen):
+class PromptEntryScreen(FormScreen[PromptDraft]):
     def __init__(self, kind: PromptKind, entry: PromptEntry | None = None) -> None:
         self._kind = kind
 
@@ -111,10 +111,7 @@ class PromptWorkflows:
                     kind = cast(PromptKind, identity)
                     draft = await menu.open_child(PromptEntryScreen(kind))
                     if draft is not None:
-                        await self._ui.client.config.save_prompt(
-                            kind,
-                            cast(PromptDraft, draft),
-                        )
+                        await self._ui.client.config.save_prompt(kind, draft)
                         self._ui.notify(
                             "Prompt saved. The change applies from the next model request."
                         )
@@ -132,11 +129,7 @@ class PromptWorkflows:
                     draft = await menu.open_child(PromptEntryScreen(kind, entry))
                     if draft is None:
                         return None
-                    await self._ui.client.config.save_prompt(
-                        kind,
-                        cast(PromptDraft, draft),
-                        entry_id=entry.id,
-                    )
+                    await self._ui.client.config.save_prompt(kind, draft, entry_id=entry.id)
                 elif value == "toggle":
                     await self._ui.client.config.set_prompt_enabled(
                         kind, entry.id, not entry.enabled

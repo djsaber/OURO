@@ -10,7 +10,6 @@ from textual.binding import Binding
 from textual.containers import Vertical
 from textual.driver import Driver
 from textual.geometry import Size
-from textual.message import Message
 from textual.screen import Screen
 from textual.widgets import TextArea
 from textual.worker import Worker
@@ -18,16 +17,13 @@ from textual.worker import Worker
 from ouro.kernel.session import ApprovalMode as SessionApprovalMode
 from ouro.kernel.session import InteractionMode
 from ouro.tui.runtime.client import HostClient
-from ouro.tui.runtime.models import (
-    TuiLifecycleStatus,
-)
 from ouro.tui.terminal.driver import terminal_driver, write_system_clipboard
 from ouro.tui.terminal.rendering import HostScreen
 from ouro.tui.terminal.startup import TerminalStartup, startup_driver, startup_screen_class
 from ouro.tui.terminal.styles import _OURO_TUI_CSS, MENU_CSS
 from ouro.tui.terminal.theme import TuiTheme
 from ouro.tui.ui.menu_parts import MenuDestination
-from ouro.tui.ui.widgets import BrandHeader, StatusLine
+from ouro.tui.ui.widgets import BrandHeader
 from ouro.tui.workspace.assembly import Workspace
 from ouro.tui.workspace.composer.input import COMPOSER_MAX_HEIGHT, COMPOSER_MIN_HEIGHT, Composer
 from ouro.tui.workspace.composer.popup import (
@@ -56,12 +52,6 @@ if TYPE_CHECKING:
 
 _LOG = logging.getLogger(__name__)
 StartupScreen = startup_screen_class()
-
-
-class LifecycleStatusReceived(Message):
-    def __init__(self, status: TuiLifecycleStatus) -> None:
-        super().__init__()
-        self.status = status
 
 
 def _key(
@@ -121,12 +111,7 @@ class OuroTuiApp(App[int]):
         self.startup_terminal = startup
         self.input_surface: WelcomePanel | None = None
 
-        def publish(status: TuiLifecycleStatus) -> None:
-            if not self.state.closing:
-                self.post_message(LifecycleStatusReceived(status))
-
         self.client = HostClient(
-            publish,
             home=home,
             system_prompt=system_prompt,
             approval_mode=approval_mode,
@@ -173,7 +158,6 @@ class OuroTuiApp(App[int]):
                 show_harness_messages=self.state.display.preferences.show_harness_messages,
                 collapse_traces=self.state.display.preferences.collapse_traces,
                 welcome_state_changed=self.window.apply_welcome_mode,
-                system_status_changed=self.window.set_welcome_system_status,
             )
             self.input_surface = WelcomePanel(welcome_style=self.window.welcome_style)
             yield self.input_surface
@@ -230,10 +214,6 @@ class OuroTuiApp(App[int]):
             self.state.session.tree = None
         self.state.session.nodes.clear()
         self.workers.cancel_all()
-
-    def on_lifecycle_status_received(self, message: LifecycleStatusReceived) -> None:
-        if self.window.activity_override is None:
-            self.query_one(StatusLine).indicator.set_activity(message.status.activity)
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         if self.state.starting:

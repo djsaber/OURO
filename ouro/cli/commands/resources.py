@@ -11,9 +11,9 @@ from typing import Any
 from ouro.adapters.sqlite import SQLiteStore
 from ouro.cli.arguments import add_command_options
 from ouro.cli.io import print_json
-from ouro.kernel.errors import MissingRecordError, ResourceError
+from ouro.kernel.errors import MissingRecordError, OuroError, ResourceError
 from ouro.kernel.message import ResourceRef
-from ouro.local import resolve_home
+from ouro.local import is_managed_data_path, resolve_home
 from ouro.transfer.archive import archive_output
 
 
@@ -120,6 +120,8 @@ def manage_resource(
                 )
         elif action == "export" and resource_id and path:
             destination = Path(path).expanduser().resolve()
+            if is_managed_data_path(home, destination):
+                raise OuroError("export destination must be outside OURO's managed data paths")
             with (
                 store.resources.open(sid, resource_id) as stream,
                 archive_output(destination, replace=force) as temp,

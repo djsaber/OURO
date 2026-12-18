@@ -1,7 +1,7 @@
 """Run a discoverable local engine with a deterministic wire provider."""
 
 import os
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncGenerator, Sequence
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -17,7 +17,7 @@ from ouro.server.http import EngineServer
 @asynccontextmanager
 async def engine_host(
     home: Path, batches: Sequence[Sequence[ProviderStreamEvent]]
-) -> AsyncIterator[OuroEngine]:
+) -> AsyncGenerator[OuroEngine]:
     provider = EngineProvider(
         RuntimeAdapter(
             FauxProvider(event_batches=batches), ModelMetadata(provider_id="faux", model_id="faux")

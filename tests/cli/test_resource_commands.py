@@ -123,3 +123,55 @@ def test_resource_cli_round_trip_and_session_export_manifest(tmp_path, capsys) -
     removed = json.loads(capsys.readouterr().out)
     assert removed["content_collected"] is True
     assert not directory.exists()
+
+
+def test_resource_export_rejects_managed_data_paths_and_honors_root_home(
+    tmp_path, monkeypatch, capsys
+):
+    default_home = tmp_path / "default"
+    target_home = tmp_path / "target"
+    monkeypatch.setenv("OURO_HOME", str(default_home))
+    assert main(["--home", str(target_home), "config", "agents", "--no-write", "--json"]) == 0
+    capsys.readouterr()
+    assert (target_home / "config" / "agents.json").exists()
+    assert not (default_home / "config" / "agents.json").exists()
+
+    with SQLiteStore(target_home) as store:
+        session = store.ledger.create_session(SessionMeta(), SessionUiMeta()).meta
+    source = tmp_path / "note.txt"
+    source.write_bytes(b"payload")
+    assert (
+        main(
+            [
+                "--home",
+                str(target_home),
+                "resource",
+                "import",
+                session.session_id,
+                str(source),
+                "--json",
+            ]
+        )
+        == 0
+    )
+    resource_id = json.loads(capsys.readouterr().out)["resource"]["resource_id"]
+    agents_file = target_home / "config" / "agents.json"
+    before = agents_file.read_bytes()
+    assert (
+        main(
+            [
+                "--home",
+                str(target_home),
+                "resource",
+                "export",
+                session.session_id,
+                resource_id,
+                str(agents_file),
+                "--force",
+                "--json",
+            ]
+        )
+        != 0
+    )
+    assert "managed data paths" in capsys.readouterr().out
+    assert agents_file.read_bytes() == before

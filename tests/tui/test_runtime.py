@@ -149,7 +149,7 @@ async def test_reader_keeps_delta_payloads_and_bounds_argument_memory():
 
 async def test_history_rejects_stale_pages_before_fetching_runs(tmp_path):
     engine = Mock(spec=EngineClient)
-    host = HostClient(Mock(), home=tmp_path, client=engine)
+    host = HostClient(home=tmp_path, client=engine)
     msg = wire(MessageRecord("assistant", [{"type": "text", "text": "answer"}], run_id="r"))
     page = {"history_epoch": 2, "messages": [msg, msg], "next_before_seq": 4}
     run = wire(RunRecord("s", 2, run_id="r", status="completed"))
@@ -200,7 +200,7 @@ async def test_summary_metrics_win_until_a_request_uses_that_summary(
         if uses_summary:
             store.ledger.commit_turn_step(sid, run, messages=(), request_header=header)
         store.ledger.finish_run(sid, run.transition("completed"))
-    host = HostClient(Mock(), home=tmp_path, client=await window_client(tmp_path))
+    host = HostClient(home=tmp_path, client=await window_client(tmp_path))
     try:
         snapshot = (await host.stream.observe(sid)).initial_snapshot
         assert snapshot.context_status.metrics.estimated_input_tokens == 100
@@ -227,7 +227,7 @@ async def test_live_queue_refresh_keeps_stream_and_replaces_history_on_commit(
             yield StreamChunk("done")
 
     engine = await window_client(tmp_path, Provider())
-    host = HostClient(Mock(), home=tmp_path, client=engine)
+    host = HostClient(home=tmp_path, client=engine)
     async with asyncio.timeout(10):
         session = await engine.request("POST", "/v1/sessions", input={"text": "ask"})
         sid = host.selection.session_id = session["meta"]["session_id"]
@@ -258,7 +258,7 @@ async def test_live_queue_refresh_keeps_stream_and_replaces_history_on_commit(
 
 async def test_child_approval_uses_the_active_attempt_without_fetching_the_tree(tmp_path):
     engine = Mock(spec=EngineClient)
-    host = HostClient(Mock(), home=tmp_path, client=engine)
+    host = HostClient(home=tmp_path, client=engine)
     host.selection.session_id = "root"
     engine.request.return_value = [
         {
@@ -294,7 +294,7 @@ async def test_child_approval_uses_the_active_attempt_without_fetching_the_tree(
 async def test_session_status_reads_metadata_once(tmp_path):
     engine = Mock(spec=EngineClient)
     engine.request.return_value = detail()
-    host = HostClient(Mock(), home=tmp_path, client=engine)
+    host = HostClient(home=tmp_path, client=engine)
     host.selection.session_id = "s"
     _, modes, approval = await host.session_status()
     assert (modes, approval) == ((), "inherit")

@@ -100,16 +100,13 @@ class ProviderSettings:
             else (entry for entry in snapshot.entries if entry.enabled)
         )
         return ProviderTemplateCatalogView(
-            templates=[
-                provider_template_view(entry.template, deprecated=entry.deprecated)
-                for entry in entries
-            ],
+            templates=[provider_template_view(entry.template) for entry in entries],
             notices=list(snapshot.notices),
         )
 
     def provider_template(self, template_id: str) -> ProviderTemplateView:
         entry = self.provider_templates.get_entry(template_id)
-        return provider_template_view(entry.template, deprecated=entry.deprecated)
+        return provider_template_view(entry.template)
 
     def restore_provider_template(self, template_id: str) -> ProviderTemplateView:
         return provider_template_view(self.provider_templates.restore(template_id))

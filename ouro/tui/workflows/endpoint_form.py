@@ -18,15 +18,18 @@ from ouro.kernel.context import ContextBudget
 from ouro.kernel.errors import ConfigError
 from ouro.tui.runtime.models import TuiEndpointConfiguration
 from ouro.tui.terminal.theme import DEFAULT_TUI_THEME, TuiTheme, theme_for
-from ouro.tui.ui.form import FieldSpec, FormScreen, SaveAction, positive_int
+from ouro.tui.ui.form import (
+    FieldSpec,
+    FormScreen,
+    SaveAction,
+    json_object,
+    json_summary,
+    json_text,
+    positive_int,
+)
 from ouro.tui.ui.menu_parts import Choice
 from ouro.tui.workflows.model_choices import SUMMARY_LABELS
-from ouro.tui.workflows.provider_forms import (
-    _json_object,
-    _json_summary,
-    _json_text,
-    _service_notice_choices,
-)
+from ouro.tui.workflows.provider_forms import _service_notice_choices
 
 _REASONING_EFFORT_PRESET_LABELS = {
     "none": "No controls",
@@ -46,7 +49,7 @@ _REASONING_SUMMARY_PRESET_LABELS = {
 }
 
 
-class EndpointConfigurationScreen(FormScreen):
+class EndpointConfigurationScreen(FormScreen[TuiEndpointConfiguration]):
     """Edit an endpoint through the shared grouped inline-edit menu."""
 
     # Stable menu ids and labels for the boolean fields of an endpoint draft.
@@ -73,7 +76,7 @@ class EndpointConfigurationScreen(FormScreen):
         self._initial_tui_theme = theme
         self._provider = provider
         self._existing = existing
-        request_options = _json_text(existing.request_options if existing is not None else {})
+        request_options = json_text(existing.request_options if existing is not None else {})
         reasoning = existing.reasoning if existing is not None else EndpointReasoningConfig()
         values = {
             "endpoint-display-name": (
@@ -243,7 +246,7 @@ class EndpointConfigurationScreen(FormScreen):
         value = self.values["endpoint-max-output"]
         max_output_tokens = positive_int(value, "Max output tokens") if value else None
         ContextBudget(context_window=context_window, max_output_tokens=max_output_tokens)
-        request_options = _json_object(self.values["endpoint-request-options"], "Request options")
+        request_options = json_object(self.values["endpoint-request-options"], "Request options")
         reasoning = _reasoning_config(self.values["endpoint-reasoning-config"])
         try:
             field = self.values["endpoint-reasoning-field"] or None
@@ -330,7 +333,7 @@ class EndpointConfigurationScreen(FormScreen):
             "Request options",
             "ADVANCED",
             "json",
-            trailing=_json_summary(self.values["endpoint-request-options"]),
+            trailing=json_summary(self.values["endpoint-request-options"]),
             placeholder="Enter a JSON object",
         )
 
@@ -345,11 +348,11 @@ class EndpointConfigurationScreen(FormScreen):
 
 
 def _reasoning_text(value: EndpointReasoningConfig) -> str:
-    return _json_text(dict(value.model_dump(mode="json", exclude_none=True)))
+    return json_text(dict(value.model_dump(mode="json", exclude_none=True)))
 
 
 def _reasoning_config(raw: str) -> EndpointReasoningConfig:
-    value = _json_object(raw, "Settings (JSON)")
+    value = json_object(raw, "Settings (JSON)")
     try:
         return EndpointReasoningConfig.model_validate(value)
     except (ConfigError, ValueError) as exc:

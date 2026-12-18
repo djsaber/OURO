@@ -46,7 +46,8 @@ def test_cli_invalid_prompt_edits_do_not_write(tmp_path, capsys):
         ["move", "addition", "1", "2"],
     ):
         assert main([*prefix, *args]) != 0
-        assert json.loads(capsys.readouterr().out)["status"] == "error"
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["status"] == "failed" and payload["error_type"]
         assert file.read_bytes() == before
 
 

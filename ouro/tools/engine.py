@@ -2,7 +2,6 @@
 
 from collections.abc import Callable
 
-from ouro.kernel.cancellation import CallbackCancelled
 from ouro.kernel.errors import ToolNotDispatched, ToolResultContractError
 from ouro.kernel.permissions import PermissionMode
 from ouro.kernel.ports.tools import ToolWait
@@ -34,28 +33,29 @@ async def invoke_native(
     *,
     resolution: ToolInputResolution | None = None,
     request: ToolInputRequest | None = None,
+    validate_arguments: bool = True,
 ) -> ToolResult | ToolInputRequest:
     context = context or ToolExecutionContext()
     context.raise_if_aborted()
     tool = registry.get(invocation.tool_name)
     try:
-        if error := tool_argument_error(tool.definition, invocation.arguments):
+        if validate_arguments and (
+            error := tool_argument_error(tool.definition, invocation.arguments)
+        ):
             raise ToolNotDispatched(error)
 
-        async def dispatch() -> ToolResult | ToolInputRequest:
-            if resolution is None:
-                return await tool.execute(invocation, context=context)
+        if resolution is None:
+            result = await tool.execute(invocation, context=context)
+        else:
             assert request is not None
-            return await tool.resume(invocation, resolution, request=request, context=context)
-
-        result = await context.invoke_owned(dispatch) if context.signal else await dispatch()
+            result = await tool.resume(invocation, resolution, request=request, context=context)
         if not isinstance(result, ToolInputRequest) and (
             not isinstance(result, ToolResult)
             or (result.tool_name, result.tool_call_id)
             != (invocation.tool_name, invocation.tool_call_id)
         ):
             raise ToolResultContractError("Tool returned an invalid result for this call")
-    except (CallbackCancelled, ToolExecutionAborted) as exc:
+    except ToolExecutionAborted as exc:
         raise ToolExecutionInterrupted(str(exc)) from None
     if isinstance(result, ToolResult):
         content, truncated = limit_result_content(
@@ -81,10 +81,13 @@ class EngineTools:
         context: Callable[[SessionSnapshot], ToolExecutionContext] = lambda s: ToolExecutionContext(
             workspace=s.meta.workspace
         ),
+        *,
+        validate_arguments: bool = True,
     ) -> None:
         self.registry = registry
         self.live_permission = permission
         self.context = context
+        self.validate_arguments = validate_arguments
 
     def revision(self) -> int:
         return self.registry.revision
@@ -129,7 +132,12 @@ class EngineTools:
                 else AnswerResolution.model_validate(answer)
             )
         result = await invoke_native(
-            self.registry, invocation, self.context(session), resolution=resolution, request=request
+            self.registry,
+            invocation,
+            self.context(session),
+            resolution=resolution,
+            request=request,
+            validate_arguments=self.validate_arguments,
         )
         if isinstance(result, ToolInputRequest):
             return ToolWait("waiting_user", {"request": result.model_dump(mode="json")})

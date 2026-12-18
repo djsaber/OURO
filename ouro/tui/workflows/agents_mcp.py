@@ -1,16 +1,10 @@
 from collections.abc import Callable
 from functools import partial
-from typing import cast
 
 from ouro.config.agent_profiles import AgentDefinitionCatalogView, AgentDefinitionView
 from ouro.config.views import MCPServerConfigView
 from ouro.tui.runtime.decoders import mcp_options
-from ouro.tui.runtime.models import (
-    McpServerStatus,
-    TuiAgentDefinitionConfiguration,
-    TuiAgentRuntimeConfiguration,
-    TuiMCPServerConfiguration,
-)
+from ouro.tui.runtime.models import McpServerStatus
 from ouro.tui.terminal.theme import DEFAULT_TUI_THEME, TuiTheme
 from ouro.tui.ui.editors import ConfirmationScreen
 from ouro.tui.ui.menu import ChoiceScreen
@@ -34,7 +28,7 @@ class AgentWorkflows:
             )
             draft = await menu.open_child(screen)
             if draft is not None:
-                await config.update_agent_runtime(cast(TuiAgentRuntimeConfiguration, draft))
+                await config.update_agent_runtime(draft)
 
     async def choose_agent_definitions(self, *, menu: ChoiceScreen) -> None:
         catalog: AgentDefinitionCatalogView
@@ -128,10 +122,7 @@ class AgentWorkflows:
             title = (
                 "Could not save subagent settings" if agent_id else "Could not create the subagent"
             )
-            return await config.save_agent_definition(
-                agent_id,
-                cast(TuiAgentDefinitionConfiguration, draft),
-            )
+            return await config.save_agent_definition(agent_id, draft)
         except Exception as exc:
             self._ui.notify_error(exc, title=title)
             return None
@@ -331,10 +322,9 @@ class MCPWorkflows:
         draft = await menu.open_child(screen)
         if draft is None:
             return None
-        mcp_draft = cast(TuiMCPServerConfiguration, draft)
         with self._ui.reporting("Could not save MCP settings"):
             identity = await self._ui.client.sessions.save_mcp(
-                mcp_draft.server_id, **mcp_options(mcp_draft)
+                draft.server_id, **mcp_options(draft)
             )
             saved = await self._ui.client.config.mcp_configuration(identity)
             self._sync_mcp_status()

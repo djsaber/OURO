@@ -14,18 +14,15 @@ from ouro.config.provider_models import (
     validate_request_options,
     validate_responses_reasoning_profile,
 )
-from ouro.kernel.request_context import ProviderRequestContext
 from ouro.providers.authentication import ProviderRequestPolicy, request_authentication
-from ouro.providers.connection_check import check_connection_events
 from ouro.providers.http_provider import HTTPConnection, HTTPModelProvider
 from ouro.providers.http_transport import ProviderHTTPTransport
 from ouro.providers.openai_responses.codec import responses_input, responses_tools
 from ouro.providers.openai_responses.errors import OpenAIResponsesError
 from ouro.providers.openai_responses.stream import responses_events
 from ouro.providers.reasoning import ReasoningPayloadEncoder
-from ouro.providers.request_context import model_request_context
 from ouro.serialization.messages import ModelMessage
-from ouro.serialization.provider import ModelMetadata, ProviderCheckResult, ProviderStreamEvent
+from ouro.serialization.provider import ModelMetadata, ProviderStreamEvent
 
 
 class OpenAIResponsesProvider(HTTPModelProvider):
@@ -45,11 +42,15 @@ class OpenAIResponsesProvider(HTTPModelProvider):
         system_prompt_message_role: SystemPromptMessageRole | None = None,
         reasoning_encoder: ReasoningPayloadEncoder | None = None,
     ) -> None:
-        self.authenticator = self._request_authenticator(api_key, authenticator)
-        self.request_policy = request_policy or ProviderRequestPolicy()
-        super().__init__(connection, transport)
-        self.request_options = deepcopy(dict(request_options or {}))
-        self.reasoning_encoder = reasoning_encoder or ReasoningPayloadEncoder(None)
+        super().__init__(
+            connection,
+            transport,
+            api_key=api_key,
+            authenticator=authenticator,
+            request_policy=request_policy,
+            request_options=request_options,
+            reasoning_encoder=reasoning_encoder,
+        )
         self.system_prompt_message_role = system_prompt_message_role
 
     async def _stream_once(
@@ -134,11 +135,10 @@ class OpenAIResponsesProvider(HTTPModelProvider):
             self.request_options,
             supports_structured_output=model.supports_structured_output,
         )
+        if self.reasoning_encoder.profile is not None:
+            validate_responses_reasoning_profile(self.reasoning_encoder.profile)
         if tools and not model.supports_tools:
             raise ValueError("endpoint does not support tools")
-        profile = self.reasoning_encoder.profile
-        if profile is not None:
-            validate_responses_reasoning_profile(profile)
         payload = deepcopy(self.request_options)
         self.reasoning_encoder.apply(payload, model)
         payload.update(
@@ -157,17 +157,3 @@ class OpenAIResponsesProvider(HTTPModelProvider):
         if tools:
             payload["tools"] = responses_tools(tools)
         return payload
-
-    async def check_connection(
-        self, model: ModelMetadata, *, request_context: ProviderRequestContext | None = None
-    ) -> ProviderCheckResult:
-        request_context = model_request_context(model, request_context, purpose="connection_check")
-        return await check_connection_events(
-            self.stream(
-                model=model,
-                messages=[ModelMessage.text(role="user", text="Reply OK.")],
-                request_context=request_context,
-            ),
-            provider_id=self.provider_id,
-            model=model,
-        )

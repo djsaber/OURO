@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import math
+import threading
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
@@ -9,7 +10,6 @@ from dataclasses import field as dataclass_field
 from pathlib import Path
 from typing import Literal
 
-from ouro.kernel.cancellation import AbortSignal
 from ouro.local.processes import close_process_transports, start_process
 
 
@@ -82,7 +82,8 @@ async def run_process(
     timeout_seconds: float = 30,
     max_output_chars: int = DEFAULT_PROCESS_OUTPUT_LIMIT,
     poll_interval: float = 0.05,
-    signal: AbortSignal | None = None,
+    cancel_event: threading.Event | None = None,
+    abort_reason: str = "Process aborted",
     shell: bool = False,
     on_output: Callable[[Literal["stdout", "stderr"], bytes], Awaitable[None]] | None = None,
 ) -> ProcessResult:
@@ -91,8 +92,8 @@ async def run_process(
         raise ValueError("process arguments must be nonempty; shell execution takes one command")
     if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
         raise ValueError("process timeout must be finite and positive")
-    if signal is not None and signal.is_aborted():
-        raise ProcessAborted(signal.reason)
+    if cancel_event is not None and cancel_event.is_set():
+        raise ProcessAborted(abort_reason)
     owner = await start_process(
         *arguments,
         shell=shell,
@@ -108,7 +109,8 @@ async def run_process(
             timeout_seconds=timeout_seconds,
             max_output_chars=max_output_chars,
             poll_interval=poll_interval,
-            signal=signal,
+            cancel_event=cancel_event,
+            abort_reason=abort_reason,
             on_output=on_output,
             terminate=owner.terminate,
         )
@@ -122,7 +124,8 @@ async def _collect_process(
     timeout_seconds: float,
     max_output_chars: int,
     poll_interval: float,
-    signal: AbortSignal | None,
+    cancel_event: threading.Event | None,
+    abort_reason: str,
     terminate: Callable[[], Awaitable[None]],
     on_output: Callable[[Literal["stdout", "stderr"], bytes], Awaitable[None]] | None = None,
 ) -> ProcessResult:
@@ -146,7 +149,7 @@ async def _collect_process(
             if process.returncode is not None and not parent_exited:
                 parent_exited = True
                 await terminate()
-            if signal is not None and signal.is_aborted():
+            if cancel_event is not None and cancel_event.is_set():
                 await terminate()
                 aborted = True
                 break
@@ -165,7 +168,7 @@ async def _collect_process(
         else:
             await asyncio.gather(*tasks)
         if aborted:
-            raise ProcessAborted(signal.reason if signal is not None else "Process aborted")
+            raise ProcessAborted(abort_reason)
         stdout, stderr = output.render()
         return ProcessResult(
             stdout=stdout,

@@ -22,11 +22,11 @@ Inspect each endpoint's declared image, audio, video, and reasoning controls. Th
 
 ## Local template catalog
 
-OURO keeps a local catalog at `config/provider-templates.json` in each home. Shipped definitions live in `ouro/config/provider_templates/`. Catalog edits affect future creation. They do not verify remote access. An existing provider retains its settings until edited or reset.
+Shipped provider definitions live in `ouro/config/provider_templates/` and remain the authoritative default catalog. Each home may optionally keep sparse user overrides or custom templates in `config/provider-templates.json`. Reading the catalog never creates or mutates that file. Template edits affect future creation. They do not verify remote access. An existing provider retains its settings until edited or reset.
 
 ### File format
 
-The catalog maps `template_id` to a template. The following abbreviated example illustrates the file layout. Its endpoint list and fingerprint are illustrative.
+The catalog maps `template_id` to either a complete template or an availability toggle. The example below abbreviates the OpenAI definition.
 
 ```json
 {
@@ -46,44 +46,22 @@ The catalog maps `template_id` to a template. The following abbreviated example 
           "display_name": "GPT-6.2 Sol",
           "model_id": "gpt-6.2-sol"
         }
-      ],
-      "meta": {
-        "origin": "inline",
-        "baseline_fingerprint": "sha256:…",
-        "deprecated": false,
-        "enabled": true
-      }
+      ]
+    },
+    "cohere": {
+      "enabled": false
     }
   }
 }
 ```
 
-The metadata has four fields.
+### Sparse overlay rules
 
-- `origin` identifies a shipped (`inline`) or user-defined (`custom`) entry.
-- `baseline_fingerprint` records the normalized shipped content against which upstream updates and local changes are detected.
-- `deprecated` marks a shipped entry withdrawn from the installed catalog.
-- `enabled` is a user preference. A disabled entry stays on disk but is unavailable for creation.
-
-Custom entries have no shipped baseline. The fingerprint excludes template metadata. Normalization treats equivalent representations consistently. Unknown or changed business fields are handled conservatively to preserve local edits.
-
-### Initialization and validation
-
-The first load materializes the shipped definitions and their content fingerprints. New entries start enabled. The reader checks the root structure, template identity, connection, endpoint collection, and default endpoint. A bad entry produces a diagnostic without discarding valid neighbors.
-
-Invalid JSON or inaccessible storage causes a diagnostic and an in-memory fallback to the installed definitions. Repair the file at its original path. The loader does not replace an unreadable file with defaults.
-
-### Content updates
-
-Loading the catalog compares entries independently by content fingerprint.
-
-- A missing shipped entry is added. Deleting a shipped template by hand therefore does not suppress it. Disable it instead.
-- Missing baseline metadata leaves the entry unchanged. Matching shipped fingerprints require no update.
-- When the shipped definition changes, an unchanged local entry receives the new definition and updated baseline fingerprint. Its enabled flag survives.
-- A locally edited entry keeps all its business fields and retains its baseline fingerprint, while emitting a notice that the shipped catalog was updated.
-- A withdrawn shipped entry remains on disk with its deprecation flag. Reintroduction clears the flag. A new shipped ID that conflicts with a custom entry leaves the custom version in place and issues a warning.
-
-Updates apply to whole entries. A failed write leaves the prior baseline available for retry. Removing a custom entry deletes it permanently.
+- Absent file: reading the catalog serves the shipped inline definitions directly without creating or locking `provider-templates.json`.
+- Toggle-only override (`{"enabled": false}` or `{"enabled": true}` on a shipped template ID): changes availability while continuing to inherit the latest shipped definition from code.
+- Full user entry (a new custom template ID or a full definition under a shipped template ID): validated as a `ProviderTemplate` (with optional boolean `enabled`, defaulting to `true`). When overriding a shipped ID, the user definition wins and a diagnostic notice is emitted.
+- Validation and recovery: a malformed entry is skipped with a diagnostic without discarding valid neighbors; invalid JSON or an invalid root leaves the file untouched and falls back to the shipped catalog with a notice.
+- Restoring defaults: `ouro provider restore-template <id>` removes the override entry for a shipped template and deletes `provider-templates.json` when no overrides remain.
 
 ## Provider instances
 

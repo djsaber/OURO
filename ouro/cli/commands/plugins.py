@@ -9,9 +9,10 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from ouro.cli.io import print_json, report_error
+from ouro.cli.arguments import add_command_options
+from ouro.cli.io import print_json
 from ouro.kernel.errors import OuroError
-from ouro.local import resolve_home
+from ouro.local import is_managed_data_path, resolve_home
 from ouro.local.permissions import reject_link, restrict_to_user
 
 
@@ -23,22 +24,22 @@ def add_plugin_parser(subparsers: argparse._SubParsersAction) -> None:
     scaffold.add_argument("destination")
     scaffold.add_argument("--plugin-id", required=True)
     scaffold.add_argument("--name", required=True)
-    _add_plugin_output(scaffold)
+    add_command_options(scaffold)
 
     validate = commands.add_parser("validate", help="Validate a plugin package without installing")
     validate.add_argument("source")
     _add_plugin_source_args(validate)
-    _add_plugin_output(validate)
+    add_command_options(validate)
 
     report = commands.add_parser("import-report", help="Inspect portable community resources")
     report.add_argument("source")
-    _add_plugin_output(report)
+    add_command_options(report)
 
     list_parser = commands.add_parser("list", help="List installed plugins")
-    _add_plugin_output(list_parser)
+    add_command_options(list_parser)
     show = commands.add_parser("show", help="Show plugin provenance and state")
     show.add_argument("plugin_id")
-    _add_plugin_output(show)
+    add_command_options(show)
 
     configuration = commands.add_parser(
         "configuration", help="Inspect a plugin configuration contract"
@@ -49,16 +50,16 @@ def add_plugin_parser(subparsers: argparse._SubParsersAction) -> None:
         dest="export_path",
         help="Export a complete JSON editing draft, including saved keys",
     )
-    _add_plugin_output(configuration)
+    add_command_options(configuration)
 
     list_commands = commands.add_parser("commands", help="List active plugin commands")
-    _add_plugin_output(list_commands)
+    add_command_options(list_commands)
     run_command = commands.add_parser("run-command", help="Run an active plugin command")
     run_command.add_argument("command_id")
     run_command.add_argument("argument", nargs="?", default="")
     run_command.add_argument("--session", dest="session_id")
     run_command.add_argument("--workspace")
-    _add_plugin_output(run_command)
+    add_command_options(run_command)
 
     install = commands.add_parser("install", help="Install a Python plugin package")
     install.add_argument("source")
@@ -80,14 +81,13 @@ def add_plugin_parser(subparsers: argparse._SubParsersAction) -> None:
     for name in ("enable", "disable", "restart", "check"):
         command = commands.add_parser(name, help=f"{name.title()} a plugin")
         command.add_argument("plugin_id")
-        _add_plugin_output(command)
+        add_command_options(command)
 
     update = commands.add_parser("update", help="Update the installed package")
     update.add_argument("plugin_id")
     update.add_argument("source")
     _add_plugin_source_args(update)
-    _add_plugin_request_id(update)
-    _add_plugin_output(update)
+    add_command_options(update)
 
     reload_parser = commands.add_parser(
         "reload",
@@ -96,29 +96,27 @@ def add_plugin_parser(subparsers: argparse._SubParsersAction) -> None:
     reload_parser.add_argument("plugin_id")
     reload_parser.add_argument("source")
     _add_plugin_source_args(reload_parser)
-    _add_plugin_request_id(reload_parser)
-    _add_plugin_output(reload_parser)
+    add_command_options(reload_parser)
 
     remove = commands.add_parser("remove", help="Remove an install while retaining data")
     remove.add_argument("plugin_id")
     remove.add_argument("--purge-data", action="store_true")
-    _add_plugin_request_id(remove)
-    _add_plugin_output(remove)
+    add_command_options(remove)
 
     purge = commands.add_parser(
         "purge-data", help="Delete a disabled or uninstalled plugin's private data"
     )
     purge.add_argument("plugin_id")
-    _add_plugin_output(purge)
+    add_command_options(purge)
 
     maintain = commands.add_parser("maintain", help="Run a command on disabled private plugin data")
     maintain.add_argument("plugin_id")
     maintain.add_argument("--timeout", type=float, default=300, help="Command timeout in seconds")
-    _add_plugin_output(maintain)
+    add_command_options(maintain)
     maintain.add_argument("--execute", nargs=argparse.REMAINDER, required=True, help="Command argv")
 
     gc = commands.add_parser("gc", help="Remove unreferenced plugin cache entries")
-    _add_plugin_output(gc)
+    add_command_options(gc)
 
 
 def _add_plugin_source_args(parser: argparse.ArgumentParser) -> None:
@@ -128,43 +126,51 @@ def _add_plugin_source_args(parser: argparse.ArgumentParser) -> None:
 
 def _add_plugin_mutation_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--preview", action="store_true")
-    _add_plugin_request_id(parser)
-    _add_plugin_output(parser)
+    add_command_options(parser)
 
 
-def _add_plugin_request_id(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument(
-        "--request-id",
-        help="Audit correlation id; it does not deduplicate repeated requests",
-    )
+_PLUGIN_RECORD_COMMANDS = frozenset(
+    {"show", "check", "enable", "disable", "restart", "install", "update", "reload"}
+)
 
 
-def _add_plugin_output(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--home", metavar="HOME", help="Override OURO_HOME")
-    parser.add_argument("--json", action="store_true")
+def _plugin_envelope(command: str, raw: Any, *, preview: bool = False) -> dict[str, Any]:
+    if command == "list":
+        return {"status": "ok", "plugins": raw}
+    if command == "commands":
+        return {"status": "ok", "commands": raw}
+    if command == "configuration":
+        return {"status": "ok", "configuration": raw}
+    if command in _PLUGIN_RECORD_COMMANDS and not preview:
+        status = "failed" if raw.get("status") == "failed" else "ok"
+        return {"status": status, "plugin": raw}
+    if command == "configure":
+        if "valid" in raw:
+            return {"status": "ok" if raw["valid"] else "failed", **raw}
+        status = "failed" if raw.get("plugin_status") == "failed" else "ok"
+        return {"status": status, **raw}
+    if command == "install" and preview:
+        return {"status": "ok" if raw.get("valid", True) else "failed", **raw}
+    if command == "maintain":
+        return dict(raw)
+    return {"status": "ok", **raw}
 
 
 def run_plugin_command(args: Namespace) -> int:
-    try:
-        result = asyncio.run(_execute(args))
-        if args.json:
-            print_json(result)
-        elif isinstance(result, list):
-            for row in result:
-                print(
-                    "\t".join(str(row[k]) for k in ("name", "status", "description") if row.get(k))
-                )
-        else:
-            print_json(result, indent=2)
-        return int(
-            isinstance(result, dict)
-            and (
-                (args.plugin_command != "validate" and result.get("valid") is False)
-                or result.get("status") == "failed"
-            )
-        )
-    except (ValueError, KeyError, RuntimeError, OSError, OuroError) as exc:
-        return report_error(exc, json_mode=args.json)
+    raw = asyncio.run(_execute(args))
+    envelope = _plugin_envelope(
+        args.plugin_command,
+        raw,
+        preview=bool(getattr(args, "preview", False)),
+    )
+    if args.json:
+        print_json(envelope)
+    elif isinstance(raw, list):
+        for row in raw:
+            print("\t".join(str(row[k]) for k in ("name", "status", "description") if row.get(k)))
+    else:
+        print_json(raw, indent=2)
+    return 0 if envelope["status"] == "ok" else 1
 
 
 async def _execute(args: Namespace) -> Any:
@@ -296,7 +302,9 @@ async def _configuration(args: Namespace, home: Path) -> dict[str, Any]:
     candidate = draft or view.candidate()
     if command == "configuration":
         if args.export_path:
-            path = Path(args.export_path)
+            path = Path(args.export_path).expanduser()
+            if is_managed_data_path(home, path):
+                raise OuroError("export destination must be outside OURO's managed data paths")
             reject_link(path)
             path.touch(mode=0o600, exist_ok=True)
             restrict_to_user(path)
@@ -327,7 +335,7 @@ async def _configuration(args: Namespace, home: Path) -> dict[str, Any]:
         )
     return {
         "plugin_id": args.plugin_id,
-        "status": saved["status"],
+        "plugin_status": saved["status"],
         "changed": saved["changed"],
         "outcome": ("published" if saved["enabled"] else "saved")
         if saved["changed"]

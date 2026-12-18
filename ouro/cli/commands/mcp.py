@@ -8,8 +8,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
-from ouro.cli.arguments import add_command_options
-from ouro.cli.io import print_json, report_error, reports_ouro_errors
+from ouro.cli.arguments import add_command_options, add_home_option
+from ouro.cli.io import print_json, report_error
 from ouro.kernel.errors import OuroError
 from ouro.kernel.redaction import redact_text
 from ouro.local import resolve_home
@@ -31,7 +31,7 @@ def add_mcp_parser(subparsers: argparse._SubParsersAction) -> None:
 
     set_parser = mcp_subparsers.add_parser("set", help="Create or update an MCP server")
     set_parser.add_argument("server_name", help="MCP display name (exact match)")
-    set_parser.add_argument("--home", metavar="HOME", help="Override OURO_HOME")
+    add_home_option(set_parser)
     set_parser.add_argument("--name", help="New display name")
     set_parser.add_argument("--transport", choices=("stdio", "http", "sse"))
     set_parser.add_argument(
@@ -214,7 +214,6 @@ def _edit(home: Path, name: str, update: MCPServerConfigUpdate | None) -> dict[s
     return asyncio.run(live())
 
 
-@reports_ouro_errors
 def list_mcp_configs(
     *,
     home: str | Path | None = None,
@@ -243,7 +242,6 @@ def list_mcp_configs(
     return 0
 
 
-@reports_ouro_errors
 def show_mcp_config(
     server_name: str,
     *,
@@ -277,7 +275,6 @@ def show_mcp_config(
     return 0
 
 
-@reports_ouro_errors
 def set_mcp_config(
     server_name: str,
     update: MCPServerConfigUpdate,
@@ -296,7 +293,6 @@ def set_mcp_config(
     return 0
 
 
-@reports_ouro_errors
 def remove_mcp_config(
     server_name: str,
     *,

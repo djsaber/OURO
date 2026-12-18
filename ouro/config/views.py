@@ -2,8 +2,9 @@ from __future__ import annotations
 
 from typing import Any, Literal, Required
 
-from pydantic import ConfigDict, Field, computed_field
+from pydantic import Field, computed_field
 
+from ouro.config.compaction import CompactionModelConfig
 from ouro.config.endpoints import SystemPromptMessageRole
 from ouro.config.prompts import PromptConfig
 from ouro.config.provider_models import (
@@ -19,7 +20,7 @@ from ouro.kernel.permissions import PermissionMode
 from ouro.kernel.reasoning import ReasoningRequest
 from ouro.kernel.request_context import ProviderRetryPolicy
 from ouro.kernel.skill import SkillPackageId
-from ouro.kernel.tool import ToolEffect, ToolExecutionMode
+from ouro.kernel.tool import ToolExecutionMode
 from ouro.serialization import ApplicationDTO, Diagnostic
 
 ConfigurationSection = Literal[
@@ -171,7 +172,6 @@ class ProviderTemplateView(ApplicationDTO):
     endpoints: list[ProviderEndpointView] = Field(default_factory=list)
     documentation_url: str
     verified_on: str
-    deprecated: bool = False
 
     @property
     def endpoint_count(self) -> int:
@@ -227,29 +227,12 @@ class AgentRuntimeConfigView(ApplicationDTO):
     change: ConfigurationChange | None = None
 
 
-class CompactionModelConfigView(ApplicationDTO):
-    provider_id: str | None = None
-    endpoint_id: str | None = None
-    use_default_model: bool = False
-    temperature: float | None = None
-    max_output_tokens: int | None = None
-    reasoning: ReasoningRequest | None = None
-
-    @property
-    def has_dedicated_endpoint(self) -> bool:
-        return self.provider_id is not None and self.endpoint_id is not None
-
-    @property
-    def has_configured_route(self) -> bool:
-        return self.use_default_model or self.has_dedicated_endpoint
-
-
 class CompactionConfigView(ApplicationDTO):
     config_path: str
     strategy_id: str
     fallback_strategy_id: str | None = None
     policy: dict[str, Any] = Field(default_factory=dict)
-    model: CompactionModelConfigView
+    model: CompactionModelConfig
     change: ConfigurationChange | None = None
 
 
@@ -292,32 +275,6 @@ class MCPServerConfigView(ApplicationDTO):
     tool_effect_overrides: dict[str, Literal["read_only", "state_changing", "unknown"]] = Field(
         default_factory=dict
     )
-
-
-class MCPServerConfigInput(ApplicationDTO):
-    """Host-neutral partial command for one canonical MCP server configuration."""
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    name: str | None = None
-    transport: MCPTransportInput | None = None
-    command: str | None = None
-    args: list[str] | None = None
-    env: dict[str, str] | None = None
-    inherit_env: list[str] | None = None
-    cwd: str | None = None
-    url: str | None = None
-    headers: dict[str, str] | None = None
-    credential_refs: dict[str, str] | None = None
-    enabled: bool | None = None
-    auto_start: bool | None = None
-    auto_reconnect: bool | None = None
-    max_reconnect_attempts: int | None = None
-    reconnect_backoff_seconds: float | None = None
-    timeout_seconds: float | None = None
-    health_check_interval_seconds: float | None = None
-    permission_mode: PermissionMode | None = None
-    tool_effect_overrides: dict[str, ToolEffect] | None = None
 
 
 class MCPConfigCatalogView(ApplicationDTO):

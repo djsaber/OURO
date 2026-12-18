@@ -15,7 +15,7 @@ from ouro.tools.builtin.search.glob import (
     _native_glob,
 )
 from ouro.tools.builtin.search.grep import GREP_DESCRIPTION, _grep, _GrepArguments
-from ouro.tools.builtin.search.ripgrep import _execute_ripgrep, _RipgrepArguments
+from ouro.tools.builtin.search.ripgrep import _execute_ripgrep
 
 
 def detect_ripgrep(
@@ -63,8 +63,11 @@ def builtin_glob_tool(executable: str | None) -> Tool:
 
 
 def builtin_grep_tool(executable: str | None) -> Tool:
-    if executable is not None:
-        return builtin_ripgrep_tool(executable)
+    async def execute(invocation: ToolInvocation, context: ToolExecutionContext) -> ToolResult:
+        arguments = _GrepArguments.model_validate(invocation.arguments)
+        assert executable is not None
+        return await _execute_ripgrep(executable, arguments, invocation, context)
+
     return Tool(
         definition=ToolDefinition(
             name="Grep",
@@ -91,40 +94,5 @@ def builtin_grep_tool(executable: str | None) -> Tool:
             effect="read_only",
             batch_behavior="parallel",
         ),
-        handler=_grep,
-    )
-
-
-def builtin_ripgrep_tool(executable: str) -> Tool:
-    async def execute(invocation: ToolInvocation, context: ToolExecutionContext) -> ToolResult:
-        arguments = _RipgrepArguments.model_validate(invocation.arguments)
-        return await _execute_ripgrep(executable, arguments, invocation, context)
-
-    return Tool(
-        definition=ToolDefinition(
-            name="Grep",
-            description=(
-                "Search file contents with ripgrep's binary detection. Includes hidden files. "
-                "Skips .env, .env.* "
-                "and files over 32 MiB. Directory searches skip symlinks and VCS metadata. "
-                "Narrow truncated searches."
-            ),
-            parameters_schema=tool_parameters(_RipgrepArguments),
-            result_schema=result_schema(
-                kind="string",
-                backend={"const": "ripgrep"},
-                mode="string",
-                stdout="string",
-                stderr="string",
-                returncode={"type": ["integer", "null"]},
-                stdout_truncated="boolean",
-                stderr_truncated="boolean",
-                timed_out="boolean",
-            ),
-            permission_mode="auto",
-            effect="read_only",
-            batch_behavior="parallel",
-            metadata={"grep_backend": "ripgrep"},
-        ),
-        handler=execute,
+        handler=execute if executable is not None else _grep,
     )

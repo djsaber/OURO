@@ -2,7 +2,7 @@
 
 `ProviderUsage` carries the token counts, optional cost in micro-USD and billing mode reported for a request. Total tokens equal input plus output. Cache reads and writes provide a breakdown. Context estimates do not enter the ledger.
 
-`StreamChunk.usage_entry` builds a `UsageEntry` from the report and the request identity. The `agent` and `compaction` purposes require a session, run and root session. The `plugin` purpose requires an owner and excludes a run ID. The billing mode is `unknown`, `usage_based` or `subscription`.
+`ProviderUsage.for_session` and `ProviderUsage.for_plugin` build a `UsageEntry` from the report and the request identity. The `agent` and `compaction` purposes require a session, run and root session. The `plugin` purpose requires an owner and excludes a run ID. The billing mode is `unknown`, `usage_based` or `subscription`.
 
 ## Storage and consistency
 

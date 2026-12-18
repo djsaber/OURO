@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Literal
+from typing import Literal
 
 from ouro.config.file import JsonConfigFile
 from ouro.config.sections import optional_section, update_options
@@ -40,7 +40,3 @@ class QueuedInputConfigManager:
             QueuedInputConfig,
             consumption_mode=consumption_mode,
         )
-
-
-def queued_input_config_to_public_dict(config: QueuedInputConfig) -> dict[str, Any]:
-    return config.model_dump(mode="json")

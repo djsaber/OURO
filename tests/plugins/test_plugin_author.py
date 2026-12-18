@@ -34,10 +34,11 @@ def test_author_survives_installation_and_queries(tmp_path, capsys, authors, nam
     for options in (["show", "example"], ["list"]):
         assert main(["plugin", *options, "--home", str(home), "--json"]) == 0
         result = json.loads(capsys.readouterr().out)
+        assert result["status"] == "ok"
         row = (
-            next(r for r in result if r["name"] == "example")
-            if isinstance(result, list)
-            else result
+            next(r for r in result["plugins"] if r["name"] == "example")
+            if "plugins" in result
+            else result["plugin"]
         )
         assert row["authors"] == names
 

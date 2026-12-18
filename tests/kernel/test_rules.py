@@ -15,7 +15,7 @@ from ouro.kernel.driver import (
 )
 from ouro.kernel.errors import ConflictError
 from ouro.kernel.message import MessageRecord, context_frames
-from ouro.kernel.run import RunBudget, RunRecord
+from ouro.kernel.run import TOOL_EXECUTION_FAILED, RunBudget, RunCheckpoint, RunRecord
 from ouro.kernel.schedule import TaskSchedule, next_occurrence
 from ouro.kernel.session import ActiveMode, ModeMutation, SessionMeta, SessionModeState
 from ouro.kernel.tool import CallStatus, ToolCallRecord, primary_tool_wait
@@ -177,3 +177,51 @@ def test_budget_intersection_and_decision_at_next_model_boundary():
         ("elapsed_seconds", 3, "elapsed_time"),
     ]:
         assert effective.exceeded_reason(**(base | {field: value})) == reason
+
+
+def test_run_checkpoint_transitions_and_lossless_round_trip():
+    raw = {
+        "phase": "model_tools",
+        "rounds": 2,
+        "model_route": "openai/gpt",
+        "provider_id": "openai",
+        "endpoint_id": "gpt",
+        "model_id": "gpt-5",
+        "request_id": "req_1",
+        "message_id": "msg_1",
+        "producer": "model",
+        "driver": "turn",
+        "next_index": 0,
+        "submission": {"id": "msg_1", "turn_id": "req_1", "bindings": {}},
+        "settling_batch_id": "batch_1",
+        "error_code": TOOL_EXECUTION_FAILED,
+        "tool_count": 3,
+        "custom_fact": "kept",
+        "media_elided_through_seq": None,
+    }
+    checkpoint = RunCheckpoint(raw)
+    assert checkpoint.to_dict() == raw
+    assert checkpoint.has_active_tools and checkpoint.rounds == 2
+
+    started = checkpoint.begin_request(
+        {"provider_id": "anthropic", "endpoint_id": "sonnet", "model_id": "claude"},
+        rounds=3,
+        request_id="req_2",
+        mode_activations=["mode_1"],
+        media_elided_through_seq=4,
+    )
+    assert started.phase == "request"
+    assert started.rounds == 3
+    saved = started.to_dict()
+    assert saved["tool_count"] == 3
+    assert (
+        not {"submission", "settling_batch_id", "producer", "driver", "error_code"} & saved.keys()
+    )
+    assert saved["custom_fact"] == "kept"
+    assert started.begin_tools(None).to_dict()["driver"] is None
+    assert checkpoint.to_dict() == raw
+
+    resumed = started.with_error_code("rate_limit").resume_interrupted("default")
+    assert resumed.phase == "ready"
+    assert resumed.error_code is None
+    assert started.resume_interrupted("plugin_driver").phase == "request"

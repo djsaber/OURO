@@ -5,7 +5,7 @@ import os
 import signal
 import sys
 import tokenize
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from datetime import datetime
 from importlib import import_module
@@ -81,7 +81,7 @@ async def finish_operation(
 async def managed_session(
     submitted_at: datetime,
     on_open: Callable[[Any], Awaitable[None]] | None = None,
-) -> AsyncIterator[tuple[Any, Any, Callable[[Awaitable[Any]], Awaitable[Any]]]]:
+) -> AsyncGenerator[tuple[Any, Any, Callable[[Awaitable[Any]], Awaitable[Any]]]]:
     monty = import_module("pydantic_monty")
     psutil = import_module("psutil")
     stack = AsyncExitStack()

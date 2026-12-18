@@ -2,16 +2,16 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from collections.abc import Callable
 from typing import TYPE_CHECKING, TypedDict
 
-from ouro.cli.commands.provider_parser import ENDPOINT_CAPABILITY_FLAGS
 from ouro.kernel.errors import ConfigError
 from ouro.kernel.reasoning import ReasoningRequest
-from ouro.mcp import MCPServerConfigUpdate
 
 if TYPE_CHECKING:
     from ouro.cli.commands.usage import UsageFilterArgs
     from ouro.config.provider_models import ProviderRuntimeOptions
+    from ouro.mcp import MCPServerConfigUpdate
 
 
 class _OutputOptions(TypedDict):
@@ -23,47 +23,58 @@ def _output_options(args: argparse.Namespace) -> _OutputOptions:
     return {"home": args.home, "json_mode": args.json}
 
 
+def _agent_command(args: argparse.Namespace) -> int:
+    from ouro.cli.commands.agents import run_agent_command
+
+    return asyncio.run(run_agent_command(args))
+
+
+def _plugin_command(args: argparse.Namespace) -> int:
+    from ouro.cli.commands.plugins import run_plugin_command
+
+    return run_plugin_command(args)
+
+
+def _skill_command(args: argparse.Namespace) -> int:
+    from ouro.cli.commands.skills import run_skill_command
+
+    return run_skill_command(args)
+
+
+def _data_command(args: argparse.Namespace) -> int:
+    from ouro.cli.commands.data import run_data_command
+
+    return run_data_command(args)
+
+
 def dispatch(args: argparse.Namespace) -> int:
-    if args.command == "run":
-        return _run_command(args)
-    if args.command == "agent":
-        from ouro.cli.commands.agents import run_agent_command
-
-        return asyncio.run(run_agent_command(args))
-    if args.command == "session":
-        return _session_command(args)
-    if args.command == "resource":
-        return _resource_command(args)
-    if args.command in {"approve", "reject", "abort"}:
-        return _approval_command(args)
-    if args.command == "config":
-        return _config_command(args)
-    if args.command == "provider":
-        return _provider_command(args)
-    if args.command == "mcp":
-        return _mcp_command(args)
-    if args.command == "plugin":
-        from ouro.cli.commands.plugins import run_plugin_command
-
-        return run_plugin_command(args)
-    if args.command == "skills":
-        from ouro.cli.commands.skills import run_skill_command
-
-        return run_skill_command(args)
-    if args.command == "usage":
-        return _usage_command(args)
-    if args.command == "data":
-        from ouro.cli.commands.data import run_data_command
-
-        return run_data_command(args)
-    raise AssertionError(f"unknown command: {args.command}")
+    handlers: dict[str, Callable[[argparse.Namespace], int]] = {
+        "run": _run_command,
+        "agent": _agent_command,
+        "session": _session_command,
+        "resource": _resource_command,
+        "approve": _approval_command,
+        "reject": _approval_command,
+        "abort": _approval_command,
+        "config": _config_command,
+        "provider": _provider_command,
+        "mcp": _mcp_command,
+        "plugin": _plugin_command,
+        "skills": _skill_command,
+        "usage": _usage_command,
+        "data": _data_command,
+    }
+    handler = handlers.get(args.command)
+    if handler is None:
+        raise AssertionError(f"unknown command: {args.command}")
+    return handler(args)
 
 
 def _run_command(args: argparse.Namespace) -> int:
     from ouro.cli.commands.run import run_prompt
 
     prompt = " ".join(args.prompt)
-    home = args.run_home or args.home
+    home = args.home
     provider_options = _provider_options(args)
     system_prompt = (
         args.run_system_prompt if args.run_system_prompt is not None else args.system_prompt
@@ -107,8 +118,8 @@ def _session_command(args: argparse.Namespace) -> int:
     if command == "summary":
         return commands.show_session_summaries(args.session_id, **common)
     if command == "context":
-        return asyncio.run(
-            commands.show_session_context(args.session_id, include_content=args.content, **common)
+        return commands.show_session_context(
+            args.session_id, include_content=args.content, **common
         )
     if command == "rename":
         return commands.rename_session(args.session_id, args.title, **common)
@@ -316,6 +327,8 @@ def _mcp_command(args: argparse.Namespace) -> int:
 
 
 def _mcp_config_update(args: argparse.Namespace) -> MCPServerConfigUpdate:
+    from ouro.mcp import MCPServerConfigUpdate
+
     values: dict[str, object] = {}
     for argument, field in (
         ("name", "name"),
@@ -365,6 +378,8 @@ def _provider_endpoint_command(args: argparse.Namespace) -> int:
     if args.endpoint_command == "show":
         return commands.show_provider_endpoint(args.provider_id, args.endpoint_id, **common)
     if args.endpoint_command in {"add", "update"}:
+        from ouro.cli.commands.provider_parser import ENDPOINT_CAPABILITY_FLAGS
+
         fields = (
             "display_name",
             "base_url",
@@ -469,6 +484,7 @@ def _usage_filters(args: argparse.Namespace) -> UsageFilterArgs:
 
 
 def _provider_options(args: argparse.Namespace) -> ProviderRuntimeOptions:
+    from ouro.cli.commands.provider_parser import ENDPOINT_CAPABILITY_FLAGS
     from ouro.config.provider_models import ProviderRuntimeOptions
 
     fields = (

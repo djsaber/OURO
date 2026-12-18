@@ -14,9 +14,9 @@ from ouro.kernel.message import MessageRecord
 from ouro.kernel.model_completion import model_completion_failure
 from ouro.kernel.ports.provider import model_identity
 from ouro.kernel.ports.storage import SessionLedgerPort, SessionQueryPort
-from ouro.kernel.run import TOOL_EXECUTION_FAILED, RunRecord
+from ouro.kernel.run import TOOL_EXECUTION_FAILED, RunCheckpoint, RunRecord
 from ouro.kernel.session import ModeMutation, QueuedInput, select_input_batch
-from ouro.kernel.submission import Submission, clear_submission
+from ouro.kernel.submission import Submission
 from ouro.kernel.tool import ToolBatchView, ToolCallRecord, ToolOutcomeRecord, parse_tool_arguments
 from ouro.kernel.values import Json, JsonObject, now
 
@@ -74,7 +74,7 @@ class TurnPipeline:
             self.ledger.commit_turn_step(attempt.session_id, attempt.run, messages=messages)
             attempt.activity.set_state({"last_message_id": messages[-1].message_id})
             session = self.query.get_session(attempt.session_id)
-        route = (attempt.run.checkpoint or {}).get("model_route")
+        route = attempt.run.checkpoint_state.model_route
         if isinstance(route, str):
             session = replace(session, meta=replace(session.meta, model_route=route))
         directory = (
@@ -105,17 +105,16 @@ class TurnPipeline:
         continuation = None
         done = False
         attempt.rounds += 1
-        attempt.run = replace(
-            attempt.run,
-            checkpoint=attempt.next_checkpoint()
-            | {
-                **selected,
-                "phase": "request",
-                "mode_activations": header.context["mode_activations"],
-                "rounds": attempt.rounds,
-                "request_id": header.request_id,
-                "media_elided_through_seq": header.context["media_elided_through_seq"],
-            },
+        attempt.run = attempt.run.with_checkpoint(
+            attempt.run.checkpoint_state.begin_request(
+                selected,
+                rounds=attempt.rounds,
+                request_id=header.request_id,
+                mode_activations=header.context["mode_activations"],
+                media_elided_through_seq=cast(
+                    int | None, header.context["media_elided_through_seq"]
+                ),
+            )
         )
         self.ledger.commit_turn_step(session_id, attempt.run, messages=(), request_header=header)
         calls: tuple[ToolCallRecord, ...] = ()
@@ -145,22 +144,30 @@ class TurnPipeline:
                     elif chunk.kind == "continuation":
                         continuation = chunk.detail
                     elif chunk.kind == "error":
-                        if (code := detail.get("error_code")) and code != TOOL_EXECUTION_FAILED:
-                            attempt.run = replace(
-                                attempt.run,
-                                checkpoint=(attempt.run.checkpoint or {}) | {"error_code": code},
+                        if (
+                            isinstance(code := detail.get("error_code"), str)
+                            and code
+                            and code != TOOL_EXECUTION_FAILED
+                        ):
+                            attempt.run = attempt.run.with_checkpoint(
+                                attempt.run.checkpoint_state.with_error_code(code)
                             )
                         raise RuntimeError(chunk.text or "provider stream failed")
                     elif chunk.kind == "done":
                         resolved = model_identity(selected, detail)
                         response_meta.update(resolved)
-                        attempt.run = replace(
-                            attempt.run,
-                            checkpoint=(attempt.run.checkpoint or {}) | resolved,
+                        attempt.run = attempt.run.with_checkpoint(
+                            attempt.run.checkpoint_state.with_model_identity(resolved)
                         )
                         header = replace(
                             header,
-                            usage=chunk.usage_entry(header, meta, attempt.run, "agent", resolved),
+                            usage=(
+                                chunk.usage.for_session(
+                                    header, meta, attempt.run, "agent", resolved
+                                )
+                                if chunk.usage is not None
+                                else None
+                            ),
                         )
                         failure = model_completion_failure(
                             str(detail.get("finish_reason", "unknown")),
@@ -171,10 +178,8 @@ class TurnPipeline:
                             ),
                         )
                         if failure:
-                            attempt.run = replace(
-                                attempt.run,
-                                checkpoint=(attempt.run.checkpoint or {})
-                                | {"error_code": failure.code},
+                            attempt.run = attempt.run.with_checkpoint(
+                                attempt.run.checkpoint_state.with_error_code(failure.code)
                             )
                             raise RuntimeError(failure.message)
                         done = True
@@ -277,16 +282,14 @@ class TurnPipeline:
             calls = plan.calls
             for block, call in zip(blocks[-len(calls) :], calls, strict=True):
                 block["batch_id"] = call.batch_id
-        accepted = replace(
-            attempt.run,
-            checkpoint=(attempt.run.checkpoint or {})
-            | submission
-            | {
-                "phase": "model_tools" if calls else "assistant",
-                "usage_available": header.usage is not None,
-                "rounds": attempt.rounds,
-                "message_id": msg.message_id,
-            },
+        accepted = attempt.run.with_checkpoint(
+            attempt.run.checkpoint_state.accept_response(
+                has_calls=bool(calls),
+                rounds=attempt.rounds,
+                message_id=msg.message_id,
+                usage_available=header.usage is not None,
+                submission=submission,
+            )
         )
         self.ledger.commit_turn_step(
             session_id,
@@ -310,7 +313,7 @@ class TurnPipeline:
         return DriverResponse(header.request_id, text, calls)
 
     def response_message(self, attempt: RunAttempt) -> MessageRecord:
-        identity = (attempt.run.checkpoint or {}).get("message_id")
+        identity = attempt.run.checkpoint_state.message_id
         if isinstance(identity, str):
             page = self.query.list_messages(attempt.session_id, message_id=identity)
             for message in page.messages:
@@ -370,7 +373,7 @@ class TurnPipeline:
                 data = cast(JsonObject, facts["submission"])
                 plan = Submission(str(data["id"]), str(data["turn_id"]), "model", calls)
         if facts.get("phase") != "tools" or source == "driver":
-            pending = replace(attempt.run, checkpoint=facts | {"phase": "tools", "driver": driver})
+            pending = attempt.run.with_checkpoint(RunCheckpoint(facts).begin_tools(driver))
             self.ledger.commit_turn_step(sid, pending, messages=())
             attempt.run = pending
         if "program" in facts:
@@ -467,8 +470,8 @@ class TurnPipeline:
                     feedback.append(reason)
         if not allowed:
             attempt.check_cancelled()
-            attempt.run = replace(
-                attempt.run, checkpoint=(attempt.run.checkpoint or {}) | {"phase": "continue"}
+            attempt.run = attempt.run.with_checkpoint(
+                attempt.run.checkpoint_state.with_phase("continue")
             )
             messages = (
                 (MessageRecord("harness", "\n\n".join(feedback), turn_id=response_id),)
@@ -550,9 +553,8 @@ class TurnPipeline:
             messages = (MessageRecord("assistant", final.text),)
         if terminal is None:
             attempt.check_cancelled()
-        checkpoint = completed.checkpoint or {}
-        if checkpoint and completed.status == "completed":
-            completed = replace(completed, checkpoint=clear_submission(checkpoint))
+        if completed.checkpoint and completed.status == "completed":
+            completed = completed.with_checkpoint(completed.checkpoint_state.clear_submission())
         self.ledger.finish_run(
             attempt.session_id,
             completed,
@@ -566,7 +568,7 @@ class TurnPipeline:
                 "run_failed",
                 {
                     "error": completed.error,
-                    "error_code": (completed.checkpoint or {}).get("error_code"),
+                    "error_code": completed.checkpoint_state.error_code,
                 },
             )
         attempt.activity.set_state(

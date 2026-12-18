@@ -61,7 +61,9 @@ def _configure(home: Path) -> None:
             system_prompt="Review carefully",
         ),
     )
-    ProviderTemplateStore(home).catalog()
+    JsonConfigFile(home, name="provider-templates.json").write(
+        {"templates": {"cohere": {"enabled": False}}}
+    )
 
 
 @pytest.mark.parametrize("kind", ["providers", "provider-templates", "mcp", "agents"])
@@ -565,20 +567,44 @@ def test_unknown_selected_export_id_and_empty_archives(tmp_path):
             transfer(tmp_path / "source", "export", kind, archive, ids=("missing",), replace=True)
 
 
+def test_template_export_rejects_toggle_without_a_shipped_template(tmp_path):
+    JsonConfigFile(tmp_path, name="provider-templates.json").write(
+        {"templates": {"unknown": {"enabled": False}}}
+    )
+    with pytest.raises(DataTransferError, match="invalid provider-templates"):
+        transfer(tmp_path, "export", "provider-templates", tmp_path / "templates.zip")
+
+
 def test_template_archive_preserves_custom_entry_without_optional_overlay_metadata(tmp_path):
     source = tmp_path / "source"
     catalog = ProviderTemplateStore(source).catalog()
     file = JsonConfigFile(source, name="provider-templates.json")
-    raw = file.read()
-    raw["templates"]["personal"] = {
-        **catalog.entries[0].template.model_dump(mode="json"),
-        "template_id": "personal",
-    }
-    file.write(raw)
+    file.write(
+        {
+            "templates": {
+                "cohere": {"enabled": False},
+                "personal": {
+                    **catalog.entries[0].template.model_dump(mode="json"),
+                    "template_id": "personal",
+                },
+            }
+        }
+    )
     archive = tmp_path / "templates.zip"
     transfer(source, "export", "provider-templates", archive)
     transfer(tmp_path / "target", "import", "provider-templates", archive)
-    assert ProviderTemplateStore(tmp_path / "target").get("personal").template_id == "personal"
+    target_store = ProviderTemplateStore(tmp_path / "target")
+    assert target_store.get("personal").template_id == "personal"
+    assert target_store.get_entry("cohere").enabled is False
+
+    empty_archive = tmp_path / "empty-templates.zip"
+    assert transfer(tmp_path / "clean", "export", "provider-templates", empty_archive).count == 1
+    assert not (tmp_path / "clean" / "config" / "provider-templates.json").exists()
+    assert (
+        transfer(tmp_path / "clean-target", "import", "provider-templates", empty_archive).count
+        == 1
+    )
+    assert not (tmp_path / "clean-target" / "config" / "provider-templates.json").exists()
 
 
 def test_failed_dispatch_without_materialized_child_is_preserved(tmp_path):
@@ -609,11 +635,22 @@ def test_failed_dispatch_without_materialized_child_is_preserved(tmp_path):
 
 def test_export_cannot_overwrite_managed_config_even_with_replace(tmp_path):
     _configure(tmp_path)
-    path = tmp_path / "config" / "providers.json"
-    before = path.read_bytes()
-    with pytest.raises(DataTransferError, match="managed data paths"):
-        transfer(tmp_path, "export", "providers", path, replace=True)
-    assert path.read_bytes() == before
+    for relative in (
+        Path("config") / "providers.json",
+        Path("extensions") / "data" / "example" / "state.json",
+        Path("engine.lock"),
+        Path("engine.start.lock"),
+    ):
+        path = tmp_path / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if not path.exists():
+            path.write_text("keep", encoding="utf-8")
+        before = path.read_bytes()
+        with pytest.raises(DataTransferError, match="managed data paths"):
+            transfer(tmp_path, "export", "providers", path, replace=True)
+        assert path.read_bytes() == before
+    backup = tmp_path / "backups" / "providers.zip"
+    assert transfer(tmp_path, "export", "providers", backup, replace=True).count == 1
 
 
 def test_sqlite_replacement_failure_restores_existing_data(tmp_path):

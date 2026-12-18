@@ -4,13 +4,11 @@ from __future__ import annotations
 
 import json
 import sys
-from collections.abc import Callable
 from dataclasses import asdict, is_dataclass
 from datetime import datetime
-from functools import wraps
 from typing import Any
 
-from ouro.kernel.errors import ConfigError, CredentialError, OuroError, PersistenceError
+from ouro.kernel.errors import ConfigError, CredentialError, PersistenceError
 
 
 def json_value(value: Any) -> Any:
@@ -26,6 +24,8 @@ def print_json(value: object, *, indent: int | None = None) -> None:
 
 
 def error_exit_code(exc: Exception) -> int:
+    if getattr(exc, "code", None) == "authorization_cancelled":
+        return 5
     if isinstance(exc, CredentialError):
         return 3
     if isinstance(exc, ConfigError):
@@ -37,21 +37,15 @@ def error_exit_code(exc: Exception) -> int:
 
 def report_error(exc: Exception, *, json_mode: bool) -> int:
     if json_mode:
-        payload = {"status": "failed", "error": str(exc), "error_type": type(exc).__name__}
+        payload: dict[str, object] = {
+            "status": "failed",
+            "error": str(exc),
+            "error_type": type(exc).__name__,
+        }
+        code = getattr(exc, "code", None)
+        if isinstance(code, str) and code:
+            payload["error_code"] = code
         print_json(payload)
     else:
         print(f"Error: {exc}", file=sys.stderr)
     return error_exit_code(exc)
-
-
-def reports_ouro_errors[**P](command: Callable[P, int]) -> Callable[P, int]:
-    """Render application failures using the command's keyword-only JSON option."""
-
-    @wraps(command)
-    def wrapped(*args: P.args, **kwargs: P.kwargs) -> int:
-        try:
-            return command(*args, **kwargs)
-        except OuroError as exc:
-            return report_error(exc, json_mode=bool(kwargs.get("json_mode", False)))
-
-    return wrapped

@@ -53,7 +53,9 @@ def test_cli_queries_serialize_the_packaged_icon(tmp_path, capsys):
     home = tmp_path / "home"
     plugin_store(home).install(path, "example")
     assert main(["plugin", "show", "example", "--home", str(home), "--json"]) == 0
-    assert json.loads(capsys.readouterr().out)["icon"] == data_url(path / "assets/icon.png")
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["status"] == "ok"
+    assert payload["plugin"]["icon"] == data_url(path / "assets/icon.png")
 
 
 @pytest.mark.parametrize("damage", ["missing", "corrupt"])

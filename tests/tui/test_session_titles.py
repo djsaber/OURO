@@ -18,7 +18,7 @@ PNG = base64.b64decode(
 @pytest.mark.parametrize("source", ["upload", "reference", "removed"])
 async def test_first_text_titles_prepared_and_new_sessions(tmp_path, window_client, source):
     client = await window_client(tmp_path, configured=True)
-    host = HostClient(lambda _status: None, client=client)
+    host = HostClient(client=client)
     path = tmp_path / "picture.png"
     path.write_bytes(PNG)
     await host.start()
@@ -112,7 +112,7 @@ async def test_attachment_only_session_keeps_placeholder_until_text_arrives(
     tmp_path, window_client
 ):
     client = await window_client(tmp_path, configured=True)
-    host = HostClient(lambda _status: None, client=client)
+    host = HostClient(client=client)
     path = tmp_path / "picture.png"
     path.write_bytes(PNG)
     await host.start()

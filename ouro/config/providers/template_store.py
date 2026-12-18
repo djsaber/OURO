@@ -1,15 +1,13 @@
-"""Local provider template catalog file: materialization and content synchronization.
+"""Local provider template overlay: pure inline catalog merged with sparse user overrides.
 
 The inline catalog in ``provider_templates`` stays the single source of truth.
-This store materializes it into ``config/provider-templates.json`` and
-compares each local entry with its shipped content baseline so local edits
-survive catalog updates.
+Reads never create or mutate ``config/provider-templates.json``. When present,
+that file holds only sparse user overrides (such as ``{"enabled": false}`` for a
+shipped template) or full user-defined templates.
 """
 
 from __future__ import annotations
 
-import hashlib
-import json
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Literal
@@ -18,9 +16,7 @@ from pydantic import ValidationError
 
 from ouro.config.endpoints import _SENSITIVE_PUBLIC_KEYS
 from ouro.config.file import JsonConfigFile
-from ouro.config.provider_templates import (
-    ProviderTemplate,
-)
+from ouro.config.provider_templates import ProviderTemplate, get_provider_template
 from ouro.config.provider_templates import (
     provider_templates as inline_provider_templates,
 )
@@ -28,22 +24,25 @@ from ouro.kernel.errors import ConfigError
 from ouro.serialization import OuroModel
 
 
-class ProviderTemplateMeta(OuroModel):
-    """Overlay metadata persisted under ``meta`` for one template entry."""
-
-    origin: Literal["inline", "custom"]
-    baseline_fingerprint: str | None = None
-    deprecated: bool = False
-    enabled: bool = True
-
-
 class ProviderTemplateEntry(OuroModel):
-    """One catalog template together with its overlay state."""
+    """One catalog template together with its origin and availability."""
 
     template: ProviderTemplate
     origin: Literal["inline", "custom"]
-    deprecated: bool = False
     enabled: bool = True
+
+    @classmethod
+    def from_override(cls, template_id: str, raw: dict[str, Any]) -> ProviderTemplateEntry:
+        enabled = raw.get("enabled", True)
+        if not isinstance(enabled, bool):
+            raise ConfigError("enabled must be boolean")
+        toggle = raw.keys() == {"enabled"}
+        template = (
+            get_provider_template(template_id) if toggle else ProviderTemplate.model_validate(raw)
+        )
+        if template.template_id != template_id:
+            raise ConfigError("template_id does not match mapping key")
+        return cls(template=template, origin="inline" if toggle else "custom", enabled=enabled)
 
 
 class ProviderTemplateCatalogSnapshot(OuroModel):
@@ -60,22 +59,6 @@ class ProviderTemplateCatalogSnapshot(OuroModel):
         raise ConfigError(f"provider template not found: {template_id}; available: {available}")
 
 
-def template_fingerprint(business: Mapping[str, Any]) -> str:
-    """Hash the canonical form of one template's business fields.
-
-    The basis is the raw business mapping (``meta`` excluded) canonicalized
-    with sorted keys and compact separators. The raw mapping preserves user edits
-    when comparing the local overlay with its saved content baseline.
-    """
-
-    payload = json.dumps(business, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-    return "sha256:" + hashlib.sha256(payload.encode("utf-8")).hexdigest()
-
-
-def _business(raw: Mapping[str, Any]) -> dict[str, Any]:
-    return {key: value for key, value in raw.items() if key != "meta"}
-
-
 def _validation_summary(exc: ValidationError) -> str:
     parts: list[str] = []
     for error in exc.errors()[:3]:
@@ -86,9 +69,9 @@ def _validation_summary(exc: ValidationError) -> str:
 
 def _plaintext_credential_notice(
     template_id: str,
-    business: Mapping[str, Any],
+    raw: Mapping[str, Any],
 ) -> str | None:
-    stack: list[Any] = [business]
+    stack: list[Any] = [raw]
     while stack:
         node = stack.pop()
         if isinstance(node, dict):
@@ -111,87 +94,8 @@ def _plaintext_credential_notice(
     return None
 
 
-class _LoadedTemplate:
-    """Raw file entry plus its parsed state during one synchronization pass."""
-
-    def __init__(
-        self,
-        raw: dict[str, Any],
-        meta: ProviderTemplateMeta,
-        template: ProviderTemplate | None,
-    ) -> None:
-        self.raw = raw
-        self.meta = meta
-        self.template = template
-
-
-def _normalize_meta(
-    raw_meta: Any,
-    template_id: str,
-    inline_ids: frozenset[str],
-) -> ProviderTemplateMeta:
-    """Read ``meta`` tolerantly; missing or mistyped fields fall back to safe defaults."""
-
-    origin = "inline" if template_id in inline_ids else "custom"
-    baseline_fingerprint: str | None = None
-    deprecated = False
-    enabled = True
-    if isinstance(raw_meta, dict):
-        stored_origin = raw_meta.get("origin")
-        if stored_origin in ("inline", "custom"):
-            origin = stored_origin
-        stored_fingerprint = raw_meta.get("baseline_fingerprint")
-        if isinstance(stored_fingerprint, str) and stored_fingerprint:
-            baseline_fingerprint = stored_fingerprint
-        deprecated = raw_meta.get("deprecated") is True
-        stored_enabled = raw_meta.get("enabled")
-        if isinstance(stored_enabled, bool):
-            enabled = stored_enabled
-    if origin == "custom":
-        return ProviderTemplateMeta(
-            origin="custom",
-            enabled=enabled,
-        )
-    return ProviderTemplateMeta(
-        origin="inline",
-        baseline_fingerprint=baseline_fingerprint,
-        deprecated=deprecated,
-        enabled=enabled,
-    )
-
-
-def _fresh_loaded(template: ProviderTemplate) -> _LoadedTemplate:
-    business = template.model_dump(mode="json")
-    meta = ProviderTemplateMeta(
-        origin="inline",
-        baseline_fingerprint=template_fingerprint(business),
-    )
-    raw = {**business, "meta": meta.model_dump(mode="json")}
-    return _LoadedTemplate(raw, meta, template)
-
-
-def _apply_inline_template(item: _LoadedTemplate, inline_template: ProviderTemplate) -> None:
-    """Overwrite only the business fields; keep user-controlled meta fields."""
-
-    business = inline_template.model_dump(mode="json")
-    meta = ProviderTemplateMeta(
-        origin="inline",
-        baseline_fingerprint=template_fingerprint(business),
-        enabled=item.meta.enabled,
-    )
-    item.raw.clear()
-    item.raw.update(business)
-    item.raw["meta"] = meta.model_dump(mode="json")
-    item.meta = meta
-    item.template = inline_template
-
-
-def _sync_meta(item: _LoadedTemplate) -> None:
-    item.raw["meta"] = item.meta.model_dump(mode="json")
-
-
 class ProviderTemplateStore:
-    """Persist and serve the local provider template catalog file."""
+    """Serve shipped provider templates merged with optional sparse user overrides."""
 
     def __init__(self, root: str | Path | None = None) -> None:
         self._file = JsonConfigFile(root, name="provider-templates.json")
@@ -201,8 +105,57 @@ class ProviderTemplateStore:
         return self._file.path
 
     def catalog(self) -> ProviderTemplateCatalogSnapshot:
-        with self._file.mutation():
-            return self._synchronize()
+        notices: list[str] = []
+        inline = {t.template_id: t for t in inline_provider_templates()}
+        entries: dict[str, ProviderTemplateEntry] = {
+            template_id: ProviderTemplateEntry(template=template, origin="inline")
+            for template_id, template in inline.items()
+        }
+
+        if not self._file.path.exists():
+            return self._snapshot(entries, notices, inline)
+
+        try:
+            raw_root = self._file.read()
+        except ConfigError as exc:
+            notices.append(
+                "provider template file failed to load; the file was kept and the"
+                f" inline catalog is used until it is fixed in place: {exc}"
+            )
+            return self._snapshot(entries, notices, inline)
+
+        templates_raw = raw_root.get("templates", {})
+        if not isinstance(templates_raw, dict):
+            notices.append("provider template file root is invalid: 'templates' must be an object")
+            return self._snapshot(entries, notices, inline)
+
+        for template_id, raw in templates_raw.items():
+            if not isinstance(raw, dict):
+                notices.append(
+                    f"provider template '{template_id}' skipped: entry must be an object"
+                )
+                continue
+            notice = _plaintext_credential_notice(template_id, raw)
+            if notice is not None:
+                notices.append(notice)
+            try:
+                entry = ProviderTemplateEntry.from_override(template_id, raw)
+            except (ValidationError, ConfigError) as exc:
+                summary = _validation_summary(exc) if isinstance(exc, ValidationError) else str(exc)
+                notices.append(
+                    f"provider template '{template_id}' skipped; validation failed ({summary})"
+                )
+                entries.pop(template_id, None)
+                continue
+
+            if entry.origin == "custom" and template_id in inline:
+                notices.append(
+                    f"provider template '{template_id}' overrides the inline catalog;"
+                    " the user-defined template wins"
+                )
+            entries[template_id] = entry
+
+        return self._snapshot(entries, notices, inline)
 
     def get(self, template_id: str) -> ProviderTemplate:
         return self.get_entry(template_id).template
@@ -211,19 +164,20 @@ class ProviderTemplateStore:
         return self.catalog().get_entry(template_id)
 
     def restore(self, template_id: str) -> ProviderTemplate:
-        """Drop the local overlay for one template and re-apply inline content."""
+        """Remove any local override for one shipped template."""
 
+        normalized = template_id.strip().casefold()
+        inline = {t.template_id: t for t in inline_provider_templates()}
+        template = inline.get(normalized)
+        if template is None:
+            available = ", ".join(sorted(inline))
+            raise ConfigError(
+                f"provider template not found in the inline catalog: {template_id};"
+                f" available: {available}"
+            )
         with self._file.mutation():
-            self._synchronize()
-            normalized = template_id.strip().casefold()
-            inline = {t.template_id: t for t in inline_provider_templates()}
-            template = inline.get(normalized)
-            if template is None:
-                available = ", ".join(sorted(inline))
-                raise ConfigError(
-                    f"provider template not found in the inline catalog: {template_id};"
-                    f" available: {available}"
-                )
+            if not self._file.path.exists():
+                return template
             try:
                 raw_root = self._file.read()
             except ConfigError as exc:
@@ -231,204 +185,24 @@ class ProviderTemplateStore:
                     f"cannot restore until the provider template file is fixed: {exc}"
                 ) from exc
             templates_raw = raw_root.get("templates")
-            if not isinstance(templates_raw, dict):
-                templates_raw = {}
-                raw_root["templates"] = templates_raw
-            templates_raw[normalized] = _fresh_loaded(template).raw
-            self._write_root(raw_root, templates_raw)
-            return template
-
-    def _synchronize(self) -> ProviderTemplateCatalogSnapshot:
-        notices: list[str] = []
-        inline = {t.template_id: t for t in inline_provider_templates()}
-        inline_ids = frozenset(inline)
-
-        if not self._file.path.exists():
-            return self._materialize(inline, notices)
-
-        try:
-            raw_root = self._file.read()
-        except ConfigError as exc:
-            return self._inline_fallback(
-                inline,
-                notices,
-                f"provider template file failed to load; the file was kept and the"
-                f" inline catalog is used until it is fixed in place: {exc}",
-            )
-        templates_raw = raw_root.get("templates", {})
-        if not isinstance(templates_raw, dict):
-            return self._inline_fallback(
-                inline,
-                notices,
-                "provider template file root is invalid: 'templates' must be an object",
-            )
-        loaded = self._load_templates(templates_raw, inline_ids, notices)
-        self._upgrade_content(raw_root, templates_raw, loaded, inline, notices)
-        return self._snapshot(loaded, notices, inline)
-
-    def _load_templates(
-        self,
-        templates_raw: Mapping[str, Any],
-        inline_ids: frozenset[str],
-        notices: list[str],
-    ) -> dict[str, _LoadedTemplate]:
-        loaded: dict[str, _LoadedTemplate] = {}
-        for template_id, raw in templates_raw.items():
-            if not isinstance(raw, dict):
-                notices.append(
-                    f"provider template '{template_id}' skipped: entry must be an object"
-                )
-                continue
-            business = _business(raw)
-            meta = _normalize_meta(raw.get("meta"), template_id, inline_ids)
-            notice = _plaintext_credential_notice(template_id, business)
-            if notice is not None:
-                notices.append(notice)
-            template = self._parse_template(raw, template_id, notices)
-            loaded[template_id] = _LoadedTemplate(raw, meta, template)
-        return loaded
-
-    def _parse_template(
-        self,
-        raw: Mapping[str, Any],
-        template_id: str,
-        notices: list[str],
-    ) -> ProviderTemplate | None:
-        try:
-            return ProviderTemplate.model_validate(_business(raw))
-        except (ValidationError, ConfigError) as exc:
-            summary = (
-                _validation_summary(exc)
-                if isinstance(exc, ValidationError)
-                else "unsupported template configuration"
-            )
-            notices.append(
-                f"provider template '{template_id}' skipped; validation failed ({summary})"
-            )
-            return None
-
-    def _materialize(
-        self,
-        inline: Mapping[str, ProviderTemplate],
-        notices: list[str],
-    ) -> ProviderTemplateCatalogSnapshot:
-        templates_raw: dict[str, Any] = {}
-        loaded: dict[str, _LoadedTemplate] = {}
-        for template_id, template in inline.items():
-            item = _fresh_loaded(template)
-            templates_raw[template_id] = item.raw
-            loaded[template_id] = item
-        self._write_root({}, templates_raw)
-        notices.append(f"provider template file created at {self._file.path}")
-        return self._snapshot(loaded, notices, inline)
-
-    def _upgrade_content(
-        self,
-        raw_root: Mapping[str, Any],
-        templates_raw: dict[str, Any],
-        loaded: dict[str, _LoadedTemplate],
-        inline: Mapping[str, ProviderTemplate],
-        notices: list[str],
-    ) -> None:
-        changed = False
-        for template_id, inline_template in inline.items():
-            item = loaded.get(template_id)
-            if item is None or item.template is None:
-                if template_id not in templates_raw:
-                    fresh = _fresh_loaded(inline_template)
-                    templates_raw[template_id] = fresh.raw
-                    loaded[template_id] = fresh
-                    changed = True
-                    notices.append(
-                        f"provider template '{template_id}' added from the inline catalog"
-                    )
-                continue
-            if item.meta.origin == "custom":
-                notices.append(
-                    f"provider template '{template_id}' conflicts with the inline"
-                    f" catalog; the user-defined template wins"
-                )
-                continue
-            if item.meta.deprecated:
-                item.meta.deprecated = False
-                _sync_meta(item)
-                changed = True
-                notices.append(
-                    f"provider template '{template_id}' is available again; deprecated flag cleared"
-                )
-            shipped = template_fingerprint(inline_template.model_dump(mode="json"))
-            baseline = item.meta.baseline_fingerprint
-            if baseline is None or baseline == shipped:
-                continue
-            if template_fingerprint(_business(item.raw)) != baseline:
-                notices.append(
-                    f"provider template '{template_id}' keeps the user version;"
-                    " the inline catalog was updated (drop local changes to adopt it)"
-                )
+            if not isinstance(templates_raw, dict) or normalized not in templates_raw:
+                return template
+            del templates_raw[normalized]
+            if not templates_raw and set(raw_root) == {"templates"}:
+                self._file.path.unlink(missing_ok=True)
             else:
-                _apply_inline_template(item, inline_template)
-                changed = True
-                notices.append(f"provider template '{template_id}' updated from the inline catalog")
-
-        for template_id, item in loaded.items():
-            if template_id in inline or item.template is None:
-                continue
-            if item.meta.origin != "inline" or item.meta.deprecated:
-                continue
-            item.meta.deprecated = True
-            _sync_meta(item)
-            changed = True
-            notices.append(
-                f"provider template '{template_id}' is no longer in the inline"
-                f" catalog; marked deprecated"
-            )
-        if changed:
-            self._write_root(raw_root, templates_raw)
-
-    def _inline_fallback(
-        self,
-        inline: Mapping[str, ProviderTemplate],
-        notices: list[str],
-        reason: str,
-    ) -> ProviderTemplateCatalogSnapshot:
-        notices.append(reason)
-        loaded = {
-            template_id: _LoadedTemplate(
-                raw=template.model_dump(mode="json"),
-                meta=ProviderTemplateMeta(origin="inline"),
-                template=template,
-            )
-            for template_id, template in inline.items()
-        }
-        return self._snapshot(loaded, notices, inline)
+                self._file.write(raw_root)
+        return template
 
     def _snapshot(
         self,
-        loaded: Mapping[str, _LoadedTemplate],
+        entries: Mapping[str, ProviderTemplateEntry],
         notices: list[str],
         inline: Mapping[str, ProviderTemplate],
     ) -> ProviderTemplateCatalogSnapshot:
-        ordered = (*inline, *sorted(loaded.keys() - inline.keys()))
+        ordered = (*inline, *sorted(entries.keys() - inline.keys()))
         return ProviderTemplateCatalogSnapshot(
-            entries=tuple(
-                ProviderTemplateEntry(
-                    template=item.template,
-                    origin=item.meta.origin,
-                    deprecated=item.meta.deprecated,
-                    enabled=item.meta.enabled,
-                )
-                for item in map(loaded.get, ordered)
-                if item is not None and item.template is not None
-            ),
+            entries=tuple(entries[key] for key in ordered if key in entries),
             notices=tuple(notices),
             config_path=self._file.path,
         )
-
-    def _write_root(
-        self,
-        preserved_root: Mapping[str, Any],
-        templates_raw: Mapping[str, Any],
-    ) -> None:
-        root = {key: value for key, value in preserved_root.items() if key != "templates"}
-        root["templates"] = dict(templates_raw)
-        self._file.write(root)

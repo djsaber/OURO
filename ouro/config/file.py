@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import os
 import threading
 from collections.abc import Callable, Generator, Mapping
 from contextlib import contextmanager
@@ -10,6 +9,7 @@ from pathlib import Path
 from typing import Any, Concatenate, Protocol
 
 from ouro.kernel.errors import ConfigError, PersistenceError
+from ouro.local.home import resolve_home
 from ouro.local.io import read_text_atomic, write_text_atomic
 from ouro.local.locks import FileMutationLock
 
@@ -30,8 +30,7 @@ class JsonConfigFile:
     """Read and atomically replace one of Ouro's JSON configuration files."""
 
     def __init__(self, root: str | Path | None = None, *, name: str = "config.json") -> None:
-        root_value = root if root is not None else os.environ.get("OURO_HOME")
-        self.root = Path(root_value) if root_value is not None else Path.home() / ".ouro"
+        self.root = resolve_home(root)
         self.path = self.root / "config" / name
         self._lock_path = self.root / "locks" / f"{Path(name).stem}-mutations.lock"
 

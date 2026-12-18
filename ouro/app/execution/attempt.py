@@ -8,7 +8,6 @@ from ouro.app.events import EventBus, SessionActivity
 from ouro.kernel.driver import RunDriver
 from ouro.kernel.ports.extensions import CapabilitySnapshot, ExtensionHostPort
 from ouro.kernel.run import RunRecord
-from ouro.kernel.submission import clear_submission
 from ouro.kernel.values import JsonObject
 
 
@@ -62,10 +61,7 @@ class RunAttempt:
 
     def next_checkpoint(self) -> JsonObject:
         """Carry execution facts forward once the driver has consumed the batch."""
-        checkpoint = clear_submission(self.run.checkpoint or {})
-        for key in ("producer", "driver", "error_code"):
-            checkpoint.pop(key, None)
-        return checkpoint
+        return self.run.checkpoint_state.next_decision().to_dict()
 
     def attach(self, run: RunRecord) -> None:
         self.run = run

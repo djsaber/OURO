@@ -1,7 +1,7 @@
 """Delegated session ownership, frozen authority and root-scoped queries."""
 
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import asdict, dataclass, replace
+from dataclasses import dataclass, replace
 from typing import Literal, cast
 
 from ouro.app.events import EventBus
@@ -15,7 +15,7 @@ from ouro.kernel.delegation import (
     DelegationRecord,
     SpawnPolicy,
 )
-from ouro.kernel.errors import ConflictError, MissingRecordError, PersistenceError
+from ouro.kernel.errors import ConflictError, MissingRecordError
 from ouro.kernel.permissions import PermissionMode, restrict_tool_permission
 from ouro.kernel.ports.storage import (
     DelegationStorePort,
@@ -23,7 +23,6 @@ from ouro.kernel.ports.storage import (
     SessionLedgerPort,
     SessionQueryPort,
     UsageLedgerPort,
-    message_text,
 )
 from ouro.kernel.run import RunBudget, RunRecord
 from ouro.kernel.session import (
@@ -35,23 +34,19 @@ from ouro.kernel.session import (
 from ouro.kernel.tool import ToolCallRecord, ToolDefinition
 from ouro.kernel.values import Json, JsonObject, new_id, now
 
-from .tree import PendingInteraction, interactions, sessions
+from .tree import (
+    PendingInteraction,
+    delegation_handle,
+    interactions,
+    latest_run,
+    navigation_node,
+    read_delegation,
+    sessions,
+    terminal_status,
+    tree_snapshot,
+)
 
-
-def terminal_status(run: RunRecord) -> Literal["completed", "cancelled", "failed"]:
-    if run.status == "completed":
-        return "completed"
-    return "cancelled" if run.termination_reason == "aborted" else "failed"
-
-
-def _current_result(link: DelegationRecord, run: RunRecord | None) -> JsonObject:
-    result = link.result or {}
-    if run is None or run.status not in {"completed", "terminated"}:
-        return {}
-    delivery_id = (run.checkpoint or {}).get("delivery_id")
-    if result.get("run_id") != run.run_id or result.get("delivery_id") != delivery_id:
-        return {}
-    return result
+__all__ = ["AgentConfiguration", "Agents", "remaining_budget", "terminal_status"]
 
 
 def remaining_budget(usage: UsageLedgerPort, root: RunRecord) -> RunBudget | None:
@@ -350,134 +345,21 @@ class Agents:
             activity.publish("agents", {})
 
     def handle(self, link: DelegationRecord) -> JsonObject:
-        return self._handle(link, self._latest_run(link))
-
-    def _latest_run(self, link: DelegationRecord) -> RunRecord | None:
-        return self.query.get_run(link.child_session_id) if link.child_session_id else None
-
-    @staticmethod
-    def _handle(link: DelegationRecord, run: RunRecord | None) -> JsonObject:
-        rid = (link.result or {}).get("run_id")
-        status: str = link.status
-        # The child's latest run can be ahead of the parent's delivery record.
-        if run:
-            rid = run.run_id
-            status = run.status
-            if run.status == "suspended":
-                status = {
-                    "approval": "waiting_approval",
-                    "user_input": "waiting_user",
-                    "child_wait": "waiting_child",
-                }.get(str(run.suspend_reason), "paused")
-            elif run.status == "terminated":
-                status = terminal_status(run)
-        return {
-            "revision": link.revision,
-            "delegation_id": link.delegation_id,
-            "root_session_id": link.root_session_id,
-            "parent_session_id": link.parent_session_id,
-            "parent_run_id": link.parent_run_id,
-            "parent_batch_id": link.parent_batch_id,
-            "parent_tool_call_id": link.parent_tool_call_id,
-            "child_session_id": link.child_session_id,
-            "child_run_id": rid,
-            "agent_id": link.definition["agent_id"],
-            "agent_name": link.definition["name"],
-            "nickname": link.authority.constraints.get("nickname"),
-            "status": "aborted" if status == "cancelled" else status,
-            "execution_mode": link.execution_mode,
-            "control_state": "closed" if link.closed else "open",
-        }
+        return delegation_handle(link, latest_run(self.query, link))
 
     def result_error(self, run: RunRecord) -> str | None:
         return self.config.redact_error(run.error)[:4000] if run.error else None
 
     def read(self, link: DelegationRecord) -> JsonObject:
-        run = self._latest_run(link)
-        terminal = run if run and run.status in {"completed", "terminated"} else None
-        result = _current_result(link, run)
-        mid = cast(str | None, result.get("result_message_id"))
-        if terminal and not result:
-            mid = self.query.run_result(terminal.session_id, terminal.run_id).message_id
-        return {
-            "handle": self._handle(link, run),
-            "result_message_id": mid,
-            "error": self.result_error(terminal) if terminal else None,
-            "terminal_status": terminal.termination_reason or terminal.status if terminal else None,
-            "final_text": message_text(self.query, terminal.session_id, mid) if terminal else "",
-        }
+        return read_delegation(self.query, link, self.result_error)
 
     def navigation(
         self, parent: str, run_id: str, call_id: str, batch_id: str | None
     ) -> JsonObject | None:
-        root = self.query.get_session(parent).meta.root_session_id
-        matches = [
-            link
-            for link in self.relations.list_delegations(root)
-            if link.parent_session_id == parent
-            and link.parent_run_id == run_id
-            and link.parent_tool_call_id == call_id
-            and (batch_id is None or link.parent_batch_id == batch_id)
-        ]
-        if len(matches) > 1:
-            raise PersistenceError("The tool call belongs to multiple delegation batches")
-        if not matches or not matches[0].child_session_id:
-            return None
-        link = matches[0]
-        return self._node(link, self.interactions(root))
-
-    def _node(self, link: DelegationRecord, pending: tuple[PendingInteraction, ...]) -> JsonObject:
-        run = self._latest_run(link)
-        result = _current_result(link, run)
-        return self._handle(link, run) | {
-            "session_id": link.child_session_id,
-            "task_description": link.authority.constraints.get("description") or link.task,
-            "budget": asdict(link.budget) if link.budget else {},
-            "usage": result.get("usage") or {},
-            "delivery_status": "delivered" if result.get("delivered") else None,
-            "pending_interactions": [
-                {
-                    "kind": "approval" if i.call.status == "waiting_approval" else "user_input",
-                    "tool_call_id": i.call.tool_call_id,
-                    "tool_name": i.call.tool_name,
-                    "request_id": i.call.tool_call_id,
-                    "requested_at": (
-                        i.call.started_at or self.query.get_run(i.session_id, i.run_id).updated_at
-                    ).isoformat(),
-                }
-                for i in pending
-                if i.delegation_id == link.delegation_id
-            ],
-        }
+        return navigation_node(self.query, self.relations, parent, run_id, call_id, batch_id)
 
     def tree_snapshot(self, root: str) -> JsonObject:
-        if self.query.get_session(root).meta.kind != "primary":
-            raise ValueError("agent tree requires a primary session")
-        pending = self.interactions(root)
-        nodes: list[Json] = []
-        active = waiting = terminal = revision = 0
-        for link in self.relations.list_delegations(root):
-            node = self._node(link, pending)
-            status = str(node["status"])
-            if status in {"completed", "aborted", "failed"}:
-                terminal += 1
-            elif status.startswith("waiting"):
-                waiting += 1
-            else:
-                active += 1
-            revision += 1 + link.revision
-            nodes.append(node)
-        usage = self.usage.query_session_tree_usage(root)
-        return {
-            "root_session_id": root,
-            "revision": revision,
-            "nodes": nodes,
-            "active_count": active,
-            "waiting_count": waiting,
-            "terminal_count": terminal,
-            "pending_interaction_count": len(pending),
-            "root_usage": asdict(usage) | {"billing_modes": list(usage.billing_modes)},
-        }
+        return tree_snapshot(self.query, self.relations, self.usage, root)
 
     def owned(self, parent: str, handle: str) -> DelegationRecord:
         link = self.relations.get_delegation(handle)

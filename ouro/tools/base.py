@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-import asyncio
-from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
+import threading
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from inspect import signature
@@ -10,12 +10,7 @@ from typing import Any, Literal
 
 from pydantic import Field, JsonValue
 
-from ouro.kernel.cancellation import (
-    AbortSignal,
-    CallbackCancelled,
-    invoke_owned_callback,
-    settle_owned_tasks,
-)
+from ouro.kernel.cancellation import invoke_owned_callback
 from ouro.kernel.content import ContentPart, content_parts, content_text
 from ouro.kernel.errors import UnknownToolOutcome
 from ouro.kernel.permissions import PermissionMode, ToolPermissionControl
@@ -104,18 +99,13 @@ class ToolExecutionAborted(Exception):
 
 
 class ToolExecutionInterrupted(UnknownToolOutcome):
-    def __init__(
-        self, reason: str, *, result: object = None, propagate_cancel: bool = False
-    ) -> None:
-        super().__init__(reason)
-        self.reason = reason
-        self.result = result
-        self.propagate_cancel = propagate_cancel
+    """The tool was dispatched but its outcome could not be confirmed."""
 
 
 @dataclass
 class ToolExecutionContext:
-    signal: AbortSignal | None = None
+    cancel_event: threading.Event = field(default_factory=threading.Event)
+    abort_reason: str = "Tool execution aborted"
     poll_interval: float = 0.05
     workspace: str | Path | None = None
     max_output_chars: int | None = DEFAULT_PROCESS_OUTPUT_LIMIT
@@ -123,83 +113,16 @@ class ToolExecutionContext:
 
     @property
     def is_aborted(self) -> bool:
-        return self.signal.is_aborted() if self.signal is not None else False
+        return self.cancel_event.is_set()
 
-    @property
-    def abort_reason(self) -> str:
-        return self.signal.reason if self.signal is not None else "Tool execution aborted"
+    def cancel(self, reason: str | None = None) -> None:
+        if reason is not None:
+            self.abort_reason = reason
+        self.cancel_event.set()
 
     def raise_if_aborted(self) -> None:
-        if self.is_aborted:
+        if self.cancel_event.is_set():
             raise ToolExecutionAborted(self.abort_reason)
-
-    async def invoke_owned[T](
-        self,
-        invoke: Callable[[], Coroutine[Any, Any, T]],
-    ) -> T:
-        """Own one tool task until completion or a fully-observed cancellation outcome."""
-
-        self.raise_if_aborted()
-        signal = self.signal
-        execution = asyncio.create_task(invoke())
-        abort_waiter = (
-            asyncio.create_task(signal.wait())
-            if signal is not None
-            else None
-        )
-        try:
-            if abort_waiter is None:
-                await asyncio.wait((execution,))
-                return execution.result()
-            done, _ = await asyncio.wait(
-                (execution, abort_waiter),
-                return_when=asyncio.FIRST_COMPLETED,
-            )
-        except asyncio.CancelledError:
-            execution.cancel()
-            if abort_waiter is not None:
-                abort_waiter.cancel()
-            await settle_owned_tasks(
-                execution, *([abort_waiter] if abort_waiter is not None else [])
-            )
-            raise ToolExecutionInterrupted(
-                self.abort_reason,
-                result=_cancelled_result(execution),
-                propagate_cancel=True,
-            ) from None
-        except ToolExecutionAborted as exc:
-            raise ToolExecutionInterrupted(exc.reason) from None
-
-        if abort_waiter in done:
-            execution.cancel()
-            interrupted = await settle_owned_tasks(execution)
-            result = _cancelled_result(execution)
-            raise ToolExecutionInterrupted(
-                self.abort_reason,
-                result=result,
-                propagate_cancel=interrupted,
-            )
-
-        abort_waiter.cancel()
-        if await settle_owned_tasks(abort_waiter):
-            raise ToolExecutionInterrupted(
-                self.abort_reason,
-                result=_cancelled_result(execution),
-                propagate_cancel=True,
-            )
-        try:
-            return execution.result()
-        except ToolExecutionAborted as exc:
-            raise ToolExecutionInterrupted(exc.reason) from None
-
-    async def sleep(self, seconds: float) -> None:
-        deadline = asyncio.get_running_loop().time() + seconds
-        while True:
-            self.raise_if_aborted()
-            remaining = deadline - asyncio.get_running_loop().time()
-            if remaining <= 0:
-                return
-            await asyncio.sleep(min(self.poll_interval, remaining))
 
     def resolve_path(self, path: str) -> Path:
         """Resolve absolute and workspace-relative paths in the host filesystem."""
@@ -272,24 +195,15 @@ class ToolExecutionContext:
                 cwd=cwd,
                 environment=environment,
                 timeout_seconds=timeout_seconds,
-                signal=self.signal,
+                cancel_event=self.cancel_event,
+                abort_reason=self.abort_reason,
                 max_output_chars=self.max_output_chars or DEFAULT_PROCESS_OUTPUT_LIMIT,
                 poll_interval=self.poll_interval,
                 on_output=on_output,
             )
         except ProcessAborted as exc:
-            raise ToolExecutionAborted(exc.reason) from exc
-
-
-def _cancelled_result(execution: asyncio.Task[object]) -> object:
-    if execution.cancelled():
-        return None
-    try:
-        return execution.result()
-    except CallbackCancelled as exc:
-        return exc.result
-    except Exception:
-        return None
+            reason = self.abort_reason if self.is_aborted else exc.reason
+            raise ToolExecutionAborted(reason) from exc
 
 
 ToolExecutionResult = ToolResult | ToolInputRequest
@@ -324,10 +238,11 @@ class Tool:
         invocation: ToolInvocation,
         *,
         context: ToolExecutionContext | None = None,
-        signal: AbortSignal | None = None,
     ) -> ToolExecutionResult:
-        context = context or ToolExecutionContext(signal=signal)
-        return await invoke_owned_callback(self.handler, invocation, context)
+        context = context or ToolExecutionContext()
+        return await invoke_owned_callback(
+            self.handler, invocation, context, on_cancel=context.cancel
+        )
 
     async def resume(
         self,
@@ -336,11 +251,15 @@ class Tool:
         *,
         request: ToolInputRequest,
         context: ToolExecutionContext | None = None,
-        signal: AbortSignal | None = None,
     ) -> ToolExecutionResult:
         if self.resume_handler is None:
             raise RuntimeError(f"tool does not support resume: {self.definition.name}")
-        context = context or ToolExecutionContext(signal=signal)
+        context = context or ToolExecutionContext()
         return await invoke_owned_callback(
-            self.resume_handler, invocation, resolution, request, context
+            self.resume_handler,
+            invocation,
+            resolution,
+            request,
+            context,
+            on_cancel=context.cancel,
         )

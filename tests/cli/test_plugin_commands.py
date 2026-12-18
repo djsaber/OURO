@@ -42,6 +42,7 @@ def test_maintenance_cli_uses_private_directory_and_reports_command_status(
         ]
     )
     payload = json.loads(capsys.readouterr().out)
+    assert payload["status"] == ("ok" if exit_code == 0 else "failed")
     assert payload["stdout"].strip() == str(private)
     assert payload["returncode"] == exit_code
     assert result == (0 if exit_code == 0 else 1)
@@ -61,7 +62,8 @@ def test_purge_cli_removes_orphan_private_data_and_preserves_other_facts(tmp_pat
         path.write_text("retained", encoding="utf-8")
     args = ["plugin", "purge-data", plugin, "--home", str(tmp_path), "--json"]
     assert main(args) == 0
-    assert json.loads(capsys.readouterr().out)["status"] == "disabled"
+    purged = json.loads(capsys.readouterr().out)
+    assert purged["status"] == "ok" and purged["plugin_status"] == "disabled"
     assert not private.exists()
     assert all(path.read_text(encoding="utf-8") == "retained" for path in preserved)
     assert main(args) == 0
@@ -168,22 +170,30 @@ def test_plugin_cli_full_lifecycle_without_model_provider(tmp_path, capsys) -> N
     assert json.loads(capsys.readouterr().out)["valid"] is True
     assert main(["plugin", "install", str(source), "--home", str(home), "--json"]) == 0
     installed = json.loads(capsys.readouterr().out)
-    assert installed["status"] == "disabled"
+    assert installed["status"] == "ok"
+    assert installed["plugin"]["status"] == "disabled"
 
     assert main(["plugin", "list", "--home", str(home), "--json"]) == 0
-    listed = next(p for p in json.loads(capsys.readouterr().out) if not p["builtin"])
+    listed_payload = json.loads(capsys.readouterr().out)
+    assert listed_payload["status"] == "ok"
+    listed = next(p for p in listed_payload["plugins"] if not p["builtin"])
     assert listed["plugin_id"] == "dev.ouro.cli"
     assert not listed["builtin"]
     assert "scope" not in listed
     assert main(["plugin", "show", "dev.ouro.cli", "--home", str(home), "--json"]) == 0
-    detail = json.loads(capsys.readouterr().out)
+    detail_payload = json.loads(capsys.readouterr().out)
+    assert detail_payload["status"] == "ok"
+    detail = detail_payload["plugin"]
     assert not detail["enabled"]
     assert "trust" not in detail
     assert main(["plugin", "enable", "dev.ouro.cli", "--home", str(home), "--json"]) == 0
-    assert json.loads(capsys.readouterr().out)["status"] == "active"
+    enabled = json.loads(capsys.readouterr().out)
+    assert enabled["status"] == "ok" and enabled["plugin"]["status"] == "active"
 
     assert main(["plugin", "commands", "--home", str(home), "--json"]) == 0
-    assert "dev.ouro.cli:hello" in {c["command_id"] for c in json.loads(capsys.readouterr().out)}
+    commands_payload = json.loads(capsys.readouterr().out)
+    assert commands_payload["status"] == "ok"
+    assert "dev.ouro.cli:hello" in {c["command_id"] for c in commands_payload["commands"]}
     from ouro.server.client import EngineClient
 
     async def new_session():
@@ -223,16 +233,21 @@ def test_plugin_cli_full_lifecycle_without_model_provider(tmp_path, capsys) -> N
         )
         == 0
     )
-    assert json.loads(capsys.readouterr().out)["status"] == "active"
+    configured = json.loads(capsys.readouterr().out)
+    assert configured["status"] == "ok" and configured["plugin_status"] == "active"
     assert main(["plugin", "check", "dev.ouro.cli", "--home", str(home), "--json"]) == 0
-    assert json.loads(capsys.readouterr().out)["status"] == "active"
+    checked = json.loads(capsys.readouterr().out)
+    assert checked["status"] == "ok" and checked["plugin"]["status"] == "active"
 
     assert main(["plugin", "disable", "dev.ouro.cli", "--home", str(home), "--json"]) == 0
-    assert json.loads(capsys.readouterr().out)["status"] == "disabled"
+    disabled = json.loads(capsys.readouterr().out)
+    assert disabled["status"] == "ok" and disabled["plugin"]["status"] == "disabled"
     assert main(["plugin", "remove", "dev.ouro.cli", "--home", str(home), "--json"]) == 0
-    assert json.loads(capsys.readouterr().out)["removed"] is True
+    removed = json.loads(capsys.readouterr().out)
+    assert removed["status"] == "ok" and removed["removed"] is True
     assert main(["plugin", "gc", "--home", str(home), "--json"]) == 0
-    assert "removed" in json.loads(capsys.readouterr().out)
+    gc_payload = json.loads(capsys.readouterr().out)
+    assert gc_payload["status"] == "ok" and "removed" in gc_payload
 
 
 def test_plugin_cli_has_no_workspace_install_scope(tmp_path) -> None:
@@ -302,11 +317,11 @@ def test_plugin_cli_scaffold_and_explicit_reload_flow(tmp_path, capsys) -> None:
     assert main(["plugin", "validate", str(source), "--home", str(home), "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["valid"] is True
     assert main(["plugin", "install", str(source), "--home", str(home), "--json"]) == 0
-    assert not json.loads(capsys.readouterr().out)["enabled"]
+    assert not json.loads(capsys.readouterr().out)["plugin"]["enabled"]
     assert main(["plugin", "enable", "dev.ouro.starter", "--home", str(home), "--json"]) == 0
-    assert json.loads(capsys.readouterr().out)["status"] == "active"
+    assert json.loads(capsys.readouterr().out)["plugin"]["status"] == "active"
     assert main(["plugin", "show", "dev.ouro.starter", "--home", str(home), "--json"]) == 0
-    assert json.loads(capsys.readouterr().out)["display_name"] == "Starter plugin"
+    assert json.loads(capsys.readouterr().out)["plugin"]["display_name"] == "Starter plugin"
     assert (
         main(
             [
@@ -340,8 +355,9 @@ def test_plugin_cli_scaffold_and_explicit_reload_flow(tmp_path, capsys) -> None:
         == 0
     )
     reloaded = json.loads(capsys.readouterr().out)
-    assert reloaded["status"] == "active"
-    assert reloaded["version"] == "2.0.0"
+    assert reloaded["status"] == "ok"
+    assert reloaded["plugin"]["status"] == "active"
+    assert reloaded["plugin"]["version"] == "2.0.0"
 
 
 def test_plugin_compatibility_report_categorizes_each_outcome(tmp_path, capsys) -> None:

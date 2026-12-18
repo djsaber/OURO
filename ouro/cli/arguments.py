@@ -7,9 +7,16 @@ import json
 from collections.abc import Callable
 
 
+def add_home_option(parser: argparse.ArgumentParser) -> None:
+    """An omitted subcommand option must leave the root parser's home intact."""
+    parser.add_argument(
+        "--home", metavar="HOME", default=argparse.SUPPRESS, help="Override OURO_HOME"
+    )
+
+
 def add_command_options(parser: argparse.ArgumentParser) -> None:
     """Register the common home and JSON options in their CLI help order."""
-    parser.add_argument("--home", metavar="HOME", help="Override OURO_HOME")
+    add_home_option(parser)
     parser.add_argument("--json", action="store_true", help="Print JSON")
 
 

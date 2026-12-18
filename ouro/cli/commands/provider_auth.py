@@ -8,8 +8,8 @@ import webbrowser
 from ouro.auth.operations import AuthError, ProviderAuthService
 from ouro.auth.views import CredentialView, LoginChallenge, LoginOperation
 from ouro.bootstrap import open_provider_auth
-from ouro.cli.io import error_exit_code, print_json
-from ouro.kernel.errors import ConfigError, OuroError
+from ouro.cli.io import print_json, report_error
+from ouro.kernel.errors import ConfigError
 
 
 async def run_provider_auth_command(args: argparse.Namespace) -> int:
@@ -18,9 +18,7 @@ async def run_provider_auth_command(args: argparse.Namespace) -> int:
         async with open_provider_auth(args.home) as service:
             payload, text, code = await _command(service, args)
     except asyncio.CancelledError:
-        return _print_error(AuthError("authorization_cancelled"), json_mode=args.json)
-    except OuroError as error:
-        return _print_error(error, json_mode=args.json)
+        return report_error(AuthError("authorization_cancelled"), json_mode=args.json)
     if args.json:
         print_json(payload)
     else:
@@ -134,23 +132,3 @@ def _credential_text(view: CredentialView) -> str:
         f"{credential.credential_id}: {credential.state} ({credential.driver_id})\n"
         f"  References: {', '.join(view.bound_provider_ids) or '-'}"
     )
-
-
-def _print_error(error: OuroError, *, json_mode: bool) -> int:
-    code = (
-        5
-        if isinstance(error, AuthError) and error.code == "authorization_cancelled"
-        else error_exit_code(error)
-    )
-    payload: dict[str, object] = {
-        "status": "failed",
-        "error": str(error),
-        "error_type": type(error).__name__,
-    }
-    if isinstance(error, AuthError):
-        payload["error_code"] = error.code
-    if json_mode:
-        print_json(payload)
-    else:
-        print(f"Error: {error}", file=sys.stderr)
-    return code

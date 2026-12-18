@@ -57,7 +57,7 @@ async def screen_and_gateway(tmp_path):
     async with windows(home, PausedProvider()) as (_, _, client, _):
         owner = "dev.ouro.echo"
         await client.publish_plugin(str(source), owner=owner)
-        host = HostClient(lambda _: None, home=home, client=client)
+        host = HostClient(home=home, client=client)
 
         async def reload():
             return await host.sessions.plugin_configuration(owner)

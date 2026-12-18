@@ -10,8 +10,6 @@ from typing import Any
 import pytest
 
 from ouro.adapters.sqlite import SQLiteStore
-from ouro.kernel.cancellation import AbortSignal
-from ouro.kernel.errors import UnknownToolOutcome
 from ouro.kernel.session import QueuedInput, SessionMeta, SessionUiMeta
 from ouro.kernel.tool import ToolCallRecord
 from ouro.mcp import (
@@ -725,27 +723,26 @@ async def test_overlapping_refreshes_publish_the_latest_tool_list(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_remote_tool_call_cooperates_with_abort_signal() -> None:
+async def test_remote_tool_call_cooperates_with_cancellation() -> None:
     session = FakeSession(tools=[_remote_tool()], call_gate=asyncio.Event())
     registry = ToolRegistry()
     manager = MCPManager(registry=registry, client_factory=FakeFactory(session))
     manager.configure(_config())
     await manager.start("fs")
-    signal = AbortSignal()
+    context = ToolExecutionContext()
     invocation = ToolInvocation(
         session_id="session",
         run_id="run",
         tool_name="fs__read",
         arguments={"path": "README.md"},
     )
-    execution = asyncio.create_task(
-        invoke_native(registry, invocation, context=ToolExecutionContext(signal=signal))
-    )
+    execution = asyncio.create_task(invoke_native(registry, invocation, context=context))
     try:
         await asyncio.wait_for(session.call_started.wait(), 30)
-        signal.abort("cancelled by test")
-        with pytest.raises(UnknownToolOutcome, match="cancelled by test"):
+        execution.cancel()
+        with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(execution, 30)
+        assert context.is_aborted
     finally:
         assert session.call_gate is not None
         session.call_gate.set()

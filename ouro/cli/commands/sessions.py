@@ -8,7 +8,7 @@ from typing import Any, Literal
 from urllib.parse import quote
 
 from ouro.adapters.sqlite import SQLiteStore
-from ouro.cli.arguments import add_command_options, canonical_choice
+from ouro.cli.arguments import add_command_options, add_home_option, canonical_choice
 from ouro.cli.io import print_json, report_error
 from ouro.kernel.errors import (
     MissingRecordError,
@@ -165,14 +165,14 @@ def add_session_parser(subparsers: argparse._SubParsersAction) -> None:
 
     remove_parser = session_subparsers.add_parser("remove", help="Remove a session")
     remove_parser.add_argument("session_id", help="Session id")
-    remove_parser.add_argument("--home", metavar="HOME", help="Override OURO_HOME")
+    add_home_option(remove_parser)
 
     remove_parser.add_argument("--force", action="store_true", help="Skip confirmation")
     remove_parser.add_argument("--json", action="store_true", help="Print JSON")
 
     messages_parser = session_subparsers.add_parser("messages", help="Show session messages")
     messages_parser.add_argument("session_id", help="Session id")
-    messages_parser.add_argument("--home", metavar="HOME", help="Override OURO_HOME")
+    add_home_option(messages_parser)
 
     messages_parser.add_argument("--cursor", type=int, default=0, help="Opaque page cursor")
     messages_parser.add_argument("--limit", type=int, default=100, help="Page size (1-1000)")
@@ -478,7 +478,7 @@ def show_session_summaries(
     return 0
 
 
-async def show_session_context(
+def show_session_context(
     session_id: str,
     *,
     include_content: bool = False,

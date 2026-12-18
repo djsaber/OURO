@@ -45,7 +45,7 @@ async def test_preflight_interaction_appears_with_its_durable_checkpoint(
         sid = (await client.request("POST", "/v1/sessions", workspace=str(tmp_path)))["meta"][
             "session_id"
         ]
-        host = HostClient(lambda _: None, home=tmp_path, client=other)
+        host = HostClient(home=tmp_path, client=other)
         async with client.stream(sid) as events, asyncio.timeout(10):
             assert (await anext(events))["kind"] == "snapshot"
             await client.request(

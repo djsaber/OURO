@@ -321,7 +321,7 @@ async def test_grep_content_mode_formats_path_line_and_text(
     assert output.structured["total"] == 1
 
 
-async def test_grep_case_insensitive_and_without_line_numbers(
+async def test_grep_case_insensitive_always_shows_line_numbers(
     workspace: Path,
     context: ToolExecutionContext,
 ) -> None:
@@ -331,13 +331,13 @@ async def test_grep_case_insensitive_and_without_line_numbers(
     output = tools["Grep"].handler(
         _call(
             "Grep",
-            {"pattern": "hello", "output_mode": "content", "-i": True, "-n": False},
+            {"pattern": "hello", "output_mode": "content", "-i": True},
         ),
         context,
     )
     assert isinstance(output, ToolResult) and isinstance(output.content, str)
 
-    assert output.content == "notes.txt:Hello World"
+    assert output.content == "notes.txt:1:Hello World"
 
 
 async def test_grep_context_lines_merge_and_separate_blocks(
@@ -479,8 +479,9 @@ async def test_grep_invalid_regex_is_a_clear_error(
     _write(workspace, "a.txt", "x\n")
     tools = _tools()
 
-    with pytest.raises(ValueError, match="invalid regular expression"):
-        tools["Grep"].handler(_call("Grep", {"pattern": "([unclosed"}), context)
+    output = tools["Grep"].handler(_call("Grep", {"pattern": "([unclosed"}), context)
+    assert isinstance(output, ToolResult)
+    assert output.is_error and "invalid regular expression" in str(output.content)
 
 
 async def test_grep_skips_binary_and_sensitive_files(

@@ -130,12 +130,7 @@ class AgentProfiles:
         if agent_id is None:
             self.store.create(profile)
         else:
-            current = next(
-                (p for p in self.store.snapshot().definitions if p.agent_id == agent_id), None
-            )
-            if current:
-                profile = replace(profile, default_budget=current.default_budget)
-            self.store.update(profile)
+            self.store.update(profile, preserve_budget=True)
         return self.list()
 
     def delete(self, agent_id: str) -> AgentDefinitionCatalogView:

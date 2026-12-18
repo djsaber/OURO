@@ -1,8 +1,7 @@
 from contextlib import nullcontext
 from functools import partial
-from typing import cast
 
-from ouro.config.plugin_settings import InstalledPlugin, PluginConfigurationResult
+from ouro.config.plugin_settings import InstalledPlugin
 from ouro.tui.runtime.models import TuiPluginInstallConfiguration
 from ouro.tui.terminal.theme import DEFAULT_TUI_THEME, TuiTheme
 from ouro.tui.ui.editors import ConfirmationScreen
@@ -12,7 +11,7 @@ from ouro.tui.ui.menu_parts import Choice
 from ouro.tui.workflows.context import WorkflowContext
 
 
-class PluginInstallScreen(FormScreen):
+class PluginInstallScreen(FormScreen[TuiPluginInstallConfiguration]):
     def __init__(self, *, update: bool = False) -> None:
         self.action = "Update" if update else "Install"
         super().__init__(
@@ -133,9 +132,7 @@ class PluginWorkflows:
                     draft = await menu.open_child(PluginInstallScreen(update=True))
                     if draft is not None:
                         try:
-                            await self._ui.client.sessions.install_plugin(
-                                cast(TuiPluginInstallConfiguration, draft), owner=plugin_id
-                            )
+                            await self._ui.client.sessions.install_plugin(draft, owner=plugin_id)
                         except Exception as exc:
                             self._ui.notify_error(exc, title="Could not update the plugin")
                             return None
@@ -170,9 +167,7 @@ class PluginWorkflows:
             return
         with self._ui.reporting("Could not install the plugin"):
             with self._ui.loading(None):
-                result = await self._ui.client.sessions.install_plugin(
-                    cast(TuiPluginInstallConfiguration, draft)
-                )
+                result = await self._ui.client.sessions.install_plugin(draft)
             suffix = "installed" if result.changed else "already installed"
             self._ui.notify(
                 self._ui.theme().inline_separator.join(
@@ -201,17 +196,16 @@ class PluginWorkflows:
             return
         if result is None:
             return
-        applied = cast(PluginConfigurationResult, result)
         outcome = {
             "unchanged": "Settings already up to date",
             "saved": "Settings saved",
             "published": "Settings applied",
-        }[applied.outcome]
-        summary = f"{outcome} for {plugin_id}. Plugin status: {applied.status.replace('_', ' ')}."
-        if applied.status in {"degraded", "failed"}:
+        }[result.outcome]
+        summary = f"{outcome} for {plugin_id}. Plugin status: {result.status.replace('_', ' ')}."
+        if result.status in {"degraded", "failed"}:
             self._ui.notify(
-                "\n".join((summary, str(applied.status))),
-                severity="error" if applied.status == "failed" else "warning",
+                "\n".join((summary, str(result.status))),
+                severity="error" if result.status == "failed" else "warning",
                 markup=False,
             )
         else:

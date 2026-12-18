@@ -18,7 +18,7 @@ from ouro.config.provider_models import (
     resolve_provider_connection,
 )
 from ouro.config.provider_templates import ProviderTemplate, get_provider_template
-from ouro.config.providers.codec import provider_config_from_mapping, provider_config_to_public_dict
+from ouro.config.providers.codec import provider_config_from_mapping
 from ouro.config.providers.manager import ProviderConfigManager
 from ouro.kernel.errors import ConfigError, CredentialError
 from ouro.kernel.values import new_id
@@ -147,7 +147,6 @@ def test_create_reload_runtime_and_public_view_need_no_credential_file(tmp_path,
     assert view.credential.state == "managed"
     assert view.credential.configured is True
     assert view.credential.available is None
-    assert provider_config_to_public_dict(reloaded)["auth_driver"] == "browser-fixture"
     raw = json.loads(manager.config_path.read_text(encoding="utf-8"))
     item = raw["providers"]["items"][created.provider_id]
     assert item["credential_ref"] == {"type": "managed", "name": created.credential_ref.name}

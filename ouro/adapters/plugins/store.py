@@ -140,19 +140,30 @@ class PluginStore:
             )
         return ()
 
+    def _package(self, owner: str, row: PackageSettings | None) -> Package | None:
+        path = self.builtins.get(owner)
+        if row is None:
+            return Package(owner, path, True, {}) if path is not None else None
+        if path is None:
+            directory = row.get("directory")
+            if not directory:
+                return None
+            path = self.packages / directory
+        return Package(owner, path, row["enabled"], row["config"], row["credentials"])
+
     def list(self) -> tuple[Package, ...]:
         settings = self._settings()
-        paths = self.builtins | {
-            owner: self.packages / row["directory"]
-            for owner, row in settings.items()
-            if row["directory"] and owner not in self.builtins
-        }
         return tuple(
-            Package(owner, path, row["enabled"], row["config"], row["credentials"])
-            if (row := settings.get(owner))
-            else Package(owner, path, True, {})
-            for owner, path in sorted(paths.items())
+            package
+            for owner in sorted(self.builtins.keys() | settings.keys())
+            if (package := self._package(owner, settings.get(owner))) is not None
         )
+
+    def get(self, owner: str) -> Package:
+        package = self._package(owner, self._settings().get(owner))
+        if package is None:
+            raise MissingRecordError(owner)
+        return package
 
     def describe(self, package: Package) -> JsonObject:
         owner = package.owner_id
@@ -172,12 +183,6 @@ class PluginStore:
             or owner not in self.builtins,
             "contributions": {},
         }
-
-    def get(self, owner: str) -> Package:
-        for package in self.list():
-            if package.owner_id == owner:
-                return package
-        raise MissingRecordError(owner)
 
     def private_directory(self, owner: str) -> Path:
         validate_owner(owner)

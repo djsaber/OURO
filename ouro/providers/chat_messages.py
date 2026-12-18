@@ -7,24 +7,13 @@ from collections.abc import AsyncGenerator, AsyncIterator, Mapping
 from contextlib import aclosing
 from typing import Any
 
-from ouro.auth.request_auth import RequestAuthenticator
-from ouro.kernel.request_context import ProviderRequestContext
-from ouro.providers.authentication import (
-    ProviderRequestPolicy,
-    request_authentication,
-    safe_response_event,
-)
-from ouro.providers.connection_check import check_connection_events
+from ouro.providers.authentication import request_authentication, safe_response_event
 from ouro.providers.http_provider import HTTPModelProvider
-from ouro.providers.request_context import model_request_context
 from ouro.serialization.messages import ModelMessage
-from ouro.serialization.provider import ModelMetadata, ProviderCheckResult, ProviderStreamEvent
+from ouro.serialization.provider import ModelMetadata, ProviderStreamEvent
 
 
 class ChatMessageProvider(HTTPModelProvider):
-    authenticator: RequestAuthenticator
-    request_policy: ProviderRequestPolicy
-
     @abstractmethod
     def _message_payload(
         self,
@@ -116,17 +105,8 @@ class ChatMessageProvider(HTTPModelProvider):
                 async for event in events:
                     yield safe_response_event(event, snapshot, redact_errors=self.redact_errors)
 
-    async def check_connection(
-        self, model: ModelMetadata, *, request_context: ProviderRequestContext | None = None
-    ) -> ProviderCheckResult:
-        request_context = model_request_context(model, request_context, purpose="connection_check")
-        check_model = model.model_copy(update={"supports_streaming": False, "max_output_tokens": 1})
-        return await check_connection_events(
-            self.stream(
-                model=check_model,
-                messages=[ModelMessage.text(role="user", text="ping")],
-                request_context=request_context,
-            ),
-            provider_id=self.provider_id,
-            model=model,
+    def _connection_check_request(self, model: ModelMetadata) -> tuple[ModelMetadata, str]:
+        return (
+            model.model_copy(update={"supports_streaming": False, "max_output_tokens": 1}),
+            "ping",
         )
