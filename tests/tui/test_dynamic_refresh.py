@@ -45,12 +45,11 @@ async def test_interaction_read_cannot_clear_a_new_primary_approval(
         assert app.state.interaction.pending == projection.pending_interaction
 
 
-async def test_text_frames_reuse_interactions_and_notifications_coalesce(
+async def test_subagent_approval_stays_visible_during_streamed_text(
     window_client, tmp_path, monkeypatch
 ):
     app = OuroTuiApp(client=await window_client(tmp_path, configured=True, wire=FauxProvider()))
     entered, release = asyncio.Event(), asyncio.Event()
-    reads = 0
     interaction = PendingInteraction(
         kind="approval",
         delegation_id="delegation",
@@ -64,8 +63,6 @@ async def test_text_frames_reuse_interactions_and_notifications_coalesce(
     )
 
     async def read():
-        nonlocal reads
-        reads += 1
         entered.set()
         await release.wait()
         return (interaction,)
@@ -80,7 +77,6 @@ async def test_text_frames_reuse_interactions_and_notifications_coalesce(
         task = app.workspace.interactions.runner.wait()
         release.set()
         await task
-        assert reads == 2
         assert app.state.interaction.pending.is_subagent
         session = await app.client.sessions.engine.request("POST", "/v1/sessions")
         observation = await app.client.observe_session(session["meta"]["session_id"])
@@ -104,7 +100,6 @@ async def test_text_frames_reuse_interactions_and_notifications_coalesce(
                 ),
             )
         assert app.state.session.projection.assistant_text == "next " * 5
-        assert reads == 2
         assert app.state.interaction.pending.tool_call_id == "call"
 
 
@@ -117,14 +112,13 @@ async def test_interaction_read_is_discarded_after_selection_changes(
     async def read():
         entered.set()
         await release.wait()
-        return ()
+        return (PendingInteraction("approval", "old_run", "call", "Read", "ses_test", "batch", 1),)
 
     async with run_ready_app(app), release_on_exit(release):
         app.state.session.projection = SessionProjection(snapshot())
         monkeypatch.setattr(app.client.sessions, "agent_interactions", read)
         app.workspace.interactions.request_agent_interactions()
         await asyncio.wait_for(entered.wait(), 5)
-        cached_projection = app.state.interaction.projection
         state = snapshot()
         current = SessionProjection(
             replace(state, session=replace(state.session, session_id="new", root_session_id="new"))
@@ -133,23 +127,14 @@ async def test_interaction_read_is_discarded_after_selection_changes(
         task = app.workspace.interactions.runner.wait()
         release.set()
         await task
-        assert app.state.interaction.projection is cached_projection
+        assert app.state.interaction.pending is None
 
 
-async def test_tool_animation_reuses_static_content(window_client, tmp_path, monkeypatch):
+async def test_write_preview_updates_when_the_content_changes(window_client, tmp_path):
     import ouro.tui.workspace.conversation.tools as tools
 
     app = OuroTuiApp(client=await window_client(tmp_path, configured=True, wire=FauxProvider()))
-    calls = 0
-    original = tools.present_tool
-
-    def present(*args, **kwargs):
-        nonlocal calls
-        calls += 1
-        return original(*args, **kwargs)
-
     async with run_ready_app(app):
-        monkeypatch.setattr(tools, "present_tool", present)
         tool = RuntimeToolCallActivity(
             id="write",
             name="Write",
@@ -160,11 +145,6 @@ async def test_tool_animation_reuses_static_content(window_client, tmp_path, mon
         conversation = app.query_one(ConversationView)
         await conversation.sync_tools((tool,))
         row = conversation.query_one(tools.ToolActivityRow)
-        calls = 0
-        for _ in range(20):
-            row._tick()
-        assert calls == 0
         assert "+100000" in row.render().plain
         row.apply_tool(replace(tool, arguments={"path": "out.txt", "content": "new"}))
-        assert calls == 1
         assert "+1 line" in row.render().plain

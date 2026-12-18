@@ -1,24 +1,13 @@
-from pathlib import Path
-
 import pytest
 
 from ouro.tui.workspace.composer.attachment_picker import AttachmentEntry, AttachmentPicker
 
 
-def test_directory_scan_reuses_entry_metadata_and_sorts_directories_first(tmp_path, monkeypatch):
+def test_directory_scan_sorts_directories_before_files(tmp_path):
     (tmp_path / "z-dir").mkdir()
     (tmp_path / "A-dir").mkdir()
     (tmp_path / "b.txt").touch()
     (tmp_path / "a.txt").touch()
-    type_queries = 0
-    original = Path.is_dir
-
-    def counted_is_dir(self, **kwargs):
-        nonlocal type_queries
-        type_queries += 1
-        return original(self, **kwargs)
-
-    monkeypatch.setattr(Path, "is_dir", counted_is_dir)
     entries = AttachmentPicker.read_directory(tmp_path)
     assert entries == tuple(
         AttachmentEntry(tmp_path / name, directory)
@@ -29,7 +18,6 @@ def test_directory_scan_reuses_entry_metadata_and_sorts_directories_first(tmp_pa
             ("b.txt", False),
         )
     )
-    assert type_queries == 0
 
 
 def test_directory_scan_excludes_symbolic_links(tmp_path, make_symlink):

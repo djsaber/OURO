@@ -12,7 +12,7 @@ from ouro.tui.ui.menu import ChoiceScreen
 from ouro.tui.workspace.composer.catalog import TuiCommand, TuiCommandArgument
 from ouro.tui.workspace.composer.input import Composer
 from ouro.tui.workspace.composer.popup import CommandPopup
-from tests.tui.helpers import command_popup_text, resize_terminal, run_ready_app
+from tests.tui.helpers import command_popup_text, resize_terminal, run_ready_app, wait_until
 
 
 @pytest.mark.asyncio
@@ -449,15 +449,6 @@ async def test_deleting_command_argument_updates_suggestion_in_same_edit(
         await pilot.pause()
         assert composer.suggestion == f" {hint}"
 
-        transitions: list[tuple[str, str]] = []
-        app.watch(
-            composer,
-            "suggestion",
-            lambda old, new: transitions.append((old, new)),
-            init=False,
-        )
-
-        previous = f" {hint}"
         expected_suggestions = (
             f"e {hint}",
             f"ce {hint}",
@@ -468,26 +459,44 @@ async def test_deleting_command_argument_updates_suggestion_in_same_edit(
             "<objective>",
         )
         for expected in expected_suggestions:
-            transitions.clear()
             composer.action_delete_left()
             assert composer.suggestion == expected
             await pilot.pause()
             assert composer.suggestion == expected
-            assert transitions == [(previous, expected)]
-            previous = expected
 
-        transitions.clear()
         composer.action_delete_left()
         assert composer.suggestion == ""
         await pilot.pause()
         assert composer.text == "/goal"
         assert composer.suggestion == ""
-        assert transitions == [(previous, "")]
 
-        transitions.clear()
         composer.action_delete_left()
         assert composer.suggestion == ""
         await pilot.pause()
         assert composer.text == "/goa"
         assert composer.suggestion == ""
-        assert transitions == []
+
+
+@pytest.mark.parametrize(
+    "command", ("/navigate ", "/navigate t", "/approval a", "/workspace ", "/model ")
+)
+async def test_arrow_navigation_preserves_command_text(window_client, tmp_path, command):
+    app = OuroTuiApp(client=await window_client(tmp_path, configured=True))
+    async with run_ready_app(app) as pilot:
+        composer = app.query_one(Composer)
+        composer.load_command(command)
+        popup = app.query_one(CommandPopup)
+        await wait_until(
+            lambda: (
+                popup.display
+                and popup.argument_command is not None
+                and not app.workspace.completion.loading_models
+            ),
+            pilot,
+            description="command candidates loaded",
+        )
+        selected = popup.selected_argument
+        await pilot.press("down", "down", "up", "up")
+        assert popup.selected_argument == selected
+        assert composer.text == command
+        assert popup.display and app.focused is composer

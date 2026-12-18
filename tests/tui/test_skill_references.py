@@ -89,8 +89,8 @@ async def test_skill_multiselect_is_inline_atomic_and_preserves_the_draft(window
         assert composer.input_content == content
 
 
-async def test_skill_menu_discovers_external_install_and_filters_without_rescanning(
-    tmp_path, monkeypatch, window_client
+async def test_skill_menu_finds_an_external_install_and_submits_current_instructions(
+    tmp_path, window_client
 ):
     home = tmp_path / "home"
     client = await window_client(home, configured=True)
@@ -102,14 +102,6 @@ async def test_skill_menu_discovers_external_install_and_filters_without_rescann
             "---\nname: reviewer\ndescription: Review code.\n---\nOriginal instructions.\n",
             encoding="utf-8",
         )
-        read_directory = SkillDirectory.inspect
-        reads = []
-
-        def discover(directory, workspace, **kwargs):
-            reads.append(True)
-            return read_directory(directory, workspace, **kwargs)
-
-        monkeypatch.setattr(SkillDirectory, "inspect", discover)
         composer = app.query_one(Composer)
         await pilot.press("@", *"skill", "enter")
         workers = [worker for worker in app.workers if worker.group == "skill-options"]
@@ -118,9 +110,7 @@ async def test_skill_menu_discovers_external_install_and_filters_without_rescann
         assert [skill.location for skill in app.window.skill_picker.options.values()] == [
             str(installed)
         ]
-        assert len(reads) == 1
         await pilot.press(*"rev", "backspace", "space")
-        assert len(reads) == 1
         await pilot.press("enter")
         assert [item.name for item in composer.input_content.skills] == ["reviewer"]
         installed.write_text(

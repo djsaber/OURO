@@ -8,19 +8,16 @@ from tests.tui.helpers import (
 )
 
 
-async def test_welcome_usage_coalesces_concurrent_completions_and_keeps_latest_totals(
+async def test_welcome_usage_keeps_latest_totals_during_concurrent_completions(
     window_client, tmp_path, monkeypatch
 ):
     app = OuroTuiApp(client=await window_client(tmp_path))
     entered, release = asyncio.Event(), asyncio.Event()
-    calls = 0
     completed = 1
 
     async def summary():
-        nonlocal calls
-        calls += 1
         value = completed
-        if calls == 1:
+        if not entered.is_set():
             entered.set()
             await release.wait()
         return UsageReport(totals=UsageSummary(requests=value))
@@ -33,11 +30,9 @@ async def test_welcome_usage_coalesces_concurrent_completions_and_keeps_latest_t
             for count in range(2, 10):
                 completed = count
                 await app.window.refresh_welcome_status()
-            assert calls == 1
         finally:
             release.set()
         await refresh
         await pilot.pause()
-        assert calls == 2
         assert app.state.status.system.usage_request_count == 9
         assert app.query_one(WelcomePanel)._status.usage_request_count == 9

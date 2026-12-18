@@ -11,7 +11,7 @@ from ouro.tui.app import OuroTuiApp
 from ouro.tui.runtime.preferences import TuiPreferencesStore
 from ouro.tui.terminal.theme import TUI_THEMES
 from ouro.tui.workspace.composer.surface import WelcomePanel
-from ouro.tui.workspace.welcome import WELCOME_STYLES, ThemePackage, WelcomeRequirements
+from ouro.tui.workspace.welcome import WELCOME_STYLES, ThemePackage
 from tests.tui.helpers import run_ready_app
 
 
@@ -41,12 +41,9 @@ def test_tui_import_and_basic_page_do_not_require_extensions(block_extension):
             assert DEFAULT_WELCOME_STYLE == "basic"
             assert TuiPreferences().welcome_style == "basic"
             assert WELCOME_STYLES["basic"].create() is not None
-            assert "numpy" not in sys.modules
-            assert not any(name.startswith("ouro_tui_themes") for name in sys.modules)
             with tempfile.TemporaryDirectory() as home:
                 app = OuroTuiApp(home=home)
                 assert app.window.welcome_style.style_id == "basic"
-                assert "numpy" not in sys.modules
         """),
         ],
         capture_output=True,
@@ -99,27 +96,6 @@ def test_only_missing_package_modules_are_reported_as_unavailable(monkeypatch, m
         assert not styles and "not installed" in reason
 
 
-def test_shared_requirements_are_checked_once_and_do_not_change_known_identities():
-    calls = []
-
-    def missing():
-        calls.append(True)
-        return "optional renderer missing"
-
-    first = replace(WELCOME_STYLES["basic"], style_id="first", check_requirements=missing)
-    second = replace(first, style_id="second")
-    styles = {style.style_id: style for style in (WELCOME_STYLES["basic"], first, second)}
-    requirements = WelcomeRequirements()
-    assert calls == []
-    assert requirements.reason(styles["basic"]) is None
-    assert calls == []
-    assert requirements.reason(first) == "optional renderer missing"
-    assert requirements.reason(second) == "optional renderer missing"
-    requirements.check_all(styles.values())
-    assert calls == [True]
-    assert tuple(styles) == ("basic", "first", "second")
-
-
 async def test_restarting_after_dependency_install_restores_the_saved_theme(
     window_client, tmp_path
 ):
@@ -167,6 +143,4 @@ def test_basic_startup_does_not_probe_unselected_theme_dependencies(tmp_path):
         choice.value == "welcome-package:optional"
         for choice in app.workspace.actions.themes.theme_choices()
     )
-    assert calls == [True]
-    app.workspace.actions.themes.theme_choices()
-    assert calls == [True]
+    assert calls

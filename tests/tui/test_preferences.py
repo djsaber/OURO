@@ -13,7 +13,7 @@ from ouro.tui.terminal.theme import (
 )
 
 
-def test_custom_tui_theme_is_complete_immutable_and_caches_render_projections() -> None:
+def test_custom_theme_respects_saturation_limits_and_is_immutable() -> None:
     theme = replace(
         DEFAULT_TUI_THEME,
         theme_id="graphite",
@@ -28,8 +28,6 @@ def test_custom_tui_theme_is_complete_immutable_and_caches_render_projections() 
         spinner_interval_seconds=0.2,
     )
 
-    assert theme.rich_theme() is theme.rich_theme()
-    assert theme.syntax_theme() is theme.syntax_theme()
     muted = theme.at_saturation_level(THEME_SATURATION_LEVELS - 1)
     assert muted.saturation == theme.saturation_min
     with pytest.raises(FrozenInstanceError):

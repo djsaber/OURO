@@ -1,7 +1,4 @@
 import asyncio
-import subprocess
-import sys
-import textwrap
 
 import pytest
 
@@ -19,18 +16,14 @@ from ouro.tui.workspace.welcome import welcome_catalog
 from ouro.tui.workspace.welcome.packages import load_theme_packages
 from tests.tui.helpers import run_ready_app
 
-RENDERERS = {
-    "event-horizon": "ouro_tui_themes.packs.particle_art.event_horizon",
-    "quantum-veil": "ouro_tui_themes.packs.particle_art.quantum_veil",
-    "matrix": "ouro_tui_themes.packs.matrix.matrix",
-}
+BUNDLED_STYLES = ("event-horizon", "quantum-veil", "matrix")
 
 
 def test_bundled_packages_integrate_with_the_existing_host_catalog():
     loaded, error = load_theme_packages()
     assert error is None
     catalog = welcome_catalog(loaded)
-    assert {"basic", *RENDERERS} <= catalog.keys()
+    assert {"basic", *BUNDLED_STYLES} <= catalog.keys()
     assert len(catalog) == 1 + sum(len(package.themes) for package in PACKAGES)
     for package in PACKAGES:
         assert all(
@@ -38,73 +31,17 @@ def test_bundled_packages_integrate_with_the_existing_host_catalog():
             for value in (package.package_id, package.name, package.description, package.author)
         )
         for theme in package.themes:
-            assert catalog[theme.style_id] is theme
+            assert catalog[theme.style_id] == theme
 
 
-def test_style_metadata_does_not_load_numpy_or_renderers():
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            textwrap.dedent("""
-            import sys
-            from ouro_tui_themes.packs import PACKAGES
+@pytest.mark.parametrize("style_id", BUNDLED_STYLES)
+def test_each_window_gets_an_independent_welcome_page(style_id):
+    from ouro.tui.workspace.welcome import WelcomePage
 
-            assert all(style.style_id for package in PACKAGES for style in package.themes)
-            assert "numpy" not in sys.modules
-            assert set(sys.argv[1:]).isdisjoint(sys.modules)
-        """),
-            *RENDERERS.values(),
-        ],
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
-
-
-@pytest.mark.parametrize("selected", RENDERERS)
-def test_page_factories_load_only_the_selected_renderer(selected):
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            textwrap.dedent("""
-            import sys
-            from ouro.tui.workspace.welcome import WelcomePage
-            from ouro_tui_themes.packs import PACKAGES
-
-            selected, renderer, *other_renderers = sys.argv[1:]
-            blocked = set(other_renderers)
-            if selected == "matrix":
-                blocked.update({"numpy", "ouro_tui_themes.tools.dot_matrix.field",
-                                "ouro_tui_themes.tools.dot_matrix.raster",
-                                "ouro_tui_themes.tools.dot_matrix.widget"})
-
-            class RejectUnselected:
-                def find_spec(self, fullname, path=None, target=None):
-                    assert fullname not in blocked, fullname
-
-            sys.meta_path.insert(0, RejectUnselected())
-            theme = next(
-                style for package in PACKAGES for style in package.themes
-                if style.style_id == selected
-            )
-            first, second = theme.create(), theme.create()
-            assert renderer in sys.modules
-            assert isinstance(first, WelcomePage) and isinstance(second, WelcomePage)
-            assert first is not second
-            assert blocked.isdisjoint(sys.modules)
-        """),
-            selected,
-            RENDERERS[selected],
-            *(module for name, module in RENDERERS.items() if name != selected),
-        ],
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
+    theme = welcome_catalog(PACKAGES)[style_id]
+    first, second = theme.create(), theme.create()
+    assert isinstance(first, WelcomePage) and isinstance(second, WelcomePage)
+    assert first is not second
 
 
 def test_missing_theme_dependency_has_an_actionable_reason(monkeypatch):

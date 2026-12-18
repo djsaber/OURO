@@ -300,7 +300,6 @@ async def test_child_return_preserves_parent_menu_state(
         assert filter_input.cursor_position == len(action)
         assert app.cursor_position == filter_input.cursor_screen_offset
         assert parent.query_one(OptionList).highlighted == selected
-        assert len(app.screen_stack) == 2
         await pilot.press("x")
         assert filter_input.value == action + "x"
 

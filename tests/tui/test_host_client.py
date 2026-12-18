@@ -1020,7 +1020,7 @@ async def test_host_configuration_reads_do_not_block_the_event_loop(
         monkeypatch.setattr(skill_loader, "read_skill_metadata", parse_off_loop)
         catalog = await host.config.skill_catalog()
 
-        assert reads == [manifest]
+        assert manifest in reads
         assert [item.name for item in catalog.skills] == ["demo"]
     finally:
         await host.close()

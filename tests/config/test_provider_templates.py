@@ -62,9 +62,8 @@ def test_openai_templates_project_api_only_and_subscription_endpoints() -> None:
     codex = get_provider_template("openai-codex")
     api_model_ids = {endpoint.model_id for endpoint in api.endpoints}
     codex_model_ids = {endpoint.model_id for endpoint in codex.endpoints}
-    assert api.default_endpoint == codex.default_endpoint == "gpt-6.2-sol"
-    assert "gpt-6.2-astra" in codex_model_ids
-    assert api_model_ids - codex_model_ids == {"gpt-5.5"}
+    assert codex.default_endpoint in codex_model_ids
+    assert "gpt-5.5" in api_model_ids and "gpt-5.5" not in codex_model_ids
     assert codex_model_ids <= api_model_ids
 
 
@@ -227,10 +226,9 @@ def test_builtin_reasoning_profiles_preserve_model_specific_semantics() -> None:
     assert grok.reasoning.profile.effort["enabled"] == {"reasoning_effort": "high"}
 
 
-def test_refreshed_reasoning_controls_match_provider_modes() -> None:
+def test_preset_reasoning_controls_match_provider_modes() -> None:
     gemini = get_provider_template("gemini")
-    assert gemini.default_endpoint == "gemini-4-hydrogen"
-    for endpoint in (gemini.endpoint(), gemini.endpoint("gemini-4-neon")):
+    for endpoint in (gemini.endpoint("gemini-4-hydrogen"), gemini.endpoint("gemini-4-neon")):
         assert endpoint.context_window == 1_048_576
         assert endpoint.supports_audio_input
         reasoning = endpoint.reasoning

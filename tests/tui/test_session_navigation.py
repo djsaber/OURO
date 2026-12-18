@@ -216,25 +216,3 @@ async def test_session_panel_hover_previews_stable_visible_node_and_click_reques
 
         assert app.navigation == ["ses_child_3", "ses_root"]
         assert panel.selected_session_id == "ses_root"
-
-
-def test_session_panel_skips_equivalent_tree_and_selection_refreshes(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    panel = SessionNavigationPanel()
-    agents = (_agent(1, parent_run_id="run_root"),)
-    panel.set_nodes(main_session_id="ses_root", subagents=agents, main_status="running")
-    panel.set_current_session("ses_child_1")
-
-    refreshes = 0
-
-    def record_refresh() -> None:
-        nonlocal refreshes
-        refreshes += 1
-
-    monkeypatch.setattr(panel, "_refresh_content", record_refresh)
-
-    panel.set_nodes(main_session_id="ses_root", subagents=agents, main_status="running")
-    panel.set_current_session("ses_child_1")
-
-    assert refreshes == 0

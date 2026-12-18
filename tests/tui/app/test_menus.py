@@ -3,7 +3,6 @@ from pathlib import Path
 
 import pytest
 from rich.console import Console
-from rich.table import Table
 from rich.text import Text
 from textual.app import App
 from textual.widgets import Input, OptionList, Static
@@ -256,18 +255,16 @@ async def test_refreshing_choice_screen_can_retain_focus_position_across_groups(
         )
         await pilot.pause()
 
-        options = app.screen.query_one(OptionList)
         await pilot.press("enter")
         await pilot.pause()
 
-        assert app.screen.query_one(OptionList) is options
-        assert options.highlighted is not None
+        options = app.screen.query_one(OptionList)
         assert options.highlighted is not None
         assert options.get_option_at_index(options.highlighted).id == "third"
 
 
 @pytest.mark.asyncio
-async def test_grouped_choice_refresh_preserves_rows_and_refreshes_header_status() -> None:
+async def test_grouped_choice_refresh_keeps_selection_and_updates_header_status() -> None:
     app: App[None] = App()
     first = Choice("first", "First", group="Current", group_trailing="1 item")
     second = Choice("second", "Second", group="Archive")
@@ -280,14 +277,10 @@ async def test_grouped_choice_refresh_preserves_rows_and_refreshes_header_status
         )
         app.push_screen(menu)
         await pilot.pause()
-        options = menu.query_one(OptionList)
-        original_options = tuple(options.options)
         updated = replace(first, label="Renamed", marker="●")
         menu.update_choices((updated, second), preferred_value="second")
         await pilot.pause()
-        assert all(
-            before is after for before, after in zip(original_options, options.options, strict=True)
-        )
+        options = menu.query_one(OptionList)
         assert "Renamed" in _option_text(options.get_option("first").prompt)
         assert options.highlighted is not None
         assert options.get_option_at_index(options.highlighted).id == "second"
@@ -297,8 +290,8 @@ async def test_grouped_choice_refresh_preserves_rows_and_refreshes_header_status
             preferred_value="second",
         )
         await pilot.pause()
+        options = menu.query_one(OptionList)
         header = options.get_option_at_index(0)
-        assert isinstance(header.prompt, Table)
         rendered = "".join(segment.text for segment in Console(width=60).render(header.prompt))
         assert "Current" in rendered and "Updated" in rendered and "1 item" not in rendered
         assert options.highlighted is not None
@@ -353,7 +346,6 @@ async def test_choice_page_refreshes_parent_before_in_place_back_navigation() ->
         )
         app.push_screen(screen)
         await pilot.pause()
-        options = screen.query_one(OptionList)
         screen.push_page(
             title="ITEM",
             placeholder="Choose an action…",
@@ -365,10 +357,8 @@ async def test_choice_page_refreshes_parent_before_in_place_back_navigation() ->
         await pilot.pause()
 
         assert app.screen is screen
-        assert screen.query_one(OptionList) is options
         assert screen._title == "ITEMS"
         assert screen._choices == (Choice("item", "After"),)
-        assert screen._page_stack == []
 
 
 @pytest.mark.asyncio
@@ -568,7 +558,6 @@ async def test_configuration_choice_submenus_reuse_action_menu_without_flash(
         await pilot.press("enter")
         await _wait_for_screen(app, ChoiceScreen, title="MCPs")
         assert app.screen is action_screen
-        assert sum(isinstance(screen, ChoiceScreen) for screen in app.screen_stack) == 1
 
         await pilot.press("enter")
         await _wait_for_screen(app, ChoiceScreen, title="MCP • local")
@@ -714,30 +703,13 @@ async def test_tool_execution_uses_shared_grouped_inline_menu(
         ]
 
         options = screen.query_one("#choice-list", OptionList)
-        save_calls: list[tuple[str, str]] = []
-        save_field = screen._on_save
-
-        async def track_save(field_id: str, value: str) -> tuple[Choice, ...] | None:
-            save_calls.append((field_id, value))
-            return await save_field(field_id, value)
-
-        screen._on_save = track_save
         await pilot.click(options, offset=(4, 2))
         await pilot.pause()
         assert screen._editing_value == "tool-max-concurrency"
-        assert screen._edit_cursor_timer is not None
-        assert screen.editor.blink is True
-
-        screen._toggle_edit_cursor()
-        assert screen.editor.blink is False
-        await pilot.press("home")
-        assert screen.editor.blink is True
-
         await pilot.press("enter")
         await pilot.pause()
         assert screen._editing_value is None
-        assert screen._edit_cursor_timer is None
-        assert save_calls == []
+        assert not results
 
         screen.refresh_fields("tool-execution-mode")
         await pilot.press("enter")
@@ -750,6 +722,7 @@ async def test_tool_execution_uses_shared_grouped_inline_menu(
         assert len(results) == 1
         assert isinstance(results[0], TuiToolExecutionConfiguration)
         assert results[0].mode != current.mode
+        assert results[0].max_concurrency == current.max_concurrency
 
 
 @pytest.mark.asyncio

@@ -458,7 +458,9 @@ async def test_compaction_completion_updates_context_and_transcript_without_next
 
 
 @pytest.mark.asyncio
-async def test_persisted_history_uses_a_bounded_widget_tree(window_client, tmp_path: Path) -> None:
+async def test_long_transcript_preserves_questions_answers_and_reasoning(
+    window_client, tmp_path: Path
+) -> None:
     app = OuroTuiApp(client=await window_client(tmp_path))
     messages = tuple(
         MessageRecord(
@@ -475,15 +477,16 @@ async def test_persisted_history_uses_a_bounded_widget_tree(window_client, tmp_p
     async with run_ready_app(app, size=(100, 32)) as pilot:
         await pilot.pause()
         conversation = app.query_one(ConversationView)
-        initial_widgets = set(conversation.query("*"))
         await conversation.load_transcript(project_transcript_entries(messages))
         await pilot.pause()
 
         history = conversation.query_one(ConversationHistory)
-        # Assistant messages with reasoning split into a reasoning entry plus
-        # one entry per markdown block: 200 user + 200 reasoning + 200 text.
-        assert len(history.entries) == 600
-        assert set(conversation.query("*")) == initial_widgets
+        await history.wait_until_rendered()
+        assert "Message 0" in history.rendered_text
+        assert "Message 399" in history.rendered_text
+        await conversation.set_reasoning_expanded(True)
+        await history.wait_until_rendered()
+        assert "Reasoning 399" in history.rendered_text
 
 
 @pytest.mark.asyncio
@@ -521,7 +524,7 @@ async def test_history_projection_does_not_block_the_event_loop(
 
 
 @pytest.mark.asyncio
-async def test_completed_live_turns_keep_the_widget_tree_bounded(
+async def test_completed_live_turns_leave_no_duplicate_or_stale_reply(
     window_client, tmp_path: Path
 ) -> None:
     app = OuroTuiApp(client=await window_client(tmp_path))
@@ -529,18 +532,17 @@ async def test_completed_live_turns_keep_the_widget_tree_bounded(
     async with run_ready_app(app, size=(100, 32)) as pilot:
         await pilot.pause()
         conversation = app.query_one(ConversationView)
-        live_turns = set()
         for index in range(100):
             await conversation.add_user(f"Question {index}")
             await conversation.append_assistant(f"Answer {index}")
-            live_turns.add(conversation.query_one(AssistantTurn))
             await conversation.finish_assistant()
         await pilot.pause()
 
         history = conversation.query_one(ConversationHistory)
-        assert len(history.entries) == 200
-        assert len(live_turns) == 1
-        turn = live_turns.pop()
+        await history.wait_until_rendered()
+        assert history.rendered_text.count("Question 99") == 1
+        assert history.rendered_text.count("Answer 99") == 1
+        turn = conversation.query_one(AssistantTurn)
         assert not turn.display
         assert not turn.source
         assert not turn.reasoning.text

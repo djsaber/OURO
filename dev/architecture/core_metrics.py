@@ -7,7 +7,7 @@ import subprocess
 from collections.abc import Iterator
 from pathlib import Path
 
-from tests.architecture.refactor_boundaries import violations
+from dev.architecture.refactor_boundaries import violations
 
 ROOT = Path(__file__).resolve().parents[2]
 PLUGIN_PACKAGES = (

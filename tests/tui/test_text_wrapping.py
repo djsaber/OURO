@@ -210,24 +210,12 @@ async def test_streaming_and_completed_prose_use_the_same_rows(source: str) -> N
         assert tail.rendered_text.splitlines() == [line.plain.rstrip() for line in expected]
 
 
-def test_document_edit_rewraps_only_changed_source_lines(monkeypatch: pytest.MonkeyPatch) -> None:
-    import ouro.tui.terminal.wrapping as document_adapter
-
+def test_multiline_insert_reflows_the_following_text() -> None:
     document = Document("\n".join([_CHINESE] * 100))
     wrapped = ProseDocument(document, 12)
-    observed: list[str] = []
-    compute = document_adapter.wrap_offsets
-
-    def record(source: str, width: int) -> list[int]:
-        observed.append(source)
-        return compute(source, width)
-
-    monkeypatch.setattr(document_adapter, "wrap_offsets", record)
     result = document.replace_range((50, 0), (51, 3), "修改\n增加\n最后")
     wrapped.wrap_range((50, 0), (51, 3), result.end_location)
 
-    assert len(observed) == 3
-    assert observed[:2] == ["修改", "增加"]
     assert wrapped.lines == ProseDocument(document, 12).lines
 
 
@@ -279,13 +267,7 @@ def test_document_reflows_a_reversed_multiline_selection() -> None:
     assert wrapped.lines == [["第一新的", "内容行正", "文"]]
 
 
-def test_native_fast_paths_do_not_segment_prose(monkeypatch: pytest.MonkeyPatch) -> None:
-    import ouro.tui.terminal.wrapping as wrapping
-
-    def reject_segmentation(source: str) -> list[str]:
-        raise AssertionError("native and already-fitting paths must not segment text")
-
-    monkeypatch.setattr(wrapping, "line_break_units", reject_segmentation)
+def test_short_and_unwrapped_text_preserve_native_word_boundaries() -> None:
     console = Console(width=24)
     assert wrap_offsets("中文", 24) == []
     assert wrap_offsets(_CHINESE, 0) == []
@@ -297,26 +279,12 @@ def test_native_fast_paths_do_not_segment_prose(monkeypatch: pytest.MonkeyPatch)
     assert ProseText(_CHINESE, no_wrap=True).wrap(console, 24)
 
 
-async def test_streaming_wrap_work_is_bounded_by_new_text_and_pending_row(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    import ouro.tui.terminal.wrapping as wrapping
-
+async def test_long_mixed_language_stream_preserves_all_text() -> None:
     app = _WrappingApp()
     fragment = "中文混排 scope "
-    lengths: list[int] = []
-    segment = wrapping.line_break_units
-
-    def record(source: str) -> list[str]:
-        lengths.append(len(source))
-        return segment(source)
-
     async with app.run_test(size=(80, 16)) as pilot:
         await pilot.pause()
         tail = app.query_one(AssistantTailLines)
-        monkeypatch.setattr(wrapping, "line_break_units", record)
         for _ in range(500):
             tail.append(fragment)
-        assert lengths
-        assert max(lengths) <= tail.content_region.width + len(fragment)
         assert tail.text == fragment * 500

@@ -16,7 +16,7 @@ class ImageProvider(Script):
     input_modalities = frozenset({"image"})
 
 
-async def test_request_preview_reuses_text_but_reprojects_media_within_an_attempt(home, tmp_path):
+async def test_request_preview_follows_changed_media_capabilities(home, tmp_path):
     provider = ImageProvider()
     with home(provider) as h:
         sid = h.create()
@@ -47,10 +47,6 @@ async def test_request_preview_reuses_text_but_reprojects_media_within_an_attemp
             second = (await h.pipeline.prepare_turn(attempt)).request
             h.store.ledger.commit_turn_step(sid, run, messages=(), request_header=second.header)
         assert first.frames[1].messages[0].content[0]["uri"] == "data:image/png;base64,aWNvbg=="
-        assert second.header.context["manifest"]["messages"][0] == {
-            "message_id": prefix[0].message_id,
-            "through_message_id": prefix[-1].message_id,
-        }
         preview = h.context.inspect(sid, content=True)["provider_context"]["messages"]
         assert [m["content"][0]["text"] for m in preview] == [
             "user",

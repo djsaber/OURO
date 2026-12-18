@@ -130,27 +130,11 @@ def test_failed_publication_rolls_back_the_fact_and_bill(tmp_path, operation):
         assert ledger.summarize(ALL, ()).totals.input_tokens == 1
 
 
-def test_indexed_run_selection_and_bounded_page_decoding(tmp_path, monkeypatch):
-    from ouro.adapters.sqlite import usage
-
+def test_usage_totals_respect_run_filter_and_page_limits(tmp_path):
     with SQLiteStore(tmp_path) as store:
-        for i in range(512):
+        for i in range(5):
             store.usage.record_usage(entry(i))
-        calls = []
-        decode = usage.usage_entry
-
-        def observe(row):
-            calls.append(row["request_id"])
-            return decode(row)
-
-        monkeypatch.setattr(usage, "usage_entry", observe)
         select = UsageSelection(matches={"run": ("run-3",), "billing_mode": ("unknown",)})
-        store._db._conn.set_progress_handler(lambda: 1, 1000)
-        try:
-            assert store.usage.summarize(select, ()).totals.input_tokens == 4
-        finally:
-            store._db._conn.set_progress_handler(None, 0)
-        assert not calls
-        assert len(store.usage.list_entries(ALL, 2, None).rows) == len(calls) == 2
-        calls.clear()
-        assert len(store.usage.audit(3, None).rows) == len(calls) == 3
+        assert store.usage.summarize(select, ()).totals.input_tokens == 4
+        assert len(store.usage.list_entries(ALL, 2, None).rows) == 2
+        assert len(store.usage.audit(3, None).rows) == 3

@@ -295,7 +295,6 @@ async def test_alt_navigation_shortcuts_preempt_all_focused_text_inputs(
 
         assert app.screen is plugin_screen
         assert plugin_filter.value == "tool"
-        assert sum(isinstance(screen, ChoiceScreen) for screen in app.screen_stack) == 1
 
 
 @pytest.mark.asyncio
@@ -309,15 +308,12 @@ async def test_alt_menu_shortcuts_are_idempotent_and_do_not_stack_screens(
         await pilot.pause()
         await pilot.press("alt+p")
         await _wait_for_screen(app, ChoiceScreen, title="PLUGINS")
-        menu = current_menu(app)
-
         for _ in range(3):
             await pilot.press("alt+p")
             await _wait_for_screen(app, ChoiceScreen, title="PLUGINS")
 
-        assert app.screen is menu
-        assert len(menu._page_stack) == 0
-        assert sum(isinstance(screen, ChoiceScreen) for screen in app.screen_stack) == 1
+        await pilot.press("escape")
+        assert not isinstance(app.screen, ChoiceScreen)
 
 
 @pytest.mark.asyncio

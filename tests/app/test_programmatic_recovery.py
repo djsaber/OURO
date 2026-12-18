@@ -136,10 +136,7 @@ async def test_program_process_restart(tmp_path, home, boundary):
             if boundary == "receipt"
             else h.store.query.get_run(*ids).checkpoint["program"]["started_at"]
         )
-        if boundary == "receipt":
-            with patch.object(h.store.tool_history, "list_calls", side_effect=AssertionError):
-                result = await h.engine.resume(*ids)
-        elif boundary == "approval":
+        if boundary == "approval":
             h.runtime.policy = "approval"
             pending = current(h, ids)
             h.runtime.permission = lambda s, c, d: "approval" if c.tool_name == "Write" else "auto"

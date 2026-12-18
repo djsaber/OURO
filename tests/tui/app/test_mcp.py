@@ -582,7 +582,6 @@ async def test_tool_permission_selection_returns_to_refreshed_tool_menu(
             title="TOOL APPROVAL • BuiltinTest",
         )
         assert app.screen is not tool_screen
-        assert sum(isinstance(screen, ChoiceScreen) for screen in app.screen_stack) == 3
         current = next(choice for choice in current_menu(app)._choices if choice.value == "default")
         assert [choice.label for choice in current_menu(app)._choices] == [
             "inherit",
@@ -625,7 +624,6 @@ async def test_tool_permission_selection_returns_to_refreshed_tool_menu(
             title="TOOL APPROVAL • BuiltinTest",
         )
         assert app.screen is not tool_screen
-        assert sum(isinstance(screen, ChoiceScreen) for screen in app.screen_stack) == 3
         assert "default" in {choice.value for choice in current_menu(app)._choices}
         assert "inherit" not in {choice.value for choice in current_menu(app)._choices}
         assert not app.screen.query_one("#choice-filter", Input).display

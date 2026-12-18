@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import shutil
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -36,11 +36,10 @@ def test_detection_only_selects_ripgrep(commands, expected):
 
 @pytest.mark.parametrize("executable", ["/native/rg", None])
 @pytest.mark.parametrize("external", [False, True])
-async def test_registry_binds_both_search_tools_with_one_detection(
+async def test_registered_search_tools_support_relative_paths_inside_and_outside_workspace(
     monkeypatch, tmp_path, executable, external
 ):
-    detect = Mock(return_value=executable)
-    monkeypatch.setattr(registration, "detect_ripgrep", detect)
+    monkeypatch.setattr(registration, "detect_ripgrep", lambda: executable)
     tools = {tool.definition.name: tool for tool in builtin_tools()}
     tool = tools["Grep"]
     assert tool.definition.effect == "read_only"
@@ -75,7 +74,6 @@ async def test_registry_binds_both_search_tools_with_one_detection(
     else:
         assert context.run_process.await_count == 2
         assert all(call.args[0][0] == executable for call in context.run_process.call_args_list)
-    detect.assert_called_once_with()
 
 
 def test_definition_is_identical_across_backends():

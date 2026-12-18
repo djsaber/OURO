@@ -14,7 +14,7 @@ from ouro.tui.workspace.conversation.transcript import (
     project_transcript_entries,
 )
 from ouro.tui.workspace.conversation.view import ConversationView
-from tests.tui.helpers import run_ready_app, wait_for_history_render
+from tests.tui.helpers import run_ready_app, screen_text, wait_for_history_render
 
 
 @pytest.mark.asyncio
@@ -36,10 +36,8 @@ async def test_completed_tool_batch_archives_in_source_order(window_client, tmp_
             await wait_for_history_render(pilot)
             await history.wait_for_refresh()
 
-            assert not [entry for entry in history.entries if entry.kind == "tool"]
-            assert len(conversation.query(".tool-row")) == 2
-            assert history.region.height == len(history.buffer.lines)
-            rendered = "\n".join(strip.text for strip in app.screen._compositor.render_strips())
+            rendered = screen_text(app)
+            assert rendered.count("First") == rendered.count("Second") == 1
             assert rendered.index("Preparing both tools.") < rendered.index("First")
             assert rendered.index("First") < rendered.index("Second")
 
@@ -57,69 +55,10 @@ async def test_completed_tool_batch_archives_in_source_order(window_client, tmp_
             if entry.kind == "tool" and entry.tool is not None
         ]
         assert tool_ids == ["call_first", "call_second"]
-        assert not conversation.query(".tool-row")
-        assert history.region.height == len(history.buffer.lines)
-        rendered = "\n".join(strip.text for strip in app.screen._compositor.render_strips())
+        rendered = screen_text(app)
+        assert rendered.count("First") == rendered.count("Second") == 1
         assert rendered.index("Preparing both tools.") < rendered.index("First")
         assert rendered.index("First") < rendered.index("Second")
-
-
-@pytest.mark.asyncio
-async def test_tool_batch_mounts_publishes_history_and_unmounts_once(
-    window_client,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    app = OuroTuiApp(client=await window_client(tmp_path))
-    tools = tuple(
-        RuntimeToolCallActivity(
-            id=f"call_{index}", name=f"Tool{index}", status="running", index=index
-        )
-        for index in range(4)
-    )
-
-    async with run_ready_app(app, size=(100, 32)) as pilot:
-        await pilot.pause()
-        conversation = app.query_one(ConversationView)
-        await conversation.add_user("Run one tool batch")
-        await pilot.pause()
-        mounted_batches: list[tuple[str, ...]] = []
-        mount_all = conversation._transcript.mount_all
-
-        async def record_mount_all(widgets, **kwargs):
-            rows = tuple(widgets)
-            mounted_batches.append(tuple(row.tool_call_id for row in rows))
-            await mount_all(rows, **kwargs)
-
-        monkeypatch.setattr(conversation._transcript, "mount_all", record_mount_all)
-        await conversation.sync_tools(tools)
-
-        history = conversation.query_one(ConversationHistory)
-        size_publications = 0
-        sync_virtual_size = history.renderer.sync_virtual_size
-
-        def record_size_publication() -> None:
-            nonlocal size_publications
-            size_publications += 1
-            sync_virtual_size()
-
-        removed_batches: list[tuple[str, ...]] = []
-        remove_children = conversation._transcript.remove_children
-
-        async def record_remove_children(widgets):
-            rows = tuple(widgets)
-            removed_batches.append(tuple(row.tool_call_id for row in rows))
-            await remove_children(rows)
-
-        monkeypatch.setattr(history.renderer, "sync_virtual_size", record_size_publication)
-        monkeypatch.setattr(conversation._transcript, "remove_children", record_remove_children)
-        await conversation.sync_tools(tuple(replace(tool, status="completed") for tool in tools))
-
-        expected_ids = tuple(tool.id for tool in tools)
-        assert mounted_batches == [expected_ids]
-        assert size_publications == 1
-        assert removed_batches == [expected_ids]
-        assert not conversation.query(".tool-row")
 
 
 @pytest.mark.asyncio

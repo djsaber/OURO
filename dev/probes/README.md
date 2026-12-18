@@ -4,11 +4,11 @@ This tool checks login, one token refresh, and four model requests for a specifi
 
 ## Offline checks
 
-From a checkout with uv and the locked development environment, inspect the options and run the offline tests.
+From a checkout with uv and the locked development environment, inspect the options and run the production authentication and replay tests offline.
 
 ```bash
 uv run --frozen python -m dev.probes.openai_codex --help
-uv run --frozen pytest -q tests/probes
+uv run --frozen pytest -q tests/auth/test_openai_driver.py tests/providers/test_openai_responses.py
 ```
 
 ## Live requests

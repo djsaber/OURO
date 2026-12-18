@@ -167,6 +167,11 @@ def current_menu(app: App) -> ChoiceScreen:
     return screen
 
 
+def screen_text(app: App) -> str:
+    """Read the terminal viewport after clipping and scrolling."""
+    return "\n".join(strip.text for strip in app.screen._compositor.render_strips())
+
+
 def visible_label(widget: Widget) -> str:
     rendered = widget.render()
     assert isinstance(rendered, (Text, Content)), type(rendered)

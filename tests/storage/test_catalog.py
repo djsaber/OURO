@@ -32,7 +32,7 @@ def test_store_keeps_run_order_when_the_clock_moves_backwards(tmp_path):
 
 
 @pytest.mark.parametrize("model", [None, "unavailable/endpoint"])
-def test_indexed_catalog_uses_one_statement_and_bounds_the_preview(store, model):
+def test_catalog_limits_preview_to_recent_public_text(store, model):
     sid = store.ledger.create_session(
         SessionMeta(model_route=model), SessionUiMeta("Project")
     ).meta.session_id
@@ -56,15 +56,7 @@ def test_indexed_catalog_uses_one_statement_and_bounds_the_preview(store, model)
             ),
         ),
     )
-    statements = []
-    with store._db.transaction() as db:
-        db.set_trace_callback(statements.append)
-    try:
-        [row] = store.query.list_sessions(SessionListQuery())
-    finally:
-        with store._db.transaction() as db:
-            db.set_trace_callback(None)
-    assert sum("FROM sessions s" in statement for statement in statements) == 1
+    [row] = store.query.list_sessions(SessionListQuery())
     assert (row.catalog_status, row.active_run_id, row.message_count) == ("active", run.run_id, 2)
     assert row.meta.model_route == model
     assert row.last_message_preview == long[:159].rstrip() + "…"

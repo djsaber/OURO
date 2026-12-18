@@ -1,4 +1,6 @@
 import asyncio
+import sqlite3
+from contextlib import closing
 
 import pytest
 
@@ -10,7 +12,7 @@ from ouro.kernel.tool import ToolDefinition, ToolOutcomeRecord
 from .support import Runtime, Script, reply, tool_call
 
 
-async def test_two_subscribers_recover_live_text_without_storage_writes(home):
+async def test_two_subscribers_recover_live_text_without_storage_writes(home, tmp_path):
     reached = asyncio.Event()
     release = asyncio.Event()
     finish = asyncio.Event()
@@ -33,12 +35,7 @@ async def test_two_subscribers_recover_live_text_without_storage_writes(home):
     with home(Provider()) as h:
         sid = h.create()
         await h.sessions.enqueue(sid, QueuedInput({"text": "ask"}))
-        writes = []
-        h.store._db._conn.set_trace_callback(
-            lambda sql: (
-                writes.append(sql) if sql.startswith(("INSERT", "UPDATE", "DELETE")) else None
-            )
-        )
+        # Streaming text remains transient until the provider completes.
         with h.sessions.observe(sid, capacity=1) as slow:
             run_task = asyncio.create_task(h.engine.serve_one())
             await asyncio.wait_for(reached.wait(), 5)
@@ -48,20 +45,22 @@ async def test_two_subscribers_recover_live_text_without_storage_writes(home):
                 assert initial.payload["stream"]["reasoning"] == "think"
                 assert slow.get_nowait().payload["stream"] == initial.payload["stream"]
                 assert [m.role for m in h.store.query.list_messages(sid).messages] == ["user"]
-                before = list(writes)
-                release.set()
-                await asyncio.wait_for(emitted.wait(), 5)
-                assert writes == before
-                finish.set()
-                result = await run_task
-                assert result.status == "completed", result.error
+                with closing(sqlite3.connect(tmp_path / "ouro.db")) as reader:
+                    before = reader.execute("PRAGMA data_version").fetchone()
+                    release.set()
+                    await asyncio.wait_for(emitted.wait(), 5)
+                    assert reader.execute("PRAGMA data_version").fetchone() == before
+                    finish.set()
+                    result = await run_task
+                    assert result.status == "completed", result.error
+                    assert reader.execute("PRAGMA data_version").fetchone() != before
                 assert slow.get_nowait().payload["status"] == "idle"
                 observed = []
                 while not fast.empty():
                     event = fast.get_nowait()
                     if event.kind == "text_delta":
                         observed.append(event.payload["text"])
-                assert observed == ["one", " two", " three"]
+                assert "".join(observed) == "one two three"
         msg = h.store.query.list_messages(sid).messages[-1]
         assert msg.content == "part one two three" and msg.reasoning_text.startswith("think")
         assert h.store.usage.query_run_usage(result.run_id).input_tokens == 4

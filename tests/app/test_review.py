@@ -14,37 +14,31 @@ from ouro.kernel.tool import ToolDefinition
 from .support import Runtime, Script, reply, tool_call
 
 
-@pytest.mark.parametrize("enabled", [True, False])
-async def test_passive_hooks_ignore_delta_bursts_and_read_only_for_registered_events(home, enabled):
+async def test_passive_hooks_receive_state_changes_without_stream_fragments(home):
     with home(Script()) as h:
         sid = h.create()
         seen = []
+        snapshot = asyncio.Event()
+        updated = asyncio.Event()
 
         async def capture(session, event):
             seen.append(event["kind"])
+            if event["kind"] == "snapshot":
+                snapshot.set()
+            if event["kind"] == "state":
+                updated.set()
 
-        if enabled:
-            h.host.hooks = [HookRegistration("on_event", "observer", capture)]
-        reads = []
-        h.store._db._conn.set_trace_callback(
-            lambda sql: reads.append(sql) if sql.startswith("SELECT") else None
-        )
+        h.host.hooks = [HookRegistration("on_event", "observer", capture)]
         with h.events.session(sid) as channel:
             worker = asyncio.create_task(h.sessions.observe_hooks(sid))
             try:
-                await asyncio.sleep(0)
-                if not enabled:
-                    assert not reads
-                reads.clear()
+                await asyncio.wait_for(snapshot.wait(), 5)
                 for _ in range(100):
                     for kind in ("text_delta", "reasoning_delta", "tool_call_delta"):
                         channel.publish(kind, {})
-                await asyncio.sleep(0)
-                assert not reads
                 channel.publish("state", {"status": "idle"})
-                await asyncio.sleep(0)
-                assert seen == (["snapshot", "state"] if enabled else [])
-                assert bool(reads) == enabled
+                await asyncio.wait_for(updated.wait(), 5)
+                assert seen == ["snapshot", "state"]
             finally:
                 worker.cancel()
                 with suppress(asyncio.CancelledError):

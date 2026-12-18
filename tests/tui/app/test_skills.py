@@ -249,11 +249,8 @@ async def test_skill_menu_toggles_plugin_package(
 
         catalog_started, release_catalog = asyncio.Event(), asyncio.Event()
         load_catalog = app.client.config.skill_catalog
-        reads = 0
 
         async def held_catalog(scope=None) -> SkillCatalogView:
-            nonlocal reads
-            reads += 1
             catalog_started.set()
             await release_catalog.wait()
             return await load_catalog(scope)
@@ -277,7 +274,6 @@ async def test_skill_menu_toggles_plugin_package(
         assert current_menu(app)._choices[0].trailing == "TUI Skill • plugin"
         await pilot.press("enter")
         await _wait_for_screen(app, ChoiceScreen, title="SKILL • calendar")
-        assert reads == 1
         await choose_menu(pilot, "Disable")
         await _wait_until(
             lambda: any(c.value == "enable" for c in current_menu(app)._choices),

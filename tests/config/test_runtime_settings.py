@@ -9,26 +9,14 @@ from ouro.kernel.context import CompactionPolicy
 from ouro.kernel.errors import ConfigError
 
 
-def test_settings_reuse_unchanged_file_and_reload_external_updates(tmp_path, monkeypatch):
+def test_settings_follow_external_updates_and_file_removal(tmp_path):
     resolver = RuntimeSettingsResolver(tmp_path)
-    reads = []
-    read = resolver.file.read
-
-    def counted_read():
-        reads.append(True)
-        return read()
-
-    monkeypatch.setattr(resolver.file, "read", counted_read)
     initial = resolver.snapshot()
-    assert resolver.snapshot() is initial
-    assert len(reads) == 1
     manager = CompactionConfigManager(tmp_path)
     manager.save(CompactionConfig(policy=CompactionPolicy(trigger_ratio=0.6)))
     updated = resolver.snapshot()
     assert updated.compaction.policy.trigger_ratio == 0.6
     assert initial.compaction.policy.trigger_ratio == 0.8
-    assert resolver.snapshot() is updated
-    assert len(reads) == 2
     resolver.file.path.unlink()
     assert resolver.snapshot().compaction.policy.trigger_ratio == 0.8
 
@@ -52,10 +40,3 @@ def test_optional_sections_keep_existing_null_semantics(tmp_path):
     settings = RuntimeSettingsResolver(tmp_path).snapshot()
     assert settings.permissions.tools == {}
     assert settings.queued_inputs.consumption_mode == "one_by_one"
-
-
-def test_unrelated_config_edit_reuses_runtime_settings(tmp_path):
-    resolver = RuntimeSettingsResolver(tmp_path)
-    initial = resolver.snapshot()
-    JsonConfigFile(tmp_path).write({"skills": {"disabled": ["unused"]}})
-    assert resolver.snapshot() is initial

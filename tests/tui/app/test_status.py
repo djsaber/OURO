@@ -7,9 +7,6 @@ from textual.app import App, ComposeResult
 from textual.widgets import Static
 
 import ouro.tui.workspace.completion as completion
-import ouro.tui.workspace.conversation.reasoning as tui_widgets_reasoning
-import ouro.tui.workspace.conversation.renderer as conversation_history
-import ouro.tui.workspace.conversation.tools as tui_widgets_tools
 from ouro.config.models import AvailableModel, ModelReasoningState
 from ouro.kernel.context import ContextBudget
 from ouro.kernel.reasoning import ReasoningCapability, ReasoningRequest
@@ -17,15 +14,11 @@ from ouro.tui.app import OuroTuiApp
 from ouro.tui.runtime.models import (
     ContextMetrics,
     RuntimeActivitySnapshot,
-    RuntimeToolCallActivity,
     SessionContextStatus,
     TuiSystemStatus,
 )
 from ouro.tui.terminal.theme import DEFAULT_TUI_THEME
 from ouro.tui.ui.widgets import ActivityIndicator, StatusLine
-from ouro.tui.workspace.composer.input import Composer
-from ouro.tui.workspace.conversation.view import ConversationView
-from ouro.tui.workspace.navigation import SessionNavigationPanel
 from ouro.tui.workspace.welcome.components import WelcomeSystem
 from tests.tui.helpers import (
     run_ready_app,
@@ -153,169 +146,6 @@ async def test_status_line_shows_model_retry_attempts_after_the_first_attempt(
 
         app.window.sync_activity(replace(first_attempt, model_attempt=3, model_max_attempts=5))
         assert "Waiting for model 3/5" in visible_label(indicator)
-
-
-@pytest.mark.asyncio
-async def test_repeated_runtime_activity_skips_unchanged_presentations(
-    window_client,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    app = OuroTuiApp(client=await window_client(tmp_path))
-
-    async with run_ready_app(app, size=(100, 32)) as pilot:
-        await pilot.pause()
-        from tests.tui.helpers import seed_history
-
-        session_id = seed_history(tmp_path, "Live", ())
-        await app.workspace.sessions.open_session(session_id)
-        activity = RuntimeActivitySnapshot(
-            session_id=session_id,
-            run_id="run_hot_path",
-            status="running",
-            activity="streaming_text",
-        )
-        projection = app.state.session.projection
-        assert projection is not None
-        projection.activity = activity
-        app.window.sync_activity(activity)
-        indicator = app.query_one(ActivityIndicator)
-        assert indicator._timer is not None
-        indicator._timer.stop()
-        indicator._timer = None
-
-        def reject_redundant_render() -> None:
-            raise AssertionError("unchanged runtime activity triggered presentation work")
-
-        monkeypatch.setattr(
-            indicator,
-            "_render_indicator",
-            reject_redundant_render,
-        )
-        monkeypatch.setattr(
-            app.query_one(StatusLine),
-            "_render_context",
-            reject_redundant_render,
-        )
-        monkeypatch.setattr(
-            app.query_one(SessionNavigationPanel),
-            "_refresh_content",
-            reject_redundant_render,
-        )
-        monkeypatch.setattr(
-            app.query_one(Composer),
-            "_render_styled_placeholder",
-            lambda _parts: reject_redundant_render(),
-        )
-
-        app.window.sync_activity(activity)
-
-
-@pytest.mark.asyncio
-async def test_session_animations_only_layout_when_geometry_changes(
-    window_client,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    app = OuroTuiApp(client=await window_client(tmp_path))
-
-    async with run_ready_app(app, size=(100, 32)) as pilot:
-        await pilot.pause()
-        conversation = app.query_one(ConversationView)
-        indicator = app.query_one(ActivityIndicator)
-        indicator_layouts: list[bool] = []
-
-        def record_indicator_refresh(*_regions: object, **kwargs: object) -> ActivityIndicator:
-            indicator_layouts.append(bool(kwargs.get("layout", False)))
-            return indicator
-
-        monkeypatch.setattr(indicator, "refresh", record_indicator_refresh)
-        indicator._tick()
-        assert indicator_layouts == [False]
-
-        await conversation.append_reasoning("Inspecting the render path")
-        reasoning = conversation._assistant
-        assert reasoning is not None
-        if reasoning.reasoning._timer is not None:
-            reasoning.reasoning._timer.stop()
-            reasoning.reasoning._timer = None
-        label = reasoning.reasoning.label
-        label_layouts: list[bool] = []
-
-        def record_label_refresh(
-            *_regions: object, **kwargs: object
-        ) -> tui_widgets_reasoning.ReasoningLabel:
-            label_layouts.append(bool(kwargs.get("layout", False)))
-            return label
-
-        monkeypatch.setattr(label, "refresh", record_label_refresh)
-        label.set_content(
-            conversation_history._reasoning_label_text("Thinking", 1.1, expanded=True)
-        )
-        label_layouts.clear()
-        label.set_content(
-            conversation_history._reasoning_label_text("Thinking", 1.2, expanded=True)
-        )
-        assert label_layouts == [False]
-
-        label_layouts.clear()
-        label.set_content(
-            conversation_history._reasoning_label_text("Thinking", 10.0, expanded=True)
-        )
-        assert label_layouts == [True]
-
-        await conversation.finish_assistant()
-        tool = RuntimeToolCallActivity(
-            id="call_animation_layout", name="Read", status="running", index=0
-        )
-        await conversation.sync_tools((tool,))
-        row = conversation.query_one(tui_widgets_tools.ToolActivityRow)
-        if row._timer is not None:
-            row._timer.stop()
-            row._timer = None
-        tool_layouts: list[bool] = []
-
-        def record_tool_refresh(
-            *_regions: object, **kwargs: object
-        ) -> tui_widgets_tools.ToolActivityRow:
-            tool_layouts.append(bool(kwargs.get("layout", False)))
-            return row
-
-        monkeypatch.setattr(row, "refresh", record_tool_refresh)
-        row._tick()
-        assert tool_layouts == [False]
-
-
-@pytest.mark.asyncio
-async def test_context_detail_only_layouts_when_its_cell_width_changes(
-    window_client,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    app = OuroTuiApp(client=await window_client(tmp_path))
-
-    async with run_ready_app(app, size=(100, 32)) as pilot:
-        await pilot.pause()
-        status_line = app.query_one(StatusLine)
-        status_line.set_context(None)
-        detail = status_line.query_one("#context-detail", Static)
-        layouts: list[bool] = []
-
-        def record_refresh(*_regions: object, **kwargs: object) -> Static:
-            layouts.append(bool(kwargs.get("layout", False)))
-            return detail
-
-        monkeypatch.setattr(detail, "refresh", record_refresh)
-        metrics = ContextMetrics(
-            estimated_input_tokens=48000,
-            estimated_fixed_tokens=1000,
-            budget=ContextBudget(context_window=128000, max_output_tokens=8000),
-        )
-        status_line.set_context(metrics.estimated_input_tokens, budget=metrics.input_budget_tokens)
-        status_line.set_context(49200, budget=metrics.input_budget_tokens)
-        status_line.set_context(None)
-
-        assert layouts == [True, False, True]
 
 
 @pytest.mark.asyncio

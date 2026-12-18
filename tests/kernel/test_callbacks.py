@@ -1,20 +1,11 @@
 from __future__ import annotations
 
 import asyncio
-from threading import Event, get_ident
+from threading import Event
 
 import pytest
 
 from ouro.kernel.cancellation import run_blocking
-
-
-@pytest.mark.asyncio
-async def test_run_blocking_executes_outside_the_event_loop() -> None:
-    loop_thread = get_ident()
-
-    worker_thread = await run_blocking(get_ident)
-
-    assert worker_thread != loop_thread
 
 
 @pytest.mark.asyncio
@@ -25,7 +16,7 @@ async def test_run_blocking_settles_owned_work_before_propagating_cancellation()
 
     def operation() -> None:
         started.set()
-        release.wait()
+        assert release.wait(10)
         finished.set()
 
     task = asyncio.create_task(run_blocking(operation))

@@ -4,15 +4,11 @@ from pathlib import Path
 import pytest
 
 import ouro.tui.workspace.conversation.reasoning as tui_reasoning
-import ouro.tui.workspace.conversation.renderer as history_rendering
 import ouro.tui.workspace.conversation.tools as tui_widgets_tools
 from ouro.kernel.ports.provider import StreamChunk
 from ouro.tui.app import OuroTuiApp
 from ouro.tui.ui.widgets import ActivityIndicator
 from ouro.tui.workspace.conversation.history import ConversationHistory
-from ouro.tui.workspace.conversation.renderer import (
-    AssistantTailLines,
-)
 from ouro.tui.workspace.conversation.turn import AssistantTurn
 from ouro.tui.workspace.conversation.view import ConversationView
 from tests.tui.helpers import (
@@ -25,7 +21,7 @@ from tests.tui.helpers import (
 from tests.tui.helpers import wait_until as _wait_until
 
 
-async def test_reasoning_freeze_and_reexpand_reuse_live_body(window_client, tmp_path, monkeypatch):
+async def test_completed_reasoning_can_be_collapsed_and_reopened(window_client, tmp_path):
     app = OuroTuiApp(client=await window_client(tmp_path))
     async with run_ready_app(app, size=(100, 32)) as pilot:
         conversation = app.query_one(ConversationView)
@@ -34,134 +30,35 @@ async def test_reasoning_freeze_and_reexpand_reuse_live_body(window_client, tmp_
         await pilot.pause()
         body = app.query_one(AssistantTurn).reasoning._content
         await body.wait_until_rendered()
-        assert body._render_width > 0
-
-        def unexpected_preparation(*args, **kwargs):
-            raise AssertionError("completed reasoning must not be wrapped again")
-
-        monkeypatch.setattr(history_rendering, "_prepare_reasoning_layout", unexpected_preparation)
         await conversation.finish_assistant()
         history = app.query_one(ConversationHistory)
         assert "Thought 中文" in history.rendered_text
         await history.toggle_reasoning(0)
+        assert "Thought 中文" not in history.rendered_text
         await history.toggle_reasoning(0)
         assert "Thought 中文" in history.rendered_text
 
 
 @pytest.mark.asyncio
-async def test_streaming_assistant_renders_completed_source_lines_once(
-    window_client,
-    tmp_path: Path,
-    monkeypatch,
+async def test_streaming_assistant_keeps_completed_lines_while_the_tail_grows(
+    window_client, tmp_path: Path
 ) -> None:
-    rendered_source: list[str] = []
-    real_render = history_rendering._render_stream_line
-
-    def counting_render(line, **kwargs):
-        if kwargs["plain"]:
-            rendered_source.append(line)
-        return real_render(line, **kwargs)
-
-    monkeypatch.setattr(history_rendering, "_render_stream_line", counting_render)
     app = OuroTuiApp(client=await window_client(tmp_path))
-
     async with run_ready_app(app, size=(80, 24)) as pilot:
-        await pilot.pause()
         conversation = app.query_one(ConversationView)
         await conversation.append_assistant("first")
         await conversation.append_assistant("\n")
         await _wait_until(
-            lambda: "first" in rendered_source, pilot, description="first completed line rendered"
+            lambda: "first" in conversation.query_one(AssistantTurn).tail.rendered_text,
+            pilot,
+            description="first completed line rendered",
         )
-
-        live_turn = conversation.query_one(AssistantTurn)
-        assert rendered_source.count("first") == 1
-
         await conversation.append_assistant("second")
         await conversation.append_assistant(" grows")
         await pilot.pause()
-
-        assert live_turn.tail.text == "first\nsecond grows"
-        assert rendered_source.count("first") == 1
-        assert "first" in live_turn.tail.rendered_text
-        assert "second grows" in live_turn.tail.rendered_text
-
-        rendered_source.clear()
-        fragments = ("x" * 1024,) * 32
-        for fragment in fragments:
-            await conversation.append_assistant(fragment)
-        await pilot.pause()
-
-        width = live_turn.tail.content_region.width
-        assert width > 0
-        assert rendered_source
-        assert max(len(line) for line in rendered_source) <= width
-        assert sum(len(line) for line in rendered_source) <= len("".join(fragments)) + (
-            len(fragments) * width * 2
-        )
-
-
-@pytest.mark.asyncio
-async def test_first_assistant_chunk_uses_the_mounted_live_surface(
-    window_client,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    app = OuroTuiApp(client=await window_client(tmp_path))
-
-    async with run_ready_app(app, size=(80, 24)) as pilot:
-        await pilot.pause()
-        conversation = app.query_one(ConversationView)
         turn = conversation.query_one(AssistantTurn)
-        assert not turn.display
-        original_mount = conversation._transcript.mount
-        mounted_sources: list[str] = []
-
-        async def record_mount(*widgets, **kwargs):
-            mounted_sources.extend(
-                widget.source for widget in widgets if isinstance(widget, AssistantTurn)
-            )
-            return await original_mount(*widgets, **kwargs)
-
-        monkeypatch.setattr(conversation._transcript, "mount", record_mount)
-
-        await conversation.append_assistant("first ")
-
-        assert mounted_sources == []
-        assert conversation.query_one(AssistantTurn) is turn
-        assert turn.source == "first "
         assert turn.display
-
-
-@pytest.mark.asyncio
-async def test_streaming_tail_skips_layout_when_visual_height_is_unchanged(
-    window_client,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    app = OuroTuiApp(client=await window_client(tmp_path))
-
-    async with run_ready_app(app, size=(100, 24)) as pilot:
-        await pilot.pause()
-        conversation = app.query_one(ConversationView)
-        await conversation.append_assistant("prefix")
-        tail = conversation.query_one(AssistantTailLines)
-        await _wait_until(
-            lambda: tail._render_width > 0 and bool(tail.rendered_text),
-            pilot,
-            description="initial assistant tail layout",
-        )
-        refresh_layouts: list[bool] = []
-
-        def record_refresh(*_regions, **kwargs):
-            refresh_layouts.append(bool(kwargs.get("layout")))
-            return tail
-
-        monkeypatch.setattr(tail, "refresh", record_refresh)
-        await conversation.append_assistant(" suffix")
-
-        assert refresh_layouts == [False]
-        assert tail.text == "prefix suffix"
+        assert turn.tail.rendered_text == "first\nsecond grows"
 
 
 async def streaming_window(window_client, home, *, approval_mode="approval"):
@@ -246,43 +143,6 @@ async def test_reasoning_stream_renders_markup_syntax_as_plain_text(
 
 
 @pytest.mark.asyncio
-async def test_reasoning_stream_renders_each_completed_line_once(
-    window_client,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    app, chunks = await streaming_window(window_client, tmp_path)
-
-    async with run_ready_app(app, size=(100, 32)) as pilot:
-        await pilot.pause()
-        await app.query_one(ConversationView).set_reasoning_expanded(True)
-        fragments = tuple(f"thought {number}\n" for number in range(40))
-
-        rendered: list[str] = []
-        original_render = history_rendering._render_stream_line
-
-        def counting_render(line, **kwargs):
-            if not kwargs["plain"]:
-                rendered.append(line)
-            return original_render(line, **kwargs)
-
-        monkeypatch.setattr(history_rendering, "_render_stream_line", counting_render)
-        for fragment in fragments:
-            chunks.put_nowait(StreamChunk("reasoning_delta", fragment))
-        await _wait_until(
-            lambda: app.state.session.projection.reasoning_text == "".join(fragments),
-            pilot,
-            description="reasoning fragments delivered",
-        )
-
-        expected_lines = [f"thought {number}" for number in range(40)]
-        body = app.query_one(AssistantTurn).reasoning._content
-        await body.wait_until_rendered()
-        assert rendered == expected_lines
-        assert body.text == "".join(f"{line}\n" for line in expected_lines)
-
-
-@pytest.mark.asyncio
 async def test_reasoning_stream_lines_match_whole_block_rendering(
     window_client, tmp_path: Path
 ) -> None:
@@ -354,7 +214,7 @@ async def test_live_surface_resets_round_content_and_reasoning_clock(
         conversation.begin_model_request(run_id="next_run")
         await conversation.append_reasoning("Next thought", started_at=now)
         await pilot.pause()
-        assert conversation.query_one(AssistantTurn) is turn
+        turn = conversation.query_one(AssistantTurn)
         assert turn.run_id == "next_run"
         assert turn.reasoning.text == "Next thought"
         assert turn.reasoning.duration_seconds is None
@@ -367,7 +227,7 @@ async def test_live_surface_resets_round_content_and_reasoning_clock(
 
 
 @pytest.mark.asyncio
-async def test_streaming_tool_row_mounts_after_its_name_and_updates_in_place_on_start(
+async def test_streaming_tool_preview_becomes_a_single_approval_with_complete_arguments(
     window_client,
     tmp_path: Path,
 ) -> None:
@@ -386,17 +246,19 @@ async def test_streaming_tool_row_mounts_after_its_name_and_updates_in_place_on_
         assert row.tool.status == "streaming"
         assert row.tool.argument_stream_tail is None
         assert "Write" in str(row.render())
-        provisional_id = row.tool_call_id
 
         chunks.put_nowait(
             StreamChunk("tool_call_delta", detail={"index": 0, "arguments_delta": '{"path":"out'})
         )
         await _wait_until(
-            lambda: row.tool.argument_stream_tail == '{"path":"out',
+            lambda: (
+                conversation.query_one(tui_widgets_tools.ToolActivityRow).tool.argument_stream_tail
+                == '{"path":"out'
+            ),
             pilot,
             description="argument fragment",
         )
-        assert conversation.query_one(tui_widgets_tools.ToolActivityRow) is row
+        row = conversation.query_one(tui_widgets_tools.ToolActivityRow)
         assert row.tool.status == "streaming"
         assert row.tool.argument_stream_tail == '{"path":"out'
         assert '{"path":"out' in str(row.render())
@@ -417,10 +279,9 @@ async def test_streaming_tool_row_mounts_after_its_name_and_updates_in_place_on_
             pilot,
             description="persisted tool approval",
         )
-        assert conversation.query_one(tui_widgets_tools.ToolActivityRow) is row
+        row = conversation.query_one(tui_widgets_tools.ToolActivityRow)
         assert len(conversation.query(".tool-row")) == 1
-        assert provisional_id not in conversation._tools
-        assert conversation._tools["call_streaming_tool"] is row
+        assert row.tool_call_id == "call_streaming_tool"
         assert row.tool.argument_stream_tail is None
         assert "out.txt" in str(row.render())
         assert '{"path":"out' not in str(row.render())

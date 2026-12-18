@@ -1,12 +1,10 @@
 import asyncio
 import sqlite3
 from contextlib import closing
-from unittest.mock import call, patch
 
 import pytest
 
 from ouro.adapters.sqlite import SQLiteStore
-from ouro.app.context import inspection
 from ouro.app.context.inspection import inspect_request
 from ouro.app.extensions import SessionMode
 from ouro.kernel.context import CompactionRecord, ContextBudget, ModelRequestHeader
@@ -79,7 +77,7 @@ async def test_route_change_during_compaction_applies_to_next_request(home):
 
 
 @pytest.mark.parametrize("summarized", [False, True])
-async def test_growing_sparse_history_reuses_closed_frames_and_replays_input(
+async def test_sparse_history_preserves_message_order_in_request_preview(
     home, tmp_path, summarized
 ):
     with home(Script()) as h:
@@ -105,10 +103,7 @@ async def test_growing_sparse_history_reuses_closed_frames_and_replays_input(
             h.store.ledger.commit_turn_step(
                 sid, run, messages=(MessageRecord("assistant", "continued"),)
             )
-            with patch.object(inspection, "_tokens", wraps=inspection._tokens) as estimate:
-                request = (await h.pipeline.prepare_turn(attempt)).request
-            assert call("stable") not in estimate.call_args_list
-            assert call("after gap") not in estimate.call_args_list
+            request = (await h.pipeline.prepare_turn(attempt)).request
             fresh = (await h.context.prepare(h.sessions.get(sid), attempt.snapshot)).request
             assert request.header.context == fresh.header.context
             h.store.ledger.commit_turn_step(sid, run, messages=(), request_header=request.header)

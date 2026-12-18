@@ -193,20 +193,17 @@ async def test_root_help_groups_runtime_plugin_commands(
         ):
             await pilot.press(key)
             await _wait_for_screen(app, ChoiceScreen, title=title)
-            assert app.screen is help_screen
-            assert len(app.screen_stack) == 2
             await pilot.press("f1")
             await _wait_for_screen(app, ChoiceScreen, title="KEYBOARD HELP")
-            assert app.screen is help_screen
-            assert len(app.screen_stack) == 2
 
         await pilot.press("ctrl+p")
         await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
+        help_screen = current_menu(app)
         help_screen.query_one(Input).value = "New session"
         await pilot.pause()
         await pilot.press("enter")
         await wait_for_menu_action(pilot, help_screen)
-        assert len(app.screen_stack) == 1
+        assert not isinstance(app.screen, ChoiceScreen)
         assert app.state.session.title == "New conversation"
 
 
@@ -374,7 +371,7 @@ async def test_workspace_command_selects_paths_only_before_session_and_keeps_cle
         await pilot.pause()
 
         popup = app.query_one(CommandPopup)
-        assert len(app.screen_stack) == 1
+        assert not isinstance(app.screen, ChoiceScreen)
         assert popup.argument_command is not None
         assert popup.argument_command.name == "/workspace"
         assert [argument.value for argument in popup._arguments] == [

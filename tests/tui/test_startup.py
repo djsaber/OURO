@@ -2,7 +2,6 @@ import asyncio
 import os
 from io import StringIO
 from threading import Event, current_thread
-from threading import enumerate as threads
 
 import pytest
 from textual import events
@@ -10,6 +9,7 @@ from textual.app import App
 from textual.drivers.headless_driver import HeadlessDriver
 from textual.widgets import Static
 
+from ouro.cli.main import main
 from ouro.server.client import EngineClient
 from ouro.tui.app import OuroTuiApp
 from ouro.tui.terminal.startup import TerminalStartup, startup_driver, startup_screen_class
@@ -23,8 +23,9 @@ def test_redirected_startup_does_not_emit_terminal_controls(monkeypatch):
     assert output.getvalue() == ""
 
 
-def test_first_frame_and_animation_stop_before_terminal_handoff(monkeypatch):
+def test_default_cli_shows_startup_feedback_and_restores_cursor_on_interrupt(monkeypatch):
     advanced = Event()
+    owner = current_thread()
 
     class Terminal(StringIO):
         def isatty(self):
@@ -34,18 +35,22 @@ def test_first_frame_and_animation_stop_before_terminal_handoff(monkeypatch):
             return 1
 
         def flush(self):
-            if current_thread().name == "ouro-startup":
+            if current_thread() is not owner:
                 advanced.set()
 
     output = Terminal()
     monkeypatch.setattr("sys.stdout", output)
     monkeypatch.setattr("sys.stdin", output)
     monkeypatch.setattr("os.get_terminal_size", lambda _: os.terminal_size((80, 24)))
-    with TerminalStartup() as feedback:
-        assert output.getvalue()
+
+    def interrupt(*, startup):
+        assert startup.active
+        assert "Ctrl+C" in output.getvalue()
         assert advanced.wait(5)
-        feedback.stop()
-        assert not any(thread.name == "ouro-startup" for thread in threads())
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr("ouro.tui.entry.run_tui", interrupt)
+    assert main([]) == 130
     assert output.getvalue().endswith("\x1b[?25h")
 
 

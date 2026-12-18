@@ -305,8 +305,7 @@ async def test_provider_catalog_refreshes_before_returning_from_submenu(
         await pilot.press("escape")
         await _wait_for_screen(app, ChoiceScreen, title="PROVIDERS")
 
-        assert app.screen is menu
-        assert menu.query_one(OptionList) is options
+        menu = current_menu(app)
         refreshed = next(choice for choice in menu._choices if choice.value == provider_id)
         assert refreshed.trailing == "custom"
         assert menu._choices[-1].label == "+"

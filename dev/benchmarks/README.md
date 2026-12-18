@@ -17,8 +17,8 @@ The probe shares source handling, replay policy, worker discovery and cancellati
 ## Engine and storage
 
 ```powershell
-uv run --frozen --extra themes python -m tests.benchmarks.test_core_paths --samples 100 --compare tests/benchmarks/baselines/v0.4.12-windows.json --output engine-run.json
-uv run --frozen --extra themes python -m tests.benchmarks.test_normalized_storage --samples 100 --output storage-run.json
+uv run --frozen --extra themes python -m dev.benchmarks.core_paths --samples 100 --compare dev/benchmarks/baselines/v0.4.12-windows.json --output engine-run.json
+uv run --frozen --extra themes python -m dev.benchmarks.normalized_storage --samples 100 --output storage-run.json
 uv run --frozen --extra themes python -m dev.benchmarks.session_io --messages 4096 --samples 100 --output session-io.json
 uv run --frozen --extra themes python -m dev.benchmarks.session_io --media --messages 4096 --samples 100 --output session-media.json
 uv run --frozen --extra themes python -m dev.benchmarks.active_context --repeat 3
@@ -28,7 +28,7 @@ uv run --frozen --extra themes python -m dev.benchmarks.session_resources --repe
 
 The engine benchmark uses synthetic sessions and a local provider. It measures startup through the first idle session, ten tool rounds, ten pages of 100 messages and a plugin snapshot rebuild. The report retains every measured sample after warmup. The command fails if any P95 or P99 exceeds the selected baseline.
 
-The [release reference](../../tests/benchmarks/baselines/v0.4.12-windows.json) and [second Windows sample](../../tests/benchmarks/baselines/stage4-windows.json) cover the same four workloads. Use comparable hardware and the same operating system for latency comparisons. Pass either file to `--compare` and keep new output outside the baseline directory.
+The [release reference](baselines/v0.4.12-windows.json) and [second Windows sample](baselines/stage4-windows.json) cover the same four workloads. Use comparable hardware and the same operating system for latency comparisons. Pass either file to `--compare` and keep new output outside the baseline directory.
 
 The SQLite benchmark measures cold creation, a 1,000-message write and paged reads. The focused probes exercise provider projection through three codecs, a two-message history cut at different prefix sizes, and two bounded reads of a session file. The resource probe times opening and reading the file after populating the store.
 

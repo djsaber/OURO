@@ -82,22 +82,18 @@ async def test_actions_and_session_shortcuts_switch_on_the_active_menu_surface(
         await pilot.pause()
         await pilot.press("ctrl+p")
         await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
-        menu = current_menu(app)
-
-        for key, title, page_depth in (
-            ("ctrl+o", "SESSION • USER", 1),
-            ("ctrl+s", "SKILLS", 1),
-            ("ctrl+s", "SKILLS", 1),
-            ("ctrl+p", "ACTIONS", 0),
-            ("ctrl+p", "ACTIONS", 0),
+        for key, title in (
+            ("ctrl+o", "SESSION • USER"),
+            ("ctrl+s", "SKILLS"),
+            ("ctrl+s", "SKILLS"),
+            ("ctrl+p", "ACTIONS"),
+            ("ctrl+p", "ACTIONS"),
         ):
             await pilot.press(key)
             await _wait_for_screen(app, ChoiceScreen, title=title)
-            assert app.screen is menu
-            assert len(menu._page_stack) == page_depth
-            assert sum(isinstance(screen, ChoiceScreen) for screen in app.screen_stack) == 1
 
         await pilot.press("escape")
+        assert not isinstance(app.screen, ChoiceScreen)
 
 
 @pytest.mark.asyncio
@@ -116,7 +112,6 @@ async def test_action_menu_executes_new_session_and_help_shortcuts_in_context(
         await pilot.press("f1")
         await _wait_for_screen(app, ChoiceScreen, title="KEYBOARD HELP")
         assert app.screen is menu
-        assert sum(isinstance(screen, ChoiceScreen) for screen in app.screen_stack) == 1
         assert menu.query_one("#choice-panel", Vertical).display is True
         assert visible_label(menu.query_one("#choice-hint", Static)) == (
             app.tui_theme.inline_separator.join(("↑/↓ move", "←/→ group", "Esc back"))
@@ -158,7 +153,6 @@ async def test_action_menu_executes_new_session_and_help_shortcuts_in_context(
         await pilot.pause()
         assert app.screen is menu
         assert menu.navigation_id == "help"
-        assert len(menu._page_stack) == 1
 
         await pilot.press("escape")
         await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
@@ -168,5 +162,4 @@ async def test_action_menu_executes_new_session_and_help_shortcuts_in_context(
         await pilot.press("ctrl+n")
         await _wait_for_worker_group(app, pilot, group="navigation")
         assert not isinstance(app.screen, ChoiceScreen)
-        assert len(app.screen_stack) == 1
         assert app.state.session.title == "New conversation"

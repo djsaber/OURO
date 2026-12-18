@@ -9,6 +9,23 @@ from ouro.kernel.run import RunRecord
 from ouro.kernel.session import QueuedInput, SessionMeta, SessionUiMeta
 
 
+@pytest.mark.parametrize("count", [6, 7])
+def test_paging_backwards_restores_every_message_once_after_reopen(tmp_path, count):
+    messages = tuple(MessageRecord("user", str(i)) for i in range(count))
+    with SQLiteStore(tmp_path) as store:
+        sid = store.ledger.create_session(SessionMeta(), SessionUiMeta()).meta.session_id
+        store.ledger.start_run(sid, RunRecord(sid, 0), consumed_input_ids=(), messages=messages)
+
+    with SQLiteStore(tmp_path) as reopened:
+        before = None
+        for end in range(count, 0, -3):
+            page = reopened.query.list_messages(sid, before_seq=before, limit=3)
+            expected = messages[max(0, end - 3) : end]
+            assert [m.message_id for m in page.messages] == [m.message_id for m in expected]
+            before = page.next_before_seq
+            assert (before is None) == (end <= 3)
+
+
 @pytest.mark.parametrize("separate_reader", [False, True])
 @pytest.mark.parametrize("replacement_text", ["new", "replacement" * 200])
 @pytest.mark.parametrize("append_more", [False, True])

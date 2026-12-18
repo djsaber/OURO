@@ -14,7 +14,6 @@ from ouro.tui.workspace.conversation.transcript import project_transcript_entrie
 from ouro.tui.workspace.conversation.view import ConversationView
 from tests.tui.helpers import (
     command_popup_text,
-    current_menu,
     run_ready_app,
     seed_child,
     wait_for_history_render,
@@ -228,21 +227,12 @@ async def test_plugin_shortcut_navigates_beneath_actions_without_stacking(
         await pilot.pause()
         await pilot.press("ctrl+p")
         await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
-        menu = current_menu(app)
-
-        for key, title in (
-            ("alt+p", "PLUGINS"),
-            ("alt+p", "PLUGINS"),
-        ):
-            await pilot.press(key)
-            await _wait_for_screen(app, ChoiceScreen, title=title)
-            assert app.screen is menu
-            assert len(menu._page_stack) == 1
-            assert sum(isinstance(screen, ChoiceScreen) for screen in app.screen_stack) == 1
+        for _ in range(2):
+            await pilot.press("alt+p")
+            await _wait_for_screen(app, ChoiceScreen, title="PLUGINS")
 
         await pilot.press("escape")
         await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
-        assert app.screen is menu
 
 
 @pytest.mark.asyncio

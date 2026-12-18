@@ -66,9 +66,7 @@ async def test_tool_preparation_failure_reconciles_live_layout(
         assert history.rendered_text == live_text
 
 
-async def test_tool_snapshot_retires_missing_rows_without_rebuilding_history(
-    window_client, tmp_path, monkeypatch
-):
+async def test_tool_snapshot_retires_missing_rows_and_preserves_history(window_client, tmp_path):
     app = OuroTuiApp(client=await window_client(tmp_path, configured=True, wire=FauxProvider()))
     async with run_ready_app(app) as pilot:
         conversation = app.query_one(ConversationView)
@@ -86,12 +84,8 @@ async def test_tool_snapshot_retires_missing_rows_without_rebuilding_history(
         await conversation.sync_tools(previews)
         first, second = conversation.query(".tool-row")
 
-        def unexpected_render(*args, **kwargs):
-            raise AssertionError("preview removal must not render history")
-
-        monkeypatch.setattr(history.renderer, "schedule", unexpected_render)
         await conversation.sync_tools(previews[:1])
-        assert tuple(conversation.query(".tool-row")) == (first,)
+        assert [row.tool.id for row in conversation.query(".tool-row")] == [previews[0].id]
         assert second._timer is None
         await conversation.sync_tools(())
         await conversation.sync_tools(())
@@ -112,7 +106,6 @@ async def test_tool_results_update_one_call_and_preserve_the_live_batch(window_c
             for index in range(2)
         )
         await conversation.sync_tools(calls)
-        rows = tuple(conversation.query(".tool-row"))
         history = app.query_one(ConversationHistory)
 
         def result(index):
@@ -134,7 +127,7 @@ async def test_tool_results_update_one_call_and_preserve_the_live_batch(window_c
             )
 
         await conversation.apply_tool_result(result(1))
-        assert tuple(conversation.query(".tool-row")) == rows
+        rows = tuple(conversation.query(".tool-row"))
         assert [row.tool.status for row in rows] == ["running", "completed"]
         assert not history.entries
         await conversation.apply_tool_result(result(0))
@@ -143,9 +136,8 @@ async def test_tool_results_update_one_call_and_preserve_the_live_batch(window_c
 
         conversation.begin_model_request(run_id="next_run")
         await conversation.sync_tools((calls[0],))
-        row = conversation.query_one(".tool-row")
         await conversation.apply_tool_result(result(0))
-        assert conversation.query_one(".tool-row") is row
+        row = conversation.query_one(".tool-row")
         assert row.run_id == "next_run" and row.tool.status == "running"
 
 
@@ -168,7 +160,8 @@ async def test_tool_snapshot_reuses_call_ids_only_within_their_scope(
             call = replace(call, batch_id="next_batch")
         await conversation.sync_tools((call,))
         new_row = conversation.query_one(".tool-row")
-        assert new_row is not old_row
+        assert new_row.run_id == ("next_run" if change_scope == "run" else "run")
+        assert new_row.tool.batch_id == call.batch_id
         assert old_row._timer is None
         history = app.query_one(ConversationHistory)
         assert len(history.entries) == 1

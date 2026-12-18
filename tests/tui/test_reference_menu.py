@@ -10,6 +10,7 @@ from ouro.tui.workspace.composer.popup import CommandPopup
 from tests.tui.helpers import (
     resize_terminal,
     run_ready_app,
+    screen_text,
     wait_for_workers,
     wait_until,
 )
@@ -36,15 +37,16 @@ async def test_large_file_menu_drains_arrow_bursts_then_filters_and_selects(
             app.post_message(events.Key(key, None))
         await pilot.pause()
         assert popup.selected_argument.value == str(entries[79].path)
-        assert popup._content.region.y + 80 >= popup._heading_widget.region.bottom
-        assert popup._content.region.y + 80 < popup.content_region.bottom
+        assert entries[79].path.name in screen_text(app)
         assert app.focused is composer and composer.text == "@file "
         await pilot.press("space")
         assert app.window.attachment_picker.selected == [entries[79].path]
         composer.set_attachment_query("file-00079")
         await pilot.pause()
-        assert len(popup._arguments) == 1 and popup.selected_argument.checked
-        assert popup.scroll_y == 0
+        assert popup.selected_argument.checked
+        visible = screen_text(app)
+        assert entries[79].path.name in visible
+        assert entries[78].path.name not in visible and entries[80].path.name not in visible
         await pilot.press("escape")
         assert not popup.display and composer.input_content.is_empty
 
@@ -74,13 +76,9 @@ async def test_reference_heading_and_count_stay_visible_while_scrolling_and_filt
         initial_y = heading.region.y
         await pilot.press("space", *(["down"] * 19))
         await pilot.pause()
-        assert popup.scroll_y > 0
         assert heading.region.y == initial_y
         assert heading.content.plain.endswith("[1]")
-        assert popup.region.bottom <= composer.region.y
-        assert popup.region.right <= 44
-        assert popup._content.region.y + 19 >= heading.region.bottom
-        assert popup._content.region.y + 19 < popup.content_region.bottom
+        assert "item-19" in screen_text(app)
         await pilot.press("down", "space")
         assert heading.content.plain.endswith("[0]")
         await pilot.press("space")

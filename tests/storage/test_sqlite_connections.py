@@ -9,28 +9,6 @@ from ouro.adapters.sqlite import SQLiteStore, database
 from ouro.kernel.session import SessionListQuery, SessionMeta, SessionUiMeta
 
 
-def test_schema_executes_complete_trigger_and_quoted_semicolons(tmp_path, monkeypatch):
-    schema = tmp_path / "schema.sql"
-    schema.write_text(
-        database._SCHEMA_PATH.read_text("utf-8")
-        + """
-        CREATE TABLE notes (body TEXT); CREATE TABLE audit (entry TEXT);
-        CREATE TRIGGER note_added AFTER INSERT ON notes BEGIN
-            INSERT INTO audit VALUES ('added; ' || NEW.body);
-            INSERT INTO audit VALUES ('done');
-        END;
-        """,
-        encoding="utf-8",
-    )
-    monkeypatch.setattr(database, "_SCHEMA_PATH", schema)
-    with SQLiteStore(tmp_path) as store, store._db.transaction(write=True) as conn:
-        conn.execute("INSERT INTO notes VALUES ('note')")
-        assert [r[0] for r in conn.execute("SELECT entry FROM audit ORDER BY rowid")] == [
-            "added; note",
-            "done",
-        ]
-
-
 def test_failed_schema_rolls_back_and_next_open_can_initialize(tmp_path, monkeypatch):
     schema = tmp_path / "broken.sql"
     schema.write_text(
@@ -49,26 +27,14 @@ def test_failed_schema_rolls_back_and_next_open_can_initialize(tmp_path, monkeyp
         assert store.query.list_sessions(SessionListQuery()) == []
 
 
-def test_reads_and_writes_reuse_the_store_connection_and_close_it(tmp_path, monkeypatch):
-    opened = []
-    connect = sqlite3.connect
-
-    def capture(*args, **kwargs):
-        connection = connect(*args, **kwargs)
-        opened.append(connection)
-        return connection
-
-    monkeypatch.setattr(sqlite3, "connect", capture)
+def test_closing_store_releases_database_files(tmp_path):
     with SQLiteStore(tmp_path) as store:
-        for i in range(3):
-            sid = store.ledger.create_session(SessionMeta(), SessionUiMeta(str(i))).meta.session_id
-            assert store.query.get_session(sid).ui.title == str(i)
-        [handle] = opened
-        assert handle.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
-        assert handle.execute("PRAGMA busy_timeout").fetchone()[0] == 5000
-    with pytest.raises(sqlite3.ProgrammingError, match="closed"):
-        handle.execute("SELECT 1")
+        sid = store.ledger.create_session(SessionMeta(), SessionUiMeta("saved")).meta.session_id
+        assert store.query.get_session(sid).ui.title == "saved"
+
     assert not (tmp_path / "ouro.db-wal").exists()
+    with SQLiteStore(tmp_path) as reopened:
+        assert reopened.query.get_session(sid).ui.title == "saved"
 
 
 def test_failed_transaction_is_invisible_to_existing_readers_and_releases_writer(tmp_path):

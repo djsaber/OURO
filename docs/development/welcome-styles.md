@@ -98,7 +98,7 @@ From a checkout, install the optional dependencies and run the relevant checks.
 ```bash
 uv sync --frozen --all-groups --extra themes
 uv run --frozen --extra themes pytest -q tests/tui/test_theme_package.py tests/tui/test_welcome_styles.py tests/tui/test_welcome_layout.py
-uv run --frozen --extra themes pytest -q tests/tui/test_animation_rendering.py tests/tui/test_welcome_refresh.py
+uv run --frozen --extra themes pytest -q tests/tui/test_dot_animation.py tests/tui/test_welcome_refresh.py
 ```
 
 Verify input growth, short windows, popup direction, palette changes, animation pause, focus retention, and cleanup. Test the fallback separately in an environment without the extension.

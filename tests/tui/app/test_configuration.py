@@ -1,4 +1,3 @@
-from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -30,20 +29,18 @@ async def test_configuration_editor_restores_retained_action_menu(
         await pilot.press("enter")
         await _wait_for_screen(app, EditableChoiceScreen, title="ADD MCP")
 
-        assert action_screen in app.screen_stack
         assert action_screen.query_one("#choice-panel", Vertical).display is False
         assert app.screen is not action_screen
         await pilot.press("escape")
         await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
-        assert app.screen is action_screen
-        assert action_screen.query_one("#choice-panel", Vertical).display is True
+        assert app.screen.query_one("#choice-filter", Input).value == "+ mcp"
+        assert app.screen.query_one("#choice-panel", Vertical).display is True
 
 
 @pytest.mark.asyncio
-async def test_action_list_and_help_pages_render_once_on_the_shared_surface(
+async def test_returning_from_lists_and_help_updates_recent_actions(
     window_client,
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     configuration = build_configuration(tmp_path)
     configuration.models.add_provider(
@@ -64,48 +61,22 @@ async def test_action_list_and_help_pages_render_once_on_the_shared_surface(
         await pilot.pause()
         await pilot.press("ctrl+p")
         await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
-        menu = current_menu(app)
-        options = menu.query_one(OptionList)
 
         for action_label, title in (
             ("Manage providers", "PROVIDERS"),
             ("Manage skills", "SKILLS"),
             ("Keyboard help", "KEYBOARD HELP"),
         ):
-            menu.query_one("#choice-filter", Input).value = action_label
+            current_menu(app).query_one("#choice-filter", Input).value = action_label
             await pilot.pause()
-            rendered_titles: list[str] = []
-            refresh_options = menu._refresh_options
-
-            def track_refresh(
-                *,
-                needle: str,
-                preferred_value: str | None,
-                preferred_position: int | None = None,
-                _rendered_titles: list[str] = rendered_titles,
-                _refresh_options: Callable[..., None] = refresh_options,
-            ) -> None:
-                _rendered_titles.append(menu.page_title)
-                _refresh_options(
-                    needle=needle,
-                    preferred_value=preferred_value,
-                    preferred_position=preferred_position,
-                )
-
-            monkeypatch.setattr(menu, "_refresh_options", track_refresh)
             await pilot.press("enter")
             await _wait_for_screen(app, ChoiceScreen, title=title)
-            monkeypatch.setattr(menu, "_refresh_options", refresh_options)
-
-            assert app.screen is menu
-            assert menu.query_one(OptionList) is options
-            assert rendered_titles == [title]
-            assert sum(isinstance(screen, ChoiceScreen) for screen in app.screen_stack) == 1
-
             await pilot.press("escape")
             await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
 
-        assert [choice.label for choice in menu._choices if choice.group == "Recent"] == [
+        assert [
+            choice.label for choice in current_menu(app)._choices if choice.group == "Recent"
+        ] == [
             "Keyboard help",
             "Manage skills",
             "Manage providers",

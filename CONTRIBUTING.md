@@ -4,11 +4,11 @@ Work from the repository root with Python 3.14 or later and uv. Use a disposable
 
 ## Set up the environment
 
-Install the locked development tools, theme renderers and programmatic tool calling (PTC) runtime. Run the architecture and kernel tests to check the environment.
+Install the locked development tools, theme renderers and programmatic tool calling (PTC) runtime. Run the kernel tests to check the environment.
 
 ```bash
 uv sync --frozen --all-groups --extra themes --extra ptc
-uv run --frozen --extra themes --extra ptc pytest -q tests/architecture tests/kernel
+uv run --frozen --extra themes --extra ptc pytest -q tests/kernel
 ```
 
 ## Choose a regression test
@@ -27,6 +27,8 @@ Choose the smallest test that can reproduce the failure. Assert a result visible
 Allocate a separate home for each case. Use temporary directories and real adapters when testing file permissions, locks, or database transactions. Substitute a controlled service for provider calls. Keep account-based probes separate from offline tests.
 
 Signal when an operation starts, then request cancellation and check resource release. Wait for observable state with a bounded timeout. On retries and reconnections, compare the final content and identity. Network buffering can change the number of fragments.
+
+Keep source metrics and performance measurements in `dev/`. When a test also checks caching, module imports or render counts, keep the assertion that demonstrates the product failure. Check colors, spacing and animation frames manually.
 
 ## Run the checks
 
@@ -72,7 +74,7 @@ On a real terminal, check wrapping, input methods, paste, resize, focus, scroll 
 First exercise the base installation without optional themes or PTC.
 
 ```bash
-uv run --isolated --frozen pytest -q tests/architecture tests/kernel tests/tui/test_optional_welcome_styles.py tests/tui/test_welcome_package_recovery.py
+uv run --isolated --frozen pytest -q tests/kernel tests/tui/test_optional_welcome_styles.py tests/tui/test_welcome_package_recovery.py
 ```
 
 After building both wheels in `dist/`, replace `<wheel>` with the path to the core wheel. Run both checks in isolated environments to verify the installed modules, CLI entry points, terminal startup, theme choices, and saved preferences.

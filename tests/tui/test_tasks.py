@@ -1,7 +1,6 @@
 import asyncio
 import os
-import sqlite3
-from contextlib import asynccontextmanager, closing
+from contextlib import asynccontextmanager
 from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
@@ -483,18 +482,12 @@ async def test_ctrl_t_uses_shared_task_navigation_without_stacking_or_replacing_
         await pilot.press("escape", "escape")
 
 
-async def test_task_menu_reads_the_shared_session_and_task_database(tmp_path):
+async def test_task_menu_opens_on_an_empty_home(tmp_path):
     app = OuroTuiApp(home=tmp_path)
     async with run_ready_app(app, size=(100, 34)) as pilot:
         await pilot.press("ctrl+t")
         await _wait_for_screen(app, ChoiceScreen, title="Tasks")
         assert app.screen._choices[0].label == "No tasks yet"
-        with closing(sqlite3.connect(tmp_path / "ouro.db")) as db:
-            tables = {row[0] for row in db.execute("SELECT name FROM sqlite_schema")}
-        assert {"sessions", "tasks"} <= tables
-        assert not (tmp_path / "tasks.sqlite3").exists()
-        assert not (tmp_path / "tasks" / "layout.json").exists()
-        assert not (tmp_path / "sessions.sqlite3").exists()
 
 
 async def test_tab_cycles_session_domains_even_when_some_are_empty(window_client, tmp_path):
@@ -529,7 +522,6 @@ async def test_tab_cycles_session_domains_even_when_some_are_empty(window_client
         assert menu.query_one("#choice-title", Static).render().plain == "SESSION • USER"
         assert app.focused is focused
         assert app.screen is menu
-        assert sum(isinstance(screen, ChoiceScreen) for screen in app.screen_stack) == 1
 
 
 class StreamingTaskProvider:

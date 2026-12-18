@@ -19,7 +19,7 @@ from ouro.tui.workflows.plugin_schema import (
 )
 from tests.server.test_engine_server import PausedProvider, windows
 from tests.tui.helpers import wait_for_menu_action, wait_for_screen, wait_for_workers
-from tests.tui.test_choice_menu_performance import ChoiceApp
+from tests.tui.test_choice_menu import ChoiceApp
 
 
 @pytest.fixture

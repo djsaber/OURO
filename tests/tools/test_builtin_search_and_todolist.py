@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 
 from ouro.tools import Tool, ToolExecutionContext, ToolInvocation, ToolResult, builtin_tools
-from ouro.tools.builtin.search import grep, registration
+from ouro.tools.builtin.search import registration
 
 
 def _tools() -> dict[str, Tool]:
@@ -62,26 +62,13 @@ def glob_backend(request, monkeypatch, python_search_backend):
     monkeypatch.setattr(registration, "detect_ripgrep", lambda: executable)
 
 
-def test_grep_small_file_does_not_allocate_the_full_file_limit(workspace):
-    import tracemalloc
-
-    target = _write(workspace, "small.txt", b"needle\n" * 100)
-    tracemalloc.start()
-    try:
-        assert grep._read_searchable_text(target) == "needle\n" * 100
-        _, peak = tracemalloc.get_traced_memory()
-    finally:
-        tracemalloc.stop()
-    assert peak < 1024 * 1024
-
-
 @pytest.mark.parametrize("extra", [0, 1])
-def test_grep_retains_exact_file_size_limit(workspace, monkeypatch, extra):
-    limit = 100_000
-    monkeypatch.setattr(grep, "_MAX_SEARCHABLE_FILE_BYTES", limit)
-    content = "a" * (limit + extra)
-    target = _write(workspace, "bounded.txt", content)
-    assert grep._read_searchable_text(target) == (None if extra else content)
+async def test_grep_includes_files_up_to_the_size_limit(workspace, context, extra):
+    limit = 32 * 1024 * 1024
+    _write(workspace, "bounded.txt", b"needle" + b"a" * (limit + extra - 6))
+    result = await _tools()["Grep"].execute(_call("Grep", {"pattern": "needle"}), context=context)
+    assert not result.is_error
+    assert result.structured.get("files", []) == ([] if extra else ["bounded.txt"])
 
 
 def test_search_and_todolist_tools_are_assembled_as_host_builtins() -> None:
@@ -96,16 +83,12 @@ def test_search_and_todolist_tools_are_assembled_as_host_builtins() -> None:
 
 @pytest.mark.parametrize("mode", ["files_with_matches", "count_matches"])
 @pytest.mark.parametrize("single_file", [False, True])
-def test_grep_summary_does_not_materialize_content(
-    context, workspace, monkeypatch, mode, single_file
+async def test_grep_summary_reports_all_matches_in_large_files(
+    context, workspace, mode, single_file
 ):
     target = _write(workspace, "matches.txt", "needle\n" * 25_000)
 
-    def unexpected_content(*args, **kwargs):
-        pytest.fail("summary queries must not construct matched content or context")
-
-    monkeypatch.setattr(grep, "MatchedLine", unexpected_content)
-    result = _tools()["Grep"].handler(
+    result = await _tools()["Grep"].execute(
         _call(
             "Grep",
             {
@@ -115,9 +98,9 @@ def test_grep_summary_does_not_materialize_content(
                 "-C": 100,
             },
         ),
-        context,
+        context=context,
     )
-    assert isinstance(result, ToolResult) and isinstance(result.content, str)
+    assert not result.is_error
     if mode == "count_matches":
         assert result.structured["total"] == 25_000
         assert result.structured["files"] == [{"path": "matches.txt", "count": 25_000}]

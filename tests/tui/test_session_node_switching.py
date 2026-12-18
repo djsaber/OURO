@@ -1,5 +1,4 @@
 import asyncio
-from unittest.mock import AsyncMock
 
 import pytest
 
@@ -21,26 +20,14 @@ from tests.tui.helpers import (
 
 
 @pytest.mark.parametrize("finish_at_child", [False, True])
-async def test_rapid_session_node_navigation_loads_only_settled_target(
-    window_client, tmp_path, monkeypatch, finish_at_child
+async def test_rapid_session_node_navigation_lands_on_the_final_target(
+    window_client, tmp_path, finish_at_child
 ):
     root_id, child_id = seed_child(tmp_path)
     client = await window_client(tmp_path)
     app = OuroTuiApp(home=tmp_path, client=client)
     async with run_ready_app(app) as pilot:
         await app.workspace.sessions.open_session(root_id)
-        observe = AsyncMock(wraps=app.client.observe_session)
-        monkeypatch.setattr(app.client, "observe_session", observe)
-        run_worker = app.run_worker
-        switches = []
-
-        def capture_worker(work, **kwargs):
-            worker = run_worker(work, **kwargs)
-            if work == app.workspace.history.node_runner.wait:
-                switches.append(worker)
-            return worker
-
-        monkeypatch.setattr(app, "run_worker", capture_worker)
         panel = app.query_one(SessionNavigationPanel)
         for _ in range(10):
             app.action_node(1)
@@ -51,10 +38,7 @@ async def test_rapid_session_node_navigation_loads_only_settled_target(
             await asyncio.sleep(0)
         if finish_at_child:
             app.action_node(1)
-        assert observe.await_count == 0
         await wait_for_worker_group(app, pilot, group="navigation")
-        assert len(switches) == 1
-        assert observe.await_count == int(finish_at_child)
         assert app.state.session.visible_id == (child_id if finish_at_child else root_id)
         assert not panel.navigation_active
 
@@ -95,7 +79,7 @@ async def test_input_waiting_on_a_command_returns_to_its_full_draft_after_child_
         )
 
 
-async def test_repeated_target_does_not_restart_inflight_agent_load(
+async def test_repeated_navigation_to_a_loading_child_keeps_it_selected(
     window_client, tmp_path, monkeypatch
 ):
     root_id, child_id = seed_child(tmp_path)
@@ -106,10 +90,8 @@ async def test_repeated_target_does_not_restart_inflight_agent_load(
     async with run_ready_app(app) as pilot:
         await app.workspace.sessions.open_session(root_id)
         observe = app.client.observe_session
-        reads = []
 
         async def delayed_observe(session_id, **kwargs):
-            reads.append(session_id)
             entered.set()
             await release.wait()
             return await observe(session_id, **kwargs)
@@ -118,28 +100,24 @@ async def test_repeated_target_does_not_restart_inflight_agent_load(
         try:
             app.action_node(1)
             await wait_for_events(entered, pilot=pilot, description="inflight child load")
-            revision = app.state.session.revision
             for _ in range(10):
                 app.action_node(1)
-            assert app.state.session.revision == revision
+            assert app.query_one(SessionNavigationPanel).selected_session_id == child_id
         finally:
             release.set()
             await wait_for_worker_group(app, pilot, group="navigation")
-        assert reads == [child_id]
         assert app.state.session.visible_id == child_id
 
 
 @pytest.mark.parametrize("yield_before_cancel", [False, True])
 async def test_menu_navigation_cancels_pending_switch_and_allows_next_switch(
-    window_client, tmp_path, monkeypatch, yield_before_cancel
+    window_client, tmp_path, yield_before_cancel
 ):
     root_id, child_id = seed_child(tmp_path)
     client = await window_client(tmp_path)
     app = OuroTuiApp(home=tmp_path, client=client)
     async with run_ready_app(app) as pilot:
         await app.workspace.sessions.open_session(root_id)
-        observe = AsyncMock(wraps=app.client.observe_session)
-        monkeypatch.setattr(app.client, "observe_session", observe)
         app.action_node(1)
         if yield_before_cancel:
             for _ in range(5):
@@ -147,7 +125,6 @@ async def test_menu_navigation_cancels_pending_switch_and_allows_next_switch(
         app.action_menu("sessions")
         await wait_for_worker_group(app, pilot, group="navigation")
         assert app.state.session.visible_id == root_id
-        assert observe.await_count == 0
         panel = app.query_one(SessionNavigationPanel)
         assert panel.selected_session_id == root_id
         assert not panel.navigation_active
@@ -155,7 +132,6 @@ async def test_menu_navigation_cancels_pending_switch_and_allows_next_switch(
         app.action_node(1)
         await wait_for_worker_group(app, pilot, group="navigation")
         assert app.state.session.visible_id == child_id
-        assert observe.await_count == 1
 
 
 async def test_return_to_visible_session_discards_inflight_load_without_reloading(

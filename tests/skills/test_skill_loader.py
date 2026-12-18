@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import os
-from io import StringIO
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
@@ -88,32 +87,6 @@ def test_selected_skill_reads_current_document_without_content_checks(tmp_path, 
     assert loaded.metadata == metadata
 
 
-def test_catalog_stops_reading_after_frontmatter(tmp_path, monkeypatch):
-    root = tmp_path / "writer"
-    _write_skill(root, "writer", "Write documents.")
-    open_file = Path.open
-    skill_file = root / "SKILL.md"
-
-    class MetadataStream(StringIO):
-        def __next__(self):
-            line = super().__next__()
-            assert line != "BODY MUST NOT BE READ\n"
-            return line
-
-        def read(self, *args):
-            raise AssertionError("catalog discovery must not read the complete document")
-
-    def open_metadata(path, *args, **kwargs):
-        if path == skill_file:
-            return MetadataStream(
-                "---\nname: writer\ndescription: Write documents.\n---\nBODY MUST NOT BE READ\n"
-            )
-        return open_file(path, *args, **kwargs)
-
-    monkeypatch.setattr(Path, "open", open_metadata)
-    assert SkillLoader(tmp_path).load_catalog().skills[0].name == "writer"
-
-
 def test_loader_rejects_malformed_community_format_variants(tmp_path) -> None:
     skill_dir = tmp_path / "community-folder"
     skill_dir.mkdir()
@@ -138,7 +111,7 @@ Community instructions.
     assert "invalid_yaml" in codes
 
 
-def test_catalog_reads_its_fields_without_constructing_author_metadata(tmp_path):
+def test_catalog_ignores_unrecognized_author_metadata_and_preserves_the_document(tmp_path):
     raw = (
         "---\ndefaults: &index\n  name: shared\n  description: Shared notes.\n"
         "  user-invocable: false\n<<: *index\nname: review\n"
@@ -517,7 +490,7 @@ def test_user_root_keeps_scope_when_home_is_inside_workspace(tmp_path, enabled) 
     )
 
 
-def test_identity_conflict_is_reported_and_repeated_declaration_is_read_once(tmp_path):
+def test_identity_conflict_is_reported_without_duplicating_repeated_declarations(tmp_path):
     from ouro.skills.loader import load_skill_catalog
 
     one, two = tmp_path / "one", tmp_path / "two"

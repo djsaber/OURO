@@ -496,7 +496,6 @@ async def test_action_menu_toggles_input_draft_memory_and_clears_disabled_state(
 async def test_theme_preview_is_local_and_cleared_when_picker_is_cancelled(
     window_client,
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     preferences = TuiPreferencesStore(tmp_path, themes=TUI_THEMES)
     preferences.save(TuiPreferences(theme="sienna"))
@@ -522,23 +521,6 @@ async def test_theme_preview_is_local_and_cleared_when_picker_is_cancelled(
         enabled_indices = [
             index for index, option in enumerate(theme_options.options) if not option.disabled
         ]
-        clear_calls = 0
-        update_calls = 0
-        clear_options = theme_options.clear_options
-        update_choices = theme_screen.update_choices
-
-        def counted_clear_options():
-            nonlocal clear_calls
-            clear_calls += 1
-            return clear_options()
-
-        def counted_update_choices(*args, **kwargs):
-            nonlocal update_calls
-            update_calls += 1
-            return update_choices(*args, **kwargs)
-
-        monkeypatch.setattr(theme_options, "clear_options", counted_clear_options)
-        monkeypatch.setattr(theme_screen, "update_choices", counted_update_choices)
         repeated_moves = len(enabled_indices) * 8 + 7
         for _ in range(repeated_moves):
             theme_screen.action_next_choice()
@@ -548,8 +530,6 @@ async def test_theme_preview_is_local_and_cleared_when_picker_is_cancelled(
             (enabled_indices.index(initial_index) + repeated_moves) % len(enabled_indices)
         ]
         assert theme_options.highlighted == expected_index
-        assert clear_calls == 0
-        assert update_calls == 1
         assert app.tui_theme == TUI_THEMES["sienna"]
 
         for _ in range(repeated_moves):
@@ -557,8 +537,6 @@ async def test_theme_preview_is_local_and_cleared_when_picker_is_cancelled(
         await pilot.pause()
 
         assert theme_options.highlighted == initial_index
-        assert clear_calls == 0
-        assert update_calls == 2
         assert app.tui_theme == TUI_THEMES["sienna"]
 
         await pilot.press("escape")

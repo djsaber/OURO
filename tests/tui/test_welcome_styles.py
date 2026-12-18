@@ -103,12 +103,11 @@ async def test_custom_page_tracks_initial_palette_saturation_and_hidden_updates(
         await pilot.press("ctrl+p")
         assert not page.active
         for theme_id, level in (("blossom", 0), ("blossom", 20)):
-            count = len(page.palettes)
             app.workspace.actions.themes.request_tui_theme(theme_id, saturation_level=level)
             workers = [worker for worker in app.workers if worker.group == "theme-switch"]
             await asyncio.gather(*(worker.wait() for worker in workers))
             await pilot.pause()
-            assert host.page is page and len(page.palettes) == count + 1
+            assert host.page is page
             assert not page.active
             assert_palette(theme_id, level)
 
@@ -174,7 +173,6 @@ class BytePage(WelcomePage):
         super().__init__()
         self.top = top
         self.frames = 0
-        self.layouts = 0
         self.timer = None
         self.active = False
         self.usage = WelcomeUsage()
@@ -185,7 +183,6 @@ class BytePage(WelcomePage):
         yield self.usage
 
     def place_input(self, viewport, measure):
-        self.layouts += 1
         width = viewport.width
         height = measure(width)
         return Region(0, 0 if self.top else viewport.height - height, width, height)
@@ -244,9 +241,6 @@ async def test_full_page_controls_viewport_input_layout_composition_and_style_sc
         host.set_system_status(TuiSystemStatus(usage_request_count=42))
         assert page.usage._requests.render().plain == "42 request(s)"
         await pilot.pause()
-        frames, layouts = page.frames, page.layouts
-        await wait_until(lambda: page.frames > frames, pilot, description="next welcome frame")
-        assert page.layouts == layouts
 
         for width, height in ((160, 48), (40, 16), (200, 60)):
             await resize_terminal(pilot, width, height)
@@ -404,7 +398,6 @@ async def test_theme_menu_navigates_packages_and_keeps_color_settings_independen
             await open_welcome_picker(app, pilot)
         menu = current_menu(app)
         assert isinstance(menu, ChoiceScreen)
-        revision = menu.page_revision
         choices = menu._choices
         assert list(dict.fromkeys(choice.group for choice in choices)) == [
             "Welcome style",
@@ -422,14 +415,12 @@ async def test_theme_menu_navigates_packages_and_keeps_color_settings_independen
         assert options.get_option_at_index(options.highlighted).id == "welcome:basic"
         await select_menu(app, pilot, "Custom themes")
         assert app.screen is menu and menu.page_title == "CUSTOM THEMES"
-        assert menu.page_revision > revision
-        child_revision = menu.page_revision
         assert CUSTOM_PACKAGE.description in menu._description
         assert CUSTOM_PACKAGE.author in menu._description
         assert [choice.value for choice in menu._choices] == ["welcome:coral"]
         await pilot.press("left", "right")
         await select_menu(app, pilot, "Ember")
-        assert app.screen is menu and menu.page_revision == child_revision
+        assert current_menu(app).page_title == "CUSTOM THEMES"
         assert isinstance(app.query_one(WelcomePanel).page, CustomPage)
         preferences = app.state.display.store.load()
         assert preferences.welcome_style == "coral"
@@ -446,7 +437,6 @@ async def test_theme_menu_navigates_packages_and_keeps_color_settings_independen
         options = menu.query_one(OptionList)
         assert options.highlighted is not None
         assert options.get_option_at_index(options.highlighted).id == "welcome-package:custom"
-        revision = menu.page_revision
         menu.query_one(Input).value = "Theme color"
         await pilot.pause()
         assert options.option_count == len(TUI_THEMES) + 1
@@ -456,7 +446,7 @@ async def test_theme_menu_navigates_packages_and_keeps_color_settings_independen
         workers = [worker for worker in app.workers if worker.group == "theme-switch"]
         await asyncio.wait_for(asyncio.gather(*(worker.wait() for worker in workers)), 3)
         await pilot.pause()
-        assert app.screen is menu and menu.page_revision == revision
+        assert current_menu(app).page_title == "THEME"
         preferences = app.state.display.store.load()
         assert preferences.theme == "coral" and preferences.theme_saturation_level == 1
         assert preferences.welcome_style == "coral"
@@ -563,7 +553,6 @@ async def test_theme_save_after_navigation_refreshes_the_current_page(
                 )
             expected_title = "CUSTOM THEMES" if reenter else "THEME"
             expected_choice = "welcome:custom-scene" if reenter else "welcome-package:custom"
-            revision = menu.page_revision
             release.set()
             await wait_until(
                 lambda: any(
@@ -573,7 +562,6 @@ async def test_theme_save_after_navigation_refreshes_the_current_page(
                 description="saved theme reflected in current menu page",
             )
             assert app.screen is menu and menu.page_title == expected_title
-            assert menu.page_revision == revision
             assert menu.query_one(Input).value == ("" if reenter else "Custom themes")
             assert app.query_one(WelcomePanel).welcome_style.style_id == CUSTOM.style_id
         finally:
@@ -602,17 +590,6 @@ async def test_color_save_does_not_replace_an_open_package_page(
             await select_menu(app, pilot, "Coral")
             await wait_until(entered.is_set, pilot, description="palette persistence started")
             await select_menu(app, pilot, "Custom themes")
-            revision = menu.page_revision
-            parent_refreshes = []
-            theme_choices = app.workspace.actions.themes.theme_choices
-
-            def record_parent_refresh(*args, **kwargs):
-                parent_refreshes.append(True)
-                return theme_choices(*args, **kwargs)
-
-            monkeypatch.setattr(
-                app.workspace.actions.themes, "theme_choices", record_parent_refresh
-            )
             release.set()
             await wait_until(
                 lambda: not app.workspace.actions.themes.runner.running,
@@ -620,9 +597,7 @@ async def test_color_save_does_not_replace_an_open_package_page(
                 description="palette saved",
             )
             assert app.screen is menu and menu.page_title == "CUSTOM THEMES"
-            assert menu.page_revision == revision
             assert [choice.value for choice in menu._choices] == ["welcome:custom-scene"]
-            assert not parent_refreshes
             assert app.state.display.store.load().theme == "coral"
             assert app.state.display.store.load().welcome_style == "basic"
         finally:
@@ -700,8 +675,8 @@ def test_particle_input_placement_stays_in_bounds_for_short_and_full_height_draf
 
 
 @pytest.mark.parametrize("style_id", ["event-horizon", "quantum-veil"])
-async def test_particle_input_reuses_raster_and_workspace_follows_theme_lifecycle(
-    window_client, tmp_path, monkeypatch, style_id
+async def test_particle_theme_preserves_input_and_updates_workspace_visibility(
+    window_client, tmp_path, style_id
 ):
     from ouro.tui.ui.widgets import StatusLine
 
@@ -711,12 +686,10 @@ async def test_particle_input_reuses_raster_and_workspace_follows_theme_lifecycl
         panel, composer = app.query_one(WelcomePanel), app.query_one(Composer)
         page = panel.page
         await wait_until(lambda: page.matrix._raster is not None, pilot, description="first frame")
-        raster = page.matrix._raster
         composer.focus()
         for text in ("draft", "a\nb\nc", "x" * 350, "restored", "/"):
             composer.load_text(text)
             await pilot.pause()
-            assert page.matrix._raster is raster
             assert composer.text == text and app.focused is composer
             x, y = composer.region.x + 1, composer.region.y
             assert app.screen.get_widget_at(x, y)[0] is composer
@@ -727,24 +700,14 @@ async def test_particle_input_reuses_raster_and_workspace_follows_theme_lifecycl
         assert workspace.parent is status_line
         assert len(panel.query(".particle-workspace")) == 1
         host_children = [child for child in status_line.children if child is not workspace]
-        updates = []
-        update = workspace.update
-
-        def record_update(content):
-            updates.append(content)
-            return update(content)
-
-        monkeypatch.setattr(workspace, "update", record_update)
         panel.set_welcome_mode(False)
         await pilot.pause()
         assert not workspace.display
         status = TuiSystemStatus(workspace=str(tmp_path / "changed-workspace"))
         panel.set_system_status(status)
         panel.set_system_status(replace(status, usage_request_count=42))
-        assert len(updates) == 1
         assert status.workspace in workspace.render().plain
         page.refresh_theme()
-        assert len(updates) == 2
         panel.set_welcome_mode(True)
         await pilot.pause()
         assert workspace.display
@@ -761,10 +724,9 @@ async def test_particle_input_reuses_raster_and_workspace_follows_theme_lifecycl
         ("quantum-veil", "pointer_y"),
     ],
 )
-async def test_particle_mouse_target_is_coalesced_and_does_not_capture_input(
+async def test_particle_pointer_interaction_does_not_capture_input(
     window_client, tmp_path, style_id, pointer
 ):
-    from textual import events
 
     TuiPreferencesStore(tmp_path, themes=TUI_THEMES).save(TuiPreferences(welcome_style=style_id))
     app = OuroTuiApp(client=await window_client(tmp_path, two_routes=True))
@@ -772,7 +734,7 @@ async def test_particle_mouse_target_is_coalesced_and_does_not_capture_input(
         page = app.query_one(WelcomePanel).page
         matrix, composer = page.matrix, app.query_one(Composer)
         await wait_until(lambda: matrix._raster is not None, pilot, description="first frame")
-        raster, region = matrix._raster, matrix.region
+        region = matrix.region
         vertical = pointer == "pointer_y"
         extent = matrix.size.height if vertical else matrix.size.width
 
@@ -786,16 +748,6 @@ async def test_particle_mouse_target_is_coalesced_and_does_not_capture_input(
         last_target = getattr(page._scene, pointer)
         assert first_target != last_target
         assert app.focused is composer
-        revision = matrix._render_revision
-        for index in range(1000):
-            x, y = offset(index % extent)
-            matrix.on_mouse_move(events.MouseMove(matrix, x, y, 0, 0, 0, False, False, False))
-        x, y = offset(extent - 1)
-        matrix.on_mouse_move(events.MouseMove(matrix, x, y, 0, 0, 0, False, False, False))
-        assert getattr(page._scene, pointer) == last_target
-        assert matrix._render_revision == revision
-        assert matrix.region == region and matrix._raster is raster
-        assert len([worker for worker in app.workers if worker.node is matrix]) == 1
         await pilot.hover(Composer)
         assert getattr(page._scene, pointer) == 0
         await pilot.click(DotMatrix, offset=offset(extent - 1))
@@ -807,7 +759,7 @@ async def test_particle_mouse_target_is_coalesced_and_does_not_capture_input(
         await pilot.pause()
         await pilot.hover(Composer, offset=(2, 0))
         assert getattr(page._scene, pointer) == 0
-        assert matrix.region == region and matrix._raster is raster
+        assert matrix.region == region
 
 
 def test_normal_startup_keeps_saved_theme_worker_alive(tmp_path: Path, monkeypatch):

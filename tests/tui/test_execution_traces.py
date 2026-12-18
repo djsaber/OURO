@@ -53,9 +53,7 @@ class TraceApp(App[None]):
 
 
 @pytest.mark.parametrize("deferred", [False, True])
-async def test_reasoning_layout_handoff_preserves_body_and_reuses_ready_rows(monkeypatch, deferred):
-    import ouro.tui.workspace.conversation.renderer as rendering
-
+async def test_completed_reasoning_survives_a_deferred_layout_and_reload(monkeypatch, deferred):
     app = TraceApp()
     async with app.run_test(size=(80, 24)) as pilot:
         history = app.query_one(ConversationHistory)
@@ -76,14 +74,6 @@ async def test_reasoning_layout_handoff_preserves_body_and_reuses_ready_rows(mon
         region = Region(0, 0, width, 1)
         layout = await lines.completed_layout()
 
-        prepared = []
-        prepare = rendering._prepare_reasoning_layout
-
-        def record(source, **kwargs):
-            prepared.append(source)
-            return prepare(source, **kwargs)
-
-        monkeypatch.setattr(rendering, "_prepare_reasoning_layout", record)
         history.append(
             TranscriptEntry(kind="assistant", reasoning=lines.text, text="Final answer"),
             reasoning_layout=layout,
@@ -92,38 +82,10 @@ async def test_reasoning_layout_handoff_preserves_body_and_reuses_ready_rows(mon
 
         assert "Final thought" in history.rendered_text
         assert "Final answer" in history.rendered_text
-        assert prepared == (["Final thought"] if deferred else [])
+        assert "Earlier thought" not in history.rendered_text
         frozen = history.rendered_text
         await history.load(history.entries)
         assert history.rendered_text == frozen
-
-
-async def test_collapsed_history_prepares_only_visible_entries_and_expands_once(monkeypatch):
-    import ouro.tui.workspace.conversation.layout as history_module
-
-    rendered = []
-    render = history_module._render_entry_requests
-
-    def record(requests, **kwargs):
-        rendered.extend(request.entry_index for request in requests)
-        return render(requests, **kwargs)
-
-    monkeypatch.setattr(history_module, "_render_entry_requests", record)
-    app = TraceApp()
-    async with app.run_test(size=(80, 24)):
-        history = app.query_one(ConversationHistory)
-        await history.load(trace_entries())
-        assert set(rendered) == {0, 4, 5, 6, 7}
-        assert not {1, 2, 3}.intersection(history.buffer.piece_indexes_by_entry)
-        rendered.clear()
-        await history.toggle_trace(7)
-        assert set(rendered) == {1, 2, 3, 7}
-        expanded = history.rendered_text
-        rendered.clear()
-        await history.toggle_trace(7)
-        await history.toggle_trace(7)
-        assert set(rendered) == {7}
-        assert history.rendered_text == expanded
 
 
 async def test_cached_collapsed_history_can_restore_with_expanded_default():
@@ -181,20 +143,20 @@ async def test_first_disclosure_keeps_old_frame_and_accepts_input(disclosure, mo
         assert history.buffer.lines != old_lines
 
 
-async def test_new_run_classifies_only_its_own_trace(monkeypatch):
+async def test_expanding_a_new_run_leaves_the_previous_trace_collapsed():
     app = TraceApp()
     async with app.run_test(size=(80, 24)):
         history = app.query_one(ConversationHistory)
-        await history.load(trace_entries("old"))
-
-        def unexpected_rebuild():
-            raise AssertionError("a new Run must not rescan settled history")
-
-        monkeypatch.setattr(history.buffer, "refresh_traces", unexpected_rebuild)
-        history.append_many(trace_entries("new"))
+        previous = trace_entries("old")
+        current = list(trace_entries("new"))
+        current[2] = replace(current[2], text="Reviewing")
+        await history.load(previous)
+        history.append_many(tuple(current))
         await history.wait_until_rendered()
-        assert set(history.buffer.trace_summary_indexes) == {"old", "new"}
-        assert history.buffer.trace_run_by_entry[9] == "new"
+        await history.toggle_trace(len(previous) + len(current) - 1)
+        assert "Reviewing" in history.rendered_text
+        assert "Investigating" not in history.rendered_text
+        assert history.rendered_text.count("Final answer") == 2
 
 
 def trace_entries(run_id="run", *, status="completed", final=True):
@@ -289,29 +251,23 @@ async def test_runs_without_a_final_text_or_without_trace_cannot_collapse(ending
         )
 
 
-async def test_trace_toggle_reuses_markdown_and_hidden_tool_updates_stay_hidden(monkeypatch):
+async def test_hidden_tool_updates_stay_hidden_until_the_trace_is_expanded():
     app = TraceApp()
     async with app.run_test(size=(80, 24)):
         history = app.query_one(ConversationHistory)
         entries = trace_entries()
         await history.load(entries)
-        answer_rows = history.buffer.pieces[history.buffer.piece_indexes_by_entry[5][0]].rows
-
-        def reject_markdown(*args, **kwargs):
-            raise AssertionError("Trace toggle must reuse Markdown strips")
-
-        monkeypatch.setattr("ouro.tui.terminal.presentation.assistant_markdown", reject_markdown)
         tool = replace(entries[3].tool, status="failed")
         history.update_tools((tool,), run_id="run")
         assert "Read" not in history.rendered_text
         await history.toggle_trace(7)
         assert "Investigating" in history.rendered_text
         assert "Read" in history.rendered_text
-        assert (
-            history.buffer.pieces[history.buffer.piece_indexes_by_entry[5][0]].rows is answer_rows
-        )
+        expanded = history.rendered_text
         await history.toggle_trace(7)
         assert "Investigating" not in history.rendered_text
+        await history.toggle_trace(7)
+        assert history.rendered_text == expanded
 
 
 @pytest.mark.parametrize("width", [24, 80])

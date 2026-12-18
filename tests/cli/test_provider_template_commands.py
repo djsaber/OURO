@@ -88,8 +88,9 @@ def test_provider_templates_command_lists_builtin_catalog(tmp_path, capsys) -> N
         "cohere",
     }
     kimi = next(item for item in payload["templates"] if item["template_id"] == "kimi")
-    assert kimi["default_endpoint"] == "kimi-k3.1-pro"
-    assert kimi["endpoint_count"] == 3
+    template = get_provider_template("kimi")
+    assert kimi["default_endpoint"] == template.default_endpoint
+    assert kimi["endpoint_count"] == len(template.endpoints)
 
 
 def test_provider_templates_command_reports_template_file_notices(
@@ -157,10 +158,15 @@ def test_provider_add_integrated_type_persists_complete_default_route(
     assert provider["provider_type"] == "anthropic"
     assert provider["protocol"] == "anthropic-messages"
     assert provider["default_endpoint"].startswith("endpoint_")
-    assert provider["endpoint_count"] == 5
-    assert next(item for item in provider["endpoints"] if item["default"])["model_id"] == (
-        "claude-custom"
-    )
+    template = get_provider_template("anthropic")
+    assert provider["endpoint_count"] == len(template.endpoints)
+    [default] = [item for item in provider["endpoints"] if item["default"]]
+    assert default["model_id"] == "claude-custom"
+    assert {item["model_id"] for item in provider["endpoints"] if not item["default"]} == {
+        endpoint.model_id
+        for endpoint in template.endpoints
+        if endpoint.endpoint_id != template.default_endpoint
+    }
     snapshot = ProviderConfigManager(tmp_path).snapshot()
     assert snapshot.default_provider_id == provider_id
     configured = ProviderConfigManager(tmp_path).get_provider(provider_id)
@@ -168,7 +174,7 @@ def test_provider_add_integrated_type_persists_complete_default_route(
     assert configured.credential_ref.display() == "env:CLAUDE_KEY"
 
 
-def test_provider_add_grok_installs_latest_reviewed_endpoint(tmp_path, capsys) -> None:
+def test_provider_add_grok_uses_the_preset_route_without_storing_a_key(tmp_path, capsys) -> None:
     code = main(
         [
             "provider",
@@ -191,7 +197,7 @@ def test_provider_add_grok_installs_latest_reviewed_endpoint(tmp_path, capsys) -
     assert provider["provider_type"] == "grok"
     assert provider["protocol"] == "openai-chat-completions"
     assert provider["default_endpoint"].startswith("endpoint_")
-    assert provider["endpoint_count"] == 1
+    assert provider["endpoint_count"] == len(get_provider_template("grok").endpoints)
     configured = ProviderConfigManager(tmp_path).get_provider(provider_id)
     assert configured is not None
     assert configured.base_url == "https://api.x.ai/v1"

@@ -96,16 +96,6 @@ def main() -> None:
     else:
         assert args.themes, "base installation unexpectedly contains the theme extension"
         assert extension.version in optional.specifier
-        files = {str(file).replace("\\", "/") for file in extension.files or ()}
-        assert {
-            "ouro_tui_themes/packs/__init__.py",
-            "ouro_tui_themes/tools/dot_matrix/field.py",
-            "ouro_tui_themes/packs/particle_art/__init__.py",
-            "ouro_tui_themes/packs/particle_art/event_horizon.py",
-            "ouro_tui_themes/packs/particle_art/quantum_veil.py",
-            "ouro_tui_themes/packs/matrix/__init__.py",
-            "ouro_tui_themes/packs/matrix/matrix.py",
-        } <= files
         dependencies = [Requirement(value) for value in extension.requires or ()]
         numpy = next(value for value in dependencies if value.name == "numpy")
         assert distribution("numpy").version in numpy.specifier

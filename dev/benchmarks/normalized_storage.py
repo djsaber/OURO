@@ -47,10 +47,6 @@ def sample(home: Path) -> dict[str, int]:
     }
 
 
-def test_storage_workloads(tmp_path):
-    sample(tmp_path)
-
-
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", required=True, type=Path)

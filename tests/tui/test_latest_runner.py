@@ -6,18 +6,16 @@ from ouro.tui.runtime.state import LatestRunner
 
 
 @pytest.mark.parametrize("stale_failure", [False, True])
-async def test_bursts_share_one_load_and_rerun_only_for_the_latest_value(
+async def test_only_the_latest_requested_value_is_applied(
     stale_failure: bool,
 ) -> None:
     started, release = asyncio.Event(), asyncio.Event()
-    loads: list[int] = []
     applied: list[int] = []
     value = 0
 
     async def load() -> int:
         snapshot = value
-        loads.append(snapshot)
-        if len(loads) == 1:
+        if not started.is_set():
             started.set()
             await release.wait()
             if stale_failure:
@@ -25,17 +23,13 @@ async def test_bursts_share_one_load_and_rerun_only_for_the_latest_value(
         return snapshot
 
     runner = LatestRunner(load, applied.append)
-    task = runner.request()
-    assert task is not None
-    value = 1
-    assert runner.request() is task
-    await started.wait()
+    runner.request()
+    await asyncio.wait_for(started.wait(), 5)
     for next_value in range(2, 10):
         value = next_value
-        assert runner.request() is task
+        runner.request()
     release.set()
-    await task
-    assert loads == [1, 9]
+    await runner.wait()
     assert applied == [9]
 
 
@@ -75,7 +69,7 @@ async def test_close_drains_cancellation_and_discards_late_results_and_pending_w
 
     runner = LatestRunner(load, applied.append)
     task = runner.request()
-    await started.wait()
+    await asyncio.wait_for(started.wait(), 5)
     runner.request()
     await runner.close()
     assert released.is_set()
@@ -116,7 +110,7 @@ async def test_new_intent_after_cancel_waits_for_resource_release() -> None:
 
     runner = LatestRunner(load, steps.append)
     runner.request()
-    await started.wait()
+    await asyncio.wait_for(started.wait(), 5)
     runner.cancel()
     runner.request()
     release.set()

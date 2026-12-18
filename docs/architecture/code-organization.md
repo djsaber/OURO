@@ -28,7 +28,7 @@ Find the operation you want to change, then follow its entry point to the module
 | Attach a window | `ouro/server/client.py` | Endpoint discovery and local authentication precede the snapshot-first subscription. |
 | Recycle a tree | `OuroEngine.trash_tree` | The engine stops members in scope. SQLite compares the confirmed member identities within the transaction that publishes the recovery record. |
 
-The composition root wires concrete storage, provider, tool and extension implementations. Domain code uses the standard library. Application use cases depend on inner contracts. The SQLite adapter maps those contracts to indexed columns, transactions and resource files. Architecture tests check source dependencies, cycles and interface sizes. [Architecture tests](../../tests/architecture/)
+The composition root wires concrete storage, provider, tool and extension implementations. Domain code uses the standard library. Application use cases depend on inner contracts. The SQLite adapter maps those contracts to indexed columns, transactions and resource files.
 
 The normalized database identifies its layout with SQLite application ID and user version 8. Session archive manifests use [version 3](../specs/data-transfer.md). The database adapter opens its own layout and creates a fresh database for a new home.
 
@@ -45,8 +45,8 @@ The normalized database identifies its layout with SQLite application ID and use
 | [workflows](../../ouro/tui/workflows/) | Menus and configuration flows use `WorkflowContext` and generic UI primitives. They access window operations through the contracts defined by their callers' needs. |
 | [app.py](../../ouro/tui/app.py) | `OuroTuiApp` binds keys, composes widgets, manages mount and shutdown, and routes Textual events to the workspace. |
 
-The optional [theme package](../../packages/tui-themes/) uses the `WelcomeStyle`, `WelcomePage`, and `ThemePackage` contracts. The [TUI boundary checks](../../tests/architecture/tui_boundaries.py) enforce import direction, acyclic modules and packages, and constructor limits. Run `python -m tests.architecture.tui_metrics` for the current structure.
+The optional [theme package](../../packages/tui-themes/) uses the `WelcomeStyle`, `WelcomePage`, and `ThemePackage` contracts. Run `python -m dev.architecture.tui_metrics` for the current structure.
 
 ## Core measurements
 
-To measure the working tree against the latest commit, run `python -m tests.architecture.core_metrics --baseline HEAD`. It counts physical Python lines under `ouro/`, excludes the TUI from the core total, and reports port sizes, constructor sizes, composition bindings and dependency violations. The working-tree count includes untracked source files. [Measurement script](../../tests/architecture/core_metrics.py)
+To measure the working tree against the latest commit, run `python -m dev.architecture.core_metrics --baseline HEAD`. It counts physical Python lines under `ouro/`, excludes the TUI from the core total, and reports port sizes, constructor sizes, composition bindings and dependency violations. The working-tree count includes untracked source files. [Measurement script](../../dev/architecture/core_metrics.py)

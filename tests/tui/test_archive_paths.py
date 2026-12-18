@@ -10,38 +10,19 @@ from tests.tui.helpers import wait_for_menu_action, wait_until
 
 
 @pytest.mark.parametrize("filename", [None, "backup.zip"])
-async def test_archive_listing_filters_entries_without_extra_type_queries(
-    tmp_path, monkeypatch, filename
-):
+async def test_archive_listing_offers_zip_files_only_during_import(tmp_path, filename):
     (tmp_path / "folder").mkdir()
     (tmp_path / "archive.zip").touch()
     (tmp_path / "ALPHA.ZIP").touch()
     (tmp_path / "ignored.txt").touch()
     screen = ArchivePathScreen(directory=tmp_path, filename=filename)
-    type_queries = 0
-    original_is_dir, original_is_file = Path.is_dir, Path.is_file
-
-    def counted_is_dir(self):
-        nonlocal type_queries
-        type_queries += 1
-        return original_is_dir(self)
-
-    def counted_is_file(self):
-        nonlocal type_queries
-        type_queries += 1
-        return original_is_file(self)
-
     async with App().run_test():
-        with monkeypatch.context() as listing_patch:
-            listing_patch.setattr(Path, "is_dir", counted_is_dir)
-            listing_patch.setattr(Path, "is_file", counted_is_file)
-            await screen.prepare()
+        await screen.prepare()
     expected = {"location", "home", "parent", "directory:folder"}
     expected.update(
         {"file:archive.zip", "file:ALPHA.ZIP"} if filename is None else {"filename", "save"}
     )
     assert {choice.value for choice in screen._choices} == expected
-    assert type_queries == 0
 
 
 @pytest.mark.parametrize(

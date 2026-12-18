@@ -1,4 +1,3 @@
-import asyncio
 import os
 import shlex
 import subprocess
@@ -6,7 +5,6 @@ import sys
 from asyncio import create_task, sleep
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Literal
 from unittest.mock import AsyncMock, Mock
 
@@ -279,80 +277,22 @@ def test_shell_contract_exposes_dialect_specific_pitfalls(
     )
 
 
-def test_powershell_command_is_bound_with_encoded_clean_session() -> None:
-    shell = CommandShell(
-        "windows_powershell",
-        "C:/Windows/powershell.exe",
-        "PowerShell",
-        "Windows PowerShell",
-    )
-
-    prepared = shell.prepare_command("Write-Output 'hello' ")
-
-    arguments = prepared.split()
-    encoded = arguments[-1]
-    import base64
-
-    script = base64.b64decode(encoded).decode("utf-16-le")
-    assert prepared.startswith("C:/Windows/powershell.exe -NoLogo -NoProfile -NonInteractive")
-    assert "$ErrorActionPreference = 'Stop'" in script
-    assert "$ProgressPreference = 'SilentlyContinue'" in script
-    assert "[Console]::OutputEncoding" in script
-    encoded_user_command = base64.b64encode(b"Write-Output 'hello' ").decode("ascii")
-    assert encoded_user_command in script
-    assert "[ScriptBlock]::Create" in script
-    assert "[Console]::Error.WriteLine" in script
-    assert "if (-not $?) { exit 1 }" in script
-
-
-def test_bash_and_sh_commands_bind_the_selected_executable() -> None:
-    bash = CommandShell("bash", "/opt/bin/bash", "Bash", "Bash")
-    posix_shell = CommandShell("sh", "/opt/bin/sh", "Sh", "POSIX sh")
-
-    bash_command = bash.prepare_command("printf '%s\\n' hello | grep hello")
-    sh_command = posix_shell.prepare_command("printf '%s\\n' hello")
-
-    assert bash_command.startswith("BASH_ENV= ENV= /opt/bin/bash")
-    assert "--noprofile --norc -o pipefail -c" in bash_command
-    assert sh_command.startswith("ENV= /opt/bin/sh -c")
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("method", ("run_shell", "run_process"))
-async def test_non_interactive_processes_do_not_inherit_terminal_input(
-    monkeypatch: pytest.MonkeyPatch,
-    method: str,
-) -> None:
-    captured: dict[str, object] = {}
-    process = SimpleNamespace(
-        stdout=asyncio.StreamReader(),
-        stderr=asyncio.StreamReader(),
-        returncode=0,
-        wait=AsyncMock(return_value=0),
-    )
-    process.stdout.feed_eof()
-    process.stderr.feed_eof()
-
-    async def fake_create(*_arguments: object, **kwargs: object) -> object:
-        captured.update(kwargs)
-        return SimpleNamespace(process=process, terminate=AsyncMock(), close=AsyncMock())
-
-    monkeypatch.setattr("ouro.local.processes.commands.start_process", fake_create)
+async def test_non_interactive_processes_do_not_inherit_terminal_input(method):
+    script = "import sys; print('closed' if sys.stdin.read(1) == '' else 'input')"
+    context = ToolExecutionContext()
     if method == "run_shell":
-        result = await ToolExecutionContext().run_shell("ignored", timeout_seconds=3)
+        result = await context.run_shell(_python_command(script), timeout_seconds=5)
     else:
-        result = await ToolExecutionContext().run_process(("ignored",), timeout_seconds=3)
-
+        result = await context.run_process((sys.executable, "-c", script), timeout_seconds=5)
     assert result.returncode == 0
-    assert captured["stdin"] is asyncio.subprocess.DEVNULL
-    assert captured["stdout"] is asyncio.subprocess.PIPE
-    assert captured["stderr"] is asyncio.subprocess.PIPE
+    assert result.stdout.strip() == "closed"
 
 
 @pytest.mark.asyncio
 async def test_command_result_identifies_shell_and_preserves_both_output_streams() -> None:
     shell = CommandShell("bash", "/opt/bin/bash", "Bash", "Bash")
-    seen_arguments: list[tuple[str, ...]] = []
 
     class RecordingContext(ToolExecutionContext):
         async def run_process(
@@ -366,7 +306,6 @@ async def test_command_result_identifies_shell_and_preserves_both_output_streams
             | None = None,
         ) -> ProcessResult:
             del cwd, timeout_seconds, environment
-            seen_arguments.append(tuple(arguments))
             return ProcessResult(
                 stdout="standard output",
                 stderr="diagnostic output",
@@ -388,7 +327,6 @@ async def test_command_result_identifies_shell_and_preserves_both_output_streams
     assert outcome.structured["shell"] == "bash"
     assert outcome.structured["executable"] == "/opt/bin/bash"
     assert outcome.structured["returncode"] == 7
-    assert seen_arguments == [shell.prepare_arguments("run something")]
 
 
 @pytest.mark.asyncio

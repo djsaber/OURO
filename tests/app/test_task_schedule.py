@@ -102,7 +102,7 @@ def test_dst_nonexistent_calendar_time_is_skipped_and_fold_executes_once():
     assert next_occurrence(autumn, dt("2026-11-01T05:30")) == dt("2026-11-02T06:30")
 
 
-def test_elapsed_recurrence_skips_decades_in_constant_work():
+def test_elapsed_recurrence_preserves_interval_after_decades():
     schedule = TaskSchedule(
         frequency="custom",
         unit="minutes",

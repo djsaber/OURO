@@ -40,25 +40,16 @@ def test_assigned_title_matching_placeholder_survives_first_message(services, so
     assert sessions.get(named.meta.session_id).ui == named.ui
 
 
-async def test_generated_title_uses_bounded_context_without_loading_history(services, monkeypatch):
+async def test_generated_title_uses_only_the_first_twenty_messages(services):
     store, sessions = services
     sid = sessions.create(SessionMeta(), SessionUiMeta()).meta.session_id
     seed(store, sid, tuple(MessageRecord("user", str(i)) for i in range(30)))
-    read = store.query.list_messages
-    calls = []
-
-    def page(session_id, **kwargs):
-        calls.append(kwargs)
-        return read(session_id, **kwargs)
-
-    monkeypatch.setattr(store.query, "list_messages", page)
 
     async def generator(_session, messages):
         assert [item.text for item in messages] == [str(i) for i in range(20)]
         return "  Generated\n title  "
 
     result = await sessions.generate_title(sid, generator)
-    assert calls == [{"after_seq": 0, "limit": 20}]
     assert result.session.ui.title == "Generated title"
     assert result.session.ui.title_source == "generated"
     assert result.diagnostic is None

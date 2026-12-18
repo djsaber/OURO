@@ -137,10 +137,6 @@ async def sample(home: Path) -> dict[str, int]:
     }
 
 
-async def test_core_workloads(tmp_path):
-    await sample(tmp_path)
-
-
 async def measure(count: int) -> dict:
     samples: dict[str, list[int]] = {}
     for i in range(count + 1):

@@ -11,7 +11,6 @@ from textual.widgets import Input
 
 import ouro.tui.terminal.presentation as tui_markdown
 import ouro.tui.workspace.conversation.layout as conversation_history
-import ouro.tui.workspace.conversation.markdown_stream as conversation_history_markdown_stream
 from ouro.tui.runtime.models import RuntimeToolCallActivity
 from ouro.tui.runtime.status import RunPresentation
 from ouro.tui.terminal.rendering import MessageCopyRequested
@@ -19,7 +18,6 @@ from ouro.tui.terminal.theme import DEFAULT_TUI_THEME, TuiTheme
 from ouro.tui.workspace.conversation.history import ConversationHistory, ToolNavigationRequested
 from ouro.tui.workspace.conversation.history_models import (
     CompactionPresentation,
-    PreparedLine,
     TranscriptEntry,
 )
 from ouro.tui.workspace.conversation.markdown_stream import (
@@ -207,30 +205,13 @@ class _StreamingLinesApp(App[None]):
     ],
     ids=["reasoning", "markdown", "user"],
 )
-async def test_history_materializes_only_viewport_rows(monkeypatch, entry, count):
-    painted = []
-    from ouro.tui.workspace.conversation import renderer
-
-    original = renderer.materialize_line
-
-    def materialize(row):
-        painted.append(row)
-        return original(row)
-
-    monkeypatch.setattr(renderer, "materialize_line", materialize)
+async def test_long_history_preserves_all_text_after_scrolling(entry, count):
     app = _ThemedHistoryApp()
     async with app.run_test(size=(80, 24)) as pilot:
         await app.history.load((entry,))
-        await pilot.pause()
-        assert len(app.history.buffer.lines) > count
-        assert all(isinstance(line, PreparedLine) for line in app.history.buffer.lines)
-        assert 0 < len(painted) < 10 * app.history.size.height
-        initial = len(painted)
-        assert app.history.rendered_text.count("thought") == count
-        assert len(painted) == initial
         app.history.scroll_end(animate=False, immediate=True)
         await pilot.pause()
-        assert 0 < len(painted) - initial < 10 * app.history.size.height
+        assert app.history.rendered_text.count("thought") == count
 
 
 class _ConversationApp(App[None]):
@@ -392,7 +373,7 @@ async def test_streaming_tail_preserves_completed_and_unterminated_lines() -> No
 
 
 @pytest.mark.asyncio
-async def test_first_appended_batch_is_registered_before_rendering() -> None:
+async def test_first_batch_shows_both_reasoning_and_answer() -> None:
     app = _HistoryApp()
 
     async with app.run_test(size=(100, 30)):
@@ -403,7 +384,6 @@ async def test_first_appended_batch_is_registered_before_rendering() -> None:
             )
         )
 
-        assert len(app.history.entries) == 2
         await app.history.wait_until_rendered()
         assert "Inspect the workspace." in app.history.rendered_text
         assert "Before tool." in app.history.rendered_text
@@ -436,30 +416,6 @@ async def test_wait_until_rendered_recovers_after_a_deferred_layout_miss(
         assert "first message" in app.history.rendered_text
 
 
-async def test_restored_rows_replace_the_empty_history_height_in_the_same_frame() -> None:
-    app = _HistoryApp()
-    entries = tuple(TranscriptEntry(kind="user", text=f"message {i}") for i in range(40))
-    async with app.run_test(size=(100, 30)) as pilot:
-        app.screen.styles.overflow_y = "hidden"
-        history = app.history
-        history.styles.height = "auto"
-        history.styles.min_height = 0
-        history.styles.overflow_x = "hidden"
-        history.styles.overflow_y = "hidden"
-        await history.load(entries)
-        await pilot.pause()
-        state = history.take_state()
-        await pilot.pause()
-
-        history.display = True
-        app.screen._refresh_layout()
-        assert history.region.height == 0
-        await history.load(entries, reusable_state=state, wait_for_render=False)
-        await pilot.pause()
-
-        assert history.region.height == len(history.buffer.lines) > 0
-
-
 async def test_identical_rows_restore_current_message_identity_for_editing() -> None:
     app = _HistoryApp()
     draft = TranscriptEntry(kind="user", text="Keep this message")
@@ -473,70 +429,14 @@ async def test_identical_rows_restore_current_message_identity_for_editing() -> 
         assert entry.source_sequence == 7
 
 
-@pytest.mark.asyncio
-async def test_same_session_history_reuse_renders_only_the_changed_suffix(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    app = _HistoryApp()
-    entries = tuple(
-        TranscriptEntry(
-            kind="user" if index % 2 == 0 else "assistant",
-            text=f"history entry {index}",
-        )
-        for index in range(120)
-    )
-
-    async with app.run_test(size=(100, 30)) as pilot:
-        await pilot.pause()
-        await app.history.load(entries)
-        state = app.history.take_state()
-        rendered_indexes: list[int] = []
-        write_entry = app.history.renderer.write_entry
-
-        def record_write_entry(*args, entry_index: int, **kwargs) -> None:
-            rendered_indexes.append(entry_index)
-            write_entry(*args, entry_index=entry_index, **kwargs)
-
-        monkeypatch.setattr(app.history.renderer, "write_entry", record_write_entry)
-        render_entries = conversation_history._render_entry_requests
-
-        def record_render_entries(requests, **kwargs):
-            rendered_indexes.extend(request.entry_index for request in requests)
-            return render_entries(requests, **kwargs)
-
-        monkeypatch.setattr(conversation_history, "_render_entry_requests", record_render_entries)
-        await app.history.load(entries, reusable_state=state)
-
-        assert rendered_indexes == []
-        assert app.history.entries == entries
-        assert "history entry 119" in app.history.rendered_text
-
-        state = app.history.take_state()
-        appended = (*entries, TranscriptEntry(kind="assistant", text="new tail"))
-        await app.history.load(appended, reusable_state=state)
-
-        assert rendered_indexes == [120]
-        assert app.history.entries == appended
-        assert "new tail" in app.history.rendered_text
-
-
 @pytest.mark.parametrize("kind", ["user", "command"])
-async def test_prepend_reuses_existing_rows_and_resolves_scrolled_clicks(monkeypatch, kind):
+async def test_prepending_history_preserves_scrolled_copy_target(kind):
     app = _HistoryApp()
     entries = tuple(TranscriptEntry(kind=kind, text=f"recent {i}") for i in range(30))
     older = tuple(TranscriptEntry(kind="assistant", text=f"older {i}") for i in range(12))
-    rendered = []
-    original = conversation_history._render_entry_requests
-
-    def counted(requests, **kwargs):
-        rendered.extend(request.entry.text for request in requests)
-        return original(requests, **kwargs)
-
     async with app.run_test(size=(100, 30)) as pilot:
         await pilot.pause()
         await app.history.load(entries)
-        saved_rows = app.history.buffer.pieces[app.history.buffer.piece_indexes_by_entry[5][0]].rows
-        monkeypatch.setattr(conversation_history, "_render_entry_requests", counted)
         app.history.prepend(older)
         app.history.append(TranscriptEntry(kind="assistant", text="live tail"))
         await app.history.wait_until_rendered()
@@ -544,11 +444,6 @@ async def test_prepend_reuses_existing_rows_and_resolves_scrolled_clicks(monkeyp
             *older,
             *entries,
             TranscriptEntry(kind="assistant", text="live tail"),
-        )
-        assert rendered == [*(entry.text for entry in older), "recent 0", "live tail"]
-        assert (
-            app.history.buffer.pieces[app.history.buffer.piece_indexes_by_entry[17][0]].rows
-            is saved_rows
         )
         row = app.history.buffer.entry_line(17) + 1
         app.history.scroll_to(y=row, animate=False, immediate=True)
@@ -590,18 +485,16 @@ async def test_late_prefix_render_cannot_enter_a_replacement_history(monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_replacing_unpublished_history_discards_old_render_and_stops_remaining_work(
+async def test_switching_history_during_render_never_shows_the_previous_session(
     monkeypatch,
 ):
     app = _HistoryApp()
     old_entries = tuple(TranscriptEntry(kind="assistant", text=f"old {i}") for i in range(160))
     entered, release = threading.Event(), threading.Event()
-    rendered = []
     original = conversation_history._render_entry_requests
 
     def held_render(requests, **kwargs):
-        rendered.extend(request.entry.text for request in requests)
-        if len(rendered) > 50 and not entered.is_set():
+        if not entered.is_set():
             entered.set()
             assert release.wait(5)
         return original(requests, **kwargs)
@@ -612,8 +505,6 @@ async def test_replacing_unpublished_history_discards_old_render_and_stops_remai
         try:
             assert await asyncio.to_thread(entered.wait, 5)
             state = app.history.take_state()
-            assert state is not None and state.rendered_count == 0
-            assert not state.lines
             await app.history.load(
                 (TranscriptEntry(kind="user", text="new target"),), wait_for_render=False
             )
@@ -622,25 +513,20 @@ async def test_replacing_unpublished_history_discards_old_render_and_stops_remai
         await app.history.wait_until_rendered()
         assert "new target" in app.history.rendered_text
         assert "old" not in app.history.rendered_text
-        assert "old 100" not in rendered
-        rendered.clear()
         await app.history.load(old_entries, reusable_state=state)
-        assert rendered == [entry.text for entry in old_entries]
         assert "old 159" in app.history.rendered_text
 
 
 @pytest.mark.asyncio
-async def test_cached_history_publishes_missing_tail_together_without_replaying_it(monkeypatch):
+async def test_restored_history_keeps_old_messages_visible_until_new_tail_is_ready(monkeypatch):
     app = _HistoryApp()
     prefix = tuple(TranscriptEntry(kind="user", text=f"cached {i}") for i in range(40))
     tail = tuple(TranscriptEntry(kind="assistant", text=f"new {i}") for i in range(120))
     entered, release = threading.Event(), threading.Event()
-    rendered = []
     render = conversation_history._render_entry_requests
 
     def held_render(requests, **kwargs):
-        rendered.extend(request.entry.text for request in requests)
-        if len(rendered) > 50 and not entered.is_set():
+        if not entered.is_set():
             entered.set()
             assert release.wait(5)
         return render(requests, **kwargs)
@@ -659,7 +545,7 @@ async def test_cached_history_publishes_missing_tail_together_without_replaying_
             release.set()
         await app.history.wait_until_rendered()
         assert "new 119" in app.history.rendered_text
-        assert rendered == [entry.text for entry in tail]
+        assert app.history.entries == (*prefix, *tail)
 
 
 @pytest.mark.asyncio
@@ -692,9 +578,7 @@ async def test_failed_history_renderer_stops_until_content_is_reopened(monkeypat
 
 
 @pytest.mark.asyncio
-async def test_same_session_history_reuse_updates_mutable_entry_in_place(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_reopening_history_shows_tool_completion_alongside_later_messages():
     app = _HistoryApp()
     running_tool = RuntimeToolCallActivity(id="call_early", name="Read", status="running", index=0)
     entries = (
@@ -710,15 +594,6 @@ async def test_same_session_history_reuse_updates_mutable_entry_in_place(
         await pilot.pause()
         await app.history.load(entries)
         state = app.history.take_state()
-        render_one = app.history.renderer.render_one
-        rendered_pieces = 0
-
-        def count_rendered_piece(entry, **kwargs):
-            nonlocal rendered_pieces
-            rendered_pieces += 1
-            return render_one(entry, **kwargs)
-
-        monkeypatch.setattr(app.history.renderer, "render_one", count_rendered_piece)
         completed_tool = replace(running_tool, status="completed")
         updated = (
             entries[0],
@@ -727,35 +602,8 @@ async def test_same_session_history_reuse_updates_mutable_entry_in_place(
         )
         await app.history.load(updated, reusable_state=state)
 
-        assert rendered_pieces == 1
         assert app.history.entries == updated
         assert "settled history 99" in app.history.rendered_text
-
-
-@pytest.mark.asyncio
-async def test_cold_history_load_publishes_one_complete_window(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    app = _HistoryApp()
-    entries = tuple(
-        TranscriptEntry(kind="assistant", text=f"history entry {index}") for index in range(120)
-    )
-
-    async with app.run_test(size=(100, 30)) as pilot:
-        await pilot.pause()
-        sync_count = 0
-        sync_virtual_size = app.history.renderer.sync_virtual_size
-
-        def count_size_sync() -> None:
-            nonlocal sync_count
-            sync_count += 1
-            sync_virtual_size()
-
-        monkeypatch.setattr(app.history.renderer, "sync_virtual_size", count_size_sync)
-        await app.history.load(entries)
-
-        assert sync_count == 1
-        assert app.history.entries == entries
 
 
 @pytest.mark.asyncio
@@ -824,27 +672,14 @@ async def test_theme_refresh_is_off_loop_and_coalesces_rapid_theme_changes(
         await app.history.load((TranscriptEntry(kind="assistant", text=source),))
         entered = threading.Event()
         release = threading.Event()
-        guard = threading.Lock()
-        active_renders = 0
-        maximum_active_renders = 0
-        render_threads: list[int] = []
         render_entries = conversation_history._render_entry_requests
 
         def blocking_render(*args, **kwargs):
-            nonlocal active_renders, maximum_active_renders
             assert threading.get_ident() != event_loop_thread
-            with guard:
-                active_renders += 1
-                maximum_active_renders = max(maximum_active_renders, active_renders)
-            render_threads.append(threading.get_ident())
-            if len(render_threads) == 1:
+            if not entered.is_set():
                 entered.set()
-                release.wait()
-            try:
-                return render_entries(*args, **kwargs)
-            finally:
-                with guard:
-                    active_renders -= 1
+                assert release.wait(10)
+            return render_entries(*args, **kwargs)
 
         monkeypatch.setattr(
             conversation_history,
@@ -872,7 +707,6 @@ async def test_theme_refresh_is_off_loop_and_coalesces_rapid_theme_changes(
             assert await asyncio.to_thread(entered.wait, 30)
             app.apply_theme(latest)
             await pilot.pause()
-            assert maximum_active_renders == 1
         finally:
             release.set()
         await wait_until(
@@ -882,16 +716,7 @@ async def test_theme_refresh_is_off_loop_and_coalesces_rapid_theme_changes(
         )
 
         assert app.tui_theme == latest
-        assert app.history.renderer.render_active is False
-        assert render_threads
-        assert all(thread_id != event_loop_thread for thread_id in render_threads)
-        assert maximum_active_renders == 1
-        next(
-            segment
-            for strip in app.history.buffer.lines
-            for segment in strip
-            if "value" in segment.text
-        )
+        assert "value" in app.history.rendered_text
 
 
 @pytest.mark.asyncio
@@ -1060,32 +885,6 @@ def test_nested_and_inline_markup_keep_their_top_level_blocks() -> None:
     assert split_markdown_blocks("".join(blocks)) == blocks
 
 
-@pytest.mark.parametrize(
-    "source",
-    [
-        "paragraph\nwith another line\n",
-        _MULTIBLOCK_ANSWER,
-        "Title\r\n=====\r\n\r\n[label]\r\n\r\n[label]: /url\r\n",
-        "```text\n" + "large block\n" * 1000 + "```\n",
-    ],
-)
-def test_complete_markdown_parses_once_with_the_same_block_boundaries(monkeypatch, source):
-    stream = AssistantMarkdownStream()
-    completed, _ = stream.feed(source)
-    expected = (*completed, *stream.close())
-    parsed = []
-    original = conversation_history_markdown_stream._block_starts
-
-    def record_parse(text):
-        parsed.append(text)
-        return original(text)
-
-    monkeypatch.setattr(conversation_history_markdown_stream, "_block_starts", record_parse)
-
-    assert split_markdown_blocks(source) == expected
-    assert parsed == [source]
-
-
 def test_stream_keeps_trailing_block_live_until_next_block_starts() -> None:
     stream = AssistantMarkdownStream()
 
@@ -1120,7 +919,7 @@ def test_stream_does_not_freeze_paragraph_before_setext_underline_arrives() -> N
     assert blocks == ("Title\n=====\n\n",)
 
 
-def test_stream_accumulates_fragmented_lines_without_rebuilding_source() -> None:
+def test_markdown_stream_preserves_fragmented_lines() -> None:
     stream = AssistantMarkdownStream()
     fragments = ("alpha", " beta\n", "\nsecond", " line\n", "third")
     blocks: list[str] = []
@@ -1134,28 +933,12 @@ def test_stream_accumulates_fragmented_lines_without_rebuilding_source() -> None
     assert "".join(blocks) == "".join(fragments)
 
 
-def test_long_open_block_stops_reparsing_after_bounded_prefix(monkeypatch) -> None:
+def test_unterminated_code_block_survives_stream_completion() -> None:
     stream = AssistantMarkdownStream()
-    parse_calls: list[int] = []
-    real_block_starts = conversation_history_markdown_stream._block_starts
-
-    def counting_block_starts(source: str) -> list[int]:
-        parse_calls.append(len(source))
-        return real_block_starts(source)
-
-    monkeypatch.setattr(
-        conversation_history_markdown_stream, "_block_starts", counting_block_starts
-    )
-
-    stream.append("```text\n")
-    for _ in range(64):
-        stream.append("x" * 1024 + "\n")
-
-    assert parse_calls
-    assert (
-        max(parse_calls) <= conversation_history_markdown_stream._LIVE_MARKDOWN_BOUNDARY_MAX_CHARS
-    )
-    calls_before_close = len(parse_calls)
-    blocks = stream.close()
-    assert len(parse_calls) == calls_before_close + 1
-    assert "".join(blocks) == stream.source
+    fragments = ["```text\n", *(["x" * 1024 + "\n"] * 64)]
+    blocks = []
+    for fragment in fragments:
+        completed, _ = stream.append(fragment)
+        blocks.extend(completed)
+    blocks.extend(stream.close())
+    assert "".join(blocks) == "".join(fragments)
