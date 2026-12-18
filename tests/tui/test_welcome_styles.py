@@ -18,7 +18,6 @@ from ouro.kernel.errors import ConfigError, PersistenceError
 from ouro.tui.app import OuroTuiApp
 from ouro.tui.runtime.models import TuiSystemStatus
 from ouro.tui.runtime.preferences import TuiPreferences, TuiPreferencesStore
-from ouro.tui.terminal.startup import startup_screen_class
 from ouro.tui.terminal.theme import TUI_THEMES
 from ouro.tui.ui.menu import ChoiceScreen
 from ouro.tui.workspace.composer.input import Composer
@@ -788,25 +787,31 @@ def test_normal_startup_keeps_saved_theme_worker_alive(tmp_path: Path, monkeypat
         def get_driver_class(self):
             return TestDriver
 
-        def on_ready(self):
-            self.set_timer(5, lambda: self.exit(False))
-            self.set_interval(1 / 30, self.check_ready)
-
-        def check_ready(self):
-            if isinstance(self.screen, startup_screen_class()):
-                return
-            composer = self.query_one(Composer)
-            if self.focused is not composer or composer.disabled:
-                return
-            matrix = self.query_one(DotMatrix)
-            self.exit(any(worker.node is matrix and worker.is_running for worker in self.workers))
-
     TuiPreferencesStore(tmp_path, themes=TUI_THEMES).save(
         TuiPreferences(welcome_style="event-horizon")
     )
     app = StartupApp(home=tmp_path)
+
+    async def check_startup(pilot):
+        composer = app.query_one(Composer)
+        await wait_until(
+            lambda: (
+                app.screen is not app.startup_screen
+                and app.focused is composer
+                and not composer.disabled
+            ),
+            pilot,
+            description="composer to accept input after startup",
+            timeout=30,
+        )
+        matrix = app.query_one(DotMatrix)
+        assert any(worker.node is matrix and worker.is_running for worker in app.workers), (
+            "the selected theme worker stopped before input was ready"
+        )
+        app.exit(0)
+
     # App.run uses production startup ordering; run_test can mask an early worker exit.
-    assert app.run(size=(130, 31)), "the selected theme worker stopped before input was ready"
+    assert app.run(size=(130, 31), auto_pilot=check_startup) == 0
 
 
 async def test_failed_style_save_keeps_current_package_and_preference(

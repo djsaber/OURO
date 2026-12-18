@@ -118,8 +118,7 @@ async def test_legacy_sse_server_remains_usable_while_interactive_host_is_idle()
             name="Legacy SSE integration",
             transport="sse",
             url=f"http://127.0.0.1:{port}/sse",
-            timeout_seconds=0.2,
-            health_check_interval_seconds=1,
+            timeout_seconds=2,
             max_reconnect_attempts=10,
             reconnect_backoff_seconds=0.05,
         )
@@ -128,7 +127,8 @@ async def test_legacy_sse_server_remains_usable_while_interactive_host_is_idle()
         connected = await manager.start("sse")
         assert connected.status == "connected", connected.error
 
-        await asyncio.sleep(0.4)
+        # Leave the stream idle past a request deadline, before the first health ping.
+        await asyncio.sleep(connected.config.timeout_seconds * 1.5)
 
         result = await registry.get("sse__echo").execute(
             ToolInvocation(
@@ -140,6 +140,7 @@ async def test_legacy_sse_server_remains_usable_while_interactive_host_is_idle()
         )
         assert isinstance(result, ToolResult)
         assert result.structured == {"value": "still connected"}
+        assert manager.get("sse").reconnect_count == connected.reconnect_count
     finally:
         await manager.close()
         if process.returncode is None:

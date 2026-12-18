@@ -17,6 +17,7 @@ from ouro.server.http import EngineServer
 from tests.app.support import Script
 from tests.app.test_engine import call, reply
 from tests.app.test_engine_extensions import session
+from tests.cli.engine_host import wait_for_mcp_connected
 
 
 @asynccontextmanager
@@ -88,7 +89,9 @@ async def test_approve_without_active_run(tmp_path, capsys):
         assert "no active run" in capsys.readouterr().err
 
 
-async def test_approve_while_mcp_reconnects_in_background(tmp_path):
+async def test_approve_while_mcp_reconnects_in_background(tmp_path, monkeypatch):
+    from ouro.mcp.sdk import SDKMCPClientSession
+
     path = Path(__file__).parents[1] / "mcp/fixtures/echo_server.py"
     config = MCPConfigStore(tmp_path).update(
         None,
@@ -97,7 +100,6 @@ async def test_approve_while_mcp_reconnects_in_background(tmp_path):
             command=sys.executable,
             args=[str(path), "--transport", "stdio"],
             auto_start=True,
-            timeout_seconds=5,
         ),
     )
     name = config.server_id + "__echo"
@@ -105,18 +107,29 @@ async def test_approve_while_mcp_reconnects_in_background(tmp_path):
         [call(name, {"value": "approved MCP"}), StreamChunk("done")], reply("MCP approval resumed.")
     )
     async with host(tmp_path, script) as engine:
-        async with asyncio.timeout(10):
-            while True:
-                with closing(engine.plugins.host.snapshot()) as snap:
-                    if name in snap.tools:
-                        break
-                await asyncio.sleep(0.01)
+        await wait_for_mcp_connected(engine, config.server_id)
         sid = await session(engine, "Use Echo.", approval_mode="approval")
         rid = await wait_for_approval(engine, sid)
+
+    # Keep the tool unavailable until approval completes, even on a fast restart.
+    reconnecting = asyncio.Event()
+    resume = asyncio.Event()
+    initialize = SDKMCPClientSession.initialize
+
+    async def paused_initialize(client):
+        reconnecting.set()
+        await resume.wait()
+        return await initialize(client)
+
+    monkeypatch.setattr(SDKMCPClientSession, "initialize", paused_initialize)
     async with host(tmp_path, script) as engine:
+        await asyncio.wait_for(reconnecting.wait(), timeout=30)
         with closing(engine.plugins.host.snapshot()) as snap:
             assert name not in snap.tools and "Write" in snap.tools
-        assert await control_run("approve", sid, run_id=rid, home=tmp_path) == 0
+        async with asyncio.timeout(15):
+            assert await control_run("approve", sid, run_id=rid, home=tmp_path) == 0
+        resume.set()
+        await wait_for_mcp_connected(engine, config.server_id)
         messages = engine.sessions.query.list_messages(sid).messages
         [block] = next(m.content for m in messages if m.role == "tool_result")
         assert block["name"] == name and block["is_error"] is True

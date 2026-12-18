@@ -1,7 +1,6 @@
 import asyncio
 import json
 import sys
-from contextlib import aclosing
 from pathlib import Path
 from typing import Any, cast
 
@@ -20,7 +19,7 @@ from ouro.providers import FauxProvider, OpenAIChatCompletionsProvider, build_ru
 from ouro.providers.engine import EngineProvider
 from ouro.serialization.provider import ModelMetadata, ProviderStreamEvent, RuntimeAdapter
 from ouro.tools.builtin.shell import detect_command_shell
-from tests.cli.engine_host import engine_host
+from tests.cli.engine_host import engine_host, wait_for_mcp_connected
 
 MCP_ECHO_SERVER = Path(__file__).parents[1] / "mcp" / "fixtures" / "echo_server.py"
 
@@ -224,7 +223,6 @@ async def test_run_json_composes_mcp_without_corrupting_machine_output(
             args=[str(MCP_ECHO_SERVER), "--transport", "stdio"],
             auto_start=True,
             permission_mode="auto",
-            timeout_seconds=5,
         ),
     )
     batches = [
@@ -245,10 +243,7 @@ async def test_run_json_composes_mcp_without_corrupting_machine_output(
     ]
 
     async with engine_host(tmp_path, batches) as engine:
-        async with asyncio.timeout(10), aclosing(engine.settings.mcp.status_changes()) as updates:
-            async for servers in updates:
-                if servers[0]["status"] == "connected":
-                    break
+        await wait_for_mcp_connected(engine, config.server_id)
         code = await run_prompt("use MCP", home=tmp_path, json_mode=True)
 
     captured = capsys.readouterr()
