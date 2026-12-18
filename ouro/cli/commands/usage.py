@@ -493,7 +493,11 @@ def _parse_boundary(value: str | None, *, inclusive_date_end: bool) -> datetime 
             if inclusive_date_end:
                 parsed_date += timedelta(days=1)
             return datetime.combine(parsed_date, time.min, tzinfo=UTC)
-        parsed = datetime.fromisoformat(normalized.replace("Z", "+00:00"))
+        # The CLI treats Z immediately after a date as midnight. fromisoformat
+        # would instead treat it as a separator before an arbitrary time.
+        if "Z" in normalized[:11]:
+            normalized = normalized.replace("Z", "+00:00", 1)
+        parsed = datetime.fromisoformat(normalized)
         return parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed
     except ValueError as exc:
         raise ValueError(f"invalid ISO usage date/time: {value}") from exc

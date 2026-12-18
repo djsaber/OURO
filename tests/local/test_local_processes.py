@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import asyncio
 import sys
+import threading
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 import ouro.local.processes as processes
+from ouro.local.processes.commands import ProcessAborted, run_process
 
 
 @pytest.mark.parametrize("remaining_group", ["gone", "descendants", "denied"])
@@ -35,7 +37,7 @@ async def test_group_permission_race_reaps_leader_and_preserves_descendant_clean
             raise PermissionError("live descendants still deny termination")
 
     monkeypatch.setattr(processes.os, "kill", signal_group)
-    owner = processes.LocalProcess(process, None)
+    owner = processes.LocalProcess(process, Mock(spec=asyncio.SubprocessTransport), None)
     if remaining_group == "denied":
         with pytest.raises(PermissionError, match="live descendants"):
             await owner.terminate()
@@ -54,7 +56,46 @@ async def test_group_permission_failure_still_reports_a_live_leader(monkeypatch)
 
     monkeypatch.setattr(processes.os, "kill", denied)
     with pytest.raises(PermissionError, match="live group"):
-        await processes.LocalProcess(process, None).terminate()
+        await processes.LocalProcess(
+            process, Mock(spec=asyncio.SubprocessTransport), None
+        ).terminate()
+
+
+async def test_close_releases_stalled_pipes_before_waiting_again():
+    transport = Mock(spec=asyncio.SubprocessTransport)
+    job = Mock(spec=processes.WindowsJob)
+
+    async def wait():
+        if not transport.close.called:
+            raise TimeoutError
+        return 0
+
+    owner = processes.LocalProcess(SimpleNamespace(wait=wait), transport, job)
+    await owner.close()
+    job.close.assert_called_once()
+
+
+async def test_abort_releases_blocked_output_consumer_and_pipes():
+    abort = threading.Event()
+    released = asyncio.Event()
+
+    async def stall(stream, chunk):
+        if stream == "stdout" and chunk:
+            abort.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                released.set()
+
+    async with asyncio.timeout(10):
+        with pytest.raises(ProcessAborted, match="stop output"):
+            await run_process(
+                [sys.executable, "-c", "import sys; sys.stdout.buffer.write(b'x' * 4_000_000)"],
+                on_output=stall,
+                cancel_event=abort,
+                abort_reason="stop output",
+            )
+    assert released.is_set()
 
 
 async def test_cancellation_during_spawn_retains_and_closes_the_created_process(monkeypatch):

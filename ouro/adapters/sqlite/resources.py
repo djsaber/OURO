@@ -1,5 +1,4 @@
 import errno
-import ntpath
 import os
 import re
 import shutil
@@ -18,6 +17,7 @@ from uuid import NAMESPACE_URL, uuid5
 from ouro.kernel.content import media_data_uri
 from ouro.kernel.errors import ConflictError, ResourceInUseError
 from ouro.kernel.message import MessageRecord, ResourceRef
+from ouro.kernel.paths import is_reserved_path
 from ouro.kernel.tool import ToolOutcomeRecord
 from ouro.kernel.values import Json, JsonObject, new_id
 
@@ -43,13 +43,7 @@ def session_directory(directory: Path, sid: str) -> Path:
 
 
 def _resource_file(session: str, rid: str, name: str) -> str:
-    if (
-        name in {"", ".", ".."}
-        or "/" in name
-        or "\\" in name
-        or ":" in name
-        or ntpath.isreserved(name)
-    ):
+    if name in {"", ".", ".."} or "/" in name or "\\" in name or is_reserved_path(name):
         raise ValueError("invalid resource filename")
     return os.path.join(_owned_directory(session, rid), name)
 

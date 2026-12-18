@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import os
-import re
 import stat
 import zlib
 from collections.abc import Iterator
@@ -15,6 +14,7 @@ from zipfile import ZIP_DEFLATED, BadZipFile, ZipFile, ZipInfo
 from pydantic import ConfigDict, ValidationError
 
 from ouro.kernel.errors import OuroError
+from ouro.kernel.paths import portable_relative_path
 from ouro.serialization import OuroModel
 
 DataKind = Literal[
@@ -29,7 +29,6 @@ DataKind = Literal[
 DATA_KINDS: tuple[DataKind, ...] = get_args(DataKind)
 MAX_ARCHIVE_BYTES = 512 * 1024 * 1024
 MAX_ARCHIVE_FILES = 10_000
-_RESERVED_NAME = re.compile(r"(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?", re.I)
 
 
 class DataTransferError(OuroError):
@@ -118,20 +117,10 @@ def read_archive_index(path: Path) -> ArchiveIndex | ArchiveManifest:
 
 def portable_path(value: str) -> PurePosixPath:
     """Accept only unambiguous relative paths on both Windows and POSIX."""
-    path = PurePosixPath(value)
-    parts = value.split("/")
-    if (
-        not value
-        or path.is_absolute()
-        or any(character in value for character in '\\:\x00<>"|?*')
-        or any(ord(character) < 32 for character in value)
-        or any(
-            part in {"", ".", ".."} or part.endswith((" ", ".")) or _RESERVED_NAME.fullmatch(part)
-            for part in parts
-        )
-    ):
-        raise DataTransferError("archive contains an unsafe path")
-    return path
+    try:
+        return portable_relative_path(value)
+    except ValueError as exc:
+        raise DataTransferError("archive contains an unsafe path") from exc
 
 
 def read_archive(path: Path, kind: DataKind | None = None) -> DataArchive:

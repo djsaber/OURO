@@ -6,9 +6,8 @@ from typing import cast
 
 from rich.cells import cell_len
 from rich.text import Text
-from textual.document._document import Document, EditResult, Selection
-from textual.document._edit import Edit
 from textual.widgets import TextArea
+from textual.widgets.text_area import Document, Edit, EditResult, Selection
 
 from ouro.serialization.input import InputContent, InputFile, InputSkillReference
 from ouro.tui.terminal.presentation import ContextElement, reference_label

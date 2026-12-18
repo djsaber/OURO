@@ -138,7 +138,7 @@ async def test_httpx_transport_streams_sse_json() -> None:
             200,
             text='data: {"choices":[{"delta":{"content":"he"}}]}\n\n'
             'data: {"choices":[{"delta":{"content":"llo"}}]}\n\n'
-            "data: [DONE]\n\n",
+            "data: [DONE]\n\ndata: ignored after completion\n\n",
         )
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
@@ -162,6 +162,70 @@ async def test_httpx_transport_streams_sse_json() -> None:
         "write": 12,
         "pool": 12,
     }
+
+
+@pytest.mark.parametrize(
+    ("headers", "encoding"),
+    [
+        ({}, "utf-8"),
+        ({"content-type": "text/plain"}, "utf-8"),
+        ({"content-type": "text/event-stream"}, "utf-8"),
+        ({"content-type": "text/event-stream; charset=utf-16"}, "utf-16"),
+    ],
+)
+async def test_sse_preserves_unicode_and_final_event_across_chunk_boundaries(headers, encoding):
+    text = "a\u2028b\u0085c\u2029d"
+
+    async def body():
+        # Fragment the code points, CRLF and field names across reads.
+        wire = (
+            ": heartbeat\r\nevent: message\r\n\r\nid: 1\r\nevent: ping\r\n\r\n"
+            'data: {"text":\r\n'
+            f'data: "{text}"}}\r\n\r\n'
+            'data: {"last": true}'
+        )
+        for byte in wire.encode(encoding):
+            yield bytes([byte])
+
+    def respond(request):
+        return httpx.Response(200, headers=headers, content=body())
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        stream = HttpxProviderHTTPTransport(client).stream_json(
+            url="https://example.test", headers={}, payload={}, timeout=2
+        )
+        assert [chunk async for chunk in stream] == [{"text": text}, {"last": True}]
+
+
+@pytest.mark.parametrize("wire", ["data:", "id: 1\n\ndata:", "data: {", "data: []"])
+async def test_sse_rejects_invalid_final_payload_even_without_a_blank_line(wire):
+    def respond(request):
+        return httpx.Response(200, text=wire)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        stream = HttpxProviderHTTPTransport(client).stream_json(
+            url="https://example.test", headers={}, payload={}, timeout=2
+        )
+        with pytest.raises(ProviderTransportError, match="stream chunk") as error:
+            await anext(stream)
+        assert not error.value.retryable
+
+
+async def test_sse_connection_failure_does_not_publish_unterminated_event():
+    async def body():
+        yield b'data: {"incomplete":true}\n'
+        raise httpx.ReadError("stream interrupted")
+
+    def respond(request):
+        return httpx.Response(200, content=body())
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        stream = HttpxProviderHTTPTransport(client).stream_json(
+            url="https://example.test", headers={}, payload={}, timeout=2
+        )
+        with pytest.raises(ProviderTransportError, match="stream interrupted") as error:
+            await anext(stream)
+        assert error.value.retryable
 
 
 @pytest.mark.asyncio

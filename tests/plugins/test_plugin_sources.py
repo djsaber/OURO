@@ -170,6 +170,18 @@ def test_packaged_plugin_root_is_scoped_and_bounded(tmp_path, kind, limit, failu
         assert not prepared.root.exists()
 
 
+@pytest.mark.parametrize("name", ["CONIN$", "LPT¹.txt", "NUL .txt", "file?.py", "C:plugin.py"])
+def test_nonportable_plugin_member_rejected_before_extraction(tmp_path, name):
+    path = tmp_path / "plugin.zip"
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("plugin.py", "")
+        archive.writestr(f"assets/{name}", "")
+
+    with pytest.raises(PluginPackageError, match="not portable"):
+        ArchivePluginSource(path).materialize(tmp_path)
+    assert not (tmp_path / "package" / "plugin.py").exists()
+
+
 @pytest.mark.parametrize("kind", ["zip", "tar"])
 def test_archive_link_is_rejected_before_loading_plugin(tmp_path, kind):
     path = tmp_path / f"plugin.{kind}"

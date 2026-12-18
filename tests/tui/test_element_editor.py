@@ -1,6 +1,6 @@
 from rich.cells import cell_len
 from textual.app import App, ComposeResult
-from textual.document._document import Selection
+from textual.widgets.text_area import Edit, Selection
 
 from ouro.serialization.input import InputAttachment, InputContent, InputSkillReference
 from ouro.tui.terminal.presentation import ContextElement
@@ -10,6 +10,28 @@ from ouro.tui.workspace.composer.element_editor import ElementTextArea
 class EditorApp(App[None]):
     def compose(self) -> ComposeResult:
         yield ElementTextArea()
+
+
+async def test_multiline_edit_restores_attachment_anchor_and_selection_on_undo():
+    app = EditorApp()
+    async with app.run_test(size=(24, 12)):
+        editor = app.query_one(ElementTextArea)
+        original = InputContent(
+            text="前言\n正文",
+            attachments=(InputAttachment(resource_id="r", name="notes.txt", text_offset=5),),
+        )
+        editor.load_input(original)
+        selection = Selection((0, 1), (1, 1))
+        editor.selection = selection
+
+        result = editor.edit(Edit("新", *selection, maintain_selection_offset=False))
+        assert result.replaced_text == "言\n正"
+        assert result.end_location == editor.cursor_location == (0, 2)
+        assert editor.input_content.text == "前新文"
+        assert editor.input_content.attachments[0].text_offset == 3
+        editor.undo()
+        assert editor.input_content == original
+        assert editor.selection == selection
 
 
 async def test_attachment_is_one_edit_unit_and_undo_restores_identity() -> None:

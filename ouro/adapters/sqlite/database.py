@@ -27,6 +27,7 @@ def required(row: sqlite3.Row | None, identity: str) -> sqlite3.Row:
 
 
 _SCHEMA_VERSION = 8
+_SCHEMA_PATH = Path(__file__).with_name("schema.sql")
 
 
 class Database:
@@ -36,9 +37,8 @@ class Database:
         home.mkdir(parents=True, exist_ok=True)
         self.home = home
         self._lock = RLock()
-        self._conn = sqlite3.connect(
-            home / "ouro.db", isolation_level=None, check_same_thread=False
-        )
+        # Explicit SQL transactions keep executescript inside the first opener's write lock.
+        self._conn = sqlite3.connect(home / "ouro.db", autocommit=True, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         try:
             self._initialize()
@@ -53,11 +53,7 @@ class Database:
         if conn.execute("PRAGMA user_version").fetchone()[0] == 0:
             with self.transaction(write=True):
                 if not conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone():
-                    for statement in (
-                        Path(__file__).with_name("schema.sql").read_text("utf-8").split(";")
-                    ):
-                        if statement.strip():
-                            conn.execute(statement)
+                    conn.executescript(_SCHEMA_PATH.read_text("utf-8"))
                     conn.execute("PRAGMA application_id=1330991695")
                     conn.execute(f"PRAGMA user_version={_SCHEMA_VERSION}")
         if (
@@ -83,21 +79,22 @@ class Database:
         self, *, write: bool = False, durable: bool = False
     ) -> Iterator[sqlite3.Connection]:
         with self._lock:
+            cursor = self._conn.cursor()
             if durable:
-                self._conn.execute("PRAGMA synchronous=FULL")
+                cursor.execute("PRAGMA synchronous=FULL")
             try:
-                self._conn.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+                cursor.execute("BEGIN IMMEDIATE" if write else "BEGIN")
                 yield self._conn
-                self._conn.commit()
-            except sqlite3.IntegrityError as exc:
-                self._conn.rollback()
-                raise ConflictError(str(exc)) from exc
-            except BaseException:
-                self._conn.rollback()
+                cursor.execute("COMMIT")
+            except BaseException as exc:
+                if self._conn.in_transaction:
+                    cursor.execute("ROLLBACK")
+                if isinstance(exc, sqlite3.IntegrityError):
+                    raise ConflictError(str(exc)) from exc
                 raise
             finally:
                 if durable:
-                    self._conn.execute("PRAGMA synchronous=NORMAL")
+                    cursor.execute("PRAGMA synchronous=NORMAL")
 
     def close(self) -> None:
         with self._lock:

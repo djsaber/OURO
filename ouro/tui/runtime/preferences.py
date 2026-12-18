@@ -6,7 +6,7 @@ from collections.abc import Collection
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, ValidationError, field_validator
+from pydantic import ConfigDict, Field, ValidationError, field_validator
 
 from ouro.kernel.errors import ConfigError
 from ouro.local.io import read_text_atomic, write_model_atomic
@@ -17,6 +17,8 @@ SessionGrouping = Literal["date", "workspace"]
 
 
 class TuiPreferences(OuroModel):
+    model_config = ConfigDict(revalidate_instances="always")
+
     theme: str = "original"
     theme_saturation_level: int = Field(default=0, strict=True, ge=0, lt=32)
     welcome_style: str = Field(default="basic", pattern=r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$")
@@ -85,7 +87,7 @@ class TuiPreferencesStore:
 
     def save(self, preferences: TuiPreferences) -> None:
         try:
-            validated = self.validate(preferences.model_dump())
+            validated = self.validate(preferences)
         except ValidationError as exc:
             raise ConfigError(f"invalid TUI preferences {self.path}: {exc}") from exc
         write_model_atomic(self.path, validated)

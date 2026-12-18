@@ -35,7 +35,9 @@ Corrections create audit events. Queries use the local ledger without fetching a
 
 ## Command output
 
-Filters accept multiple providers, endpoints, models, workspaces, sessions, runs, purposes, and billing modes. Workspace paths resolve to absolute paths. Dates use UTC. A date-only `--until` includes that day. A timestamp is exclusive.
+Filters accept multiple providers, endpoints, models, workspaces, sessions, runs, purposes, and billing modes. Workspace paths resolve to absolute paths.
+
+`--since` includes the start instant. A bare `YYYY-MM-DD` in `--until` includes that entire UTC day. A timestamp in `--until` excludes the end instant. Timestamps without an offset use UTC. The CLI also accepts `YYYY-MM-DDZ` as midnight at the start of that UTC day.
 
 ```bash
 ouro usage summary --since 2026-09-01 --until 2026-09-30 --workspace . --provider <provider_id> --group-by date --group-by model

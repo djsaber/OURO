@@ -136,7 +136,7 @@ ouro usage list --home ./.ouro-dev --purpose compaction --limit 100
 ouro usage show <usage_entry_id> --home ./.ouro-dev --json
 ```
 
-Dates use UTC. A date without a time includes the entire day in `--until`. Repeat a filter to match any listed value. Combine filters to narrow results by provider, endpoint, model, session, run, plugin, or purpose.
+`--until 2026-07-15` includes the entire UTC day. Use a timestamp such as `--until 2026-07-15T12:00:00Z` to stop just before noon UTC. Repeat a filter to match any listed value. Combine filters to narrow results by provider, endpoint, model, session, run, plugin, or purpose.
 
 An estimated cost is in USD. A missing amount is unknown, even for a subscription. A partial total includes only priced requests. Billing mode reflects the original request.
 

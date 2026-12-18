@@ -4,9 +4,9 @@ from rich.console import Console
 from rich.style import Style
 from rich.text import Text
 from textual.app import App, ComposeResult
-from textual.document._document import Document
 from textual.expand_tabs import expand_text_tabs_from_widths
 from textual.geometry import Offset
+from textual.widgets.text_area import Document
 
 from ouro.tui.terminal.presentation import assistant_markdown
 from ouro.tui.terminal.theme import DEFAULT_TUI_THEME
@@ -187,8 +187,10 @@ async def test_editor_reflows_edits_undo_redo_resize_and_document_replacement() 
         editor.select_all()
         assert editor.selected_text == edited
         editor.load_text("全新文档 " + _CHINESE)
-        assert editor.navigator._wrapped_document is editor.wrapped_document
         assert "".join(editor.wrapped_document.get_sections(0)) == editor.text
+        editor.move_cursor((0, 0))
+        await pilot.press("down")
+        assert editor.cursor_location == (0, editor.wrapped_document.get_offsets(0)[0])
         editor.soft_wrap = False
         await pilot.pause()
         assert editor.wrapped_document.get_sections(0) == [editor.text]

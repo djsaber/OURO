@@ -10,7 +10,7 @@ from dataclasses import field as dataclass_field
 from pathlib import Path
 from typing import Literal
 
-from ouro.local.processes import close_process_transports, start_process
+from ouro.local.processes import LocalProcess, start_process
 
 
 class ProcessAborted(Exception):
@@ -105,30 +105,29 @@ async def run_process(
     )
     try:
         return await _collect_process(
-            owner.process,
+            owner,
             timeout_seconds=timeout_seconds,
             max_output_chars=max_output_chars,
             poll_interval=poll_interval,
             cancel_event=cancel_event,
             abort_reason=abort_reason,
             on_output=on_output,
-            terminate=owner.terminate,
         )
     finally:
         await owner.close()
 
 
 async def _collect_process(
-    process: asyncio.subprocess.Process,
+    owner: LocalProcess,
     *,
     timeout_seconds: float,
     max_output_chars: int,
     poll_interval: float,
     cancel_event: threading.Event | None,
     abort_reason: str,
-    terminate: Callable[[], Awaitable[None]],
-    on_output: Callable[[Literal["stdout", "stderr"], bytes], Awaitable[None]] | None = None,
+    on_output: Callable[[Literal["stdout", "stderr"], bytes], Awaitable[None]] | None,
 ) -> ProcessResult:
+    process = owner.process
     assert process.stdout is not None
     assert process.stderr is not None
     output = _BoundedProcessOutput(max_output_chars)
@@ -148,14 +147,14 @@ async def _collect_process(
         while not all(task.done() for task in tasks):
             if process.returncode is not None and not parent_exited:
                 parent_exited = True
-                await terminate()
+                await owner.terminate()
             if cancel_event is not None and cancel_event.is_set():
-                await terminate()
+                await owner.terminate()
                 aborted = True
                 break
             remaining = deadline - asyncio.get_running_loop().time()
             if remaining <= 0:
-                await terminate()
+                await owner.terminate()
                 timed_out = True
                 break
             await asyncio.wait(tasks, timeout=min(poll_interval, remaining))
@@ -164,7 +163,7 @@ async def _collect_process(
                     task.result()
 
         if timed_out or aborted:
-            await _settle_process_tasks(process, tasks)
+            await _settle_process_tasks(owner, tasks)
         else:
             await asyncio.gather(*tasks)
         if aborted:
@@ -181,8 +180,8 @@ async def _collect_process(
     finally:
         if not all(task.done() for task in tasks):
             with suppress(Exception):
-                await terminate()
-            await _settle_process_tasks(process, tasks)
+                await owner.terminate()
+            await _settle_process_tasks(owner, tasks)
 
 
 def _bounded_text(text: str, limit: int, *, truncated: bool) -> str:
@@ -197,7 +196,7 @@ async def _drain_process_stream(
     stream: asyncio.StreamReader,
     output: _BoundedProcessOutput,
     stream_name: Literal["stdout", "stderr"],
-    on_output: Callable[[Literal["stdout", "stderr"], bytes], Awaitable[None]] | None = None,
+    on_output: Callable[[Literal["stdout", "stderr"], bytes], Awaitable[None]] | None,
 ) -> None:
     while chunk := await stream.read(_PROCESS_READ_SIZE):
         output.append(stream_name, chunk)
@@ -208,7 +207,7 @@ async def _drain_process_stream(
 
 
 async def _settle_process_tasks(
-    process: asyncio.subprocess.Process,
+    owner: LocalProcess,
     tasks: tuple[asyncio.Task[int], asyncio.Task[None], asyncio.Task[None]],
 ) -> None:
     _, pending = await asyncio.wait(
@@ -218,8 +217,8 @@ async def _settle_process_tasks(
     if not pending:
         return
     with suppress(ProcessLookupError):
-        process.kill()
-    close_process_transports(process)
+        owner.process.kill()
+    owner.transport.close()
     for task in pending:
         task.cancel()
     await asyncio.gather(*pending, return_exceptions=True)

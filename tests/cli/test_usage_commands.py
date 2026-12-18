@@ -150,6 +150,39 @@ async def test_runtime_workspace_attribution_is_independent_of_session_state(tmp
         )
 
 
+@pytest.mark.parametrize(
+    ("since", "until", "expected"),
+    [
+        ("2026-07-15T00:00:00.250Z", "2026-07-15T00:00:00.500Z", ["start"]),
+        ("2026-07-15T08:00:00.250+08:00", "2026-07-15T00:00:00.500", ["start"]),
+        ("2026-07-15Z", "2026-07-15T00:00:00.500Z", ["start"]),
+        ("2026-07-14", "2026-07-15Z", []),
+        ("2026-07-15Z+08:00", "2026-07-15T00:00:00.500Z", ["start"]),
+    ],
+)
+def test_usage_timestamps_include_start_and_exclude_end(tmp_path, capsys, since, until, expected):
+    with SQLiteStore(tmp_path) as store:
+        for name, micros in (("start", 250000), ("end", 500000)):
+            store.usage.record_usage(
+                UsageEntry(
+                    name,
+                    "demo",
+                    "local",
+                    1,
+                    1,
+                    "session",
+                    "run",
+                    "session",
+                    occurred_at=datetime(2026, 7, 15, microsecond=micros, tzinfo=UTC),
+                )
+            )
+
+    args = ["usage", "list", "--home", str(tmp_path), "--since", since, "--until", until, "--json"]
+    assert main(args) == 0
+    entries = json.loads(capsys.readouterr().out)["entries"]
+    assert [entry["request_id"] for entry in entries] == expected
+
+
 def test_usage_cli_filters_modifies_and_resets_entries(tmp_path, capsys) -> None:
     with SQLiteStore(tmp_path) as store:
         store.usage.record_usage(
@@ -368,6 +401,7 @@ def test_interactive_usage_corrections_preserve_audit_and_require_confirmation(
         (["--before", "[]"], "invalid usage page cursor"),
         (["--before", '{"entry_id":"a"}'], "requires an occurrence time"),
         (["--since", "invalid"], "invalid ISO usage date"),
+        (["--until", "2026-07-15Z08:00:00"], "invalid ISO usage date"),
     ],
 )
 def test_usage_list_reports_invalid_filters(tmp_path, capsys, args, reason):

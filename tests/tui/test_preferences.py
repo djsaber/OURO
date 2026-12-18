@@ -143,3 +143,23 @@ def test_tui_preferences_reject_invalid_values(tmp_path: Path, raw: dict[str, ob
 
     with pytest.raises(ConfigError, match="invalid TUI preferences"):
         store.load()
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"theme_saturation_level": True},
+        {"recent_actions": ("same", "same")},
+        {"recent_workspaces": (" ",)},
+        {"theme": "unknown-theme"},
+    ],
+)
+def test_invalid_preference_update_preserves_saved_settings(tmp_path, changes):
+    store = TuiPreferencesStore(tmp_path, themes=TUI_THEMES)
+    original = TuiPreferences(recent_actions=("/new",), theme_saturation_level=8)
+    store.save(original)
+
+    with pytest.raises(ConfigError, match="invalid TUI preferences"):
+        store.save(original.model_copy(update=changes))
+
+    assert store.load() == original

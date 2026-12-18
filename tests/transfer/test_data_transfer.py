@@ -460,6 +460,20 @@ def test_unsafe_archive_paths_are_rejected(tmp_path, name):
         transfer(tmp_path / "target", "import", "skills", archive)
 
 
+@pytest.mark.parametrize("name", ["CONOUT$.txt", "COM²", "NUL .txt", "C:notes.md"])
+def test_nonportable_names_rejected_when_reading_archive(tmp_path, name):
+    path = tmp_path / "skills.zip"
+    with ZipFile(path, "w") as archive:
+        archive.writestr(
+            "manifest.json",
+            json.dumps({"format": "ouro-data", "version": 1, "kind": "skills", "data": {}}),
+        )
+        archive.writestr(f"skills/demo/{name}", "")
+
+    with pytest.raises(DataTransferError, match="unsafe path"):
+        read_archive(path)
+
+
 def test_wrong_archive_kind_never_reads_content_files(tmp_path, monkeypatch):
     path = tmp_path / "wrong-kind.zip"
     write_archive(

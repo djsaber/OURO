@@ -15,8 +15,14 @@ from .windows import WindowsJob
 
 
 class LocalProcess:
-    def __init__(self, process: asyncio.subprocess.Process, job: WindowsJob | None) -> None:
+    def __init__(
+        self,
+        process: asyncio.subprocess.Process,
+        transport: asyncio.SubprocessTransport,
+        job: WindowsJob | None,
+    ) -> None:
         self.process = process
+        self.transport = transport
         self.job = job
         self._close_task: asyncio.Task[None] | None = None
 
@@ -55,7 +61,7 @@ class LocalProcess:
         except TimeoutError:
             # A stalled consumer may leave an asyncio pipe paused after all OS
             # processes have exited. Close only the transports owned here.
-            close_process_transports(self.process)
+            self.transport.close()
             await self.process.wait()
         if self.job is not None:
             self.job.close()
@@ -113,7 +119,7 @@ async def _start_process(
         process = asyncio.subprocess.Process(transport, streams, loop)
         if job is not None:
             job.attach_and_resume(process.pid)
-        return LocalProcess(process, job)
+        return LocalProcess(process, transport, job)
     except BaseException:
         if process is not None:
             with suppress(ProcessLookupError):
@@ -122,9 +128,3 @@ async def _start_process(
         if job is not None:
             job.close()
         raise
-
-
-def close_process_transports(process: asyncio.subprocess.Process) -> None:
-    transport = getattr(process, "_transport", None)
-    if transport is not None:
-        transport.close()

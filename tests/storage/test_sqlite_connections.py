@@ -1,11 +1,52 @@
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from threading import Barrier
 
 import pytest
 
-from ouro.adapters.sqlite import SQLiteStore
+from ouro.adapters.sqlite import SQLiteStore, database
 from ouro.kernel.session import SessionListQuery, SessionMeta, SessionUiMeta
+
+
+def test_schema_executes_complete_trigger_and_quoted_semicolons(tmp_path, monkeypatch):
+    schema = tmp_path / "schema.sql"
+    schema.write_text(
+        database._SCHEMA_PATH.read_text("utf-8")
+        + """
+        CREATE TABLE notes (body TEXT); CREATE TABLE audit (entry TEXT);
+        CREATE TRIGGER note_added AFTER INSERT ON notes BEGIN
+            INSERT INTO audit VALUES ('added; ' || NEW.body);
+            INSERT INTO audit VALUES ('done');
+        END;
+        """,
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(database, "_SCHEMA_PATH", schema)
+    with SQLiteStore(tmp_path) as store, store._db.transaction(write=True) as conn:
+        conn.execute("INSERT INTO notes VALUES ('note')")
+        assert [r[0] for r in conn.execute("SELECT entry FROM audit ORDER BY rowid")] == [
+            "added; note",
+            "done",
+        ]
+
+
+def test_failed_schema_rolls_back_and_next_open_can_initialize(tmp_path, monkeypatch):
+    schema = tmp_path / "broken.sql"
+    schema.write_text(
+        "CREATE TABLE partial (id INTEGER); CREATE TABLE partial (id INTEGER);",
+        encoding="utf-8",
+    )
+    with monkeypatch.context() as patch:
+        patch.setattr(database, "_SCHEMA_PATH", schema)
+        with pytest.raises(sqlite3.OperationalError, match="already exists"):
+            SQLiteStore(tmp_path)
+    with closing(sqlite3.connect(tmp_path / "ouro.db")) as conn:
+        assert not conn.execute("SELECT name FROM sqlite_master").fetchall()
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 0
+        assert conn.execute("PRAGMA application_id").fetchone()[0] == 0
+    with SQLiteStore(tmp_path) as store:
+        assert store.query.list_sessions(SessionListQuery()) == []
 
 
 def test_reads_and_writes_reuse_the_store_connection_and_close_it(tmp_path, monkeypatch):

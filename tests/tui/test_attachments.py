@@ -1,5 +1,6 @@
 import asyncio
 import re
+import sys
 from contextlib import contextmanager
 from functools import partial
 from threading import Event
@@ -67,6 +68,42 @@ def test_batch_path_paste_is_conservative(tmp_path):
         "$(command)",
     ):
         assert pasted_files(value) == ()
+
+
+def test_pasted_local_file_uris_decode_escaped_names_once(tmp_path):
+    first = tmp_path / "资料 #100%20.txt"
+    second = tmp_path / "two.txt"
+    first.touch()
+    second.touch()
+    local = first.as_uri().replace("file://", "file://localhost", 1)
+    assert pasted_files(f'"{local}"\n{second.as_uri()}') == (first, second)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows drive letters")
+def test_pasted_file_uri_accepts_escaped_windows_drive(tmp_path):
+    path = tmp_path / "literal%3A.txt"
+    path.touch()
+    letter = path.drive[0]
+    escaped = f"%{ord(letter):02X}"
+    for drive in (letter + "%3A", letter + "%3a", escaped + ":", escaped + "%3A"):
+        uri = path.as_uri().replace(path.drive, drive)
+        assert pasted_files(uri) == (path,)
+    assert pasted_files(path.as_uri().replace(path.drive, letter + "|")) == ()
+
+
+def test_bad_file_uri_keeps_the_whole_paste_as_text(tmp_path):
+    path = tmp_path / "one.txt"
+    path.touch()
+    uri = path.as_uri()
+    for invalid in (
+        "file://[invalid/file.txt",
+        "file:relative.txt",
+        uri.replace("file://", "file://remote.invalid", 1),
+        uri + "?download=1",
+        uri + "#section",
+    ):
+        assert pasted_files(invalid) == ()
+        assert pasted_files(f"{uri}\n{invalid}") == ()
 
 
 def test_picker_filters_entries_and_marks_only_selected_files(tmp_path):

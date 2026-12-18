@@ -6,11 +6,12 @@ from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from urllib.parse import unquote, urlsplit
+from urllib.parse import urlsplit
 
 from ouro.kernel.values import new_id
 
 PASTED_TEXT_ATTACHMENT_THRESHOLD = 4000
+_PATH_TOKEN = re.compile(r""""[^"]*"|'[^']*'|(?:\\ |[^\s"'])+""")
 
 
 @contextmanager
@@ -24,38 +25,49 @@ def pasted_text_file(text: str) -> Generator[Path]:
         yield path
 
 
+def _pasted_path(token: str) -> Path | None:
+    if not token.startswith("file:"):
+        path = Path(token if os.name == "nt" else token.replace("\\ ", " "))
+        return path if path.is_absolute() else None
+    uri = urlsplit(token)
+    if uri.netloc not in ("", "localhost") or uri.query or uri.fragment:
+        return None
+    if os.name == "nt":
+        if "|" in uri.path:  # pathlib also accepts the obsolete C| drive spelling.
+            return None
+        # Put the drive first so pathlib can decode both /C%3A/ and /%43:/.
+        if not uri.path.startswith("//"):
+            token = "file:" + uri.path.removeprefix("/")
+    return Path.from_uri(token)
+
+
 def pasted_files(value: str) -> tuple[Path, ...]:
     """Return files only when the entire paste unambiguously names local files."""
-    if not value.strip() or len(value) > 65536 or "\x00" in value:
+    if len(value) > 65536 or "\x00" in value:
         return ()
-    candidates = [value.strip()]
-    tokens = re.findall(r""""[^"]*"|'[^']*'|(?:\\ |[^\s"'])+""", value)
-    remainder = re.sub(r""""[^"]*"|'[^']*'|(?:\\ |[^\s"'])+""", "", value)
-    if remainder.strip():
+    value = value.strip()
+    if not value:
         return ()
-    groups = (candidates, tokens)
+    if '"' in value or "'" in value or "\\ " in value:
+        if _PATH_TOKEN.sub("", value).strip():
+            return ()
+        tokens = _PATH_TOKEN.findall(value)
+    else:
+        tokens = value.split()
+    groups = [[value]]
+    if 1 < len(tokens) <= 16:
+        groups.append(tokens)
     for group in groups:
-        if not group or len(group) > 16:
-            continue
         paths: list[Path] = []
         for token in group:
             token = token.strip()
             if len(token) >= 2 and token[0] == token[-1] and token[0] in "\"'":
                 token = token[1:-1]
-            if token.startswith("file:"):
-                uri = urlsplit(token)
-                if uri.netloc not in ("", "localhost") or uri.query or uri.fragment:
-                    break
-                token = unquote(uri.path)
-                if os.name == "nt" and re.match(r"^/[A-Za-z]:/", token):
-                    token = token[1:]
-            elif os.name != "nt":
-                token = token.replace("\\ ", " ")
-            path = Path(token)
             try:
-                if not path.is_absolute() or not path.is_file():
+                path = _pasted_path(token)
+                if path is None or not path.is_file():
                     break
-            except OSError:
+            except OSError, ValueError:
                 break
             paths.append(path)
         else:

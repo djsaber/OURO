@@ -7,9 +7,9 @@ from rich.cells import get_character_cell_size
 from rich.text import Text
 from textual import events
 from textual.binding import Binding
-from textual.document._document_navigator import DocumentNavigator
 from textual.screen import Screen
 from textual.widgets import Input, TextArea
+from textual.widgets.text_area import DocumentNavigator
 
 from ouro.tui.terminal.rendering import RenderLineCache
 from ouro.tui.terminal.theme import TuiTheme

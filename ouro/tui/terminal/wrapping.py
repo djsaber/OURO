@@ -13,10 +13,9 @@ from rich.measure import Measurement
 from rich.text import Text
 from textual._cells import cell_width_to_column_index
 from textual._wrap import compute_wrap_offsets
-from textual.document._document import Location
-from textual.document._wrapped_document import WrappedDocument
 from textual.expand_tabs import get_tab_widths
 from textual.geometry import Offset
+from textual.widgets.text_area import Location, WrappedDocument
 from unicode_segmentation_rs import line_break_units
 
 _SINGLE_LINE_TRANSLATION = str.maketrans("\r\n\t", "   ")

@@ -8,6 +8,7 @@ from contextlib import aclosing, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
+from io import IncrementalNewlineDecoder
 from typing import Any, Protocol
 from urllib.request import getproxies, proxy_bypass
 
@@ -241,29 +242,43 @@ def _provider_network_error(exc: httpx.RequestError) -> ProviderTransportError:
     return ProviderTransportError(f"provider connection failed: {reason}", retryable=True)
 
 
+async def _sse_lines(response: httpx.Response) -> AsyncGenerator[str]:
+    # SSE recognizes only CR, LF and CRLF. HTTPX aiter_lines also splits on
+    # Unicode separators that can occur inside a JSON string.
+    newlines = IncrementalNewlineDecoder(None, translate=True)
+    fragments: list[str] = []
+    async for text in response.aiter_text():
+        lines = newlines.decode(text).split("\n")
+        tail = lines.pop()
+        for line in lines:
+            if fragments:
+                fragments.append(line)
+                line = "".join(fragments)
+                fragments.clear()
+            yield line
+        if tail:
+            fragments.append(tail)
+    if fragments:
+        yield "".join(fragments)
+    # Some gateways omit the final blank line. Flush only on clean EOF.
+    yield ""
+
+
 async def _stream_sse_json(response: httpx.Response) -> AsyncGenerator[Mapping[str, Any]]:
     if not response.is_success:
         await response.aread()
         raise _http_status_error(response)
 
+    # Ignore metadata-only events. An explicit empty data field still requires JSON validation.
     data_lines: list[str] = []
-    async for line in response.aiter_lines():
-        if not line:
-            if data_lines:
-                parsed = _parse_sse_data("\n".join(data_lines))
-                data_lines = []
-                if parsed is None:
-                    return
-                yield parsed
-            continue
-        if line.startswith(":"):
-            continue
+    async for line in _sse_lines(response):
         if line.startswith("data:"):
             data_lines.append(line[5:].lstrip())
-
-    if data_lines:
-        parsed = _parse_sse_data("\n".join(data_lines))
-        if parsed is not None:
+        elif not line and data_lines:
+            parsed = _parse_sse_data("\n".join(data_lines))
+            data_lines.clear()
+            if parsed is None:
+                return
             yield parsed
 
 
