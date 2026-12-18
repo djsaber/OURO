@@ -8,7 +8,7 @@ from typing import Any
 from ouro.kernel.errors import ConfigError
 from ouro.kernel.tool import ToolDefinition, use_ptc
 
-_GUIDE = """<programmatic_tools>
+_GUIDE = """<programmatic-tools>
 Use RunCode alone. Call listed tools sequentially with call(name, arguments) or call(name).
 Arguments are a JSON object. Approval may pause execution. Use deterministic iteration for replay.
 call() returns a Python dict. Use square brackets to access its keys.
@@ -80,5 +80,5 @@ class ProgramDirectory:
         if any(tool.name == self.run_code.name for tool in tools):
             raise ConfigError(f"PTC {self.run_code.name} conflicts with a visible registered tool")
         rows = sorted(offered.values(), key=lambda t: (t.source, t.name))
-        directory = _GUIDE + "\n".join(map(_row, rows)) + "\n</programmatic_tools>"
+        directory = _GUIDE + "\n".join(map(_row, rows)) + "\n</programmatic-tools>"
         return (*native, self.run_code), "\n\n".join(filter(None, (prefix, directory))), offered

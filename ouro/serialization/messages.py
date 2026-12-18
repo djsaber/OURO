@@ -91,9 +91,7 @@ class SkillActivationContent(OuroModel):
             "location": self.location,
             "base-directory": self.base_directory,
         }
-        instructions = render_semantic_envelope(
-            self.instructions, "ouro-skill-activation", attributes
-        )
+        instructions = render_semantic_envelope(self.instructions, "activated-skill", attributes)
         return (
             "The user explicitly activated this skill. Follow its instructions for this "
             "request.\n\n"

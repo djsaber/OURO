@@ -162,7 +162,7 @@ def test_session_context_reports_latest_request_status_and_provider_content(
         == 0
     )
     content_payload = json.loads(capsys.readouterr().out)
-    assert "<ouro-system-information>" in content_payload["provider_context"]["system_prompt"]
+    assert "<environment>" in content_payload["provider_context"]["system_prompt"]
     assert content_payload["provider_context"]["messages"][0]["role"] == "user"
     assert content_payload["provider_context"]["messages"][0]["content"][0]["text"] == (
         "hello context"

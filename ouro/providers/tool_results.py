@@ -69,7 +69,7 @@ def project_provider_messages(
                 projected,
                 ModelMessage(
                     role="harness",
-                    semantic_tag="driver-tool-result",
+                    semantic_tag="tool-output",
                     semantic_attributes={
                         **attributes,
                         "is_error": "true" if reference.is_error else "false",

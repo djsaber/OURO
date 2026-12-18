@@ -78,10 +78,8 @@ def register(context: PluginContext) -> PluginRegistration:
         )
         sections = []
         if instructions:
-            sections.append(
-                f"<ouro-agent-instructions>\n{instructions}\n</ouro-agent-instructions>"
-            )
-        sections.append(f"<ouro-system-information>\n{information}\n</ouro-system-information>")
+            sections.append(f"<agent-instructions>\n{instructions}\n</agent-instructions>")
+        sections.append(f"<environment>\n{information}\n</environment>")
         return {"prefix": "\n\n".join(sections)}
 
     return PluginRegistration(hooks=(Hook("before_model_request", prefix, priority=9000),))

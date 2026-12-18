@@ -370,7 +370,7 @@ def test_discovery_scans_cross_client_locations_and_renders_standard_catalog(
     prompt = render_agent_skills_prompt(catalog.skills)
 
     lines = prompt.splitlines()
-    entries = lines[lines.index("<available_skills>") + 1 : lines.index("</available_skills>")]
+    entries = lines[lines.index("<available-skills>") + 1 : lines.index("</available-skills>")]
     assert all(line.startswith("<skill ") for line in entries)
     assert [
         (entry.attrib["name"], Path(entry.attrib["path"]), entry.text)

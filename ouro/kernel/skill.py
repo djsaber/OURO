@@ -27,14 +27,14 @@ class SkillPackageId:
 AGENT_SKILLS_PROMPT_TEMPLATE = """
 ## Agent Skills
 
-<skills_instructions>
+<skills-instructions>
 Choose a skill by its description and read the full SKILL.md at its listed path before using
 it. Resolve references and scripts relative to that file's directory and load them as needed.
-</skills_instructions>
+</skills-instructions>
 
-<available_skills>
+<available-skills>
 {{ skills }}
-</available_skills>
+</available-skills>
 """
 
 

@@ -53,8 +53,8 @@ async def test_builtin_ptc_routes_keep_user_facing_results_native(tmp_path):
         assert run.status == "completed", run.error
         [request] = script.requests
         native = {tool.name for tool in request.tools}
-        directory = request.system_prompt.split("<programmatic_tools>")[1].split(
-            "</programmatic_tools>"
+        directory = request.system_prompt.split("<programmatic-tools>")[1].split(
+            "</programmatic-tools>"
         )[0]
         program = {
             json.loads(line)["name"]
@@ -124,7 +124,7 @@ async def test_spec_example_runs_through_actual_glob_read_and_monty(tmp_path):
             [entry] = [t for t in msg.tools if t.name == "RunCode"]
             assert entry.identity == "ouro.host/tools/RunCode"
             assert "Glob" not in names and "ExitPlanMode" in names
-            assert msg.system_prompt.count("<programmatic_tools>") == 1
+            assert msg.system_prompt.count("<programmatic-tools>") == 1
             assert "PRIVATE inspection" not in str(msg)
 
 

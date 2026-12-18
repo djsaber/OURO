@@ -167,7 +167,7 @@ An active plugin contributes skills under `plugin:<plugin_id>`. Directory switch
 
 `ouro skills show`, `enable`, and `disable` use the folder name and default to `ouro.user`. Supply the full `--scope` for other sources. `validate` also accepts a package path. A valid scan needs at least one cataloged package and no loading errors.
 
-Discovery runs when a caller queries the directory, submits explicit references, or prepares a model request. The engine combines enabled packages and active plugin declarations. `<available_skills>` lists names, descriptions, and document paths. A model can read instructions and resolve resources relative to the document. The session's tool restrictions still apply.
+Discovery runs when a caller queries the directory, submits explicit references, or prepares a model request. The engine combines enabled packages and active plugin declarations. `<available-skills>` lists names, descriptions, and document paths. A model can read instructions and resolve resources relative to the document. The session's tool restrictions still apply.
 
 ### Explicit references
 

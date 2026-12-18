@@ -207,13 +207,9 @@ async def test_agent_instructions_and_runtime_facts_reach_all_three_wire_protoco
         assert (
             "Always validate the final result." in prompt and "Run the workspace tests." in prompt
         )
-        assert (
-            prompt.count("<ouro-agent-instructions>")
-            == prompt.count("<ouro-system-information>")
-            == 1
-        )
-        assert "</ouro-agent-instructions>\n\n<ouro-system-information>" in prompt
-        assert f"Workspace: {workspace}" in prompt and prompt.endswith("</ouro-system-information>")
+        assert prompt.count("<agent-instructions>") == prompt.count("<environment>") == 1
+        assert "</agent-instructions>\n\n<environment>" in prompt
+        assert f"Workspace: {workspace}" in prompt and prompt.endswith("</environment>")
         assert [m.role for m in engine.sessions.query.list_messages(sid).messages] == [
             "user",
             "assistant",
@@ -221,7 +217,7 @@ async def test_agent_instructions_and_runtime_facts_reach_all_three_wire_protoco
         (workspace / "AGENTS.md").write_bytes(b"\xff")
         await engine.sessions.enqueue(sid, QueuedInput({"text": "Continue"}))
         assert (await engine.serve_one()).status == "completed"
-        assert "<ouro-agent-instructions>" not in provider.requests[1].system_prompt
+        assert "<agent-instructions>" not in provider.requests[1].system_prompt
         assert f"Workspace: {workspace}" in provider.requests[1].system_prompt
     messages = [
         ModelMessage.model_validate(provider_message(m))

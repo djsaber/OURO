@@ -98,7 +98,7 @@ async def test_configured_provider_encodes_request_and_applies_auth(home, wire):
             assert h.store.usage.query_run_usage(run.run_id).input_tokens == 20
         (sent,) = requests
         body = json.loads(sent.content)
-        assert "driver-tool-result" in str(body) and "driver-call" in str(body)
+        assert "tool-output" in str(body) and "driver-call" in str(body)
         assert "input" in str(body) and "Instructions" in str(body)
         assert "fixture-key" in (sent.headers.get("x-api-key") or sent.headers["authorization"])
 

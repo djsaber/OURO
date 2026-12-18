@@ -56,7 +56,7 @@ Text previews share 8 KiB per submission. Native media must fit the endpoint cap
 
 ### Tool visibility
 
-When programmatic tool calling is enabled, the default loop partitions visible tools once after session, delegation and discovery filtering. It keeps native tools and adds `RunCode` only for a nonempty program set. One escaped `<programmatic_tools>` directory follows the stable prompt prefix. The directory and entry count toward the fixed input budget. Overflow blocks the request without truncating the catalog. Custom drivers retain their original names, explicit subsets, `tools=None` behavior and active execution interface.
+When programmatic tool calling is enabled, the default loop partitions visible tools once after session, delegation and discovery filtering. It keeps native tools and adds `RunCode` only for a nonempty program set. One escaped `<programmatic-tools>` directory follows the stable prompt prefix. The directory and entry count toward the fixed input budget. Overflow blocks the request without truncating the catalog. Custom drivers retain their original names, explicit subsets, `tools=None` behavior and active execution interface.
 
 The directory shortens top-level schema annotations only. Nested schemas and field names such as `title` in `dependentRequired` retain their original meaning.
 
