@@ -127,7 +127,7 @@ async def test_workbench_command_builds_a_board_without_a_session(tmp_path):
                 "title": "Designs",
                 "candidates": [
                     {"title": name, "path": f"{name}.html"} for name in ("first", "second")
-                ]
+                ],
             }
         ),
         encoding="utf-8",

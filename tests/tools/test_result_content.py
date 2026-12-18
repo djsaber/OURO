@@ -67,7 +67,8 @@ async def test_executor_validates_and_bounds_rich_results_without_losing_structu
     registry.register(
         Tool(definition=ToolDefinition(name="Render", description="render"), handler=handler)
     )
-    result = await invoke_native(registry, 
+    result = await invoke_native(
+        registry,
         ToolInvocation(session_id="s", run_id="r", tool_name="Render"),
         context=ToolExecutionContext(max_output_chars=70),
     )

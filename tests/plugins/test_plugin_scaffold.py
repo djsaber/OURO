@@ -14,8 +14,23 @@ def test_scaffold_failure_preserves_existing_content_and_leaves_no_candidate(
         destination.mkdir()
         (destination / "keep.txt").write_text("user content", encoding="utf-8")
     owner = "dev.example" if destination_exists else "not portable"
-    assert main(["plugin", "scaffold", str(destination), "--plugin-id", owner, "--name", "Test",
-                 "--json", "--home", str(tmp_path / "home")]) != 0
+    assert (
+        main(
+            [
+                "plugin",
+                "scaffold",
+                str(destination),
+                "--plugin-id",
+                owner,
+                "--name",
+                "Test",
+                "--json",
+                "--home",
+                str(tmp_path / "home"),
+            ]
+        )
+        != 0
+    )
     output = json.loads(capsys.readouterr().out)
     assert "already exists" in str(output) if destination_exists else "plugin_id" in str(output)
     if destination_exists:

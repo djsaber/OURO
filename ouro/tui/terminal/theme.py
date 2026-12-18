@@ -1,6 +1,5 @@
 """Immutable visual themes and runtime theme lookup for the OURO TUI."""
 
-
 import re
 import unicodedata
 from collections.abc import Mapping

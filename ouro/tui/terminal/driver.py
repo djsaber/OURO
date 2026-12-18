@@ -1,6 +1,5 @@
 """Terminal modes, native Windows frame output and system clipboard access."""
 
-
 import os
 import sys
 from collections.abc import Generator

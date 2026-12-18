@@ -27,7 +27,8 @@ def test_creation_distinguishes_absent_title_from_explicit_placeholder_text(serv
     assert explicit.ui.title_source == "fallback"
     assert store.query.get_session(unnamed.meta.session_id).ui == unnamed.ui
     assert {row.ui.title_source for row in sessions.list(SessionListQuery())} == {
-        "placeholder", "fallback",
+        "placeholder",
+        "fallback",
     }
 
 

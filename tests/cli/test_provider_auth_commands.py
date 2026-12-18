@@ -278,9 +278,7 @@ def test_unavailable_status_and_orphan_management_without_registered_driver(
     provider_id = _provider_id(config)
     assert main(command(tmp_path, "login", provider_id)) == 0
     capsys.readouterr()
-    monkeypatch.setattr(
-        provider_auth, "open_provider_auth", open_provider_auth
-    )
+    monkeypatch.setattr(provider_auth, "open_provider_auth", open_provider_auth)
     assert main(command(tmp_path, "status", provider_id)) == 3
     assert (
         json.loads(capsys.readouterr().out)["authentication"]["error_code"]

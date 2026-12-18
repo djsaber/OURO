@@ -28,7 +28,8 @@ def provider_order(messages: tuple[MessageRecord, ...]) -> tuple[MessageRecord, 
         receipts = {
             (message.run_id, message.turn_id, identity)
             for block in blocks
-            if block["type"] == "tool_result" and block.get("producer", "model") == "model"
+            if block["type"] == "tool_result"
+            and block.get("producer", "model") == "model"
             and isinstance(identity := block["tool_call_id"], str)
         }
         if pending and not receipts.intersection(pending):
@@ -43,7 +44,8 @@ def provider_order(messages: tuple[MessageRecord, ...]) -> tuple[MessageRecord, 
         elif message.role == "assistant":
             pending.update(
                 (message.run_id, message.turn_id, identity)
-                for block in blocks if block["type"] == "tool_call"
+                for block in blocks
+                if block["type"] == "tool_call"
                 and isinstance(identity := block["tool_call_id"], str)
             )
     return tuple((*visible, *deferred))

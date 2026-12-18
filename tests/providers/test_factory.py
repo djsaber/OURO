@@ -401,9 +401,7 @@ async def test_custom_compatible_endpoint_encodes_declared_reasoning_profile(
     events = [
         event
         async for event in adapter.stream(
-            ProviderContext(
-                tools=[], messages=[ModelMessage.text(role="user", text="hello")]
-            )
+            ProviderContext(tools=[], messages=[ModelMessage.text(role="user", text="hello")])
         )
     ]
 

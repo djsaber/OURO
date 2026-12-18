@@ -39,4 +39,3 @@ ToolInputResolution = Annotated[
     AnswerResolution | UnattendedResolution,
     Field(discriminator="kind"),
 ]
-
