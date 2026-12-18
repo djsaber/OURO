@@ -3,6 +3,7 @@
 import asyncio
 import json
 from dataclasses import replace
+from datetime import datetime
 
 import pytest
 
@@ -94,10 +95,15 @@ def receipt(h, ids):
     [message] = [m for m in messages if m.role == "tool_result"]
     [block] = message.content
     assert block["tool_call_id"] == "p" and message.turn_id == "turn"
-    assert block["started_at"] is None
     history = h.store.tool_history.list_calls(sid, rid, response.message_id)
     [parent] = [c for c in history.latest if c.host.get("program_parent")]
-    assert parent.started_at is None and parent.status == block["status"]
+    assert parent.status == block["status"]
+    if parent.started_at is not None:
+        assert datetime.fromisoformat(block["started_at"]) == parent.started_at
+        ended_at = datetime.fromisoformat(block["result"]["ended_at"])
+        assert parent.started_at <= ended_at <= message.created_at
+    else:
+        assert block["started_at"] is None and "ended_at" not in block["result"]
     assert bool([o for o in history.outcomes if o.key == parent.key]) == (
         parent.status == "completed"
     )
@@ -115,7 +121,7 @@ def current(h, ids):
 
 
 @pytest.mark.parametrize("steps", [0, 1, 2])
-async def test_committed_steps_are_hidden_and_parent_has_no_start(home, steps):
+async def test_program_is_timed_but_only_dispatched_steps_count(home, steps):
     program = Program(*([READ] * steps), DONE)
     with home(Script(reply())) as h:
         ids = admit(h, program)
@@ -123,6 +129,7 @@ async def test_committed_steps_are_hidden_and_parent_has_no_start(home, steps):
         assert end.status == "completed", end.error
         assert end.checkpoint["tool_count"] == steps
         block, history = receipt(h, ids)
+        assert block["started_at"] and block["result"]["ended_at"]
         assert not block["is_error"] and json.loads(block["result"]["content"]) == {"done": True}
         assert len({c.batch_id for c in history.calls}) == steps + 1
         assert history.started_count == steps
@@ -174,6 +181,7 @@ async def test_rebuild_uses_original_request_and_resumes_the_edited_attempt_once
             if index == 0:
                 ids = admit(h, program)
                 run = await h.engine.resume(*ids)
+                program_start = run.checkpoint["program"]["started_at"]
             else:
                 run = await answer(h, ids, pending, **event)
             if index < 3:
@@ -196,7 +204,9 @@ async def test_rebuild_uses_original_request_and_resumes_the_edited_attempt_once
             else:
                 assert run.status == "completed", run.error
                 assert run.checkpoint["tool_count"] == 3
-                assert not receipt(h, ids)[0]["is_error"]
+                parent, _ = receipt(h, ids)
+                assert not parent["is_error"]
+                assert parent["started_at"] == program_start
                 assert h.store.query.run_result(*ids).had_tool_error
                 [mode] = h.store.query.get_session(ids[0]).modes.modes
                 assert runtime.invocations[-1][0].interaction["mode_activations"] == [
@@ -336,6 +346,11 @@ async def test_cancellation_closes_only_the_parent_and_releases_scope(home, at):
         if at in ("running", "computing"):
             task = asyncio.create_task(h.engine.resume(*ids))
             await asyncio.wait_for(entered.wait(), 5)
+        if at == "computing":
+            with h.sessions.observe(ids[0]) as events:
+                [live] = events.current_snapshot().payload["tools"]
+                assert live["name"] == "RunCode" and live["status"] == "running"
+                assert live["started_at"]
         end = await h.engine.abort(*ids)
         if at in ("running", "computing"):
             with pytest.raises(asyncio.CancelledError):
@@ -343,11 +358,14 @@ async def test_cancellation_closes_only_the_parent_and_releases_scope(home, at):
         assert end.termination_reason == "aborted"
         parent, history = receipt(h, ids)
         assert parent["status"] == "aborted" and parent["is_error"] and not history.outcomes
+        assert bool(parent["started_at"]) == (at != "before")
+        if at == "computing":
+            assert parent["started_at"] == live["started_at"]
         assert history.started_count == int(at in ("running", "suspended"))
         assert end.checkpoint["tool_count"] == history.started_count
         assert program.starts == program.closes
         assert (await h.engine.abort(*ids)) == end
-        receipt(h, ids)
+        assert receipt(h, ids)[0]["result"].get("ended_at") == parent["result"].get("ended_at")
 
 
 @pytest.mark.parametrize(

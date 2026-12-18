@@ -8,7 +8,7 @@ from typing import Any, Literal
 from .errors import ConflictError
 from .permissions import ToolPermissionControl
 from .run import SuspendReason
-from .values import Json, JsonObject, new_id
+from .values import Json, JsonObject, new_id, now
 
 ToolExecutionMode = Literal["sequential", "parallel"]
 
@@ -81,6 +81,24 @@ class ToolCallRecord:
         )
         return replace(call, arguments=arguments)
 
+    def start(self, at: datetime | None = None) -> ToolCallRecord:
+        """Resuming an existing attempt keeps its original start."""
+        return replace(self, status="running", started_at=self.started_at or at or now())
+
+    @property
+    def was_dispatched(self) -> bool:
+        """A program measures elapsed time while only its steps enter tool handlers."""
+        return self.started_at is not None and self.host.get("program_parent") is not True
+
+    def timed_result(self, result: JsonObject) -> JsonObject:
+        """Preserve the tool's finish time when it supplied one."""
+        if self.started_at is None or result.get("ended_at") is not None:
+            return result
+        return {**result, "ended_at": now().isoformat()}
+
+    def outcome(self, result: JsonObject, is_error: bool = False) -> ToolOutcomeRecord:
+        return ToolOutcomeRecord(*self.key, self.timed_result(result), is_error)
+
     def wait(self, status: CallStatus, action: str, data: JsonObject) -> ToolCallRecord:
         wait_id = None if status == "waiting_child" else new_id("wait")
         call = self.with_host(wait_id=wait_id, action=action)
@@ -125,7 +143,7 @@ class ToolBatchView:
 
     @property
     def started_count(self) -> int:
-        return sum(call.started_at is not None for call in self.calls)
+        return sum(call.was_dispatched for call in self.calls)
 
     @property
     def latest(self) -> tuple[ToolCallRecord, ...]:
@@ -255,8 +273,10 @@ def validate_call_facts(
         ):
             raise ConflictError("missing wait identity")
         if host.get("program_parent") is True:
-            if started or status not in {"completed", "failed", "aborted"}:
+            if status not in {"completed", "failed", "aborted"}:
                 raise ConflictError("a program parent is only recorded at publication")
+            if observed and status != "completed":
+                raise ConflictError("a stopped program cannot publish an observation")
         elif status in {"completed", "waiting_user", "waiting_child"} and not started:
             raise ConflictError("tool requires a durable start")
         if (

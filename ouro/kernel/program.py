@@ -3,6 +3,7 @@
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
+from datetime import datetime
 from math import isfinite
 from typing import cast
 
@@ -121,6 +122,8 @@ class ProgramProgress:
         data = cast(JsonObject, facts["program"])
         if parent.tool_call_id != data["parent_call_id"]:
             raise ConflictError("program checkpoint belongs to another request")
+        if isinstance(started_at := data.get("started_at"), str):
+            parent = parent.start(datetime.fromisoformat(started_at))
         count = data["settled_step"]
         if type(count) is not int or count < 0:
             raise ValueError("invalid program checkpoint")
@@ -159,6 +162,8 @@ class ProgramProgress:
             "settled_step": self.settled_step,
             "mode_activations": list(self.activations),
         }
+        if self.parent.started_at is not None:
+            data["started_at"] = self.parent.started_at.isoformat()
         if self.decision:
             data["decision"] = self.decision
         if self.stop:

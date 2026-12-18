@@ -14,6 +14,8 @@ The sole argument, `code`, is Python running in its own Monty worker. Call tools
 
 Use deterministic iteration. The clock is frozen at the assistant message timestamp, which also seeds the program's pseudorandom generator. On recovery the host rebuilds the program using those same inputs. It reuses recorded tool results and skips sleeps in the replayed prefix. Cancellation interrupts the worker and waits for cleanup.
 
+The TUI shows elapsed time next to `RunCode` and a code preview with the line count below it. The host measures elapsed time from the first start through completion, including waits and time spent suspended.
+
 PTC adds no quotas to the source, steps, exchanges, return value or resources. Monty defaults apply, including its recursion, suspension and per-sleep limits. Individual tool limits and model context budgets still apply. A configured `run_budget.max_elapsed_seconds` pauses the run even during pure computation. Without it, a nonterminating computation requires cancellation. OURO sets no separate heap limit on the worker.
 
 The original tool applies its own output limits first. A settled `completed` step yields JSON with `content`, `structured`, `is_error`, `resources` and `output_truncated`. A program can aggregate errors and return success. Host rejection, broken contracts, implementation faults, unknown effects, interrupted settlement and cancellation stop execution without a value for the step.
@@ -92,7 +94,7 @@ A valid business error has status `completed` and an observation with `is_error=
 
 A rejected approval, invalid final arguments, an unavailable binding or a confirmed unsent request produces a host diagnostic. After handler entry, an unexpected exception or broken result contract produces `failed` for a trusted read-only tool and `unknown_outcome` when an external change is possible. In the latter case later batches receive skipped receipts. The host stores a bounded diagnostic and reason code separately from the tool's data. A synthetic receipt creates no tool observation.
 
-Only valid tool returns reach `after_tool_call`, including business errors. The run and Goal count each durably started attempt once on settlement or abandonment. A wait, a rejected operation before start and an unscheduled suffix add no starts. Repeating a failed operation requires a new decision and call ID.
+Only valid tool returns reach `after_tool_call`, including business errors. The run and Goal count each dispatched attempt once on settlement or abandonment. For `RunCode`, only the tools dispatched by the program count. A wait, a rejected operation before start and an unscheduled suffix add no starts. Repeating a failed operation requires a new decision and call ID.
 
 ## Arguments and built-in tools
 

@@ -3,7 +3,7 @@ import sqlite3
 from dataclasses import replace
 from datetime import datetime
 
-from ouro.kernel.errors import ConflictError, ToolResultContractError
+from ouro.kernel.errors import ConflictError, MissingRecordError, ToolResultContractError
 from ouro.kernel.program import RUN_CODE_TOOL_NAME
 from ouro.kernel.run import RunRecord
 from ouro.kernel.submission import interrupted_call
@@ -30,6 +30,18 @@ def _call(row: sqlite3.Row) -> ToolCallRecord:
         json.loads(row["interaction_json"]) if row["interaction_json"] else None,
         datetime.fromisoformat(row["started_at"]) if row["started_at"] else None,
     )
+
+
+def load_call(
+    db: sqlite3.Connection, sid: str, rid: str, key: tuple[str, str, int]
+) -> ToolCallRecord | None:
+    row = db.execute(
+        "SELECT c.*,s.started_at FROM tool_calls c LEFT JOIN tool_starts s "
+        "USING(session_id,run_id,batch_id,tool_call_id,attempt) WHERE "
+        "(c.session_id,c.run_id,c.batch_id,c.tool_call_id,c.attempt)=(?,?,?,?,?)",
+        (sid, rid, *key),
+    ).fetchone()
+    return _call(row) if row else None
 
 
 def discard_progress(db: sqlite3.Connection, run: RunRecord) -> RunRecord:
@@ -130,30 +142,18 @@ def save_calls(
         raise ConflictError("duplicate tool outcome")
     # Older ledger clients may submit an observation alone. Its business flag
     # never determines the execution status.
-    supplied = {c.key: c for c in calls}
+    supplied: dict[tuple[str, str, int], ToolCallRecord | None] = {c.key: c for c in calls}
     if len(supplied) != len(calls):
         raise ConflictError("duplicate tool call")
     for outcome in outcomes:
-        if outcome.key not in supplied:
-            row = required(
-                db.execute(
-                    "SELECT c.*,s.started_at FROM tool_calls c LEFT JOIN tool_starts s "
-                    "USING(session_id,run_id,batch_id,tool_call_id,attempt) WHERE "
-                    "(c.session_id,c.run_id,c.batch_id,c.tool_call_id,c.attempt)=(?,?,?,?,?)",
-                    (sid, rid, *outcome.key),
-                ).fetchone(),
-                outcome.tool_call_id,
-            )
-            supplied[outcome.key] = replace(_call(row), status="completed")
-    for call in supplied.values():
-        key = (sid, rid, call.batch_id, call.tool_call_id, call.attempt)
-        old = db.execute(
-            "SELECT c.*,s.started_at FROM tool_calls c LEFT JOIN tool_starts s "
-            "USING(session_id,run_id,batch_id,tool_call_id,attempt) WHERE "
-            "(c.session_id,c.run_id,c.batch_id,c.tool_call_id,c.attempt)=(?,?,?,?,?)",
-            key,
-        ).fetchone()
-        previous_call = _call(old) if old else None
+        supplied.setdefault(outcome.key, None)
+    for call_key, call in supplied.items():
+        key = (sid, rid, *call_key)
+        previous_call = load_call(db, sid, rid, call_key)
+        if call is None:
+            if previous_call is None:
+                raise MissingRecordError(call_key[1])
+            call = replace(previous_call, status="completed")
         if call.key in observed and not call.host and call.status in {"running", "completed"}:
             call = replace(call, status="completed").with_host()
         if previous_call and previous_call.status in {
@@ -169,7 +169,7 @@ def save_calls(
         validate_call_transition(call, previous_call, call.key in observed)
         arguments = encode(call.arguments)
         interaction = _encode_return(call.interaction) if call.interaction is not None else None
-        if old:
+        if previous_call:
             db.execute(
                 "UPDATE tool_calls SET status=?,arguments_json=?,interaction_json=? WHERE "
                 "(session_id,run_id,batch_id,tool_call_id,attempt)=(?,?,?,?,?)",

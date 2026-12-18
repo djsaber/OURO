@@ -48,7 +48,7 @@ The engine accumulates text, reasoning and tool fragments in its active stream b
 
 The attempt key is the session, run, batch, call ID and attempt number. Repeated provider IDs in different decisions remain distinct. The engine creates rows only when it enters the group. The host owns `interaction_json._host`. Each new row carries the submission identity. The host adds original arguments on edit, a wait identity and recovery action on suspension, and a reason code and bounded diagnostic on failure. The call's binding records the effective target and trusted effect for recovery. Tool-supplied data cannot override these fields.
 
-A durable start precedes dispatch. A valid return commits `tool_calls.status=completed` and its `tool_outcomes` row together, including `is_error=true`. A host failure requires a diagnostic and has no business observation. A late observation can only attach to its original started attempt for audit. It cannot change published feedback. New calls start at attempt one. Neither a failed status nor a business error authorizes another attempt.
+A durable start precedes dispatch. A valid return commits `tool_calls.status=completed` and its `tool_outcomes` row together, including `is_error=true`. A host failure requires a diagnostic and has no business observation. A late observation can only attach to the dispatched attempt that produced it. It cannot change published feedback. New calls start at attempt one. Neither a failed status nor a business error authorizes another attempt.
 
 Media returned by a tool is captured at the outcome boundary. A valid inline media URI becomes an owned resource. A remote URI or an undecodable literal retains its original representation. Recovery, transcript publication, branch and portable transfer preserve the same observed bytes. A failed transaction leaves the prior start and ownership intact.
 
@@ -56,7 +56,7 @@ Media returned by a tool is captured at the outcome boundary. A valid inline med
 
 For a model submission the original assistant message stores the ordered calls, arguments and group IDs. The checkpoint stores a binding per tool name and uses the original request's mode activation snapshot. A Driver submission keeps its ordered calls, group IDs and one activation snapshot in its checkpoint.
 
-The original order, binding and group boundaries are frozen. `next_index` is a list position independent of provider index gaps. One run owns at most one active batch. `commit_tool_batch(complete_batch_id=...)` checks that exact batch and closes it atomically with the cursor, start count, any mode changes and zero or more messages. Each native group publishes receipts with the original turn ID and message-specific mode boundary. The last publication sets `after_tools`. The Driver receives one ordered result set.
+The original order, binding and group boundaries are frozen. `next_index` is a list position independent of provider index gaps. One run owns at most one active batch. `commit_tool_batch(complete_batch_id=...)` checks that exact batch and closes it atomically with the cursor, tool count, any mode changes and zero or more messages. Each native group publishes receipts with the original turn ID and message-specific mode boundary. The last publication sets `after_tools`. The Driver receives one ordered result set.
 
 ### Program checkpoints
 
@@ -64,7 +64,7 @@ An admitted program adds a private checkpoint with its parent ID, frozen binding
 
 A committed exclusive decision and any terminal warning survive the interval between closing the child batch and publishing its parent. Takeover or cancellation preserves the warning in the single parent receipt. After publication the default loop resumes from that receipt without loading child outcomes. A custom Driver still receives its own tool results on recovery.
 
-Publication records the parent terminal state, successful outcome or failure diagnostic, one receipt and `after_tools` atomically. The parent has no start row and does not consume a tool slot or call count. Abandoning a pending program closes the active step and parent in the same transaction. Only the original program and ledger observations are needed for reconstruction.
+The program checkpoint preserves the parent's original `started_at` across waits and recovery. The parent never occupies a tool slot or the active batch. Publication records the parent's start time, terminal state, successful outcome or failure diagnostic, one receipt and `after_tools` atomically. A timed receipt includes `started_at` and `result.ended_at`. The `program_parent` marker excludes the parent from dispatch counts and late observations. Abandoning a pending program closes the active step and parent in the same transaction.
 
 ## Execution recovery
 

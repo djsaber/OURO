@@ -53,15 +53,14 @@ class ProgramExecution:
         self.progress = ptc.ProgramProgress.restore(plan, attempt.run.checkpoint or {})
         self.delivered: dict[str, ptc.DeliveredResource] = {}
 
-    def _check_limits(self) -> None:
-        self.limits.check(
-            self.attempt, self.query.get_session(self.attempt.session_id), model=False
-        )
+    def start(self) -> JsonObject:
+        """Checkpoint the first start without occupying the active batch needed by steps."""
+        self.progress = replace(self.progress, parent=self.progress.parent.start())
+        return self.progress.checkpoint()
 
     async def execute(
         self, active: ToolBatchView | None, answers: dict[str, JsonObject] | None
     ) -> DriverToolResult:
-        self._check_limits()
         if active:
             (current,) = active.latest
             self.progress.check_step(current, self.progress.settled_step + 1)
@@ -125,6 +124,8 @@ class ProgramExecution:
             deadline = asyncio.get_running_loop().time() + remaining
         while True:
             self.attempt.check_cancelled()
+            if active is None and step >= count:
+                self.tools.show_activity(self.attempt, ToolBatchView((self.progress.parent,), ()))
             timer = asyncio.timeout_at(deadline)
             try:
                 async with timer:
@@ -158,7 +159,9 @@ class ProgramExecution:
                 ptc.match_request(step, event, active.latest[0])
             if isinstance(event, ProgramCompleted):
                 return ptc.final_result(event.value, self.delivered)
-            self._check_limits()
+            self.limits.check(
+                self.attempt, self.query.get_session(self.attempt.session_id), model=False
+            )
             call = (
                 active.latest[0]
                 if active
@@ -237,7 +240,7 @@ class ProgramExecution:
         self, parent: ToolCallRecord, result: JsonObject | None = None
     ) -> DriverToolResult:
         self.attempt.check_cancelled()
-        observations = (ToolOutcomeRecord(*parent.key, result),) if result is not None else ()
+        observations = (parent.outcome(result),) if result is not None else ()
         batch = ToolBatchView((parent,), observations)
         results = batch.results()
         receipt = tool_receipt(parent, results[0], self.plan.turn_id)

@@ -33,7 +33,7 @@ from . import history, records, trash
 from .database import Database, encode, required, stamp
 from .fork import copy_history
 from .resources import CapturedMedia, input_transaction, resource_transaction
-from .tools import active_batch, discard_progress, load_calls, record_outcome, save_calls
+from .tools import active_batch, discard_progress, load_call, load_calls, record_outcome, save_calls
 from .usage import insert_usage
 
 
@@ -585,21 +585,12 @@ class SessionLedger:
                         or current["active_batch_id"] != outcomes[0].batch_id
                     ):
                         for outcome in outcomes:
-                            started = db.execute(
-                                "SELECT 1 FROM tool_starts JOIN tool_calls "
-                                "USING(session_id,run_id,batch_id,tool_call_id,attempt) "
-                                "WHERE status IN ('aborted','unknown_outcome','completed') "
-                                "AND (session_id,run_id,batch_id,"
-                                "tool_call_id,attempt)=(?,?,?,?,?)",
-                                (
-                                    session_id,
-                                    run.run_id,
-                                    outcome.batch_id,
-                                    outcome.tool_call_id,
-                                    outcome.attempt,
-                                ),
-                            ).fetchone()
-                            if not started:
+                            call = load_call(db, session_id, run.run_id, outcome.key)
+                            if (
+                                call is None
+                                or not call.was_dispatched
+                                or call.status not in {"aborted", "unknown_outcome", "completed"}
+                            ):
                                 raise ConflictError("late tool outcome has no durable start")
                             record_outcome(db, session_id, run.run_id, outcome)
                         return

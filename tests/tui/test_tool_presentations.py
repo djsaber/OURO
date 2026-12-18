@@ -7,6 +7,7 @@ from rich.cells import cell_len
 from rich.console import Console
 from textual.app import App, ComposeResult
 
+from ouro.kernel.message import MessageRecord
 from ouro.tui.runtime.models import (
     AgentTreeNode,
     RuntimeActivitySnapshot,
@@ -18,6 +19,7 @@ from ouro.tui.terminal.theme import DEFAULT_TUI_THEME
 from ouro.tui.workspace.conversation.history import ConversationHistory
 from ouro.tui.workspace.conversation.history_models import TranscriptEntry
 from ouro.tui.workspace.conversation.tools import ToolActivityRow, _tool_activity_text
+from ouro.tui.workspace.conversation.transcript import tool_outcome
 from tests.tui.helpers import resize_terminal
 
 
@@ -158,20 +160,67 @@ def test_search_detail_stays_on_one_line_and_uses_available_width(
         assert lines[1].endswith("…" if width == 40 else " | src")
 
 
-def test_command_presentation_keeps_full_flattened_command_for_layout_time() -> None:
-    command = "Get-ChildItem\n" + "x" * 180
-    presentation = present_tool(_tool("PowerShell", arguments={"command": command}))
+@pytest.mark.parametrize(
+    ("name", "argument", "first_line", "suffix"),
+    [
+        ("PowerShell", "command", "Get-ChildItem", ""),
+        ("RunCode", "code", 'r = call("GetGoal")', " • 3 lines"),
+    ],
+)
+def test_script_presentation_keeps_full_preview_for_layout_time(
+    name: str, argument: str, first_line: str, suffix: str
+) -> None:
+    tool = _tool(name, arguments={argument: first_line + "\r\n\r\n    " + "x" * 180})
+    presentation = present_tool(tool)
 
     assert len(presentation.lines) == 1
-    assert presentation.lines[0].text == "Get-ChildItem ↵ " + "x" * 180
+    assert presentation.lines[0].text == first_line + " ↵ " + "x" * 180 + suffix
 
-    rendered = _tool_activity_text(
-        _tool("PowerShell", arguments={"command": command}),
-        frame=0,
-        theme=DEFAULT_TUI_THEME,
+    rendered = _tool_activity_text(tool, frame=0, theme=DEFAULT_TUI_THEME)
+    for width in (40, 240):
+        lines = Console(width=width, color_system=None).render_lines(rendered, pad=False)
+        assert len(lines) == 2
+        detail = "".join(segment.text for segment in lines[1])
+        assert detail.endswith("…" if width == 40 else "x" * 180 + suffix)
+
+
+@pytest.mark.parametrize("status", ["completed", "failed"])
+def test_run_code_keeps_duration_next_to_name_and_line_count_with_code(
+    status: RuntimeToolCallStatus,
+) -> None:
+    code = 'r = call("Read", path="文档.md")\n\nif not r["is_error"]:\n    return r["content"]\n'
+    start = datetime(2026, 12, 18, tzinfo=UTC)
+    block = {
+        "type": "tool_result",
+        "status": status,
+        "started_at": start.isoformat(),
+        "result": {"ended_at": (start + timedelta(milliseconds=750)).isoformat()},
+    }
+    tool = tool_outcome(
+        _tool("RunCode", arguments={"code": code}, status="ready"),
+        block,
+        MessageRecord("tool_result", [block], created_at=start + timedelta(seconds=2)),
     )
-    assert rendered.no_wrap is True
-    assert rendered.overflow == "ellipsis"
+    theme = replace(DEFAULT_TUI_THEME, inline_separator_mark="|")
+    header, detail = _tool_activity_text(tool, frame=0, theme=theme).plain.splitlines()
+
+    assert header.endswith("RunCode | 750ms")
+    assert detail.strip() == (
+        '└ r = call("Read", path="文档.md") ↵ if not r["is_error"]: ↵ return r["content"] | 4 lines'
+    )
+
+
+def test_untimed_run_code_keeps_the_header_clear() -> None:
+    tool = _tool("RunCode", arguments={"code": "return 42"})
+    header, detail = _tool_activity_text(tool, frame=0, theme=DEFAULT_TUI_THEME).plain.splitlines()
+    assert header == "RunCode"
+    assert detail.strip() == "└ return 42 • 1 line"
+
+
+@pytest.mark.parametrize("arguments", [{}, {"code": " \r\n\t"}, {"code": 42}])
+def test_run_code_omits_invalid_source(arguments: dict[str, object]) -> None:
+    tool = _tool("RunCode", arguments=arguments, status="failed")
+    assert _tool_activity_text(tool, frame=0, theme=DEFAULT_TUI_THEME).plain == "RunCode"
 
 
 def test_todolist_presentation_exposes_progress_and_item_states() -> None:

@@ -78,6 +78,17 @@ def test_wait_reason_is_independent_of_completion_order():
     assert primary_tool_wait(["completed"]) is None
 
 
+def test_resumed_tool_keeps_the_original_start_and_reported_end():
+    start = datetime(2026, 8, 26, tzinfo=UTC)
+    call = ToolCallRecord("batch", "call", 0, "AskUser").start(start)
+    waiting = call.wait("waiting_user", "resume", {})
+    resumed = waiting.start(start + timedelta(seconds=2))
+    end = (start + timedelta(seconds=3)).isoformat()
+    result = resumed.outcome({"content": "yes", "ended_at": end})
+    assert resumed.started_at == start
+    assert result.result["ended_at"] == end
+
+
 def test_context_budget_keeps_unresolved_tool_frame_and_user_batch_together():
     user = MessageRecord("user", "ask")
     call = MessageRecord("assistant", [{"type": "tool_call", "tool_call_id": "c"}], turn_id="t")

@@ -114,6 +114,7 @@ async def test_cross_channel_and_mixed_requests_cannot_dispatch(home, kind):
         assert len(results) == len(first)
         assert all(b["is_error"] == (kind != "registered") for b in results)
         assert len(h.runtime.invocations) == int(kind == "registered")
+        assert end.checkpoint["tool_count"] == len(h.runtime.invocations)
 
 
 @pytest.mark.parametrize("subset", [None, ("Write",), ()])

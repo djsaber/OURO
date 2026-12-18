@@ -180,8 +180,10 @@ def present_tool(
         return _present_edit(tool.arguments, theme=theme)
     if name in {"glob", "grep"}:
         return _present_search(tool.arguments, theme=theme)
+    if name == "runcode":
+        return _present_script(tool.arguments.get("code"), theme=theme, show_line_count=True)
     if name in _COMMAND_TOOLS:
-        return _present_command(tool.arguments)
+        return _present_script(tool.arguments.get("command"), theme=theme)
     if name == "todolist":
         return _present_todos(tool.arguments, theme=theme)
     if name == "sendagentmessage":
@@ -226,7 +228,7 @@ def _present_read(
     else:
         limit = _positive_int(arguments.get("limit"))
         summary = f"{offset} - {offset + limit - 1} lines" if limit is not None else None
-    return ToolPresentation(lines=_file_detail_line(path, summary, theme=theme))
+    return ToolPresentation(lines=_detail_line(path, summary, theme=theme))
 
 
 def _present_view_image(
@@ -238,7 +240,7 @@ def _present_view_image(
     width, height = _positive_int(result.get("width")), _positive_int(result.get("height"))
     resolution = f"{width} x {height}" if width is not None and height is not None else None
     return ToolPresentation(
-        lines=_file_detail_line(_path(arguments.get("path")), resolution, theme=theme)
+        lines=_detail_line(_path(arguments.get("path")), resolution, theme=theme)
     )
 
 
@@ -247,7 +249,7 @@ def _present_write(arguments: dict[str, JsonValue], *, theme: TuiTheme) -> ToolP
     content = arguments.get("content")
     line_count = _text_line_count(content) if isinstance(content, str) else None
     mode = arguments.get("mode", "overwrite")
-    detail = list(_path_parts(path))
+    detail = _text_parts(path)
     if detail and (line_count is not None or mode in {"overwrite", "append"}):
         detail.append(ToolPresentationPart(theme.inline_separator, "muted"))
     if line_count is not None:
@@ -267,8 +269,8 @@ def _present_edit(arguments: dict[str, JsonValue], *, theme: TuiTheme) -> ToolPr
     old = arguments.get("old")
     new = arguments.get("new")
     if not isinstance(old, str) or not isinstance(new, str):
-        return ToolPresentation(lines=_file_detail_line(path, theme=theme))
-    detail = list(_path_parts(path))
+        return ToolPresentation(lines=_detail_line(path, theme=theme))
+    detail = _text_parts(path)
     if detail:
         detail.append(ToolPresentationPart(theme.inline_separator, "muted"))
     detail.extend(
@@ -296,19 +298,16 @@ def _present_search(arguments: dict[str, JsonValue], *, theme: TuiTheme) -> Tool
     return ToolPresentation(lines=(ToolPresentationLine("└", tuple(parts)),) if parts else ())
 
 
-def _present_command(arguments: dict[str, JsonValue]) -> ToolPresentation:
-    command = arguments.get("command")
-    if not isinstance(command, str) or not command.strip():
+def _present_script(
+    source: JsonValue | None, *, theme: TuiTheme, show_line_count: bool = False
+) -> ToolPresentation:
+    if not isinstance(source, str) or not source.strip():
         return ToolPresentation()
-    flattened = " ↵ ".join(part.strip() for part in command.splitlines() if part.strip())
-    return ToolPresentation(
-        lines=(
-            ToolPresentationLine(
-                "└",
-                (ToolPresentationPart(flattened),),
-            ),
-        )
-    )
+    lines = source.splitlines()
+    preview = " ↵ ".join(filter(None, map(str.strip, lines)))
+    count = len(lines)
+    summary = f"{count} {_plural_noun(count, 'line')}" if show_line_count else None
+    return ToolPresentation(lines=_detail_line(preview, summary, theme=theme))
 
 
 def _present_todos(
@@ -365,17 +364,17 @@ def _non_blank_text(value: JsonValue | None) -> str | None:
     return value.strip() if isinstance(value, str) and value.strip() else None
 
 
-def _path_parts(path: str | None) -> tuple[ToolPresentationPart, ...]:
-    return (ToolPresentationPart(path),) if path else ()
+def _text_parts(text: str | None) -> list[ToolPresentationPart]:
+    return [ToolPresentationPart(text)] if text else []
 
 
-def _file_detail_line(
-    path: str | None,
+def _detail_line(
+    text: str | None,
     summary: str | None = None,
     *,
     theme: TuiTheme,
 ) -> tuple[ToolPresentationLine, ...]:
-    parts = list(_path_parts(path))
+    parts = _text_parts(text)
     if summary:
         if parts:
             parts.append(ToolPresentationPart(theme.inline_separator, "muted"))

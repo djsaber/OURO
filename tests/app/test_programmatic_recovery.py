@@ -131,6 +131,11 @@ async def test_program_process_restart(tmp_path, home, boundary):
         program = Program(WRITE, READ, DONE)
         configure(h, program)
         h.host.hooks = [HookRegistration("after_tool_call", "test", observe)]
+        started_at = (
+            receipt(h, ids)[0]["started_at"]
+            if boundary == "receipt"
+            else h.store.query.get_run(*ids).checkpoint["program"]["started_at"]
+        )
         if boundary == "receipt":
             with patch.object(h.store.tool_history, "list_calls", side_effect=AssertionError):
                 result = await h.engine.resume(*ids)
@@ -144,6 +149,7 @@ async def test_program_process_restart(tmp_path, home, boundary):
             result = await h.engine.resume(*ids)
         assert result.status == "completed", result.error
         parent, history = receipt(h, ids)
+        assert parent["started_at"] == started_at
         assert result.checkpoint["tool_count"] == history.started_count
         assert "private document" not in str(parent)
         observed = boundary in {"outcome", "hook", "stopped", "settled", "exclusive", "receipt"}

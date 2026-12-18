@@ -372,14 +372,12 @@ class TurnPipeline:
             else:
                 data = cast(JsonObject, facts["submission"])
                 plan = Submission(str(data["id"]), str(data["turn_id"]), "model", calls)
-        if facts.get("phase") != "tools" or source == "driver":
-            pending = attempt.run.with_checkpoint(RunCheckpoint(facts).begin_tools(driver))
-            self.ledger.commit_turn_step(sid, pending, messages=())
-            attempt.run = pending
+        program = None
         if "program" in facts:
             if self.programs is None or attempt.run.driver_id != "default" or message is None:
                 raise ConflictError("program runtime unavailable for this run")
-            return await ProgramExecution(
+            self.limits.check(attempt, self.query.get_session(sid), model=False)
+            program = ProgramExecution(
                 attempt,
                 plan,
                 message.created_at,
@@ -388,7 +386,15 @@ class TurnPipeline:
                 self.programs.runtime,
                 self.query,
                 self.tools.history,
-            ).execute(active, answers)
+            )
+        if facts.get("phase") != "tools" or source == "driver":
+            if program is not None:
+                facts = facts | {"program": program.start()}
+            pending = attempt.run.with_checkpoint(RunCheckpoint(facts).begin_tools(driver))
+            self.ledger.commit_turn_step(sid, pending, messages=())
+            attempt.run = pending
+        if program is not None:
+            return await program.execute(active, answers)
         start = int(cast(int, facts.get("next_index", 0)))
         results: list[ToolOutcomeRecord] = []
         if start:

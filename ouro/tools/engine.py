@@ -112,9 +112,6 @@ class EngineTools:
         tool = self.registry.get(call.tool_name)
         d = tool.definition
 
-        def outcome(result: JsonObject, error: bool = False) -> ToolOutcomeRecord:
-            return ToolOutcomeRecord(call.batch_id, call.tool_call_id, call.attempt, result, error)
-
         invocation = ToolInvocation(
             session_id=session.meta.session_id,
             run_id=session.state.active_run_id or "",
@@ -141,4 +138,4 @@ class EngineTools:
         )
         if isinstance(result, ToolInputRequest):
             return ToolWait("waiting_user", {"request": result.model_dump(mode="json")})
-        return outcome(result.model_dump(mode="json", exclude_none=True), result.is_error)
+        return call.outcome(result.model_dump(mode="json", exclude_none=True), result.is_error)

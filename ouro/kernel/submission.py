@@ -220,6 +220,8 @@ def tool_receipt(
     *,
     driver_id: str | None = None,
 ) -> MessageRecord:
+    # Diagnostics have no stored observation. Time them once at publication, never on replay.
+    result = outcome.result if call.status == "completed" else call.timed_result(outcome.result)
     return MessageRecord(
         "tool_result",
         [
@@ -232,7 +234,7 @@ def tool_receipt(
                 "batch_id": call.batch_id,
                 "status": call.status,
                 "name": call.tool_name,
-                "result": outcome.result,
+                "result": result,
                 "is_error": outcome.is_error,
             }
         ],

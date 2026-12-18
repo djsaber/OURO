@@ -144,6 +144,7 @@ async def test_paused_program_can_be_imported_before_source_validation(tmp_path)
         await h.sessions.enqueue(sid, QueuedInput({"text": "Inspect."}))
         run = await h.engine.serve_one()
         assert run.termination_reason == "paused"
+        assert "started_at" not in run.checkpoint["program"]
         data = manifest(store, sid)
     with SQLiteStore(tmp_path / "copy") as store:
         store.query.import_session_bundle(bundle(data))
@@ -155,10 +156,12 @@ async def test_paused_program_can_be_imported_before_source_validation(tmp_path)
             m.content[0] for m in store.query.list_messages(sid).messages if m.role == "tool_result"
         ]
         assert receipt["result"]["structured"]["error_code"] == "invalid_code"
+        assert receipt["started_at"] and receipt["result"]["ended_at"]
         assert not h.runtime.invocations
 
 
-async def test_program_bundle_rebuilds_pending_steps_on_import(tmp_path):
+@pytest.mark.parametrize("legacy", [False, True])
+async def test_program_bundle_rebuilds_pending_steps_on_import(tmp_path, legacy):
     from tests.app.test_programmatic import (
         DONE,
         READ,
@@ -177,9 +180,18 @@ async def test_program_bundle_rebuilds_pending_steps_on_import(tmp_path):
     with SQLiteStore(tmp_path / "source") as store:
         h = Harness(store, Host(Script()), runtime)
         ids = admit(h, program)
-        assert (await h.engine.resume(*ids)).status == "suspended"
+        suspended = await h.engine.resume(*ids)
+        assert suspended.status == "suspended"
+        started_at = suspended.checkpoint["program"]["started_at"]
         waiting = current(h, ids)
         data = manifest(store, ids[0])
+    if legacy:
+        # A program already waiting for approval before timing was recorded.
+        [run] = data["data"]["records"]["runs"]
+        checkpoint = json.loads(run["checkpoint_json"])
+        del checkpoint["program"]["started_at"]
+        run["checkpoint_json"] = json.dumps(checkpoint)
+        started_at = None
     with SQLiteStore(tmp_path / "good") as store:
         with patch("ouro.kernel.program.project", side_effect=AssertionError):
             store.query.import_session_bundle(bundle(data))
@@ -187,11 +199,35 @@ async def test_program_bundle_rebuilds_pending_steps_on_import(tmp_path):
         configure(h, program)
         end = await answer(h, ids, waiting, approved=True, arguments={"path": "b"})
         assert end.status == "completed", end.error
-        assert not receipt(h, ids)[0]["is_error"]
+        parent, history = receipt(h, ids)
+        assert not parent["is_error"] and parent["started_at"] == started_at
+        assert end.checkpoint["tool_count"] == history.started_count == 2
         assert [c.arguments for c, _ in runtime.invocations] == [{}, {"path": "b"}]
         closed = manifest(store, ids[0])
     with SQLiteStore(tmp_path / "closed") as store:
         store.query.import_session_bundle(bundle(closed))
+        restored = Harness(store, Host(Script()), runtime)
+        imported, history = receipt(restored, ids)
+        assert imported["started_at"] == started_at and history.started_count == 2
+        assert imported["result"].get("ended_at") == parent["result"].get("ended_at")
+
+
+async def test_timed_program_cannot_receive_a_late_tool_observation(store):
+    from tests.app.test_programmatic import DONE, WRITE, Program, admit, receipt
+
+    h = Harness(store, Host(Script()), Runtime())
+    h.runtime.policy = "approval"
+    ids = admit(h, Program(WRITE, DONE))
+    assert (await h.engine.resume(*ids)).suspend_reason == "approval"
+    end = await h.engine.abort(*ids)
+    block, history = receipt(h, ids)
+    assert block["started_at"] and history.started_count == 0
+    [parent] = [call for call in history.calls if call.host.get("program_parent")]
+    with pytest.raises(ConflictError):
+        store.ledger.commit_tool_batch(
+            ids[0], end, calls=(), outcomes=(ToolOutcomeRecord(*parent.key, {"content": "late"}),)
+        )
+    assert not receipt(h, ids)[1].outcomes
 
 
 async def test_imported_approval_cannot_authorize_the_next_resume(tmp_path):

@@ -26,7 +26,7 @@ from ouro.kernel.tool import (
     ToolOutcomeRecord,
     primary_tool_wait,
 )
-from ouro.kernel.values import JsonObject, now
+from ouro.kernel.values import JsonObject
 
 from .attempt import RunAttempt
 from .settlement import Publication, Settlement, settle
@@ -76,6 +76,9 @@ class ToolBatchExecutor:
         batch = self.query.get_active_tool_batch(
             attempt.session_id, attempt.run.run_id, include_outcomes=False
         )
+        self.show_activity(attempt, batch)
+
+    def show_activity(self, attempt: RunAttempt, batch: ToolBatchView | None) -> None:
         attempt.activity.set_state({"tools": tool_activity(batch, attempt.run.checkpoint)})
 
     def _mark(self, attempt: RunAttempt, batch_id: str) -> None:
@@ -257,7 +260,7 @@ class ToolBatchExecutor:
                 ToolOutcomeRecord(*call.key, {"content": text, "structured": {"answer": value}}),
             )
             return
-        running = replace(call, status="running", started_at=call.started_at or now())
+        running = call.start()
         self.persist(attempt, (running,))
         result = await self._enter(
             attempt, session, runtime, running, answer, prior=bool(call.started_at)
