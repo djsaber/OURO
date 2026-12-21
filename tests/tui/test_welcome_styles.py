@@ -27,10 +27,13 @@ from ouro.tui.workspace.welcome import ThemePackage, WelcomePage, WelcomeStyle, 
 from ouro.tui.workspace.welcome.components import WelcomeUsage
 from ouro.tui.workspace.welcome.host import WelcomeHost
 from tests.tui.helpers import (
+    choose_menu,
     current_menu,
     resize_terminal,
     run_ready_app,
+    wait_for_menu_action,
     wait_for_screen,
+    wait_for_worker_group,
     wait_for_workers,
     wait_until,
 )
@@ -101,12 +104,11 @@ async def test_custom_page_tracks_initial_palette_saturation_and_hidden_updates(
 
         assert_palette("coral", 5)
         await pilot.press("ctrl+p")
+        await wait_for_screen(app, ChoiceScreen, title="ACTIONS")
         assert not page.active
         for theme_id, level in (("blossom", 0), ("blossom", 20)):
             app.workspace.actions.themes.request_tui_theme(theme_id, saturation_level=level)
-            workers = [worker for worker in app.workers if worker.group == "theme-switch"]
-            await asyncio.gather(*(worker.wait() for worker in workers))
-            await pilot.pause()
+            await wait_for_worker_group(app, pilot, group="theme-switch")
             assert host.page is page
             assert not page.active
             assert_palette(theme_id, level)
@@ -265,6 +267,7 @@ async def test_full_page_controls_viewport_input_layout_composition_and_style_sc
         await pilot.pause()
 
         await pilot.press("ctrl+p")
+        await wait_for_screen(app, ChoiceScreen, title="ACTIONS")
         frames = page.frames
         await pilot.pause(0.12)
         assert page.frames == frames and not page.active
@@ -366,16 +369,14 @@ def test_style_persists_independently_of_color_theme_and_installed_catalog(
 
 
 async def select_menu(app, pilot, label):
-    app.screen.query_one("#choice-filter", Input).value = label
-    await pilot.pause()
-    await pilot.press("enter")
-    await pilot.pause()
-    workers = [worker for worker in app.workers if worker.group.startswith("choice-selection-")]
-    await asyncio.wait_for(asyncio.gather(*(worker.wait() for worker in workers)), 3)
+    menu = current_menu(app)
+    await choose_menu(pilot, label)
+    await wait_for_menu_action(pilot, menu)
 
 
 async def open_welcome_picker(app, pilot):
     await pilot.press("ctrl+p")
+    await wait_for_screen(app, ChoiceScreen, title="ACTIONS")
     await select_menu(app, pilot, "Theme")
     assert isinstance(app.screen, ChoiceScreen)
     assert current_menu(app).page_title == "THEME"
@@ -443,9 +444,8 @@ async def test_theme_menu_navigates_packages_and_keeps_color_settings_independen
         options.highlighted = options.get_option_index("coral")
         await pilot.pause()
         await pilot.press("right", "enter")
-        workers = [worker for worker in app.workers if worker.group == "theme-switch"]
-        await asyncio.wait_for(asyncio.gather(*(worker.wait() for worker in workers)), 3)
-        await pilot.pause()
+        await wait_for_menu_action(pilot, menu)
+        await wait_for_worker_group(app, pilot, group="theme-switch")
         assert current_menu(app).page_title == "THEME"
         preferences = app.state.display.store.load()
         assert preferences.theme == "coral" and preferences.theme_saturation_level == 1
@@ -753,6 +753,7 @@ async def test_particle_pointer_interaction_does_not_capture_input(
         await pilot.click(DotMatrix, offset=offset(extent - 1))
         assert app.focused is composer
         await pilot.press("ctrl+p")
+        await wait_for_screen(app, ChoiceScreen, title="ACTIONS")
         assert not matrix.active and getattr(page._scene, pointer) == 0
         await pilot.press("escape")
         composer.load_text("a\nb\nc")

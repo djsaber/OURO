@@ -26,6 +26,7 @@ from tests.tui.helpers import (
     visible_label,
     wait_for_history_render,
     wait_for_menu_action,
+    wait_for_plugin_command,
 )
 from tests.tui.helpers import wait_for_screen as _wait_for_screen
 from tests.tui.helpers import wait_for_worker_group as _wait_for_worker_group
@@ -261,7 +262,7 @@ async def test_plugin_commands_complete_and_execute_through_session_gateway(
         app.query_one(Composer).clear()
 
         await pilot.press("slash", *"hello world", "enter")
-        await _wait_for_worker_group(app, pilot, group="plugin-command")
+        await wait_for_plugin_command(pilot)
 
         assert executed == [("hello", "world")]
         history = app.query_one(ConversationHistory)
@@ -269,6 +270,7 @@ async def test_plugin_commands_complete_and_execute_through_session_gateway(
         assert history.entries[-1].text == (
             output or json.dumps(data, ensure_ascii=False, indent=2)
         )
+        await wait_for_history_render(pilot)
         assert visible_text in "\n".join(line.text for line in history.buffer.lines)
         if expected_kind == "command":
             assert history.entries[-1].created_at is None
@@ -499,7 +501,7 @@ async def test_actions_command_opens_action_menu(
     async with run_ready_app(app, size=(100, 32)) as pilot:
         await pilot.pause()
         await pilot.press("slash", *command, "enter")
-        await pilot.pause()
+        await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
 
         assert isinstance(app.screen, ChoiceScreen)
         assert visible_label(app.screen.query_one("#choice-title", Static)) == "ACTIONS"

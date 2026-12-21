@@ -13,6 +13,7 @@ from ouro.cli.main import main
 from ouro.server.client import EngineClient
 from ouro.tui.app import OuroTuiApp
 from ouro.tui.terminal.startup import TerminalStartup, startup_driver, startup_screen_class
+from tests.tui.helpers import wait_for_workers
 
 
 def test_redirected_startup_does_not_emit_terminal_controls(monkeypatch):
@@ -102,7 +103,7 @@ async def test_early_connection_error_reaches_the_startup_screen(tmp_path):
     connection.set_exception(ConnectionError("Engine unavailable"))
     app = OuroTuiApp(home=tmp_path, client=connection)
     async with app.run_test(size=(80, 24)) as pilot:
-        await app.workers.wait_for_complete([w for w in app.workers if w.name == "tui-start"])
+        await wait_for_workers(app, (w for w in app.workers if w.name == "tui-start"))
         message = app.screen.query_one("#startup-message", Static).render().plain
         assert "Engine unavailable" in message
         await pilot.press("ctrl+q")

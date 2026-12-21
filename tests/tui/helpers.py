@@ -222,6 +222,12 @@ async def wait_for_menu_action(pilot, menu: ChoiceScreen, *, timeout: float = 15
     )
 
 
+async def wait_for_plugin_command(pilot) -> None:
+    """Wait for the composer to dispatch the plugin before looking for its worker."""
+    await wait_for_worker_group(pilot.app, pilot, group="composer-command")
+    await wait_for_worker_group(pilot.app, pilot, group="plugin-command")
+
+
 async def wait_for_worker_group(app: App, pilot, *, group: str, timeout: float = 60.0) -> None:
     """Await a finite operation, including I/O, after its UI messages drain.
 

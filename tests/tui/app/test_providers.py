@@ -27,6 +27,7 @@ from tests.tui.helpers import (
     run_ready_app,
     visible_label,
     wait_for_menu_action,
+    wait_for_worker_group,
 )
 from tests.tui.helpers import wait_for_screen as _wait_for_screen
 from tests.tui.helpers import wait_until as _wait_until
@@ -800,7 +801,7 @@ async def test_model_command_refreshes_endpoints_configured_after_tui_start(
         assert app.state.status.system.model_count == 1
 
         await pilot.press("enter")
-        await pilot.pause()
+        await wait_for_worker_group(app, pilot, group="composer-command")
         assert app.query_one(Composer).text == ""
         assert app.state.status.model == "Hot Model"
 
@@ -913,6 +914,6 @@ async def test_model_command_shows_endpoint_and_provider_without_changing_route_
         assert "Model display" in rendered and "Supplier" in rendered
 
         await pilot.press("enter")
-        await pilot.pause()
+        await wait_for_worker_group(app, pilot, group="composer-command")
         assert composer.text == ""
         assert selected == ["supplier/model-endpoint"]

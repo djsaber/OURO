@@ -273,7 +273,7 @@ async def test_slash_opens_filters_navigates_and_executes_command_popup(
         assert popup.selected_command.name == "/help"
 
         await pilot.press("enter")
-        await pilot.pause()
+        await _wait_for_screen(app, ChoiceScreen, title="KEYBOARD HELP")
         assert isinstance(app.screen, ChoiceScreen)
         assert app.screen.navigation_id == "help"
 

@@ -28,11 +28,11 @@ async def test_session_settings_can_be_completed_with_keyboard_only(
     async with run_ready_app(app, size=(100, 32)) as pilot:
         await pilot.pause()
         await pilot.press("slash", *"approval", "enter", *"afk", "enter")
-        await pilot.pause()
+        await _wait_for_worker_group(app, pilot, group="composer-command")
         assert await app.client.session_approval_preset() == "afk"
 
         await pilot.press("slash", *"thinking", "enter", *"high", "enter")
-        await pilot.pause()
+        await _wait_for_worker_group(app, pilot, group="composer-command")
         state = await app.client.session_reasoning()
         assert state.requested.effort == "high"
         assert state.effective.effort == "high"

@@ -12,7 +12,14 @@ from ouro.tui.ui.menu import ChoiceScreen
 from ouro.tui.workspace.composer.catalog import TuiCommand, TuiCommandArgument
 from ouro.tui.workspace.composer.input import Composer
 from ouro.tui.workspace.composer.popup import CommandPopup
-from tests.tui.helpers import command_popup_text, resize_terminal, run_ready_app, wait_until
+from tests.tui.helpers import (
+    command_popup_text,
+    resize_terminal,
+    run_ready_app,
+    wait_for_plugin_command,
+    wait_for_worker_group,
+    wait_until,
+)
 
 
 @pytest.mark.asyncio
@@ -67,6 +74,7 @@ async def test_builtin_arguments_work_when_plugin_discovery_fails(
         popup = app.query_one(CommandPopup)
         assert popup.selected_argument.value == "auto"
         await pilot.press("enter")
+        await wait_for_worker_group(app, pilot, group="composer-command")
         assert await app.client.session_approval_preset() == "auto"
         assert not any(note.title == "Could not load plugin commands" for note in notes)
 
@@ -211,7 +219,7 @@ async def test_model_command_selects_from_inline_argument_menu_after_resize(
         assert popup.selected_argument.value == route
 
         await pilot.press("enter")
-        await pilot.pause()
+        await wait_for_worker_group(app, pilot, group="composer-command")
         assert composer.text == ""
         assert app.state.status.model == endpoint.model_id
         assert app.client.draft_configuration.model == route
@@ -290,7 +298,7 @@ async def test_command_selection_executes_complete_argument(
         assert executed == []
 
         await pilot.press("down", "enter")
-        await pilot.pause()
+        await wait_for_plugin_command(pilot)
         assert composer.text == ""
         assert executed == [("plan", "off")]
 
@@ -304,7 +312,7 @@ async def test_command_selection_executes_complete_argument(
             assert popup.selected_argument.value == "on"
         assert composer.suggestion == "n"
         await pilot.press("enter")
-        await pilot.pause()
+        await wait_for_plugin_command(pilot)
         assert executed[-1] == ("plan", "o" if is_suggestion else "on")
 
 
@@ -402,7 +410,7 @@ async def test_parameterized_command_opens_argument_menu_and_executes_selection(
         assert "status" not in content
 
         await pilot.press("enter")
-        await pilot.pause()
+        await wait_for_plugin_command(pilot)
         assert composer.text == ""
         assert executed == [("goal", "pause")]
 
@@ -410,7 +418,7 @@ async def test_parameterized_command_opens_argument_menu_and_executes_selection(
         await pilot.pause()
         assert not popup.display
         await pilot.press("enter")
-        await pilot.pause()
+        await wait_for_plugin_command(pilot)
         assert executed[-1] == ("goal", "Explain this project")
 
 

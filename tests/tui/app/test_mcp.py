@@ -508,7 +508,7 @@ async def test_tool_permissions_group_all_registered_sources(
     async with run_ready_app(app, size=(100, 34)) as pilot:
         await pilot.pause()
         await pilot.press("ctrl+p")
-        await pilot.pause()
+        await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
         app.screen.query_one("#choice-filter", Input).value = "Tool"
         await pilot.pause()
         await pilot.press("enter")
@@ -561,7 +561,7 @@ async def test_tool_permission_selection_returns_to_refreshed_tool_menu(
     async with run_ready_app(app, size=(100, 34), notifications=True) as pilot:
         await pilot.pause()
         await pilot.press("ctrl+p")
-        await pilot.pause()
+        await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
         app.screen.query_one("#choice-filter", Input).value = "Tool"
         await pilot.pause()
         await pilot.press("enter")

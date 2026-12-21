@@ -64,7 +64,7 @@ async def test_queued_input_delivery_uses_shared_settings_menu_and_persists_mode
     async with run_ready_app(app, size=(100, 34), notifications=True) as pilot:
         await pilot.pause()
         await pilot.press("ctrl+p")
-        await pilot.pause()
+        await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
         app.screen.query_one("#choice-filter", Input).value = "Queued messages"
         await pilot.pause()
         await pilot.press("enter")

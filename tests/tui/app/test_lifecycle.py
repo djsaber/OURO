@@ -26,6 +26,7 @@ from tests.tui.helpers import (
     resize_terminal,
     run_ready_app,
     visible_label,
+    wait_for_plugin_command,
     wait_for_workers,
 )
 from tests.tui.helpers import wait_for_screen as _wait_for_screen
@@ -207,7 +208,7 @@ async def test_enabled_without_effort_shows_the_resolved_default_level(
         assert indicator._reasoning == "low"
 
         await pilot.press("slash", *"thinking", "enter", *"enabled", "enter")
-        await pilot.pause()
+        await _wait_for_worker_group(app, pilot, group="composer-command")
         assert indicator._reasoning == "low"
         assert indicator._reasoning_peak is False
         assert "low" in visible_label(indicator)
@@ -411,7 +412,7 @@ async def test_plan_status_keeps_its_conversation_notice(window_client, tmp_path
     async with run_ready_app(app, size=(100, 32)) as pilot:
         await pilot.pause()
         await pilot.press("slash", *"plan status", "enter")
-        await _wait_for_worker_group(app, pilot, group="plugin-command")
+        await wait_for_plugin_command(pilot)
         await app.query_one(ConversationHistory).wait_until_rendered()
 
         notices = tuple(

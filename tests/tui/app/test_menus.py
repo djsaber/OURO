@@ -455,7 +455,7 @@ async def test_plugin_actions_reuse_grouped_menu_and_refresh_lifecycle_status(
     async with run_ready_app(app, size=(100, 34), notifications=True) as pilot:
         await pilot.pause()
         await pilot.press("ctrl+p")
-        await pilot.pause()
+        await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
         app.screen.query_one("#choice-filter", Input).value = "Manage plugins"
         await pilot.pause()
         await pilot.press("enter")
@@ -787,7 +787,7 @@ async def test_compaction_uses_shared_grouped_inline_menu_and_returns_typed_draf
 
         screen.refresh_fields("compaction-model")
         await pilot.press("enter")
-        await pilot.pause()
+        await _wait_for_screen(app, ChoiceScreen, title="COMPACTION MODEL")
         assert isinstance(app.screen, ChoiceScreen)
         assert app.screen is not screen
         model_choices = current_menu(app)._choices
@@ -802,7 +802,7 @@ async def test_compaction_uses_shared_grouped_inline_menu_and_returns_typed_draf
         app.screen.query_one("#choice-filter", Input).value = "Thinking model"
         await pilot.pause()
         await pilot.press("enter")
-        await pilot.pause()
+        await wait_for_menu_action(pilot, screen)
         assert app.screen is screen
         assert screen.values["compaction-model"] == capable_model.key
         choices = {choice.value: choice for choice in screen._choices}

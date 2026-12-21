@@ -252,20 +252,24 @@ async def test_session_import_selection_uses_archive_titles_and_file_browser(
         assert "selection" not in {row.value for row in form._choices}
         assert next(row for row in form._choices if row.value == "submit").disabled
         await _choose_menu_row(app, pilot, "path")
+        await wait_for_screen(app, ArchivePathScreen, title="OPEN ARCHIVE")
         assert isinstance(app.screen, ArchivePathScreen)
         await _choose_menu_row(app, pilot, "file:all sessions.zip")
+        await wait_for_menu_action(pilot, form)
         assert app.screen is form
         assert form._path == archive
-        await wait_for_menu_action(pilot, form)
         await wait_for_worker_group(app, pilot, group="archive-inspection")
         assert form._kind == "sessions"
         await _choose_menu_row(app, pilot, "selection")
+        await wait_for_screen(app, ChoiceScreen, title="TRANSFER SCOPE")
         assert isinstance(app.screen, ChoiceScreen)
         if select_all:
             await _choose_menu_row(app, pilot, "all")
+            await wait_for_menu_action(pilot, form)
             assert form._identities == ()
         else:
             await _choose_menu_row(app, pilot, "selected")
+            await wait_for_screen(app, MultiChoiceScreen, title="SELECT SESSIONS")
             assert isinstance(app.screen, MultiChoiceScreen)
             assert {row.label for row in app.screen._choices} == {
                 "Beta conversation",
@@ -278,12 +282,14 @@ async def test_session_import_selection_uses_archive_titles_and_file_browser(
                 await pilot.press("space")
             await pilot.press("enter")
             await _choose_menu_row(app, pilot, "__multi_confirm__")
+            await wait_for_worker_group(app, pilot, group="transfer-selection")
             assert set(form._identities) == {"ses_alpha", "ses_beta"}
             await _choose_menu_row(app, pilot, "selection")
             await _choose_menu_row(app, pilot, "selected")
+            await wait_for_screen(app, MultiChoiceScreen, title="SELECT SESSIONS")
             assert app.screen._selected == {"ses_alpha", "ses_beta"}
             await pilot.press("escape")
-            await pilot.pause()
+            await wait_for_worker_group(app, pilot, group="transfer-selection")
         assert app.screen is form
         assert next(row for row in form._choices if row.value == "replace").trailing_badge == "Skip"
         await _choose_menu_row(app, pilot, "submit")
@@ -415,7 +421,7 @@ async def test_export_command_pins_current_session_and_rejects_empty_or_argument
         await app.workspace.commands.dispatch_command("/export sessions")
         assert app.screen is welcome
         await pilot.press("slash", *"export", "enter")
-        await pilot.pause()
+        await wait_for_screen(app, DataTransferScreen, title="EXPORT CURRENT SESSION")
         form = app.screen
         assert isinstance(form, DataTransferScreen)
         assert form._request().identities == ("ses_current",)
@@ -521,8 +527,10 @@ async def test_import_detects_file_type_resets_options_and_recovers_from_invalid
         assert form._kind == "sessions" and not form.toggles["replace"]
         await _choose_menu_row(app, pilot, "selection")
         await _choose_menu_row(app, pilot, "selected")
+        await wait_for_screen(app, MultiChoiceScreen, title="SELECT SESSIONS")
         await pilot.press("space", "enter")
         await _choose_menu_row(app, pilot, "__multi_confirm__")
+        await wait_for_worker_group(app, pilot, group="transfer-selection")
         assert form._identities == ("ses_source",)
         await choose_file(invalid)
         assert form._kind is None and not form._identities

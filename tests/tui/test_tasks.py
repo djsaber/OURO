@@ -112,6 +112,7 @@ async def test_new_task_preselects_configured_system_default_model(
     async with run_ready_app(app, size=(120, 40)) as pilot:
         await pilot.pause()
         await pilot.press("ctrl+p")
+        await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
         await choose(pilot, app, "+ task")
         await _wait_for_screen(app, TaskConfigurationScreen, title="CREATE TASK")
         assert app.screen.values["model"] == "default"
@@ -186,9 +187,10 @@ async def test_task_menu_saves_multiline_instructions_and_pauses_schedule(window
         await _wait_for_screen(app, ChoiceScreen, title="Tasks")
         assert [row.value for row in app.screen._choices] == [task.task_id]
         await choose(pilot, app, "Summarize")
+        await _wait_for_screen(app, ChoiceScreen, title=f"TASK • {task.title}")
         await choose(pilot, app, "Pause")
-        assert not (await app.client.sessions.task(task.task_id)).enabled
         await wait_for_menu_action(pilot, app.screen)
+        assert not (await app.client.sessions.task(task.task_id)).enabled
         assert app.state.status.system.task_counts.paused == 1
         await pilot.press("escape", "escape", "escape")
         rendered = str(app.query_one("#welcome-task-counts", Static).content)
@@ -309,10 +311,13 @@ async def test_task_list_keeps_inactive_tasks_selectable(window_client, tmp_path
         for row in app.screen._choices:
             assert not row.disabled
         await choose(pilot, app, "Paused task")
+        await _wait_for_screen(app, ChoiceScreen, title=f"TASK • {task.title}")
         assert next(row for row in app.screen._choices if row.value == "toggle").label == "Enable"
         await choose(pilot, app, "Enable")
+        await wait_for_menu_action(pilot, app.screen)
         assert (await app.client.sessions.task(task.task_id)).enabled
         await choose(pilot, app, "Refresh")
+        await wait_for_menu_action(pilot, app.screen)
         assert next(row for row in app.screen._choices if row.value == "toggle").label == "Pause"
 
 
@@ -382,6 +387,7 @@ async def test_task_picker_marks_and_focuses_selected_option(
     app = OuroTuiApp(client=await window_client(tmp_path, configured=True))
     async with run_ready_app(app, size=(100, 34)) as pilot:
         await pilot.press("ctrl+p")
+        await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
         await choose(pilot, app, "+ task")
         await _wait_for_screen(app, TaskConfigurationScreen, title="CREATE TASK")
         if field == "Repeat unit":
@@ -436,6 +442,7 @@ async def test_new_task_uses_symbolic_default_independently_of_session_model(
         assert {model.key for model in await app.client.config.models()} == set(routes.values())
         await app.client.select_model(routes["alpha"])
         await pilot.press("ctrl+p")
+        await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
         await choose(pilot, app, "+ task")
         await _wait_for_screen(app, TaskConfigurationScreen, title="CREATE TASK")
         assert app.screen.values["model"] == "default"
@@ -591,7 +598,9 @@ async def test_background_run_stays_silent_and_attaching_restores_live_stream(tm
         assert app.query_one(ConversationView).showing_welcome
         current = engine.tasks.store.get_task(task.task_id)
         if entry == "sessions":
-            await pilot.press("ctrl+o", "tab")
+            await pilot.press("ctrl+o")
+            await _wait_for_screen(app, ChoiceScreen, title="SESSION • USER")
+            await pilot.press("tab")
             await _wait_for_screen(app, ChoiceScreen, title="SESSION • TASK")
             await pilot.press("enter")
         else:

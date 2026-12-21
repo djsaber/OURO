@@ -20,6 +20,7 @@ from ouro.tui.workflows.provider_forms import (
 from tests.tui.helpers import (
     choose_menu,
     run_ready_app,
+    wait_for_menu_action,
     wait_for_screen,
     wait_until,
 )
@@ -121,12 +122,15 @@ async def test_header_editor_preserves_secrets_and_explicitly_replaces_or_clears
         assert save.disabled and save.trailing
 
 
-async def select_choice(app, pilot, value):
+async def select_choice(app, pilot, value, *, title=None):
     options = app.screen.query_one("#choice-list", OptionList)
     options.highlighted = options.get_option_index(value)
     options.focus()
     await pilot.press("enter")
-    await pilot.pause()
+    if title is not None:
+        await wait_for_screen(app, ChoiceScreen, title=title)
+    else:
+        await pilot.pause()
 
 
 @pytest.mark.parametrize(
@@ -169,7 +173,7 @@ async def test_endpoint_reasoning_presets_sync_settings_and_can_be_saved(
         assert choices["endpoint-reasoning-summary"].label == "Thinking summary"
         assert choices["endpoint-reasoning-config"].label == "Thinking settings (JSON)"
         assert not choices["endpoint-reasoning-summary"].disabled
-        await select_choice(app, pilot, "endpoint-reasoning-summary")
+        await select_choice(app, pilot, "endpoint-reasoning-summary", title="SUMMARY")
         options = app.screen.query_one("#choice-list", OptionList)
         assert not options.get_option(f"preset:{summary_preset}").disabled
         incompatible = (
@@ -177,21 +181,24 @@ async def test_endpoint_reasoning_presets_sync_settings_and_can_be_saved(
         )
         assert options.get_option(f"preset:{incompatible}").disabled
         await select_choice(app, pilot, f"preset:{summary_preset}")
+        await wait_for_menu_action(pilot, screen)
         assert screen.draft().reasoning.capability.supported_summaries == summaries
         assert screen.draft().reasoning.capability.default.summary == summaries[0]
-        await select_choice(app, pilot, "endpoint-reasoning-effort")
+        await select_choice(app, pilot, "endpoint-reasoning-effort", title="EFFORT")
         options = app.screen.query_one("#choice-list", OptionList)
         assert not options.get_option(preset).disabled
         if protocol == "openai-responses":
             assert options.get_option("openai-chat-completions-effort").disabled
         await select_choice(app, pilot, preset)
+        await wait_for_menu_action(pilot, screen)
         assert app.screen is screen
         assert screen._reasoning_effort_preset_name() == preset
         assert screen.draft().reasoning.capability.supported_summaries == summaries
-        await select_choice(app, pilot, "endpoint-reasoning-summary")
+        await select_choice(app, pilot, "endpoint-reasoning-summary", title="SUMMARY")
         assert all(choice.group == "PRESETS" for choice in app.screen._choices)
         assert all(choice.value.startswith("preset:") for choice in app.screen._choices)
         await select_choice(app, pilot, f"preset:{summary_preset}")
+        await wait_for_menu_action(pilot, screen)
         assert screen.draft().reasoning.capability.default.summary == summaries[0]
         await screen._save_field("endpoint-display-name", "Main")
         expected = reasoning_effort_preset(preset)
@@ -205,8 +212,9 @@ async def test_endpoint_reasoning_presets_sync_settings_and_can_be_saved(
         assert json.loads(screen.editor.text) == expected.model_dump(mode="json", exclude_none=True)
         await pilot.press("escape")
 
-        await select_choice(app, pilot, "endpoint-reasoning-summary")
+        await select_choice(app, pilot, "endpoint-reasoning-summary", title="SUMMARY")
         await select_choice(app, pilot, "preset:none")
+        await wait_for_menu_action(pilot, screen)
         cleared = screen.draft().reasoning
         assert cleared.capability.supported_summaries == ()
         assert cleared.capability.default.summary is None
@@ -225,8 +233,9 @@ async def test_endpoint_reasoning_presets_sync_settings_and_can_be_saved(
         )
         assert screen._reasoning_effort_preset_name() is None
         assert screen._reasoning_summary_label() == ", ".join(value.title() for value in summaries)
-        await select_choice(app, pilot, "endpoint-reasoning-summary")
+        await select_choice(app, pilot, "endpoint-reasoning-summary", title="SUMMARY")
         await select_choice(app, pilot, f"preset:{summary_preset}")
+        await wait_for_menu_action(pilot, screen)
         assert screen.draft().reasoning.capability.default.summary == summaries[-1]
         saved = await app.client.config.add_endpoint(provider_id, screen.draft())
         assert saved.reasoning == expected

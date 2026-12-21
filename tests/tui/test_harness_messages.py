@@ -73,8 +73,8 @@ async def test_settings_toggle_refreshes_visible_session_and_survives_navigation
         assert not any((entry.kind == "harness") for entry in history.entries)
         controlled_id = app.client.selection.session_id
         await pilot.press("ctrl+p")
+        await wait_for_screen(app, ChoiceScreen, title="ACTIONS")
         if session_kind == "subagent":
-            await pilot.pause()
             assert {choice.label for choice in app.screen._choices} == {
                 "Theme",
                 "Display",

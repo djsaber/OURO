@@ -4,6 +4,7 @@ import pytest
 from textual.widgets import Input, OptionList
 
 from ouro.tui.app import OuroTuiApp
+from ouro.tui.ui.menu import ChoiceScreen
 from ouro.tui.workflows.plugins import PluginInstallScreen
 from ouro.tui.workspace.conversation.history import ConversationHistory
 from tests.tui.helpers import run_ready_app, visible_label, wait_until
@@ -54,7 +55,7 @@ async def test_plugin_install_failure_uses_error_toast_without_changing_conversa
         entries_before = history.entries
 
         await pilot.press("ctrl+p")
-        await pilot.pause()
+        await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
         app.screen.query_one("#choice-filter", Input).value = "+ plugin"
         await pilot.pause()
         await pilot.press("enter")

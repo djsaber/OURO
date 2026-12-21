@@ -427,12 +427,12 @@ async def test_fixed_menu_recovers_focus_after_child_and_can_select():
     async with app.run_test() as pilot:
         await app.push_screen(menu)
         worker = app.run_worker(menu.open_child(child))
-        await pilot.pause()
+        await _wait_for_screen(app, ChoiceScreen, title="CHILD")
         await pilot.press("escape")
-        await worker.wait()
-        await pilot.pause()
+        await wait_for_workers(app, [worker])
+        await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
         assert app.screen is menu
         assert app.focused is menu.query_one(OptionList)
         await pilot.press("enter")
-        await pilot.pause()
+        await wait_for_menu_action(pilot, menu)
         assert app.screen is not menu
