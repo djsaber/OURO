@@ -112,9 +112,9 @@ def is_editable_user_input(message: MessageRecord) -> bool:
 
 
 def is_direct_user_input(message: MessageRecord) -> bool:
-    """Identify a user's own input, including a standalone attachment receipt."""
+    """Allow /edit for manual input, scheduled prompts and standalone attachment receipts."""
     return is_editable_user_input(message) and (
-        message.role == "harness" or message.meta.get("session_input_source") == "user"
+        message.role == "harness" or message.meta.get("session_input_source") in ("user", "task")
     )
 
 

@@ -18,6 +18,7 @@ In the terminal, use `/btw` for a side conversation based on committed context. 
 
 - Use `/unqueue` to recover input that the engine has not yet consumed.
 - In an idle main session, use `/edit` to select a user message or `/edit #3` to select a specific one. The editor restores the text and references. Press `Esc` to return to the original draft.
+- You can also edit a scheduled prompt in its session. The change applies only to that conversation. Future runs still use the prompt saved in the task settings.
 - Pressing `Enter` replaces the selected message and discards subsequent history. File changes, other external effects, and charges remain. Fork first if you need both versions.
 - Use `/continue` to resume eligible work after fixing credentials or a budget limit. Send a new message to start a different task.
 

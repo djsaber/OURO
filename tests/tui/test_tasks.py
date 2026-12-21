@@ -27,6 +27,7 @@ from ouro.tui.ui.menu import ChoiceScreen
 from ouro.tui.workflows.tasks import TaskConfigurationScreen
 from ouro.tui.workspace.composer.catalog import resolve_command
 from ouro.tui.workspace.composer.input import Composer
+from ouro.tui.workspace.composer.popup import CommandPopup
 from ouro.tui.workspace.composer.queue import QueuedInputPanel
 from ouro.tui.workspace.composer.surface import WelcomePanel
 from ouro.tui.workspace.conversation.history import ConversationHistory
@@ -577,6 +578,63 @@ def schedule_now(engine, tmp_path, prompt, *, title=None):
     )
     assert engine.tasks.dispatch_due(instant) == 1
     return engine.tasks.store.get_task(task.task_id)
+
+
+async def test_edit_scheduled_prompt_only_rewrites_the_open_session(tmp_path):
+    provider = StreamingTaskProvider()
+    provider.release.set()
+    build_configuration(tmp_path).models.add_provider(
+        display_name="Primary", provider_type="openai", make_default=True
+    )
+    app = OuroTuiApp(home=tmp_path)
+    async with (
+        task_windows(tmp_path, provider) as (engine, _),
+        run_ready_app(app) as pilot,
+    ):
+        task = schedule_now(engine, tmp_path, "News summary")
+        store = engine.tasks.store
+        await wait_until(
+            lambda: store.get_task(task.task_id).active_execution_id is None,
+            pilot,
+            description="scheduled run settled",
+        )
+        original = store.get_task(task.task_id)
+        executions = store.list_executions(task.task_id)
+        await app.workspace.sessions.open_session(task.session_id)
+        await pilot.press("slash", *"edit", "enter")
+        popup = app.query_one(CommandPopup)
+        await wait_until(
+            lambda: popup.argument_command is not None, pilot, description="edit message menu"
+        )
+        option = popup.selected_argument
+        assert option is not None and (option.value, option.description) == ("#1", "News summary")
+
+        await pilot.press("enter")
+        composer = app.query_one(Composer)
+        await wait_until(
+            lambda: composer.context_element is not None and not composer.disabled,
+            pilot,
+            description="scheduled prompt ready to edit",
+        )
+        assert composer.input_text == "News summary"
+        await pilot.press("end", "space", *"today", "enter")
+        await wait_until(
+            lambda: (
+                len(provider.prompts) == 2
+                and app.query_one(ConversationView).user_turn_summaries() == ("News summary today",)
+                and app.state.session.projection.activity.status == "completed"
+            ),
+            pilot,
+            description="edited task session completed",
+        )
+        assert app.client.selection.session_id == task.session_id
+        assert provider.prompts == ["News summary", "News summary today"]
+        messages = engine.sessions.query.list_messages(task.session_id).messages
+        [prompt] = [m for m in messages if m.role == "user"]
+        assert prompt.text == "News summary today"
+        assert prompt.meta["session_input_source"] == "user"
+        assert store.get_task(task.task_id) == original
+        assert store.list_executions(task.task_id) == executions
 
 
 @pytest.mark.parametrize("entry", ["sessions", "history"])
