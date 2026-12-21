@@ -1,4 +1,5 @@
 import asyncio
+from collections.abc import Callable
 from dataclasses import replace
 from functools import partial
 from typing import Literal, cast
@@ -42,7 +43,7 @@ class TurnPipeline:
         context: ContextBuilder,
         tools: ToolBatchExecutor,
         files: InputFiles,
-        consumption_mode: Literal["one_by_one", "all_at_once"] = "one_by_one",
+        consume_all: Callable[[], bool] = lambda: False,
         programs: Programs | None = None,
     ) -> None:
         self.files = files
@@ -52,7 +53,7 @@ class TurnPipeline:
         self.limits = limits
         self.context = context
         self.tools = tools
-        self.consumption_mode = consumption_mode
+        self.consume_all = consume_all
 
     async def prepare_turn(
         self, attempt: RunAttempt, *, prompt: str = "", tools: tuple[str, ...] | None = None
@@ -67,7 +68,7 @@ class TurnPipeline:
         if steering:
             items = select_input_batch(
                 steering,
-                all_at_once=self.consumption_mode == "all_at_once",
+                all_at_once=self.consume_all(),
                 default_driver=attempt.run.driver_id,
             )
             messages = await self.files.messages(attempt.session_id, items)

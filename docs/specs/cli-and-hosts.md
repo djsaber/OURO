@@ -47,7 +47,7 @@ ouro config tool-execution --ptc off
 
 `tool_execution.ptc.enabled` defaults to false. Each `--ptc-tool` changes one key in the sparse boolean map `tool_execution.ptc.tools`. Use the registered identity, such as `ouro.host/tools/Read`, `<owner>:<name>`, or the registered MCP identity containing the stable server ID and remote name. The values `ptc`, `native` and `inherit` set true, set false and remove the key. Offline preferences survive updates. An empty disabled section may be omitted. Changes affect the next decision. An already admitted program keeps its original directory and still requires a qualified runtime to resume.
 
-The Tool settings menu has a Programmatic tool calling toggle. When enabled, PTC ROUTING lists visible tools and saved offline entries. Cycle a route among Inherit, PTC and Native. Inherit displays the tool's default when available. Save writes only changed overrides by registration identity and preserves permission settings. Disabling the toggle preserves the saved routes.
+The Programmatic tool calling toggle in Tool settings saves immediately. When enabled, PTC ROUTING lists visible tools and saved offline entries. Cycle a route among Inherit, PTC and Native. Inherit displays the tool's default when available. Save writes only changed overrides by registration identity and preserves permission settings. Disabling the toggle preserves the saved routes.
 
 ## Managed accounts
 
@@ -59,9 +59,15 @@ Open Manage providers in Actions, choose an instance, then select Authentication
 
 The startup frame appears before Textual loads. The application mounts the workspace and gives focus to the composer. Each window has independent navigation, drafts, and display state. Windows sharing a home observe the same engine.
 
+### Saving settings
+
+Standalone switches save immediately, even on pages with a Save action. The engine uses **Run tools** and the parallel limit when it forms the next tool group. It checks **Queued messages** the next time it takes messages from the queue, including messages already waiting. Changes to subagent permissions apply to new delegations.
+
+Create and edit forms show **Unsaved** in the title while changes are pending. Choose Save to submit the form or Apply for plugin settings. Limits, thresholds, PTC routes and the allowed model list also use Save. Leaving a form with `Esc` discards only pending changes.
+
 ### Keyboard shortcuts
 
-The focused control handles local actions first. `Enter` confirms a menu choice or saves an inline field. `Esc` returns to the parent menu or cancels an edit.
+The focused control handles local actions first. `Enter` confirms a menu choice or an inline field. `Esc` returns to the parent menu or cancels an edit.
 
 | Key | Action |
 |---|---|

@@ -1,10 +1,12 @@
 import asyncio
+from collections import Counter
 from contextlib import closing
 
 import pytest
 
 from ouro.bootstrap import build_engine
 from ouro.config.agents import AgentDefinitionsConfigManager, AgentRuntimeConfig
+from ouro.config.tool_execution import ToolExecutionConfigManager
 from ouro.kernel.delegation import SpawnPolicy
 from ouro.kernel.ports.provider import StreamChunk
 from ouro.mcp.models import MCPRemoteTool
@@ -13,6 +15,45 @@ from tests.app.test_engine import call, reply
 from tests.app.test_engine_extensions import session
 from tests.concurrency import wait_until
 from tests.mcp.test_manager import FakeFactory, FakeSession
+
+
+async def test_tool_groups_use_live_mode_and_limit_without_restarting(tmp_path, monkeypatch):
+    config = ToolExecutionConfigManager(tmp_path)
+    provider = Script()
+    (tmp_path / "input.txt").write_text("data")
+    async with build_engine(tmp_path, providers={"default": lambda _: provider}) as engine:
+        runtime = engine.runs.pipeline.tools.runtime
+        invoke = runtime.invoke
+
+        async def read(session, record, *, answer):
+            # A larger group must also be able to run concurrently on the existing executor.
+            if record.batch_id not in barriers:
+                barriers[record.batch_id] = asyncio.Barrier(sizes[len(barriers)])
+            await barriers[record.batch_id].wait()
+            return await invoke(session, record, answer=answer)
+
+        monkeypatch.setattr(runtime, "invoke", read)
+        for mode, limit, sizes in (
+            ("parallel", 2, [2, 1]),
+            ("parallel", 3, [3]),
+            ("sequential", 3, [1, 1, 1]),
+        ):
+            config.update(mode=mode, max_concurrency=limit)
+            barriers = {}
+            calls = [call("Read", {"path": "input.txt"}, i) for i in range(3)]
+            provider.rounds.extend([[*calls, StreamChunk("done")], reply("Done.")])
+            sid = await session(engine, "Read.", workspace=str(tmp_path), approval_mode="auto")
+            async with asyncio.timeout(8):
+                run = await engine.serve_one()
+            assert run.status == "completed", run.error
+            assert len(barriers) == len(sizes)
+            results = [
+                m.content[0]
+                for m in engine.sessions.query.list_messages(sid).messages
+                if m.role == "tool_result"
+            ]
+            assert all(not result["is_error"] for result in results)
+            assert list(Counter(result["batch_id"] for result in results).values()) == sizes
 
 
 async def connect_mcp(engine, tmp_path, source, **options):
@@ -77,11 +118,11 @@ async def test_read_only_restrictions_require_local_mcp_authority(tmp_path, monk
     )
     factory = FakeFactory(server)
     monkeypatch.setattr("ouro.mcp.manager._default_client_factory", lambda: factory)
-    AgentDefinitionsConfigManager(tmp_path).update_runtime(
-        AgentRuntimeConfig(spawn_policy=SpawnPolicy(allow_write=False))
-    )
     provider = Script()
     async with build_engine(tmp_path, providers={"default": lambda _: provider}) as engine:
+        AgentDefinitionsConfigManager(tmp_path).update_runtime(
+            AgentRuntimeConfig(spawn_policy=SpawnPolicy(allow_write=False))
+        )
         server_id = await connect_mcp(
             engine, tmp_path, "direct", tool_effect_overrides={"trusted": "read_only"}
         )

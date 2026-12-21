@@ -81,7 +81,7 @@ async def test_reopen_queue_preserves_receipts_and_batches_by_driver(home):
         for text in ("first", "second"):
             await h.sessions.enqueue(sid, QueuedInput({"text": text}))
     with home(Script(reply())) as h:
-        h.pipeline.consumption_mode = "all_at_once"
+        h.pipeline.consume_all = lambda: True
         h.engine.recover_queue()
         h.engine.recover_queue()
         result = await asyncio.wait_for(h.engine.serve_one(), 3)

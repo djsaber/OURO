@@ -572,7 +572,15 @@ async def test_tool_permission_selection_returns_to_refreshed_tool_menu(
         tool_screen: ToolConfigurationScreen = menu
         tool_screen.refresh_fields("tool-execution-mode")
         await pilot.press("enter")
-        execution_mode = tool_screen.values["tool-execution-mode"]
+
+        def mode_label():
+            return next(
+                row.trailing_badge
+                for row in tool_screen._choices
+                if row.value == "tool-execution-mode"
+            )
+
+        assert mode_label() == "In parallel"
         tool_screen.query_one("#choice-filter", Input).value = "BuiltinTest"
         await pilot.pause()
         await pilot.press("enter")
@@ -601,7 +609,7 @@ async def test_tool_permission_selection_returns_to_refreshed_tool_menu(
         await _wait_for_screen(app, ChoiceScreen, title="TOOL")
 
         assert app.screen is tool_screen
-        assert tool_screen.values["tool-execution-mode"] == execution_mode
+        assert mode_label() == "In parallel"
         assert visible_label(app.screen.query_one("#choice-title", Static)) == "TOOL"
         assert (
             next(
@@ -633,7 +641,7 @@ async def test_tool_permission_selection_returns_to_refreshed_tool_menu(
         await pilot.press("enter")
         await _wait_for_screen(app, ChoiceScreen, title="TOOL")
         assert app.screen is tool_screen
-        assert tool_screen.values["tool-execution-mode"] == execution_mode
+        assert mode_label() == "In parallel"
         assert (
             next(
                 choice
@@ -651,7 +659,7 @@ async def test_tool_permission_selection_returns_to_refreshed_tool_menu(
         await _wait_for_screen(app, ChoiceScreen, title="TOOL APPROVAL • BuiltinTest")
         await pilot.press("escape")
         await _wait_for_screen(app, ChoiceScreen, title="TOOL")
-        assert tool_screen.values["tool-execution-mode"] == execution_mode
+        assert mode_label() == "In parallel"
         tool_screen.query_one("#choice-filter", Input).value = ""
         await pilot.pause()
         tool_screen.refresh_fields("tool-config-save")
@@ -659,8 +667,7 @@ async def test_tool_permission_selection_returns_to_refreshed_tool_menu(
         await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
         await _wait_until(
             lambda: (
-                build_configuration(tmp_path).execution.tool_execution_config().mode
-                == execution_mode
+                build_configuration(tmp_path).execution.tool_execution_config().mode == "parallel"
             ),
             pilot,
             description="combined tool settings saved",

@@ -205,13 +205,14 @@ class OuroEngine:
 
     def capabilities(self) -> dict[str, Any]:
         with closing(self.plugins.host.snapshot()) as capabilities:
+            _, policy = self.agents.config.profiles()
             return {
                 "tools": list(capabilities.tools.values()),
                 "compaction_strategies": [
                     "builtin.llm_summary",
                     *capabilities.compaction_strategies,
                 ],
-                "spawn_policy": self.agents.config.spawn_policy,
+                "spawn_policy": policy,
                 "builtin_packages": [p["name"] for p in self.plugins.installed() if p["builtin"]],
             }
 

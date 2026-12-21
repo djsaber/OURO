@@ -317,4 +317,4 @@ def test_agent_runtime_config_cli_is_typed(tmp_path, capsys) -> None:
     assert policy["allowed_execution_modes"] == ["sync"]
     assert policy["allow_write"] is False
     assert policy["allow_mcp"] is False
-    assert updated["change"]["effective_from"] == "next_runtime"
+    assert updated["change"]["effective_from"] == "next_request"

@@ -16,7 +16,7 @@ Separate conversations help the agents focus. They can still edit the same proje
 
 ## Bound the child's authority and effort
 
-A reviewer may need to inspect a project without changing it. The assignment limits which tools the child can use. Current restrictions can narrow that grant. Adding a more powerful tool under a familiar name cannot silently broaden it.
+A reviewer may need to inspect a project without changing it. OURO applies the user's delegation settings when the parent assigns the work. The reviewer keeps read-only access even if the user allows edits for new assignments. Current tool restrictions can narrow the original grant. Adding a more powerful tool under a familiar name cannot silently broaden it.
 
 The child's consumption counts toward the parent task's budget. Running two investigations at once can spend the allowance faster. Interrupting a child leaves earlier changes in place, so the parent needs to account for those changes before taking over the work.
 

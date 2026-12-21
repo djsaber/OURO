@@ -16,6 +16,7 @@ from ouro.config import (
     RunBudgetConfigManager,
     ToolExecutionConfigManager,
 )
+from ouro.config.agents import ExecutionModeUpdate
 from ouro.config.compaction import CompactionRequestChanges
 from ouro.config.presentation import (
     compaction_view,
@@ -38,7 +39,6 @@ from ouro.config.views import (
     ToolExecutionConfigView,
 )
 from ouro.kernel.context import CompactionPolicy, ContextBudget, compose_system_prompt
-from ouro.kernel.delegation import ExecutionMode
 from ouro.kernel.errors import ConfigError
 from ouro.kernel.permissions import PermissionMode
 from ouro.kernel.reasoning import resolve_reasoning
@@ -239,7 +239,7 @@ class ExecutionSettings:
         *,
         allowed_agent_id_patterns: tuple[str, ...] | None = None,
         allowed_model_patterns: tuple[str, ...] | None = None,
-        allowed_execution_modes: tuple[ExecutionMode, ...] | None = None,
+        allowed_execution_modes: ExecutionModeUpdate | None = None,
         allow_write: bool | None = None,
         allow_mcp: bool | None = None,
     ) -> AgentRuntimeConfigView:
@@ -251,7 +251,7 @@ class ExecutionSettings:
             allow_mcp=allow_mcp,
         )
         return self.agent_runtime_config(
-            change=configuration_change("agents", "runtime_updated", "next_runtime")
+            change=configuration_change("agents", "runtime_updated", "next_request")
         )
 
     def compaction_config(
@@ -290,31 +290,37 @@ class ExecutionSettings:
             change=configuration_change("compaction", "model_updated", "next_request"),
         )
 
-    def save_compaction(self, draft: CompactionConfigInput) -> CompactionConfigView:
-        """Atomically replace the complete compaction policy and model configuration."""
+    def set_auto_compaction(self, enabled: bool) -> None:
+        self.compaction.set_auto_enabled(enabled)
 
-        try:
-            config = CompactionConfig(
+    def save_compaction(self, draft: CompactionConfigInput) -> CompactionConfigView:
+        def change(current: CompactionConfig) -> CompactionConfig:
+            return CompactionConfig(
                 strategy_id=draft.strategy_id,
                 fallback_strategy_id=draft.fallback_strategy_id,
                 policy=CompactionPolicy(
-                    auto_enabled=draft.auto_enabled,
+                    auto_enabled=current.policy.auto_enabled
+                    if draft.auto_enabled is None
+                    else draft.auto_enabled,
                     trigger_ratio=draft.trigger_ratio,
                     target_ratio=draft.target_ratio,
                 ),
-                model=CompactionModelConfig(
-                    provider_id=draft.provider_id,
-                    endpoint_id=draft.endpoint_id,
-                    use_default_model=draft.use_default_model,
-                    temperature=draft.temperature,
-                    max_output_tokens=draft.max_output_tokens,
-                    reasoning=draft.reasoning,
-                ),
+                model=model,
             )
-            self._validate_compaction_model_capabilities(config.model)
+
+        try:
+            model = CompactionModelConfig(
+                provider_id=draft.provider_id,
+                endpoint_id=draft.endpoint_id,
+                use_default_model=draft.use_default_model,
+                temperature=draft.temperature,
+                max_output_tokens=draft.max_output_tokens,
+                reasoning=draft.reasoning,
+            )
+            self._validate_compaction_model_capabilities(model)
+            saved = self.compaction.update(change)
         except ValueError as exc:
             raise ConfigError(f"invalid compaction config: {exc}") from exc
-        saved = self.compaction.save(config)
         return compaction_view(
             saved,
             config_path=self.compaction.file.path,

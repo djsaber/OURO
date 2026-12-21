@@ -55,7 +55,10 @@ class GatedModel:
 async def test_eligible_inputs_reach_their_request_or_run_in_order(
     tmp_path, consumption_mode, delivery, distinct_runs, contexts
 ):
-    QueuedInputConfigManager(tmp_path).update(consumption_mode=consumption_mode)
+    settings = QueuedInputConfigManager(tmp_path)
+    settings.update(
+        consumption_mode="one_by_one" if consumption_mode == "all_at_once" else "all_at_once"
+    )
     model = GatedModel()
     async with build_engine(tmp_path, providers={"default": lambda _: model}) as engine:
         sid = await session(engine, "start")
@@ -64,6 +67,7 @@ async def test_eligible_inputs_reach_their_request_or_run_in_order(
             await model.started.wait()
             for text in ("a", "b"):
                 await engine.sessions.enqueue(sid, QueuedInput({"text": text}, mode=delivery))
+            settings.update(consumption_mode=consumption_mode)
             model.release.set()
             assert (await running).status == "completed"
             for _ in range(distinct_runs - 1):

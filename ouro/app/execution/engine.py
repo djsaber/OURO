@@ -257,7 +257,7 @@ class RunEngine:
                 return await self._drive(attempt, None, recover=True)
             selected = select_input_batch(
                 inputs,
-                all_at_once=self.pipeline.consumption_mode == "all_at_once",
+                all_at_once=self.pipeline.consume_all(),
                 default_driver=driver_id,
             )
             item = selected[0]

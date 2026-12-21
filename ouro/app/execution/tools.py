@@ -40,7 +40,7 @@ class ToolBatchExecutor:
         runtime: ToolRuntimePort,
         history: ToolHistoryPort,
         *,
-        max_concurrency: int | None = None,
+        max_concurrency: int | Callable[[], int] | None = None,
         argument_error: Callable[[ToolDefinition, JsonObject], str | None] = lambda d, args: None,
     ) -> None:
         self.ledger = ledger
@@ -48,10 +48,18 @@ class ToolBatchExecutor:
         self.runtime = runtime
         self.history = history
         self.argument_error = argument_error
-        if max_concurrency is not None and max_concurrency < 1:
+        self._max_concurrency = 64 if max_concurrency is None else max_concurrency
+        self._slots = asyncio.Condition()
+        self._limit = self.concurrency
+        self._running = 0
+
+    @property
+    def concurrency(self) -> int:
+        source = self._max_concurrency
+        limit = source() if callable(source) else source
+        if limit < 1:
             raise ValueError("max_concurrency must be positive")
-        self.concurrency = max_concurrency or 64
-        self.slots = asyncio.Semaphore(self.concurrency)
+        return limit
 
     def committed(
         self, attempt: RunAttempt, submission_id: str, prefix: tuple[ToolCallRecord, ...]
@@ -126,6 +134,14 @@ class ToolBatchExecutor:
                         pending.append(call)
             if updates:
                 self.persist(attempt, tuple(updates))
+        # Keep one shared count across sessions and configuration changes. Reducing
+        # the limit lets existing calls finish before admitting more work.
+        if pending:
+            limit = self.concurrency
+            async with self._slots:
+                if limit > self._limit:
+                    self._slots.notify_all()
+                self._limit = limit
         async with asyncio.TaskGroup() as group:
             for call in pending:
                 definition = attempt.snapshot.tools.get(call.tool_name)
@@ -197,9 +213,16 @@ class ToolBatchExecutor:
     async def _dispatch(
         self, attempt: RunAttempt, call: ToolCallRecord, answer: JsonObject | None
     ) -> None:
-        async with self.slots:
+        async with self._slots:
+            await self._slots.wait_for(lambda: self._running < self._limit)
+            self._running += 1
+        try:
             attempt.check_cancelled()
             await self._invoke(attempt, call, answer)
+        finally:
+            async with self._slots:
+                self._running -= 1
+                self._slots.notify()
 
     async def _invoke(
         self, attempt: RunAttempt, call: ToolCallRecord, answer: JsonObject | None

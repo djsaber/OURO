@@ -193,6 +193,12 @@ class PluginConfigurationScreen(FormScreen[PluginConfigurationResult]):
             save=None,
         )
 
+    def has_unsaved_changes(self) -> bool:
+        return (
+            self._draft.values != self._view.values
+            or self._draft.credential_refs != self._view.credential_refs
+        )
+
     async def _select_choice(self, selected: str) -> None:
         if self._busy:
             return

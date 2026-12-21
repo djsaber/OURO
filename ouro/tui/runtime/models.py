@@ -473,17 +473,17 @@ class TuiToolConfiguration:
 
 @dataclass(frozen=True, slots=True)
 class TuiToolExecutionConfiguration:
-    mode: ToolExecutionMode
-    max_concurrency: int
-    max_output_chars: int
-    ptc_enabled: bool = False
+    mode: ToolExecutionMode | None = None
+    max_concurrency: int | None = None
+    max_output_chars: int | None = None
+    ptc_enabled: bool | None = None
     ptc_tools: dict[str, bool | None] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
 class TuiAgentRuntimeConfiguration:
     allowed_model_patterns: tuple[str, ...] | None = None
-    allowed_execution_modes: tuple[ExecutionMode, ...] | None = None
+    allowed_execution_modes: dict[ExecutionMode, bool] | None = None
     allow_write: bool | None = None
     allow_mcp: bool | None = None
 
@@ -522,13 +522,13 @@ class TuiPluginInstallConfiguration:
 class TuiCompactionConfiguration:
     strategy_id: str
     fallback_strategy_id: str | None
-    auto_enabled: bool
     trigger_ratio: float
     target_ratio: float
     model_key: str | None
     temperature: float | None
     max_output_tokens: int | None
     reasoning: ReasoningRequest | None
+    auto_enabled: bool | None = None
 
 
 @dataclass(frozen=True, slots=True)

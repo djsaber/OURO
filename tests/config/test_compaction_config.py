@@ -12,6 +12,14 @@ from ouro.kernel.errors import ConfigError
 from ouro.kernel.reasoning import ReasoningRequest
 
 
+def test_disabling_compaction_does_not_require_or_replace_a_missing_default_model(tmp_path):
+    manager = CompactionConfigManager(tmp_path)
+    model = {"use_default_model": True}
+    manager.file.write({"compaction": {"model": model}})
+    manager.set_auto_enabled(False)
+    assert manager.file.read()["compaction"] == {"model": model, "policy": {"auto_enabled": False}}
+
+
 def test_compaction_model_config_persists_without_replacing_other_sections(tmp_path) -> None:
     config_dir = tmp_path / "config"
     config_dir.mkdir()

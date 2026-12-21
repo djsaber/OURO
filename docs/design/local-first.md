@@ -20,6 +20,8 @@ A script needs a reliable way to tell whether the review finished or needs appro
 
 A returning window starts with current activity and recent history. Earlier passages remain available without delaying the first useful view. Each window keeps its own navigation and editing state so the user can read a passage in one and draft a reply in another. Once the user submits that reply, every window following the session can see it.
 
+A user editing the limit on parallel tool calls in one window can turn off parallel execution in another. OURO saves that choice immediately so the shared engine can honor it for new work without interrupting calls in progress. The limit remains a draft in the first window. Saving it later leaves parallel execution off.
+
 ## Explain what survives an interruption
 
 Losing the engine is more disruptive than closing a window. Live text can disappear before it becomes part of the record. Saved messages, pending decisions and confirmed tool results give the next engine a basis for continuing eligible work.

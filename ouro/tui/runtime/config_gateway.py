@@ -387,6 +387,9 @@ class ConfigGateway:
     async def compaction_configuration(self) -> views.CompactionConfigView:
         return await to_thread(self._local.execution.compaction_config)
 
+    async def set_auto_compaction(self, enabled: bool) -> None:
+        await self._write(self._local.execution.set_auto_compaction, enabled)
+
     async def queued_input_configuration(self) -> views.QueuedInputConfigView:
         return await to_thread(self._local.execution.queued_input_config)
 

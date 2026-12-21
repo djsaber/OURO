@@ -24,6 +24,7 @@ class AgentWorkflows:
             screen = AgentDispatchPolicyScreen(
                 await config.agent_runtime_configuration(),
                 models=await config.models(),
+                on_update=config.update_agent_runtime,
                 theme=self._ui.theme(),
             )
             draft = await menu.open_child(screen)
@@ -90,7 +91,6 @@ class AgentWorkflows:
             return
         menu.push_page(
             title="SUBAGENTS",
-            description=_agent_catalog_notice(catalog),
             placeholder="Filter subagents…",
             choices=choices,
             on_select=select_definition,
@@ -142,14 +142,6 @@ class AgentWorkflows:
         with self._ui.reporting("Could not delete the subagent"):
             return await self._ui.client.config.delete_agent_definition(agent_id)
         return None
-
-
-def _agent_catalog_notice(catalog: AgentDefinitionCatalogView) -> str:
-    return (
-        "Restart OURO to apply the new subagent settings. Status shows the settings in use."
-        if catalog.policy_restart_required
-        else ""
-    )
 
 
 def _agent_definition_choices(

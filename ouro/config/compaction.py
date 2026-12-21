@@ -96,6 +96,18 @@ class CompactionConfigManager:
         except ValueError as exc:
             raise ConfigError(f"invalid compaction config: {exc}") from exc
 
+    def update(self, change: Callable[[CompactionConfig], CompactionConfig]) -> CompactionConfig:
+        with self.file.edit() as document:
+            current = self._parse(document.get("compaction", {}))
+            return self._store(document, change(current))
+
+    def set_auto_enabled(self, enabled: bool) -> None:
+        # Disabling compaction must still work if its default model is no longer available.
+        with self.file.edit() as document:
+            section = document.setdefault("compaction", {})
+            self._parse(section)
+            section.setdefault("policy", {})["auto_enabled"] = enabled
+
     def save(self, config: CompactionConfig) -> CompactionConfig:
         with self.file.edit() as document:
             return self._store(document, config)
@@ -107,9 +119,7 @@ class CompactionConfigManager:
         return config
 
     def set_model(self, model: CompactionModelConfig) -> CompactionConfig:
-        with self.file.edit() as document:
-            config = self._parse(document.get("compaction", {}))
-            return self._store(document, config.model_copy(update={"model": model}))
+        return self.update(lambda config: config.model_copy(update={"model": model}))
 
     def update_model(
         self,

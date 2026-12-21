@@ -13,7 +13,6 @@ from ouro.config.agents import (
 from ouro.kernel.delegation import (
     AGENT_CONTROL_TOOL_NAMES,
     AgentProfile,
-    SpawnPolicy,
     ToolSelection,
 )
 from ouro.kernel.errors import ConfigError
@@ -55,7 +54,6 @@ class AgentToolOptionView(ApplicationDTO):
 class AgentProfiles:
     def __init__(self, home: Path, capabilities: dict[str, Any]) -> None:
         self.store = AgentDefinitionsConfigManager(home)
-        self.policy = SpawnPolicy(**capabilities["spawn_policy"])
         self.tools = tuple(
             AgentToolOptionView(
                 name=t["name"],
@@ -80,7 +78,7 @@ class AgentProfiles:
             source="builtin" if builtin else "user",
             editable=not builtin,
             enabled=profile.agent_id not in config.disabled_agent_ids,
-            allowed_by_policy=self.policy.allows_agent(profile.agent_id),
+            allowed_by_policy=config.runtime.spawn_policy.allows_agent(profile.agent_id),
             compatibility="unavailable" if missing else "available",
             missing_tool_names=missing,
             system_prompt=profile.system_prompt,
@@ -89,7 +87,6 @@ class AgentProfiles:
     def list(self) -> AgentDefinitionCatalogView:
         config = self.store.snapshot()
         return AgentDefinitionCatalogView(
-            policy_restart_required=self.policy != config.runtime.spawn_policy,
             definitions=tuple(
                 self._view(p, config) for p in (GENERAL_AGENT_DEFINITION, *config.definitions)
             ),

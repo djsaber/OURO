@@ -111,6 +111,7 @@ class ConfigurationWorkflows:
             screen = CompactionConfigurationScreen(
                 current,
                 models=models,
+                on_auto=config.set_auto_compaction,
                 theme=self._ui.theme(),
                 system_default_model=await config.configured_default_model(),
             )
@@ -151,6 +152,7 @@ class ConfigurationWorkflows:
             screen = ToolConfigurationScreen(
                 await config.tool_execution_configuration(),
                 tools=await config.tool_configurations(),
+                on_update=config.update_tool_execution,
                 on_permission=save_permission,
             )
             draft = await menu.open_child(screen)

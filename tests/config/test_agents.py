@@ -131,3 +131,12 @@ def test_partial_runtime_policy_updates_merge_atomically(tmp_path) -> None:
     assert merged.runtime.spawn_policy.allow_write is False
     assert merged.runtime.spawn_policy.allow_mcp is False
     assert merged.runtime.spawn_policy.allowed_model_patterns == ("*",)
+
+
+def test_mode_change_cannot_reenable_a_mode_disabled_by_another_window(tmp_path) -> None:
+    first = AgentDefinitionsConfigManager(tmp_path)
+    second = AgentDefinitionsConfigManager(tmp_path)
+    first.update_runtime_policy(allowed_execution_modes={"async": False})
+    with pytest.raises(ConfigError, match="At least one execution mode"):
+        second.update_runtime_policy(allowed_execution_modes={"sync": False})
+    assert first.snapshot().runtime.spawn_policy.allowed_execution_modes == ("sync",)

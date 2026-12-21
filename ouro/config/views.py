@@ -237,11 +237,11 @@ class CompactionConfigView(ApplicationDTO):
 
 
 class CompactionConfigInput(ApplicationDTO):
-    """Complete Host-neutral replacement for durable compaction options."""
+    """Compaction options. Omit the auto switch with None to keep its saved value."""
 
     strategy_id: str
     fallback_strategy_id: str | None = None
-    auto_enabled: bool = True
+    auto_enabled: bool | None = True
     trigger_ratio: float
     target_ratio: float
     provider_id: str | None = None

@@ -22,7 +22,7 @@ from ouro.config.providers.manager import ProviderConfigManager
 from ouro.config.runtime import RuntimeSettings, RuntimeSettingsResolver
 from ouro.config.views import ConfigurationOverview
 from ouro.kernel.context import compose_system_prompt
-from ouro.kernel.delegation import AGENT_CONTROL_TOOL_NAMES, AgentDefinition
+from ouro.kernel.delegation import AGENT_CONTROL_TOOL_NAMES, AgentDefinition, SpawnPolicy
 from ouro.kernel.permissions import (
     PermissionMode,
     resolve_tool_permission,
@@ -131,17 +131,17 @@ def build_engine(
         stack.push_async_callback(routes.close)
         model_routes = NativeModels(providers or {}, routes.resolve)
         profiles = AgentDefinitionsConfigManager(root)
-        policy_at_start = profiles.snapshot().runtime.spawn_policy
 
-        def agent_definitions() -> Mapping[str, AgentDefinition]:
-            if agents is not None:
-                return agents
+        def agent_profiles() -> tuple[Mapping[str, AgentDefinition], SpawnPolicy]:
             current = profiles.snapshot()
-            return {
+            if agents is not None:
+                return agents, current.runtime.spawn_policy
+            definitions = {
                 d.agent_id: d.snapshot()
                 for d in (GENERAL_AGENT_DEFINITION, *current.definitions)
                 if d.agent_id not in current.disabled_agent_ids
             }
+            return definitions, current.runtime.spawn_policy
 
         events = EventBus()
         scheduler = SessionScheduler()
@@ -166,8 +166,7 @@ def build_engine(
             scheduler,
             events,
             AgentConfiguration(
-                agent_definitions,
-                policy_at_start,
+                agent_profiles,
                 configured_permission,
                 redact_text,
             ),
@@ -189,7 +188,7 @@ def build_engine(
         )
 
         def tools() -> dict[str, ToolDefinition]:
-            controls = builtin_agent_tool_definitions(agent_definitions(), policy_at_start)
+            controls = builtin_agent_tool_definitions(*agent_profiles())
             return runtime.definitions() | controls
 
         def runtimes(catalog: Mapping[str, ToolDefinition]) -> Mapping[str, ToolRuntimePort]:
@@ -239,7 +238,10 @@ def build_engine(
             instructions.render,
         )
         host = ExtensionHost(packages, native)
-        policy = settings.resolver.snapshot()
+
+        def tool_concurrency() -> int:
+            config = settings.resolver.snapshot().tool_execution
+            return config.max_concurrency if config.mode == "parallel" else 1
 
         def program_directory() -> ProgramDirectory | None:
             ptc = settings.resolver.snapshot().tool_execution.ptc
@@ -289,17 +291,12 @@ def build_engine(
             available=delegation.available,
             workspace_skills=skills,
         )
-        concurrency = (
-            policy.tool_execution.max_concurrency
-            if policy.tool_execution.mode != "sequential"
-            else 1
-        )
         executor = ToolBatchExecutor(
             store.ledger,
             store.query,
             runtime,
             store.tool_history,
-            max_concurrency=concurrency,
+            max_concurrency=tool_concurrency,
             argument_error=tool_argument_error,
         )
         files = InputFiles(store.resources, lambda path: path.open("rb"))
@@ -310,7 +307,7 @@ def build_engine(
             context,
             executor,
             files,
-            policy.queued_inputs.consumption_mode,
+            lambda: settings.resolver.snapshot().queued_inputs.consumption_mode == "all_at_once",
             Programs(
                 lambda: MontyRuntime(
                     max_output_chars=settings.resolver.snapshot().tool_execution.max_output_chars

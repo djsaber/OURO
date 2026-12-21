@@ -68,8 +68,7 @@ def remaining_budget(usage: UsageLedgerPort, root: RunRecord) -> RunBudget | Non
 
 @dataclass(frozen=True, slots=True)
 class AgentConfiguration:
-    definitions: Callable[[], Mapping[str, AgentDefinition]]
-    spawn_policy: SpawnPolicy
+    profiles: Callable[[], tuple[Mapping[str, AgentDefinition], SpawnPolicy]]
     permission: Callable[[SessionSnapshot, ToolDefinition], PermissionMode]
     redact_error: Callable[[str], str]
 
@@ -238,7 +237,6 @@ class Agents:
         args: JsonObject,
         catalog: Mapping[str, ToolDefinition],
     ) -> DelegationRecord:
-        policy = self.config.spawn_policy
         allowed_fields = {"agent_id", "task", "execution_mode", "resource_refs", "description"}
         if origin.batch_id is None:
             allowed_fields.add("nickname")
@@ -247,8 +245,7 @@ class Agents:
         agent_id, task = args.get("agent_id"), args.get("task")
         if not isinstance(agent_id, str) or not isinstance(task, str) or not task.strip():
             raise ValueError("a known agent and a task are required")
-        mode = args.get("execution_mode", policy.default_execution_mode)
-        if mode not in ("sync", "async"):
+        if "execution_mode" in args and args["execution_mode"] not in ("sync", "async"):
             raise ValueError("execution_mode must be sync or async")
         run_id = origin.run_id
         if session.meta.kind != "primary":
@@ -263,13 +260,15 @@ class Agents:
                 or prior.authority.constraints.get("description") != args.get("description")
                 or prior.authority.constraints.get("nickname") != args.get("nickname")
                 or prior.definition["agent_id"] != agent_id
-                or prior.execution_mode != mode
+                or prior.execution_mode != args.get("execution_mode", prior.execution_mode)
                 or prior.authority.constraints.get("resource_refs", [])
                 != args.get("resource_refs", [])
             ):
                 raise ConflictError("delegation arguments changed")
             return self.prepare_child(prior) if prior.status == "requested" else prior
-        definition = self.config.definitions().get(agent_id)
+        definitions, policy = self.config.profiles()
+        mode = args.get("execution_mode", policy.default_execution_mode)
+        definition = definitions.get(agent_id)
         if definition is None:
             raise ValueError("a known agent and a task are required")
         route = definition.get("model") or session.meta.model_route or "default"

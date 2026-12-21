@@ -111,11 +111,15 @@ class TaskConfigurationScreen(FormScreen[TaskConfiguration]):
             else ReasoningRequest()
         )
 
+        self._initial_reasoning = self._reasoning
         super().__init__(
             title="EDIT TASK" if config else "CREATE TASK",
             values=values,
             save=SaveAction(error_detail=True),
         )
+
+    def has_unsaved_changes(self) -> bool:
+        return super().has_unsaved_changes() or self._reasoning != self._initial_reasoning
 
     def error_message(self, error: Exception) -> str:
         if isinstance(error, ValidationError):

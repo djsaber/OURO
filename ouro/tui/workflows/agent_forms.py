@@ -1,4 +1,4 @@
-from collections.abc import Iterable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import replace
 from typing import Literal, cast
 
@@ -9,7 +9,7 @@ from ouro.config.agent_profiles import (
 )
 from ouro.config.models import AvailableModel
 from ouro.config.views import AgentRuntimeConfigView, MCPServerConfigView, MCPTransportInput
-from ouro.kernel.delegation import AgentProfileContent, ExecutionMode, ToolSelection
+from ouro.kernel.delegation import AgentProfileContent, ToolSelection
 from ouro.kernel.permissions import PermissionMode
 from ouro.kernel.session import DEFAULT_MODEL
 from ouro.kernel.tool import ToolEffect
@@ -42,18 +42,15 @@ class AgentDispatchPolicyScreen(FormScreen[TuiAgentRuntimeConfiguration]):
         config: AgentRuntimeConfigView,
         *,
         models: tuple[AvailableModel, ...],
+        on_update: Callable[[TuiAgentRuntimeConfiguration], Awaitable[AgentRuntimeConfigView]],
         theme: TuiTheme = DEFAULT_TUI_THEME,
     ) -> None:
         self._initial_tui_theme = theme
+        self._save_settings = on_update
         policy = config.spawn_policy
         self._models = models
         self._allowed_model_keys = {model.key for model in models if policy.allows_model(model.key)}
         self._initial_allowed_model_keys = frozenset(self._allowed_model_keys)
-        self._initial_modes = tuple(
-            mode for mode in ("sync", "async") if mode in policy.allowed_execution_modes
-        )
-        self._initial_allow_write = policy.allow_write
-        self._initial_allow_mcp = policy.allow_mcp
         toggles: dict[str, bool] = {
             "agent-policy-sync": "sync" in policy.allowed_execution_modes,
             "agent-policy-async": "async" in policy.allowed_execution_modes,
@@ -64,8 +61,11 @@ class AgentDispatchPolicyScreen(FormScreen[TuiAgentRuntimeConfiguration]):
         super().__init__(
             title="SUBAGENT PERMISSIONS",
             toggles=toggles,
-            save=SaveAction("agent-policy-save", hint="Applies after restart"),
+            save=SaveAction("agent-policy-save", hint="Allowed models"),
         )
+
+    def has_unsaved_changes(self) -> bool:
+        return self._allowed_model_keys != self._initial_allowed_model_keys
 
     async def activate(self, key: str) -> None:
         async def toggle(model_key: str) -> tuple[Choice, ...] | None:
@@ -82,35 +82,13 @@ class AgentDispatchPolicyScreen(FormScreen[TuiAgentRuntimeConfiguration]):
         )
 
     def draft(self) -> TuiAgentRuntimeConfiguration:
-        models_changed = self._allowed_model_keys != self._initial_allowed_model_keys
+        models_changed = self.has_unsaved_changes()
         if models_changed and not self._allowed_model_keys:
             raise ValueError("At least one allowed model is required")
-        execution_modes = tuple(
-            mode
-            for mode, field in (("sync", "agent-policy-sync"), ("async", "agent-policy-async"))
-            if self.toggles[field]
-        )
-        if not execution_modes:
-            raise ValueError("At least one execution mode is required")
         return TuiAgentRuntimeConfiguration(
-            allowed_model_patterns=(
-                tuple(sorted(self._allowed_model_keys)) if models_changed else None
-            ),
-            allowed_execution_modes=(
-                cast(tuple[ExecutionMode, ...], execution_modes)
-                if execution_modes != self._initial_modes
-                else None
-            ),
-            allow_write=(
-                self.toggles["agent-policy-write"]
-                if self.toggles["agent-policy-write"] != self._initial_allow_write
-                else None
-            ),
-            allow_mcp=(
-                self.toggles["agent-policy-mcp"]
-                if self.toggles["agent-policy-mcp"] != self._initial_allow_mcp
-                else None
-            ),
+            allowed_model_patterns=tuple(sorted(self._allowed_model_keys))
+            if models_changed
+            else None
         )
 
     def _model_choices(self) -> tuple[Choice, ...]:
@@ -132,8 +110,24 @@ class AgentDispatchPolicyScreen(FormScreen[TuiAgentRuntimeConfiguration]):
             trailing=f"{len(self._allowed_model_keys)} of {len(self._models)}",
             group="ALLOWED",
         )
-        yield FieldSpec("agent-policy-sync", "Wait for results", "EXECUTION", "toggle")
-        yield FieldSpec("agent-policy-async", "Run in background", "EXECUTION", "toggle")
+        yield FieldSpec(
+            "agent-policy-sync",
+            "Wait for results",
+            "EXECUTION",
+            "toggle",
+            on_toggle=lambda enabled: self._save_settings(
+                TuiAgentRuntimeConfiguration(allowed_execution_modes={"sync": enabled})
+            ),
+        )
+        yield FieldSpec(
+            "agent-policy-async",
+            "Run in background",
+            "EXECUTION",
+            "toggle",
+            on_toggle=lambda enabled: self._save_settings(
+                TuiAgentRuntimeConfiguration(allowed_execution_modes={"async": enabled})
+            ),
+        )
         yield Choice(
             "agent-policy-depth", "Nesting limit", trailing="1", group="EXECUTION", disabled=True
         )
@@ -144,8 +138,24 @@ class AgentDispatchPolicyScreen(FormScreen[TuiAgentRuntimeConfiguration]):
             group="EXECUTION",
             disabled=True,
         )
-        yield FieldSpec("agent-policy-write", "Write tools", "CAPABILITIES", "toggle")
-        yield FieldSpec("agent-policy-mcp", "MCP tools", "CAPABILITIES", "toggle")
+        yield FieldSpec(
+            "agent-policy-write",
+            "Write tools",
+            "CAPABILITIES",
+            "toggle",
+            on_toggle=lambda enabled: self._save_settings(
+                TuiAgentRuntimeConfiguration(allow_write=enabled)
+            ),
+        )
+        yield FieldSpec(
+            "agent-policy-mcp",
+            "MCP tools",
+            "CAPABILITIES",
+            "toggle",
+            on_toggle=lambda enabled: self._save_settings(
+                TuiAgentRuntimeConfiguration(allow_mcp=enabled)
+            ),
+        )
 
 
 class AgentDefinitionConfigurationScreen(FormScreen[AgentProfileContent]):
@@ -184,12 +194,19 @@ class AgentDefinitionConfigurationScreen(FormScreen[AgentProfileContent]):
         selection = existing.tool_selection if existing is not None else ToolSelection()
 
         self._selected_tools = set(selection.names)
+        self._initial_tools = frozenset(self._selected_tools)
         values["agent-definition-tool-mode"] = selection.mode
         super().__init__(
             title="EDIT SUBAGENT" if existing else "CREATE SUBAGENT",
             placeholder="Filter subagent settings or tools…",
             values=values,
             save=SaveAction("agent-definition-save"),
+        )
+
+    def has_unsaved_changes(self) -> bool:
+        return super().has_unsaved_changes() or (
+            self.values["agent-definition-tool-mode"] == "selected"
+            and self._selected_tools != self._initial_tools
         )
 
     async def activate(self, key: str) -> None:

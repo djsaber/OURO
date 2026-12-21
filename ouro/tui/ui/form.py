@@ -2,11 +2,14 @@
 
 import json
 import math
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any, Literal, cast
 
-from ouro.tui.terminal.theme import theme_for
+from textual import events, on
+from textual.widgets import OptionList, Static
+
+from ouro.tui.terminal.theme import label_text, theme_for
 from ouro.tui.ui.editors import EditableChoiceScreen
 from ouro.tui.ui.menu_parts import Choice
 
@@ -30,6 +33,7 @@ class FieldSpec:
     badge: str = ""
     badges: tuple[str, str] | None = None
     number: Literal["integer", "float"] | None = None
+    on_toggle: Callable[[bool], Awaitable[object]] | None = None
 
     def row(self, form: FormScreen[Any]) -> Choice:
         value = form.values.get(self.key, "")
@@ -74,7 +78,7 @@ _SAVE = SaveAction()
 
 
 class FormScreen[DraftT = object](EditableChoiceScreen[DraftT]):
-    """Keep edits local until Save. Escape cancels the active edit before closing the draft."""
+    """Stage form edits until Save, except for settings with their own write operation."""
 
     def __init__(
         self,
@@ -90,6 +94,9 @@ class FormScreen[DraftT = object](EditableChoiceScreen[DraftT]):
     ) -> None:
         self.values = dict(values or {})
         self.toggles = dict(toggles or {})
+        self._saved_values = self.values.copy()
+        self._saved_toggles = self.toggles.copy()
+        self._unsaved = False
         self._specs = fields
         self._save = save
         self._strip = strip
@@ -101,6 +108,44 @@ class FormScreen[DraftT = object](EditableChoiceScreen[DraftT]):
             on_save=self._save_field,
             interaction_hint=interaction_hint,
         )
+
+    def has_unsaved_changes(self) -> bool:
+        return self._save is not None and (
+            any(value != self._saved_values.get(key, "") for key, value in self.values.items())
+            or any(
+                value != self._saved_toggles.get(key, False) for key, value in self.toggles.items()
+            )
+        )
+
+    def _update_title(self) -> None:
+        unsaved = self.has_unsaved_changes() or (
+            self._editing_value is not None and self.editor.text != self._original
+        )
+        if unsaved != self._unsaved:
+            self._unsaved = unsaved
+            self._render_form_title()
+
+    def _render_form_title(self) -> None:
+        widget = self.query_one("#choice-title", Static)
+        theme = theme_for(self)
+        title = label_text(self.page_title, theme=theme)
+        if self._unsaved:
+            marker = label_text(f"{theme.inline_separator}Unsaved", theme=theme)
+            title.truncate(max(0, widget.size.width - marker.cell_len), overflow="ellipsis")
+            title.append(marker)
+        widget.update(title)
+
+    def on_resize(self, event: events.Resize) -> None:
+        if self._unsaved:
+            self.call_after_refresh(self._render_form_title)
+
+    def _render_hint(self) -> None:
+        self._update_title()
+        super()._render_hint()
+
+    def _reset_edit_cursor(self) -> None:
+        super()._reset_edit_cursor()
+        self._update_title()
 
     def fields(self) -> Iterable[FieldSpec | Choice]:
         return self._specs
@@ -137,6 +182,8 @@ class FormScreen[DraftT = object](EditableChoiceScreen[DraftT]):
     def draft(self) -> DraftT:
         result: dict[str, object] = {}
         for key, field in self._fields.items():
+            if field.on_toggle is not None:
+                continue
             value = self.values.get(key, "")
             if field.kind == "toggle":
                 result[key] = self.toggles.get(key, False)
@@ -156,6 +203,16 @@ class FormScreen[DraftT = object](EditableChoiceScreen[DraftT]):
     async def activate(self, key: str) -> None:
         """Handle a custom action or a selection with its own picker."""
 
+    @on(OptionList.OptionSelected)
+    async def _autosave_choice(self, event: OptionList.OptionSelected) -> None:
+        # Serialize local writes on the screen's message queue. The default
+        # selection worker is cancelled when another row is selected.
+        spec = self._fields.get(event.option.id or "")
+        if spec is not None and spec.on_toggle is not None and self._editing_value is None:
+            event.stop()
+            event.prevent_default()
+            await self._select_choice(spec.key)
+
     async def _select_choice(self, selected: str) -> None:
         if self._editing_value is not None:
             await super()._select_choice(selected)
@@ -172,7 +229,20 @@ class FormScreen[DraftT = object](EditableChoiceScreen[DraftT]):
         if spec is None or spec.kind == "select" and not spec.options:
             await self.activate(selected)
         elif spec.kind == "toggle":
-            self.toggles[selected] = not self.toggles.get(selected, False)
+            enabled = not self.toggles.get(selected, False)
+            if spec.on_toggle is not None:
+                try:
+                    await spec.on_toggle(enabled)
+                except Exception as exc:
+                    self.notify(
+                        str(exc),
+                        title=f"Could not save {spec.label}",
+                        severity="error",
+                        markup=False,
+                    )
+                    return
+                self._saved_toggles[selected] = enabled
+            self.toggles[selected] = enabled
         elif spec.kind == "select":
             current = self.values.get(selected)
             options = spec.options

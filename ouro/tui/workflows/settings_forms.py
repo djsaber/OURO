@@ -1,12 +1,10 @@
 from collections.abc import Awaitable, Callable, Iterable
-from typing import cast
 
 from ouro.config.models import AvailableModel
 from ouro.config.views import CompactionConfigView, ToolExecutionConfigView
 from ouro.kernel.permissions import PermissionMode
 from ouro.kernel.reasoning import ReasoningRequest
 from ouro.kernel.session import DEFAULT_MODEL
-from ouro.kernel.tool import ToolExecutionMode
 from ouro.tui.runtime.models import (
     TuiCompactionConfiguration,
     TuiToolConfiguration,
@@ -34,10 +32,12 @@ class CompactionConfigurationScreen(FormScreen[TuiCompactionConfiguration]):
         config: CompactionConfigView,
         *,
         models: tuple[AvailableModel, ...],
+        on_auto: Callable[[bool], Awaitable[None]],
         theme: TuiTheme = DEFAULT_TUI_THEME,
         system_default_model: AvailableModel | None = None,
     ) -> None:
         self._initial_tui_theme = theme
+        self._on_auto = on_auto
         self._system_default_model = system_default_model
         policy = config.policy
         configured_model = (
@@ -119,7 +119,6 @@ class CompactionConfigurationScreen(FormScreen[TuiCompactionConfiguration]):
         return TuiCompactionConfiguration(
             strategy_id=strategy,
             fallback_strategy_id=None if fallback == _NO_FALLBACK else fallback,
-            auto_enabled=self.toggles["compaction-auto"],
             trigger_ratio=trigger,
             target_ratio=target,
             model_key=None if model == _RUNTIME_MODEL else model,
@@ -142,7 +141,13 @@ class CompactionConfigurationScreen(FormScreen[TuiCompactionConfiguration]):
                 v[key], v[key]
             )
             yield Choice(key, label, group="STRATEGY", trailing=method, disabled=True)
-        yield FieldSpec("compaction-auto", "Automatic compaction", "STRATEGY", "toggle")
+        yield FieldSpec(
+            "compaction-auto",
+            "Automatic compaction",
+            "STRATEGY",
+            "toggle",
+            on_toggle=self._on_auto,
+        )
         yield FieldSpec(
             "compaction-trigger",
             "Start at usage (0–1)",
@@ -246,18 +251,18 @@ _TOOL_SOURCE_ORDER = {"Unavailable": 0, "Built-in": 1, "MCP": 2, "Plugin": 3}
 class ToolConfigurationScreen(FormScreen[TuiToolExecutionConfiguration]):
     """Manage tool execution and permissions in one grouped menu."""
 
-    _MODES = ("sequential", "parallel")
-
     def __init__(
         self,
         config: ToolExecutionConfigView,
         *,
         tools: tuple[TuiToolConfiguration, ...],
+        on_update: Callable[[TuiToolExecutionConfiguration], Awaitable[ToolExecutionConfigView]],
         on_permission: Callable[
             [str, PermissionMode | None], Awaitable[tuple[TuiToolConfiguration, ...] | None]
         ],
     ) -> None:
         self._tools = {tool.name: tool for tool in tools}
+        self._save_settings = on_update
         self._on_permission = on_permission
         self._routes = {t.identity or t.name: t for t in tools if t.available}
         self._initial_routes = {
@@ -271,7 +276,6 @@ class ToolConfigurationScreen(FormScreen[TuiToolExecutionConfiguration]):
             for key in sorted(self._routes.keys() | config.ptc.tools.keys())
         }
         values = {
-            "tool-execution-mode": config.mode,
             "tool-max-concurrency": str(config.max_concurrency),
             "tool-max-output": str(config.max_output_chars),
             **{f"ptc:{key}": value for key, value in self._initial_routes.items()},
@@ -279,7 +283,10 @@ class ToolConfigurationScreen(FormScreen[TuiToolExecutionConfiguration]):
 
         super().__init__(
             title="TOOL",
-            toggles={"ptc-enabled": config.ptc.enabled},
+            toggles={
+                "tool-execution-mode": config.mode == "parallel",
+                "ptc-enabled": config.ptc.enabled,
+            },
             placeholder="Filter tools…",
             values=values,
             save=SaveAction("tool-config-save"),
@@ -336,12 +343,10 @@ class ToolConfigurationScreen(FormScreen[TuiToolExecutionConfiguration]):
 
     def draft(self) -> TuiToolExecutionConfiguration:
         return TuiToolExecutionConfiguration(
-            mode=cast(ToolExecutionMode, self.values["tool-execution-mode"]),
             max_concurrency=positive_int(
                 self.values["tool-max-concurrency"], "Parallel tool limit"
             ),
             max_output_chars=positive_int(self.values["tool-max-output"], "Max output characters"),
-            ptc_enabled=self.toggles["ptc-enabled"],
             ptc_tools={
                 key: {"inherit": None, "ptc": True, "native": False}[route]
                 for key, old in self._initial_routes.items()
@@ -350,14 +355,15 @@ class ToolConfigurationScreen(FormScreen[TuiToolExecutionConfiguration]):
         )
 
     def fields(self) -> Iterable[FieldSpec | Choice]:
-        sequential = self.values["tool-execution-mode"] == "sequential"
         yield FieldSpec(
             "tool-execution-mode",
             "Run tools",
             "EXECUTION",
-            "select",
-            options=self._MODES,
-            trailing="One at a time" if sequential else "In parallel",
+            "toggle",
+            badges=("One at a time", "In parallel"),
+            on_toggle=lambda parallel: self._save_settings(
+                TuiToolExecutionConfiguration(mode="parallel" if parallel else "sequential")
+            ),
         )
         for key, label in (
             ("tool-max-concurrency", "Parallel tool limit"),
@@ -366,7 +372,15 @@ class ToolConfigurationScreen(FormScreen[TuiToolExecutionConfiguration]):
             yield FieldSpec(
                 key, label, "EXECUTION", empty="Required", placeholder="Enter a positive integer"
             )
-        yield FieldSpec("ptc-enabled", "Programmatic tool calling", "EXECUTION", "toggle")
+        yield FieldSpec(
+            "ptc-enabled",
+            "Programmatic tool calling",
+            "EXECUTION",
+            "toggle",
+            on_toggle=lambda enabled: self._save_settings(
+                TuiToolExecutionConfiguration(ptc_enabled=enabled)
+            ),
+        )
         yield from _tool_choices(tuple(self._tools.values()))
         if self.toggles["ptc-enabled"]:
             for key in self._initial_routes:

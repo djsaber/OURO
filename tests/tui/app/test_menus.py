@@ -689,7 +689,12 @@ async def test_tool_execution_uses_shared_grouped_inline_menu(
             await app.client.config.set_tool_permission(name, mode)
             return await app.client.config.tool_configurations()
 
-        screen = ToolConfigurationScreen(current, tools=(), on_permission=save_permission)
+        screen = ToolConfigurationScreen(
+            current,
+            tools=(),
+            on_permission=save_permission,
+            on_update=app.client.config.update_tool_execution,
+        )
         app.push_screen(screen, callback=results.append)
         await pilot.pause()
 
@@ -714,14 +719,15 @@ async def test_tool_execution_uses_shared_grouped_inline_menu(
         screen.refresh_fields("tool-execution-mode")
         await pilot.press("enter")
         await pilot.pause()
-        assert screen.values["tool-execution-mode"] != current.mode
+        assert screen.toggles["tool-execution-mode"] == (current.mode == "sequential")
 
         screen.refresh_fields("tool-config-save")
         await pilot.press("enter")
         await pilot.pause()
         assert len(results) == 1
         assert isinstance(results[0], TuiToolExecutionConfiguration)
-        assert results[0].mode != current.mode
+        assert results[0].mode is None
+        assert (await app.client.config.tool_execution_configuration()).mode != current.mode
         assert results[0].max_concurrency == current.max_concurrency
 
 
@@ -754,6 +760,7 @@ async def test_compaction_uses_shared_grouped_inline_menu_and_returns_typed_draf
         screen = CompactionConfigurationScreen(
             await app.client.config.compaction_configuration(),
             models=models,
+            on_auto=app.client.config.set_auto_compaction,
         )
         app.push_screen(screen, callback=results.append)
         await pilot.pause()
@@ -848,7 +855,9 @@ async def test_ptc_form_edits_stable_identity_and_restores_inheritance(window_cl
 
         for iteration in range(2):
             current = await config.tool_execution_configuration()
-            screen = ToolConfigurationScreen(current, tools=tools, on_permission=unused)
+            screen = ToolConfigurationScreen(
+                current, tools=tools, on_permission=unused, on_update=config.update_tool_execution
+            )
             app.push_screen(screen)
             await pilot.pause()
             if not iteration:

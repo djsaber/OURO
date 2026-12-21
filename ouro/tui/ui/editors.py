@@ -50,15 +50,15 @@ class EditableChoiceScreen[ScreenResultT = str](ChoiceScreen[ScreenResultT]):
         ("↑/↓ move", "←/→ group", "Enter edit", "Esc back")
     )
     EDIT_HINT = DEFAULT_TUI_THEME.inline_separator.join(
-        ("Type edit", "←/→ cursor", "Enter save", "Esc cancel")
+        ("Type edit", "←/→ cursor", "Enter confirm", "Esc cancel")
     )
 
     CREDENTIAL_EDIT_HINT = DEFAULT_TUI_THEME.inline_separator.join(
-        ("←/→ cursor", "Tab type", "Enter save", "Esc cancel")
+        ("←/→ cursor", "Tab type", "Enter confirm", "Esc cancel")
     )
 
     MULTILINE_EDIT_HINT = DEFAULT_TUI_THEME.inline_separator.join(
-        ("Type edit", "↑/↓/←/→ cursor", "Enter save", "Ctrl+Enter new line", "Esc cancel")
+        ("Type edit", "↑/↓/←/→ cursor", "Enter confirm", "Ctrl+Enter new line", "Esc cancel")
     )
 
     BINDINGS = [

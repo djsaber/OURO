@@ -30,9 +30,12 @@ GENERAL_AGENT_DEFINITION = AgentProfile(
 MAX_USER_AGENT_DEFINITIONS = 32
 RESERVED_AGENT_IDS = frozenset({"general"})
 
+# A tuple replaces the policy. A mapping changes only the named modes.
+type ExecutionModeUpdate = tuple[ExecutionMode, ...] | Mapping[ExecutionMode, bool]
+
 
 class AgentRuntimeConfig(OuroModel):
-    """Process-start policy for subagent dispatch."""
+    """Policy for new subagent delegations."""
 
     spawn_policy: SpawnPolicy = Field(default_factory=SpawnPolicy)
 
@@ -175,11 +178,19 @@ class AgentDefinitionsConfigManager:
         *,
         allowed_agent_id_patterns: tuple[str, ...] | None = None,
         allowed_model_patterns: tuple[str, ...] | None = None,
-        allowed_execution_modes: tuple[ExecutionMode, ...] | None = None,
+        allowed_execution_modes: ExecutionModeUpdate | None = None,
         allow_write: bool | None = None,
         allow_mcp: bool | None = None,
     ) -> AgentDefinitionsConfig:
         current = self.snapshot()
+        if isinstance(allowed_execution_modes, Mapping):
+            modes: tuple[ExecutionMode, ...] = ("sync", "async")
+            allowed = current.runtime.spawn_policy.allowed_execution_modes
+            allowed_execution_modes = tuple(
+                mode for mode in modes if allowed_execution_modes.get(mode, mode in allowed)
+            )
+            if not allowed_execution_modes:
+                raise ConfigError("At least one execution mode is required")
         policy_updates = {
             name: value
             for name, value in (
@@ -228,6 +239,7 @@ __all__ = [
     "AgentDefinitionsConfig",
     "AgentDefinitionsConfigManager",
     "AgentRuntimeConfig",
+    "ExecutionModeUpdate",
     "MAX_USER_AGENT_DEFINITIONS",
     "RESERVED_AGENT_IDS",
 ]

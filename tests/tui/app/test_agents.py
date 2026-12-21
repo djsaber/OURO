@@ -23,17 +23,64 @@ from ouro.tui.workflows.settings_forms import CompactionConfigurationScreen
 from ouro.tui.workspace.conversation.history import ConversationHistory
 from ouro.tui.workspace.conversation.transcript import project_transcript_entries
 from ouro.tui.workspace.conversation.view import ConversationView
-from tests.tui.helpers import current_menu, run_ready_app, wait_for_menu_action
+from tests.tui.helpers import current_menu, run_ready_app, screen_text, wait_for_menu_action
 from tests.tui.helpers import wait_for_screen as _wait_for_screen
 
 
-def test_permission_change_preserves_policy_when_no_models_are_available():
+async def test_permission_change_preserves_policy_when_no_models_are_available():
     config = AgentRuntimeConfigView(
         config_path="agents.json", spawn_policy=SpawnPolicy(allowed_model_patterns=("team/*",))
     )
-    screen = AgentDispatchPolicyScreen(config, models=())
-    screen.toggles["agent-policy-mcp"] = False
-    assert screen.draft() == TuiAgentRuntimeConfiguration(allow_mcp=False)
+    updates = []
+
+    async def update(change):
+        updates.append(change)
+
+    screen = AgentDispatchPolicyScreen(config, models=(), on_update=update)
+    app = App()
+    async with app.run_test() as pilot:
+        await app.push_screen(screen)
+        screen.refresh_fields("agent-policy-mcp")
+        await pilot.press("enter")
+        await wait_for_menu_action(pilot, screen)
+        assert updates == [TuiAgentRuntimeConfiguration(allow_mcp=False)]
+        assert screen.draft() == TuiAgentRuntimeConfiguration()
+
+
+async def test_agent_switches_update_running_engine_without_committing_models(
+    window_client, tmp_path
+):
+    app = OuroTuiApp(client=await window_client(tmp_path, configured=True))
+    async with run_ready_app(app, notifications=True) as pilot:
+        config = app.client.config
+        models = await config.models()
+        screen = AgentDispatchPolicyScreen(
+            await config.agent_runtime_configuration(),
+            models=models,
+            on_update=config.update_agent_runtime,
+        )
+        await app.push_screen(screen)
+        await pilot.press("enter")
+        await _wait_for_screen(app, ChoiceScreen, title="ALLOWED SUBAGENT MODELS")
+        await pilot.press("enter", "escape")
+        await _wait_for_screen(app, AgentDispatchPolicyScreen, title="SUBAGENT PERMISSIONS")
+        assert "Unsaved" in screen_text(app)
+        for key in ("async", "sync", "mcp", "write"):
+            screen.refresh_fields(f"agent-policy-{key}")
+            await pilot.press("enter")
+        # Disabling the last execution mode must leave it enabled.
+        assert screen.toggles["agent-policy-sync"]
+        assert not screen.toggles["agent-policy-async"]
+        assert "Unsaved" in screen_text(app)
+        await pilot.press("escape")
+        capabilities = await app.client.sessions.capabilities()
+        policy = capabilities["spawn_policy"]
+        assert policy["allowed_execution_modes"] == ["sync"]
+        assert policy["allow_mcp"] is False and policy["allow_write"] is False
+        assert policy["allowed_model_patterns"] == ["*"]
+        spawn = next(tool for tool in capabilities["tools"] if tool["name"] == "SpawnAgent")
+        mode = spawn["parameters_schema"]["properties"]["execution_mode"]
+        assert mode["enum"] == ["sync"] and mode["default"] == "sync"
 
 
 @pytest.mark.asyncio
@@ -195,6 +242,7 @@ async def test_subagent_policy_uses_shared_grouped_inline_menu(
         screen = AgentDispatchPolicyScreen(
             current,
             models=models,
+            on_update=app.client.config.update_agent_runtime,
         )
         app.push_screen(screen, callback=results.append)
         await pilot.pause()
@@ -236,7 +284,8 @@ async def test_subagent_policy_uses_shared_grouped_inline_menu(
         assert isinstance(results[0], TuiAgentRuntimeConfiguration)
         assert results[0].allowed_model_patterns is None
         assert results[0].allowed_execution_modes is None
-        assert results[0].allow_write is False
+        assert results[0].allow_write is None
+        assert not (await app.client.config.agent_runtime_configuration()).spawn_policy.allow_write
         assert results[0].allow_mcp is None
 
 
