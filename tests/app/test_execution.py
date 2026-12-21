@@ -304,6 +304,13 @@ async def test_long_tool_run_compacts_between_decisions_and_preserves_history(ho
         assert ended.status == "completed", ended.error
         assert len(script.requests) == 5 and len(h.runtime.invocations) == 4
         [compaction] = h.store.query.list_compactions(sid)
+        # Check both the first request after compaction and subsequent history reloads.
+        for request in script.requests[2:]:
+            summary = request.frames[0].messages[0]
+            assert summary.role == "harness"
+            assert summary.kind == "summary"
+            assert summary.meta["semantic_tag"] == "conversation-summary"
+            assert summary.content == compaction.summary
         before = h.store.query.list_messages(sid).messages
         assert compaction.through_message_id in {m.message_id for m in before}
         assert sum(m.role == "tool_result" for m in before) == 4 and before[-1].text == "Finished."

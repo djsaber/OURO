@@ -24,7 +24,7 @@ from ouro.kernel.submission import Submission
 from ouro.kernel.tool import ToolDefinition
 from ouro.kernel.values import JsonObject, new_id
 
-from .history import RunHistory
+from .history import RunHistory, compaction_message
 from .inspection import inspect_request, record_input
 from .media import MediaProjection
 from .programmatic import ProgramDirectory
@@ -268,7 +268,7 @@ class ContextBuilder:
                     strategy_id=strategy,
                     covered_message_count=eligible[-1].messages[-1].seq,
                 )
-                summary = context_frames((MessageRecord("system", record.summary, kind="summary"),))
+                summary = context_frames((compaction_message(record.summary),))
                 prepared = replace(
                     prepared,
                     frames=summary + frames[len(eligible) :],

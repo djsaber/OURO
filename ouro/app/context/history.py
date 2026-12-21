@@ -6,6 +6,12 @@ from ouro.kernel.ports.storage import ContextQueryPort
 from ouro.kernel.session import SessionSnapshot
 
 
+def compaction_message(summary: str) -> MessageRecord:
+    return MessageRecord(
+        "harness", summary, kind="summary", meta={"semantic_tag": "conversation-summary"}
+    )
+
+
 @dataclass(frozen=True)
 class HistoryPrefix:
     """Closed frames in provider order, including any leading summary."""
@@ -49,7 +55,7 @@ class RunHistory:
         if compaction_id and not cursor:
             cursor, summary = query.compaction_boundary(sid, compaction_id)
             if not self.messages:
-                added.append(MessageRecord("system", summary, kind="summary"))
+                added.append(compaction_message(summary))
         while True:
             page = query.list_messages(sid, after_seq=cursor)
             added.extend(public_message(m) for m in page.messages)
