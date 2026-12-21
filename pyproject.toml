@@ -1,6 +1,6 @@
 [project]
 name = "ouro-agent"
-version = "0.5.0"
+version = "0.5.1"
 description = "Local-first personal agent runtime."
 readme = "README.md"
 license = "MIT"

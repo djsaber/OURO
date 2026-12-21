@@ -2,6 +2,15 @@
 
 Releases appear newest first. Commands, storage formats, and compatibility notes apply to the version shown.
 
+## 0.5.1 — 2026-12-21
+
+- Added GPT-6.3 Astra to the OpenAI and Codex model presets.
+- Made the terminal start faster and simplified menu labels and navigation.
+- Separated tool execution and approval settings. You can now see how each tool will run and change its approval rules independently.
+- Standalone switches now save immediately. Forms mark unsaved edits, and leaving with Esc keeps the switches you already changed.
+- Added a code preview and line count alongside the elapsed time for `RunCode` calls.
+- You can now use `/edit` to revise a scheduled prompt in the current conversation without changing the schedule or the original run record.
+
 ## 0.5.0 — 2026-12-17
 
 - Added optional programmatic tool calling. OURO can search across files, filter matches, and return just the relevant passages in one step. Choose which tools can work together in Tool settings.
