@@ -145,16 +145,14 @@ async def test_mcp_catalog_can_create_edit_and_delete_its_last_entry(
         menu = current_menu(app)
         assert [choice.label for choice in menu._choices if choice.group == "MCP"] == [
             "MCP servers",
-            "Add MCP server",
+            "+ server",
         ]
         menu.query_one(Input).value = "Manage MCPs"
         await pilot.pause()
         await pilot.press("enter")
         await _wait_for_screen(app, ChoiceScreen, title="MCP SERVERS")
         assert app.screen is menu
-        assert [(choice.value, choice.label) for choice in menu._choices] == [
-            ("+", "Add MCP server")
-        ]
+        assert [(choice.value, choice.label) for choice in menu._choices] == [("+", "+ server")]
         await pilot.press("enter")
         await _wait_for_screen(app, MCPConfigurationScreen, title="ADD MCP SERVER")
         await pilot.press("escape")
@@ -714,7 +712,7 @@ async def test_mcp_management_returns_to_catalog_after_deletion(
         await pilot.press("down", "enter")
         await _wait_for_screen(app, ChoiceScreen, title="MCP SERVERS")
 
-        assert [choice.label for choice in current_menu(app)._choices] == ["keep", "Add MCP server"]
+        assert [choice.label for choice in current_menu(app)._choices] == ["keep", "+ server"]
 
 
 @pytest.mark.asyncio

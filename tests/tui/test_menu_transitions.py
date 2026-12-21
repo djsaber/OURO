@@ -262,7 +262,7 @@ async def test_plugin_catalog_wait_has_feedback_and_respects_menu_close(
         ("Tool", "TOOL"),
         ("Subagent permissions", "SUBAGENT PERMISSIONS"),
         ("+ subagent", "CREATE SUBAGENT"),
-        ("+ mcp", "ADD MCP SERVER"),
+        ("+ server", "ADD MCP SERVER"),
     ],
 )
 async def test_child_return_preserves_parent_menu_state(
@@ -280,6 +280,7 @@ async def test_child_return_preserves_parent_menu_state(
         await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
         parent = app.screen
         assert isinstance(parent, ChoiceScreen)
+        assert action in {choice.label for choice in parent._choices}
         filter_input = parent.query_one("#choice-filter", Input)
         filter_input.value = action
         filter_input.cursor_position = len(action)

@@ -406,7 +406,7 @@ def _mcp_choices(
             key=lambda item: (item.transport, display_sort_key(item.name, fallback=item.server_id)),
         )
     )
-    return (*choices, Choice("+", "Add MCP server"))
+    return (*choices, Choice("+", "+ server", search_alias="Add server\nAdd MCP server\n+ mcp"))
 
 
 def _mcp_management_choices(

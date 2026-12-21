@@ -46,10 +46,10 @@ def prompt_choices(config: PromptConfig) -> tuple[Choice, ...]:
         choices.append(
             Choice(
                 f"add:{kind}",
-                "Add prompt",
+                "+ prompt",
                 group=group,
                 group_trailing=group_trailing,
-                search_alias="+",
+                search_alias="Add prompt",
             )
         )
     return tuple(choices)

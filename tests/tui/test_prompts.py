@@ -140,6 +140,7 @@ async def test_prompt_creation_and_editing(window_client, tmp_path):
         await wait_for_screen(app, ChoiceScreen, title="ACTIONS")
         await choose("Prompts", title="PROMPTS")
         menu = app.screen
+        assert [choice.label for choice in menu._choices] == ["+ prompt", "+ prompt"]
         app.screen.query_one(Input).value = "+"
         await pilot.pause()
         await pilot.press("right", "enter")

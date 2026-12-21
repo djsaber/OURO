@@ -111,7 +111,7 @@ A stdio server runs a command on your machine. An HTTP server receives requests 
 
 ### Add a server
 
-In the terminal, press `Ctrl+P` and choose **Add MCP server**. Enter a unique display name and choose a connection type. Turn on **Connect on startup** to connect in the background. Settings are stored in `config/mcp.json` under the selected home.
+In the terminal, press `Ctrl+P` and choose **+ server** in the **MCP** group. Enter a unique display name and choose a connection type. Turn on **Connect on startup** to connect in the background. Settings are stored in `config/mcp.json` under the selected home.
 
 The following shell examples use a test home. The local example requires `npx` and may download the package. Replace the remote URL and set `MCP_AUTHORIZATION` to the complete header value, including the authentication scheme.
 

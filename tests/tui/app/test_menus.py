@@ -430,7 +430,7 @@ async def test_actions_persists_three_distinct_recent_choices_across_restart(
         await pilot.press("ctrl+p")
         await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
         assert [choice.label for choice in current_menu(app)._choices[:3]] == [
-            "Add MCP server",
+            "+ server",
             "Context compaction",
             "Theme",
         ]
@@ -442,7 +442,7 @@ async def test_actions_persists_three_distinct_recent_choices_across_restart(
         await pilot.press("ctrl+p")
         await _wait_for_screen(restarted, ChoiceScreen, title="ACTIONS")
         assert [choice.label for choice in current_menu(restarted)._choices[:3]] == [
-            "Add MCP server",
+            "+ server",
             "Context compaction",
             "Theme",
         ]

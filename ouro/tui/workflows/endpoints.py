@@ -337,7 +337,7 @@ def _provider_endpoint_choices(
         for endpoint in endpoints
     )
     return (
-        (*choices, Choice("add-endpoint", "Add endpoint", search_alias="+"))
+        (*choices, Choice("add-endpoint", "+ endpoint", search_alias="Add endpoint"))
         if include_add
         else choices
     )

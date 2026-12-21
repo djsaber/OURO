@@ -303,7 +303,7 @@ def _provider_catalog_choices(
     ordered = _sorted_providers(providers)
     return (
         *(_provider_choice(provider, theme=theme) for provider in ordered),
-        Choice("add-provider", "Add provider", search_alias="+"),
+        Choice("add-provider", "+ provider", search_alias="Add provider"),
     )
 
 
