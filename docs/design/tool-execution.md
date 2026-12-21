@@ -1,6 +1,6 @@
 # Tool execution
 
-OURO lets a model delegate routine work while keeping the user in control of consequential decisions. The choice of how to call a tool depends on who needs its result and how much judgment the next step requires.
+A tool gives the agent a specific action it can request, such as reading a document or filing a report. OURO lets the model delegate routine work while keeping the user in control of what happens and preserving evidence of the result.
 
 ## Choose where decisions happen
 
@@ -14,16 +14,22 @@ PTC can save model turns and keep lengthy intermediate results out of the conver
 
 All callers follow the same rules for access, approval and cancellation. A program can combine available tools, but it gains no additional authority. The user can review the actual change once its target and scope are known.
 
+A Model Context Protocol (MCP) server can offer a search across an external document collection. The service has its own access to those documents. Describing a search as read-only helps the model choose a tool, but the service's description alone cannot grant permission. OURO relies on local policy to decide whether the call may proceed.
+
+Approval belongs to the proposal the user saw. A late reply from another window cannot authorize a similar action that has since taken its place. If the destination of a report changes after review, the earlier approval no longer covers it.
+
 Some decisions change the basis for everything that follows. If a user chooses one of two plans, work prepared before that choice may no longer be appropriate. OURO ends the sequence at that decision and preserves the choice even if the program fails while reporting it.
 
 ## Keep the conversation focused and the work traceable
 
 The conversation should contain the evidence needed for the next decision. The execution history should let the user account for the work performed. Keeping these purposes separate lets a program return a short list of matches while OURO retains the individual reads for review.
 
-A useful summary also makes gaps visible. If two documents were unreadable, the model needs to know which ones before it can conclude that the search was complete.
+A useful summary also makes gaps visible. If two documents were unreadable, the model needs to know which ones before it can conclude that the search was complete. The agent might obtain both documents elsewhere and finish successfully. The earlier errors still help a user understand how it reached its conclusion.
 
 ## Resume without repeating actions
 
 A user may return to an approval request after restarting OURO. The system keeps the results of completed actions so it can repeat a calculation without repeating a file edit or sending a second message.
 
-If an interruption leaves the outcome of a write uncertain, an automatic retry could duplicate the change. OURO stops and reports what needs verification. Cancelling the remaining work also leaves completed changes in place.
+Suppose the agent goes on to submit the findings to a reporting service. “I'll submit it now” expresses intent. A record that the submission began tells the user more, but only a reply from the service or an independent check can establish that the report arrived.
+
+A rejection gives the agent evidence it can act on. Losing the connection before a reply leaves open the possibility that submission succeeded. OURO records the start separately from the outcome and stops to flag uncertainty when trying again could create a duplicate. Cancelling the remaining work also leaves completed changes in place.
