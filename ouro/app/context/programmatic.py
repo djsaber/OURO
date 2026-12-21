@@ -5,6 +5,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from ouro.kernel.context import compose_system_prompt
 from ouro.kernel.errors import ConfigError
 from ouro.kernel.tool import ToolDefinition, use_ptc
 
@@ -78,4 +79,4 @@ class ProgramDirectory:
             raise ConfigError(f"PTC {self.run_code.name} conflicts with a visible registered tool")
         rows = sorted(offered.values(), key=lambda t: (t.source, t.name))
         directory = _GUIDE + "\n".join(map(_row, rows)) + "\n</programmatic-tools>"
-        return (*native, self.run_code), "\n\n".join(filter(None, (prefix, directory))), offered
+        return (*native, self.run_code), compose_system_prompt(prefix, directory), offered

@@ -559,11 +559,14 @@ async def test_build_runtime_injects_available_skills_from_home_and_workspace(
         run = await engine.serve_one()
         assert run is not None
         assert run.status == "completed", run.error
+        preview = engine.inspect_context(run.session_id)["provider_context"]
 
-    assert provider.system_prompt.startswith(DEFAULT_SYSTEM_PROMPT.strip())
+    assert preview["system_prompt"] == provider.system_prompt
+    assert provider.system_prompt.startswith(DEFAULT_SYSTEM_PROMPT.rstrip() + "\n\n## Agent Skills")
     assert "<skills-instructions>" in provider.system_prompt
     assert '<skill name="pdf"' in provider.system_prompt
     assert '<skill name="xlsx"' in provider.system_prompt
+    assert "</available-skills>\n\n<agent-instructions>" in provider.system_prompt
     assert all(message.role != "system" for message in provider.messages)
 
 

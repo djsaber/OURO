@@ -47,21 +47,10 @@ class ContextBudget:
 
 
 def compose_system_prompt(system_prompt: str, *fragments: str) -> str:
-    """Join instruction bodies with blank-line boundaries, preserving their content."""
-
-    composed = system_prompt
-    for fragment in fragments:
-        if not fragment:
-            continue
-        if not composed:
-            composed = fragment
-        elif composed.endswith("\n\n"):
-            composed = f"{composed}{fragment}"
-        elif composed.endswith("\n"):
-            composed = f"{composed}\n{fragment}"
-        else:
-            composed = f"{composed}\n\n{fragment}"
-    return composed
+    """Separate nonblank instructions by one blank line, keeping indentation intact."""
+    return "\n\n".join(
+        part.strip("\r\n") for part in (system_prompt, *fragments) if part and not part.isspace()
+    )
 
 
 @dataclass(frozen=True, slots=True)

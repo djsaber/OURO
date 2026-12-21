@@ -204,6 +204,24 @@ def test_legacy_request_preview_preserves_literal_and_projected_content(home):
         ]
 
 
+async def test_system_prompt_spacing_without_skills_preserves_internal_formatting(home):
+    async def prefix(session, payload):
+        return {"prefix": "\r\n    indented\n\n\nnext paragraph\r\n"}
+
+    with home(Script()) as h:
+        sid = h.create()
+        h.context.agent_prompt = "Instructions\r\n\r\n\r\n"
+        h.context.workspace_skills = lambda workspace, declared: ()
+        h.host.hooks = [HookRegistration("before_model_request", "owner", prefix)]
+        async with h.engine.open_attempt(sid) as attempt:
+            turn = await h.context.prepare(
+                h.sessions.get(sid), attempt.snapshot, prompt="\n\nDriver instructions"
+            )
+        assert turn.request.system_prompt == (
+            "Instructions\n\n    indented\n\n\nnext paragraph\n\nDriver instructions"
+        )
+
+
 async def test_mode_context_in_summary_is_not_delivered_again(home):
     async def context(session, payload):
         return {"context": "mode instructions"}

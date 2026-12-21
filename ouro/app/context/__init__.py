@@ -6,7 +6,12 @@ from typing import Any, cast
 
 from ouro.app.extensions import HookRunner
 from ouro.app.sessions.attachments import project_uploads
-from ouro.kernel.context import CompactionRecord, ModelRequestHeader, PreparedRequest
+from ouro.kernel.context import (
+    CompactionRecord,
+    ModelRequestHeader,
+    PreparedRequest,
+    compose_system_prompt,
+)
 from ouro.kernel.errors import ConfigError, ContextBlockedError
 from ouro.kernel.message import MessageRecord, context_frames
 from ouro.kernel.ports.extensions import CapabilitySnapshot, SkillPackage
@@ -106,14 +111,14 @@ class ContextBuilder:
         except ConfigError as exc:
             raise ContextBlockedError(f"Cannot prepare system instructions: {exc}") from exc
         skills = self.workspace_skills(session.meta.workspace, snapshot.skills)
-        prefix = "\n\n".join(filter(None, (instructions, render_agent_skills_prompt(skills))))
+        prefix = compose_system_prompt(instructions, render_agent_skills_prompt(skills))
         projected = []
         async for hook, decision in HookRunner().decisions(
             snapshot, "before_model_request", session, {"system_prompt": prefix}
         ):
             addition = decision.get("prefix")
             if isinstance(addition, str) and addition:
-                prefix = "\n\n".join(filter(None, (prefix, addition)))
+                prefix = compose_system_prompt(prefix, addition)
             text = decision.get("context")
             if isinstance(text, str) and hook.when_mode and not compact:
                 mode = next(m for m in session.modes.modes if m.mode_id == hook.when_mode)
@@ -287,7 +292,7 @@ class ContextBuilder:
                 # The summary replaced the prefix from this attempt.
                 history = None
         if prompt:
-            prepared = replace(prepared, system_prompt="\n\n".join(filter(None, (prefix, prompt))))
+            prepared = replace(prepared, system_prompt=compose_system_prompt(prefix, prompt))
             prepared, fixed, sizes = record_input(prepared, messages, budget, run_history=history)
             total = fixed + sum(sizes)
         if budget and total > budget.input_tokens:

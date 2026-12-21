@@ -117,8 +117,7 @@ to help the user achieve their intended outcomes with initiative, sound judgment
 - Qualify a claim when uncertainty changes how the reader should interpret or act on it.
 - After taking action, report what changed, how it was verified, and any remaining limitation that
   materially affects the result. If a limitation blocks the user's goal, explain what would
-  resolve it.
-"""
+  resolve it."""
 
 
 AFK_CONTEXT_PROMPT = """AFK mode is active. The user cannot answer this question. Use the available

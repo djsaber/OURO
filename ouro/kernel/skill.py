@@ -24,8 +24,7 @@ class SkillPackageId:
         object.__setattr__(self, "folder", os.path.normcase(self.folder))
 
 
-AGENT_SKILLS_PROMPT_TEMPLATE = """
-## Agent Skills
+AGENT_SKILLS_PROMPT_TEMPLATE = """## Agent Skills
 
 <skills-instructions>
 Use skills relevant to the request. If the instructions are already supplied, use them directly.
@@ -35,8 +34,7 @@ to its directory as needed.
 
 <available-skills>
 {{ skills }}
-</available-skills>
-"""
+</available-skills>"""
 
 
 def render_agent_skills_prompt(skills: Sequence[Any]) -> str:
