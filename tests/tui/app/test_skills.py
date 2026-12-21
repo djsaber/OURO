@@ -465,9 +465,8 @@ Review the requested code carefully.
     app = OuroTuiApp(client=client)
 
     async with run_ready_app(app, size=(100, 32)) as pilot:
-        await pilot.pause()
         await pilot.press("@", *"skill", "enter")
-        await pilot.pause()
+        await _wait_for_worker_group(app, pilot, group="skill-options")
 
         popup = app.query_one(CommandPopup)
         assert app.query_one(Composer).text == "@skill "
@@ -526,9 +525,8 @@ Create the requested image.
     app = OuroTuiApp(client=await window_client(tmp_path, configured=True))
 
     async with run_ready_app(app, size=(100, 32)) as pilot:
-        await pilot.pause()
         await pilot.press("@", *"skill", "enter")
-        await pilot.pause()
+        await _wait_for_worker_group(app, pilot, group="skill-options")
 
         await pilot.press("enter")
         await pilot.pause()

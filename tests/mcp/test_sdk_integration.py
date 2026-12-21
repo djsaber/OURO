@@ -23,7 +23,8 @@ async def test_stdio_server_full_lifecycle() -> None:
             name="Stdio integration",
             command=sys.executable,
             args=[str(SERVER_SCRIPT), "--transport", "stdio"],
-            timeout_seconds=5,
+            # Give one cold server process the default initialization timeout.
+            auto_reconnect=False,
         )
     )
 
