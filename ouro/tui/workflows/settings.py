@@ -2,8 +2,7 @@ from dataclasses import dataclass
 from typing import cast
 
 from ouro.config import QueuedInputConsumptionMode
-from ouro.kernel.permissions import PermissionMode
-from ouro.tui.runtime.models import TuiToolConfiguration
+from ouro.tui.runtime.models import TuiToolConfiguration, TuiToolExecutionConfiguration
 from ouro.tui.ui.menu import ChoiceScreen
 from ouro.tui.ui.menu_parts import Choice
 from ouro.tui.workflows.context import WorkflowContext
@@ -136,30 +135,89 @@ class ConfigurationWorkflows:
             )
 
     async def configure_tools(self, *, menu: ChoiceScreen) -> None:
-        from ouro.tui.workflows.settings_forms import ToolConfigurationScreen
+        from ouro.tui.workflows.settings_forms import ToolConfigurationScreen, ToolExecutionScreen
 
         config = self._ui.client.config
 
-        async def save_permission(
-            name: str, mode: PermissionMode | None
-        ) -> tuple[TuiToolConfiguration, ...] | None:
-            with self._ui.reporting("Could not change tool permission"):
-                await config.set_tool_permission(name, mode)
-                return await config.tool_configurations()
-            return None
+        async def open_section(section: str) -> None:
+            if section == "approval":
+                await self._configure_tool_approval(screen)
+                return
+            with self._ui.reporting("Execution"):
+                execution = ToolExecutionScreen(
+                    await config.tool_execution_configuration(),
+                    tools=await config.tool_configurations(),
+                    on_update=config.update_tool_execution,
+                )
+                await screen.open_child(execution)
 
         with self._ui.reporting("Tool settings"):
             screen = ToolConfigurationScreen(
                 await config.tool_execution_configuration(),
-                tools=await config.tool_configurations(),
                 on_update=config.update_tool_execution,
-                on_permission=save_permission,
+                on_open=open_section,
             )
             draft = await menu.open_child(screen)
             if draft is None:
                 return
-            updated = await config.update_tool_execution(draft)
-            self._ui.notify(
-                f"Tool settings saved. The next group of tools will use {updated.mode} mode.",
-                markup=False,
+            await config.update_tool_execution(draft)
+            self._ui.notify("Tool limits saved.")
+
+    async def _configure_tool_approval(
+        self, parent: ChoiceScreen[TuiToolExecutionConfiguration]
+    ) -> None:
+        from ouro.tui.workflows.settings_forms import (
+            TOOL_PERMISSION_CHOICES,
+            tool_approval_choices,
+            tool_mode_choices,
+        )
+
+        config = self._ui.client.config
+        tools: dict[str, TuiToolConfiguration]
+
+        async def refresh() -> tuple[Choice, ...] | None:
+            nonlocal tools
+            with self._ui.reporting("Could not load tool approval settings"):
+                current = await config.tool_configurations()
+                tools = {tool.name: tool for tool in current}
+                return tool_approval_choices(current)
+            return None
+
+        async def select_tool(name: str) -> None:
+            tool = tools[name]
+            theme = self._ui.theme()
+            current = tool.permission_override or "default"
+
+            async def save_permission(value: str) -> None:
+                revision = menu.page_revision
+                with self._ui.reporting("Could not change tool permission"):
+                    await config.set_tool_permission(name, TOOL_PERMISSION_CHOICES[value])
+                    if menu.page_revision == revision:
+                        await menu.pop_page_refreshed()
+
+            menu.push_page(
+                title=f"APPROVAL{theme.inline_separator}{tool.display_name}",
+                placeholder=None,
+                choices=tool_mode_choices(
+                    TOOL_PERMISSION_CHOICES,
+                    current=current,
+                    default=tool.inherited_permission or "",
+                    theme=theme,
+                ),
+                initial_value=current,
+                on_select=save_permission,
             )
+
+        choices = await refresh()
+        if choices is None:
+            return
+        menu = ChoiceScreen(
+            title="APPROVAL",
+            description='Sessions in "inherit" mode use these defaults. "deny" always applies.',
+            placeholder="Filter tools…",
+            interaction_hint=ChoiceScreen.BACK_HINT,
+            choices=choices,
+            on_select=select_tool,
+            on_refresh=refresh,
+        )
+        await parent.open_child(menu)

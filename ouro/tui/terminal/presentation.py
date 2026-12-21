@@ -434,7 +434,7 @@ APPROVAL_DESCRIPTIONS = {
 }
 
 PERMISSION_LABELS = {
-    "default": "inherit",
+    "default": "default",
     "auto": "auto",
     "approval": "approval",
     "deny": "deny",

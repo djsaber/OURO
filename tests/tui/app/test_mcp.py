@@ -18,12 +18,12 @@ from ouro.tui.ui.editors import ConfirmationScreen, EditableChoiceScreen
 from ouro.tui.ui.menu import ChoiceScreen
 from ouro.tui.workflows.agent_forms import MCPConfigurationScreen
 from ouro.tui.workflows.agents_mcp import _mcp_management_choices
-from ouro.tui.workflows.settings_forms import ToolConfigurationScreen
 from ouro.tui.workspace.composer.input import Composer
 from ouro.tui.workspace.welcome.components import WelcomeSystem
 from tests.tui.app.providers import LiveMcpFactory, LiveMcpSession
 from tests.tui.helpers import (
     _wait_for_welcome_render,
+    choose_menu,
     current_menu,
     release_on_exit,
     run_ready_app,
@@ -509,26 +509,19 @@ async def test_tool_permissions_group_all_registered_sources(
         await pilot.pause()
         await pilot.press("ctrl+p")
         await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
-        app.screen.query_one("#choice-filter", Input).value = "Tool"
-        await pilot.pause()
-        await pilot.press("enter")
-        await _wait_for_screen(app, ChoiceScreen, title="TOOL")
+        await choose_menu(pilot, "Tool", title="TOOL")
+        await choose_menu(pilot, "Approval", title="APPROVAL")
 
+        description = visible_label(app.screen.query_one("#choice-description", Static))
+        assert "inherit" in description and "deny" in description
         groups = list(dict.fromkeys(choice.group for choice in current_menu(app)._choices))
-        assert groups == ["EXECUTION", "PERMISSIONS", "ACTIONS"]
-        headers = [c for c in current_menu(app)._choices if c.value.startswith("tool-source:")]
-        assert [c.label for c in headers] == ["\nBuilt-in", "\nMCP", "\nPlugin"]
-        assert all(c.disabled for c in headers)
-        choices = {
-            choice.value.removeprefix("permission:"): choice
-            for choice in current_menu(app)._choices
-            if choice.value.startswith("permission:")
-        }
+        assert groups == ["Unavailable", "Built-in", "MCP", "Plugin"]
+        choices = {choice.value: choice for choice in current_menu(app)._choices}
         assert choices["BuiltinTest"].label == "BuiltinTest"
         assert choices["McpTest"].label == "McpTest"
         assert choices["BuiltinPluginTest"].label == "dev.ouro.builtin: BuiltinPluginTest"
         assert choices["UserPluginTest"].label == "dev.ouro.user: UserPluginTest"
-        assert choices["UnavailableTest"].label == "Unavailable: UnavailableTest"
+        assert choices["UnavailableTest"].group == "Unavailable"
         assert choices["BuiltinTest"].trailing == "approval"
         assert choices["ContractControlledTest"].trailing == "auto"
         assert choices["ContractControlledTest"].disabled is True
@@ -540,20 +533,20 @@ async def test_tool_permissions_group_all_registered_sources(
         search.value = "BuiltinTest"
         await pilot.pause()
         options = app.screen.query_one(OptionList)
-        assert options.get_option("tool-source:Built-in").disabled
-        assert options.option_count == 3
-        assert options.highlighted == options.get_option_index("permission:BuiltinTest")
+        assert options.get_option_at_index(0).disabled
+        assert options.option_count == 2
+        assert options.highlighted == options.get_option_index("BuiltinTest")
         search.value = "Plugin"
         await pilot.pause()
-        assert options.get_option("tool-source:Plugin").disabled
-        assert options.get_option("permission:BuiltinPluginTest")
+        assert options.get_option_at_index(0).disabled
+        assert options.get_option("BuiltinPluginTest")
         search.value = "no-matching-tool"
         await pilot.pause()
         assert options.option_count == 0
 
 
 @pytest.mark.asyncio
-async def test_tool_permission_selection_returns_to_refreshed_tool_menu(
+async def test_tool_permission_selection_returns_to_refreshed_approval_menu(
     tmp_path: Path, window_client, tool_sources
 ) -> None:
     app = OuroTuiApp(home=tmp_path, client=await window_client(tmp_path))
@@ -562,42 +555,20 @@ async def test_tool_permission_selection_returns_to_refreshed_tool_menu(
         await pilot.pause()
         await pilot.press("ctrl+p")
         await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
-        app.screen.query_one("#choice-filter", Input).value = "Tool"
-        await pilot.pause()
-        await pilot.press("enter")
-        await _wait_for_screen(app, ChoiceScreen, title="TOOL")
-
+        actions = current_menu(app)
+        await choose_menu(pilot, "Tool", title="TOOL")
+        await choose_menu(pilot, "Approval", title="APPROVAL")
         menu = current_menu(app)
-        assert isinstance(menu, ToolConfigurationScreen)
-        tool_screen: ToolConfigurationScreen = menu
-        tool_screen.refresh_fields("tool-execution-mode")
-        await pilot.press("enter")
-
-        def mode_label():
-            return next(
-                row.trailing_badge
-                for row in tool_screen._choices
-                if row.value == "tool-execution-mode"
-            )
-
-        assert mode_label() == "In parallel"
-        tool_screen.query_one("#choice-filter", Input).value = "BuiltinTest"
-        await pilot.pause()
-        await pilot.press("enter")
-        await _wait_for_screen(
-            app,
-            ChoiceScreen,
-            title="TOOL APPROVAL • BuiltinTest",
-        )
-        assert app.screen is not tool_screen
+        await choose_menu(pilot, "BuiltinTest", title="APPROVAL • BuiltinTest")
+        assert app.screen is menu
         current = next(choice for choice in current_menu(app)._choices if choice.value == "default")
         assert [choice.label for choice in current_menu(app)._choices] == [
-            "inherit",
+            "default",
             "auto",
             "approval",
             "deny",
         ]
-        assert current.label == "inherit"
+        assert current.label == "default"
         assert current.marker == DEFAULT_TUI_THEME.selected_choice_marker
         assert current.trailing == "approval"
         assert all(choice.trailing != "current" for choice in current_menu(app)._choices)
@@ -606,19 +577,11 @@ async def test_tool_permission_selection_returns_to_refreshed_tool_menu(
         options.highlighted = options.get_option_index("auto")
         await pilot.pause()
         await pilot.press("enter")
-        await _wait_for_screen(app, ChoiceScreen, title="TOOL")
+        await _wait_for_screen(app, ChoiceScreen, title="APPROVAL")
 
-        assert app.screen is tool_screen
-        assert mode_label() == "In parallel"
-        assert visible_label(app.screen.query_one("#choice-title", Static)) == "TOOL"
-        assert (
-            next(
-                choice
-                for choice in current_menu(app)._choices
-                if choice.value == "permission:BuiltinTest"
-            ).trailing
-            == "auto"
-        )
+        assert app.screen is menu
+        assert menu.query_one("#choice-filter", Input).value == "BuiltinTest"
+        assert menu._list.filtered["BuiltinTest"].trailing == "auto"
         assert not list(app.screen.query("Toast"))
         assert (
             build_configuration(tmp_path).execution.permission_config().tools["BuiltinTest"]
@@ -626,12 +589,8 @@ async def test_tool_permission_selection_returns_to_refreshed_tool_menu(
         )
 
         await pilot.press("enter")
-        await _wait_for_screen(
-            app,
-            ChoiceScreen,
-            title="TOOL APPROVAL • BuiltinTest",
-        )
-        assert app.screen is not tool_screen
+        await _wait_for_screen(app, ChoiceScreen, title="APPROVAL • BuiltinTest")
+        assert app.screen is menu
         assert "default" in {choice.value for choice in current_menu(app)._choices}
         assert "inherit" not in {choice.value for choice in current_menu(app)._choices}
         assert not app.screen.query_one("#choice-filter", Input).display
@@ -639,39 +598,24 @@ async def test_tool_permission_selection_returns_to_refreshed_tool_menu(
         options.highlighted = options.get_option_index("default")
         await pilot.pause()
         await pilot.press("enter")
-        await _wait_for_screen(app, ChoiceScreen, title="TOOL")
-        assert app.screen is tool_screen
-        assert mode_label() == "In parallel"
-        assert (
-            next(
-                choice
-                for choice in current_menu(app)._choices
-                if choice.value == "permission:BuiltinTest"
-            ).trailing
-            == "approval"
-        )
+        await _wait_for_screen(app, ChoiceScreen, title="APPROVAL")
+        assert app.screen is menu
+        assert menu._list.filtered["BuiltinTest"].trailing == "approval"
         assert not list(app.screen.query("Toast"))
         assert (
             "BuiltinTest" not in build_configuration(tmp_path).execution.permission_config().tools
         )
 
         await pilot.press("enter")
-        await _wait_for_screen(app, ChoiceScreen, title="TOOL APPROVAL • BuiltinTest")
+        await _wait_for_screen(app, ChoiceScreen, title="APPROVAL • BuiltinTest")
+        await pilot.press("escape")
+        await _wait_for_screen(app, ChoiceScreen, title="APPROVAL")
         await pilot.press("escape")
         await _wait_for_screen(app, ChoiceScreen, title="TOOL")
-        assert mode_label() == "In parallel"
-        tool_screen.query_one("#choice-filter", Input).value = ""
-        await pilot.pause()
-        tool_screen.refresh_fields("tool-config-save")
-        await pilot.press("enter")
-        await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
-        await _wait_until(
-            lambda: (
-                build_configuration(tmp_path).execution.tool_execution_config().mode == "parallel"
-            ),
-            pilot,
-            description="combined tool settings saved",
-        )
+        await choose_menu(pilot, "Run together")
+        await choose_menu(pilot, "Save", title="ACTIONS")
+        await wait_for_menu_action(pilot, actions)
+        assert build_configuration(tmp_path).execution.tool_execution_config().mode == "parallel"
 
 
 @pytest.mark.parametrize(

@@ -285,11 +285,11 @@ def grouped_choice_options(
 
     options: list[Option] = []
     resolved_group_accent = theme.text_emphasis if group_accent is None else group_accent
-    previous_group: object = object()
+    previous_group = ""
     for choice in choices:
         if choice.group != previous_group:
             if choice.group:
-                if isinstance(previous_group, str) and previous_group:
+                if options:
                     options.append(Option(Text(" "), disabled=True))
                 options.append(
                     Option(group_header(choice, resolved_group_accent, theme), disabled=True)

@@ -20,7 +20,11 @@ from ouro.tui.ui.menu import ChoiceScreen
 from ouro.tui.ui.menu_list import is_group_header
 from ouro.tui.ui.menu_parts import Choice, grouped_choice_options
 from ouro.tui.workflows.agent_forms import MCPConfigurationScreen
-from ouro.tui.workflows.settings_forms import CompactionConfigurationScreen, ToolConfigurationScreen
+from ouro.tui.workflows.settings_forms import (
+    CompactionConfigurationScreen,
+    ToolConfigurationScreen,
+    ToolExecutionScreen,
+)
 from ouro.tui.workspace.composer.input import Composer
 from tests.tui.helpers import choose_menu, current_menu, run_ready_app, wait_for_menu_action
 from tests.tui.helpers import wait_for_screen as _wait_for_screen
@@ -685,27 +689,26 @@ async def test_tool_execution_uses_shared_grouped_inline_menu(
         await pilot.pause()
         current = await app.client.config.tool_execution_configuration()
 
-        async def save_permission(name, mode):
-            await app.client.config.set_tool_permission(name, mode)
-            return await app.client.config.tool_configurations()
+        async def open_section(key: str) -> None:
+            pytest.fail(f"Unexpected submenu: {key}")
 
         screen = ToolConfigurationScreen(
-            current,
-            tools=(),
-            on_permission=save_permission,
-            on_update=app.client.config.update_tool_execution,
+            current, on_update=app.client.config.update_tool_execution, on_open=open_section
         )
         app.push_screen(screen, callback=results.append)
         await pilot.pause()
 
         assert isinstance(screen, EditableChoiceScreen)
-        assert [choice.group for choice in screen._choices] == [
-            "EXECUTION",
-            "EXECUTION",
-            "EXECUTION",
-            "EXECUTION",
-            "ACTIONS",
+        assert [choice.label for choice in screen._choices] == [
+            "Run together",
+            "Max at once",
+            "Output limit",
+            "Execution",
+            "Approval",
+            "Save",
         ]
+        assert screen._list.filtered["tool-max-concurrency"].trailing == "4 tools"
+        assert screen._list.filtered["tool-max-output"].trailing == "100,000 characters"
 
         options = screen.query_one("#choice-list", OptionList)
         await pilot.click(options, offset=(4, 2))
@@ -842,7 +845,7 @@ def _option_text(prompt: object) -> str:
 
 
 @pytest.mark.asyncio
-async def test_ptc_form_edits_stable_identity_and_restores_inheritance(window_client, tmp_path):
+async def test_ptc_menu_edits_stable_identity_and_restores_inheritance(window_client, tmp_path):
     pytest.importorskip("pydantic_monty")
     client = await window_client(tmp_path)
     app = OuroTuiApp(client=client, home=tmp_path)
@@ -850,34 +853,47 @@ async def test_ptc_form_edits_stable_identity_and_restores_inheritance(window_cl
     async with run_ready_app(app, size=(90, 25)) as pilot:
         tools = await config.tool_configurations()
 
-        async def unused(name, mode):
-            pytest.fail("permission changed")
-
         for iteration in range(2):
             current = await config.tool_execution_configuration()
-            screen = ToolConfigurationScreen(
-                current, tools=tools, on_permission=unused, on_update=config.update_tool_execution
+            screen = ToolExecutionScreen(
+                current, tools=tools, on_update=config.update_tool_execution
             )
             app.push_screen(screen)
             await pilot.pause()
+            description = str(screen.query_one("#choice-description", Static).content)
+            assert "native" in description and "ptc" in description
             if not iteration:
-                screen.refresh_fields("ptc-enabled")
+                assert not any(row.group == "PTC ROUTING" for row in screen._choices)
                 await pilot.press("enter")
-                await pilot.pause()
-            assert screen.toggles["ptc-enabled"]
-            for identity, steps in (
-                ("ouro.host/tools/Read", 2 - iteration),
-                ("plan:ExitPlanMode", 1 + iteration),
+                await wait_for_menu_action(pilot, screen)
+            assert screen._list.filtered["ptc-enabled"].label == "Execution mode"
+            assert screen._list.filtered["ptc-enabled"].trailing_badge == "ptc"
+            assert _option_text(screen._list.get_option_at_index(1).prompt) == " "
+            assert _option_text(screen._list.get_option_at_index(2).prompt) == "PTC ROUTING"
+            for identity, default, override in (
+                ("ouro.host/tools/Read", "ptc", "native"),
+                ("plan:ExitPlanMode", "native", "ptc"),
             ):
                 key = f"ptc:{identity}"
-                assert key in screen.values
-                screen.refresh_fields(key)
-                await pilot.press(*(["enter"] * steps))
-                await pilot.pause()
-            draft = screen.draft()
-            screen.dismiss()
+                row = screen._list.filtered[key]
+                assert row.trailing == (override if iteration else default)
+                await choose_menu(pilot, "", identity=key, title=f"EXECUTION • {row.label}")
+                picker = current_menu(app)
+                assert not picker.query_one("#choice-filter", Input).display
+                assert [c.label for c in picker._choices] == ["default", "ptc", "native"]
+                assert picker._list.filtered["default"].trailing == default
+                selected = override if iteration else "default"
+                assert picker._selected_value() == selected
+                assert (
+                    picker._list.filtered[selected].marker
+                    == DEFAULT_TUI_THEME.selected_choice_marker
+                )
+                await choose_menu(pilot, "default" if iteration else override, title="EXECUTION")
+                await wait_for_menu_action(pilot, screen)
+                assert screen._list.filtered[key].trailing == (default if iteration else override)
+            await pilot.press("escape")
             await pilot.pause()
-            saved = await config.update_tool_execution(draft)
+            saved = await config.tool_execution_configuration()
             assert saved.ptc.enabled
             assert saved.ptc.tools == (
                 {} if iteration else {"ouro.host/tools/Read": False, "plan:ExitPlanMode": True}

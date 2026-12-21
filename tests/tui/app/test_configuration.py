@@ -34,19 +34,29 @@ async def test_live_tool_switches_survive_escape_without_saving_limits(window_cl
         await pilot.press("ctrl+p")
         await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
         await choose_menu(pilot, "Tool", title="TOOL")
-        menu = current_menu(app)
-        await choose_menu(pilot, "Run tools")
-        await wait_for_menu_action(pilot, menu)
+        parent = current_menu(app)
+        await choose_menu(pilot, "Run together")
+        await wait_for_menu_action(pilot, parent)
         assert settings.snapshot().mode == "parallel"
         assert "Unsaved" not in screen_text(app)
-        await choose_menu(pilot, "Parallel tool limit")
+        await choose_menu(pilot, "Max at once")
         await pilot.press("ctrl+u", "9", "enter")
         assert "Unsaved" in screen_text(app)
+        await choose_menu(pilot, "Execution", identity="execution", title="EXECUTION")
+        menu = current_menu(app)
+        assert menu._list.filtered["ptc-enabled"].trailing_badge == "ptc"
+        assert "ptc:ouro.host/tools/Read" in menu._list.filtered
         await choose_menu(pilot, "ptc", identity="ptc-enabled")
         await wait_for_menu_action(pilot, menu)
-        assert "Unsaved" in screen_text(app)
         assert not settings.snapshot().ptc.enabled
         assert settings.snapshot().ptc.tools == routes
+        assert menu._list.filtered["ptc-enabled"].trailing_badge == "native"
+        assert not any(row.group == "PTC ROUTING" for row in menu._choices)
+        await pilot.press("escape")
+        await _wait_for_screen(app, ChoiceScreen, title="TOOL")
+        await wait_for_menu_action(pilot, parent)
+        assert parent._list.filtered["tool-max-concurrency"].trailing == "9 tools"
+        assert "Unsaved" in screen_text(app)
         await pilot.press("escape")
         await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
         await pilot.press("escape")
@@ -66,11 +76,13 @@ async def test_failed_ptc_enable_keeps_saved_switch_and_draft(window_client, tmp
         await pilot.press("ctrl+p")
         await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
         await choose_menu(pilot, "Tool", title="TOOL")
+        await choose_menu(pilot, "Execution", identity="execution", title="EXECUTION")
         menu = current_menu(app)
         await choose_menu(pilot, "ptc")
         await wait_for_menu_action(pilot, menu)
         assert current_menu(app) is menu
-        assert menu._list.filtered["ptc-enabled"].enabled_state is False
+        assert menu._list.filtered["ptc-enabled"].trailing_badge == "native"
+        assert not any(row.group == "PTC ROUTING" for row in menu._choices)
         assert "Unsaved" not in screen_text(app)
         assert not ToolExecutionConfigManager(tmp_path).snapshot().ptc.enabled
         assert list(menu.query("Toast"))

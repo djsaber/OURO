@@ -10,11 +10,10 @@ from ouro.tui.runtime.models import (
     TuiToolConfiguration,
     TuiToolExecutionConfiguration,
 )
-from ouro.tui.terminal.presentation import PERMISSION_LABELS, THINKING_LABELS, TOOL_APPROVAL_LABEL
+from ouro.tui.terminal.presentation import PERMISSION_LABELS, THINKING_LABELS
 from ouro.tui.terminal.theme import DEFAULT_TUI_THEME, TuiTheme, theme_for
 from ouro.tui.ui.form import FieldSpec, FormScreen, SaveAction, positive_float, positive_int
 from ouro.tui.ui.menu import ChoiceScreen
-from ouro.tui.ui.menu_list import matches_filter
 from ouro.tui.ui.menu_parts import Choice
 from ouro.tui.workflows.model_choices import (
     _RUNTIME_MODEL,
@@ -228,7 +227,163 @@ def _compaction_reasoning_options(model: AvailableModel | None) -> tuple[str, ..
     return tuple(values)
 
 
-_TOOL_PERMISSION_CHOICES: dict[str, PermissionMode | None] = {
+class ToolConfigurationScreen(FormScreen[TuiToolExecutionConfiguration]):
+    """Edit shared limits and open the execution and approval menus."""
+
+    def __init__(
+        self,
+        config: ToolExecutionConfigView,
+        *,
+        on_update: Callable[[TuiToolExecutionConfiguration], Awaitable[ToolExecutionConfigView]],
+        on_open: Callable[[str], Awaitable[None]],
+    ) -> None:
+        self._save_settings = on_update
+        self._on_open = on_open
+        super().__init__(
+            title="TOOL",
+            toggles={"tool-execution-mode": config.mode == "parallel"},
+            values={
+                "tool-max-concurrency": str(config.max_concurrency),
+                "tool-max-output": str(config.max_output_chars),
+            },
+            save=SaveAction("tool-config-save", hint="Limits"),
+        )
+
+    async def activate(self, key: str) -> None:
+        await self._on_open(key)
+
+    def draft(self) -> TuiToolExecutionConfiguration:
+        return TuiToolExecutionConfiguration(
+            max_concurrency=positive_int(self.values["tool-max-concurrency"], "Max at once"),
+            max_output_chars=positive_int(self.values["tool-max-output"], "Output limit"),
+        )
+
+    def fields(self) -> Iterable[FieldSpec | Choice]:
+        yield FieldSpec(
+            "tool-execution-mode",
+            "Run together",
+            "GENERAL",
+            "toggle",
+            badges=("Off", "On"),
+            on_toggle=lambda parallel: self._save_settings(
+                TuiToolExecutionConfiguration(mode="parallel" if parallel else "sequential")
+            ),
+        )
+        for key, label, unit in (
+            ("tool-max-concurrency", "Max at once", "tool"),
+            ("tool-max-output", "Output limit", "character"),
+        ):
+            value = self.values[key]
+            try:
+                count = int(value)
+                trailing = f"{count:,} {unit}{'' if count == 1 else 's'}"
+            except ValueError:
+                trailing = value or "Required"
+            yield FieldSpec(
+                key, label, "GENERAL", trailing=trailing, placeholder="Enter a positive integer"
+            )
+        yield Choice("execution", "Execution", group="MODES")
+        yield Choice("approval", "Approval", group="MODES")
+
+
+_PTC_MODES: dict[str, bool | None] = {"default": None, "ptc": True, "native": False}
+
+
+def _route_label(ptc: bool | None) -> str:
+    if ptc is None:
+        return "default"
+    return "ptc" if ptc else "native"
+
+
+class ToolExecutionScreen(ChoiceScreen):
+    """Switch tool calling modes and configure per-tool PTC routes."""
+
+    def __init__(
+        self,
+        config: ToolExecutionConfigView,
+        *,
+        tools: tuple[TuiToolConfiguration, ...],
+        on_update: Callable[[TuiToolExecutionConfiguration], Awaitable[ToolExecutionConfigView]],
+    ) -> None:
+        self._save_settings = on_update
+        self._tools = {t.identity or t.name: t for t in tools if t.available}
+        self._ptc = config.ptc
+        super().__init__(
+            title="EXECUTION",
+            description=(
+                "In native mode, the agent calls tools directly. "
+                "In ptc mode, it can run code to call selected tools."
+            ),
+            placeholder="Filter tools…",
+            interaction_hint=self.BACK_HINT,
+            choices=self._routes(),
+            on_select=self._select_mode,
+        )
+
+    def _routes(self) -> tuple[Choice, ...]:
+        choices = [
+            Choice("ptc-enabled", "Execution mode", trailing_badge=_route_label(self._ptc.enabled))
+        ]
+        if self._ptc.enabled:
+            overrides = self._ptc.tools
+            for key in sorted(self._tools.keys() | overrides.keys()):
+                tool = self._tools.get(key)
+                ptc = overrides.get(key, tool.ptc_by_default) if tool else overrides[key]
+                choices.append(
+                    Choice(
+                        f"ptc:{key}",
+                        tool.display_name if tool else key,
+                        group="PTC ROUTING",
+                        description=key,
+                        trailing=_route_label(ptc),
+                    )
+                )
+        return tuple(choices)
+
+    async def _save_mode(self, update: TuiToolExecutionConfiguration) -> tuple[Choice, ...] | None:
+        try:
+            self._ptc = (await self._save_settings(update)).ptc
+        except Exception as exc:
+            self.notify(str(exc), title="Could not save tool mode", severity="error", markup=False)
+            return None
+        return self._routes()
+
+    async def _select_mode(self, key: str) -> tuple[Choice, ...] | None:
+        if key == "ptc-enabled":
+            return await self._save_mode(
+                TuiToolExecutionConfiguration(ptc_enabled=not self._ptc.enabled)
+            )
+
+        identity = key.removeprefix("ptc:")
+        tool = self._tools.get(identity)
+        name = tool.display_name if tool else identity
+        theme = theme_for(self)
+        current = _route_label(self._ptc.tools.get(identity))
+
+        async def save_route(value: str) -> None:
+            revision = self.page_revision
+            choices = await self._save_mode(
+                TuiToolExecutionConfiguration(ptc_tools={identity: _PTC_MODES[value]})
+            )
+            if choices is not None and self.page_revision == revision:
+                self.pop_page(choices=choices)
+
+        self.push_page(
+            title=f"EXECUTION{theme.inline_separator}{name}",
+            placeholder=None,
+            choices=tool_mode_choices(
+                _PTC_MODES,
+                current=current,
+                default=_route_label(tool.ptc_by_default) if tool else "",
+                theme=theme,
+            ),
+            initial_value=current,
+            on_select=save_route,
+        )
+        return None
+
+
+TOOL_PERMISSION_CHOICES: dict[str, PermissionMode | None] = {
     "default": None,
     "auto": "auto",
     "approval": "approval",
@@ -248,161 +403,7 @@ _TOOL_SOURCE_LABELS = {
 _TOOL_SOURCE_ORDER = {"Unavailable": 0, "Built-in": 1, "MCP": 2, "Plugin": 3}
 
 
-class ToolConfigurationScreen(FormScreen[TuiToolExecutionConfiguration]):
-    """Manage tool execution and permissions in one grouped menu."""
-
-    def __init__(
-        self,
-        config: ToolExecutionConfigView,
-        *,
-        tools: tuple[TuiToolConfiguration, ...],
-        on_update: Callable[[TuiToolExecutionConfiguration], Awaitable[ToolExecutionConfigView]],
-        on_permission: Callable[
-            [str, PermissionMode | None], Awaitable[tuple[TuiToolConfiguration, ...] | None]
-        ],
-    ) -> None:
-        self._tools = {tool.name: tool for tool in tools}
-        self._save_settings = on_update
-        self._on_permission = on_permission
-        self._routes = {t.identity or t.name: t for t in tools if t.available}
-        self._initial_routes = {
-            key: (
-                "inherit"
-                if key not in config.ptc.tools
-                else "ptc"
-                if config.ptc.tools[key]
-                else "native"
-            )
-            for key in sorted(self._routes.keys() | config.ptc.tools.keys())
-        }
-        values = {
-            "tool-max-concurrency": str(config.max_concurrency),
-            "tool-max-output": str(config.max_output_chars),
-            **{f"ptc:{key}": value for key, value in self._initial_routes.items()},
-        }
-
-        super().__init__(
-            title="TOOL",
-            toggles={
-                "tool-execution-mode": config.mode == "parallel",
-                "ptc-enabled": config.ptc.enabled,
-            },
-            placeholder="Filter tools…",
-            values=values,
-            save=SaveAction("tool-config-save"),
-        )
-        self._list.matches = self._matches_filter
-
-    def _matches_filter(self, choice: Choice, normalized_needle: str) -> bool:
-        if choice.value.startswith("tool-source:"):
-            source = choice.value.removeprefix("tool-source:")
-            return any(
-                self._matches_filter(row, normalized_needle)
-                for row in self._choices
-                if row.value.startswith("permission:")
-                and _TOOL_SOURCE_LABELS[self._tools[row.value.removeprefix("permission:")].source]
-                == source
-            )
-        if choice.value.startswith("permission:"):
-            tool = self._tools.get(choice.value.removeprefix("permission:"))
-            if (
-                tool is not None
-                and normalized_needle in _TOOL_SOURCE_LABELS[tool.source].casefold()
-            ):
-                return True
-        return matches_filter(choice, normalized_needle)
-
-    async def activate(self, selected: str) -> None:
-        name = selected.removeprefix("permission:")
-        tool = self._tools[name]
-        if tool.permission_control == "tool":
-            return
-        current_permission = tool.permission_override or "default"
-        theme = theme_for(self)
-
-        async def save_permission(value: str) -> tuple[Choice, ...] | None:
-            tools = await self._on_permission(name, _TOOL_PERMISSION_CHOICES[value])
-            if tools is not None:
-                self._tools = {tool.name: tool for tool in tools}
-                self.update_choices(self.rows(), preferred_value=selected)
-                if permissions.is_mounted and self.app.screen is permissions:
-                    permissions.dismiss(None)
-            return None
-
-        permissions = ChoiceScreen(
-            title=f"{TOOL_APPROVAL_LABEL.upper()}{theme.inline_separator}{tool.display_name}",
-            placeholder=None,
-            choices=_tool_permission_choices(
-                current_permission, default_permission=tool.inherited_permission, theme=theme
-            ),
-            initial_value=current_permission,
-            on_select=save_permission,
-        )
-        await self.open_child(permissions)
-        return
-
-    def draft(self) -> TuiToolExecutionConfiguration:
-        return TuiToolExecutionConfiguration(
-            max_concurrency=positive_int(
-                self.values["tool-max-concurrency"], "Parallel tool limit"
-            ),
-            max_output_chars=positive_int(self.values["tool-max-output"], "Max output characters"),
-            ptc_tools={
-                key: {"inherit": None, "ptc": True, "native": False}[route]
-                for key, old in self._initial_routes.items()
-                if (route := self.values[f"ptc:{key}"]) != old
-            },
-        )
-
-    def fields(self) -> Iterable[FieldSpec | Choice]:
-        yield FieldSpec(
-            "tool-execution-mode",
-            "Run tools",
-            "EXECUTION",
-            "toggle",
-            badges=("One at a time", "In parallel"),
-            on_toggle=lambda parallel: self._save_settings(
-                TuiToolExecutionConfiguration(mode="parallel" if parallel else "sequential")
-            ),
-        )
-        for key, label in (
-            ("tool-max-concurrency", "Parallel tool limit"),
-            ("tool-max-output", "Max output characters"),
-        ):
-            yield FieldSpec(
-                key, label, "EXECUTION", empty="Required", placeholder="Enter a positive integer"
-            )
-        yield FieldSpec(
-            "ptc-enabled",
-            "Programmatic tool calling",
-            "EXECUTION",
-            "toggle",
-            on_toggle=lambda enabled: self._save_settings(
-                TuiToolExecutionConfiguration(ptc_enabled=enabled)
-            ),
-        )
-        yield from _tool_choices(tuple(self._tools.values()))
-        if self.toggles["ptc-enabled"]:
-            for key in self._initial_routes:
-                tool = self._routes.get(key)
-                default = ("PTC" if tool.ptc_by_default else "Native") if tool else "offline"
-                route = self.values[f"ptc:{key}"]
-                yield FieldSpec(
-                    f"ptc:{key}",
-                    tool.display_name if tool else key,
-                    "PTC ROUTING",
-                    "select",
-                    options=("inherit", "ptc", "native"),
-                    description=key,
-                    trailing=f"Inherit ({default})"
-                    if route == "inherit"
-                    else "PTC"
-                    if route == "ptc"
-                    else "Native",
-                )
-
-
-def _tool_choices(tools: tuple[TuiToolConfiguration, ...]) -> tuple[Choice, ...]:
+def tool_approval_choices(tools: tuple[TuiToolConfiguration, ...]) -> tuple[Choice, ...]:
     ordered = sorted(
         tools,
         key=lambda tool: (
@@ -414,25 +415,17 @@ def _tool_choices(tools: tuple[TuiToolConfiguration, ...]) -> tuple[Choice, ...]
         ),
     )
     choices: list[Choice] = []
-    previous_source = None
     for tool in ordered:
         source = _TOOL_SOURCE_LABELS[tool.source]
-        if source != previous_source and source != "Unavailable":
-            choices.append(
-                Choice(f"tool-source:{source}", f"\n{source}", group="PERMISSIONS", disabled=True)
-            )
-        previous_source = source
         plugin_name = tool.plugin_name or tool.plugin_id
         label = tool.display_name
         if source == "Plugin" and plugin_name:
             label = f"{plugin_name}: {label}"
-        elif source == "Unavailable":
-            label = f"{source}: {label}"
         choices.append(
             Choice(
-                f"permission:{tool.name}",
+                tool.name,
                 label,
-                group="PERMISSIONS",
+                group=source,
                 trailing=PERMISSION_LABELS[
                     (tool.effective_permission if tool.available else None) or "unavailable"
                 ],
@@ -442,21 +435,17 @@ def _tool_choices(tools: tuple[TuiToolConfiguration, ...]) -> tuple[Choice, ...]
     return tuple(choices)
 
 
-def _tool_permission_choices(
-    current: str, *, default_permission: PermissionMode | None, theme: TuiTheme = DEFAULT_TUI_THEME
+def tool_mode_choices(
+    modes: Iterable[str], *, current: str, default: str, theme: TuiTheme
 ) -> tuple[Choice, ...]:
     return tuple(
         Choice(
             value,
-            PERMISSION_LABELS[value],
-            trailing=(
-                PERMISSION_LABELS[default_permission]
-                if value == "default" and default_permission is not None
-                else ""
-            ),
+            value,
+            trailing=default if value == "default" else "",
             marker=theme.selected_choice_marker if value == current else "",
         )
-        for value in _TOOL_PERMISSION_CHOICES
+        for value in modes
     )
 
 
