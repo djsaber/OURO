@@ -1,3 +1,4 @@
+import json
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from time import monotonic
@@ -32,6 +33,14 @@ class PreparedTurn:
     request: PreparedRequest
     provider: ModelProvider
     offered: dict[str, ToolDefinition]
+
+    def native_call_hint(self, name: str) -> str | None:
+        if name not in self.offered:
+            return None
+        return (
+            f"Call this tool only inside {RUN_CODE_TOOL_NAME}. "
+            f"Use call({json.dumps(name)}, arguments) with the original argument dict."
+        )
 
     def submission_checkpoint(self, plan: Submission) -> JsonObject:
         if self.offered and len(plan.calls) == 1 and plan.calls[0].tool_name == RUN_CODE_TOOL_NAME:

@@ -86,6 +86,28 @@ async def test_builtin_ptc_routes_keep_user_facing_results_native(tmp_path):
         assert native.isdisjoint(program)
 
 
+async def test_rejected_native_read_can_be_corrected_with_run_code(tmp_path):
+    enable(tmp_path)
+    (tmp_path / "note.txt").write_text("sample text")
+    script = Script(
+        [call("Read", {"path": "note.txt"}), StreamChunk("done")],
+        request('arguments = {"path": "note.txt"}\nreturn call("Read", arguments)["content"]'),
+        reply(),
+    )
+    async with build_engine(tmp_path, providers={"default": lambda _: script}) as engine:
+        sid = await session(engine, "Read the note.", workspace=str(tmp_path), approval_mode="auto")
+        run = await engine.serve_one()
+        assert run.status == "completed", run.error
+        rejected, corrected = receipts(engine, sid)
+        assert rejected["is_error"] and rejected["started_at"] is None
+        hint = rejected["result"]["content"]
+        assert "RunCode" in hint and 'call("Read", arguments)' in hint
+        assert "note.txt" not in hint
+        assert corrected["name"] == "RunCode" and not corrected["is_error"]
+        assert "sample text" in corrected["result"]["content"]
+        assert run.checkpoint["tool_count"] == 1
+
+
 @pytest.mark.parametrize("is_error", [False, True])
 async def test_run_code_guide_example_handles_tool_results(is_error):
     (entry,), prompt, _ = program_directory().split((ToolDefinition("Read", "read"),), "")

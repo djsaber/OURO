@@ -206,7 +206,7 @@ class ToolBatchExecutor:
     ) -> None:
         definition = attempt.snapshot.tools.get(call.tool_name)
         if definition is None or (call.interaction or {}).get("unavailable"):
-            self.persist(attempt, (call.failure("unavailable", f"unknown tool: {call.tool_name}"),))
+            self.persist(attempt, (call.unavailable(),))
             return
         review = CallAuthorization.begin(call, definition, answer)
         if isinstance(review, ToolCallRecord):

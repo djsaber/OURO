@@ -8,7 +8,9 @@ Consider two requests about the same set of documents. Finding every document th
 
 With native calls, the model can read the relevant passages and judge whether the rules conflict. With programmatic tool calling (PTC), it can delegate the search to a short program and ask for just the matching passages. An application that already manages the workflow can direct the same tools through a custom driver.
 
-PTC can save model turns and keep lengthy intermediate results out of the conversation. For a single read, writing and running a program adds work with little benefit. OURO keeps native calls available and lets users choose which tools a program can use.
+PTC can save model turns and keep lengthy intermediate results out of the conversation. For a single read, writing and running a program adds work with little benefit. Users can choose which tools the model calls directly and which it calls through a program.
+
+If the model calls a program-only tool directly, OURO rejects the call and explains how to try again. Even after a pause, OURO limits that guidance to tools it offered on the original turn so guessing a name cannot reveal a hidden tool.
 
 ## Keep authority with the user
 

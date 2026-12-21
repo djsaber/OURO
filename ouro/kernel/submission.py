@@ -1,6 +1,6 @@
 """Frozen order, admission and scheduling decisions for one tool submission."""
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from typing import cast
 
@@ -8,6 +8,9 @@ from .errors import ConflictError
 from .message import ExchangeKey, MessageRecord
 from .tool import ToolBatchView, ToolCallRecord, ToolDefinition, ToolOutcomeRecord, diagnostic
 from .values import Json, JsonObject, new_id
+
+# A native binding, a public reason for refusal, or no information about the name.
+type _Admission = JsonObject | str | None
 
 
 def model_calls(message: MessageRecord) -> tuple[ToolCallRecord, ...]:
@@ -41,6 +44,8 @@ class Submission:
     turn_id: str
     producer: str
     calls: tuple[ToolCallRecord, ...]
+    admissions: Mapping[str, _Admission]
+    exclusive_conflict: bool = False
 
     @classmethod
     def admit(
@@ -50,6 +55,7 @@ class Submission:
         concurrency: int,
         *,
         message: MessageRecord | None = None,
+        unavailable_hint: Callable[[str], str | None] = lambda _: None,
     ) -> Submission:
         if (
             not calls
@@ -62,13 +68,14 @@ class Submission:
             raise ConflictError("invalid tool submission")
         identity = message.message_id if message else new_id("submission")
         turn = calls[0].batch_id if message else identity
-        bindings: JsonObject = {
-            name: d.binding if (d := offered.get(name)) else None
-            for name in {c.tool_name for c in calls}
-        }
-        behaviors = [
-            d.batch_behavior if (d := offered.get(c.tool_name)) else "serial" for c in calls
-        ]
+        admissions: dict[str, _Admission] = {}
+        behaviors = []
+        for call in calls:
+            name = call.tool_name
+            definition = offered.get(name)
+            if name not in admissions:
+                admissions[name] = definition.binding if definition else unavailable_hint(name)
+            behaviors.append(definition.batch_behavior if definition else "serial")
         reject = len(calls) > 1 and "exclusive" in behaviors
         grouped = []
         size = 0
@@ -95,32 +102,35 @@ class Submission:
                 )
             )
             size += 1
-        return cls(identity, turn, "model" if message else "driver", tuple(grouped))._bind(
-            bindings, reject
-        )
+        return cls(
+            identity, turn, "model" if message else "driver", tuple(grouped), admissions, reject
+        )._bind()
 
-    def _bind(self, bindings: JsonObject, reject: bool) -> Submission:
+    def _bind(self) -> Submission:
+        """Freeze a binding or a rejection before any live tool checks can run."""
         frozen = []
         for call in self.calls:
-            binding = bindings[call.tool_name]
-            admission: JsonObject = (
-                {"binding": binding} if binding is not None else {"unavailable": True}
-            )
-            call = replace(call, interaction=admission).with_host(submission_id=self.identity)
-            if reject:
+            decision = self.admissions[call.tool_name]
+            if isinstance(decision, dict):
+                call = replace(call, interaction={"binding": decision})
+            else:
+                call = replace(call, interaction=None)
+                if not self.exclusive_conflict:
+                    call = call.unavailable(decision)
+            if self.exclusive_conflict:
                 call = call.failure(
                     "exclusive_conflict", "exclusive tool requires a single-call batch"
                 )
-            frozen.append(call)
+            frozen.append(call.with_host(submission_id=self.identity))
         return replace(self, calls=tuple(frozen))
 
     def checkpoint(self, *, activations: Json = None) -> JsonObject:
         data: JsonObject = {
             "id": self.identity,
             "turn_id": self.turn_id,
-            "bindings": {c.tool_name: (c.interaction or {}).get("binding") for c in self.calls},
+            "admissions": cast(JsonObject, self.admissions),
         }
-        if self.calls[0].status == "failed":
+        if self.exclusive_conflict:
             data["exclusive_conflict"] = True
         if self.producer == "driver":
             data["mode_activations"] = activations
@@ -138,13 +148,12 @@ class Submission:
     @classmethod
     def restore(cls, checkpoint: JsonObject, message: MessageRecord | None) -> Submission:
         data = cast(JsonObject, checkpoint["submission"])
-        identity, turn = str(data["id"]), str(data["turn_id"])
-        rows = cast(list[JsonObject], data.get("items", []))
         if message:
-            if message.message_id != identity or message.turn_id != turn:
+            if message.message_id != data["id"] or message.turn_id != data["turn_id"]:
                 raise ConflictError("tool submission belongs to another response")
             calls = model_calls(message)
         else:
+            rows = cast(list[JsonObject], data.get("items", []))
             calls = tuple(
                 ToolCallRecord(
                     str(row["batch"]),
@@ -155,10 +164,23 @@ class Submission:
                 )
                 for i, row in enumerate(rows)
             )
-        plan = cls(identity, turn, str(checkpoint["producer"]), calls)
+        plan = cls.from_calls(checkpoint, calls)
         plan._check_position(checkpoint)
-        return plan._bind(
-            cast(JsonObject, data["bindings"]), data.get("exclusive_conflict") is True
+        return plan._bind()
+
+    @classmethod
+    def from_calls(cls, checkpoint: JsonObject, calls: tuple[ToolCallRecord, ...]) -> Submission:
+        """Pair the checkpoint with calls already admitted in this turn."""
+        data = cast(JsonObject, checkpoint["submission"])
+        # Older submissions recorded only bindings, with null for every unavailable name.
+        admissions = data["admissions"] if "admissions" in data else data["bindings"]
+        return cls(
+            str(data["id"]),
+            str(data["turn_id"]),
+            str(checkpoint["producer"]),
+            calls,
+            cast(dict[str, _Admission], admissions),
+            data.get("exclusive_conflict") is True,
         )
 
     def _check_position(self, facts: JsonObject) -> None:
@@ -193,7 +215,10 @@ class Submission:
             return ()
         end = cast(int, facts["next_index"])
         return tuple(
-            replace(c.with_host(diagnostic=str(facts["skipped"])), status="aborted")
+            replace(
+                c.with_host(error_code="aborted", diagnostic=str(facts["skipped"])),
+                status="aborted",
+            )
             for c in self.calls[end:]
         )
 

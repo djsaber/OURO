@@ -200,8 +200,7 @@ class TurnPipeline:
                         or any(c.tool_call_id == identity for c in parsed)
                     ):
                         raise ModelOutputRejected("invalid tool call")
-                    tool = offered.get(name)
-                    if tool is None and prepared.restrict_tools:
+                    if prepared.restrict_tools and name not in offered:
                         raise ModelOutputRejected(
                             f"tool {name!r} is outside the requested tool set"
                         )
@@ -277,6 +276,7 @@ class TurnPipeline:
                 offered,
                 self.tools.concurrency,
                 message=msg,
+                unavailable_hint=turn.native_call_hint,
             )
             submission = turn.submission_checkpoint(plan)
             calls = plan.calls
@@ -370,8 +370,7 @@ class TurnPipeline:
                 message = self.response_message(attempt) if facts["producer"] == "model" else None
                 plan = Submission.restore(facts, message)
             else:
-                data = cast(JsonObject, facts["submission"])
-                plan = Submission(str(data["id"]), str(data["turn_id"]), "model", calls)
+                plan = Submission.from_calls(facts, calls)
         program = None
         if "program" in facts:
             if self.programs is None or attempt.run.driver_id != "default" or message is None:

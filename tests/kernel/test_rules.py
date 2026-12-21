@@ -18,7 +18,14 @@ from ouro.kernel.message import MessageRecord, context_frames
 from ouro.kernel.run import TOOL_EXECUTION_FAILED, RunBudget, RunCheckpoint, RunRecord
 from ouro.kernel.schedule import TaskSchedule, next_occurrence
 from ouro.kernel.session import ActiveMode, ModeMutation, SessionMeta, SessionModeState
-from ouro.kernel.tool import CallStatus, ToolCallRecord, primary_tool_wait
+from ouro.kernel.submission import Submission
+from ouro.kernel.tool import (
+    CallStatus,
+    ToolCallRecord,
+    ToolDefinition,
+    diagnostic,
+    primary_tool_wait,
+)
 from ouro.kernel.usage import UsageEntry
 
 
@@ -87,6 +94,67 @@ def test_resumed_tool_keeps_the_original_start_and_reported_end():
     result = resumed.outcome({"content": "yes", "ended_at": end})
     assert resumed.started_at == start
     assert result.result["ended_at"] == end
+
+
+def test_legacy_unavailable_binding_stays_local_to_the_rejected_call():
+    binding = ToolDefinition("Read", "read").binding
+    facts = {
+        "producer": "driver",
+        "phase": "tools",
+        "next_index": 0,
+        "submission": {
+            "id": "s",
+            "turn_id": "t",
+            "bindings": {"Missing": None, "Read": binding},
+            "items": [
+                {"batch": "a", "id": "1", "name": "Missing", "arguments": {}},
+                {"batch": "b", "id": "2", "name": "Read", "arguments": {}},
+            ],
+        },
+    }
+    plan = Submission.restore(facts, None)
+    rejected, admitted = plan.calls
+    assert diagnostic(rejected).result["content"] == "unknown tool: Missing"
+    assert admitted.status == "ready" and admitted.binding == binding
+    assert Submission.restore(plan.checkpoint() | {"phase": "tools"}, None) == plan
+
+
+@pytest.mark.parametrize("exclusive", [False, True])
+def test_admission_round_trip_keeps_batch_and_name_decisions_separate(exclusive):
+    tool = ToolDefinition("Native", "native", batch_behavior="exclusive" if exclusive else "serial")
+    names = ["Indirect", "Native", "Indirect", "Missing"]
+    plan = Submission.admit(
+        tuple(ToolCallRecord("b", str(i), i, name) for i, name in enumerate(names)),
+        {"Native": tool},
+        1,
+        unavailable_hint=lambda name: "Use the other entry." if name == "Indirect" else None,
+    )
+    facts = plan.checkpoint() | {"phase": "tools"}
+    assert facts["submission"]["admissions"] == {
+        "Indirect": "Use the other entry.",
+        "Native": tool.binding,
+        "Missing": None,
+    }
+    restored = Submission.restore(facts, None)
+    assert restored == plan
+    if exclusive:
+        assert all(c.host["error_code"] == "exclusive_conflict" for c in restored.calls)
+    else:
+        assert restored.calls[1].status == "ready"
+        assert diagnostic(restored.calls[0]).result["content"] == "Use the other entry."
+
+
+def test_skipped_group_reports_interruption_before_any_admission_error():
+    plan = Submission.admit(
+        (ToolCallRecord("b", "1", 0, "Write"), ToolCallRecord("b", "2", 1, "Missing")),
+        {"Write": ToolDefinition("Write", "write")},
+        1,
+    )
+    facts = plan.advance(plan.checkpoint(), 1, skipped="Previous outcome unknown.")
+    [skipped] = plan.skipped_calls(facts)
+    result = diagnostic(skipped).result
+    assert result["structured"]["error_code"] == "aborted"
+    assert result["content"] == "Previous outcome unknown."
 
 
 def test_context_budget_keeps_unresolved_tool_frame_and_user_batch_together():

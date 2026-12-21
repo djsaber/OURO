@@ -54,7 +54,7 @@ Media returned by a tool is captured at the outcome boundary. A valid inline med
 
 ### Submission and batch progress
 
-For a model submission the original assistant message stores the ordered calls, arguments and group IDs. The checkpoint stores a binding per tool name and uses the original request's mode activation snapshot. A Driver submission keeps its ordered calls, group IDs and one activation snapshot in its checkpoint.
+For a model submission the original assistant message stores the ordered calls, arguments and group IDs. The checkpoint stores each tool name's admission decision (a binding or a rejection diagnostic) and uses the original request's mode activation snapshot. A Driver submission keeps its ordered calls, group IDs and one activation snapshot in its checkpoint. Recovery preserves rejections even if the tool becomes available later. Older checkpoints with a missing binding retain the generic unknown-tool response.
 
 The original order, binding and group boundaries are frozen. `next_index` is a list position independent of provider index gaps. One run owns at most one active batch. `commit_tool_batch(complete_batch_id=...)` checks that exact batch and closes it atomically with the cursor, tool count, any mode changes and zero or more messages. Each native group publishes receipts with the original turn ID and message-specific mode boundary. The last publication sets `after_tools`. The Driver receives one ordered result set.
 

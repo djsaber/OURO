@@ -108,6 +108,9 @@ class ToolCallRecord:
                 interaction.pop(key, None)
         return replace(call, status=status, interaction=interaction | data)
 
+    def unavailable(self, hint: str | None = None) -> ToolCallRecord:
+        return self.failure("unavailable", hint or f"unknown tool: {self.tool_name}")
+
     def failure(self, code: str, message: str, *, uncertain: bool = False) -> ToolCallRecord:
         read_only = bool(self.host) and (self.binding or {}).get("effect") == "read_only"
         unknown = uncertain and self.started_at is not None and not read_only

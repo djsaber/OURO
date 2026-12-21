@@ -12,7 +12,7 @@ from ouro.kernel.ports.provider import StreamChunk
 from ouro.kernel.ports.tools import ToolRequest
 from ouro.kernel.session import QueuedInput
 from ouro.kernel.tool import ToolCallRecord, ToolDefinition
-from tests.app.support import Script, program_directory, reply
+from tests.app.support import Runtime, Script, program_directory, reply
 from tests.app.test_engine import call
 from tests.app.test_programmatic import DONE, Program
 
@@ -87,11 +87,11 @@ def test_collision_only_when_synthesizing_and_overrides_are_bidirectional():
     assert d.split((), "later") == ((), "later", {})
 
 
-@pytest.mark.parametrize("kind", ["direct", "mixed", "cross", "registered", "disabled"])
+@pytest.mark.parametrize("kind", ["mixed", "mixed_ptc", "cross", "registered", "disabled"])
 async def test_cross_channel_and_mixed_requests_cannot_dispatch(home, kind):
-    first = [call("lookup-1") if kind == "direct" else call("RunCode", {"code": "fixed program"})]
-    if kind == "mixed":
-        first.append(call("Write", {}, index=1))
+    first = [call("RunCode", {"code": "fixed program"})]
+    if kind in ("mixed", "mixed_ptc"):
+        first.append(call("Write" if kind == "mixed" else "lookup-1", {}, index=1))
     with home(Script([*first, StreamChunk("done")], reply())) as h:
         sid = h.create()
         h.host.tools = tools()
@@ -113,8 +113,69 @@ async def test_cross_channel_and_mixed_requests_cannot_dispatch(home, kind):
         ]
         assert len(results) == len(first)
         assert all(b["is_error"] == (kind != "registered") for b in results)
+        if kind in ("mixed", "mixed_ptc"):
+            assert all(
+                b["result"]["structured"]["error_code"] == "exclusive_conflict" for b in results
+            )
+        if kind == "disabled":
+            assert results[0]["result"]["content"] == "unknown tool: RunCode"
         assert len(h.runtime.invocations) == int(kind == "registered")
         assert end.checkpoint["tool_count"] == len(h.runtime.invocations)
+
+
+@pytest.mark.parametrize("pause", [False, True])
+async def test_native_rejections_use_the_original_visible_directory(home, pause):
+    first = [
+        call("Write"),
+        call("lookup-1", {"-C": 2}, index=1),
+        call("hidden", index=2),
+        call("missing", index=3),
+        StreamChunk("done"),
+    ]
+    runtime = Runtime()
+    provider = Script(first, reply())
+    with home(provider, runtime) as h:
+        sid = h.create()
+        h.host.tools = tools() | {
+            "hidden": ToolDefinition("hidden", "private", batch_behavior="exclusive")
+        }
+        h.context.available = lambda session, catalog: [catalog["Write"], catalog["lookup-1"]]
+        h.pipeline.programs = Programs(Program, program_directory)
+        if pause:
+            runtime.policy = "approval"
+        await h.sessions.enqueue(sid, QueuedInput({"text": "run"}))
+        run = await h.engine.serve_one()
+        if pause:
+            assert run.suspend_reason == "approval"
+            [wait] = h.store.query.get_active_tool_batch(sid, run.run_id).calls
+
+    if pause:
+        with home(provider, runtime) as h:
+            # The formerly hidden tool is now visible and lookup-1 is now native.
+            h.host.tools = tools() | {"hidden": ToolDefinition("hidden", "private")}
+            h.pipeline.programs = Programs(
+                Program, lambda: program_directory({"private:lookup": False})
+            )
+            run = await h.engine.resume(
+                sid, run.run_id, expected_call=wait, answers={wait.tool_call_id: {"approved": True}}
+            )
+
+    assert run.status == "completed", run.error
+    assert [c.tool_name for c, _ in runtime.invocations] == ["Write"]
+    assert run.checkpoint["tool_count"] == 1
+    _, retry = provider.requests
+    errors = [
+        m.content[0]["result"]
+        for frame in retry.frames
+        for m in frame.messages
+        if m.role == "tool_result" and m.content[0]["is_error"]
+    ]
+    assert all(r["structured"]["error_code"] == "unavailable" for r in errors)
+    direct, hidden, missing = (r["content"] for r in errors)
+    assert "RunCode" in direct and 'call("lookup-1", arguments)' in direct
+    assert "private:lookup" not in direct
+    assert hidden == "unknown tool: hidden"
+    assert missing == "unknown tool: missing"
 
 
 @pytest.mark.parametrize("subset", [None, ("Write",), ()])
