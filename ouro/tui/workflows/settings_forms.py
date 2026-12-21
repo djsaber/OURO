@@ -106,10 +106,10 @@ class CompactionConfigurationScreen(FormScreen[TuiCompactionConfiguration]):
         model = self.values["compaction-model"]
         if model == DEFAULT_MODEL and self._system_default_model is None:
             raise ValueError("Choose an available model or set a default model first.")
-        trigger = _ratio(self.values["compaction-trigger"], "Start at usage (0–1)")
-        target = _ratio(self.values["compaction-target"], "Reduce to usage (0–1)")
+        trigger = _ratio(self.values["compaction-trigger"], "Start at (0–1)")
+        target = _ratio(self.values["compaction-target"], "Reduce to (0–1)")
         if target >= trigger:
-            raise ValueError("Set 'Reduce to usage' lower than 'Start at usage'.")
+            raise ValueError("Set 'Reduce to' lower than 'Start at'.")
         if fallback == strategy:
             raise ValueError("Choose a different fallback strategy or turn the fallback off.")
         max_output_tokens = _optional_positive_int(
@@ -133,7 +133,7 @@ class CompactionConfigurationScreen(FormScreen[TuiCompactionConfiguration]):
     def fields(self) -> Iterable[FieldSpec | Choice]:
         v = self.values
         for key, label in (
-            ("compaction-strategy", "Compaction method"),
+            ("compaction-strategy", "Method"),
             ("compaction-fallback", "Backup method"),
         ):
             method = {_NO_FALLBACK: "None", "builtin.llm_summary": "Summarize older messages"}.get(
@@ -142,21 +142,21 @@ class CompactionConfigurationScreen(FormScreen[TuiCompactionConfiguration]):
             yield Choice(key, label, group="STRATEGY", trailing=method, disabled=True)
         yield FieldSpec(
             "compaction-auto",
-            "Automatic compaction",
+            "Auto-compact",
             "STRATEGY",
             "toggle",
             on_toggle=self._on_auto,
         )
         yield FieldSpec(
             "compaction-trigger",
-            "Start at usage (0–1)",
+            "Start at (0–1)",
             "THRESHOLDS",
             empty="Required",
             placeholder="Enter a ratio from 0 to 1",
         )
         yield FieldSpec(
             "compaction-target",
-            "Reduce to usage (0–1)",
+            "Reduce to (0–1)",
             "THRESHOLDS",
             empty="Required",
             placeholder="Enter a ratio below the trigger",
@@ -164,7 +164,7 @@ class CompactionConfigurationScreen(FormScreen[TuiCompactionConfiguration]):
         key = v["compaction-model"]
         yield Choice(
             "compaction-model",
-            "Compaction model",
+            "Model",
             group="MODEL",
             trailing=self._model_menu.label(key),
         )
@@ -184,19 +184,16 @@ class CompactionConfigurationScreen(FormScreen[TuiCompactionConfiguration]):
         )
         model = self._model(key)
         disabled = model is not None and model.reasoning.activation == "unsupported"
-        value = v["compaction-reasoning"]
         yield FieldSpec(
             "compaction-reasoning",
             "Thinking",
             "MODEL",
             "select",
-            options=_compaction_reasoning_options(model),
-            trailing="Unsupported"
-            if disabled
-            else ""
-            if value in {"enabled", "disabled"}
-            else THINKING_LABELS[value],
-            enabled=False if value == "disabled" else None,
+            options=tuple(
+                Choice(value, THINKING_LABELS[value])
+                for value in _compaction_reasoning_options(model)
+            ),
+            trailing="Unsupported" if disabled else None,
             disabled=disabled,
         )
 
@@ -264,7 +261,6 @@ class ToolConfigurationScreen(FormScreen[TuiToolExecutionConfiguration]):
             "Run together",
             "GENERAL",
             "toggle",
-            badges=("Off", "On"),
             on_toggle=lambda parallel: self._save_settings(
                 TuiToolExecutionConfiguration(mode="parallel" if parallel else "sequential")
             ),
@@ -315,10 +311,13 @@ class ToolExecutionScreen(ChoiceScreen):
                 "In ptc mode, it can run code to call selected tools."
             ),
             placeholder="Filter tools…",
-            interaction_hint=self.BACK_HINT,
             choices=self._routes(),
             on_select=self._select_mode,
+            on_refresh=self._refresh_routes,
         )
+
+    async def _refresh_routes(self) -> tuple[Choice, ...]:
+        return self._routes()
 
     def _routes(self) -> tuple[Choice, ...]:
         choices = [
@@ -340,19 +339,18 @@ class ToolExecutionScreen(ChoiceScreen):
                 )
         return tuple(choices)
 
-    async def _save_mode(self, update: TuiToolExecutionConfiguration) -> tuple[Choice, ...] | None:
+    async def _save_mode(self, update: TuiToolExecutionConfiguration) -> bool:
         try:
             self._ptc = (await self._save_settings(update)).ptc
         except Exception as exc:
             self.notify(str(exc), title="Could not save tool mode", severity="error", markup=False)
-            return None
-        return self._routes()
+            return False
+        return True
 
-    async def _select_mode(self, key: str) -> tuple[Choice, ...] | None:
+    async def _select_mode(self, key: str) -> None:
         if key == "ptc-enabled":
-            return await self._save_mode(
-                TuiToolExecutionConfiguration(ptc_enabled=not self._ptc.enabled)
-            )
+            await self._save_mode(TuiToolExecutionConfiguration(ptc_enabled=not self._ptc.enabled))
+            return
 
         identity = key.removeprefix("ptc:")
         tool = self._tools.get(identity)
@@ -360,27 +358,19 @@ class ToolExecutionScreen(ChoiceScreen):
         theme = theme_for(self)
         current = _route_label(self._ptc.tools.get(identity))
 
-        async def save_route(value: str) -> None:
-            revision = self.page_revision
-            choices = await self._save_mode(
+        async def save_route(value: str) -> bool:
+            return await self._save_mode(
                 TuiToolExecutionConfiguration(ptc_tools={identity: _PTC_MODES[value]})
             )
-            if choices is not None and self.page_revision == revision:
-                self.pop_page(choices=choices)
 
-        self.push_page(
-            title=f"EXECUTION{theme.inline_separator}{name}",
-            placeholder=None,
-            choices=tool_mode_choices(
-                _PTC_MODES,
-                current=current,
-                default=_route_label(tool.ptc_by_default) if tool else "",
-                theme=theme,
+        self.push_picker(
+            f"EXECUTION{theme.inline_separator}{name}",
+            tool_mode_choices(
+                _PTC_MODES, default=_route_label(tool.ptc_by_default) if tool else ""
             ),
-            initial_value=current,
-            on_select=save_route,
+            current=current,
+            save=save_route,
         )
-        return None
 
 
 TOOL_PERMISSION_CHOICES: dict[str, PermissionMode | None] = {
@@ -435,17 +425,9 @@ def tool_approval_choices(tools: tuple[TuiToolConfiguration, ...]) -> tuple[Choi
     return tuple(choices)
 
 
-def tool_mode_choices(
-    modes: Iterable[str], *, current: str, default: str, theme: TuiTheme
-) -> tuple[Choice, ...]:
+def tool_mode_choices(modes: Iterable[str], *, default: str) -> tuple[Choice, ...]:
     return tuple(
-        Choice(
-            value,
-            value,
-            trailing=default if value == "default" else "",
-            marker=theme.selected_choice_marker if value == current else "",
-        )
-        for value in modes
+        Choice(value, value, trailing=default if value == "default" else "") for value in modes
     )
 
 

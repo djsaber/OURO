@@ -78,7 +78,7 @@ Use `ouro plugin show dev.example.starter --home ./.ouro-dev` to inspect this in
 
 ### Configure a plugin
 
-In the terminal, open Plugins, choose an installed plugin, and open Settings. Edit values in the form or JSON editor. Choose Validate to check the draft and Apply to publish it.
+In the terminal, open **Manage plugins**, choose an installed plugin, and open **Settings**. Edit values in the form or JSON editor. Choose **Check settings** to validate the draft and **Apply** to publish it.
 
 To try file editing from the CLI, run these commands from the OURO repository root. Edit `draft.json` after exporting it. Inspect the preview before running the final command.
 
@@ -111,7 +111,7 @@ A stdio server runs a command on your machine. An HTTP server receives requests 
 
 ### Add a server
 
-In the terminal, press `Ctrl+P` and open Manage MCPs. Choose the add action, enter a unique display name, and select a transport. Enable automatic startup if the engine should connect in the background. Settings are stored in `config/mcp.json` under the selected home.
+In the terminal, press `Ctrl+P` and choose **Add MCP server**. Enter a unique display name and choose a connection type. Turn on **Connect on startup** to connect in the background. Settings are stored in `config/mcp.json` under the selected home.
 
 The following shell examples use a test home. The local example requires `npx` and may download the package. Replace the remote URL and set `MCP_AUTHORIZATION` to the complete header value, including the authentication scheme.
 
@@ -141,7 +141,7 @@ Credential keys identify child environment variables for stdio and request heade
 
 ### Check a connection
 
-`mcp check` makes a temporary connection without changing the enabled state. Exit code 2 indicates invalid configuration and 3 indicates connection failure. In Manage MCPs, inspect the status, connect, refresh tools, reconnect, or disconnect. An unavailable server leaves unrelated work usable.
+`mcp check` makes a temporary connection without changing the enabled state. Exit code 2 indicates invalid configuration and 3 indicates connection failure. Open **MCP servers** to check the status, connect, refresh tools, reconnect, or disconnect. An unavailable server leaves unrelated work usable.
 
 ## Control tool access and execution
 

@@ -286,7 +286,7 @@ async def test_provider_catalog_refreshes_before_returning_from_submenu(
             "alpha",
             "Custom",
             "中文供应商",
-            "+",
+            "Add provider",
         ]
         options = menu.query_one(OptionList)
         options.highlighted = options.get_option_index(provider_id)
@@ -309,7 +309,7 @@ async def test_provider_catalog_refreshes_before_returning_from_submenu(
         menu = current_menu(app)
         refreshed = next(choice for choice in menu._choices if choice.value == provider_id)
         assert refreshed.trailing == "custom"
-        assert menu._choices[-1].label == "+"
+        assert menu._choices[-1].label == "Add provider"
         await pilot.press("escape")
 
 
@@ -648,7 +648,7 @@ async def test_endpoint_management_returns_to_catalog_after_deletion(
             "Keep",
             "Chat",
             "alpha-model",
-            "+",
+            "Add endpoint",
         ]
         assert next(
             choice
@@ -678,7 +678,7 @@ async def test_endpoint_management_returns_to_catalog_after_deletion(
         values = {choice.value for choice in current_menu(app)._choices}
         assert chat.changed_endpoint_id not in values
         assert keep.changed_endpoint_id in values
-        assert current_menu(app)._choices[-1].label == "+"
+        assert current_menu(app)._choices[-1].label == "Add endpoint"
         app.screen.query_one("#choice-filter", Input).value = "+"
         await pilot.pause()
         await pilot.press("enter")
@@ -721,21 +721,15 @@ async def test_setting_default_endpoint_also_switches_default_provider(
         await pilot.pause()
         default_endpoint_screen = current_menu(app)
         await pilot.press("enter")
-        await _wait_until(
-            lambda: any(
-                choice.value == "/".join(routes["secondary"]) and choice.trailing_badge == "default"
-                for choice in default_endpoint_screen._choices
-            ),
-            pilot,
-            description="committed default endpoint reflected in the menu",
-        )
-
+        await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
         assert app.screen is default_endpoint_screen
-        assert isinstance(app.screen, ChoiceScreen)
-        assert app.screen.query_one("#choice-filter", Input).value == "Secondary chat"
+        assert app.screen.query_one("#choice-filter", Input).value == "Set default endpoint"
+        await pilot.press("enter")
+        await _wait_for_screen(app, ChoiceScreen, title="SET DEFAULT ENDPOINT")
         choices = {choice.value: choice for choice in current_menu(app)._choices}
         primary_key = "/".join(routes["primary"])
         secondary_key = "/".join(routes["secondary"])
+        assert current_menu(app)._selected_value() == secondary_key
         assert choices[primary_key].label == "Primary chat"
         assert choices[primary_key].marker == ""
         assert choices[secondary_key].label == "Secondary chat"

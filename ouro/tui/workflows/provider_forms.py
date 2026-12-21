@@ -162,7 +162,7 @@ class ProviderConfigurationScreen(FormScreen[TuiProviderConfiguration]):
             raise ValueError("Base URL is required")
         if api_key and api_key_env:
             raise ValueError("Use either an API key or an environment variable")
-        timeout = positive_float(self.values["provider-timeout"], "Request timeout")
+        timeout = positive_float(self.values["provider-timeout"], "Timeout")
         provider_options = json_object(self.values["provider-options"], "Request defaults")
         headers_text = self.values["provider-headers"]
         headers = json_object(headers_text, "Request headers") if headers_text else None
@@ -240,7 +240,7 @@ class ProviderConfigurationScreen(FormScreen[TuiProviderConfiguration]):
         yield FieldSpec("provider-api-path", "API path", "ADVANCED", empty="Default")
         yield FieldSpec(
             "provider-timeout",
-            "Request timeout",
+            "Timeout",
             "ADVANCED",
             trailing=f"{v['provider-timeout']} seconds",
         )

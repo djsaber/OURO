@@ -433,11 +433,11 @@ class DisplayMenu:
     async def choose_display(self, *, menu: ChoiceScreen) -> None:
         def choices() -> tuple[Choice, ...]:
             return tuple(
-                Choice(value, label, enabled_state=shown)
+                Choice.toggle(value, label, shown)
                 for value, label, shown in (
                     ("thinking", "Thinking", self.display.preferences.reasoning_expanded),
-                    ("harness", "Harness messages", self.display.preferences.show_harness_messages),
-                    ("traces", "Execution traces", not self.display.preferences.collapse_traces),
+                    ("harness", "System messages", self.display.preferences.show_harness_messages),
+                    ("traces", "Activity details", not self.display.preferences.collapse_traces),
                 )
             )
 
@@ -465,37 +465,23 @@ class DisplayMenu:
             placeholder=None,
             choices=choices(),
             on_select=select,
+            interaction_hint=ChoiceScreen.TOGGLE_HINT,
         )
 
     async def choose_session_grouping(self, *, menu: ChoiceScreen) -> None:
-        def grouping_choices() -> tuple[Choice, ...]:
-            return tuple(
-                Choice(
-                    value,
-                    label,
-                    marker=(
-                        self.nav.theme().selected_choice_marker
-                        if value == self.display.preferences.session_grouping
-                        else ""
-                    ),
-                )
-                for value, label in _SESSION_GROUPING_LABELS.items()
-            )
-
-        async def select_grouping(value: str) -> tuple[Choice, ...] | None:
+        async def select_grouping(value: str) -> bool:
             try:
                 await self.display.update_preferences(session_grouping=value, skip_unchanged=False)
             except OuroError as exc:
                 self.nav.notify_error(
                     exc, title="Could not save the conversation grouping", severity="warning"
                 )
-                return None
-            return grouping_choices()
+                return False
+            return True
 
-        menu.push_page(
-            title="SESSION GROUPING",
-            placeholder=None,
-            choices=grouping_choices(),
-            initial_value=self.display.preferences.session_grouping,
-            on_select=select_grouping,
+        menu.push_picker(
+            "SESSION GROUPING",
+            tuple(Choice(value, label) for value, label in _SESSION_GROUPING_LABELS.items()),
+            current=self.display.preferences.session_grouping,
+            save=select_grouping,
         )

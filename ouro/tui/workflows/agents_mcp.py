@@ -156,6 +156,7 @@ def _agent_definition_choices(
             group="BUILT-IN" if definition.source == "builtin" else "USER",
             trailing=agent_definition_status(definition, theme=theme),
             enabled_state=definition.enabled,
+            trailing_badge="" if definition.enabled else "Disabled",
         )
         for definition in sorted_agent_definitions(definitions)
     )
@@ -198,8 +199,8 @@ class MCPWorkflows:
             return None
 
         menu.push_page(
-            title="MCPs",
-            placeholder="Filter MCPs…",
+            title="MCP SERVERS",
+            placeholder="Filter servers…",
             choices=choices,
             on_select=select_server,
             on_refresh=refresh_servers,
@@ -355,7 +356,7 @@ class MCPWorkflows:
     async def _remove_mcp(self, config: MCPServerConfigView, *, menu: ChoiceScreen) -> bool:
         if not await ConfirmationScreen.ask(
             menu,
-            title="DELETE MCP",
+            title="DELETE MCP SERVER",
             message=f"Remove {config.name} from your MCP servers after the next restart?",
             confirm_label="Delete",
         ):
@@ -395,6 +396,7 @@ def _mcp_choices(
             config.server_id,
             config.name,
             enabled_state=config.enabled,
+            trailing_badge="" if config.enabled else "Disabled",
             group=config.transport.upper(),
             trailing=_mcp_labels(runtime.get(config.server_id)),
             loading=_mcp_status_is_loading(runtime.get(config.server_id)),
@@ -404,7 +406,7 @@ def _mcp_choices(
             key=lambda item: (item.transport, display_sort_key(item.name, fallback=item.server_id)),
         )
     )
-    return (*choices, Choice("+", "+"))
+    return (*choices, Choice("+", "Add MCP server"))
 
 
 def _mcp_management_choices(

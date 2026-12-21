@@ -16,7 +16,7 @@ from ouro.serialization import InlinePluginCredential
 from ouro.tui.terminal.theme import DEFAULT_TUI_THEME, TuiTheme, theme_for
 from ouro.tui.ui.editors import ConfirmationScreen
 from ouro.tui.ui.form import FieldSpec, FormScreen
-from ouro.tui.ui.menu_parts import Choice, CredentialEdit, credential_trailing
+from ouro.tui.ui.menu_parts import Choice, CredentialEdit, credential_trailing, toggle_label
 
 
 @dataclass(frozen=True)
@@ -189,7 +189,7 @@ class PluginConfigurationScreen(FormScreen[PluginConfigurationResult]):
         self._busy = False
         super().__init__(
             title=theme_for(self).inline_separator.join(("EDIT PLUGIN", view.name)),
-            placeholder="Filter plugin configuration…",
+            placeholder="Filter settings…",
             save=None,
         )
 
@@ -244,9 +244,9 @@ class PluginConfigurationScreen(FormScreen[PluginConfigurationResult]):
                 if selected == "unset" or (field.nullable)
             )
             key = await self.pick(
-                "UNSET FIELD" if selected == "unset" else "SET NULL",
+                "CLEAR VALUE" if selected == "unset" else "SET TO NULL",
                 choices,
-                placeholder="Choose a field…",
+                placeholder="Filter settings…",
             )
             if key in self.schema_fields:
                 name = self.schema_fields[key].key
@@ -262,16 +262,23 @@ class PluginConfigurationScreen(FormScreen[PluginConfigurationResult]):
             await self._check()
             return
         if field is not None and field.kind == "select":
+            options = tuple(
+                Choice(str(index), json_text(option)) for index, option in enumerate(field.options)
+            )
+            current_option: str | None = "unset"
+            if field.key in self._draft.values:
+                value = json_text(self._draft.values[field.key])
+                current_option = next(
+                    (option.value for option in options if option.label == value), None
+                )
             choice = await self.pick(
                 field.title,
                 (
-                    Choice("unset", "Unset", trailing="Use default"),
-                    *(
-                        Choice(str(index), json_text(value))
-                        for index, value in enumerate(field.options)
-                    ),
+                    Choice("unset", "Use default" if "default" in field.schema else "Clear value"),
+                    *options,
                 ),
-                placeholder=field.description or "Choose a value…",
+                placeholder="Filter values…" if len(options) >= self._list.size.height else None,
+                initial_value=current_option,
             )
             if choice == "unset":
                 self._draft.values.pop(field.key, None)
@@ -379,7 +386,7 @@ class PluginConfigurationScreen(FormScreen[PluginConfigurationResult]):
             badge = "required" if field.required and not present else ""
             if field.is_toggle:
                 if isinstance(value, bool):
-                    trailing = ""
+                    trailing = toggle_label(value)
                 elif not present and not field.required:
                     badge = "Default"
                 yield Choice(
@@ -445,16 +452,19 @@ class PluginConfigurationScreen(FormScreen[PluginConfigurationResult]):
             )
         yield Choice(
             "unset",
-            "Unset field",
-            trailing="Use default",
+            "Clear value",
             group="ACTIONS",
             disabled=not self.schema_fields,
         )
         nullable = any(field.nullable for field in self.schema_fields.values())
         yield Choice(
-            "null", "Set null", trailing="Nullable fields", group="ACTIONS", disabled=not nullable
+            "null",
+            "Set to null",
+            trailing="Nullable fields",
+            group="ACTIONS",
+            disabled=not nullable,
         )
-        yield Choice("preview", "Validate", group="ACTIONS")
+        yield Choice("preview", "Check settings", group="ACTIONS")
         yield Choice("reload", "Reload", trailing="Discard draft", group="ACTIONS")
         yield Choice(
             "save",

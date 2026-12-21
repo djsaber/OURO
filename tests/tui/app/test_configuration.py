@@ -97,9 +97,9 @@ async def test_compaction_switch_is_independent_of_unsaved_thresholds(window_cli
         parent = current_menu(app)
         await choose_menu(pilot, "Context compaction", title="CONTEXT COMPACTION")
         menu = current_menu(app)
-        await choose_menu(pilot, "Start at usage")
+        await choose_menu(pilot, "Start at")
         await pilot.press("ctrl+u", "0", ".", "6", "enter")
-        await choose_menu(pilot, "Automatic compaction")
+        await choose_menu(pilot, "Auto-compact")
         await wait_for_menu_action(pilot, menu)
         assert settings.compaction_config().policy["auto_enabled"] is False
         assert settings.compaction_config().policy["trigger_ratio"] == 0.8
@@ -125,7 +125,7 @@ async def test_configuration_editor_restores_retained_action_menu(
         action_screen.query_one("#choice-filter", Input).value = "+ mcp"
         await pilot.pause()
         await pilot.press("enter")
-        await _wait_for_screen(app, EditableChoiceScreen, title="ADD MCP")
+        await _wait_for_screen(app, EditableChoiceScreen, title="ADD MCP SERVER")
 
         assert action_screen.query_one("#choice-panel", Vertical).display is False
         assert app.screen is not action_screen

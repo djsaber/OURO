@@ -181,12 +181,12 @@ async def test_skill_sources_has_only_loading_switches_and_preserves_package_pre
         await choose_menu(pilot, "Skill sources", title="SKILL SOURCES")
         assert app.screen is menu
         assert [(c.label, c.group) for c in menu._choices] == [
-            ("Agents", "DOMAINS"),
-            ("OURO", "DOMAINS"),
-            ("Codex", "DOMAINS"),
-            ("Claude Code", "DOMAINS"),
-            ("Global", "GRANULARITY"),
-            ("Project", "GRANULARITY"),
+            ("Agents", "SOURCES"),
+            ("OURO", "SOURCES"),
+            ("Codex", "SOURCES"),
+            ("Claude Code", "SOURCES"),
+            ("Global", "SCOPE"),
+            ("Project", "SCOPE"),
         ]
         assert all(choice.enabled_state for choice in menu._choices)
         assert not menu.query_one("#choice-filter", Input).display

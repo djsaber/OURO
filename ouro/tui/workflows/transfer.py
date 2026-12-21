@@ -194,7 +194,6 @@ class DataTransferScreen(FormScreen[str]):
             title="EXPORT CURRENT SESSION" if current_session_id else f"{action.upper()} DATA",
             save=None,
             toggles={"replace": False},
-            interaction_hint=ChoiceScreen.DEFAULT_HINT,
         )
         self._on_refresh = self._current_choices
 
@@ -257,7 +256,7 @@ class DataTransferScreen(FormScreen[str]):
     async def _choose_selection(self) -> None:
         value = await self.pick(
             "TRANSFER SCOPE",
-            (Choice("all", "All"), Choice("selected", "Choose specific items")),
+            (Choice("all", "All"), Choice("selected", "Choose items")),
             initial_value="selected" if self._identities else "all",
         )
         if value == "all":
@@ -362,14 +361,12 @@ class DataTransferScreen(FormScreen[str]):
                 description="To replace trees, stop the engine and use ouro data import --replace.",
             )
         elif self._kind:
-            yield FieldSpec(
-                "replace", "Replace existing data", "TRANSFER", "toggle", badges=("No", "Yes")
-            )
+            yield FieldSpec("replace", "Replace existing data", "TRANSFER", "toggle")
         yield Choice(
             "submit",
             self._action.title(),
             disabled=self._path is None or self._kind is None or self._progress.running,
-            group="ACTION",
+            group="ACTIONS",
         )
         yield from self._progress_choices()
 
@@ -453,7 +450,9 @@ class TransferWorkflows:
             )
 
         choices = (Choice("import", "Import data"), Choice("export", "Export data"))
-        menu.push_page(title="DATA", placeholder=None, choices=choices, on_select=select_action)
+        menu.push_page(
+            title="DATA TRANSFER", placeholder=None, choices=choices, on_select=select_action
+        )
 
     def open(
         self,

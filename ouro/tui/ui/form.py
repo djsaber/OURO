@@ -11,7 +11,8 @@ from textual.widgets import OptionList, Static
 
 from ouro.tui.terminal.theme import label_text, theme_for
 from ouro.tui.ui.editors import EditableChoiceScreen
-from ouro.tui.ui.menu_parts import Choice
+from ouro.tui.ui.menu import ChoiceScreen
+from ouro.tui.ui.menu_parts import Choice, toggle_label
 
 
 @dataclass(frozen=True, slots=True)
@@ -20,7 +21,7 @@ class FieldSpec:
     label: str
     group: str = ""
     kind: Literal["text", "masked", "toggle", "select", "json"] = "text"
-    options: tuple[str, ...] = ()
+    options: tuple[Choice, ...] = ()
     placeholder: str = ""
     description: str = ""
     visible_when: Callable[[FormScreen[Any]], bool] | None = None
@@ -28,23 +29,24 @@ class FieldSpec:
     empty: str = ""
     lines: int = 1
     disabled: bool = False
-    enabled: bool | None = None
     warning: bool = False
     badge: str = ""
-    badges: tuple[str, str] | None = None
     number: Literal["integer", "float"] | None = None
     on_toggle: Callable[[bool], Awaitable[object]] | None = None
 
     def row(self, form: FormScreen[Any]) -> Choice:
         value = form.values.get(self.key, "")
         trailing = self.trailing
-        state = self.enabled
+        state = None
         edit = None
         if self.kind == "toggle":
             state = form.toggles.get(self.key, False)
+            trailing = toggle_label(state)
         else:
             if self.kind != "select":
                 edit = value
+            elif trailing is None:
+                trailing = next((c.label for c in self.options if c.value == value), None)
             if trailing is None:
                 trailing = value or self.empty
                 if self.kind == "masked" and value:
@@ -59,8 +61,8 @@ class FieldSpec:
             edit_placeholder=self.placeholder,
             edit_lines=self.lines,
             masked=self.kind == "masked",
-            trailing_badge=self.badges[int(bool(state))] if self.badges else self.badge,
-            enabled_state=state if not self.badges else None,
+            trailing_badge=self.badge,
+            enabled_state=state,
             disabled=self.disabled,
             description_accent=theme_for(form).danger if self.warning else None,
         )
@@ -79,6 +81,9 @@ _SAVE = SaveAction()
 
 class FormScreen[DraftT = object](EditableChoiceScreen[DraftT]):
     """Stage form edits until Save, except for settings with their own write operation."""
+
+    DEFAULT_HINT = ChoiceScreen.DEFAULT_HINT
+    BACK_HINT = ChoiceScreen.BACK_HINT
 
     def __init__(
         self,
@@ -244,10 +249,11 @@ class FormScreen[DraftT = object](EditableChoiceScreen[DraftT]):
                 self._saved_toggles[selected] = enabled
             self.toggles[selected] = enabled
         elif spec.kind == "select":
-            current = self.values.get(selected)
-            options = spec.options
-            index = options.index(current) + 1 if current in options else 0
-            self.values[selected] = options[index % len(options)]
+            value = await self.pick(
+                spec.label.upper(), spec.options, initial_value=self.values.get(selected)
+            )
+            if value is not None:
+                self.values[selected] = value
         else:
             await super()._select_choice(selected)
             return

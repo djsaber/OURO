@@ -55,7 +55,7 @@ class ProviderAuthenticationScreen(ChoiceScreen):
             return (
                 Choice("status", "Authentication unavailable", trailing=str(exc), disabled=True),
                 Choice("refresh", "Refresh"),
-                Choice("credentials", "Manage local credentials"),
+                Choice("credentials", "Local credentials"),
             )
         return (
             Choice(
@@ -81,9 +81,9 @@ class ProviderAuthenticationScreen(ChoiceScreen):
                 )
                 for method in methods
             ),
-            Choice("refresh", "Refresh status"),
+            Choice("refresh", "Refresh"),
             Choice("logout", "Sign out", disabled=status.state == "static", destructive=True),
-            Choice("credentials", "Manage local credentials"),
+            Choice("credentials", "Local credentials"),
         )
 
     async def _select_authentication(self, selected: str) -> tuple[Choice, ...] | None:
@@ -204,9 +204,7 @@ class ProviderLoginScreen(ChoiceScreen):
         )
         return (
             Choice("waiting", "Waiting for authorization…", loading=True, disabled=True),
-            Choice(
-                "url", "Authorization URL", description=self._authorization_url(), disabled=True
-            ),
+            Choice("url", "Sign-in link", description=self._authorization_url(), disabled=True),
             *code,
             Choice("expires", "Expires", trailing=challenge.expires_at.isoformat(), disabled=True),
             *(
@@ -222,7 +220,7 @@ class ProviderLoginScreen(ChoiceScreen):
                 else ()
             ),
             Choice("open", "Open browser"),
-            Choice("copy", "Copy authorization URL"),
+            Choice("copy", "Copy link"),
             Choice("cancel", "Cancel sign-in"),
         )
 

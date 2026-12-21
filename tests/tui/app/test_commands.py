@@ -188,7 +188,7 @@ async def test_root_help_groups_runtime_plugin_commands(
         for key, title in (
             ("ctrl+p", "ACTIONS"),
             ("ctrl+o", "SESSION • USER"),
-            ("ctrl+t", "Tasks"),
+            ("ctrl+t", "TASKS"),
             ("ctrl+s", "SKILLS"),
             ("alt+p", "PLUGINS"),
         ):

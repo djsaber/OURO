@@ -408,7 +408,7 @@ async def test_actions_persists_three_distinct_recent_choices_across_restart(
         for label, screen_type, title in (
             ("Theme", ChoiceScreen, "THEME"),
             ("Context compaction", CompactionConfigurationScreen, "CONTEXT COMPACTION"),
-            ("+ mcp", MCPConfigurationScreen, "ADD MCP"),
+            ("Add MCP server", MCPConfigurationScreen, "ADD MCP SERVER"),
         ):
             await pilot.press("ctrl+p")
             await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
@@ -430,7 +430,7 @@ async def test_actions_persists_three_distinct_recent_choices_across_restart(
         await pilot.press("ctrl+p")
         await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
         assert [choice.label for choice in current_menu(app)._choices[:3]] == [
-            "+ mcp",
+            "Add MCP server",
             "Context compaction",
             "Theme",
         ]
@@ -442,7 +442,7 @@ async def test_actions_persists_three_distinct_recent_choices_across_restart(
         await pilot.press("ctrl+p")
         await _wait_for_screen(restarted, ChoiceScreen, title="ACTIONS")
         assert [choice.label for choice in current_menu(restarted)._choices[:3]] == [
-            "+ mcp",
+            "Add MCP server",
             "Context compaction",
             "Theme",
         ]
@@ -560,7 +560,7 @@ async def test_configuration_choice_submenus_reuse_action_menu_without_flash(
         action_screen.query_one("#choice-filter", Input).value = "Manage MCPs"
         await pilot.pause()
         await pilot.press("enter")
-        await _wait_for_screen(app, ChoiceScreen, title="MCPs")
+        await _wait_for_screen(app, ChoiceScreen, title="MCP SERVERS")
         assert app.screen is action_screen
 
         await pilot.press("enter")
@@ -600,7 +600,7 @@ async def test_configuration_choice_submenus_reuse_action_menu_without_flash(
         assert all(options.get_option(action).disabled for action in ("refresh", "restart", "stop"))
 
         await pilot.press("escape")
-        await _wait_for_screen(app, ChoiceScreen, title="MCPs")
+        await _wait_for_screen(app, ChoiceScreen, title="MCP SERVERS")
         assert (
             next(
                 choice for choice in current_menu(app)._choices if choice.value == saved.server_id
@@ -625,7 +625,7 @@ async def test_configuration_choice_submenus_reuse_action_menu_without_flash(
         )
 
         await pilot.press("escape")
-        await _wait_for_screen(app, ChoiceScreen, title="MCPs")
+        await _wait_for_screen(app, ChoiceScreen, title="MCP SERVERS")
         assert app.screen is action_screen
         assert (
             next(
@@ -864,12 +864,18 @@ async def test_ptc_menu_edits_stable_identity_and_restores_inheritance(window_cl
             assert "native" in description and "ptc" in description
             if not iteration:
                 assert not any(row.group == "PTC ROUTING" for row in screen._choices)
+                assert "←/→ group" not in str(screen.query_one("#choice-hint", Static).content)
                 await pilot.press("enter")
                 await wait_for_menu_action(pilot, screen)
             assert screen._list.filtered["ptc-enabled"].label == "Execution mode"
             assert screen._list.filtered["ptc-enabled"].trailing_badge == "ptc"
             assert _option_text(screen._list.get_option_at_index(1).prompt) == " "
             assert _option_text(screen._list.get_option_at_index(2).prompt) == "PTC ROUTING"
+            assert "←/→ group" in str(screen.query_one("#choice-hint", Static).content)
+            await pilot.press("right")
+            assert screen._selected_value() == screen._choices[1].value
+            await pilot.press("left")
+            assert screen._selected_value() == "ptc-enabled"
             for identity, default, override in (
                 ("ouro.host/tools/Read", "ptc", "native"),
                 ("plan:ExitPlanMode", "native", "ptc"),

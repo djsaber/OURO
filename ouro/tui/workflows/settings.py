@@ -16,29 +16,30 @@ class SystemSettingAction:
     action_id: str
     label: str
     group: str
+    search_alias: str = ""
 
 
 SYSTEM_SETTING_ACTIONS = (
     SystemSettingAction("tasks.list", "Manage tasks", "Tasks"),
-    SystemSettingAction("tasks.refresh", "Update status", "Tasks"),
-    SystemSettingAction("tasks.create", "+ task", "Tasks"),
+    SystemSettingAction("tasks.refresh", "Refresh tasks", "Tasks"),
+    SystemSettingAction("tasks.create", "+ task", "Tasks", "Create task"),
     SystemSettingAction("queued_inputs.delivery", "Queued messages", "Settings"),
     SystemSettingAction("compaction.policy", "Context compaction", "Settings"),
     SystemSettingAction("prompts.manage", "Prompts", "Settings"),
-    SystemSettingAction("data.transfer", "Data", "Settings"),
+    SystemSettingAction("data.transfer", "Data transfer", "Settings"),
     SystemSettingAction("tools.configure", "Tool", "Settings"),
     SystemSettingAction("providers.list", "Manage providers", "Providers"),
     SystemSettingAction("providers.endpoints.list", "Manage endpoints", "Providers"),
     SystemSettingAction("providers.endpoints.use", "Set default endpoint", "Providers"),
-    SystemSettingAction("providers.add", "+ provider", "Providers"),
-    SystemSettingAction("providers.endpoints.add", "+ endpoint", "Providers"),
+    SystemSettingAction("providers.add", "Add provider", "Providers", "+ provider"),
+    SystemSettingAction("providers.endpoints.add", "Add endpoint", "Providers", "+ endpoint"),
     SystemSettingAction("plugins.list", "Manage plugins", "Plugins"),
-    SystemSettingAction("plugins.install", "+ plugin", "Plugins"),
+    SystemSettingAction("plugins.install", "Install plugin", "Plugins", "+ plugin"),
     SystemSettingAction("agents.policy", "Subagent permissions", "Subagents"),
     SystemSettingAction("agents.list", "Manage subagents", "Subagents"),
-    SystemSettingAction("agents.create", "+ subagent", "Subagents"),
-    SystemSettingAction("mcp.list", "Manage MCPs", "MCPs"),
-    SystemSettingAction("mcp.add", "+ mcp", "MCPs"),
+    SystemSettingAction("agents.create", "Create subagent", "Subagents", "+ subagent"),
+    SystemSettingAction("mcp.list", "MCP servers", "MCP", "Manage MCPs"),
+    SystemSettingAction("mcp.add", "Add MCP server", "MCP", "+ mcp"),
     SystemSettingAction("skills.sources", "Skill sources", "Skills"),
     SystemSettingAction("skills.list", "Manage skills", "Skills"),
 )
@@ -69,18 +70,7 @@ class ConfigurationWorkflows:
             self._ui.notify_error(exc, title="Queued message settings")
             return
 
-        def choices(selected: QueuedInputConsumptionMode) -> tuple[Choice, ...]:
-            return tuple(
-                Choice(
-                    mode,
-                    label,
-                    trailing=_QUEUED_INPUT_CONSUMPTION_DETAILS[mode],
-                    marker=(self._ui.theme().selected_choice_marker if mode == selected else ""),
-                )
-                for mode, label in _QUEUED_INPUT_CONSUMPTION_LABELS.items()
-            )
-
-        async def select_mode(value: str) -> tuple[Choice, ...] | None:
+        async def select_mode(value: str) -> bool:
             with self._ui.reporting("Queued message settings"):
                 mode = cast(QueuedInputConsumptionMode, value)
                 saved = await self._ui.client.config.update_queued_input_consumption(mode)
@@ -89,15 +79,17 @@ class ConfigurationWorkflows:
                     f"{_QUEUED_INPUT_CONSUMPTION_LABELS[saved.consumption_mode].lower()}.",
                     markup=False,
                 )
-                return choices(saved.consumption_mode)
-            return None
+                return True
+            return False
 
-        menu.push_page(
-            title="QUEUED MESSAGES",
-            placeholder=None,
-            choices=choices(config.consumption_mode),
-            initial_value=config.consumption_mode,
-            on_select=select_mode,
+        menu.push_picker(
+            "QUEUED MESSAGES",
+            tuple(
+                Choice(mode, label, trailing=_QUEUED_INPUT_CONSUMPTION_DETAILS[mode])
+                for mode, label in _QUEUED_INPUT_CONSUMPTION_LABELS.items()
+            ),
+            current=config.consumption_mode,
+            save=select_mode,
         )
 
     async def configure_compaction(self, *, menu: ChoiceScreen) -> None:
@@ -188,24 +180,17 @@ class ConfigurationWorkflows:
             theme = self._ui.theme()
             current = tool.permission_override or "default"
 
-            async def save_permission(value: str) -> None:
-                revision = menu.page_revision
+            async def save_permission(value: str) -> bool:
                 with self._ui.reporting("Could not change tool permission"):
                     await config.set_tool_permission(name, TOOL_PERMISSION_CHOICES[value])
-                    if menu.page_revision == revision:
-                        await menu.pop_page_refreshed()
+                    return True
+                return False
 
-            menu.push_page(
-                title=f"APPROVAL{theme.inline_separator}{tool.display_name}",
-                placeholder=None,
-                choices=tool_mode_choices(
-                    TOOL_PERMISSION_CHOICES,
-                    current=current,
-                    default=tool.inherited_permission or "",
-                    theme=theme,
-                ),
-                initial_value=current,
-                on_select=save_permission,
+            menu.push_picker(
+                f"APPROVAL{theme.inline_separator}{tool.display_name}",
+                tool_mode_choices(TOOL_PERMISSION_CHOICES, default=tool.inherited_permission or ""),
+                current=current,
+                save=save_permission,
             )
 
         choices = await refresh()
@@ -215,7 +200,6 @@ class ConfigurationWorkflows:
             title="APPROVAL",
             description='Sessions in "inherit" mode use these defaults. "deny" always applies.',
             placeholder="Filter tools…",
-            interaction_hint=ChoiceScreen.BACK_HINT,
             choices=choices,
             on_select=select_tool,
             on_refresh=refresh,

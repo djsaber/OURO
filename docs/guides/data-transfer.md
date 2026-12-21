@@ -33,4 +33,4 @@ Skill archives contain packages under `OURO_HOME/skills`, including scripts and 
 
 ## Use the terminal
 
-Type `/export` to export the open session. For other transfers, press `Ctrl+P` and open Data. Choose a file, review the selection and conflict policy, then confirm. One transfer can run at a time. Closing the menu leaves it running. Reopen Data to check progress and results.
+Type `/export` to export the open session. For other transfers, press `Ctrl+P` and open **Data transfer**. Choose a file, review the selection and conflict policy, then confirm. One transfer can run at a time. Closing the menu leaves it running. Reopen **Data transfer** to check progress and results.

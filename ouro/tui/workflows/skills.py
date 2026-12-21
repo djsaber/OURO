@@ -59,16 +59,13 @@ class SkillWorkflows:
         ):
             return
         choices = _skill_source_choices(policy)
-        hint = self._ui.theme().inline_separator.join(
-            ("↑/↓ move", "←/→ group", "Enter toggle", "Esc back")
-        )
         menu.push_page(
             title="SKILL SOURCES",
             placeholder=None,
             choices=choices,
             on_select=select,
             on_refresh=refresh_sources,
-            interaction_hint=hint,
+            interaction_hint=ChoiceScreen.TOGGLE_HINT,
         )
 
     async def choose_skills(
@@ -206,23 +203,11 @@ def _skill_choices(
 def _skill_source_choices(policy: SkillLoadingView) -> tuple[Choice, ...]:
     labels = {"agents": "Agents", "ouro": "OURO", "codex": "Codex", "claude": "Claude Code"}
     choices = [
-        Choice(
-            f"domain:{key}",
-            labels[key],
-            trailing="On" if enabled else "Off",
-            enabled_state=enabled,
-            group="DOMAINS",
-        )
+        Choice.toggle(f"domain:{key}", labels[key], enabled, group="SOURCES")
         for key, enabled in policy.domains.items()
     ]
     choices.extend(
-        Choice(
-            f"granularity:{key}",
-            key.title(),
-            trailing="On" if enabled else "Off",
-            enabled_state=enabled,
-            group="GRANULARITY",
-        )
+        Choice.toggle(f"granularity:{key}", key.title(), enabled, group="SCOPE")
         for key, enabled in policy.granularities.items()
     )
     return tuple(choices)

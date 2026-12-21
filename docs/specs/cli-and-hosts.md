@@ -63,6 +63,8 @@ The startup frame appears before Textual loads. The application mounts the works
 
 ### Saving settings
 
+Press `Enter` to switch a setting **On** or **Off**. For a list of options, the current value is marked. Press `Enter` to choose a value or `Esc` to go back without changing it. Standalone choices such as **Session grouping** and **Queued messages** return to the previous menu after saving.
+
 In **Tool**, turn on **Run together** to let eligible tools run at the same time. **Max at once** limits how many can run together. **Output limit** caps the number of characters in each tool result. Choose **Save** to apply the two limits.
 
 Standalone switches save immediately, even on pages with a Save action. The engine uses **Run together** and **Max at once** when it forms the next tool group. It checks **Queued messages** the next time it takes messages from the queue, including messages already waiting. Changes to subagent permissions apply to new delegations.

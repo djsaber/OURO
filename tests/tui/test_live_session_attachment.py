@@ -196,7 +196,7 @@ async def test_task_owned_by_another_runtime_streams_through_tools_and_session_s
         async with run_ready_app(app, size=(120, 40)) as pilot:
             assert app.query_one(ConversationView).showing_welcome
             await pilot.press("ctrl+t")
-            await wait_for_screen(app, ChoiceScreen, title="Tasks")
+            await wait_for_screen(app, ChoiceScreen, title="TASKS")
             await choose(pilot, app, "Shared background task")
             await wait_for_screen(
                 app,
@@ -207,7 +207,7 @@ async def test_task_owned_by_another_runtime_streams_through_tools_and_session_s
             await wait_for_screen(
                 app,
                 ChoiceScreen,
-                title=theme_for(app).section_separator.join(("TASK EXECUTIONS", "LATEST 50")),
+                title=theme_for(app).section_separator.join(("TASK HISTORY", "LATEST 50")),
             )
             selection_group = f"choice-selection-{id(app.screen)}"
             await pilot.press("enter")

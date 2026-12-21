@@ -388,7 +388,7 @@ async def test_actions_trace_setting_persists_and_is_available_to_child_observer
         menu = app.screen
         assert isinstance(menu, ChoiceScreen)
         assert menu.query_one("#choice-title", Static).render().plain == "DISPLAY"
-        await choose_menu(pilot, "Execution traces")
+        await choose_menu(pilot, "Activity details")
         await wait_until(
             lambda: not app.state.display.preferences.collapse_traces,
             pilot,

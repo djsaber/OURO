@@ -249,7 +249,7 @@ async def test_subagent_policy_uses_shared_grouped_inline_menu(
 
         assert isinstance(screen, EditableChoiceScreen)
         assert {choice.group for choice in screen._choices} == {
-            "ALLOWED",
+            "MODELS",
             "EXECUTION",
             "CAPABILITIES",
             "ACTIONS",
@@ -318,7 +318,7 @@ async def test_subagent_definition_editor_does_not_limit_selected_tool_count(
         model_choice = next(
             choice for choice in screen._choices if choice.value == "agent-definition-model"
         )
-        assert model_choice.trailing == "Use conversation model"
+        assert model_choice.trailing == "Conversation model"
 
         options = screen.query_one("#choice-list", OptionList)
         options.highlighted = options.get_option_index("agent-definition-model")

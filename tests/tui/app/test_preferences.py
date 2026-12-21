@@ -416,8 +416,8 @@ async def test_display_menu_toggles_thinking_in_place(
         assert isinstance(menu, ChoiceScreen)
         assert [(choice.label, choice.enabled_state) for choice in menu._choices] == [
             ("Thinking", False),
-            ("Harness messages", False),
-            ("Execution traces", False),
+            ("System messages", False),
+            ("Activity details", False),
         ]
         for shown in (True, False):
             await choose_menu(pilot, "Thinking")
@@ -432,6 +432,7 @@ async def test_display_menu_toggles_thinking_in_place(
             )
             assert app.screen is menu
             assert menu.page_title == "DISPLAY"
+            assert menu._choices[0].trailing == ("On" if shown else "Off")
             assert preferences.load().reasoning_expanded is shown
         assert not list(menu.query_one("#textual-toastrack").query("Toast"))
         await pilot.press("escape")

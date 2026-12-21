@@ -131,7 +131,7 @@ async def test_task_menu_saves_multiline_instructions_and_pauses_schedule(window
         assert next(row for row in form._choices if row.value == "title").label == "Title"
         save = next(row for row in form._choices if row.value == "save")
         assert (save.label, save.group) == ("Save", "ACTIONS")
-        await choose(pilot, app, "Instruction")
+        await choose(pilot, app, "Instructions")
         assert app.screen is form
         options = form.query_one(OptionList)
         prompt = options.get_option("description").prompt
@@ -149,7 +149,7 @@ async def test_task_menu_saves_multiline_instructions_and_pauses_schedule(window
         row = next(row for row in form._choices if row.value == "description")
         assert row.trailing == "Summarize the repository."
         assert len(app.console.render_lines(options.get_option("description").prompt)) == 1
-        await choose(pilot, app, "Instruction")
+        await choose(pilot, app, "Instructions")
         await pilot.press("ctrl+u")
         form.post_message(events.Paste("Cancelled\r\npaste\nthird\nfourth"))
         await pilot.pause()
@@ -184,7 +184,7 @@ async def test_task_menu_saves_multiline_instructions_and_pauses_schedule(window
         assert task.target.session_mode == "new"
         assert task.schedule.timezone == "Asia/Shanghai"
         await choose(pilot, app, "Manage tasks")
-        await _wait_for_screen(app, ChoiceScreen, title="Tasks")
+        await _wait_for_screen(app, ChoiceScreen, title="TASKS")
         assert [row.value for row in app.screen._choices] == [task.task_id]
         await choose(pilot, app, "Summarize")
         await _wait_for_screen(app, ChoiceScreen, title=f"TASK • {task.title}")
@@ -215,7 +215,7 @@ async def test_task_delete_and_status_actions_stay_on_shared_menu(window_client,
         assert app.state.status.system.task_counts.waiting == 0
         await pilot.press("ctrl+p")
         await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
-        await choose(pilot, app, "Update status")
+        await choose(pilot, app, "Refresh tasks")
         await wait_until(
             lambda: app.state.status.system.task_counts.waiting == 1,
             pilot,
@@ -223,7 +223,7 @@ async def test_task_delete_and_status_actions_stay_on_shared_menu(window_client,
         )
         assert app.state.status.system.task_counts.waiting == 1
         await choose(pilot, app, "Manage tasks")
-        await _wait_for_screen(app, ChoiceScreen, title="Tasks")
+        await _wait_for_screen(app, ChoiceScreen, title="TASKS")
         await choose(pilot, app, "Delete this scheduled task")
         await _wait_for_screen(app, ChoiceScreen, title="TASK • Delete this scheduled task")
         menu = app.screen
@@ -234,7 +234,7 @@ async def test_task_delete_and_status_actions_stay_on_shared_menu(window_client,
             ("Edit", "CONFIGURATION"),
             ("Pause", "CONFIGURATION"),
             ("Delete", "CONFIGURATION"),
-            ("Interrupt", "ACTIONS"),
+            ("Stop run", "ACTIONS"),
             ("Refresh", "ACTIONS"),
         ]
         assert next(row for row in rows if row.value == "interrupt").disabled
@@ -248,7 +248,7 @@ async def test_task_delete_and_status_actions_stay_on_shared_menu(window_client,
         await choose(pilot, app, "Delete")
         await _wait_for_screen(app, ConfirmationScreen, title="CONFIRM DELETE TASK")
         await choose(pilot, app, "Delete")
-        await _wait_for_screen(app, ChoiceScreen, title="Tasks")
+        await _wait_for_screen(app, ChoiceScreen, title="TASKS")
         assert not await app.client.sessions.tasks()
         assert app.state.status.system.task_counts.waiting == 0
         assert app.screen._choices[0].label == "No tasks yet"
@@ -270,7 +270,7 @@ async def test_task_queries_refresh_on_page_entry_and_explicit_refresh(window_cl
             )
         )
         await pilot.press("ctrl+t")
-        await _wait_for_screen(app, ChoiceScreen, title="Tasks")
+        await _wait_for_screen(app, ChoiceScreen, title="TASKS")
         assert app.state.status.system.task_counts.waiting == 1
         menu = app.screen
         before = menu._choices
@@ -306,14 +306,14 @@ async def test_task_list_keeps_inactive_tasks_selectable(window_client, tmp_path
         ]
         monkeypatch.setattr(app.client.sessions, "tasks", AsyncMock(return_value=records))
         await pilot.press("ctrl+t")
-        await _wait_for_screen(app, ChoiceScreen, title="Tasks")
+        await _wait_for_screen(app, ChoiceScreen, title="TASKS")
         assert len(app.screen._choices) == len(records)
         for row in app.screen._choices:
             assert not row.disabled
         await choose(pilot, app, "Paused task")
         await _wait_for_screen(app, ChoiceScreen, title=f"TASK • {task.title}")
-        assert next(row for row in app.screen._choices if row.value == "toggle").label == "Enable"
-        await choose(pilot, app, "Enable")
+        assert next(row for row in app.screen._choices if row.value == "toggle").label == "Resume"
+        await choose(pilot, app, "Resume")
         await wait_for_menu_action(pilot, app.screen)
         assert (await app.client.sessions.task(task.task_id)).enabled
         await choose(pilot, app, "Refresh")
@@ -375,10 +375,10 @@ async def test_task_status_refresh_discards_result_after_host_closes(
 @pytest.mark.parametrize(
     ("field", "title", "current"),
     [
-        ("Schedule", "TASK FREQUENCY", "daily"),
-        ("Session creation", "TASK SESSION", "new"),
+        ("Schedule", "TASK SCHEDULE", "daily"),
+        ("Session", "TASK SESSION", "new"),
         ("Approval", "TOOL APPROVAL", "afk"),
-        ("Repeat unit", "TASK UNIT", "days"),
+        ("Repeat unit", "REPEAT UNIT", "days"),
     ],
 )
 async def test_task_picker_marks_and_focuses_selected_option(
@@ -392,7 +392,7 @@ async def test_task_picker_marks_and_focuses_selected_option(
         await _wait_for_screen(app, TaskConfigurationScreen, title="CREATE TASK")
         if field == "Repeat unit":
             await choose(pilot, app, "Schedule")
-            await _wait_for_screen(app, ChoiceScreen, title="TASK FREQUENCY")
+            await _wait_for_screen(app, ChoiceScreen, title="TASK SCHEDULE")
             await choose(pilot, app, "Custom")
             await _wait_for_screen(app, TaskConfigurationScreen, title="CREATE TASK")
         await choose(pilot, app, field)
@@ -467,7 +467,7 @@ async def test_ctrl_t_uses_shared_task_navigation_without_stacking_or_replacing_
     app = OuroTuiApp(client=await window_client(tmp_path))
     async with run_ready_app(app, size=(100, 34)) as pilot:
         await pilot.press("ctrl+t")
-        await _wait_for_screen(app, ChoiceScreen, title="Tasks")
+        await _wait_for_screen(app, ChoiceScreen, title="TASKS")
         menu = app.screen
         assert menu.navigation_id == "tasks"
         await pilot.press("ctrl+t", "ctrl+t")
@@ -476,14 +476,14 @@ async def test_ctrl_t_uses_shared_task_navigation_without_stacking_or_replacing_
         await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
         assert app.screen is menu
         await pilot.press("ctrl+t")
-        await _wait_for_screen(app, ChoiceScreen, title="Tasks")
+        await _wait_for_screen(app, ChoiceScreen, title="TASKS")
         assert app.screen is menu
         await pilot.press("ctrl+p")
         await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
         await choose(pilot, app, "+ task")
         await _wait_for_screen(app, TaskConfigurationScreen, title="CREATE TASK")
         form = app.screen
-        await choose(pilot, app, "Instruction")
+        await choose(pilot, app, "Instructions")
         await pilot.press("a", "ctrl+t")
         assert app.screen is form and form.editor.text == "a"
         await pilot.press("escape", "escape")
@@ -493,7 +493,7 @@ async def test_task_menu_opens_on_an_empty_home(tmp_path):
     app = OuroTuiApp(home=tmp_path)
     async with run_ready_app(app, size=(100, 34)) as pilot:
         await pilot.press("ctrl+t")
-        await _wait_for_screen(app, ChoiceScreen, title="Tasks")
+        await _wait_for_screen(app, ChoiceScreen, title="TASKS")
         assert app.screen._choices[0].label == "No tasks yet"
 
 
@@ -605,7 +605,7 @@ async def test_background_run_stays_silent_and_attaching_restores_live_stream(tm
             await pilot.press("enter")
         else:
             await pilot.press("ctrl+t")
-            await _wait_for_screen(app, ChoiceScreen, title="Tasks")
+            await _wait_for_screen(app, ChoiceScreen, title="TASKS")
             await choose(pilot, app, "Background stream")
             await _wait_for_screen(
                 app,
@@ -616,7 +616,7 @@ async def test_background_run_stays_silent_and_attaching_restores_live_stream(tm
             await _wait_for_screen(
                 app,
                 ChoiceScreen,
-                title=theme_for(app).section_separator.join(("TASK EXECUTIONS", "LATEST 50")),
+                title=theme_for(app).section_separator.join(("TASK HISTORY", "LATEST 50")),
             )
             await pilot.press("enter")
         await wait_until(
@@ -692,7 +692,7 @@ async def test_tui_cancels_a_queued_task_before_it_can_start(tmp_path, entry):
                 app.workspace.commands.action_abort()
             else:
                 await pilot.press("ctrl+t")
-                await _wait_for_screen(app, ChoiceScreen, title="Tasks")
+                await _wait_for_screen(app, ChoiceScreen, title="TASKS")
                 await choose(pilot, app, "Task must never reach the model")
                 await _wait_for_screen(
                     app,
@@ -704,7 +704,7 @@ async def test_tui_cancels_a_queued_task_before_it_can_start(tmp_path, entry):
                 rows = {row.value: row for row in app.screen._choices}
                 assert rows["delete"].disabled
                 assert not rows["interrupt"].disabled
-                await choose(pilot, app, "Interrupt")
+                await choose(pilot, app, "Stop run")
             await wait_until(
                 lambda: engine.tasks.store.get_task(task.task_id).active_execution_id is None,
                 pilot,

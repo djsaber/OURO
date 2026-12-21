@@ -113,9 +113,18 @@ async def test_common_controls_complex_json_and_unknown_fields_round_trip(screen
             app, ChoiceScreen, title=screen.schema_fields[field_ids["choice"]].title
         )
         assert isinstance(app.screen, ChoiceScreen) and app.screen is not screen
+        assert app.screen._selected_value() == "unset"
         await app.screen._select_choice("2")
         await wait_for_workers(app, [worker])
         assert screen._draft.values["choice"] == {"key": 1}
+        worker = app.run_worker(screen._select_choice(field_ids["choice"]))
+        await wait_for_screen(
+            app, ChoiceScreen, title=screen.schema_fields[field_ids["choice"]].title
+        )
+        assert app.screen._selected_value() == "2"
+        assert [row.value for row in app.screen._choices if row.marker] == ["2"]
+        await pilot.press("escape")
+        await wait_for_workers(app, [worker])
         await screen._save_field(
             "values-json", '{"count":3,"extension":{"keep":[1,false]},"choice":{"key":1}}'
         )

@@ -1,6 +1,7 @@
 import asyncio
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from contextlib import AbstractContextManager, nullcontext
+from dataclasses import replace
 from functools import partial
 from typing import Unpack, cast
 
@@ -17,6 +18,7 @@ from ouro.tui.ui.menu_list import ChoiceList, MenuPanel
 from ouro.tui.ui.menu_parts import (
     Choice,
     ChoicePageOptions,
+    ChoiceRefreshHandler,
     MenuDestination,
     MenuLoading,
     ScreenResult,
@@ -32,6 +34,9 @@ class ChoiceScreen[ScreenResultT = str](MenuPanel[ScreenResultT]):
     )
     BACK_HINT = DEFAULT_TUI_THEME.inline_separator.join(
         ("↑/↓ move", "←/→ group", "Enter select", "Esc back")
+    )
+    TOGGLE_HINT = DEFAULT_TUI_THEME.inline_separator.join(
+        ("↑/↓ move", "←/→ group", "Enter toggle", "Esc back")
     )
 
     BINDINGS = [
@@ -50,6 +55,7 @@ class ChoiceScreen[ScreenResultT = str](MenuPanel[ScreenResultT]):
         super().__init__()
 
         self._page_stack: list[_SavedPage] = []
+        self._is_child = False
         self._child_background: Color | None = None
         self._pending_selections: set[tuple[int, str]] = set()
         self._hint: str | None = None
@@ -114,12 +120,13 @@ class ChoiceScreen[ScreenResultT = str](MenuPanel[ScreenResultT]):
         resolved = (
             hint
             or self._settings.get("interaction_hint")
-            or (self.BACK_HINT if self._page_stack else self.DEFAULT_HINT)
+            or (self.BACK_HINT if self._page_stack or self._is_child else self.DEFAULT_HINT)
         )
-        theme = theme_for(self)
-        if theme.inline_separator == DEFAULT_TUI_THEME.inline_separator:
-            return resolved
-        return theme.inline_separator.join(resolved.split(DEFAULT_TUI_THEME.inline_separator))
+        separator = theme_for(self).inline_separator
+        resolved = resolved.replace(DEFAULT_TUI_THEME.inline_separator, separator)
+        if not self._list.grouped:
+            resolved = resolved.replace(f"←/→ group{separator}", "")
+        return resolved
 
     def on_mount(self) -> None:
         self.app.screen_change_signal.subscribe(
@@ -274,11 +281,50 @@ class ChoiceScreen[ScreenResultT = str](MenuPanel[ScreenResultT]):
         if not self._accepts_choice_updates() or self.app.screen is not self:
             return False
         if isinstance(screen, ChoiceScreen):
+            screen._is_child = True
             await screen.prepare()
         return (
             self._accepts_choice_updates()
             and self.app.screen is self
             and revision == self.page_revision
+        )
+
+    def _mark_selection(
+        self, choices: tuple[Choice, ...], current: str | None
+    ) -> tuple[Choice, ...]:
+        if current is None:
+            return choices
+        marker = theme_for(self).selected_choice_marker
+        return tuple(
+            replace(choice, marker=marker) if choice.value == current else choice
+            for choice in choices
+        )
+
+    def push_picker(
+        self,
+        title: str,
+        choices: tuple[Choice, ...],
+        *,
+        current: str | None,
+        save: Callable[[str], Awaitable[bool]],
+        mark_current: bool = True,
+        placeholder: str | None = None,
+        on_refresh: ChoiceRefreshHandler | None = None,
+    ) -> None:
+        """Return to the updated parent only after a successful single selection."""
+
+        async def select(value: str) -> None:
+            revision = self.page_revision
+            if await save(value) and self.page_revision == revision:
+                await self.pop_page_refreshed()
+
+        self.push_page(
+            title=title,
+            placeholder=placeholder,
+            choices=self._mark_selection(choices, current) if mark_current else choices,
+            initial_value=current,
+            on_select=select,
+            on_refresh=on_refresh,
         )
 
     async def pick(
@@ -289,10 +335,13 @@ class ChoiceScreen[ScreenResultT = str](MenuPanel[ScreenResultT]):
         initial_value: str | None = None,
         placeholder: str | None = None,
     ) -> str | None:
-        """Open a single-selection child and restore the parent filter on return."""
+        """Mark and focus the current value, restoring the parent filter on return."""
         return await self.open_child(
             ChoiceScreen(
-                title=title, choices=choices, placeholder=placeholder, initial_value=initial_value
+                title=title,
+                choices=self._mark_selection(choices, initial_value),
+                placeholder=placeholder,
+                initial_value=initial_value,
             )
         )
 

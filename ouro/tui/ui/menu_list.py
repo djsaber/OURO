@@ -66,7 +66,6 @@ class ChoiceList(OptionList):
         self.editing: str | None = None
         self.matches = matches_filter
         self.mark: Callable[[Choice], Choice] | None = None
-        self.grouped = False
         self._catalog: tuple[Choice, ...] = ()
         self._paint_styles: dict[Option, set[VisualStyle]] = {}
         self._needle = ""
@@ -106,8 +105,6 @@ class ChoiceList(OptionList):
     def _update_rows(
         self, choices: tuple[Choice, ...], needle: str, theme: TuiTheme, loading: MenuLoading
     ) -> None:
-        if choices is not self._catalog:
-            self.grouped = any(c.group for c in choices)
         candidates = (
             self.filtered.values()
             if self.matches is matches_filter
@@ -159,15 +156,18 @@ class ChoiceList(OptionList):
         if reindex:
             self.enabled.clear()
             self.groups.clear()
-            heading = False
+            group = None
             for index, option in enumerate(self.options):
-                if is_group_header(option):
-                    heading = True
-                elif not option.disabled:
+                if not option.disabled and option.id is not None:
                     self.enabled.append(index)
-                    if heading:
+                    choice = self.filtered[option.id]
+                    if group != choice.group:
                         self.groups.append(index)
-                        heading = False
+                        group = choice.group
+
+    @property
+    def grouped(self) -> bool:
+        return len(self.groups) > 1
 
     def redraw(self, key: str | None, loading: MenuLoading) -> None:
         if key is None or key == self.editing or key not in self.filtered:
@@ -254,6 +254,7 @@ def matches_filter(choice: Choice, normalized_needle: str) -> bool:
     return (
         not normalized_needle
         or normalized_needle in choice.label.casefold()
+        or normalized_needle in choice.search_alias.casefold()
         or normalized_needle in choice.value.casefold()
         or normalized_needle in choice.description.casefold()
         or normalized_needle in choice.group.casefold()

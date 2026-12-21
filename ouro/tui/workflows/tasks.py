@@ -43,6 +43,8 @@ FREQUENCY_LABELS = {
 }
 
 
+SESSION_LABELS = {"new": "New each time", "reuse": "Reuse one session"}
+
 TASK_STATUS_LABELS = {
     "waiting": "Waiting",
     "running": "Running",
@@ -130,8 +132,9 @@ class TaskConfigurationScreen(FormScreen[TaskConfiguration]):
     async def activate(self, selected: str) -> None:
         current = self.values.get(selected, "")
         theme = theme_for(self)
-        marker = theme.selected_choice_marker
-        title = f"TASK {selected.upper()}"
+        title = {"frequency": "TASK SCHEDULE", "unit": "REPEAT UNIT"}.get(
+            selected, f"TASK {selected.upper()}"
+        )
         placeholder = None
         choices: tuple[Choice, ...]
         if selected == "timezone":
@@ -144,17 +147,15 @@ class TaskConfigurationScreen(FormScreen[TaskConfiguration]):
                     z,
                     z,
                     description="System local time" if z == self._local_timezone else "",
-                    marker=marker if z == current else "",
                 )
                 for z in sorted(zones, key=lambda z: (z != self._local_timezone, z))
             )
         elif selected == "model":
-            placeholder = "Choose a model…"
+            placeholder = "Filter models…"
             choices = (
                 Choice(
                     DEFAULT_MODEL,
                     "Default model",
-                    marker=marker if current == DEFAULT_MODEL else "",
                     group="MODEL SOURCE",
                     disabled=self._system_default_model is None,
                 ),
@@ -170,13 +171,10 @@ class TaskConfigurationScreen(FormScreen[TaskConfiguration]):
         else:
             labels = {
                 "frequency": FREQUENCY_LABELS,
-                "session": {"new": "Create a session each time", "reuse": "Reuse one session"},
+                "session": SESSION_LABELS,
                 "unit": {k: k.title() for k in ("minutes", "hours", "days", "weeks", "months")},
             }[selected]
-            choices = tuple(
-                Choice(key, label, marker=marker if current == key else "")
-                for key, label in labels.items()
-            )
+            choices = tuple(Choice(key, label) for key, label in labels.items())
         value = await self.pick(title, choices, placeholder=placeholder, initial_value=current)
         if value is None:
             return
@@ -258,6 +256,12 @@ class TaskConfigurationScreen(FormScreen[TaskConfiguration]):
     def fields(self) -> Iterable[FieldSpec | Choice]:
         v = self.values
         theme = theme_for(self)
+        hints = {
+            "starts": "YYYY-MM-DD HH:MM (local time)",
+            "ends": "YYYY-MM-DD or YYYY-MM-DD HH:MM",
+            "weekdays": "Mon,Tue,Wed,Thu,Fri,Sat,Sun",
+            "at": "HH:MM (only minutes apply)" if v["frequency"] == "hourly" else "HH:MM",
+        }
 
         def text(key: str, label: str, group: str = "SCHEDULE", lines: int = 1) -> FieldSpec:
             display = v[key].split("\n", 1)[0] if lines > 1 else " ".join(v[key].split())
@@ -266,13 +270,13 @@ class TaskConfigurationScreen(FormScreen[TaskConfiguration]):
                 key,
                 label,
                 group,
-                placeholder=f"Enter {label.lower()}",
+                placeholder=hints.get(key, f"Enter {label.lower()}"),
                 lines=lines,
-                trailing=display[:80] or default,
+                trailing=display[:80] or ("No end" if key == "ends" else default),
             )
 
         yield text("title", "Title", "TASK")
-        yield text("description", "Instruction", "TASK", 3)
+        yield text("description", "Instructions", "TASK", 3)
         yield text("workspace", "Workspace", "EXECUTION")
         yield Choice("approval", "Approval", group="EXECUTION", trailing=v["approval"])
         model = v["model"]
@@ -291,13 +295,13 @@ class TaskConfigurationScreen(FormScreen[TaskConfiguration]):
             group="EXECUTION",
             disabled=not self.reasoning_options(),
             enabled_state=False if reasoning == "disabled" else None,
-            trailing="" if reasoning in {"enabled", "disabled"} else THINKING_LABELS[reasoning],
+            trailing=THINKING_LABELS[reasoning],
         )
         yield Choice(
             "session",
-            "Session creation",
+            "Session",
             group="EXECUTION",
-            trailing="New each time" if v["session"] == "new" else "Reuse one session",
+            trailing=SESSION_LABELS[v["session"]],
         )
         freq = v["frequency"]
         custom = freq == "custom"
@@ -305,14 +309,14 @@ class TaskConfigurationScreen(FormScreen[TaskConfiguration]):
         yield Choice("frequency", "Schedule", group="SCHEDULE", trailing=FREQUENCY_LABELS[freq])
         yield Choice("timezone", "Time zone", group="SCHEDULE", trailing=v["timezone"])
         if not custom or calendar:
-            yield text("at", "Time (HH:MM; hourly uses minute)")
-        yield text("starts", "Start (local date and time)")
-        yield text("ends", "End (optional date or time)")
+            yield text("at", "Time (HH:MM)")
+        yield text("starts", "Starts")
+        yield text("ends", "Ends")
         if custom:
             yield text("interval", "Repeat every")
             yield Choice("unit", "Repeat unit", group="SCHEDULE", trailing=v["unit"])
         if freq == "weekly" or calendar:
-            yield text("weekdays", "Weekdays (Mon,Tue,…)")
+            yield text("weekdays", "Days of week")
         if freq == "monthly" or (custom and v["unit"] == "months"):
             yield text("month_day", "Day of month (1–31)")
 
@@ -395,7 +399,7 @@ class TaskWorkflows:
                 switch=switch,
                 navigation_id="tasks",
                 retain_for_switching=True,
-                title="Tasks",
+                title="TASKS",
                 placeholder="Filter tasks…",
                 choices=rows,
                 on_select=select,
@@ -457,7 +461,7 @@ class TaskWorkflows:
                 ),
                 Choice("history", "History", group="STATUS"),
                 Choice("edit", "Edit", group="CONFIGURATION"),
-                Choice("toggle", "Pause" if task.enabled else "Enable", group="CONFIGURATION"),
+                Choice("toggle", "Pause" if task.enabled else "Resume", group="CONFIGURATION"),
                 Choice(
                     "delete",
                     "Delete",
@@ -468,7 +472,7 @@ class TaskWorkflows:
                 ),
                 Choice(
                     "interrupt",
-                    "Interrupt",
+                    "Stop run",
                     disabled=task.active_execution_id is None,
                     group="ACTIONS",
                 ),
@@ -517,7 +521,7 @@ class TaskWorkflows:
                     description=item.error or "Open session",
                 )
                 for item in executions
-            ) or (Choice("empty", "No executions yet", disabled=True),)
+            ) or (Choice("empty", "No runs yet", disabled=True),)
 
         async def select(execution_id: str) -> tuple[Choice, ...] | None:
             menu.dismiss(None)
@@ -528,8 +532,8 @@ class TaskWorkflows:
             return None
 
         menu.push_page(
-            title=self._ui.theme().section_separator.join(("TASK EXECUTIONS", "LATEST 50")),
-            placeholder="Filter executions…",
+            title=self._ui.theme().section_separator.join(("TASK HISTORY", "LATEST 50")),
+            placeholder="Filter runs…",
             choices=await choices(),
             on_select=select,
             on_refresh=choices,

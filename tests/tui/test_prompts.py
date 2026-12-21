@@ -14,6 +14,7 @@ from ouro.tui.workflows.prompts import PromptEntryScreen
 from tests.tui.helpers import (
     choose_menu,
     run_ready_app,
+    screen_text,
     wait_for_menu_action,
     wait_for_screen,
 )
@@ -82,6 +83,15 @@ async def test_prompt_actions_manage_order_activation_edit_and_delete(window_cli
         await choose("Enable", title="PROMPTS")
         config = PromptConfigManager(tmp_path).snapshot().config
         assert [p.enabled for p in config.replacements] == [False, True]
+        await choose("other", title="PROMPT · Other")
+        await choose("Edit", title="EDIT ASSISTANT BEHAVIOR")
+        assert "Enabling overrides OURO's default system prompt." in screen_text(app)
+        await choose("Enabled")
+        assert "Enabling overrides" not in screen_text(app)
+        await pilot.press("escape")
+        await wait_for_screen(app, ChoiceScreen, title="PROMPT · Other")
+        await pilot.press("escape")
+        await wait_for_screen(app, ChoiceScreen, title="PROMPTS")
         await choose("last", title="PROMPT · Last")
         await choose("Move up", title="PROMPTS")
         assert (
@@ -138,7 +148,7 @@ async def test_prompt_creation_and_editing(window_client, tmp_path):
         assert all(choice.value != "id" for choice in app.screen._choices)
         await choose("Content")
         await pilot.press("h", "i", "enter")
-        await choose("Status")
+        await choose("Enabled")
         assert (
             next(
                 choice for choice in app.screen._choices if choice.value == "enabled"

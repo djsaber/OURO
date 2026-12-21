@@ -94,7 +94,11 @@ async def test_endpoint_menus_project_global_default_independently_of_session_se
             assert choices[other_default].trailing_badge == ""
 
         if scope == "default":
+            assert menu._selected_value() == default_key
             await menu._select_choice(recent_key)
+            await wait_for_screen(app, ChoiceScreen, title="ACTIONS")
+            await choose_menu(pilot, "Set default endpoint", title="SET DEFAULT ENDPOINT")
+            assert menu._selected_value() == recent_key
         else:
             await app.client.config.use_endpoint(gateway_id, recent_id)
             assert await menu.refresh_choices()

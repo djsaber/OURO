@@ -93,5 +93,8 @@ async def test_queued_input_delivery_uses_shared_settings_menu_and_persists_mode
             == "all_at_once"
         )
         assert app.screen is screen
+        await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
+        await pilot.press("enter")
+        await _wait_for_screen(app, ChoiceScreen, title="QUEUED MESSAGES")
         assert screen._choices[0].marker == ""
         assert screen._choices[1].marker == DEFAULT_TUI_THEME.selected_choice_marker

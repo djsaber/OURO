@@ -171,7 +171,7 @@ class EndpointConfigurationScreen(FormScreen[TuiEndpointConfiguration]):
                 Choice(
                     f"preset:{name}",
                     _REASONING_SUMMARY_PRESET_LABELS[name],
-                    trailing="Not supported by this provider" if incompatible else "",
+                    trailing="Unsupported" if incompatible else "",
                     group="PRESETS",
                     disabled=incompatible,
                     marker=(
@@ -226,7 +226,7 @@ class EndpointConfigurationScreen(FormScreen[TuiEndpointConfiguration]):
                     name,
                     _REASONING_EFFORT_PRESET_LABELS[name],
                     trailing=(
-                        "Not supported by this provider"
+                        "Unsupported"
                         if incompatible
                         else _reasoning_effort_capability_description(reasoning, theme=theme)
                     ),
@@ -251,7 +251,7 @@ class EndpointConfigurationScreen(FormScreen[TuiEndpointConfiguration]):
         try:
             field = self.values["endpoint-reasoning-field"] or None
             if field not in (None, "reasoning_content", "reasoning"):
-                raise ValueError("History reasoning field must be reasoning_content or reasoning")
+                raise ValueError("Thinking field must be reasoning_content or reasoning")
             validate_reasoning_protocol_compatibility(self._provider.protocol, reasoning, field)
             reasoning.validate_request_options(
                 {**self._provider.provider_options, **request_options}
@@ -322,7 +322,7 @@ class EndpointConfigurationScreen(FormScreen[TuiEndpointConfiguration]):
         )
         yield FieldSpec(
             "endpoint-reasoning-field",
-            "History reasoning field",
+            "Thinking field",
             "ADVANCED",
             empty="None",
             visible_when=lambda _: self._provider.protocol == "openai-chat-completions",

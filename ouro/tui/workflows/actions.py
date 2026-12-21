@@ -46,7 +46,7 @@ _ACTION_GROUP_RANK = {
             "Providers",
             "Plugins",
             "Subagents",
-            "MCPs",
+            "MCP",
             "Skills",
             "Support",
         )
@@ -306,6 +306,7 @@ class ActionMenus:
                     else ""
                 ),
                 group=action.group,
+                search_alias=action.search_alias,
             )
             for action in SYSTEM_SETTING_ACTIONS
         )
@@ -321,10 +322,10 @@ class ActionMenus:
                         group="Settings",
                     ),
                     Choice(_DISPLAY_ACTION, "Display", group="Settings"),
-                    Choice(
+                    Choice.toggle(
                         _INPUT_DRAFT_MEMORY_ACTION,
                         "Remember drafts",
-                        enabled_state=self.display.preferences.input_draft_memory_enabled,
+                        self.display.preferences.input_draft_memory_enabled,
                         group="Settings",
                     ),
                     Choice(

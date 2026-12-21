@@ -5,6 +5,7 @@ from textual.app import App
 from textual.widgets import OptionList
 
 from ouro.tui.ui.form import FieldSpec, FormScreen
+from ouro.tui.ui.menu_parts import Choice
 from tests.tui.helpers import screen_text, wait_for_menu_action
 
 
@@ -84,7 +85,12 @@ async def test_conditional_fields_submit_only_visible_typed_values():
     form = FormScreen(
         title="Settings",
         fields=(
-            FieldSpec("mode", "Mode", kind="select", options=("basic", "advanced")),
+            FieldSpec(
+                "mode",
+                "Mode",
+                kind="select",
+                options=(Choice("basic", "Basic"), Choice("advanced", "Advanced")),
+            ),
             FieldSpec("enabled", "Enable", kind="toggle"),
             FieldSpec(
                 "data", "Data", kind="json", visible_when=lambda f: f.values["mode"] == "advanced"
@@ -101,10 +107,24 @@ async def test_conditional_fields_submit_only_visible_typed_values():
     async with app.run_test() as pilot:
         await app.push_screen(form, callback=result.append)
         items = form.query_one(OptionList)
-        assert items.option_count == 4
+        assert [row.id for row in items.options if row.id] == ["mode", "enabled", "save"]
+        await pilot.press("enter")
+        assert "Basic" in screen_text(app)
+        assert "Advanced" in screen_text(app)
+        await pilot.press("down", "escape")
+        await wait_for_menu_action(pilot, form)
+        assert form.values["mode"] == "basic"
         await pilot.press("enter", "down", "enter")
         await wait_for_menu_action(pilot, form)
-        assert items.option_count == 6
+        await pilot.press("down", "enter")
+        await wait_for_menu_action(pilot, form)
+        assert [row.id for row in items.options if row.id] == [
+            "mode",
+            "enabled",
+            "data",
+            "count",
+            "save",
+        ]
         await pilot.press("down", "down", "down", "enter")
         await pilot.pause()
         assert result == [{"mode": "advanced", "enabled": True, "data": {"key": 1}, "count": 3}]

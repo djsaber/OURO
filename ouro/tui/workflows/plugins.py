@@ -257,6 +257,7 @@ def _plugin_choices(plugins: tuple[InstalledPlugin, ...]) -> tuple[Choice, ...]:
             plugin.display_name,
             description=plugin.name,
             enabled_state=plugin.enabled,
+            trailing_badge="" if plugin.enabled else "Disabled",
             group="Built-in" if plugin.builtin else "User",
             trailing=f"v{plugin.version}" if plugin.version else "",
         )
@@ -276,7 +277,7 @@ def _plugin_action_choices(
     if not plugin.builtin:
         if plugin.configuration_supported:
             actions.append(Choice("configure", "Settings", group="ACTIONS"))
-        actions.append(Choice("update", "Update from source", group="ACTIONS"))
+        actions.append(Choice("update", "Update", group="ACTIONS"))
     actions.extend(
         (
             Choice(

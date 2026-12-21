@@ -43,7 +43,7 @@ def test_endpoint_history_field_is_independent_of_generation_editor(tmp_path):
     field_choice = next(c for c in screen.rows() if c.value == "endpoint-reasoning-field")
     assert field_choice.trailing == "None"
     screen.values["endpoint-reasoning-field"] = "unknown"
-    with pytest.raises(ValueError, match="History reasoning field"):
+    with pytest.raises(ValueError, match="Thinking field"):
         screen.draft()
 
 

@@ -78,6 +78,7 @@ class AgentDispatchPolicyScreen(FormScreen[TuiAgentRuntimeConfiguration]):
                 placeholder="Filter models…",
                 choices=self._model_choices(),
                 on_select=toggle,
+                interaction_hint=ChoiceScreen.TOGGLE_HINT,
             )
         )
 
@@ -108,7 +109,8 @@ class AgentDispatchPolicyScreen(FormScreen[TuiAgentRuntimeConfiguration]):
             "agent-policy-models",
             "Allowed models",
             trailing=f"{len(self._allowed_model_keys)} of {len(self._models)}",
-            group="ALLOWED",
+            group="MODELS",
+            disabled=not self._models,
         )
         yield FieldSpec(
             "agent-policy-sync",
@@ -140,7 +142,7 @@ class AgentDispatchPolicyScreen(FormScreen[TuiAgentRuntimeConfiguration]):
         )
         yield FieldSpec(
             "agent-policy-write",
-            "Write tools",
+            "Allow writes",
             "CAPABILITIES",
             "toggle",
             on_toggle=lambda enabled: self._save_settings(
@@ -149,7 +151,7 @@ class AgentDispatchPolicyScreen(FormScreen[TuiAgentRuntimeConfiguration]):
         )
         yield FieldSpec(
             "agent-policy-mcp",
-            "MCP tools",
+            "Allow MCP tools",
             "CAPABILITIES",
             "toggle",
             on_toggle=lambda enabled: self._save_settings(
@@ -182,7 +184,7 @@ class AgentDefinitionConfigurationScreen(FormScreen[AgentProfileContent]):
         )
         self._model_menu = ModelSourceMenu(
             models,
-            conversation=Choice(_RUNTIME_MODEL, "Use conversation model", group="SESSION"),
+            conversation=Choice(_RUNTIME_MODEL, "Conversation model", group="MODEL SOURCE"),
             theme=theme,
         )
         values = {
@@ -286,11 +288,10 @@ class AgentDefinitionConfigurationScreen(FormScreen[AgentProfileContent]):
         all_tools = self.values["agent-definition-tool-mode"] == "all"
         yield FieldSpec(
             "agent-definition-tool-mode",
-            "Tool selection",
+            "Tool access",
             "TOOLS",
             "select",
-            options=("all", "selected"),
-            trailing="All current tools" if all_tools else "Selected tools",
+            options=(Choice("all", "All tools"), Choice("selected", "Selected tools")),
         )
         if not all_tools:
             theme = theme_for(self)
@@ -314,9 +315,6 @@ class AgentDefinitionConfigurationScreen(FormScreen[AgentProfileContent]):
 
 class MCPConfigurationScreen(FormScreen[TuiMCPServerConfiguration]):
     """Edit MCP settings through the shared grouped inline-edit menu."""
-
-    _TRANSPORTS = ("stdio", "http", "sse")
-    _PERMISSIONS = ("auto", "approval", "deny")
 
     def __init__(
         self, existing: MCPServerConfigView | None = None, *, theme: TuiTheme = DEFAULT_TUI_THEME
@@ -358,7 +356,7 @@ class MCPConfigurationScreen(FormScreen[TuiMCPServerConfiguration]):
         }
 
         super().__init__(
-            title="EDIT MCP" if existing else "ADD MCP",
+            title="EDIT MCP SERVER" if existing else "ADD MCP SERVER",
             values=values,
             toggles=toggles,
             save=SaveAction("mcp-save"),
@@ -376,7 +374,7 @@ class MCPConfigurationScreen(FormScreen[TuiMCPServerConfiguration]):
                 if transport == "stdio"
                 else "Enter the server URL."
             )
-        effects = _optional_json_mapping(self.values["mcp-tool-effects"], "Tool effect overrides")
+        effects = _optional_json_mapping(self.values["mcp-tool-effects"], "Tool effects")
         if effects is not None and any(
             value not in {"read_only", "state_changing", "unknown"} for value in effects.values()
         ):
@@ -389,7 +387,7 @@ class MCPConfigurationScreen(FormScreen[TuiMCPServerConfiguration]):
             args=_optional_json_string_list(self.values["mcp-args"], "Arguments"),
             env=_optional_json_mapping(self.values["mcp-env"], "Environment"),
             inherit_env=_optional_json_string_list(
-                self.values["mcp-inherit-env"], "Inherited environment"
+                self.values["mcp-inherit-env"], "Inherit variables"
             ),
             cwd=self.values["mcp-cwd"] or None,
             headers=_optional_json_mapping(self.values["mcp-headers"], "Headers"),
@@ -407,7 +405,7 @@ class MCPConfigurationScreen(FormScreen[TuiMCPServerConfiguration]):
             ),
             timeout_seconds=positive_float(self.values["mcp-timeout"], "Timeout"),
             health_check_interval_seconds=positive_float(
-                self.values["mcp-health-interval"], "Connection check interval"
+                self.values["mcp-health-interval"], "Check interval"
             ),
             permission_mode=cast(PermissionMode, self.values["mcp-permission"]),
             tool_effect_overrides=(
@@ -433,19 +431,18 @@ class MCPConfigurationScreen(FormScreen[TuiMCPServerConfiguration]):
             "Connection type",
             "CONNECTION",
             "select",
-            options=self._TRANSPORTS,
-            trailing={"stdio": "Local process", "sse": "Remote (SSE)", "http": "Remote (HTTP)"}[
-                transport
-            ],
+            options=(
+                Choice("stdio", "Local process"),
+                Choice("http", "Remote (HTTP)"),
+                Choice("sse", "Remote (SSE)"),
+            ),
         )
         yield FieldSpec(
             "mcp-target",
             "Command" if local else "URL",
             "CONNECTION",
             empty="Required",
-            placeholder="Enter executable only (e.g. npx); put arguments in Arguments (JSON)"
-            if local
-            else "Enter the MCP URL",
+            placeholder="Enter the command only, e.g. npx" if local else "Enter the MCP URL",
         )
         yield FieldSpec(
             "mcp-args",
@@ -464,7 +461,7 @@ class MCPConfigurationScreen(FormScreen[TuiMCPServerConfiguration]):
         )
         yield FieldSpec(
             "mcp-inherit-env",
-            "Inherited env names (JSON)",
+            "Inherit variables (JSON)",
             "PROCESS",
             "json",
             empty=preserved if old and old.inherit_env else "Default",
@@ -503,12 +500,13 @@ class MCPConfigurationScreen(FormScreen[TuiMCPServerConfiguration]):
             TOOL_APPROVAL_LABEL,
             "TOOLS",
             "select",
-            options=self._PERMISSIONS,
-            trailing=PERMISSION_LABELS[v["mcp-permission"]],
+            options=tuple(
+                Choice(mode, PERMISSION_LABELS[mode]) for mode in ("auto", "approval", "deny")
+            ),
         )
         yield FieldSpec(
             "mcp-tool-effects",
-            "Tool effect overrides (JSON)",
+            "Tool effects (JSON)",
             "TOOLS",
             "json",
             empty=preserved if old and old.tool_effect_overrides else "Default",
@@ -516,8 +514,8 @@ class MCPConfigurationScreen(FormScreen[TuiMCPServerConfiguration]):
         )
         group = "CONNECTION SETTINGS"
         yield FieldSpec("mcp-enabled", "Enabled", group, "toggle")
-        yield FieldSpec("mcp-auto-start", "Auto start", group, "toggle")
-        yield FieldSpec("mcp-auto-reconnect", "Auto reconnect", group, "toggle")
+        yield FieldSpec("mcp-auto-start", "Connect on startup", group, "toggle")
+        yield FieldSpec("mcp-auto-reconnect", "Auto-reconnect", group, "toggle")
         yield FieldSpec(
             "mcp-reconnect-attempts",
             "Reconnect attempts",
@@ -527,7 +525,7 @@ class MCPConfigurationScreen(FormScreen[TuiMCPServerConfiguration]):
         for key, label in (
             ("mcp-reconnect-backoff", "Retry delay"),
             ("mcp-timeout", "Timeout"),
-            ("mcp-health-interval", "Connection check interval"),
+            ("mcp-health-interval", "Check interval"),
         ):
             yield FieldSpec(
                 key, label, group, placeholder="Enter seconds", trailing=f"{v[key]} seconds"

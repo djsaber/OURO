@@ -171,6 +171,10 @@ async def test_session_grouping_setting_persists_only_after_success(
         expected = "date" if fail_save else "workspace"
         assert app.state.display.preferences.session_grouping == expected
         assert TuiPreferencesStore(tmp_path, themes=TUI_THEMES).load().session_grouping == expected
+        if not fail_save:
+            await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
+            await choose_menu(pilot, "Session grouping", title="SESSION GROUPING")
+        assert screen.page_title == "SESSION GROUPING"
         assert [choice.value for choice in screen._choices if choice.marker] == [expected]
         await pilot.press("escape", "escape")
     restarted = OuroTuiApp(home=tmp_path, client=await window_client(tmp_path))

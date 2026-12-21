@@ -37,12 +37,21 @@ def prompt_choices(config: PromptConfig) -> tuple[Choice, ...]:
                     f"{kind}:{entry.id}",
                     prompt_label(entry),
                     enabled_state=entry.enabled,
+                    trailing_badge="" if entry.enabled else "Disabled",
                     trailing=str(index),
                     group=group,
                     group_trailing=group_trailing,
                 )
             )
-        choices.append(Choice(f"add:{kind}", "+", group=group, group_trailing=group_trailing))
+        choices.append(
+            Choice(
+                f"add:{kind}",
+                "Add prompt",
+                group=group,
+                group_trailing=group_trailing,
+                search_alias="+",
+            )
+        )
     return tuple(choices)
 
 
@@ -77,7 +86,7 @@ class PromptEntryScreen(FormScreen[PromptDraft]):
         )
         yield FieldSpec(
             "enabled",
-            "Status",
+            "Enabled",
             "ACTIVATION",
             "toggle",
             warning=warning,

@@ -127,7 +127,7 @@ async def test_plugin_update_reports_its_result_in_the_menu(tmp_path, monkeypatc
         menu = ChoiceScreen(title="PLUGINS", placeholder="Filter…", choices=())
         await app.push_screen(menu)
         await app.workspace.actions.plugins.manage_plugin(detail.name, menu=menu)
-        await choose_menu(pilot, "Update from source", title="UPDATE PLUGIN")
+        await choose_menu(pilot, "Update", title="UPDATE PLUGIN")
         form = app.screen
         assert isinstance(form, PluginInstallScreen)
         await pilot.press("enter", *"next-version", "enter")

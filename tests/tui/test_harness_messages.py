@@ -87,7 +87,7 @@ async def test_settings_toggle_refreshes_visible_session_and_survives_navigation
         await choose_menu(pilot, "Display", title="DISPLAY")
         menu = app.screen
         assert menu._choices[1].enabled_state is False
-        await choose_menu(pilot, "Harness messages")
+        await choose_menu(pilot, "System messages")
         await wait_until(
             lambda: any((entry.kind == "harness") for entry in history.entries),
             pilot,
@@ -150,7 +150,7 @@ async def test_closing_menu_does_not_interrupt_harness_preference_commit(
         await choose_menu(pilot, "Display", title="DISPLAY")
         monkeypatch.setattr(app.state.display.store, "save", held_save)
         try:
-            await choose_menu(pilot, "Harness messages")
+            await choose_menu(pilot, "System messages")
             await wait_until(entered.is_set, pilot, description="preference write started")
             await pilot.press("escape", "escape")
             assert not isinstance(app.screen, ChoiceScreen)

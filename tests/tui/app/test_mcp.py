@@ -118,7 +118,7 @@ async def _open_mcp_management(app: OuroTuiApp, pilot: Pilot, action: str) -> Ch
     app.screen.query_one("#choice-filter", Input).value = "Manage MCPs"
     await pilot.pause()
     await pilot.press("enter")
-    await _wait_for_screen(app, ChoiceScreen, title="MCPs")
+    await _wait_for_screen(app, ChoiceScreen, title="MCP SERVERS")
     await pilot.press("enter")
     await _wait_for_screen(app, ChoiceScreen, title="MCP • local")
     menu = current_menu(app)
@@ -143,25 +143,27 @@ async def test_mcp_catalog_can_create_edit_and_delete_its_last_entry(
         await pilot.press("ctrl+p")
         await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
         menu = current_menu(app)
-        assert [choice.label for choice in menu._choices if choice.group == "MCPs"] == [
-            "Manage MCPs",
-            "+ mcp",
+        assert [choice.label for choice in menu._choices if choice.group == "MCP"] == [
+            "MCP servers",
+            "Add MCP server",
         ]
         menu.query_one(Input).value = "Manage MCPs"
         await pilot.pause()
         await pilot.press("enter")
-        await _wait_for_screen(app, ChoiceScreen, title="MCPs")
+        await _wait_for_screen(app, ChoiceScreen, title="MCP SERVERS")
         assert app.screen is menu
-        assert [(choice.value, choice.label) for choice in menu._choices] == [("+", "+")]
+        assert [(choice.value, choice.label) for choice in menu._choices] == [
+            ("+", "Add MCP server")
+        ]
         await pilot.press("enter")
-        await _wait_for_screen(app, MCPConfigurationScreen, title="ADD MCP")
+        await _wait_for_screen(app, MCPConfigurationScreen, title="ADD MCP SERVER")
         await pilot.press("escape")
-        await _wait_for_screen(app, ChoiceScreen, title="MCPs")
+        await _wait_for_screen(app, ChoiceScreen, title="MCP SERVERS")
         await wait_for_menu_action(pilot, menu)
         assert app.screen is menu
         assert menu.query_one(Input).has_focus
         await pilot.press("enter")
-        await _wait_for_screen(app, MCPConfigurationScreen, title="ADD MCP")
+        await _wait_for_screen(app, MCPConfigurationScreen, title="ADD MCP SERVER")
         editor = current_menu(app)
         for field, value in (
             ("mcp-name", "Local"),
@@ -173,7 +175,7 @@ async def test_mcp_catalog_can_create_edit_and_delete_its_last_entry(
             await pilot.press("enter", *value, "enter")
         options.highlighted = options.get_option_index("mcp-save")
         await pilot.press("enter")
-        await _wait_for_screen(app, ChoiceScreen, title="MCPs")
+        await _wait_for_screen(app, ChoiceScreen, title="MCP SERVERS")
         await wait_for_menu_action(pilot, menu)
         assert app.screen is menu
         server_id = build_configuration(tmp_path).mcp.mcp_server_by_name("Local").server_id
@@ -185,7 +187,7 @@ async def test_mcp_catalog_can_create_edit_and_delete_its_last_entry(
         await _wait_for_screen(app, ChoiceScreen, title="MCP • Local")
         assert app.screen is menu
         await pilot.press("enter")
-        await _wait_for_screen(app, MCPConfigurationScreen, title="EDIT MCP")
+        await _wait_for_screen(app, MCPConfigurationScreen, title="EDIT MCP SERVER")
         editor = current_menu(app)
         options = editor.query_one(OptionList)
         assert all(choice.value != "mcp-server-id" for choice in editor._choices)
@@ -197,7 +199,7 @@ async def test_mcp_catalog_can_create_edit_and_delete_its_last_entry(
         await _wait_for_screen(app, ChoiceScreen, title="MCP • Renamed")
         await wait_for_menu_action(pilot, menu)
         await pilot.press("escape")
-        await _wait_for_screen(app, ChoiceScreen, title="MCPs")
+        await _wait_for_screen(app, ChoiceScreen, title="MCP SERVERS")
         await _wait_for_worker_group(app, pilot, group="choice-return")
         assert (
             next(choice for choice in menu._choices if choice.value == server_id).label == "Renamed"
@@ -211,7 +213,7 @@ async def test_mcp_catalog_can_create_edit_and_delete_its_last_entry(
         options.highlighted = options.get_option_index("remove")
         options.focus()
         await pilot.press("enter")
-        await _wait_for_screen(app, ConfirmationScreen, title="CONFIRM DELETE MCP")
+        await _wait_for_screen(app, ConfirmationScreen, title="CONFIRM DELETE MCP SERVER")
         confirmation = next(choice for choice in current_menu(app)._choices if choice.destructive)
         assert (
             "Remove Renamed from your MCP servers after the next restart?"
@@ -223,9 +225,9 @@ async def test_mcp_catalog_can_create_edit_and_delete_its_last_entry(
         await wait_for_menu_action(pilot, menu)
         assert build_configuration(tmp_path).mcp.mcp_server(server_id).name == "Renamed"
         await pilot.press("enter")
-        await _wait_for_screen(app, ConfirmationScreen, title="CONFIRM DELETE MCP")
+        await _wait_for_screen(app, ConfirmationScreen, title="CONFIRM DELETE MCP SERVER")
         await pilot.press("down", "enter")
-        await _wait_for_screen(app, ChoiceScreen, title="MCPs")
+        await _wait_for_screen(app, ChoiceScreen, title="MCP SERVERS")
         await wait_for_menu_action(pilot, menu)
         assert app.screen is menu
         assert [choice.value for choice in menu._choices] == ["+"]
@@ -374,7 +376,7 @@ async def test_mcp_disconnect_runs_in_background_and_refreshes_status(
         assert stopped.disabled is True
         assert app.screen is menu
         await pilot.press("escape")
-        await _wait_for_screen(app, ChoiceScreen, title="MCPs")
+        await _wait_for_screen(app, ChoiceScreen, title="MCP SERVERS")
         assert (
             next(choice for choice in menu._choices if choice.value == saved.server_id).trailing
             == "stopped"
@@ -698,7 +700,7 @@ async def test_mcp_management_returns_to_catalog_after_deletion(
         app.screen.query_one("#choice-filter", Input).value = "Manage MCPs"
         await pilot.pause()
         await pilot.press("enter")
-        await _wait_for_screen(app, ChoiceScreen, title="MCPs")
+        await _wait_for_screen(app, ChoiceScreen, title="MCP SERVERS")
         app.screen.query_one("#choice-filter", Input).value = "remove"
         await pilot.pause()
         await pilot.press("enter")
@@ -708,11 +710,11 @@ async def test_mcp_management_returns_to_catalog_after_deletion(
         options.highlighted = options.get_option_index("remove")
         options.focus()
         await pilot.press("enter")
-        await _wait_for_screen(app, ConfirmationScreen, title="CONFIRM DELETE MCP")
+        await _wait_for_screen(app, ConfirmationScreen, title="CONFIRM DELETE MCP SERVER")
         await pilot.press("down", "enter")
-        await _wait_for_screen(app, ChoiceScreen, title="MCPs")
+        await _wait_for_screen(app, ChoiceScreen, title="MCP SERVERS")
 
-        assert [choice.label for choice in current_menu(app)._choices] == ["keep", "+"]
+        assert [choice.label for choice in current_menu(app)._choices] == ["keep", "Add MCP server"]
 
 
 @pytest.mark.asyncio
@@ -747,7 +749,7 @@ async def test_mcp_runtime_actions_refresh_availability_without_rebuilding_menu(
         action_screen.query_one("#choice-filter", Input).value = "Manage MCPs"
         await pilot.pause()
         await pilot.press("enter")
-        await _wait_for_screen(app, ChoiceScreen, title="MCPs")
+        await _wait_for_screen(app, ChoiceScreen, title="MCP SERVERS")
         await pilot.press("enter")
         await _wait_for_screen(app, ChoiceScreen, title="MCP • local")
 
@@ -770,7 +772,7 @@ async def test_mcp_runtime_actions_refresh_availability_without_rebuilding_menu(
         assert action_screen.query_one("#choice-filter", Input).value == "runtime"
 
         await pilot.press("escape")
-        await _wait_for_screen(app, ChoiceScreen, title="MCPs")
+        await _wait_for_screen(app, ChoiceScreen, title="MCP SERVERS")
         assert (
             next(
                 choice for choice in action_screen._choices if choice.value == saved.server_id
@@ -829,7 +831,7 @@ async def test_mcp_runtime_actions_refresh_availability_without_rebuilding_menu(
         assert options.get_option("stop").disabled is True
 
         await pilot.press("escape")
-        await _wait_for_screen(app, ChoiceScreen, title="MCPs")
+        await _wait_for_screen(app, ChoiceScreen, title="MCP SERVERS")
         assert (
             next(
                 choice for choice in action_screen._choices if choice.value == saved.server_id
@@ -867,16 +869,17 @@ async def test_mcp_configuration_screen_validates_json_and_returns_typed_draft(
         }
         target = next(choice for choice in screen._choices if choice.value == "mcp-target")
         assert target.label == "Command"
-        assert target.edit_placeholder == (
-            "Enter executable only (e.g. npx); put arguments in Arguments (JSON)"
-        )
-        screen.values["mcp-transport"] = "http"
-        screen.refresh_fields("mcp-target")
+        assert target.edit_placeholder == ("Enter the command only, e.g. npx")
+        await choose_menu(pilot, "Connection type", title="CONNECTION TYPE")
+        await choose_menu(pilot, "Remote (HTTP)")
+        await wait_for_menu_action(pilot, screen)
         target = next(choice for choice in screen._choices if choice.value == "mcp-target")
         assert target.label == "URL"
         assert target.edit_placeholder == "Enter the MCP URL"
-        screen.values["mcp-transport"] = "stdio"
-        screen.refresh_fields("mcp-target")
+        await choose_menu(pilot, "Connection type", title="CONNECTION TYPE")
+        assert [row.value for row in current_menu(app)._choices if row.marker] == ["http"]
+        await choose_menu(pilot, "Local process")
+        await wait_for_menu_action(pilot, screen)
         options = screen.query_one("#choice-list", OptionList)
         options.highlighted = options.get_option_index("mcp-name")
         options.focus()

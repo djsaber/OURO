@@ -85,17 +85,29 @@ class EndpointWorkflows:
             routes = _endpoint_routes(refreshed.providers)
             return await route_choices(refreshed.providers)
 
-        async def select_route(route: str) -> tuple[Choice, ...] | None:
+        if action == "use":
+
+            async def save_default(route: str) -> bool:
+                provider, endpoint = routes[route]
+                return await self._use_endpoint(provider.provider_id, endpoint.endpoint_id)
+
+            menu.push_picker(
+                "SET DEFAULT ENDPOINT",
+                await route_choices(catalog.providers),
+                current=_global_default_endpoint(catalog.providers),
+                mark_current=False,
+                save=save_default,
+                placeholder="Filter endpoints…",
+                on_refresh=refresh_routes,
+            )
+            return
+
+        async def select_route(route: str) -> None:
             provider, endpoint = routes[route]
-            if action == "use":
-                if await self._use_endpoint(provider.provider_id, endpoint.endpoint_id):
-                    return await refresh_routes()
-            else:
-                await self._manage_endpoint(provider, endpoint, menu=menu)
-            return None
+            await self._manage_endpoint(provider, endpoint, menu=menu)
 
         menu.push_page(
-            title="SET DEFAULT ENDPOINT" if action == "use" else "ENDPOINTS",
+            title="ENDPOINTS",
             placeholder="Filter endpoints…",
             choices=await route_choices(catalog.providers),
             on_select=select_route,
@@ -279,7 +291,11 @@ def _provider_choice(provider: ProviderView, *, theme: TuiTheme = DEFAULT_TUI_TH
         provider.display_name,
         enabled_state=provider.enabled,
         trailing=provider.provider_type,
-        trailing_badge="default" if provider.default else "",
+        trailing_badge="Disabled"
+        if not provider.enabled
+        else "default"
+        if provider.default
+        else "",
     )
 
 
@@ -320,7 +336,11 @@ def _provider_endpoint_choices(
         )
         for endpoint in endpoints
     )
-    return (*choices, Choice("add-endpoint", "+")) if include_add else choices
+    return (
+        (*choices, Choice("add-endpoint", "Add endpoint", search_alias="+"))
+        if include_add
+        else choices
+    )
 
 
 def _sorted_endpoints(

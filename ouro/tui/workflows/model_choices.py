@@ -95,7 +95,6 @@ def reasoning_choices(
             THINKING_LABELS[value],
             enabled_state=value != "disabled",
             marker=theme.selected_choice_marker if value == selected else "",
-            trailing="current" if value == selected else "",
             group="EFFORT" if capability.supported_summaries else "",
         )
         for value in reasoning_values(capability)
@@ -279,6 +278,7 @@ class ModelControls:
                 title=TOOL_APPROVAL_LABEL.upper(),
                 placeholder=None,
                 choices=choices,
+                initial_value=current,
             )
         )
         if selected is not None:
@@ -340,6 +340,7 @@ class ModelControls:
                 title=MODEL_THINKING_LABEL.upper(),
                 placeholder=None,
                 choices=choices,
+                initial_value=reasoning_value(state.effective),
             )
         )
         if selected is not None:

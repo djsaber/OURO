@@ -17,6 +17,10 @@ from textual.widgets.option_list import Option
 from ouro.tui.terminal.theme import DEFAULT_TUI_THEME, TuiTheme, label_text, theme_for
 
 
+def toggle_label(enabled: bool) -> str:
+    return "On" if enabled else "Off"
+
+
 @dataclass(frozen=True, slots=True)
 class Choice:
     value: str
@@ -44,6 +48,18 @@ class Choice:
     trailing_badge: str = ""
     enabled_state: bool | None = None
     wrap: bool = False
+    search_alias: str = ""
+
+    @classmethod
+    def toggle(cls, value: str, label: str, enabled: bool, *, group: str = "") -> Choice:
+        return cls(value, label, group=group, trailing=toggle_label(enabled), enabled_state=enabled)
+
+    @property
+    def row_description(self) -> str:
+        """Keep warnings visible even when the row has a right-hand value."""
+        if (self.trailing or self.trailing_badge) and not self.description_accent:
+            return ""
+        return self.description
 
 
 ChoiceSelectionHandler = Callable[[str], Awaitable[tuple[Choice, ...] | None]]
@@ -136,9 +152,9 @@ class _MenuRow:
         lines = choice.label.count("\n") + 1
         if choice.swatches:
             return lines
-        if choice.trailing or choice.trailing_badge:
-            return max(lines, choice.trailing.count("\n") + 1)
-        return lines + (choice.description.count("\n") + 1 if choice.description else 0)
+        if description := choice.row_description:
+            lines += description.count("\n") + 1
+        return max(lines, choice.trailing.count("\n") + 1)
 
     @property
     def body(self) -> Table | Text:
@@ -219,6 +235,18 @@ def _choice_prompt(
     if markers:
         label.append(f"{' '.join(markers)} ", style=f"bold {group_accent}")
     label.append(label_text(choice.label, theme=theme, style=state_style or choice.accent or ""))
+    if description := choice.row_description:
+        label.append(
+            label_text(
+                f"\n{description}",
+                theme=theme,
+                style=(
+                    theme.danger
+                    if choice.destructive
+                    else choice.description_accent or theme.text_lowlight
+                ),
+            )
+        )
     if choice.trailing or choice.trailing_badge:
         row = cast(_ChoiceRowTable, _ChoiceRowTable.grid(expand=True, padding=0))
         row.add_column(overflow="ellipsis")
@@ -243,18 +271,6 @@ def _choice_prompt(
         row.add_row(label, "", "", trailing)
         row.content_height = max(label.plain.count("\n"), trailing.plain.count("\n")) + 1
         return row
-    if choice.description:
-        label.append(
-            label_text(
-                f"\n{choice.description}",
-                theme=theme,
-                style=(
-                    theme.danger
-                    if choice.destructive
-                    else choice.description_accent or theme.text_lowlight
-                ),
-            )
-        )
     return label
 
 
