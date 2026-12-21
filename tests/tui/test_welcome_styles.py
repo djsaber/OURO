@@ -30,6 +30,7 @@ from tests.tui.helpers import (
     current_menu,
     resize_terminal,
     run_ready_app,
+    wait_for_screen,
     wait_for_workers,
     wait_until,
 )
@@ -392,7 +393,7 @@ async def test_theme_menu_navigates_packages_and_keeps_color_settings_independen
     async with run_ready_app(app, size=(80, 24)) as pilot:
         if standalone:
             app.run_worker(app.workspace.actions.themes.choose_theme())
-            await pilot.pause()
+            await wait_for_screen(app, ChoiceScreen, title="THEME")
         else:
             await open_welcome_picker(app, pilot)
         menu = current_menu(app)
