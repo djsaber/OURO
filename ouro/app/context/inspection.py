@@ -114,7 +114,7 @@ def record_input(
     count = prefix.message_count
     last_seq = history[count - 1].seq if count and "through_message_id" in skeletons[-1] else 0
     pending = history[count:]
-    sources = {m.message_id: m for m in pending if m.kind != "summary"}
+    sources = {m.message_id: m for m in pending if m.seq > 0}
     tail = request.frames[offset:]
     if any(isinstance(m.content, list) for m in pending):
         # Only an intervening third message can separate a tool call from its receipt.
@@ -133,7 +133,7 @@ def record_input(
             source = sources.get(message.message_id)
             count += 1
             # Only unchanged, persisted messages can be recovered directly from the ledger.
-            if source is message and message.seq > 0 and not message.meta.get("upload_blocks"):
+            if source is message and not message.meta.get("upload_blocks"):
                 if last_seq and message.seq == last_seq + 1:
                     skeletons[-1]["through_message_id"] = message.message_id
                 else:

@@ -8,7 +8,7 @@ One engine home owns `ouro.db`. SQLite stores sessions, queued inputs and receip
 
 Each session owns an ordinary file at `resources/<session_id>/<resource_id>/<filename>` for each upload. A reference records identity, filename, media type, creation time and visibility. Size and content come from the current file. Session ZIP export streams each selected file into its own entry and import validates the archive before publishing the selected trees.
 
-SQLite uses application ID and user version 8. Older writers reject version 8. Session transfer exports and imports manifest version 3.
+SQLite uses application ID 1330991695 and user version 9. Session transfer exports and imports manifest version 4.
 
 ## Write conflicts
 
@@ -20,9 +20,9 @@ The session stores historical mode boundaries together with the messages they go
 
 A session has a stable ID, execution settings, UI metadata, history epoch, active run, message head, active compaction and current modes. The metadata operation can update either or both metadata groups atomically. A queued input carries its accepted payload, identity and owner. When an input coalesces with a pending item, the replacement payload occupies that item's queue position. Claiming an input commits its receipt, run and user messages together.
 
-Message membership defines transcript order. Keyset pages identify their boundary by sequence. A lookup by message ID is scoped to the session. Messages carry their role, input and turn identity, resource references and presentation metadata. Request headers record the model decision, selected context and media boundary. A committed response identifies the corresponding assistant message. Settlement records measured usage against the request. Inspecting the latest request can retrieve its input explicitly.
+Each stored message has a positive integer sequence number within its session. This sequence defines transcript order and page boundaries. A lookup by message ID is scoped to the session. Messages carry their role, input and turn identity, resource references and presentation metadata. Request headers record the model decision, selected context and media boundary. A committed response identifies the corresponding assistant message. Settlement records measured usage against the request. Inspecting the latest request can retrieve its input explicitly.
 
-In `manifest.messages`, an unchanged, consecutive span of committed messages stores its inclusive endpoints as `message_id` and `through_message_id`. The reader resolves both IDs within the session and expands spans in manifest order. Reordered messages start new spans. Literal messages and projected blocks retain their explicit representation. Each request can be read from its own manifest and session records without replaying earlier requests. Existing single-message entries remain readable without rewriting the database.
+In `manifest.messages`, an unchanged, consecutive span of committed messages stores its inclusive endpoints as `message_id` and `through_message_id`. The reader resolves both IDs within the session and expands spans in manifest order. Reordered messages start new spans. Messages without a history sequence, including the active summary and freshly generated mode context, are stored as literals. Projected blocks retain their explicit representation. Each request can be read from its own manifest and session records without replaying earlier requests.
 
 While an execution attempt owns the session, it keeps the committed history and extends the last atomic frame when new messages arrive. A change of history epoch or active compaction starts a fresh read. After compaction the reader starts at the covered message ID and prepends the summary. The attempt can reuse token estimates and manifest entries for unchanged closed frames, including a leading summary. The number of messages in those frames identifies where to resume, even when sequence numbers have gaps. The attempt releases this state when it ends.
 

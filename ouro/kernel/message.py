@@ -31,7 +31,6 @@ class MessageRecord:
     seq: int = 0
     run_id: str | None = None
     turn_id: str | None = None
-    kind: str = "text"
     reasoning_text: str | None = None
     continuation: JsonObject | None = None
     meta: JsonObject = field(default_factory=dict)

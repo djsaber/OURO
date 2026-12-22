@@ -96,7 +96,7 @@ def copy_history(
             )
         db.execute(
             "INSERT INTO messages SELECT "
-            "?,?,?,NULL,NULL,role,kind,text_content,content_json,reasoning_text,"
+            "?,?,?,NULL,NULL,role,text_content,content_json,reasoning_text,"
             "continuation_json,?,?,before_mode_version,created_at "
             "FROM messages WHERE message_id=?",
             (sid, seq, fresh, encode(meta), iid, msg.message_id),

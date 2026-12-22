@@ -50,7 +50,6 @@ def read_message(row: dict[str, Any]) -> MessageRecord:
         seq=row["seq"],
         run_id=row["run_id"],
         turn_id=row["turn_id"],
-        kind=row["kind"],
         reasoning_text=row["reasoning_text"],
         continuation=row["continuation"],
         meta=row["meta"],

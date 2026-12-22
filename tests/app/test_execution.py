@@ -4,6 +4,7 @@ from contextlib import closing
 
 import pytest
 
+from ouro.kernel.context import ContextBudget
 from ouro.kernel.ports.provider import ProviderUsage, StreamChunk
 from ouro.kernel.ports.tools import ToolWait
 from ouro.kernel.session import QueuedInput
@@ -295,6 +296,7 @@ async def test_mixed_exclusive_batch_rejects_all_calls_before_start(home, max_co
 async def test_long_tool_run_compacts_between_decisions_and_preserves_history(home):
     calls = [[tool_call("Read", f"call-{i}"), StreamChunk("done")] for i in range(4)]
     script = Script(*calls, reply("Finished."))
+    script.context_budget = ContextBudget(100_000)
     with home(script) as h:
         sid = h.create()
         h.host.tools["Read"] = ToolDefinition("Read", "Read data")
@@ -308,13 +310,15 @@ async def test_long_tool_run_compacts_between_decisions_and_preserves_history(ho
         for request in script.requests[2:]:
             summary = request.frames[0].messages[0]
             assert summary.role == "harness"
-            assert summary.kind == "summary"
             assert summary.meta["semantic_tag"] == "conversation-summary"
             assert summary.content == compaction.summary
         before = h.store.query.list_messages(sid).messages
-        assert compaction.through_message_id in {m.message_id for m in before}
-        assert sum(m.role == "tool_result" for m in before) == 4 and before[-1].text == "Finished."
+        receipts = [m for m in before if m.role == "tool_result"]
+        assert len(receipts) == 4 and before[-1].text == "Finished."
+        assert compaction.through_message_id == receipts[0].message_id
+        # The second exchange shares a frame with the summary. All later frames fit.
         manual, compacted = await h.engine.compact(sid)
         assert manual.status == "completed" and compacted is not None
         assert compacted.previous_id == compaction.compaction_id
+        assert compacted.through_message_id == receipts[1].message_id
         assert h.store.query.list_messages(sid).messages == before

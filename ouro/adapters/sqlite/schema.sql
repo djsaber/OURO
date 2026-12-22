@@ -56,8 +56,9 @@ CREATE TABLE queued_inputs (
 CREATE INDEX inputs_pending ON queued_inputs(session_id,status,seq);
 CREATE UNIQUE INDEX inputs_coalesce ON queued_inputs(session_id,source,COALESCE(owner_activation_id,''),coalesce_key) WHERE status='pending';
 CREATE TABLE messages (
- session_id TEXT NOT NULL REFERENCES sessions, seq INTEGER NOT NULL, message_id TEXT NOT NULL UNIQUE,
- run_id TEXT, turn_id TEXT, role TEXT NOT NULL CHECK(role IN ('user','assistant','tool_result','harness','system')), kind TEXT NOT NULL, text_content TEXT, content_json TEXT,
+ session_id TEXT NOT NULL REFERENCES sessions, seq INTEGER NOT NULL CHECK(typeof(seq)='integer' AND seq>0),
+ message_id TEXT NOT NULL UNIQUE,
+ run_id TEXT, turn_id TEXT, role TEXT NOT NULL CHECK(role IN ('user','assistant','tool_result','harness','system')), text_content TEXT, content_json TEXT,
  reasoning_text TEXT, continuation_json TEXT, meta_json TEXT, input_id TEXT UNIQUE, before_mode_version INTEGER NOT NULL,
  created_at TEXT NOT NULL, PRIMARY KEY(session_id,seq), UNIQUE(session_id,message_id),
  CHECK((text_content IS NULL)<>(content_json IS NULL)),

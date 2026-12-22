@@ -99,7 +99,7 @@ def append_step(
                 raise ConflictError("message input was not consumed by this run")
             text = isinstance(msg.content, str)
             db.execute(
-                "INSERT INTO messages VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO messages VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     sid,
                     seq,
@@ -107,7 +107,6 @@ def append_step(
                     rid,
                     msg.turn_id,
                     msg.role,
-                    msg.kind,
                     msg.content if text else None,
                     None if text else encode(msg.content),
                     msg.reasoning_text,

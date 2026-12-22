@@ -210,18 +210,19 @@ class ContextBuilder:
         )
         if compact or automatic or self.needs_compaction and self.needs_compaction(prepared):
             end = len(frames) - 1
-            if budget and end > 1:
+            # A leading summary may share its frame with a later tool exchange.
+            minimum = 2 if previous and len(frames[0].messages) == 1 else 1
+            if budget and end > minimum:
                 target = int(budget.input_tokens * settings.policy.target_ratio) - fixed
                 retained = sizes[-1]
-                minimum = 2 if frames[0].messages[0].kind == "summary" else 1
                 while end > minimum and retained + sizes[end - 1] <= target:
                     end -= 1
                     retained += sizes[end]
-            eligible = frames[: max(0, end)]
-            if eligible and eligible[-1].messages[-1].kind != "summary":
-                through = eligible[-1].messages[-1].message_id
+            if end >= minimum:
+                eligible = frames[:end]
                 # Inspection must compare projections against their source blocks.
                 prefix_messages = messages[: sum(len(f.messages) for f in eligible)]
+                through = prefix_messages[-1]
                 summary_input = replace(prepared, frames=eligible)
                 if offered:
                     summary_input = replace(summary_input, system_prompt=base_prefix, tools=())
@@ -259,19 +260,19 @@ class ContextBuilder:
                 record = CompactionRecord(
                     session_id,
                     session.state.history_epoch,
-                    through,
+                    through.message_id,
                     draft.summary,
                     previous_id=previous,
                     media_elided_through_seq=boundary,
                     trigger="manual" if compact else "auto",
                     model_route=draft.model_route or header.model_route,
                     strategy_id=strategy,
-                    covered_message_count=eligible[-1].messages[-1].seq,
+                    covered_message_count=through.seq,
                 )
                 summary = context_frames((compaction_message(record.summary),))
                 prepared = replace(
                     prepared,
-                    frames=summary + frames[len(eligible) :],
+                    frames=summary + frames[end:],
                     header=replace(
                         header, context=header.context | {"previous_id": record.compaction_id}
                     ),

@@ -106,6 +106,10 @@ async def test_sparse_history_preserves_message_order_in_request_preview(
             request = (await h.pipeline.prepare_turn(attempt)).request
             fresh = (await h.context.prepare(h.sessions.get(sid), attempt.snapshot)).request
             assert request.header.context == fresh.header.context
+            if summarized:
+                summary, *spans = request.header.context["manifest"]["messages"]
+                assert summary["literal"]["role"] == "harness"
+                assert all("message_id" in span for span in spans)
             h.store.ledger.commit_turn_step(sid, run, messages=(), request_header=request.header)
             full = h.context.inspect(sid, content=True)
             status = h.context.inspect(sid, content=False)
@@ -240,6 +244,12 @@ async def test_mode_context_in_summary_is_not_delivered_again(home):
         assert (await h.engine.serve_one()).status == "completed"
         messages = h.store.query.list_messages(sid).messages
         assert messages[-2].content == "mode instructions"
+        # The new mode message has no history sequence until it is read back.
+        user, mode_item = h.host.provider.requests[0].header.context["manifest"]["messages"]
+        assert user["message_id"] == messages[0].message_id
+        assert mode_item["literal"] == provider_message(messages[-2])
+        preview = h.context.inspect(sid, content=True)["provider_context"]["messages"]
+        assert preview == [provider_message(m) for m in messages[:-1]]
         h.store.ledger.commit_compaction(
             sid, CompactionRecord(sid, 0, messages[-1].message_id, "summary")
         )
@@ -247,6 +257,29 @@ async def test_mode_context_in_summary_is_not_delivered_again(home):
         assert (await h.engine.serve_one()).status == "completed"
         request = h.host.provider.requests[-1]
         assert [m.content for f in request.frames for m in f.messages] == ["summary", "second"]
+
+
+async def test_compaction_skips_only_the_active_summary_not_a_plugin_with_the_same_tag(home):
+    with home(Script()) as h:
+        sid = h.create()
+        note = MessageRecord(
+            "harness", "plugin note", meta={"semantic_tag": "conversation-summary"}
+        )
+        run = h.store.ledger.start_run(
+            sid,
+            RunRecord(sid, 0),
+            consumed_input_ids=(),
+            messages=(note, MessageRecord("user", "latest")),
+        )
+        h.store.ledger.finish_run(sid, run.transition("completed"))
+
+        _, first = await h.engine.compact(sid)
+        assert first is not None and first.through_message_id == note.message_id
+        [source] = h.host.compactions[0].header.context["manifest"]["messages"]
+        assert source["message_id"] == note.message_id
+        skipped, second = await h.engine.compact(sid)
+        assert skipped.status == "completed" and second is None
+        assert len(h.host.compactions) == 1
 
 
 async def test_modes_hook_order_and_single_prefix_for_model_and_compaction(home):

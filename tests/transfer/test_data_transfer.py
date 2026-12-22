@@ -206,7 +206,8 @@ def test_session_round_trip_with_request_and_attachment(tmp_path, settled):
     assert transfer(source, "export", "sessions", path).count == 1
     with ZipFile(path) as stream:
         manifest = json.loads(stream.read("manifest.json"))
-        assert manifest["version"] == 3 and manifest["data"]["root_session_ids"] == [sid]
+        assert manifest["version"] == 4 and manifest["data"]["root_session_ids"] == [sid]
+        assert "kind" not in manifest["data"]["records"]["messages"][0]
     assert transfer(target, "import", "sessions", path).count == 1
     with SQLiteStore(target) as store:
         view = store.query.get_latest_request(sid)
@@ -222,6 +223,25 @@ def test_session_round_trip_with_request_and_attachment(tmp_path, settled):
             assert content.read() == b"portable"
     repeated = transfer(target, "import", "sessions", path)
     assert (repeated.count, repeated.skipped, repeated.replaced) == (0, 1, 0)
+
+
+@pytest.mark.parametrize("seq", [0, -1, 1.5, "invalid"])
+def test_session_import_rejects_invalid_history_sequences(tmp_path, seq):
+    source, target = tmp_path / "source", tmp_path / "target"
+    with SQLiteStore(source) as store:
+        sid = store.ledger.create_session(SessionMeta(), SessionUiMeta()).meta.session_id
+        run = store.ledger.start_run(
+            sid, RunRecord(sid, 0), messages=(MessageRecord("user", "hi"),), consumed_input_ids=()
+        )
+        store.ledger.finish_run(sid, run.transition("completed"))
+    path = tmp_path / "sessions.zip"
+    transfer(source, "export", "sessions", path)
+    data = read_archive(path)
+    data.manifest.data["records"]["messages"][0]["seq"] = seq
+    write_archive(path, data, replace=True)
+    with pytest.raises(DataTransferError):
+        transfer(target, "import", "sessions", path)
+    assert not session_titles(target)
 
 
 def test_session_attachment_import_keeps_complete_named_files(tmp_path, monkeypatch):
@@ -824,7 +844,7 @@ def test_archive_detection_uses_manifest_without_creating_target(tmp_path, kind)
         archive,
         DataArchive(
             ArchiveManifest(
-                format="ouro-data", version=3 if kind == "sessions" else 1, kind=kind, data={}
+                format="ouro-data", version=4 if kind == "sessions" else 1, kind=kind, data={}
             )
         ),
         replace=False,
@@ -839,6 +859,7 @@ def test_archive_detection_uses_manifest_without_creating_target(tmp_path, kind)
     "manifest",
     [
         {"format": "ouro-data", "version": 1, "kind": "unknown", "data": {}},
+        {"format": "ouro-data", "version": 3, "kind": "sessions", "data": {}},
         {"format": "ouro-data", "version": 900, "kind": "sessions", "data": {}},
         {"kind": "providers", "data": {}},
     ],

@@ -159,7 +159,7 @@ def queued(r: sqlite3.Row) -> QueuedInput:
 # Keep the projection and its positional decoder together. A history page decodes
 # every column of every row, and named sqlite3.Row lookups scan the column list.
 MESSAGE_COLUMNS = """m.role,m.text_content,m.content_json,m.message_id,m.seq,m.run_id,
-    m.turn_id,m.kind,m.reasoning_text,m.continuation_json,m.meta_json,m.input_id,
+    m.turn_id,m.reasoning_text,m.continuation_json,m.meta_json,m.input_id,
     (SELECT json_group_array(resource_id) FROM
         (SELECT resource_id FROM message_resources
          WHERE session_id=m.session_id AND message_id=m.message_id ORDER BY position)),
@@ -175,7 +175,6 @@ def message(r: sqlite3.Row) -> MessageRecord:
         seq,
         run,
         turn,
-        kind,
         reasoning,
         continuation,
         meta_json,
@@ -191,7 +190,6 @@ def message(r: sqlite3.Row) -> MessageRecord:
         seq,
         run,
         turn,
-        kind,
         reasoning,
         json.loads(continuation) if continuation else None,
         json.loads(meta_json) if meta_json else {},
