@@ -4,6 +4,7 @@ from dataclasses import asdict, fields
 from datetime import datetime
 
 from ouro.kernel.context import CompactionRecord
+from ouro.kernel.errors import ConflictError
 from ouro.kernel.message import ContentBlock, MessageRecord
 from ouro.kernel.run import RunBudget, RunRecord
 from ouro.kernel.session import (
@@ -78,42 +79,51 @@ def decode_mode_snapshot(raw: str) -> SessionModeState:
     items = json.loads(raw)
     if not isinstance(items, list) or not items:
         raise ValueError("Mode snapshot must be a non-empty array")
-    parsed: list[ActiveMode] = []
-    seen_ids: set[str] = set()
-    seen_domains: set[str] = set()
-    for entry in items:
-        if not isinstance(entry, dict):
-            raise ValueError("Mode entry must be an object")
-        mode = ActiveMode(**entry)
-        if mode.mode_id in seen_ids:
-            raise ValueError(f"Duplicate mode_id in mode snapshot: {mode.mode_id}")
-        seen_ids.add(mode.mode_id)
-        if mode.exclusive_domain is not None:
-            if mode.exclusive_domain in seen_domains:
-                raise ValueError(
-                    f"Duplicate exclusive_domain in mode snapshot: {mode.exclusive_domain}"
-                )
-            seen_domains.add(mode.exclusive_domain)
-        parsed.append(mode)
-    return SessionModeState(tuple(parsed))
+    try:
+        return SessionModeState(tuple(ActiveMode(**entry) for entry in items))
+    except (TypeError, ConflictError) as exc:
+        raise ValueError("Invalid mode snapshot") from exc
+
+
+LINEAGE_COLUMNS = """l.source_id,l.kind AS fork_kind,l.fork_message_id,l.fork_run_id,
+    l.source_epoch,l.source_seq"""
+_SESSION_MODES = """FROM sessions s LEFT JOIN mode_versions mv
+    ON mv.session_id=s.session_id AND mv.version=s.mode_version"""
+
+
+def lineage(row: sqlite3.Row) -> SessionLineage | None:
+    if row["source_id"] is None:
+        return None
+    return SessionLineage(
+        row["source_id"],
+        row["fork_kind"],
+        row["fork_message_id"],
+        row["fork_run_id"],
+        row["source_epoch"],
+        row["source_seq"],
+    )
+
+
+def _active_modes(row: sqlite3.Row) -> SessionModeState:
+    if row["mode_version"] is None:
+        return SessionModeState()
+    if row["modes_json"] is None:
+        raise ValueError("Missing active mode snapshot")
+    return decode_mode_snapshot(row["modes_json"])
 
 
 def modes(db: sqlite3.Connection, sid: str) -> SessionModeState:
     row = db.execute(
-        "SELECT mv.modes_json FROM sessions s LEFT JOIN mode_versions mv "
-        "ON mv.session_id=s.session_id AND mv.version=s.mode_version WHERE s.session_id=?",
-        (sid,),
+        f"SELECT s.mode_version,mv.modes_json {_SESSION_MODES} WHERE s.session_id=?", (sid,)
     ).fetchone()
-    if row is None or row[0] is None:
-        return SessionModeState()
-    return decode_mode_snapshot(row[0])
+    return _active_modes(required(row, sid))
 
 
 def snapshot(db: sqlite3.Connection, sid: str) -> SessionSnapshot:
     r = required(
         db.execute(
-            "SELECT s.*,mv.modes_json FROM sessions s LEFT JOIN mode_versions mv "
-            "ON mv.session_id=s.session_id AND mv.version=s.mode_version WHERE s.session_id=?",
+            f"SELECT s.*,mv.modes_json,{LINEAGE_COLUMNS} {_SESSION_MODES} "
+            "LEFT JOIN session_lineage l ON l.session_id=s.session_id WHERE s.session_id=?",
             (sid,),
         ).fetchone(),
         sid,
@@ -128,17 +138,7 @@ def snapshot(db: sqlite3.Connection, sid: str) -> SessionSnapshot:
         r["media_elided_through_seq"],
         bool(r["queue_paused"]),
     )
-    lineage = db.execute(
-        "SELECT source_id,kind,fork_message_id,fork_run_id,source_epoch,source_seq FROM "
-        "session_lineage WHERE session_id=?",
-        (sid,),
-    ).fetchone()
-    active_modes = (
-        decode_mode_snapshot(r["modes_json"]) if r["modes_json"] is not None else SessionModeState()
-    )
-    return SessionSnapshot(
-        meta(r), ui(r), state, active_modes, SessionLineage(*lineage) if lineage else None
-    )
+    return SessionSnapshot(meta(r), ui(r), state, _active_modes(r), lineage(r))
 
 
 def get_run(db: sqlite3.Connection, sid: str, rid: str) -> RunRecord:
@@ -208,6 +208,7 @@ _MIN_ELIDED_CHARS = 512
 
 
 def _single_text(content: object) -> str | None:
+    """Only a plain text block without extra fields can be reconstructed."""
     if (
         isinstance(content, list)
         and len(content) == 1
@@ -229,20 +230,20 @@ def encode_message_meta(content: str | list[ContentBlock], meta: JsonObject) -> 
     body = meta.get("input")
     if not isinstance(body, dict) or "attachment_receipt_for" in meta:
         return encode(meta)
-    text = content if isinstance(content, str) else _single_text(content)
-    if text is None or len(text) < _MIN_ELIDED_CHARS:
-        return encode(meta)
-    if isinstance(content, str) and "content" not in body and body.get("text") == text:
+    if isinstance(content, str):
+        if len(content) < _MIN_ELIDED_CHARS or "content" in body or body.get("text") != content:
+            return encode(meta)
         marker = "text"
-    elif (
-        isinstance(content, list)
-        and body.get("content") == content
-        and body.get("text", text) == text
-    ):
-        marker = "text_and_content" if "text" in body else "content"
     else:
-        return encode(meta)
-    trimmed = {k: v for k, v in body.items() if k not in ("text", "content")}
+        text = _single_text(content)
+        if text is None or len(text) < _MIN_ELIDED_CHARS:
+            return encode(meta)
+        if body.get("content") != content or body.get("text", text) != text:
+            return encode(meta)
+        marker = "text_and_content" if "text" in body else "content"
+    trimmed = body.copy()
+    trimmed.pop("text", None)
+    trimmed.pop("content", None)
     return encode({**meta, "input": trimmed, _INPUT_ELIDED: marker})
 
 

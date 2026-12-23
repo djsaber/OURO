@@ -16,4 +16,4 @@ Linked tasks need a way to represent prerequisites, retry failed steps, and repo
 
 ## Historical decisions
 
-The [review archive](archive/README.md) records the core and terminal redesigns and their original evaluation criteria.
+The [review archive](archive/README.md) records the core, terminal and SQLite storage redesigns and their original evaluation criteria.

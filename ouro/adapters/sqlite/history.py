@@ -170,13 +170,6 @@ def truncate(db: sqlite3.Connection, sid: str, before: str, expected: str) -> Tr
         "SELECT message_id FROM messages WHERE session_id=? ORDER BY seq DESC LIMIT 1", (sid,)
     ).fetchone()
     head = last[0] if last else None
-    if version is None:
-        state = SessionModeState()
-    else:
-        saved = db.execute(
-            "SELECT modes_json FROM mode_versions WHERE session_id=? AND version=?", (sid, version)
-        ).fetchone()[0]
-        state = records.decode_mode_snapshot(saved)
     active = db.execute(
         "WITH RECURSIVE lineage(id,depth) AS (SELECT ?,0 UNION ALL "
         "SELECT c.previous_id,depth+1 FROM lineage JOIN compactions c ON c.compaction_id=id "
@@ -217,6 +210,7 @@ def truncate(db: sqlite3.Connection, sid: str, before: str, expected: str) -> Tr
         "owner_activation_id IS NOT NULL)",
         (sid,),
     )
+    state = SessionModeState() if version is None else records.modes(db, sid)
     return TruncationResult(before, head, removed, epoch, state)
 
 

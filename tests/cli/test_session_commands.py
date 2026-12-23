@@ -22,6 +22,7 @@ from ouro.kernel.session import (
 )
 from ouro.serialization.provider import ProviderStreamEvent
 from tests.cli.engine_host import engine_host
+from tests.storage.support import trashed_rows
 
 
 def test_export_contains_canonical_harness_and_message_facts_without_commit_receipts(
@@ -270,11 +271,9 @@ def test_session_remove_child_cascades_tree_with_unreadable_delegation(tmp_path,
         result = json.loads(capsys.readouterr().out)
         assert set(result["removed"]) == {root, "child"}
         assert db.execute("SELECT count(*) FROM sessions").fetchone() == (0,)
-        from ouro.adapters.sqlite.trash import iter_trashed_rows
-
-        delegations = [row for _, row in iter_trashed_rows(db, result["trash_id"], "delegations")]
-        assert delegations[0]["definition_json"] == {"text_hex": "ff"}
-        session_rows = [row for _, row in iter_trashed_rows(db, result["trash_id"], "sessions")]
+        [delegation] = trashed_rows(db, result["trash_id"], "delegations")
+        assert delegation["definition_json"] == {"text_hex": "ff"}
+        session_rows = trashed_rows(db, result["trash_id"], "sessions")
         assert {row["session_id"] for row in session_rows} == {root, "child"}
 
 

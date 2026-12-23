@@ -2,6 +2,7 @@ import json
 import sqlite3
 from dataclasses import fields
 from datetime import datetime
+from operator import attrgetter
 
 from ouro.kernel.errors import ConflictError
 from ouro.kernel.usage import (
@@ -29,42 +30,24 @@ _TOTALS = (
 )
 
 
-_RAW_COLUMNS = (
-    "request_id,session_id,root_session_id,run_id,provider,model,purpose,owner_id,"
-    "input_tokens,output_tokens,cost_microusd,endpoint_id,workspace,billing_mode,"
-    "cache_read_tokens,cache_write_tokens,run_kind"
+_ENTRY_FIELDS = tuple(f.name for f in fields(UsageEntry))
+# A retry may carry a new timestamp. Compare only the provider's original facts.
+_FACT_FIELDS = tuple(name for name in _ENTRY_FIELDS if name != "occurred_at")
+_FACT_COLUMNS = ",".join(_FACT_FIELDS)
+_fact_values = attrgetter(*_FACT_FIELDS)
+_INSERT_ENTRY = (
+    f"INSERT INTO usage_entries({_FACT_COLUMNS},occurred_at,entry_id) "
+    f"VALUES ({','.join('?' for _ in _FACT_FIELDS)},?,?) ON CONFLICT DO NOTHING"
 )
 
 
 def insert_usage(db: sqlite3.Connection, e: UsageEntry) -> None:
-    values = (
-        e.request_id,
-        e.session_id,
-        e.root_session_id,
-        e.run_id,
-        e.provider,
-        e.model,
-        e.purpose,
-        e.owner_id,
-        e.input_tokens,
-        e.output_tokens,
-        e.cost_microusd,
-        e.endpoint_id,
-        e.workspace,
-        e.billing_mode,
-        e.cache_read_tokens,
-        e.cache_write_tokens,
-        e.run_kind,
-    )
+    values = _fact_values(e)
     entry_id = new_id("use")
-    inserted = db.execute(
-        f"INSERT INTO usage_entries({_RAW_COLUMNS},occurred_at,entry_id) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING",
-        (*values, stamp(e.occurred_at), entry_id),
-    )
+    inserted = db.execute(_INSERT_ENTRY, (*values, stamp(e.occurred_at), entry_id))
     if not inserted.rowcount:
         old = db.execute(
-            f"SELECT {_RAW_COLUMNS} FROM usage_entries WHERE request_id=? AND purpose=? "
+            f"SELECT {_FACT_COLUMNS} FROM usage_entries WHERE request_id=? AND purpose=? "
             "AND COALESCE(run_id,owner_id)=? AND provider=? AND model=? "
             "AND COALESCE(endpoint_id,'')=?",
             (
@@ -104,7 +87,6 @@ _MEASURES = (
     "cache_write_tokens",
     "cost_microusd",
 )
-_ENTRY_FIELDS = tuple(f.name for f in fields(UsageEntry))
 
 
 def _where(selection: UsageSelection) -> tuple[str, list[str]]:

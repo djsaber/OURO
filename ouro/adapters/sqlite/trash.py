@@ -1,13 +1,11 @@
 """Publish native session facts and their owned media in one tree recovery record."""
 
-import json
 import re
 import sqlite3
 from collections.abc import Iterable, Iterator
 from contextlib import ExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any
 
 from ouro.kernel.errors import ConflictError, TreeMembershipChanged
 from ouro.kernel.session import TrashedTree
@@ -48,20 +46,6 @@ def _encode_chunks(rows: Iterable[sqlite3.Row]) -> Iterator[str]:
         size += item_bytes + 1
     if batch:
         yield "[" + ",".join(batch) + "]"
-
-
-def iter_trashed_rows(
-    db: sqlite3.Connection, trash_id: str, table_name: str | None = None
-) -> Iterator[tuple[str, dict[str, Any]]]:
-    where = "trash_id=?" + (" AND table_name=?" if table_name is not None else "")
-    args: tuple[str, ...] = (trash_id,) if table_name is None else (trash_id, table_name)
-    for table, payload in db.execute(
-        f"SELECT table_name,records_json FROM trash_records WHERE {where} "
-        "ORDER BY table_name,position",
-        args,
-    ):
-        for record in json.loads(payload):
-            yield table, record
 
 
 def recover(database: Database) -> None:

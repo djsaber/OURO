@@ -6,11 +6,11 @@ from contextlib import closing
 import pytest
 
 from ouro.adapters.sqlite import SQLiteStore
-from ouro.adapters.sqlite.trash import iter_trashed_rows
 from ouro.kernel.errors import ConflictError, TreeMembershipChanged
 from ouro.kernel.message import MessageRecord
 from ouro.kernel.run import RunRecord
 from ouro.kernel.session import SessionListQuery, SessionMeta, SessionUiMeta
+from tests.storage.support import trashed_rows
 
 
 def test_tree_membership_and_failed_publication_preserve_all_facts(tmp_path):
@@ -54,7 +54,7 @@ def test_tree_membership_and_failed_publication_preserve_all_facts(tmp_path):
         assert not (tmp_path / "resources" / "side").exists()
         assert media.read_bytes() == b"receipt"
         with closing(sqlite3.connect(tmp_path / "ouro.db", isolation_level=None)) as db:
-            session_rows = [row for _, row in iter_trashed_rows(db, tree.trash_id, "sessions")]
+            session_rows = trashed_rows(db, tree.trash_id, "sessions")
             assert {row["session_id"] for row in session_rows} == set(members)
 
 
@@ -93,5 +93,5 @@ def test_trash_chunks_large_tables_and_isolates_oversized_rows_in_order(tmp_path
         assert any(
             len(chunk) == 1 and chunk[0]["text_content"] == oversized for chunk in parsed_chunks
         )
-        restored = [row for _, row in iter_trashed_rows(db, trashed.trash_id, "messages")]
+        restored = [row for chunk in parsed_chunks for row in chunk]
         assert [row["message_id"] for row in restored] == [m.message_id for m in messages]

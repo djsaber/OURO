@@ -1,10 +1,10 @@
 # SQLite storage review and refactoring plan
 
-Reviewed on 2026-12-22 against `ab10a7d` (`dev`, SQLite `user_version = 9`, session archive `version = 4`). The review covered [ouro/adapters/sqlite/](../../ouro/adapters/sqlite/), [ouro/kernel/ports/storage.py](../../ouro/kernel/ports/storage.py), input serialization in [ouro/app/sessions/inputs.py](../../ouro/app/sessions/inputs.py) and [ouro/tui/runtime/decoders.py](../../ouro/tui/runtime/decoders.py), transfer archives, recovery paths, and isolated SQLite benchmarks.
+Reviewed on 2026-12-22 against `ab10a7d` (`dev`, SQLite `user_version = 9`, session archive `version = 4`). Archived on 2026-12-23. The review covered [ouro/adapters/sqlite/](../../../ouro/adapters/sqlite/), [ouro/kernel/ports/storage.py](../../../ouro/kernel/ports/storage.py), input serialization in [ouro/app/sessions/inputs.py](../../../ouro/app/sessions/inputs.py) and [ouro/tui/runtime/decoders.py](../../../ouro/tui/runtime/decoders.py), transfer archives, recovery paths, and isolated SQLite benchmarks.
 
 ## Implementation review
 
-The final SQLite v10 layout has **23 tables, 1 view and 19 explicit indexes**. Session archives use manifest v5 with 15 tables. See the [compatibility note](../../CHANGELOG.md) before switching homes. The proposal and baseline below record the original decision criteria.
+The final SQLite v10 layout has **23 tables, 1 view and 19 explicit indexes**. Session archives use manifest v5 with 15 tables. See the [storage compatibility note](../../specs/session-persistence.md#storage-and-ownership) before switching homes. The proposal and baseline below record the original decision criteria.
 
 The experimental 22-table build also wrote `user_version = 10`. Its billing layout is incompatible with this revision. Use a fresh home for this build and keep any experimental data with the build that wrote it.
 
@@ -25,7 +25,7 @@ These checks used disposable homes on Windows 11, Python 3.14.6 and SQLite 3.53.
 | Request write P95, text / media (ms) | 1.40 / 1.41 | 1.20 / 1.67 |
 | Request write P99, text / media (ms) | 3.31 / 3.93 | 18.88 / 25.60 |
 
-The session timings pool two runs of [session_io](../../dev/benchmarks/session_io.py) per revision with 4,096 messages and 100 samples per run. The second pair reversed the run order. Page reads improved at the median, but request writes showed higher tail latency. A separate probe timed both the request and settlement commits. Both revisions showed periodic stalls in one or the other commit. Disabling WAL auto-checkpointing **only in disposable test homes** brought both commit P99s below 3 ms on both revisions. The evidence points to checkpoint timing, and does not establish a universal tail-latency improvement. Runtime WAL and durability settings are unchanged.
+The session timings pool two runs of [session_io](../../../dev/benchmarks/session_io.py) per revision with 4,096 messages and 100 samples per run. The second pair reversed the run order. Page reads improved at the median, but request writes showed higher tail latency. A separate probe timed both the request and settlement commits. Both revisions showed periodic stalls in one or the other commit. Disabling WAL auto-checkpointing **only in disposable test homes** brought both commit P99s below 3 ms on both revisions. The evidence points to checkpoint timing, and does not establish a universal tail-latency improvement. Runtime WAL and durability settings are unchanged.
 
 For the concurrent test, one process reset every other report by model while another settled a new request. The second process started at the reset's first read inside the write transaction. The measured interval ran from `BEGIN IMMEDIATE` to the first insert. With 50,000 reports, the inline candidate ranged from 130 to 270 ms across repeated runs. The final separate table measured 143, 167 and 157 ms, with no busy timeouts. The same test with 10,000 reports measured 21–35 ms. Wide resets can still delay settlement beyond 150 ms.
 
@@ -53,7 +53,7 @@ The review found that most of the 25 tables reflect genuine cardinality, lifecyc
 
 The following decisions are locked for this plan:
 
-- **Format compatibility (clean cutover, no v4 translation layer)**: The project is in `0.x` development and already rejects mismatched database and archive versions (`database.py`, `ouro/transfer/archive.py`). All schema-breaking changes will ship in one coordinated bump to SQLite `user_version = 10` and session archive `version = 5`, without maintaining a bidirectional v4 translation layer in `archive.py`. Release notes in [CHANGELOG.md](../../CHANGELOG.md) will document the incompatibility per [RELEASING.md](../../RELEASING.md).
+- **Format compatibility (clean cutover, no v4 translation layer)**: The project is in `0.x` development and already rejects mismatched database and archive versions (`database.py`, `ouro/transfer/archive.py`). All schema-breaking changes will ship in one coordinated bump to SQLite `user_version = 10` and session archive `version = 5`, without maintaining a bidirectional v4 translation layer in `archive.py`. Release notes in [CHANGELOG.md](../../../CHANGELOG.md) will document the incompatibility per [RELEASING.md](../../../RELEASING.md).
 - **Mode state authority (single table, nullable version)**: `session_modes` will be removed in favor of `mode_versions` as the sole source of truth, with nullable `sessions.mode_version` and `messages.before_mode_version` plus a partial index `sessions_active_mode`. Compared with retaining a 4-column projection table, this removes one table and all cross-table synchronization, eliminates per-session `version = 0` placeholder rows, makes `mode_version` consistent with the existing nullable composite foreign keys on `sessions` (`active_run_id`, `last_message_id`, `active_compaction_id`), speeds up mode updates (~28% in isolated tests), and avoids any lookup on mode-less sessions. The only tradeoff is ~1 ms additional latency on the low-frequency plugin-disable query (`mode_owners` over 3,000 sessions) and moving `exclusive_domain` uniqueness checks from table DDL to shared domain and snapshot validation.
 - **Target table shape**: Consolidating `tool_starts` and removing `session_modes` brings `ouro.db` from **25 tables to 23 tables** (and `_TABLES` from 17 to 15), plus 1 view. Three secondary optimizations (`message_resources` reverse index, `usage_bindings` same-session constraint, and inlining `usage_adjustments`) are gated on isolated verification in Stage 5; adopting the `usage_adjustments` inline pointer would further reduce the schema to **22 tables**.
 
@@ -72,8 +72,8 @@ The following table boundaries remain intentionally separate:
 
 ## Behavior to preserve
 
-- **Storage ports and domain contracts**: All protocols in [ouro/kernel/ports/storage.py](../../ouro/kernel/ports/storage.py) and caller-visible models (`MessageRecord.meta`, `ToolCallRecord`, `SessionSnapshot`, `BilledUsage`) remain unchanged.
-- **Two-phase tool durability**: [ToolBatchExecutor](../../ouro/app/execution/tools.py) must still commit `started_at` with `durable=True` before invoking any external handler and commit `tool_outcomes` in a separate `durable=True` transaction after return. `started_at` remains write-once; `program_parent` timing semantics and late-observation isolation remain intact.
+- **Storage ports and domain contracts**: All protocols in [ouro/kernel/ports/storage.py](../../../ouro/kernel/ports/storage.py) and caller-visible models (`MessageRecord.meta`, `ToolCallRecord`, `SessionSnapshot`, `BilledUsage`) remain unchanged.
+- **Two-phase tool durability**: [ToolBatchExecutor](../../../ouro/app/execution/tools.py) must still commit `started_at` with `durable=True` before invoking any external handler and commit `tool_outcomes` in a separate `durable=True` transaction after return. `started_at` remains write-once; `program_parent` timing semantics and late-observation isolation remain intact.
 - **Trash recovery and raw-byte fidelity**: `trash_trees` must continue acting as the commit sentinel for both `trash_*` deletions and `replace_*` archive imports during `trash.recover()`. Undecodable UTF-8 (`text_hex`) and raw BLOBs (`blob_hex`) must round-trip losslessly.
 - **Strict format protection**: Opening a non-empty database with an unrecognized `user_version` or `application_id` must raise `ValueError` without modifying file bytes.
 
@@ -81,21 +81,21 @@ The following table boundaries remain intentionally separate:
 
 ### Input payload deduplication
 
-Add symmetric helpers `encode_message_meta(content, meta)` and `decode_message_meta(content, meta_json)` in [ouro/adapters/sqlite/records.py](../../ouro/adapters/sqlite/records.py). This change requires no DDL modification and preserves `queued_inputs.payload_json` verbatim.
+Add symmetric helpers `encode_message_meta(content, meta)` and `decode_message_meta(content, meta_json)` in [ouro/adapters/sqlite/records.py](../../../ouro/adapters/sqlite/records.py). This change requires no DDL modification and preserves `queued_inputs.payload_json` verbatim.
 
 - Elide redundant body fields from stored `meta["input"]` only when they can be reconstructed losslessly from the same row's `text_content` or `content_json`:
   - Plain text: `isinstance(content, str)`, `meta["input"]` is a `dict`, `input.get("text") == content`, and `"content"` is absent.
   - TUI single text block: `content == [{"type": "text", "text": s}]` (exact keys `{"type", "text"}`), `meta["input"]` is a `dict`, `input.get("content") == content`, and any present `input["text"]` equals `s`.
 - Record an explicit internal marker (for example `_input_elided`) listing the elided keys while keeping `attachments`, `resource_ids`, `skills`, `source_history`, and all other fields untouched. On decode, restore the elided keys from the row content and strip the marker.
-- Leave non-matching rows unchanged, including multi-block messages, skill activations, hook-rewritten bodies, and the leading attachment-receipt `harness` message produced by [attachments.py](../../ouro/app/sessions/attachments.py).
-- Wire `encode_message_meta` into both [history.append_step](../../ouro/adapters/sqlite/history.py) and [fork.copy_history](../../ouro/adapters/sqlite/fork.py) so branched messages do not re-inflate `meta_json`.
+- Leave non-matching rows unchanged, including multi-block messages, skill activations, hook-rewritten bodies, and the leading attachment-receipt `harness` message produced by [attachments.py](../../../ouro/app/sessions/attachments.py).
+- Wire `encode_message_meta` into both [history.append_step](../../../ouro/adapters/sqlite/history.py) and [fork.copy_history](../../../ouro/adapters/sqlite/fork.py) so branched messages do not re-inflate `meta_json`.
 
 ### Session mode single source of truth
 
 Remove `session_modes` and make `mode_versions` the sole authoritative store of non-empty mode snapshots:
 
 - Change `sessions.mode_version` and `messages.before_mode_version` to nullable `INTEGER` (default `NULL` meaning no active modes). Existing composite foreign keys `FOREIGN KEY(session_id, mode_version) REFERENCES mode_versions(session_id, version)` and `FOREIGN KEY(session_id, before_mode_version) REFERENCES mode_versions(session_id, version)` natively accept `NULL` under SQLite's `MATCH SIMPLE` semantics.
-- Constrain `mode_versions.version` to `CHECK(version > 0)` and forbid empty `'[]'` snapshots. Remove the `(session_id, 0, '[]')` insert from [ledger.create_session](../../ouro/adapters/sqlite/ledger.py).
+- Constrain `mode_versions.version` to `CHECK(version > 0)` and forbid empty `'[]'` snapshots. Remove the `(session_id, 0, '[]')` insert from [ledger.create_session](../../../ouro/adapters/sqlite/ledger.py).
 - Add a partial index covering only sessions with active modes:
 
 ```sql
@@ -104,26 +104,26 @@ ON sessions(session_id, mode_version)
 WHERE mode_version IS NOT NULL;
 ```
 
-- In [history.change_modes](../../ouro/adapters/sqlite/history.py), allocate `COALESCE(MAX(version), 0) + 1` when `after.modes` is non-empty; when releasing the last active mode, set `sessions.mode_version = NULL` without inserting an empty snapshot (preserving older `mode_versions` rows referenced by historical messages for undo).
-- In [records.py](../../ouro/adapters/sqlite/records.py), unify mode decoding under `decode_mode_snapshot(raw)` validating non-empty lists, `ActiveMode` fields, `branch_policy in {"copy", "reset", "reject"}`, unique `mode_id`, and unique non-null `exclusive_domain` (also enforced in `ActiveMode.__post_init__` in [ouro/kernel/session.py](../../ouro/kernel/session.py)). Join `sessions LEFT JOIN mode_versions` in `records.snapshot` so mode-less sessions perform zero JSON parsing.
-- In [fork.copy_history](../../ouro/adapters/sqlite/fork.py), exclude `None` from the queried source versions and build a `version_map: dict[int | None, int | None]` so any source version whose branched modes become empty under `branch_policy = 'reset'` maps to `None` rather than writing `'[]'`.
-- In [catalog.py](../../ouro/adapters/sqlite/catalog.py), drive `mode_owners` filtering from `sessions_active_mode` (`WHERE mode_version IS NOT NULL`) joined to `mode_versions` and `json_each(mv.modes_json)`.
-- In [archive.py](../../ouro/adapters/sqlite/archive.py), drop `"session_modes"` from `_TABLES`, validate every `mode_versions` row via `decode_mode_snapshot`, and remove the legacy cross-table reconciliation block.
+- In [history.change_modes](../../../ouro/adapters/sqlite/history.py), allocate `COALESCE(MAX(version), 0) + 1` when `after.modes` is non-empty; when releasing the last active mode, set `sessions.mode_version = NULL` without inserting an empty snapshot (preserving older `mode_versions` rows referenced by historical messages for undo).
+- In [records.py](../../../ouro/adapters/sqlite/records.py), unify mode decoding under `decode_mode_snapshot(raw)` validating non-empty lists, `ActiveMode` fields, `branch_policy in {"copy", "reset", "reject"}`, unique `mode_id`, and unique non-null `exclusive_domain` (also enforced in `ActiveMode.__post_init__` in [ouro/kernel/session.py](../../../ouro/kernel/session.py)). Join `sessions LEFT JOIN mode_versions` in `records.snapshot` so mode-less sessions perform zero JSON parsing.
+- In [fork.copy_history](../../../ouro/adapters/sqlite/fork.py), exclude `None` from the queried source versions and build a `version_map: dict[int | None, int | None]` so any source version whose branched modes become empty under `branch_policy = 'reset'` maps to `None` rather than writing `'[]'`.
+- In [catalog.py](../../../ouro/adapters/sqlite/catalog.py), drive `mode_owners` filtering from `sessions_active_mode` (`WHERE mode_version IS NOT NULL`) joined to `mode_versions` and `json_each(mv.modes_json)`.
+- In [archive.py](../../../ouro/adapters/sqlite/archive.py), drop `"session_modes"` from `_TABLES`, validate every `mode_versions` row via `decode_mode_snapshot`, and remove the legacy cross-table reconciliation block.
 
 ### Tool start consolidation
 
 Drop `tool_starts` and fold `started_at` into `tool_calls`:
 
 - Add `started_at TEXT` and `CHECK(status NOT IN ('running', 'unknown_outcome') OR started_at IS NOT NULL)` to `tool_calls`.
-- In [tools.py](../../ouro/adapters/sqlite/tools.py), remove all `LEFT JOIN tool_starts` clauses from `load_call` and `load_calls`, write `started_at` directly on `INSERT`, and preserve write-once behavior on `UPDATE` with `started_at = COALESCE(started_at, ?)` alongside [validate_call_transition](../../ouro/kernel/tool.py).
-- Drop `"tool_starts"` from `_TABLES` in [archive.py](../../ouro/adapters/sqlite/archive.py).
+- In [tools.py](../../../ouro/adapters/sqlite/tools.py), remove all `LEFT JOIN tool_starts` clauses from `load_call` and `load_calls`, write `started_at` directly on `INSERT`, and preserve write-once behavior on `UPDATE` with `started_at = COALESCE(started_at, ?)` alongside [validate_call_transition](../../../ouro/kernel/tool.py).
+- Drop `"tool_starts"` from `_TABLES` in [archive.py](../../../ouro/adapters/sqlite/archive.py).
 
 ### Chunked trash storage
 
 Keep `trash_trees` unchanged as the recovery commit marker and replace row-per-record writes in `trash_records` with table-scoped JSON array chunks:
 
 - Rename `trash_records.record_json` to `records_json TEXT NOT NULL` storing an ordered JSON array of row objects per `(trash_id, table_name, position)`.
-- In [trash.publish](../../ouro/adapters/sqlite/trash.py), stream each table in `reversed(_TABLES)` ordered by `rowid` under the existing `_text` factory and `blob_hex` encoder, flushing a chunk near 128 KiB UTF-8 size. Emit any single row exceeding 128 KiB as its own one-element array chunk to keep memory bounded.
+- In [trash.publish](../../../ouro/adapters/sqlite/trash.py), stream each table in `reversed(_TABLES)` ordered by `rowid` under the existing `_text` factory and `blob_hex` encoder, flushing a chunk near 128 KiB UTF-8 size. Emit any single row exceeding 128 KiB as its own one-element array chunk to keep memory bounded.
 - Add a lightweight `iter_trashed_rows(db, trash_id, table_name=None)` helper in `trash.py` for tests and forensic inspection.
 
 ### Conditional evaluation gates
@@ -136,19 +136,19 @@ Evaluate three optional items before freezing `user_version = 10` so any accepte
 
 ## Rollout
 
-1. **Stage 0 (baseline and schema organization, no format change)**: Add concise domain-section comments to [ouro/adapters/sqlite/schema.sql](../../ouro/adapters/sqlite/schema.sql) without altering definitions or order. Capture paired `ab10a7d` baselines outside the checkout using the existing suites in [dev/benchmarks/](../../dev/benchmarks/) plus focused micro-benchmarks for TUI single-text-block paging, mode updates and `mode_owners` lookup, tool batches, daily usage and reset, 4,096-message tree recycling, and `message_resources` lookup.
+1. **Stage 0 (baseline and schema organization, no format change)**: Add concise domain-section comments to [ouro/adapters/sqlite/schema.sql](../../../ouro/adapters/sqlite/schema.sql) without altering definitions or order. Capture paired `ab10a7d` baselines outside the checkout using the existing suites in [dev/benchmarks/](../../../dev/benchmarks/) plus focused micro-benchmarks for TUI single-text-block paging, mode updates and `mode_owners` lookup, tool batches, daily usage and reset, 4,096-message tree recycling, and `message_resources` lookup.
 2. **Stage 1 (input payload deduplication, no format change)**: Implement `encode_message_meta` and `decode_message_meta` in `records.py` and wire them into `history.py` and `fork.py`. Add round-trip, attachment dual-message, hook-rewrite, side-conversation, title, fork, and archive tests in `tests/storage/test_message_queries.py`, `tests/storage/test_fork.py`, and `tests/storage/test_archive.py`. Verify at least 40% P50 read speedup and 30% database size reduction on 8 KiB TUI single-text-block payloads with no short-text regression.
 3. **Stage 2 (mode single source of truth)**: Remove `session_modes`, make `mode_version` and `before_mode_version` nullable, remove `version = 0` placeholder writes, add `sessions_active_mode`, update `records.py`, `ledger.py`, `history.py`, `fork.py`, `catalog.py`, `archive.py`, and `ouro/kernel/session.py`. Verify `EXPLAIN QUERY PLAN` uses `sessions_active_mode`, verify undo/fork/plugin-disable/malformed-snapshot tests across `tests/storage/` and `tests/app/`, and confirm at least 20% faster mode updates with no regression on session detail reads.
-4. **Stage 3 (merge `tool_starts` into `tool_calls`)**: Drop `tool_starts`, add `tool_calls.started_at` and its `CHECK` constraint, remove `LEFT JOIN tool_starts` in `tools.py`, and drop `"tool_starts"` from `archive.py`. Update direct table assertions in [tests/app/test_tool_process_boundaries.py](../../tests/app/test_tool_process_boundaries.py) and [tests/mcp/test_manager.py](../../tests/mcp/test_manager.py). Re-run real subprocess crash-boundary tests, late-observation tests, and paired tool-batch latency benchmarks.
-5. **Stage 4 (chunked `trash_records`)**: Switch `trash_records` to 128 KiB per-table `records_json` chunks in `schema.sql` and `trash.py` and add `iter_trashed_rows`. Update direct trash assertions in [tests/storage/test_trash.py](../../tests/storage/test_trash.py), [tests/cli/test_session_commands.py](../../tests/cli/test_session_commands.py), and [tests/server/test_engine_server.py](../../tests/server/test_engine_server.py). Verify oversized single rows (> 128 KiB), invalid UTF-8/BLOB fidelity, rollback, interrupted recovery, and at least 10% faster deletion with 15% smaller active pages on 4,096-message trees.
+4. **Stage 3 (merge `tool_starts` into `tool_calls`)**: Drop `tool_starts`, add `tool_calls.started_at` and its `CHECK` constraint, remove `LEFT JOIN tool_starts` in `tools.py`, and drop `"tool_starts"` from `archive.py`. Update direct table assertions in [tests/app/test_tool_process_boundaries.py](../../../tests/app/test_tool_process_boundaries.py) and [tests/mcp/test_manager.py](../../../tests/mcp/test_manager.py). Re-run real subprocess crash-boundary tests, late-observation tests, and paired tool-batch latency benchmarks.
+5. **Stage 4 (chunked `trash_records`)**: Switch `trash_records` to 128 KiB per-table `records_json` chunks in `schema.sql` and `trash.py` and add `iter_trashed_rows`. Update direct trash assertions in [tests/storage/test_trash.py](../../../tests/storage/test_trash.py), [tests/cli/test_session_commands.py](../../../tests/cli/test_session_commands.py), and [tests/server/test_engine_server.py](../../../tests/server/test_engine_server.py). Verify oversized single rows (> 128 KiB), invalid UTF-8/BLOB fidelity, rollback, interrupted recovery, and at least 10% faster deletion with 15% smaller active pages on 4,096-message trees.
 6. **Stage 5 (conditional gates 5A, 5B, 5C)**: Run the three isolated benchmark and concurrency experiments and merge only the items that pass their explicit thresholds into the pending v10 schema.
-7. **Stage 6 (format cutover, documentation, and full verification)**: Bump `_SCHEMA_VERSION` to `10` in [database.py](../../ouro/adapters/sqlite/database.py) and session archive version to `5` in [ouro/adapters/sqlite/archive.py](../../ouro/adapters/sqlite/archive.py) and [ouro/transfer/archive.py](../../ouro/transfer/archive.py). Update version-rejection tests in [tests/storage/test_data_versions.py](../../tests/storage/test_data_versions.py) and [tests/transfer/test_data_transfer.py](../../tests/transfer/test_data_transfer.py). Synchronize [docs/specs/session-persistence.md](../../docs/specs/session-persistence.md), [docs/specs/data-transfer.md](../../docs/specs/data-transfer.md), [docs/specs/usage-and-billing.md](../../docs/specs/usage-and-billing.md) (if 5C is adopted), and [CHANGELOG.md](../../CHANGELOG.md).
+7. **Stage 6 (format cutover, documentation, and full verification)**: Bump `_SCHEMA_VERSION` to `10` in [database.py](../../../ouro/adapters/sqlite/database.py) and session archive version to `5` in [ouro/adapters/sqlite/archive.py](../../../ouro/adapters/sqlite/archive.py) and [ouro/transfer/archive.py](../../../ouro/transfer/archive.py). Update version-rejection tests in [tests/storage/test_data_versions.py](../../../tests/storage/test_data_versions.py) and [tests/transfer/test_data_transfer.py](../../../tests/transfer/test_data_transfer.py). Synchronize [docs/specs/session-persistence.md](../../specs/session-persistence.md), [docs/specs/data-transfer.md](../../specs/data-transfer.md), [docs/specs/usage-and-billing.md](../../specs/usage-and-billing.md) (if 5C is adopted), and [CHANGELOG.md](../../../CHANGELOG.md).
 
 ## Evaluation and risks
 
 ### Verification gates
 
-Run all project checks from the repository root (following [CONTRIBUTING.md](../../CONTRIBUTING.md) and the Windows `pytest` cache convention in [AGENTS.md](../../AGENTS.md)) and compare paired benchmarks against the Stage 0 baseline:
+Run all project checks from the repository root (following [CONTRIBUTING.md](../../../CONTRIBUTING.md) and the Windows `pytest` cache convention in `AGENTS.md`) and compare paired benchmarks against the Stage 0 baseline:
 
 ```powershell
 # Full test suite and branch coverage (>= 80%)

@@ -56,7 +56,7 @@ def test_invoice_revision_and_filtered_reset_preserve_raw_consumption(tmp_path):
         assert ledger.get_entry(updated.entry_id).note == note
         assert ledger.query_run_usage("run-0").input_tokens == 1
         assert ledger.query_session_tree_usage("root").input_tokens == 3
-        ledger.record_usage(first)
+        ledger.record_usage(replace(first, occurred_at=first.occurred_at + timedelta(hours=1)))
         assert ledger.get_entry(updated.entry_id) == updated
         with pytest.raises(ConflictError):
             ledger.record_usage(replace(first, input_tokens=99))

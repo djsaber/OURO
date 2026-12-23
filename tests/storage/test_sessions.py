@@ -260,6 +260,19 @@ def test_assistant_message_header_and_usage_roll_back_together(store, sid):
     assert store.usage.query_run_usage(run.run_id).requests == 0
 
 
+def test_missing_mode_snapshot_cannot_silently_reset_the_session(store, sid):
+    db = store._db._conn
+    db.execute("PRAGMA foreign_keys=OFF")
+    try:
+        db.execute("UPDATE sessions SET mode_version=1 WHERE session_id=?", (sid,))
+    finally:
+        db.execute("PRAGMA foreign_keys=ON")
+    with pytest.raises(ValueError, match="Missing active mode"):
+        store.query.get_session(sid)
+    with pytest.raises(ValueError, match="Missing active mode"):
+        store.ledger.commit_mode_change(sid, (), expected_epoch=0)
+
+
 def test_nullable_mode_version_skips_empty_snapshots_and_restores_across_release(store, sid):
     def head_and_count():
         return tuple(

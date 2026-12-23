@@ -68,6 +68,10 @@ def test_invalid_mode_is_rejected_before_persistence(change):
 def test_mode_compare_and_swap_is_immutable_and_exclusive():
     goal = ActiveMode("goal", "author", "a", "primary")
     plan = ActiveMode("plan", "plan-owner", "b", "primary")
+    with pytest.raises(ConflictError, match="duplicate"):
+        SessionModeState((goal, replace(goal, activation_id="c", exclusive_domain=None)))
+    with pytest.raises(ConflictError, match="exclusive"):
+        SessionModeState((goal, plan))
     activate = ModeMutation("goal", None, goal)
     empty = SessionModeState()
     state = empty.apply((activate,))

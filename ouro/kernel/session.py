@@ -170,6 +170,15 @@ class ModeMutation:
 class SessionModeState:
     modes: tuple[ActiveMode, ...] = ()
 
+    def __post_init__(self) -> None:
+        if len(self.modes) < 2:
+            return
+        if len({m.mode_id for m in self.modes}) != len(self.modes):
+            raise ConflictError("duplicate active mode ID")
+        domains = [m.exclusive_domain for m in self.modes if m.exclusive_domain is not None]
+        if len(domains) != len(set(domains)):
+            raise ConflictError("exclusive mode domain is already active")
+
     def apply(self, mutations: tuple[ModeMutation, ...]) -> SessionModeState:
         active = {mode.mode_id: mode for mode in self.modes}
         for change in mutations:
@@ -193,9 +202,6 @@ class SessionModeState:
                 ):
                     raise ConflictError("mode update requires its active owner")
                 active[new.mode_id] = replace(new, revision=current.revision + 1 if current else 0)
-        domains = [m.exclusive_domain for m in active.values() if m.exclusive_domain is not None]
-        if len(domains) != len(set(domains)):
-            raise ConflictError("exclusive mode domain is already active")
         return SessionModeState(tuple(active[k] for k in sorted(active)))
 
 

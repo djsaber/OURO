@@ -75,6 +75,14 @@ def test_tool_boundary_copies_provenance_resources_and_survives_tree_removal(sto
     branch, side = fork("branch"), fork("side")
     assert branch.lineage.fork_message_id == call.message_id
     assert side.lineage.fork_message_id == result.message_id
+    for created in (branch, side):
+        query = SessionListQuery(session_id=created.meta.session_id)
+        [listed] = store.query.list_sessions(query)
+        assert (
+            listed.lineage
+            == store.query.get_session(created.meta.session_id).lineage
+            == created.lineage
+        )
     messages = store.query.list_messages(branch.meta.session_id).messages
     assert [m.meta["source_message_id"] for m in messages] == [
         m.message_id for m in (question, call, note, result)

@@ -7,12 +7,11 @@ from datetime import datetime
 from ouro.kernel.session import (
     CatalogEntry,
     SessionCatalogIssue,
-    SessionLineage,
     SessionListQuery,
     SessionSummary,
 )
 
-from .records import meta, ui
+from .records import LINEAGE_COLUMNS, lineage, meta, ui
 
 _STATUS = """CASE
  WHEN r.status IN ('queued','running') OR r.suspend_reason='child_wait' THEN 'active'
@@ -104,9 +103,8 @@ def list_sessions(db: sqlite3.Connection, query: SessionListQuery) -> list[Catal
     }[query.sort]
     where = " AND ".join(conditions) or "1"
     sql = (
-        "SELECT s.*,l.source_id,l.kind AS "
-        "fork_kind,l.fork_message_id,l.fork_run_id,l.source_epoch,l.source_seq,r.run_id AS "
-        f"recent_id,{_STATUS} AS catalog_status,{_PREVIEW} AS preview,"
+        f"SELECT s.*,{LINEAGE_COLUMNS},r.run_id AS recent_id,"
+        f"{_STATUS} AS catalog_status,{_PREVIEW} AS preview,"
         "(SELECT count(*) FROM messages WHERE session_id=s.session_id) AS message_count,"
         "(SELECT count(*) FROM runs WHERE session_id=s.session_id) AS run_count,"
         "(SELECT count(*) FROM session_resources WHERE session_id=s.session_id) AS resource_count "
@@ -160,16 +158,7 @@ def _entry(row: sqlite3.Row) -> CatalogEntry:
             row["message_count"],
             row["run_count"],
             row["resource_count"],
-            SessionLineage(
-                row["source_id"],
-                row["fork_kind"],
-                row["fork_message_id"],
-                row["fork_run_id"],
-                row["source_epoch"],
-                row["source_seq"],
-            )
-            if row["source_id"]
-            else None,
+            lineage(row),
         )
     except (TypeError, ValueError) as error:
         return SessionCatalogIssue(
