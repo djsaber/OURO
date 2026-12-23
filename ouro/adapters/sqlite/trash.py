@@ -1,9 +1,13 @@
 """Publish native session facts and their owned media in one tree recovery record."""
 
+import json
 import re
+import sqlite3
+from collections.abc import Iterable, Iterator
 from contextlib import ExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Any
 
 from ouro.kernel.errors import ConflictError, TreeMembershipChanged
 from ouro.kernel.session import TrashedTree
@@ -14,12 +18,50 @@ from .catalog import tree_members_sql
 from .database import Database, encode, required, stamp
 from .resources import session_directory
 
+_CHUNK_TARGET_BYTES = 128 * 1024
+
 
 def _text(raw: bytes) -> str | dict[str, str]:
     try:
         return raw.decode("utf8")
     except UnicodeDecodeError:
         return {"text_hex": raw.hex()}
+
+
+def _encode_chunks(rows: Iterable[sqlite3.Row]) -> Iterator[str]:
+    batch: list[str] = []
+    # The opening bracket plus one comma or closing bracket per row.
+    size = 1
+    for row in rows:
+        item = encode(
+            {k: {"blob_hex": v.hex()} if isinstance(v, bytes) else v for k, v in dict(row).items()}
+        )
+        item_bytes = len(item.encode("utf8"))
+        if batch and size + item_bytes + 1 > _CHUNK_TARGET_BYTES:
+            yield "[" + ",".join(batch) + "]"
+            batch = []
+            size = 1
+        if item_bytes + 2 > _CHUNK_TARGET_BYTES:
+            yield "[" + item + "]"
+            continue
+        batch.append(item)
+        size += item_bytes + 1
+    if batch:
+        yield "[" + ",".join(batch) + "]"
+
+
+def iter_trashed_rows(
+    db: sqlite3.Connection, trash_id: str, table_name: str | None = None
+) -> Iterator[tuple[str, dict[str, Any]]]:
+    where = "trash_id=?" + (" AND table_name=?" if table_name is not None else "")
+    args: tuple[str, ...] = (trash_id,) if table_name is None else (trash_id, table_name)
+    for table, payload in db.execute(
+        f"SELECT table_name,records_json FROM trash_records WHERE {where} "
+        "ORDER BY table_name,position",
+        args,
+    ):
+        for record in json.loads(payload):
+            yield table, record
 
 
 def recover(database: Database) -> None:
@@ -121,18 +163,8 @@ def publish(
                     db.executemany(
                         "INSERT INTO trash_records VALUES (?,?,?,?)",
                         (
-                            (
-                                identity,
-                                table,
-                                index,
-                                encode(
-                                    {
-                                        k: {"blob_hex": v.hex()} if isinstance(v, bytes) else v
-                                        for k, v in dict(row).items()
-                                    }
-                                ),
-                            )
-                            for index, row in enumerate(rows)
+                            (identity, table, index, chunk)
+                            for index, chunk in enumerate(_encode_chunks(rows))
                         ),
                     )
                     db.execute(f"DELETE FROM {table} WHERE {where}", args)

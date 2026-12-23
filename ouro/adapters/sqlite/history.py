@@ -1,13 +1,11 @@
 import json
 import sqlite3
 from collections import defaultdict
-from dataclasses import asdict
 
 from ouro.kernel.context import CompactionRecord
 from ouro.kernel.errors import ConflictError, MissingRecordError
 from ouro.kernel.message import ExchangeKey, MessageRecord, pending_requests
 from ouro.kernel.session import (
-    ActiveMode,
     ModeMutation,
     SessionModeState,
     TruncationResult,
@@ -20,27 +18,6 @@ from .database import encode, stamp
 from .tools import discard_progress
 
 
-def install_modes(db: sqlite3.Connection, sid: str, state: SessionModeState) -> None:
-    db.execute("DELETE FROM session_modes WHERE session_id=?", (sid,))
-    db.executemany(
-        "INSERT INTO session_modes VALUES (?,?,?,?,?,?,?,?,?)",
-        (
-            (
-                sid,
-                m.mode_id,
-                m.owner_id,
-                m.activation_id,
-                m.exclusive_domain,
-                encode(m.state),
-                m.revision,
-                m.branch_policy,
-                encode(m.projection_tags),
-            )
-            for m in state.modes
-        ),
-    )
-
-
 def change_modes(
     db: sqlite3.Connection, sid: str, changes: tuple[ModeMutation, ...]
 ) -> SessionModeState:
@@ -48,19 +25,23 @@ def change_modes(
     after = before.apply(changes)
     if before != after:
         released = {m.release_activation for m in changes if m.release_activation}
-        db.executemany(
-            "UPDATE queued_inputs SET status='cancelled' WHERE session_id=? "
-            "AND owner_activation_id=? AND status='pending'",
-            ((sid, identity) for identity in released),
-        )
-        install_modes(db, sid, after)
-        version = db.execute(
-            "SELECT MAX(version)+1 FROM mode_versions WHERE session_id=?", (sid,)
-        ).fetchone()[0]
-        db.execute(
-            "INSERT INTO mode_versions VALUES (?,?,?)",
-            (sid, version, encode([asdict(m) for m in after.modes])),
-        )
+        if released:
+            db.executemany(
+                "UPDATE queued_inputs SET status='cancelled' WHERE session_id=? "
+                "AND owner_activation_id=? AND status='pending'",
+                ((sid, identity) for identity in released),
+            )
+        version: int | None
+        if after.modes:
+            version = db.execute(
+                "SELECT COALESCE(MAX(version),0)+1 FROM mode_versions WHERE session_id=?", (sid,)
+            ).fetchone()[0]
+            db.execute(
+                "INSERT INTO mode_versions VALUES (?,?,?)",
+                (sid, version, records.encode_mode_snapshot(after)),
+            )
+        else:
+            version = None
         db.execute(
             "UPDATE sessions SET mode_version=?,updated_at=? WHERE session_id=?",
             (version, stamp(now()), sid),
@@ -111,7 +92,7 @@ def append_step(
                     None if text else encode(msg.content),
                     msg.reasoning_text,
                     encode(msg.continuation) if msg.continuation is not None else None,
-                    encode(msg.meta) if msg.meta else None,
+                    records.encode_message_meta(msg.content, msg.meta),
                     msg.input_id,
                     version,
                     stamp(msg.created_at),
@@ -189,11 +170,13 @@ def truncate(db: sqlite3.Connection, sid: str, before: str, expected: str) -> Tr
         "SELECT message_id FROM messages WHERE session_id=? ORDER BY seq DESC LIMIT 1", (sid,)
     ).fetchone()
     head = last[0] if last else None
-    saved = db.execute(
-        "SELECT modes_json FROM mode_versions WHERE session_id=? AND version=?", (sid, version)
-    ).fetchone()[0]
-    state = SessionModeState(tuple(ActiveMode(**m) for m in json.loads(saved)))
-    install_modes(db, sid, state)
+    if version is None:
+        state = SessionModeState()
+    else:
+        saved = db.execute(
+            "SELECT modes_json FROM mode_versions WHERE session_id=? AND version=?", (sid, version)
+        ).fetchone()[0]
+        state = records.decode_mode_snapshot(saved)
     active = db.execute(
         "WITH RECURSIVE lineage(id,depth) AS (SELECT ?,0 UNION ALL "
         "SELECT c.previous_id,depth+1 FROM lineage JOIN compactions c ON c.compaction_id=id "

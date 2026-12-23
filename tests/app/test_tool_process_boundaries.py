@@ -124,9 +124,9 @@ async def test_cold_process_recovery_distinguishes_unstarted_unknown_and_observe
         assert expected[boundary] in content
         assert not h.runtime.invocations
         with closing(sqlite3.connect(tmp_path / "ouro.db")) as db:
-            assert db.execute("SELECT count(*) FROM tool_starts").fetchone()[0] == int(
-                boundary != "before_start"
-            )
+            assert db.execute(
+                "SELECT count(*) FROM tool_calls WHERE started_at IS NOT NULL"
+            ).fetchone()[0] == int(boundary != "before_start")
             assert db.execute("SELECT count(*) FROM tool_outcomes").fetchone()[0] == int(
                 boundary in {"after_outcome", "after_frame"}
             )

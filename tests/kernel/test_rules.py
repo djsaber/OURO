@@ -56,6 +56,15 @@ def test_session_ancestry_must_match_its_kind():
         SessionMeta(parent_session_id="parent")
 
 
+@pytest.mark.parametrize(
+    "change",
+    [{"mode_id": ""}, {"owner_id": ""}, {"activation_id": ""}, {"revision": -1}],
+)
+def test_invalid_mode_is_rejected_before_persistence(change):
+    with pytest.raises(ValueError):
+        replace(ActiveMode("goal", "owner", "a"), **change)
+
+
 def test_mode_compare_and_swap_is_immutable_and_exclusive():
     goal = ActiveMode("goal", "author", "a", "primary")
     plan = ActiveMode("plan", "plan-owner", "b", "primary")

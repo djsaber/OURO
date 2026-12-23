@@ -36,9 +36,8 @@ def load_call(
     db: sqlite3.Connection, sid: str, rid: str, key: tuple[str, str, int]
 ) -> ToolCallRecord | None:
     row = db.execute(
-        "SELECT c.*,s.started_at FROM tool_calls c LEFT JOIN tool_starts s "
-        "USING(session_id,run_id,batch_id,tool_call_id,attempt) WHERE "
-        "(c.session_id,c.run_id,c.batch_id,c.tool_call_id,c.attempt)=(?,?,?,?,?)",
+        "SELECT * FROM tool_calls WHERE "
+        "(session_id,run_id,batch_id,tool_call_id,attempt)=(?,?,?,?,?)",
         (sid, rid, *key),
     ).fetchone()
     return _call(row) if row else None
@@ -169,11 +168,13 @@ def save_calls(
         validate_call_transition(call, previous_call, call.key in observed)
         arguments = encode(call.arguments)
         interaction = _encode_return(call.interaction) if call.interaction is not None else None
+        started_at = stamp(call.started_at) if call.started_at is not None else None
         if previous_call:
             db.execute(
-                "UPDATE tool_calls SET status=?,arguments_json=?,interaction_json=? WHERE "
+                "UPDATE tool_calls SET status=?,arguments_json=?,interaction_json=?,"
+                "started_at=COALESCE(started_at,?) WHERE "
                 "(session_id,run_id,batch_id,tool_call_id,attempt)=(?,?,?,?,?)",
-                (call.status, arguments, interaction, *key),
+                (call.status, arguments, interaction, started_at, *key),
             )
         else:
             previous = db.execute(
@@ -183,12 +184,8 @@ def save_calls(
             ).fetchone()[0]
             validate_attempt(call.attempt, previous)
             db.execute(
-                "INSERT INTO tool_calls VALUES (?,?,?,?,?,?,?,?,?,?)",
-                (*key, call.seq, call.tool_name, arguments, call.status, interaction),
-            )
-        if call.started_at is not None and not (previous_call and previous_call.started_at):
-            db.execute(
-                "INSERT INTO tool_starts VALUES (?,?,?,?,?,?)", (*key, stamp(call.started_at))
+                "INSERT INTO tool_calls VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                (*key, call.seq, call.tool_name, arguments, call.status, interaction, started_at),
             )
     for outcome in outcomes:
         try:
@@ -256,8 +253,7 @@ def load_calls(
         else ""
     )
     rows = db.execute(
-        f"SELECT c.*,s.started_at{columns} FROM tool_calls c LEFT JOIN tool_starts s "
-        f"USING(session_id,run_id,batch_id,tool_call_id,attempt){join} WHERE {condition} "
+        f"SELECT c.*{columns} FROM tool_calls c{join} WHERE {condition} "
         "ORDER BY coalesce(json_extract(c.interaction_json,'$._host.step'),c.seq),c.attempt",
         key,
     ).fetchall()

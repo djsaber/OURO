@@ -7,6 +7,7 @@ import stat
 from contextlib import ExitStack
 from dataclasses import dataclass, field
 from datetime import datetime
+from operator import itemgetter
 from pathlib import Path
 from tempfile import SpooledTemporaryFile, TemporaryDirectory
 from typing import Any, BinaryIO, Literal, cast
@@ -15,7 +16,8 @@ from zipfile import ZIP_DEFLATED, BadZipFile, ZipFile
 from ouro.kernel.content import media_data_uri
 from ouro.kernel.errors import ConflictError, InvalidBundleError
 from ouro.kernel.ports.storage import SessionBundle
-from ouro.kernel.session import ActiveMode, SessionMeta, SessionModeState
+from ouro.kernel.session import SessionMeta
+from ouro.kernel.tool import validate_call_facts
 from ouro.kernel.values import new_id, now
 
 from . import records
@@ -26,14 +28,12 @@ _TABLES = (
     "sessions",
     "session_lineage",
     "mode_versions",
-    "session_modes",
     "runs",
     "queued_inputs",
     "messages",
     "session_resources",
     "message_resources",
     "tool_calls",
-    "tool_starts",
     "tool_outcomes",
     "outcome_resources",
     "request_snapshots",
@@ -113,7 +113,7 @@ def export_selection(database: Database, ids: tuple[str, ...]) -> tuple[SessionB
                 {
                     "format": "ouro-data",
                     "kind": "sessions",
-                    "version": 4,
+                    "version": 5,
                     "data": {"root_session_ids": roots, "records": tables},
                 }
             ).encode()
@@ -158,7 +158,7 @@ def _manifest(
         or data.get("format") != "ouro-data"
         or data.get("kind") != "sessions"
         or type(data.get("version")) is not int
-        or data["version"] != 4
+        or data["version"] != 5
     ):
         raise InvalidBundleError("unsupported session bundle")
     data = data["data"]
@@ -191,39 +191,38 @@ def _manifest(
         ):
             raise InvalidBundleError("invalid compaction lineage")
         previous_compactions.add((c["session_id"], c["compaction_id"]))
-    for row in tables["tool_calls"]:
-        if row["interaction_json"]:
-            interaction = json.loads(row["interaction_json"])
-            if not isinstance(interaction, dict):
-                raise InvalidBundleError("invalid tool interaction")
-            if row["status"].startswith("waiting_"):
-                # Imported observations are historical evidence, never local permission.
-                interaction.pop("approved", None)
-                interaction.pop("approval", None)
-                row["interaction_json"] = encode(interaction)
-    if any(row["is_error"] not in (0, 1) for row in tables["tool_outcomes"]):
-        raise InvalidBundleError("invalid tool outcome")
+    _validate_tools(tables)
+    if tables["usage_bindings"]:
+        requests = {(r["session_id"], r["request_id"]) for r in tables["request_snapshots"]}
+        if any(
+            (r["session_id"], r["request_id"]) not in requests for r in tables["usage_bindings"]
+        ):
+            raise InvalidBundleError("usage binding references unknown request")
+    entries_expected = {"manifest.json"}
+    for ref in tables["session_resources"]:
+        entry = _entry(ref)
+        if entry in entries_expected:
+            raise InvalidBundleError("invalid resource reference")
+        entries_expected.add(entry)
+    if set(archive.namelist()) - {"index.json"} != entries_expected:
+        raise InvalidBundleError("invalid archive content inventory")
+    return roots, tables
+
+
+def _validate_tools(tables: dict[str, list[dict[str, Any]]]) -> None:
+    key = itemgetter("session_id", "run_id", "batch_id", "tool_call_id", "attempt")
     owners: dict[tuple, set[str]] = {}
     for row in tables["outcome_resources"]:
-        ownership_key = (
-            row["session_id"],
-            row["run_id"],
-            row["batch_id"],
-            row["tool_call_id"],
-            row["attempt"],
-        )
-        owners.setdefault(ownership_key, set()).add(row["resource_id"])
+        owners.setdefault(key(row), set()).add(row["resource_id"])
+    observed = set()
     for row in tables["tool_outcomes"]:
-        ownership_key = (
-            row["session_id"],
-            row["run_id"],
-            row["batch_id"],
-            row["tool_call_id"],
-            row["attempt"],
-        )
+        attempt = key(row)
+        observed.add(attempt)
         result = json.loads(row["result_json"])
+        if not isinstance(result, dict) or row["is_error"] not in (0, 1):
+            raise InvalidBundleError("invalid tool outcome")
         declared = set(result.get("resource_refs", ()))
-        if declared != owners.get(ownership_key, set()):
+        if declared != owners.get(attempt, set()):
             raise InvalidBundleError("tool outcome resource ownership is incomplete")
         parts = result.get("content")
         for block in parts if isinstance(parts, list) else ():
@@ -234,15 +233,26 @@ def _manifest(
             uri = block.get("uri")
             if isinstance(uri, str) and media_data_uri(uri) is not None:
                 raise InvalidBundleError("embedded tool media requires an owned resource")
-    entries_expected = {"manifest.json"}
-    for ref in tables["session_resources"]:
-        entry = _entry(ref)
-        if entry in entries_expected:
-            raise InvalidBundleError("invalid resource reference")
-        entries_expected.add(entry)
-    if set(archive.namelist()) - {"index.json"} != entries_expected:
-        raise InvalidBundleError("invalid archive content inventory")
-    return roots, tables
+    for row in tables["tool_calls"]:
+        interaction = json.loads(row["interaction_json"]) if row["interaction_json"] else None
+        if not isinstance(row["status"], str) or (
+            interaction is not None and not isinstance(interaction, dict)
+        ):
+            raise InvalidBundleError("invalid tool interaction")
+        try:
+            validate_call_facts(
+                row["status"],
+                interaction,
+                started=row["started_at"] is not None,
+                observed=key(row) in observed,
+            )
+        except ConflictError as exc:
+            raise InvalidBundleError(str(exc)) from exc
+        if interaction and row["status"].startswith("waiting_"):
+            # Imported observations are historical evidence, never local permission.
+            interaction.pop("approved", None)
+            interaction.pop("approval", None)
+            row["interaction_json"] = encode(interaction)
 
 
 @dataclass(slots=True)
@@ -265,7 +275,7 @@ class SessionImport:
 
 
 def _input_references(
-    payload: dict[str, Any], paths: set[str], resources: set[tuple[str, str]], session_id: str
+    payload: object, paths: set[str], resources: set[tuple[str, str]], session_id: str
 ) -> None:
     if not isinstance(payload, dict):
         raise InvalidBundleError("invalid input payload")
@@ -277,6 +287,47 @@ def _input_references(
             required_ids.add(attachment["resource_id"])
     if any((session_id, rid) not in resources for rid in required_ids):
         raise InvalidBundleError("input resource references are incomplete")
+
+
+def _validate_row(
+    table: str,
+    row: dict[str, Any],
+    columns: tuple[str, ...],
+    references: dict[str, ExternalReferences],
+    resources: set[tuple[str, str]],
+) -> None:
+    if table == "mode_versions":
+        if type(row["version"]) is not int or row["version"] <= 0:
+            raise InvalidBundleError("invalid mode version")
+        snapshot = records.decode_mode_snapshot(row["modes_json"])
+        references[row["session_id"]].owners.update(mode.owner_id for mode in snapshot.modes)
+        return
+
+    decoded: dict[str, Any] = {}
+    for name in columns:
+        value = row[name]
+        if value is None:
+            continue
+        if name.endswith("_at"):
+            if datetime.fromisoformat(value).utcoffset() is None:
+                raise InvalidBundleError("archive timestamp has no timezone")
+        else:
+            payload = json.loads(value)
+            expected_type = list if name in ("tags_json", "content_json") else dict
+            if not isinstance(payload, expected_type):
+                raise InvalidBundleError(f"invalid {table}.{name}")
+            decoded[name] = payload
+
+    if table == "messages" and "meta_json" in decoded:
+        content = decoded.get("content_json", row["text_content"])
+        meta = records.decode_message_meta(content, decoded["meta_json"])
+        item = meta.get("input", {})
+    elif table == "queued_inputs" and row["status"] in ("pending", "held"):
+        item = decoded["payload_json"]
+    else:
+        return
+    sid = row["session_id"]
+    _input_references(item, references[sid].paths, resources, sid)
 
 
 def import_bundle(database: Database, bundle: SessionBundle) -> SessionMeta:
@@ -427,50 +478,13 @@ def import_selection(
                 for table in _TABLES:
                     cols = tuple(r["name"] for r in db.execute(f"PRAGMA table_info({table})"))
                     expected = set(cols)
+                    validate = tuple(c for c in cols if c.endswith(("_json", "_at")))
+                    insert = f"INSERT INTO {table} VALUES ({','.join('?' for _ in cols)})"
                     for row in tables[table]:
                         if not expected <= row.keys():
                             raise InvalidBundleError(f"invalid {table} fields")
-                        for name in cols:
-                            value = row[name]
-                            if name.endswith("_json") and value is not None:
-                                payload = json.loads(value)
-                                expected_type = (
-                                    list
-                                    if name
-                                    in {
-                                        "tags_json",
-                                        "modes_json",
-                                        "content_json",
-                                        "projection_tags_json",
-                                    }
-                                    else dict
-                                )
-                                if not isinstance(payload, expected_type):
-                                    raise InvalidBundleError(f"invalid {table}.{name}")
-                                if name == "modes_json":
-                                    for m in payload:
-                                        mode = ActiveMode(**m)
-                                        references[row["session_id"]].owners.add(mode.owner_id)
-                                if (
-                                    table == "queued_inputs"
-                                    and name == "payload_json"
-                                    and row["status"] in ("pending", "held")
-                                ) or (table, name) == ("messages", "meta_json"):
-                                    sid = row["session_id"]
-                                    metadata = cast(dict[str, Any], payload)
-                                    item = (
-                                        metadata
-                                        if table == "queued_inputs"
-                                        else metadata.get("input", {})
-                                    )
-                                    _input_references(item, references[sid].paths, resources, sid)
-                            if name.endswith("_at") and value is not None:
-                                if datetime.fromisoformat(value).utcoffset() is None:
-                                    raise InvalidBundleError("archive timestamp has no timezone")
-                        db.execute(
-                            f"INSERT INTO {table} VALUES ({','.join('?' for _ in cols)})",
-                            tuple(row[c] for c in cols),
-                        )
+                        _validate_row(table, row, validate, references, resources)
+                        db.execute(insert, tuple(row[c] for c in cols))
                 if db.execute("PRAGMA foreign_key_check").fetchone() is not None:
                     raise InvalidBundleError("invalid record reference")
                 for root in selected:
@@ -519,14 +533,6 @@ def import_selection(
                     ).fetchone()
                     if (head[0] if head else None) != detail.state.last_message_id:
                         raise InvalidBundleError("inconsistent message head")
-                    original = db.execute(
-                        "SELECT modes_json FROM mode_versions WHERE session_id=? AND version=?",
-                        (s["session_id"], s["mode_version"]),
-                    ).fetchone()
-                    if original is None or detail.modes != SessionModeState(
-                        tuple(ActiveMode(**m) for m in json.loads(original[0]))
-                    ):
-                        raise InvalidBundleError("inconsistent active modes")
                 directory.mkdir(exist_ok=True)
                 if existing == "replace" and selected:
                     backup = _backup_resources(

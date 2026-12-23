@@ -59,8 +59,12 @@ def list_sessions(db: sqlite3.Connection, query: SessionListQuery) -> list[Catal
         )
     if query.mode_owners:
         conditions.append(
-            "s.session_id IN (SELECT session_id FROM session_modes "
-            "WHERE owner_id IN (SELECT value FROM json_each(?)))"
+            "s.session_id IN ("
+            "SELECT s2.session_id FROM sessions s2 "
+            "JOIN mode_versions mv ON mv.session_id=s2.session_id AND mv.version=s2.mode_version "
+            "WHERE s2.mode_version IS NOT NULL AND EXISTS ("
+            "SELECT 1 FROM json_each(mv.modes_json) m "
+            "WHERE json_extract(m.value,'$.owner_id') IN (SELECT value FROM json_each(?))))"
         )
         args.append(json.dumps(query.mode_owners))
     if query.side_of is not None:

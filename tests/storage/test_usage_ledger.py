@@ -62,6 +62,29 @@ def test_invoice_revision_and_filtered_reset_preserve_raw_consumption(tmp_path):
             ledger.record_usage(replace(first, input_tokens=99))
 
 
+def test_retry_after_filtered_reset_does_not_restore_a_corrected_bill(tmp_path):
+    selection = UsageSelection(matches={"model": ("model-a",)})
+    original = entry(0)
+    with SQLiteStore(tmp_path) as store:
+        ledger = store.usage
+        ledger.record_usage(original)
+        ledger.record_usage(entry(1, "model-b"))
+        [bill] = ledger.list_entries(selection, 1, None).rows
+        ledger.correct(bill.entry_id, UsageCorrection("amend", input_tokens=9))
+        assert ledger.reset(selection, "clear").input_tokens == 9
+        ledger.record_usage(original)
+        assert ledger.reset(selection, "repeat").requests == 0
+        assert ledger.summarize(ALL, ()).totals.input_tokens == 2
+        assert ledger.query_run_usage("run-0").input_tokens == 1
+        assert [event.kind for event in ledger.audit(10, None).rows] == [
+            "reset",
+            "reset",
+            "replace",
+            "record",
+            "record",
+        ]
+
+
 def test_concurrent_open_and_repeated_settlement_publish_once(tmp_path):
     def write(index):
         with SQLiteStore(tmp_path) as store:

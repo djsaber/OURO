@@ -9,7 +9,7 @@ from zipfile import ZipFile
 import pytest
 
 from ouro.adapters.sqlite import SQLiteStore
-from ouro.kernel.errors import ConflictError
+from ouro.kernel.errors import ConflictError, InvalidBundleError
 from ouro.kernel.run import RunRecord
 from ouro.kernel.session import ActiveMode, ModeMutation, QueuedInput
 from ouro.kernel.tool import ToolCallRecord, ToolDefinition, ToolOutcomeRecord
@@ -54,7 +54,27 @@ def test_new_business_failure_and_host_rejection_round_trip_separately(store, si
         dest.query.import_session_bundle(bundle(data))
         view = dest.tool_history.list_calls(sid, run.run_id, "b")
         assert [c.status for c in view.calls] == ["completed", "failed"]
+        assert [c.started_at for c in view.calls] == [started.started_at, None]
         assert view.outcomes == (observation,)
+
+
+@pytest.mark.parametrize("missing", ["start", "outcome"])
+def test_archive_rejects_incomplete_dispatch_evidence(store, sid, tmp_path, missing):
+    run = store.ledger.start_run(sid, RunRecord(sid, 0), consumed_input_ids=(), messages=())
+    call = ToolCallRecord("b", "read", 1, "Read").with_host().start()
+    store.ledger.commit_tool_batch(sid, run, calls=(call,), outcomes=())
+    store.ledger.commit_tool_batch(
+        sid, run, calls=(), outcomes=(ToolOutcomeRecord(*call.key, {}),), complete_batch_id="b"
+    )
+    store.ledger.finish_run(sid, run.transition("completed"))
+    data = manifest(store, sid)
+    records = data["data"]["records"]
+    if missing == "start":
+        records["tool_calls"][0]["started_at"] = None
+    else:
+        records["tool_outcomes"].clear()
+    with SQLiteStore(tmp_path / "dest") as dest, pytest.raises(InvalidBundleError):
+        dest.query.import_session_bundle(bundle(data))
 
 
 def test_zero_message_completion_checks_batch_and_rolls_back_progress_and_modes(store, sid):
@@ -270,3 +290,15 @@ async def test_imported_approval_cannot_authorize_the_next_resume(tmp_path):
         assert len(runtime.invocations) == 2
         assert runtime.invocations[-1][1] == {"kind": "answer", "value": "second"}
         assert not receipt(h, ids)[0]["is_error"]
+
+
+def test_tool_calls_check_requires_started_at_for_running_and_unknown_outcome(store, sid):
+    import sqlite3
+
+    run = store.ledger.start_run(sid, RunRecord(sid, 0), consumed_input_ids=(), messages=())
+    for status in ("running", "unknown_outcome"):
+        with pytest.raises(sqlite3.IntegrityError):
+            store._db._conn.execute(
+                "INSERT INTO tool_calls VALUES (?,?,?,?,?,?,?,?,?,?,NULL)",
+                (sid, run.run_id, "b", f"c_{status}", 1, 0, "Read", "{}", status, None),
+            )

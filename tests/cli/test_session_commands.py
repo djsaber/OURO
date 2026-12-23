@@ -238,9 +238,9 @@ def test_session_remove_with_force(tmp_path, capsys) -> None:
     assert drafts.load() == TuiInputDrafts().remember(None, "welcome")
     with closing(sqlite3.connect(tmp_path / "ouro.db")) as db:
         row = db.execute(
-            "SELECT record_json FROM trash_records WHERE table_name='sessions'"
+            "SELECT records_json FROM trash_records WHERE table_name='sessions'"
         ).fetchone()
-        assert json.loads(row[0])["session_id"] == run_payload["session_id"]
+        assert json.loads(row[0])[0]["session_id"] == run_payload["session_id"]
         assert db.execute("SELECT count(*) FROM sessions").fetchone() == (0,)
 
 
@@ -270,18 +270,12 @@ def test_session_remove_child_cascades_tree_with_unreadable_delegation(tmp_path,
         result = json.loads(capsys.readouterr().out)
         assert set(result["removed"]) == {root, "child"}
         assert db.execute("SELECT count(*) FROM sessions").fetchone() == (0,)
-        records = dict(
-            db.execute(
-                "SELECT table_name,record_json FROM trash_records WHERE trash_id=?",
-                (result["trash_id"],),
-            )
-        )
-        assert json.loads(records["delegations"])["definition_json"] == {"text_hex": "ff"}
-        session_rows = db.execute(
-            "SELECT record_json FROM trash_records WHERE trash_id=? AND table_name='sessions'",
-            (result["trash_id"],),
-        )
-        assert {json.loads(row[0])["session_id"] for row in session_rows} == {root, "child"}
+        from ouro.adapters.sqlite.trash import iter_trashed_rows
+
+        delegations = [row for _, row in iter_trashed_rows(db, result["trash_id"], "delegations")]
+        assert delegations[0]["definition_json"] == {"text_hex": "ff"}
+        session_rows = [row for _, row in iter_trashed_rows(db, result["trash_id"], "sessions")]
+        assert {row["session_id"] for row in session_rows} == {root, "child"}
 
 
 def test_session_rename_archive_pin_and_filtered_list(tmp_path, capsys) -> None:

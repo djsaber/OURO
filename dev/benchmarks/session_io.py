@@ -103,12 +103,14 @@ async def measure(home: Path, count: int, samples: int, *, media: bool = False) 
                 assert status["context_id"] == rid
                 reply = MessageRecord("assistant", f"answer {index}", turn_id=rid)
                 replies.append(reply)
+                start = perf_counter_ns()
                 ledger.commit_turn_step(
                     sid,
                     run,
                     messages=(reply,),
                     request_header=RequestSettlement(rid, None, reply.message_id, False),
                 )
+                record("settle_request", start)
             start = perf_counter_ns()
             preview = engine.inspect_context(sid)["provider_context"]["messages"]
             preview_ns = perf_counter_ns() - start
@@ -123,7 +125,7 @@ async def measure(home: Path, count: int, samples: int, *, media: bool = False) 
             async with EngineServer(engine) as server:
                 endpoint = Endpoint(os.getpid(), "127.0.0.1", server.port, server.token, "")
                 async with EngineClient(endpoint, home=home) as client:
-                    host = HostClient(lambda _: None, client=client)
+                    host = HostClient(client=client)
                     host.selection.session_id = sid
                     reader = await host.stream.observe(sid)
                     try:

@@ -229,7 +229,7 @@ async def test_tree_removal_stops_running_provider_and_closes_window_view(tmp_pa
             await second.request("GET", base)
         with closing(sqlite3.connect(tmp_path / "ouro.db", isolation_level=None)) as db:
             run = db.execute(
-                "SELECT json_extract(record_json,'$.termination_reason') "
+                "SELECT json_extract(records_json,'$[0].termination_reason') "
                 "FROM trash_records WHERE trash_id=? AND table_name='runs'",
                 (result["trash_id"],),
             ).fetchone()
@@ -356,10 +356,10 @@ async def test_catalog_removal_preserves_unreadable_text_and_binary_columns(tmp_
                 "POST", f"/v1/sessions/{sid}/trash", from_catalog=True, confirmed=[sid]
             )
             record = db.execute(
-                "SELECT record_json FROM trash_records WHERE table_name='sessions' AND trash_id=?",
+                "SELECT records_json FROM trash_records WHERE table_name='sessions' AND trash_id=?",
                 (result["trash_id"],),
             ).fetchone()
-            row = json.loads(record[0])
+            row = json.loads(record[0])[0]
             assert row["title"] == {"text_hex": "ff"}
             assert row["tags_json"] == {"blob_hex": "80"}
             assert db.execute(

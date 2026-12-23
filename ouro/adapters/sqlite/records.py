@@ -1,10 +1,10 @@
 import json
 import sqlite3
-from dataclasses import asdict
+from dataclasses import asdict, fields
 from datetime import datetime
 
 from ouro.kernel.context import CompactionRecord
-from ouro.kernel.message import MessageRecord
+from ouro.kernel.message import ContentBlock, MessageRecord
 from ouro.kernel.run import RunBudget, RunRecord
 from ouro.kernel.session import (
     ActiveMode,
@@ -16,6 +16,7 @@ from ouro.kernel.session import (
     SessionState,
     SessionUiMeta,
 )
+from ouro.kernel.values import JsonObject
 
 from .database import encode, required
 
@@ -63,28 +64,60 @@ def ui(row: sqlite3.Row) -> SessionUiMeta:
     )
 
 
+_MODE_FIELDS = tuple(f.name for f in fields(ActiveMode))
+
+
+def encode_mode_snapshot(state: SessionModeState) -> str:
+    if not state.modes:
+        raise ValueError("Empty mode state has no snapshot")
+    # Serialization is immediate. Avoid recursively copying each mode's JSON state.
+    return encode([{k: getattr(mode, k) for k in _MODE_FIELDS} for mode in state.modes])
+
+
+def decode_mode_snapshot(raw: str) -> SessionModeState:
+    items = json.loads(raw)
+    if not isinstance(items, list) or not items:
+        raise ValueError("Mode snapshot must be a non-empty array")
+    parsed: list[ActiveMode] = []
+    seen_ids: set[str] = set()
+    seen_domains: set[str] = set()
+    for entry in items:
+        if not isinstance(entry, dict):
+            raise ValueError("Mode entry must be an object")
+        mode = ActiveMode(**entry)
+        if mode.mode_id in seen_ids:
+            raise ValueError(f"Duplicate mode_id in mode snapshot: {mode.mode_id}")
+        seen_ids.add(mode.mode_id)
+        if mode.exclusive_domain is not None:
+            if mode.exclusive_domain in seen_domains:
+                raise ValueError(
+                    f"Duplicate exclusive_domain in mode snapshot: {mode.exclusive_domain}"
+                )
+            seen_domains.add(mode.exclusive_domain)
+        parsed.append(mode)
+    return SessionModeState(tuple(parsed))
+
+
 def modes(db: sqlite3.Connection, sid: str) -> SessionModeState:
-    return SessionModeState(
-        tuple(
-            ActiveMode(
-                r["mode_id"],
-                r["owner_id"],
-                r["activation_id"],
-                r["exclusive_domain"],
-                json.loads(r["state_json"]),
-                r["revision"],
-                r["branch_policy"],
-                tuple(json.loads(r["projection_tags_json"])),
-            )
-            for r in db.execute(
-                "SELECT * FROM session_modes WHERE session_id=? ORDER BY mode_id", (sid,)
-            )
-        )
-    )
+    row = db.execute(
+        "SELECT mv.modes_json FROM sessions s LEFT JOIN mode_versions mv "
+        "ON mv.session_id=s.session_id AND mv.version=s.mode_version WHERE s.session_id=?",
+        (sid,),
+    ).fetchone()
+    if row is None or row[0] is None:
+        return SessionModeState()
+    return decode_mode_snapshot(row[0])
 
 
 def snapshot(db: sqlite3.Connection, sid: str) -> SessionSnapshot:
-    r = session_row(db, sid)
+    r = required(
+        db.execute(
+            "SELECT s.*,mv.modes_json FROM sessions s LEFT JOIN mode_versions mv "
+            "ON mv.session_id=s.session_id AND mv.version=s.mode_version WHERE s.session_id=?",
+            (sid,),
+        ).fetchone(),
+        sid,
+    )
     state = SessionState(
         r["status"],
         r["active_run_id"],
@@ -100,8 +133,11 @@ def snapshot(db: sqlite3.Connection, sid: str) -> SessionSnapshot:
         "session_lineage WHERE session_id=?",
         (sid,),
     ).fetchone()
+    active_modes = (
+        decode_mode_snapshot(r["modes_json"]) if r["modes_json"] is not None else SessionModeState()
+    )
     return SessionSnapshot(
-        meta(r), ui(r), state, modes(db, sid), SessionLineage(*lineage) if lineage else None
+        meta(r), ui(r), state, active_modes, SessionLineage(*lineage) if lineage else None
     )
 
 
@@ -166,6 +202,72 @@ MESSAGE_COLUMNS = """m.role,m.text_content,m.content_json,m.message_id,m.seq,m.r
     m.created_at,m.before_mode_version"""
 
 
+_INPUT_ELIDED = "_input_elided"
+# For short prompts, parsing the duplicate is cheaper than rebuilding the input.
+_MIN_ELIDED_CHARS = 512
+
+
+def _single_text(content: object) -> str | None:
+    if (
+        isinstance(content, list)
+        and len(content) == 1
+        and isinstance(block := content[0], dict)
+        and len(block) == 2
+        and block.get("type") == "text"
+        and isinstance(text := block.get("text"), str)
+    ):
+        return text
+    return None
+
+
+def encode_message_meta(content: str | list[ContentBlock], meta: JsonObject) -> str | None:
+    if not meta:
+        return None
+    if _INPUT_ELIDED in meta:
+        # Escape caller data even when its value looks like a storage marker.
+        return encode({**meta, _INPUT_ELIDED: {"value": meta[_INPUT_ELIDED]}})
+    body = meta.get("input")
+    if not isinstance(body, dict) or "attachment_receipt_for" in meta:
+        return encode(meta)
+    text = content if isinstance(content, str) else _single_text(content)
+    if text is None or len(text) < _MIN_ELIDED_CHARS:
+        return encode(meta)
+    if isinstance(content, str) and "content" not in body and body.get("text") == text:
+        marker = "text"
+    elif (
+        isinstance(content, list)
+        and body.get("content") == content
+        and body.get("text", text) == text
+    ):
+        marker = "text_and_content" if "text" in body else "content"
+    else:
+        return encode(meta)
+    trimmed = {k: v for k, v in body.items() if k not in ("text", "content")}
+    return encode({**meta, "input": trimmed, _INPUT_ELIDED: marker})
+
+
+def decode_message_meta(content: object, meta: JsonObject) -> JsonObject:
+    """Restore the input in a freshly decoded metadata object."""
+    if _INPUT_ELIDED not in meta:
+        return meta
+    marker = meta.pop(_INPUT_ELIDED)
+    if isinstance(marker, dict) and marker.keys() == {"value"}:
+        meta[_INPUT_ELIDED] = marker["value"]
+        return meta
+    body = meta.get("input")
+    if not isinstance(body, dict) or "text" in body or "content" in body:
+        raise ValueError("Invalid elided message input")
+    if marker == "text" and isinstance(content, str):
+        body["text"] = content
+    elif marker in ("content", "text_and_content") and (text := _single_text(content)) is not None:
+        body["content"] = [{"type": "text", "text": text}]
+        if marker == "text_and_content":
+            body["text"] = text
+    else:
+        raise ValueError("Elided input does not match message content")
+    return meta
+
+
 def message(r: sqlite3.Row) -> MessageRecord:
     (
         role,
@@ -183,16 +285,17 @@ def message(r: sqlite3.Row) -> MessageRecord:
         created,
         _,
     ) = r
+    parsed = text if text is not None else json.loads(content)
     return MessageRecord(
         role,
-        text if text is not None else json.loads(content),
+        parsed,
         mid,
         seq,
         run,
         turn,
         reasoning,
         json.loads(continuation) if continuation else None,
-        json.loads(meta_json) if meta_json else {},
+        decode_message_meta(parsed, json.loads(meta_json)) if meta_json else {},
         iid,
         tuple(json.loads(resources)) if resources != "[]" else (),
         datetime.fromisoformat(created),

@@ -571,7 +571,9 @@ async def test_remote_request_error_keeps_connection_and_never_replays(tmp_path,
                     "unknown_outcome" if unknown else "failed"
                 )
                 assert (
-                    db.execute("SELECT count(*) FROM tool_starts").fetchone()[0]
+                    db.execute(
+                        "SELECT count(*) FROM tool_calls WHERE started_at IS NOT NULL"
+                    ).fetchone()[0]
                     == len(session.calls)
                     == 1
                 )

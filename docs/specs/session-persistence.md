@@ -8,19 +8,21 @@ One engine home owns `ouro.db`. SQLite stores sessions, queued inputs and receip
 
 Each session owns an ordinary file at `resources/<session_id>/<resource_id>/<filename>` for each upload. A reference records identity, filename, media type, creation time and visibility. Size and content come from the current file. Session ZIP export streams each selected file into its own entry and import validates the archive before publishing the selected trees.
 
-SQLite uses application ID 1330991695 and user version 9. Session transfer exports and imports manifest version 4.
+SQLite uses application ID 1330991695 and user version 10. Session transfer exports and imports manifest version 5. OURO rejects earlier formats without converting them.
 
 ## Write conflicts
 
 A writer checks the precondition that governs its decision. A history edit checks the selected head and epoch. A mode edit checks the activation and revision. A task claim checks the due occurrence and task revision. A conflicting write leaves the previous committed state in place. Reads and writes use short transactions on the store's connection. The execution attempt owns a session lock across asynchronous calls and releases it at the attempt boundary.
 
-The session stores historical mode boundaries together with the messages they govern. Undo restores the modes and retained input at the selected boundary and increments the epoch. It cancels a suspended run when detaching its active batch. Surviving pending inputs remain paused until an explicit continuation or new submission.
+`mode_versions` holds each non-empty mode snapshot. The session points to its current version and each message points to the version in effect just before it. A null pointer means no modes were active. Undo restores the modes and retained input at the selected boundary and increments the epoch. It cancels a suspended run when detaching its active batch. Surviving pending inputs remain paused until an explicit continuation or new submission.
 
 ## Canonical records and projections
 
 A session has a stable ID, execution settings, UI metadata, history epoch, active run, message head, active compaction and current modes. The metadata operation can update either or both metadata groups atomically. A queued input carries its accepted payload, identity and owner. When an input coalesces with a pending item, the replacement payload occupies that item's queue position. Claiming an input commits its receipt, run and user messages together.
 
 Each stored message has a positive integer sequence number within its session. This sequence defines transcript order and page boundaries. A lookup by message ID is scoped to the session. Messages carry their role, input and turn identity, resource references and presentation metadata. Request headers record the model decision, selected context and media boundary. A committed response identifies the corresponding assistant message. Settlement records measured usage against the request. Inspecting the latest request can retrieve its input explicitly.
+
+The queue retains the complete accepted payload. When a message repeats the exact input string or a single plain text block, SQLite can omit the duplicate fields in its input metadata. Reads restore them from the same message row. An input changed by a hook keeps its original text separately.
 
 In `manifest.messages`, an unchanged, consecutive span of committed messages stores its inclusive endpoints as `message_id` and `through_message_id`. The reader resolves both IDs within the session and expands spans in manifest order. Reordered messages start new spans. Messages without a history sequence, including the active summary and freshly generated mode context, are stored as literals. Projected blocks retain their explicit representation. Each request can be read from its own manifest and session records without replaying earlier requests.
 
@@ -48,7 +50,7 @@ The engine accumulates text, reasoning and tool fragments in its active stream b
 
 The attempt key is the session, run, batch, call ID and attempt number. Repeated provider IDs in different decisions remain distinct. The engine creates rows only when it enters the group. The host owns `interaction_json._host`. Each new row carries the submission identity. The host adds original arguments on edit, a wait identity and recovery action on suspension, and a reason code and bounded diagnostic on failure. The call's binding records the effective target and trusted effect for recovery. Tool-supplied data cannot override these fields.
 
-A durable start precedes dispatch. A valid return commits `tool_calls.status=completed` and its `tool_outcomes` row together, including `is_error=true`. A host failure requires a diagnostic and has no business observation. A late observation can only attach to the dispatched attempt that produced it. It cannot change published feedback. New calls start at attempt one. Neither a failed status nor a business error authorizes another attempt.
+The first dispatch durably records `tool_calls.started_at` before invoking the handler. Resuming the same attempt preserves that timestamp. A valid return commits `tool_calls.status=completed` and its `tool_outcomes` row together, including `is_error=true`. A host failure requires a diagnostic and has no business observation. A late observation can only attach to the dispatched attempt that produced it. It cannot change published feedback. New calls start at attempt one. Neither a failed status nor a business error authorizes another attempt.
 
 Media returned by a tool is captured at the outcome boundary. A valid inline media URI becomes an owned resource. A remote URI or an undecodable literal retains its original representation. Recovery, transcript publication, branch and portable transfer preserve the same observed bytes. A failed transaction leaves the prior start and ownership intact.
 

@@ -251,7 +251,6 @@ class SessionLedger:
                     meta.namespace,
                 ),
             )
-            db.execute("INSERT INTO mode_versions VALUES (?,0,'[]')", (meta.session_id,))
             if fork:
                 copy_history(db, meta.session_id, fork, self.db.home / "resources", rollback)
             if initial_input is not None:
@@ -536,11 +535,6 @@ class SessionLedger:
                     if not changed:
                         raise ConflictError("request is not awaiting settlement")
                     return
-                if isinstance(bindings := h.context.get("usage_bindings"), list):
-                    db.executemany(
-                        "INSERT OR IGNORE INTO usage_bindings VALUES (?,?,?)",
-                        ((session_id, h.request_id, key) for key in bindings),
-                    )
                 db.execute(
                     "INSERT INTO request_snapshots(request_id,session_id,run_id,history_epoch,"
                     "model_route,context_json,created_at) VALUES (?,?,?,?,?,?,?)",
@@ -554,6 +548,11 @@ class SessionLedger:
                         stamp(h.created_at),
                     ),
                 )
+                if isinstance(bindings := h.context.get("usage_bindings"), list):
+                    db.executemany(
+                        "INSERT OR IGNORE INTO usage_bindings VALUES (?,?,?)",
+                        ((session_id, h.request_id, key) for key in bindings),
+                    )
 
     def commit_tool_batch(
         self,

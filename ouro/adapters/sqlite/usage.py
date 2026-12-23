@@ -29,6 +29,13 @@ _TOTALS = (
 )
 
 
+_RAW_COLUMNS = (
+    "request_id,session_id,root_session_id,run_id,provider,model,purpose,owner_id,"
+    "input_tokens,output_tokens,cost_microusd,endpoint_id,workspace,billing_mode,"
+    "cache_read_tokens,cache_write_tokens,run_kind"
+)
+
+
 def insert_usage(db: sqlite3.Connection, e: UsageEntry) -> None:
     values = (
         e.request_id,
@@ -51,13 +58,13 @@ def insert_usage(db: sqlite3.Connection, e: UsageEntry) -> None:
     )
     entry_id = new_id("use")
     inserted = db.execute(
-        "INSERT INTO usage_entries VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON "
-        "CONFLICT DO NOTHING",
+        f"INSERT INTO usage_entries({_RAW_COLUMNS},occurred_at,entry_id) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING",
         (*values, stamp(e.occurred_at), entry_id),
     )
     if not inserted.rowcount:
         old = db.execute(
-            "SELECT * FROM usage_entries WHERE request_id=? AND purpose=? "
+            f"SELECT {_RAW_COLUMNS} FROM usage_entries WHERE request_id=? AND purpose=? "
             "AND COALESCE(run_id,owner_id)=? AND provider=? AND model=? "
             "AND COALESCE(endpoint_id,'')=?",
             (
@@ -69,7 +76,7 @@ def insert_usage(db: sqlite3.Connection, e: UsageEntry) -> None:
                 e.endpoint_id or "",
             ),
         ).fetchone()
-        if old is None or tuple(old)[:-2] != values:
+        if old is None or tuple(old) != values:
             raise ConflictError("usage conflicts with original request")
     else:
         db.execute(

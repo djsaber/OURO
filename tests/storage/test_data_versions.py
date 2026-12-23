@@ -19,7 +19,8 @@ from ouro.kernel.session import SessionMeta, SessionUiMeta
         (6, 1330991695),
         (7, 1330991695),
         (8, 1330991695),
-        (9, 42),
+        (9, 1330991695),
+        (10, 42),
     ],
 )
 def test_foreign_or_unrecognized_database_is_preserved_before_publication(

@@ -1,17 +1,15 @@
 """Copy a selected session history, its boundary states and its retained resource ownership."""
 
-import json
 import sqlite3
 from contextlib import ExitStack
-from dataclasses import asdict
 from pathlib import Path
 
 from ouro.kernel.branch import branch_modes, select
 from ouro.kernel.errors import ConflictError
-from ouro.kernel.session import ActiveMode, SessionFork, SessionModeState
+from ouro.kernel.session import SessionFork
 from ouro.kernel.values import new_id
 
-from . import history, records
+from . import records
 from .database import encode
 from .resources import copy_resources
 
@@ -31,26 +29,33 @@ def copy_history(
     messages = [records.message(r) for r in rows]
     selected, extra_refs = select(messages, fork)
     end = len(selected)
-    head = rows[end]["before_mode_version"] if end < len(rows) else source["mode_version"]
-    versions = {r["before_mode_version"] for r in rows[:end]} | {head, source["mode_version"]}
+    head: int | None = (
+        rows[end]["before_mode_version"] if end < len(rows) else source["mode_version"]
+    )
+    before_versions = {r["message_id"]: r["before_mode_version"] for r in rows[:end]}
+    versions = {*before_versions.values(), head, source["mode_version"]}
+    versions.discard(None)
     reset_tags: set[str] = set()
-    states: dict[int, SessionModeState] = {}
-    for version, data in db.execute(
-        "SELECT version,modes_json FROM mode_versions WHERE session_id=? AND version IN "
-        "(SELECT value FROM json_each(?))",
-        (fork.source_id, encode(sorted(versions))),
-    ):
-        modes = SessionModeState(tuple(ActiveMode(**m) for m in json.loads(data)))
-        states[version] = branch_modes(modes)
-        for m in modes.modes:
-            if m.branch_policy == "reset":
-                reset_tags.update(m.projection_tags)
-        if version:
-            db.execute(
-                "INSERT INTO mode_versions VALUES (?,?,?)",
-                (sid, version, encode([asdict(m) for m in states[version].modes])),
-            )
-    history.install_modes(db, sid, states[head])
+    version_map: dict[int | None, int | None] = {None: None}
+    if versions:
+        for version, data in db.execute(
+            "SELECT version,modes_json FROM mode_versions WHERE session_id=? AND version IN "
+            "(SELECT value FROM json_each(?)) ORDER BY version",
+            (fork.source_id, encode(sorted(versions))),
+        ):
+            modes = records.decode_mode_snapshot(data)
+            branched = branch_modes(modes)
+            for m in modes.modes:
+                if m.branch_policy == "reset":
+                    reset_tags.update(m.projection_tags)
+            if branched.modes:
+                db.execute(
+                    "INSERT INTO mode_versions VALUES (?,?,?)",
+                    (sid, version, records.encode_mode_snapshot(branched)),
+                )
+                version_map[version] = version
+            else:
+                version_map[version] = None
     retained = [
         m
         for m in selected
@@ -97,9 +102,17 @@ def copy_history(
         db.execute(
             "INSERT INTO messages SELECT "
             "?,?,?,NULL,NULL,role,text_content,content_json,reasoning_text,"
-            "continuation_json,?,?,before_mode_version,created_at "
+            "continuation_json,?,?,?,created_at "
             "FROM messages WHERE message_id=?",
-            (sid, seq, fresh, encode(meta), iid, msg.message_id),
+            (
+                sid,
+                seq,
+                fresh,
+                records.encode_message_meta(msg.content, meta),
+                iid,
+                version_map[before_versions[msg.message_id]],
+                msg.message_id,
+            ),
         )
         db.execute(
             "INSERT INTO message_resources SELECT ?,?,position,resource_id FROM "
@@ -171,5 +184,5 @@ def copy_history(
         "UPDATE sessions SET "
         "mode_version=?,last_message_id=?,active_compaction_id=?,media_elided_through_seq=? "
         "WHERE session_id=?",
-        (head, mapping[last.message_id] if last else None, compaction_id, media, sid),
+        (version_map[head], mapping[last.message_id] if last else None, compaction_id, media, sid),
     )

@@ -206,7 +206,7 @@ def test_session_round_trip_with_request_and_attachment(tmp_path, settled):
     assert transfer(source, "export", "sessions", path).count == 1
     with ZipFile(path) as stream:
         manifest = json.loads(stream.read("manifest.json"))
-        assert manifest["version"] == 4 and manifest["data"]["root_session_ids"] == [sid]
+        assert manifest["version"] == 5 and manifest["data"]["root_session_ids"] == [sid]
         assert "kind" not in manifest["data"]["records"]["messages"][0]
     assert transfer(target, "import", "sessions", path).count == 1
     with SQLiteStore(target) as store:
@@ -582,6 +582,12 @@ def test_invalid_mode_checkpoint_rolls_back_entire_import(tmp_path):
     source, target = tmp_path / "source", tmp_path / "target"
     create_session(source, "ses_one")
     create_session(source, "ses_two")
+    with SQLiteStore(source) as store:
+        store.ledger.commit_mode_change(
+            "ses_two",
+            (ModeMutation("plan", None, ActiveMode("plan", "owner", "act")),),
+            expected_epoch=0,
+        )
     path = tmp_path / "archive.zip"
     transfer(source, "export", "sessions", path)
     data = read_archive(path)
@@ -844,7 +850,7 @@ def test_archive_detection_uses_manifest_without_creating_target(tmp_path, kind)
         archive,
         DataArchive(
             ArchiveManifest(
-                format="ouro-data", version=4 if kind == "sessions" else 1, kind=kind, data={}
+                format="ouro-data", version=5 if kind == "sessions" else 1, kind=kind, data={}
             )
         ),
         replace=False,
@@ -860,6 +866,7 @@ def test_archive_detection_uses_manifest_without_creating_target(tmp_path, kind)
     [
         {"format": "ouro-data", "version": 1, "kind": "unknown", "data": {}},
         {"format": "ouro-data", "version": 3, "kind": "sessions", "data": {}},
+        {"format": "ouro-data", "version": 4, "kind": "sessions", "data": {}},
         {"format": "ouro-data", "version": 900, "kind": "sessions", "data": {}},
         {"kind": "providers", "data": {}},
     ],

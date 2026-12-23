@@ -136,6 +136,20 @@ class ActiveMode:
     projection_tags: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
+        if not all(
+            isinstance(v, str) and v for v in (self.mode_id, self.owner_id, self.activation_id)
+        ):
+            raise ValueError("invalid mode identity")
+        if self.exclusive_domain is not None and not isinstance(self.exclusive_domain, str):
+            raise ValueError("invalid mode domain")
+        if not isinstance(self.state, dict) or type(self.revision) is not int or self.revision < 0:
+            raise ValueError("invalid mode state or revision")
+        if self.branch_policy not in ("copy", "reset", "reject"):
+            raise ValueError("invalid mode branch policy")
+        if not isinstance(self.projection_tags, (tuple, list)) or not all(
+            isinstance(tag, str) for tag in self.projection_tags
+        ):
+            raise ValueError("invalid mode projection tags")
         object.__setattr__(self, "projection_tags", tuple(self.projection_tags))
 
     @property
@@ -168,7 +182,7 @@ class SessionModeState:
                     raise ConflictError("cannot release an inactive mode")
                 del active[change.mode_id]
             else:
-                if new.mode_id != change.mode_id or not new.owner_id or not new.activation_id:
+                if new.mode_id != change.mode_id:
                     raise ValueError("invalid mode identity")
                 if current and (
                     new.owner_id != current.owner_id
