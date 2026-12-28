@@ -73,15 +73,15 @@ async def live_tool_windows(home, monkeypatch):
     (home / "evidence.txt").write_text("Inspected.", encoding="utf8")
     async with task_windows(home, provider) as (engine, owner), release_on_exit(provider.release):
         runtime = engine.runs.pipeline.tools.runtime
-        invoke = runtime.invoke
+        invoke = runtime._invoke
 
-        async def gated(session, call, *, answer):
+        async def gated(session, tool, call, answer):
             if call.tool_name == "Read":
                 provider.started.set()
                 await provider.release.wait()
-            return await invoke(session, call, answer=answer)
+            return await invoke(session, tool, call, answer)
 
-        monkeypatch.setattr(runtime, "invoke", gated)
+        monkeypatch.setattr(runtime, "_invoke", gated)
         try:
             yield provider, engine, owner
         finally:

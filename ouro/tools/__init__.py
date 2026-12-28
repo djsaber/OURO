@@ -1,7 +1,7 @@
 """Native tools and their execution context."""
 
 from ouro.tools.base import (
-    PermissionMode,
+    FileScope,
     ProcessResult,
     Tool,
     ToolBatchBehavior,
@@ -11,14 +11,13 @@ from ouro.tools.base import (
     ToolExecutionContext,
     ToolInputRequest,
     ToolInvocation,
-    ToolPermissionControl,
     ToolResult,
 )
 from ouro.tools.builtin import builtin_tools
 from ouro.tools.registry import ToolRegistry
 
 __all__ = [
-    "PermissionMode",
+    "FileScope",
     "Tool",
     "ToolBatchBehavior",
     "ToolDefinition",
@@ -28,7 +27,6 @@ __all__ = [
     "ToolInputRequest",
     "ToolInvocation",
     "ProcessResult",
-    "ToolPermissionControl",
     "ToolRegistry",
     "ToolResult",
     "builtin_tools",

@@ -40,7 +40,7 @@ from ouro.config.views import (
 )
 from ouro.kernel.context import CompactionPolicy, ContextBudget, compose_system_prompt
 from ouro.kernel.errors import ConfigError
-from ouro.kernel.permissions import PermissionMode
+from ouro.kernel.permissions import ToolPolicyOverride
 from ouro.kernel.reasoning import resolve_reasoning
 from ouro.kernel.tool import ToolExecutionMode
 
@@ -117,28 +117,61 @@ class ExecutionSettings:
     ) -> PermissionConfigView:
         return permission_view(self.permissions.snapshot(), change)
 
-    def set_tool_permission(self, tool_name: str, mode: PermissionMode) -> PermissionConfigView:
-        saved = self.permissions.set_tool_mode(tool_name, mode)
+    def set_tool_permission(
+        self, tool_identity: str, policy: ToolPolicyOverride
+    ) -> PermissionConfigView:
+        saved = self.permissions.set_tool_policy(tool_identity, policy)
         return permission_view(
-            saved, configuration_change("permissions", "tool_mode_saved", "next_request")
+            saved, configuration_change("permissions", "tool_policy_saved", "next_request")
         )
 
-    def clear_tool_permission(self, tool_name: str) -> PermissionConfigView:
-        saved = self.permissions.clear_tool_mode(tool_name)
+    def clear_tool_permission(self, tool_identity: str) -> PermissionConfigView:
+        saved = self.permissions.clear_tool_policy(tool_identity)
         return permission_view(
-            saved, configuration_change("permissions", "tool_mode_cleared", "next_request")
+            saved, configuration_change("permissions", "tool_policy_cleared", "next_request")
         )
 
-    def set_plugin_permission(self, plugin_id: str, mode: PermissionMode) -> PermissionConfigView:
-        saved = self.permissions.set_plugin_mode(plugin_id, mode)
+    def set_plugin_permission(
+        self, plugin_id: str, policy: ToolPolicyOverride
+    ) -> PermissionConfigView:
+        saved = self.permissions.set_plugin_policy(plugin_id, policy)
         return permission_view(
-            saved, configuration_change("permissions", "plugin_mode_saved", "next_request")
+            saved, configuration_change("permissions", "plugin_policy_saved", "next_request")
         )
 
     def clear_plugin_permission(self, plugin_id: str) -> PermissionConfigView:
-        saved = self.permissions.clear_plugin_mode(plugin_id)
+        saved = self.permissions.clear_plugin_policy(plugin_id)
         return permission_view(
-            saved, configuration_change("permissions", "plugin_mode_cleared", "next_request")
+            saved, configuration_change("permissions", "plugin_policy_cleared", "next_request")
+        )
+
+    def set_approval_reviewer(
+        self,
+        reviewer_id: str | None = None,
+        *,
+        timeout_seconds: float | None = None,
+    ) -> PermissionConfigView:
+        saved = self.permissions.set_reviewer(reviewer_id, timeout_seconds=timeout_seconds)
+        return permission_view(
+            saved, configuration_change("permissions", "reviewer_saved", "next_request")
+        )
+
+    def update_permissions(
+        self,
+        *,
+        tool_policy: tuple[str, ToolPolicyOverride | None] | None = None,
+        plugin_policy: tuple[str, ToolPolicyOverride | None] | None = None,
+        reviewer_id: str | None = None,
+        timeout_seconds: float | None = None,
+    ) -> PermissionConfigView:
+        saved = self.permissions.update(
+            tool_policy=tool_policy,
+            plugin_policy=plugin_policy,
+            reviewer_id=reviewer_id,
+            timeout_seconds=timeout_seconds,
+        )
+        return permission_view(
+            saved, configuration_change("permissions", "updated", "next_request")
         )
 
     def tool_execution_config(

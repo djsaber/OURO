@@ -53,8 +53,10 @@ async def test_windows_render_the_same_live_turn_and_detach_independently(tmp_pa
 
 
 async def test_windows_observe_abort_and_approval_from_the_second_window(tmp_path):
+    from ouro.config.permissions import PermissionConfigManager
     from ouro.tui.workspace.conversation.history import ConversationHistory
 
+    PermissionConfigManager(tmp_path).set_tool_policy("goal:GetGoal", "ask")
     provider = PausedProvider()
     async with windows(tmp_path, provider) as (_, server, client, _):
         publish(
@@ -62,7 +64,7 @@ async def test_windows_observe_abort_and_approval_from_the_second_window(tmp_pat
             Endpoint(os.getpid(), "127.0.0.1", server.port, server.token, ""),
         )
         session = await client.request(
-            "POST", "/v1/sessions", approval_mode="approval", input={"text": "Begin"}
+            "POST", "/v1/sessions", approval_mode="ask", input={"text": "Begin"}
         )
         sid = session["meta"]["session_id"]
         a = OuroTuiApp(home=tmp_path, resume_session_id=sid)

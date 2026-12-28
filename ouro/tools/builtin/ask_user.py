@@ -6,7 +6,7 @@ from typing import Annotated, Literal, Self
 
 from pydantic import Field, JsonValue, field_validator, model_validator
 
-from ouro.prompts import AFK_CONTEXT_PROMPT
+from ouro.prompts import UNATTENDED_QUESTION_PROMPT
 from ouro.serialization import OuroModel
 from ouro.tools.base import (
     Tool,
@@ -144,12 +144,11 @@ def builtin_ask_user_tool() -> Tool:
             description=_ASK_USER_DESCRIPTION,
             parameters_schema=tool_parameters(AskUserArguments),
             result_schema=result_schema(answer={}),
-            permission_mode="auto",
-            effect="read_only",
+            effect="control",
             ptc_by_default=False,
         ),
         handler=_ask_user,
-        unattended_reply=AFK_CONTEXT_PROMPT,
+        unattended_reply=UNATTENDED_QUESTION_PROMPT,
     )
 
 

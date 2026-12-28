@@ -36,7 +36,7 @@ def builtin_agent_tool_definitions(
                 "required": required,
                 "additionalProperties": False,
             },
-            effect="state_changing",
+            effect="control",
             identity=f"ouro.host/tools/{name}",
             ptc_by_default=ptc_by_default,
         )

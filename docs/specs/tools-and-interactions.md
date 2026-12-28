@@ -1,6 +1,6 @@
 # Tools, permissions, and interaction
 
-A tool definition describes its name, arguments, effect, permission mode, and batch behavior. Each call has a `batch_id`, a `tool_call_id`, an `attempt`, and an ordering key `seq`. The engine records the start separately from the outcome so recovery can identify uncertain external effects.
+A tool definition describes its name, arguments, capability effect, and batch behavior. Each call has a `batch_id`, a `tool_call_id`, an `attempt`, and an ordering key `seq`. The engine records the start separately from the outcome so recovery can identify uncertain external effects.
 
 ## Programmatic tool calling
 
@@ -8,7 +8,7 @@ Programmatic tool calling (PTC) is disabled by default. With `tool_execution.ptc
 
 With PTC enabled, `AskUser`, `ViewImage`, `TodoList` and `SpawnAgent` default to native calls so questions, images, progress and links to child sessions remain visible. The mode controls `EnterPlanMode`, `ExitPlanMode`, `CreateGoal` and `UpdateGoal` also default to native calls. Other built-in tools, including `GetGoal`, `SendAgentMessage` and `InterruptAgent`, default to PTC. You can override any of these defaults in Tool settings.
 
-The default loop offers a single `RunCode` entry when the filtered program directory is nonempty. A visible name collision blocks the request. Sending another call alongside this exclusive entry rejects the whole response before any tool starts.
+The default loop offers a single `RunCode` entry when the filtered program directory is nonempty. `RunCode` is the PTC execution carrier controlled by `tool_execution.ptc.enabled` rather than a per-tool policy target in `permissions.tools`; each inner `call()` executes through the full unified authorization pipeline with its own tool policy and approval checks. A visible name collision blocks the request. Sending another call alongside this exclusive entry rejects the whole response before any tool starts.
 
 A direct native call to a tool in the program directory fails with `unavailable`. The receipt shows how to call that name inside `RunCode`. The model can submit a corrected call on its next turn. Hidden and unknown names receive the same `unknown tool` diagnostic.
 
@@ -59,9 +59,32 @@ return {"checked": len(names) - len(failed), "hits": hits,
 
 ## Permissions
 
-The effective decision is `auto`, `approval`, or `deny`. With `permission_control=tool`, the definition controls the decision. For host-controlled tools, an explicit tool setting overrides the default. A configured denial blocks the call. Otherwise the session selects a mode or uses `inherit` to keep the configured decision. Additional constraints can only narrow access.
+Authorization separates objective tool capability (`effect`) from user policy (`allow`, `ask`, `deny`) and the session approval mode (`ask`, `review`, `full_auto`). Every tool declares one of four effects: `control` (workflow controls and interactive tools, restricted to built-ins and trusted local plugins), `read_only`, `state_changing`, or `unknown` (uses the same default approval requirement as `state_changing`, but cannot pass `builtin.rules`). The session is the sole runtime owner of `approval_mode` and `unattended` across all run origins (user input, scheduled tasks, plugin continuations, async child deliveries, and recovery); main sessions may be adjusted at any time for subsequent checks, while subagent sessions keep the values resolved at creation time.
 
-An approval applies to the matching call, attempt and approved arguments. If a hook changes those arguments after approval, the final arguments must pass validation and receive fresh approval. Once execution starts the arguments are locked. A pending user answer survives an intervening approval wait. Unattended operation can resolve eligible approvals automatically. It cannot bypass a denial or supply a fabricated human answer.
+Each tool has a single-tool policy and at most one owning group. Both overrides are optional.
+
+| Tool source | Single-tool policy | Group policy |
+|---|---|---|
+| Built-in | `permissions.tools["ouro.host/tools/<Name>"]` | None |
+| Plugin | `permissions.tools["<owner>:<tool_name>"]` | `permissions.plugins[owner]` |
+| Plugin-bundled MCP | `permissions.tools["<owner>:<exposed_name>"]` | `permissions.plugins[owner]` |
+| User-configured MCP | `tool_policy_overrides[remote_name]` on the server | Server `policy` |
+
+The `permissions` section lives in `config/config.json`. User-configured MCP policies live in `config/mcp.json`. See [MCP names and identities](extensions.md#calls-and-diagnostics). The `RunCode` carrier has no tool policy.
+
+1. `deny` at any applicable level blocks the call across all approval modes, including `full_auto`, unattended execution, and `control` tools.
+2. Soft overrides (`allow`, `ask`) resolve from specific to general: tool override beats owning group override, which beats the session approval mode. `allow` skips confirmation in `ask` and `review` globally (without imposing path restrictions, while still obeying workflow guards and delegation ceilings); `ask` requires confirmation in `ask` and `review` (including for `read_only` and `control` tools) and is bypassed only in `full_auto`.
+3. With no override, `control` and `read_only` proceed automatically while `state_changing` and `unknown` require `ask` in `ask` mode, reviewer evaluation (`review`) in `review` mode, and proceed automatically in `full_auto`.
+
+When the requirement is `review`, the configured `ApprovalReviewer` (default `builtin.rules`) returns `allow` or escalates to `ask`. A missing reviewer, timeout, error or invalid verdict also escalates. After review the host checks current policy and target binding before using the verdict. A reviewer cannot override a denial or a requirement for human confirmation.
+
+`builtin.rules` requires `state_changing` and a trusted, complete `FileScope` for exclusive creation or append inside the workspace. The host expands `~` and resolves links once per authorization check, allowing missing files. Guards and reviewers receive the original paths, resolved base directory and resolved targets. Built-in `Write` and `Edit` use the verified targets at dispatch. A session may omit its workspace, but a supplied workspace must be nonblank. Without a workspace, the rules require confirmation even when a process working directory is available.
+
+The reviewer escalates path errors, link loops and targets outside the workspace. It checks both the supplied path and the resolved target for sensitive components, ignoring case. These include `.git`, `.ssh`, `.aws`, `.gnupg`, `.kube`, `.env`, `.env.*`, `.envrc`, `.npmrc`, `.pypirc`, `.netrc`, `*.pem` and `*.key`. Overwrites, edits, deletions, unknown effects and missing scope also escalate. This check does not sandbox the filesystem or guarantee that appended data is harmless.
+
+Reviewers with `needs_context=true` receive bounded arguments, attributed inputs and recent execution steps. The 32 KiB current-call budget includes the header, file scope, arguments and metadata. Larger calls escalate without invoking the reviewer. The host caches history and sibling sizes for the batch.
+
+`before_tool_call` hooks execute in two explicit phases: `phase="transform"` (argument rewriting into host-owned JSON copies, followed by schema validation) runs before `phase="guard"` (read-only constraints that see final validated arguments and any trusted `file_scope`). An approval or reviewer grant binds the matching call, attempt, tool binding, file scope (including its absence), active session workspace, resolved base directory (covering both unset and relative workspaces), and approved arguments across waits and resumes. Missing target evidence cannot reuse a prior grant. If a transform hook changes arguments after user approval, the prior grant is revoked and fresh human confirmation is required even if the session mode has since relaxed. Explicit user argument edits during approval recompute and rebind the target scope. The host rechecks after hooks, reviews, slot waits and approval resumes. Changes to the workspace, base directory, binding, declared scope or resolved targets invalidate the authorization. An unresolved target cannot be dispatched. Once execution starts, arguments are locked. A pending user answer survives an intervening approval wait. In unattended mode the host declines new requests for human approval with a bounded diagnostic. Existing waits stay pending.
 
 ## Batches and waiting
 
@@ -103,9 +126,9 @@ Only valid tool returns reach `after_tool_call`, including business errors. The 
 The argument model generates the published JSON schema. Integer fields accept exact integral numbers, including `1.0`, and reject booleans, numeric strings, and lossy conversions. Boolean fields accept only booleans. Omitted fields use defaults. Null requires a nullable declaration. Built-in file, search, list, and shell tools reject unknown fields.
 
 - Read returns numbered UTF-8 text, using a one-based offset. Each page contains at most 1,000 lines or 100,000 UTF-8 bytes. A truncated result reports the next offset.
-- Write overwrites or appends UTF-8 content and creates missing parent directories. Edit replaces the first literal match by default or all matches when requested.
+- Write creates (`mode="create"`, using atomic exclusive creation so an existing file cannot be truncated), overwrites (`mode="overwrite"`, default), or appends (`mode="append"`) UTF-8 content and creates missing parent directories. Edit replaces the first literal match by default or all matches when requested.
 - TodoList takes the full list each time. An empty array clears the displayed list. Null is invalid. Each result belongs to that call.
-- `AskUser` waits for a reply in interactive sessions, including those with automatic tool approval. In [AFK mode](automation.md#unattended-execution) it returns `is_error=false` with guidance in `result.content` to decide independently. The result omits `structured.answer`.
+- `AskUser` declares `effect="control"` and waits for a reply in interactive sessions, including those with `full_auto` tool approval. In [unattended mode](automation.md#unattended-execution) it returns `is_error=false` with guidance in `result.content` to decide independently. The result omits `structured.answer`.
 - `SpawnAgent` lists the enabled profiles allowed by the spawn policy. If none qualify, OURO omits it from the catalog. `SendAgentMessage` and `InterruptAgent` remain available for [existing child sessions](automation.md#delegation-to-child-agents).
 - The command tool uses the detected shell. On Windows the order is PowerShell 7, Windows PowerShell, then Command Prompt. On POSIX it is Bash, then sh. No supported shell means no command tool.
 

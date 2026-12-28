@@ -27,6 +27,5 @@ htmlcov/
 .DS_Store
 Thumbs.db
 
-.ouro
-.ouro-dev
+.ouro*
 AGENTS.md

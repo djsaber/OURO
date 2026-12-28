@@ -195,7 +195,7 @@ async def test_model_batch_preserves_builtin_plugin_and_stdio_result_ownership(t
             ]
         )
         session = await engine.sessions.create_with_input(
-            SessionMeta(approval_mode="auto", workspace=str(tmp_path)),
+            SessionMeta(approval_mode="full_auto", workspace=str(tmp_path)),
             SessionUiMeta(),
             QueuedInput({"text": "Read the note, get the goal and echo."}),
         )

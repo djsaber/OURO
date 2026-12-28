@@ -46,7 +46,7 @@ def meta(row: sqlite3.Row) -> SessionMeta:
         row["model_route"],
         reasoning,
         row["approval_mode"],
-        row["interaction_mode"],
+        bool(row["unattended"]),
         datetime.fromisoformat(row["created_at"]),
         row["namespace"],
     )

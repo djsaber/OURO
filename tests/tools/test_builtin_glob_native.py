@@ -45,7 +45,6 @@ def test_glob_contract_is_independent_of_backend_and_executable_path():
     definitions = [_tool(executable).definition for executable in (None, "/bin/rg", "C:/rg.exe")]
     assert all(item == definitions[0] for item in definitions)
     assert definitions[0].effect == "read_only"
-    assert definitions[0].permission_mode == "auto"
 
 
 @pytest.mark.parametrize("executable", [None, "/native/rg"])

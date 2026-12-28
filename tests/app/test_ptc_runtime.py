@@ -18,7 +18,7 @@ from ouro.kernel.ports.tools import ProgramCompleted, ToolRequest
 from ouro.kernel.program import ProgramError
 from ouro.kernel.session import QueuedInput, SessionMeta, SessionUiMeta
 from ouro.kernel.tool import ToolDefinition
-from ouro.prompts import AFK_CONTEXT_PROMPT
+from ouro.prompts import UNATTENDED_QUESTION_PROMPT
 from tests.app.support import Script, program_directory, reply
 from tests.app.test_engine import call
 from tests.app.test_engine_extensions import session
@@ -95,7 +95,9 @@ async def test_rejected_native_read_can_be_corrected_with_run_code(tmp_path):
         reply(),
     )
     async with build_engine(tmp_path, providers={"default": lambda _: script}) as engine:
-        sid = await session(engine, "Read the note.", workspace=str(tmp_path), approval_mode="auto")
+        sid = await session(
+            engine, "Read the note.", workspace=str(tmp_path), approval_mode="full_auto"
+        )
         run = await engine.serve_one()
         assert run.status == "completed", run.error
         rejected, corrected = receipts(engine, sid)
@@ -129,7 +131,7 @@ async def test_spec_example_runs_through_actual_glob_read_and_monty(tmp_path):
     body = doc.split("```python\n", 1)[1].split("```", 1)[0]
     script = Script(request(body), reply())
     async with build_engine(tmp_path, providers={"default": lambda _: script}) as engine:
-        sid = await session(engine, "inspect", workspace=str(tmp_path), approval_mode="auto")
+        sid = await session(engine, "inspect", workspace=str(tmp_path), approval_mode="full_auto")
         end = await engine.runs.serve_one()
         assert end.status == "completed", end.error
         [parent] = receipts(engine, sid)
@@ -338,7 +340,7 @@ row["content"]
 """
     script = Script(request(code), reply())
     async with build_engine(tmp_path, providers={"default": lambda _: script}) as engine:
-        sid = await session(engine, "read", workspace=str(tmp_path), approval_mode="auto")
+        sid = await session(engine, "read", workspace=str(tmp_path), approval_mode="full_auto")
         end = await engine.runs.serve_one()
         [parent] = receipts(engine, sid)
         assert end.checkpoint["tool_count"] == 33
@@ -354,14 +356,14 @@ return call("AskUser", {"questions":[{"id":"c","header":"Choice","question":"Cho
 """
     script = Script(request(code), reply())
     async with build_engine(tmp_path, providers={"default": lambda _: script}) as engine:
-        sid = await session(engine, "Choose.", interaction_mode="unattended")
+        sid = await session(engine, "Choose.", unattended=True)
         run = await engine.serve_one()
         assert run.status == "completed", run.error
         [parent] = receipts(engine, sid)
         result = json.loads(parent["result"]["content"])
-        assert result["is_error"] is False and result["content"] == AFK_CONTEXT_PROMPT
+        assert result["is_error"] is False and result["content"] == UNATTENDED_QUESTION_PROMPT
         assert "answer" not in result["structured"]
-        assert all(AFK_CONTEXT_PROMPT not in req.system_prompt for req in script.requests)
+        assert all(UNATTENDED_QUESTION_PROMPT not in req.system_prompt for req in script.requests)
 
 
 async def launch(path):
@@ -402,7 +404,7 @@ async def approve(path):
 
 async def test_fresh_hosts_resume_edited_write_then_question_after_disabling(tmp_path):
     enable(tmp_path, **{"ouro.host/tools/AskUser": True})
-    build_configuration(tmp_path).execution.set_tool_permission("Write", "approval")
+    build_configuration(tmp_path).execution.set_tool_permission("ouro.host/tools/Write", "ask")
     (tmp_path / "input.txt").write_text("PRIVATE DATA")
     (tmp_path / "last.txt").write_text("LAST")
     for seed, entry in enumerate(("launch", "approve")):
@@ -464,7 +466,7 @@ async def test_exit_plan_mode_native_and_real_monty(tmp_path, ptc, violate, larg
     script = Script(first, reply())
     async with build_engine(tmp_path, providers={"default": lambda _: script}) as engine:
         sid = engine.sessions.create(
-            SessionMeta(workspace=str(tmp_path), approval_mode="auto"), SessionUiMeta()
+            SessionMeta(workspace=str(tmp_path), approval_mode="full_auto"), SessionUiMeta()
         ).meta.session_id
         path = Path((await engine.plugins.command(sid, "plan", "on"))["data"]["plan_path"])
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -524,7 +526,7 @@ async def test_mcp_error_result_can_be_aggregated_but_transport_failure_stops(
     )
     registry = ToolRegistry()
     registry.register(adapt_mcp_tool(server, remote, invoke))
-    runtime = EngineTools(registry, lambda s, d: "auto")
+    runtime = EngineTools(registry, lambda s, d: "allow")
     code = """
 rows = []
 for i in range(3):
@@ -648,7 +650,7 @@ async def test_goal_decision_survives_non_json_and_runtime_error(tmp_path, tail)
     code = 'call("CreateGoal", {"objective":"PRIVATE OBJECTIVE"})\n' + tail
     script = Script(request(code), reply())
     async with build_engine(tmp_path, providers={"default": lambda _: script}) as engine:
-        sid = await session(engine, "create", approval_mode="auto", workspace=str(tmp_path))
+        sid = await session(engine, "create", approval_mode="full_auto", workspace=str(tmp_path))
         done = await engine.runs.serve_one()
         assert done.status == "completed", done.error
         [parent] = receipts(engine, sid)

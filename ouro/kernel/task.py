@@ -1,9 +1,11 @@
 from dataclasses import dataclass, field, replace
 from datetime import datetime
+from pathlib import Path
 from typing import Literal
 
 from .errors import ConflictError
 from .schedule import TaskSchedule, next_occurrence
+from .session import ApprovalMode
 from .values import JsonObject, new_id, now
 
 type TaskStatus = Literal["waiting", "running", "paused", "completed", "failed", "interrupted"]
@@ -14,9 +16,30 @@ class AgentTaskTarget:
     prompt: str
     workspace: str
     model: str
-    approval_mode: Literal["afk", "inherit", "auto", "approval", "deny"] = "afk"
+    approval_mode: ApprovalMode = "review"
+    unattended: bool = True
     session_mode: Literal["new", "reuse"] = "new"
     reasoning: JsonObject = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if self.approval_mode not in {"ask", "review", "full_auto"}:
+            raise ValueError(f"invalid task approval_mode: {self.approval_mode!r}")
+        if type(self.unattended) is not bool:
+            raise ValueError("task unattended must be a boolean")
+        if self.session_mode not in {"new", "reuse"}:
+            raise ValueError(f"invalid task session_mode: {self.session_mode!r}")
+
+    @property
+    def has_absolute_workspace(self) -> bool:
+        """Test stored evidence without expanding a relative path or a user's home."""
+        return (
+            isinstance(self.workspace, str)
+            and "\0" not in self.workspace
+            and Path(self.workspace).is_absolute()
+        )
+
+    def matches_workspace(self, workspace: str | None) -> bool:
+        return isinstance(workspace, str) and Path(workspace) == Path(self.workspace)
 
 
 @dataclass(frozen=True, slots=True)

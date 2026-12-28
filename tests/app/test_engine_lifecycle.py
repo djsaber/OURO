@@ -295,7 +295,11 @@ async def test_scheduled_approval_survives_restart_with_one_execution(tmp_path):
             "Scheduled report",
             TaskSchedule("hourly", due),
             AgentTaskTarget(
-                "Publish the report.", str(tmp_path), "default", approval_mode="approval"
+                "Publish the report.",
+                str(tmp_path),
+                "default",
+                approval_mode="ask",
+                unattended=False,
             ),
             at=due,
         )
@@ -313,7 +317,7 @@ async def test_scheduled_approval_survives_restart_with_one_execution(tmp_path):
         assert node.meta.namespace == "task" and node.ui.title == "Scheduled report"
         assert (node.meta.workspace, node.meta.approval_mode, node.meta.model_route) == (
             str(tmp_path),
-            "approval",
+            "ask",
             "default",
         )
         [waiting] = engine.sessions.query.get_active_tool_batch(sid, rid).calls
@@ -395,7 +399,7 @@ async def test_single_worker_advances_sync_child_question_without_unparking_pare
         reply("Parent done."),
     )
     async with build_engine(tmp_path, providers={"default": lambda _: script}) as engine:
-        sid = await session(engine, "Delegate a question.", approval_mode="auto")
+        sid = await session(engine, "Delegate a question.", approval_mode="full_auto")
         engine.start_workers(1)
         async with asyncio.timeout(5):
             with engine.events.subscribe(sid, {}, include_deltas=False) as updates:

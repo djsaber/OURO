@@ -222,12 +222,12 @@ def register(context_: PluginContext) -> PluginRegistration:
     return PluginRegistration(
         Capabilities(
             tools=(
-                Tool("GetGoal", prompts.GET_GOAL_DESCRIPTION, get_goal, effect="read_only"),
+                Tool("GetGoal", prompts.GET_GOAL_DESCRIPTION, get_goal, effect="control"),
                 Tool(
                     "CreateGoal",
                     prompts.CREATE_GOAL_DESCRIPTION,
                     create_goal,
-                    {
+                    parameters={
                         "type": "object",
                         "properties": {
                             "objective": {"type": "string", "minLength": 1},
@@ -235,7 +235,7 @@ def register(context_: PluginContext) -> PluginRegistration:
                         },
                         "required": ["objective"],
                     },
-                    effect="state_changing",
+                    effect="control",
                     exclusive=True,
                     ptc_by_default=False,
                 ),
@@ -243,7 +243,7 @@ def register(context_: PluginContext) -> PluginRegistration:
                     "UpdateGoal",
                     prompts.UPDATE_GOAL_DESCRIPTION,
                     update_goal,
-                    {
+                    parameters={
                         "type": "object",
                         "properties": {
                             "status": {"enum": ["active", "complete", "blocked"]},
@@ -259,7 +259,7 @@ def register(context_: PluginContext) -> PluginRegistration:
                         },
                         "required": ["status", "report"],
                     },
-                    effect="state_changing",
+                    effect="control",
                     exclusive=True,
                     ptc_by_default=False,
                 ),

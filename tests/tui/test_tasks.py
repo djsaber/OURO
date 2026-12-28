@@ -14,7 +14,7 @@ from ouro.bootstrap import build_configuration
 from ouro.config.models import AvailableModel
 from ouro.kernel.reasoning import ReasoningCapability, ReasoningRequest
 from ouro.kernel.schedule import TaskSchedule, next_occurrence
-from ouro.kernel.task import AgentTaskTarget
+from ouro.kernel.task import AgentTaskTarget, TaskRecord
 from ouro.kernel.task import AgentTaskTarget as ScheduledTarget
 from ouro.providers.engine import EngineProvider
 from ouro.serialization.provider import ModelMetadata, ProviderStreamEvent, RuntimeAdapter
@@ -102,6 +102,25 @@ def test_new_task_uses_system_wall_time_and_edit_preserves_explicit_zone(
     assert with_default.values["model"] == "default"
 
 
+def test_task_editor_can_repair_an_old_empty_workspace(tmp_path):
+    model = AvailableModel(
+        key="test/plain", provider_id="test", endpoint_id="plain", model_id="plain"
+    )
+    task = TaskRecord(
+        "Repair",
+        TaskSchedule("hourly", datetime.now(UTC)),
+        AgentTaskTarget("Inspect", "", model.key),
+        enabled=False,
+        status="paused",
+    )
+    editor = TaskConfigurationScreen(models=(model,), workspace=".", configuration=task)
+    assert editor.values["workspace"] == ""
+    with pytest.raises(ValueError, match="workspace"):
+        editor.draft()
+    editor.values["workspace"] = str(tmp_path)
+    assert editor.draft().target.workspace == str(tmp_path)
+
+
 async def test_new_task_preselects_configured_system_default_model(
     window_client, tmp_path, monkeypatch
 ):
@@ -181,7 +200,8 @@ async def test_task_menu_saves_multiline_instructions_and_pauses_schedule(window
         assert len(tasks) == 1
         task = tasks[0]
         assert task.target.prompt == description
-        assert task.target.approval_mode == "afk"
+        assert task.target.approval_mode == "review"
+        assert task.target.unattended is True
         assert task.target.session_mode == "new"
         assert task.schedule.timezone == "Asia/Shanghai"
         await choose(pilot, app, "Manage tasks")
@@ -378,7 +398,7 @@ async def test_task_status_refresh_discards_result_after_host_closes(
     [
         ("Schedule", "TASK SCHEDULE", "daily"),
         ("Session", "TASK SESSION", "new"),
-        ("Approval", "TOOL APPROVAL", "afk"),
+        ("Approval", "TOOL APPROVAL", "review"),
         ("Repeat unit", "REPEAT UNIT", "days"),
     ],
 )
@@ -407,10 +427,8 @@ async def test_task_picker_marks_and_focuses_selected_option(
         assert options.get_option_at_index(options.highlighted).id == current
         if field == "Approval":
             command, _ = resolve_command("/approval")
-            assert [
-                (choice.value, choice.label, choice.trailing) for choice in screen._choices
-            ] == [
-                (argument.value, argument.display_label, argument.description)
+            assert [(choice.label, choice.trailing) for choice in screen._choices] == [
+                (argument.display_label, argument.description)
                 for argument in command.argument_options
             ]
 

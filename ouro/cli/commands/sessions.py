@@ -140,18 +140,30 @@ def add_session_parser(subparsers: argparse._SubParsersAction) -> None:
     )
     add_command_options(approval_mode_parser)
 
+    unattended_parser = session_subparsers.add_parser(
+        "unattended",
+        help="Change how future approvals and questions are handled without changing approval mode",
+    )
+    unattended_parser.add_argument("session_id", help="Session id")
+    unattended_parser.add_argument(
+        "state",
+        choices=["on", "off"],
+        help=(
+            "On declines new approvals and handles new questions automatically. "
+            "Existing requests stay pending."
+        ),
+    )
+    add_command_options(unattended_parser)
+
     afk_parser = session_subparsers.add_parser(
         "afk",
-        help="Enable or disable AFK mode for a session",
+        help="Set full_auto + unattended (on) or ask + interactive (off)",
     )
     afk_parser.add_argument("session_id", help="Session id")
     afk_parser.add_argument(
         "state",
         choices=["on", "off"],
-        help=(
-            "Use on for automatic approval and unattended work, "
-            "off for inherited approval and interactive questions"
-        ),
+        help=("Use on for full_auto + unattended, off for ask + interactive prompts"),
     )
     add_command_options(afk_parser)
 
@@ -341,6 +353,22 @@ def set_session_approval_mode(
     )
 
 
+def set_session_unattended(
+    session_id: str,
+    *,
+    enabled: bool,
+    home: str | Path | None = None,
+    json_mode: bool = False,
+) -> int:
+    return _update(
+        home,
+        session_id,
+        json_mode,
+        f"Session unattended mode: {session_id} -> {'on' if enabled else 'off'}",
+        meta={"unattended": enabled},
+    )
+
+
 def set_session_afk_mode(
     session_id: str,
     *,
@@ -352,10 +380,11 @@ def set_session_afk_mode(
         home,
         session_id,
         json_mode,
-        f"Session AFK mode: {session_id}",
+        f"Session AFK preset: {session_id} -> "
+        f"{'full_auto + unattended' if enabled else 'ask + interactive'}",
         meta={
-            "approval_mode": "auto" if enabled else "inherit",
-            "interaction_mode": "unattended" if enabled else "interactive",
+            "approval_mode": "full_auto" if enabled else "ask",
+            "unattended": enabled,
         },
     )
 

@@ -43,7 +43,6 @@ async def test_registered_search_tools_support_relative_paths_inside_and_outside
     tools = {tool.definition.name: tool for tool in builtin_tools()}
     tool = tools["Grep"]
     assert tool.definition.effect == "read_only"
-    assert tool.definition.permission_mode == "auto"
     assert {"multiline", "type", "exclude_dirs", "fixed_strings", "head_limit", "offset"} <= (
         tool.definition.parameters_schema["properties"].keys()
     )

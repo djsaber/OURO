@@ -4,6 +4,7 @@ from typing import Literal, Protocol
 
 from ..context import CompactionRecord, PreparedRequest
 from ..driver import RunDriver
+from ..permissions import ReviewContext, ReviewDecision
 from ..session import SessionSnapshot
 from ..tool import ToolDefinition
 from ..values import JsonObject
@@ -19,8 +20,15 @@ type HookPoint = Literal[
     "on_run_finished",
     "on_event",
 ]
+type HookPhase = Literal["transform", "guard"]
 type ToolCatalog = Mapping[str, ToolDefinition]
 type CompactionStrategy = Callable[[PreparedRequest], Awaitable[CompactionRecord]]
+
+
+class ApprovalReviewer(Protocol):
+    needs_context: bool
+
+    async def review(self, context: ReviewContext) -> ReviewDecision: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,6 +70,13 @@ class HookRegistration:
     priority: int = 0
     when_mode: str | None = None
     timeout_seconds: float = 5.0
+    phase: HookPhase = "guard"
+
+    def __post_init__(self) -> None:
+        if self.phase not in {"transform", "guard"}:
+            raise ValueError("hook phase must be 'transform' or 'guard'")
+        if self.phase == "transform" and self.point != "before_tool_call":
+            raise ValueError("phase='transform' is only valid for before_tool_call hooks")
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,6 +104,9 @@ class CapabilitySnapshot(Protocol):
     @property
     def compaction_strategies(self) -> tuple[str, ...]: ...
     def get_compaction(self, strategy_id: str) -> CompactionStrategy: ...
+    @property
+    def approval_reviewers(self) -> tuple[str, ...]: ...
+    def get_approval_reviewer(self, reviewer_id: str) -> ApprovalReviewer | None: ...
     def get_mode(self, mode_id: str) -> SessionModeSpec | None: ...
     def close(self) -> None: ...
 

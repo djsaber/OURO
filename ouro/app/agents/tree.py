@@ -67,6 +67,8 @@ def delegation_handle(link: DelegationRecord, run: RunRecord | None) -> JsonObje
         "status": "aborted" if status == "cancelled" else status,
         "execution_mode": link.execution_mode,
         "control_state": "closed" if link.closed else "open",
+        "approval_mode": link.authority.approval_mode,
+        "unattended": link.authority.unattended,
     }
 
 

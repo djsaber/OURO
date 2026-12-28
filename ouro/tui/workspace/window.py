@@ -24,8 +24,8 @@ from ouro.tui.runtime.client import (
 from ouro.tui.runtime.models import (
     LoadedSession,
     RuntimeActivitySnapshot,
+    SessionApprovalMode,
     SessionHistoryAnchor,
-    TuiApprovalPreset,
     TuiBootstrap,
     TuiSessionControlStatus,
     TuiSystemStatus,
@@ -70,7 +70,7 @@ from ouro.tui.workspace.welcome import (
 from ouro.tui.workspace.welcome.packages import load_theme_packages
 
 type SessionStatus = tuple[
-    ModelReasoningState | None, tuple[TuiSessionControlStatus, ...], TuiApprovalPreset
+    ModelReasoningState | None, tuple[TuiSessionControlStatus, ...], SessionApprovalMode, bool
 ]
 
 
@@ -321,14 +321,21 @@ class Window:
             return None
         return result
 
+    def apply_approval_status(self, mode: SessionApprovalMode, *, unattended: bool) -> None:
+        self.state.status.approval_mode = mode
+        self.state.status.unattended = unattended
+        self.app.query_one(StatusLine).indicator.set_approval_mode(
+            mode, unattended=unattended, interactive=not self.state.session.read_only
+        )
+
     def apply_session_status(self, result: SessionStatus | None) -> None:
         if result is None:
             return
-        state, statuses, approval = result
+        state, statuses, approval, unattended = result
         status_line = self.app.query_one(StatusLine)
         status_line.indicator.set_subagent(None)
         self.show_reasoning(state)
-        status_line.indicator.set_approval_mode(approval)
+        self.apply_approval_status(approval, unattended=unattended)
         status_line.indicator.set_session_controls(tuple(status.label for status in statuses))
 
     def schedule_session_status_refresh(self) -> None:
@@ -368,10 +375,10 @@ class Window:
 
     async def refresh_approval_indicator(self) -> None:
         try:
-            mode = await self.client.session_approval_preset()
+            mode, unattended = await self.client.session_approval()
         except Exception:  # noqa: BLE001 - status projection must not block the Host.
             return
-        self.app.query_one(StatusLine).indicator.set_approval_mode(mode)
+        self.apply_approval_status(mode, unattended=unattended)
 
     def apply_system_status(self, bootstrap: TuiBootstrap) -> None:
         status = self.state.status
@@ -628,8 +635,7 @@ class Window:
         status_line.indicator.set_session_controls(
             () if read_only else tuple(status.label for status in loaded.session_controls)
         )
-        if not read_only:
-            status_line.indicator.set_approval_mode(loaded.approval_preset)
+        self.apply_approval_status(loaded.approval_mode, unattended=loaded.unattended)
 
     def modal_open(self) -> bool:
         return len(self.app.screen_stack) > 1
@@ -694,7 +700,11 @@ def load_window(
     state = WindowState[CachedSessionHistory](
         SessionState(DEFAULT_SESSION_TITLE),
         HistoryState(preferences.show_harness_messages),
-        StatusState(TuiSystemStatus()),
+        StatusState(
+            TuiSystemStatus(),
+            approval_mode=client.selection.approval_mode,
+            unattended=client.selection.unattended,
+        ),
         DisplayState(store, preferences, saturation),
     )
 

@@ -3,16 +3,17 @@ from __future__ import annotations
 import argparse
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Unpack
+from typing import TYPE_CHECKING, Literal, Unpack
 
 from ouro.cli.arguments import add_home_option, canonical_choice, parse_output_limit
 from ouro.cli.io import print_json
 from ouro.config import QueuedInputConsumptionMode
 from ouro.config.compaction import CompactionRequestChanges
 from ouro.config.skills import SKILL_DOMAINS, SKILL_GRANULARITIES
-from ouro.kernel.delegation import ExecutionMode
+from ouro.kernel.delegation import AGENT_CONTROL_TOOL_NAMES, ExecutionMode
 from ouro.kernel.errors import ConfigError
-from ouro.kernel.permissions import PermissionMode
+from ouro.kernel.permissions import ToolPolicyOverride
+from ouro.kernel.program import RUN_CODE_TOOL_NAME
 from ouro.kernel.reasoning import REASONING_EFFORTS
 from ouro.kernel.tool import ToolExecutionMode
 
@@ -56,16 +57,30 @@ def add_config_parser(subparsers: argparse._SubParsersAction) -> None:
 
     permissions_parser = config_subparsers.add_parser(
         "permissions",
-        help="Inspect or set tool and plugin permission modes",
+        help="Inspect or set tool/plugin policies and approval reviewer settings",
     )
     add_home_option(permissions_parser)
     permission_target = permissions_parser.add_mutually_exclusive_group()
-    permission_target.add_argument("--tool", help="Tool name")
+    permission_target.add_argument(
+        "--tool",
+        help="Built-in tool name or canonical identity (ouro.host/tools/<Name> or <plugin>:<tool>)",
+    )
     permission_target.add_argument("--plugin", help="Plugin id")
     permissions_parser.add_argument(
-        "--mode",
-        choices=["auto", "approval", "deny"],
-        help="Permission mode; omit it to clear the selected override",
+        "--policy",
+        choices=["allow", "ask", "deny", "clear"],
+        help="Explicit policy override or clear (requires --tool or --plugin)",
+    )
+    permissions_parser.add_argument(
+        "--reviewer",
+        help="Approval reviewer id used in review mode (e.g. builtin.rules)",
+    )
+    permissions_parser.add_argument(
+        "--reviewer-timeout",
+        type=float,
+        default=None,
+        metavar="SECONDS",
+        help="Approval reviewer timeout in seconds",
     )
     permissions_parser.add_argument("--json", action="store_true", help="Print JSON")
 
@@ -257,12 +272,29 @@ The automatic summary output limit uses the compaction target and summary model 
     compaction_parser.add_argument("--json", action="store_true", help="Print JSON")
 
 
+def _canonical_tool_identity(tool_name: str) -> str:
+    if "/" in tool_name or ":" in tool_name:
+        return tool_name
+    from ouro.tools import ToolRegistry
+
+    builtin_names = (
+        set(ToolRegistry.with_builtins().names())
+        | set(AGENT_CONTROL_TOOL_NAMES)
+        | {RUN_CODE_TOOL_NAME}
+    )
+    if tool_name in builtin_names:
+        return f"ouro.host/tools/{tool_name}"
+    return tool_name
+
+
 def show_permissions_config(
     *,
     home: str | Path | None = None,
     tool_name: str | None = None,
     plugin_id: str | None = None,
-    mode: PermissionMode | None = None,
+    policy: Literal["allow", "ask", "deny", "clear"] | None = None,
+    reviewer_id: str | None = None,
+    reviewer_timeout: float | None = None,
     json_mode: bool = False,
 ) -> int:
     from ouro.bootstrap import build_configuration
@@ -270,16 +302,33 @@ def show_permissions_config(
     facade = build_configuration(home)
     if tool_name is not None and plugin_id is not None:
         raise ConfigError("--tool and --plugin are mutually exclusive")
-    if mode is not None and tool_name is None and plugin_id is None:
-        raise ConfigError("--mode requires --tool or --plugin")
-    if tool_name is not None and mode is not None:
-        config = facade.execution.set_tool_permission(tool_name, mode)
-    elif tool_name is not None and mode is None:
-        config = facade.execution.clear_tool_permission(tool_name)
-    elif plugin_id is not None and mode is not None:
-        config = facade.execution.set_plugin_permission(plugin_id, mode)
-    elif plugin_id is not None:
-        config = facade.execution.clear_plugin_permission(plugin_id)
+    if policy is not None and tool_name is None and plugin_id is None:
+        raise ConfigError("--policy requires --tool or --plugin")
+    if (tool_name is not None or plugin_id is not None) and policy is None:
+        raise ConfigError("--tool and --plugin require --policy {allow,ask,deny,clear}")
+
+    has_update = (
+        tool_name is not None
+        or plugin_id is not None
+        or reviewer_id is not None
+        or reviewer_timeout is not None
+    )
+    if has_update:
+        tool_update: tuple[str, ToolPolicyOverride | None] | None = None
+        plugin_update: tuple[str, ToolPolicyOverride | None] | None = None
+        if tool_name is not None:
+            assert policy is not None
+            identity = _canonical_tool_identity(tool_name)
+            tool_update = (identity, None if policy == "clear" else policy)
+        elif plugin_id is not None:
+            assert policy is not None
+            plugin_update = (plugin_id, None if policy == "clear" else policy)
+        config = facade.execution.update_permissions(
+            tool_policy=tool_update,
+            plugin_policy=plugin_update,
+            reviewer_id=reviewer_id,
+            timeout_seconds=reviewer_timeout,
+        )
     else:
         config = facade.execution.permission_config()
 
@@ -292,18 +341,21 @@ def show_permissions_config(
         )
         return 0
 
+    print(
+        f"Approval reviewer: {config.reviewer_id} (timeout: {config.reviewer_timeout_seconds:g}s)"
+    )
     if not config.tools and not config.plugins:
         print("No tool permission overrides configured.")
         return 0
 
     if config.plugins:
-        print("Plugin tool permission defaults:")
-        for plugin_id, mode_value in sorted(config.plugins.items()):
-            print(f"- {plugin_id}: {mode_value}")
+        print("Plugin tool policies:")
+        for pid, policy_value in sorted(config.plugins.items()):
+            print(f"- {pid}: {policy_value}")
     if config.tools:
-        print("Tool permission overrides:")
-        for name, mode_value in sorted(config.tools.items()):
-            print(f"- {name}: {mode_value}")
+        print("Tool policy overrides:")
+        for name, policy_value in sorted(config.tools.items()):
+            print(f"- {name}: {policy_value}")
     return 0
 
 

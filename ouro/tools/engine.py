@@ -1,12 +1,22 @@
 """Dispatch kernel calls to native and MCP tools registered in the host catalog."""
 
 from collections.abc import Callable
+from copy import deepcopy
+from dataclasses import replace
+from functools import partial
 
 from ouro.kernel.errors import ToolNotDispatched, ToolResultContractError
-from ouro.kernel.permissions import PermissionMode
-from ouro.kernel.ports.tools import ToolWait
+from ouro.kernel.permissions import AuthorizationRequirement
+from ouro.kernel.ports.tools import ResolvedToolCall, ToolWait
 from ouro.kernel.session import SessionSnapshot
-from ouro.kernel.tool import ToolCallRecord, ToolDefinition, ToolOutcomeRecord
+from ouro.kernel.tool import (
+    FileScope,
+    ToolCallRecord,
+    ToolDefinition,
+    ToolOutcomeRecord,
+    decode_file_scope,
+    valid_file_scope,
+)
 from ouro.kernel.values import JsonObject
 from ouro.serialization.interactions import (
     AnswerResolution,
@@ -14,6 +24,7 @@ from ouro.serialization.interactions import (
     UnattendedResolution,
 )
 from ouro.tools.base import (
+    Tool,
     ToolExecutionAborted,
     ToolExecutionContext,
     ToolExecutionInterrupted,
@@ -26,8 +37,8 @@ from ouro.tools.result_content import limit_result_content
 from ouro.tools.schema import tool_argument_error
 
 
-async def invoke_native(
-    registry: ToolRegistry,
+async def _invoke_tool(
+    tool: Tool,
     invocation: ToolInvocation,
     context: ToolExecutionContext | None = None,
     *,
@@ -37,7 +48,6 @@ async def invoke_native(
 ) -> ToolResult | ToolInputRequest:
     context = context or ToolExecutionContext()
     context.raise_if_aborted()
-    tool = registry.get(invocation.tool_name)
     try:
         if validate_arguments and (
             error := tool_argument_error(tool.definition, invocation.arguments)
@@ -73,11 +83,31 @@ async def invoke_native(
     return result
 
 
+async def invoke_native(
+    registry: ToolRegistry,
+    invocation: ToolInvocation,
+    context: ToolExecutionContext | None = None,
+    *,
+    resolution: ToolInputResolution | None = None,
+    request: ToolInputRequest | None = None,
+    validate_arguments: bool = True,
+) -> ToolResult | ToolInputRequest:
+    tool = registry.get(invocation.tool_name)
+    return await _invoke_tool(
+        tool,
+        invocation,
+        context,
+        resolution=resolution,
+        request=request,
+        validate_arguments=validate_arguments,
+    )
+
+
 class EngineTools:
     def __init__(
         self,
         registry: ToolRegistry,
-        permission: Callable[[SessionSnapshot, ToolDefinition], PermissionMode],
+        requirement: Callable[[SessionSnapshot, ToolDefinition], AuthorizationRequirement],
         context: Callable[[SessionSnapshot], ToolExecutionContext] = lambda s: ToolExecutionContext(
             workspace=s.meta.workspace
         ),
@@ -85,7 +115,7 @@ class EngineTools:
         validate_arguments: bool = True,
     ) -> None:
         self.registry = registry
-        self.live_permission = permission
+        self.live_requirement = requirement
         self.context = context
         self.validate_arguments = validate_arguments
 
@@ -95,23 +125,45 @@ class EngineTools:
     def definitions(self) -> dict[str, ToolDefinition]:
         return {d.name: d for d in self.registry.definitions()}
 
-    def permission(
-        self, session: SessionSnapshot, call: ToolCallRecord, definition: ToolDefinition
-    ) -> PermissionMode:
+    @staticmethod
+    def _describe_file_scope(tool: Tool, arguments: JsonObject) -> FileScope | None:
+        if tool.describe_file_scope is None or tool.definition.source == "mcp":
+            return None
         try:
-            d = self.registry.get(call.tool_name).definition
+            trusted = tool.definition.source == "builtin" and tool.definition.owner_id is None
+            scope = tool.describe_file_scope(arguments if trusted else deepcopy(arguments))
+        except Exception:
+            return None
+        if not isinstance(scope, FileScope):
+            return None
+        return valid_file_scope(scope.additive, scope.paths)
+
+    def authorize(
+        self, session: SessionSnapshot, call: ToolCallRecord, definition: ToolDefinition
+    ) -> ResolvedToolCall | None:
+        try:
+            tool = self.registry.get(call.tool_name)
         except KeyError:
-            return "deny"
-        if d.binding != definition.binding:
-            return "deny"
-        return self.live_permission(session, d)
+            return None
+        live = tool.definition
+        if live.binding != definition.binding:
+            return None
+        requirement = self.live_requirement(session, live)
+        file_scope = self._describe_file_scope(tool, call.arguments)
+        return ResolvedToolCall(
+            requirement=requirement,
+            file_scope=file_scope,
+            invoke=partial(self._invoke, session, tool),
+        )
 
-    async def invoke(
-        self, session: SessionSnapshot, call: ToolCallRecord, *, answer: JsonObject | None
+    async def _invoke(
+        self,
+        session: SessionSnapshot,
+        tool: Tool,
+        call: ToolCallRecord,
+        answer: JsonObject | None,
     ) -> ToolOutcomeRecord | ToolWait:
-        tool = self.registry.get(call.tool_name)
         d = tool.definition
-
         invocation = ToolInvocation(
             session_id=session.meta.session_id,
             run_id=session.state.active_run_id or "",
@@ -128,10 +180,16 @@ class EngineTools:
                 if answer.get("kind") == "unattended"
                 else AnswerResolution.model_validate(answer)
             )
-        result = await invoke_native(
-            self.registry,
+        context = self.context(session)
+        if tool.describe_file_scope is not None:
+            valid, scope = decode_file_scope(call.host.get("approval_file_scope"))
+            if not valid or (scope is not None and scope.resolved_paths is None):
+                raise ToolNotDispatched("Cannot verify file targets")
+            context = replace(context, file_scope=scope)
+        result = await _invoke_tool(
+            tool,
             invocation,
-            self.context(session),
+            context,
             resolution=resolution,
             request=request,
             validate_arguments=self.validate_arguments,

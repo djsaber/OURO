@@ -257,6 +257,7 @@ class ActionMenus:
                 )
                 await asyncio.shield(worker.wait())
                 return self.action_choices()
+
             if action_id == "/sessions":
                 await self.session_menu.choose_session(menu=action_screen)
                 return None

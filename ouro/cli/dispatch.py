@@ -79,6 +79,10 @@ def _run_command(args: argparse.Namespace) -> int:
     system_prompt = (
         args.run_system_prompt if args.run_system_prompt is not None else args.system_prompt
     )
+    if args.afk and (args.approval_mode is not None or args.unattended is not None):
+        raise ConfigError(
+            "--afk cannot be combined with --approval-mode or --unattended/--no-unattended"
+        )
     return asyncio.run(
         run_prompt(
             prompt,
@@ -89,8 +93,8 @@ def _run_command(args: argparse.Namespace) -> int:
             provider_options=provider_options,
             system_prompt=system_prompt,
             queue_mode=args.queue_mode,
-            approval_mode="auto" if args.afk else args.approval_mode,
-            interaction_mode="unattended" if args.afk else None,
+            approval_mode="full_auto" if args.afk else args.approval_mode,
+            unattended=True if args.afk else args.unattended,
             resource_refs=args.resource_ids,
         )
     )
@@ -127,6 +131,10 @@ def _session_command(args: argparse.Namespace) -> int:
         return commands.set_session_tags(args.session_id, args.tags, **common)
     if command == "approval-mode":
         return commands.set_session_approval_mode(args.session_id, args.mode, **common)
+    if command == "unattended":
+        return commands.set_session_unattended(
+            args.session_id, enabled=args.state == "on", **common
+        )
     if command == "afk":
         return commands.set_session_afk_mode(args.session_id, enabled=args.state == "on", **common)
     if command in {"archive", "unarchive"}:
@@ -186,7 +194,12 @@ def _config_command(args: argparse.Namespace) -> int:
     common = _output_options(args)
     if args.config_command == "permissions":
         return commands.show_permissions_config(
-            tool_name=args.tool, plugin_id=args.plugin, mode=args.mode, **common
+            tool_name=args.tool,
+            plugin_id=args.plugin,
+            policy=args.policy,
+            reviewer_id=args.reviewer,
+            reviewer_timeout=args.reviewer_timeout,
+            **common,
         )
 
     if args.config_command == "skills":
@@ -342,16 +355,29 @@ def _mcp_config_update(args: argparse.Namespace) -> MCPServerConfigUpdate:
         ("reconnect_backoff", "reconnect_backoff_seconds"),
         ("timeout", "timeout_seconds"),
         ("health_check_interval", "health_check_interval_seconds"),
-        ("permission_mode", "permission_mode"),
+        ("trust_annotations", "trust_annotations"),
     ):
         value = getattr(args, argument)
         if value is not None:
             values[field] = value
 
+    if args.policy == "clear":
+        values["policy"] = None
+    elif args.policy is not None:
+        values["policy"] = args.policy
+
     if args.clear_cwd:
         values["cwd"] = None
     elif args.cwd is not None:
         values["cwd"] = args.cwd
+
+    if args.clear_tool_policies:
+        values["tool_policy_overrides"] = {}
+    elif args.tool_policies is not None:
+        values["tool_policy_changes"] = {
+            tool_name: None if policy == "clear" else policy
+            for tool_name, policy in args.tool_policies
+        }
 
     for argument, field, empty in (
         ("args", "args", []),

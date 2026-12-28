@@ -10,19 +10,25 @@ from ouro.config.agent_profiles import (
 from ouro.config.models import AvailableModel
 from ouro.config.views import AgentRuntimeConfigView, MCPServerConfigView, MCPTransportInput
 from ouro.kernel.delegation import AgentProfileContent, ToolSelection
-from ouro.kernel.permissions import PermissionMode
-from ouro.kernel.session import DEFAULT_MODEL
-from ouro.kernel.tool import ToolEffect
+from ouro.kernel.permissions import SESSION_APPROVAL_MODES, ToolPolicyOverride
+from ouro.kernel.session import DEFAULT_MODEL, ApprovalMode
+from ouro.kernel.tool import ExternalToolEffect
 from ouro.tui.runtime.models import (
     TuiAgentRuntimeConfiguration,
     TuiMCPServerConfiguration,
 )
-from ouro.tui.terminal.presentation import PERMISSION_LABELS, TOOL_APPROVAL_LABEL
+from ouro.tui.terminal.presentation import APPROVAL_MODE_LABELS, TOOL_APPROVAL_LABEL
 from ouro.tui.terminal.theme import DEFAULT_TUI_THEME, TuiTheme, theme_for
 from ouro.tui.ui.form import FieldSpec, FormScreen, SaveAction, integer, json_value, positive_float
 from ouro.tui.ui.menu import ChoiceScreen
 from ouro.tui.ui.menu_parts import Choice
-from ouro.tui.workflows.model_choices import _RUNTIME_MODEL, ModelSourceMenu, model_choices
+from ouro.tui.workflows.model_choices import (
+    _RUNTIME_MODEL,
+    ModelSourceMenu,
+    approval_choices,
+    model_choices,
+)
+from ouro.tui.workflows.settings_forms import tool_permission_choices
 
 
 def agent_definition_status(definition: AgentDefinitionView, *, theme: TuiTheme) -> str:
@@ -192,6 +198,18 @@ class AgentDefinitionConfigurationScreen(FormScreen[AgentProfileContent]):
             "agent-definition-description": (existing.description if existing is not None else ""),
             "agent-definition-prompt": existing.system_prompt if existing is not None else "",
             "agent-definition-model": configured_model,
+            "agent-definition-approval": (
+                existing.approval_mode
+                if existing is not None and existing.approval_mode is not None
+                else "inherit"
+            ),
+            "agent-definition-unattended": (
+                "inherit"
+                if existing is None or existing.unattended is None
+                else "on"
+                if existing.unattended
+                else "off"
+            ),
         }
         selection = existing.tool_selection if existing is not None else ToolSelection()
 
@@ -223,6 +241,26 @@ class AgentDefinitionConfigurationScreen(FormScreen[AgentProfileContent]):
             )
             if model is not None:
                 self.values[key] = model
+        elif key == "agent-definition-approval":
+            theme = theme_for(self)
+            current = self.values[key]
+            selected = await self.pick(
+                "SUBAGENT APPROVAL",
+                (
+                    Choice(
+                        "inherit",
+                        "Inherit parent",
+                        description=(
+                            "Copy the parent session's approval mode when creating a subagent"
+                        ),
+                        marker=theme.selected_choice_marker if current == "inherit" else "",
+                    ),
+                    *approval_choices(SESSION_APPROVAL_MODES, selected=current, theme=theme),
+                ),
+                initial_value=current,
+            )
+            if selected is not None:
+                self.values[key] = selected
 
     def draft(self) -> AgentProfileContent:
         if (
@@ -245,6 +283,12 @@ class AgentDefinitionConfigurationScreen(FormScreen[AgentProfileContent]):
                 else ()
             ),
         )
+        raw_approval = self.values["agent-definition-approval"]
+        approval_mode: ApprovalMode | None = (
+            None if raw_approval == "inherit" else cast(ApprovalMode, raw_approval)
+        )
+        raw_unattended = self.values["agent-definition-unattended"]
+        unattended: bool | None = None if raw_unattended == "inherit" else raw_unattended == "on"
         return AgentProfileContent(
             name=self.values["agent-definition-name"],
             description=self.values["agent-definition-description"],
@@ -255,6 +299,8 @@ class AgentDefinitionConfigurationScreen(FormScreen[AgentProfileContent]):
                 if self.values["agent-definition-model"] == _RUNTIME_MODEL
                 else self.values["agent-definition-model"]
             ),
+            approval_mode=approval_mode,
+            unattended=unattended,
         )
 
     def fields(self) -> Iterable[FieldSpec | Choice]:
@@ -284,6 +330,30 @@ class AgentDefinitionConfigurationScreen(FormScreen[AgentProfileContent]):
             "Model",
             group="MODEL",
             trailing=self._model_menu.label(self.values["agent-definition-model"]),
+        )
+        raw_approval = self.values["agent-definition-approval"]
+        yield Choice(
+            "agent-definition-approval",
+            TOOL_APPROVAL_LABEL,
+            group="APPROVAL",
+            group_trailing="Applies only when creating new subagent sessions",
+            trailing=(
+                "Inherit parent"
+                if raw_approval == "inherit"
+                else APPROVAL_MODE_LABELS.get(raw_approval, raw_approval)
+            ),
+        )
+        yield FieldSpec(
+            "agent-definition-unattended",
+            "Unattended",
+            "APPROVAL",
+            "select",
+            group_trailing="Applies only when creating new subagent sessions",
+            options=(
+                Choice("inherit", "Inherit parent"),
+                Choice("on", "On"),
+                Choice("off", "Off"),
+            ),
         )
         all_tools = self.values["agent-definition-tool-mode"] == "all"
         yield FieldSpec(
@@ -336,7 +406,10 @@ class MCPConfigurationScreen(FormScreen[TuiMCPServerConfiguration]):
             "mcp-inherit-env": "",
             "mcp-headers": "",
             "mcp-credential-refs": "",
-            "mcp-permission": existing.permission_mode if existing is not None else "approval",
+            "mcp-policy": (
+                existing.policy if existing is not None and existing.policy else "default"
+            ),
+            "mcp-tool-policies": "",
             "mcp-tool-effects": "",
             "mcp-reconnect-attempts": str(
                 existing.max_reconnect_attempts if existing is not None else 3
@@ -353,6 +426,9 @@ class MCPConfigurationScreen(FormScreen[TuiMCPServerConfiguration]):
             "mcp-enabled": existing.enabled if existing is not None else True,
             "mcp-auto-start": existing.auto_start if existing is not None else False,
             "mcp-auto-reconnect": (existing.auto_reconnect if existing is not None else True),
+            "mcp-trust-annotations": (
+                existing.trust_annotations if existing is not None else False
+            ),
         }
 
         super().__init__(
@@ -374,11 +450,24 @@ class MCPConfigurationScreen(FormScreen[TuiMCPServerConfiguration]):
                 if transport == "stdio"
                 else "Enter the server URL."
             )
+        tool_policies = _optional_json_mapping(self.values["mcp-tool-policies"], "Tool policies")
+        if tool_policies is not None and any(
+            value not in {"allow", "ask", "deny"} for value in tool_policies.values()
+        ):
+            raise ValueError("Tool policies must be allow, ask, or deny")
         effects = _optional_json_mapping(self.values["mcp-tool-effects"], "Tool effects")
+        if any(
+            not name.strip() for mapping in (tool_policies, effects) if mapping for name in mapping
+        ):
+            raise ValueError("Tool names must not be blank")
         if effects is not None and any(
             value not in {"read_only", "state_changing", "unknown"} for value in effects.values()
         ):
             raise ValueError("Tool effects must be read_only, state_changing, or unknown")
+        raw_policy = self.values["mcp-policy"]
+        policy: ToolPolicyOverride | None = (
+            None if raw_policy == "default" else cast(ToolPolicyOverride, raw_policy)
+        )
         return TuiMCPServerConfiguration(
             server_id=self._existing.server_id if self._existing is not None else None,
             name=name,
@@ -407,9 +496,15 @@ class MCPConfigurationScreen(FormScreen[TuiMCPServerConfiguration]):
             health_check_interval_seconds=positive_float(
                 self.values["mcp-health-interval"], "Check interval"
             ),
-            permission_mode=cast(PermissionMode, self.values["mcp-permission"]),
+            policy=policy,
+            tool_policy_overrides=(
+                cast(dict[str, ToolPolicyOverride], tool_policies)
+                if tool_policies is not None
+                else None
+            ),
+            trust_annotations=self.toggles["mcp-trust-annotations"],
             tool_effect_overrides=(
-                cast(dict[str, ToolEffect], effects) if effects is not None else None
+                cast(dict[str, ExternalToolEffect], effects) if effects is not None else None
             ),
         )
 
@@ -496,13 +591,20 @@ class MCPConfigurationScreen(FormScreen[TuiMCPServerConfiguration]):
                 trailing="Configured" if v[key] else preserved if saved else "Not set",
             )
         yield FieldSpec(
-            "mcp-permission",
+            "mcp-policy",
             TOOL_APPROVAL_LABEL,
             "TOOLS",
             "select",
-            options=tuple(
-                Choice(mode, PERMISSION_LABELS[mode]) for mode in ("auto", "approval", "deny")
-            ),
+            options=tool_permission_choices(),
+        )
+        yield FieldSpec("mcp-trust-annotations", "Trust read-only hints", "TOOLS", "toggle")
+        yield FieldSpec(
+            "mcp-tool-policies",
+            "Tool policies (JSON)",
+            "TOOLS",
+            "json",
+            empty=preserved if old and old.tool_policy_overrides else "Default",
+            placeholder="Enter tool policies as a JSON object",
         )
         yield FieldSpec(
             "mcp-tool-effects",

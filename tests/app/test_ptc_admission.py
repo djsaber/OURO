@@ -142,7 +142,7 @@ async def test_native_rejections_use_the_original_visible_directory(home, pause)
         h.context.available = lambda session, catalog: [catalog["Write"], catalog["lookup-1"]]
         h.pipeline.programs = Programs(Program, program_directory)
         if pause:
-            runtime.policy = "approval"
+            runtime.policy = "ask"
         await h.sessions.enqueue(sid, QueuedInput({"text": "run"}))
         run = await h.engine.serve_one()
         if pause:

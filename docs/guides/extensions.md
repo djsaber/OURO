@@ -107,7 +107,7 @@ Uninstall removes the owner's installation and configuration. Private files stay
 
 ## Connect an MCP server
 
-A stdio server runs a command on your machine. An HTTP server receives requests over the network. Verify the command, destination, and files the server can access before enabling it. Tools require approval by default.
+A stdio server runs a command on your machine. An HTTP server receives requests over the network. Verify the command, destination, and files the server can access before enabling it. In the default `ask` mode, MCP tools require approval unless local policy or a trusted read-only classification allows them.
 
 ### Add a server
 
@@ -148,9 +148,10 @@ Credential keys identify child environment variables for stdio and request heade
 Skills use the session's tool permissions. The examples below change settings in `./.ouro-dev`. Use the detected shell name, typically PowerShell on Windows or Bash on POSIX.
 
 ```bash
-ouro config permissions --home ./.ouro-dev --tool PowerShell --mode approval
-ouro config permissions --home ./.ouro-dev --tool Write --mode deny
-ouro config permissions --home ./.ouro-dev --plugin dev.example.plugin --mode approval
+ouro config permissions --home ./.ouro-dev --tool PowerShell --policy ask
+ouro config permissions --home ./.ouro-dev --tool Write --policy deny
+ouro config permissions --home ./.ouro-dev --plugin dev.example.plugin --policy ask
+ouro config permissions --home ./.ouro-dev --reviewer builtin.rules --reviewer-timeout 10
 ouro config tool-execution --home ./.ouro-dev --mode parallel --max-concurrency 4 --max-output-chars 100000
 ouro config queued-inputs --home ./.ouro-dev --consumption-mode all-at-once
 ouro config run-budget --home ./.ouro-dev --max-model-rounds 50

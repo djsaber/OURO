@@ -31,8 +31,8 @@ def receipts(h, sid):
 
 
 class ApproveB(Runtime):
-    def permission(self, session, call, definition):
-        return "approval" if call.tool_name == "B" else "auto"
+    def requirement(self, session, call, definition):
+        return "ask" if call.tool_name == "B" else "allow"
 
 
 @pytest.mark.parametrize("parallel", [True, False])
@@ -72,8 +72,8 @@ async def test_frozen_group_and_repeated_wait_do_not_redo_siblings(home, paralle
 
 async def test_repeated_tool_recovers_original_mode_snapshot_after_release(home):
     class ApproveSecond(Runtime):
-        def permission(self, session, call, definition):
-            return "approval" if call.tool_call_id == "second" else "auto"
+        def requirement(self, session, call, definition):
+            return "ask" if call.tool_call_id == "second" else "allow"
 
     runtime = ApproveSecond()
     steps = [tool_call("T", "first"), tool_call("T", "second", 1), StreamChunk("done")]
@@ -131,7 +131,7 @@ async def test_wait_identity_survives_reapproval_and_blocks_old_answers(home, re
 
         first = current()
         assert first.wait_id and first.wait_id != "forged"
-        h.runtime.policy = "approval"
+        h.runtime.policy = "ask"
         answer = {"kind": "answer", "value": "yes"}
         assert (await respond(first, answer)).suspend_reason == "approval"
         approval = current()
@@ -359,7 +359,7 @@ async def test_business_hooks_and_run_totals_derive_from_independent_facts(home,
         ]
         if decision == "invalid":
             h.pipeline.tools.argument_error = lambda d, a: "bad schema"
-        h.runtime.policy = {"decline": "approval", "denied": "deny"}.get(decision, "auto")
+        h.runtime.policy = {"decline": "ask", "denied": "deny"}.get(decision, "allow")
         await h.sessions.enqueue(sid, QueuedInput({"text": "start"}))
         run = await h.engine.serve_one()
         if decision == "decline":
@@ -435,7 +435,7 @@ async def test_single_slot_stops_explicit_parallel_followers_on_human_wait(home,
         )
         h.host.tools = {n: ToolDefinition(n, n, batch_behavior="parallel") for n in "AB"}
         if kind == "approval":
-            h.runtime.policy = "approval"
+            h.runtime.policy = "ask"
         sid = h.create()
         await h.sessions.enqueue(sid, QueuedInput({"text": "go"}))
         run = await h.engine.serve_one()

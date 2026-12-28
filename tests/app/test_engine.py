@@ -129,7 +129,9 @@ async def test_dynamic_catalog_and_session_scoped_records(tmp_path):
         await install(engine, "inprocess-command")
         sid = (
             await engine.sessions.create_with_input(
-                SessionMeta(), SessionUiMeta(), QueuedInput({"text": "Save a record."})
+                SessionMeta(approval_mode="full_auto"),
+                SessionUiMeta(),
+                QueuedInput({"text": "Save a record."}),
             )
         ).meta.session_id
         assert (await engine.plugins.command(sid, "hello", "test"))["content"] == "Hello, test!"
@@ -217,7 +219,7 @@ async def test_due_occurrence_recovers_exact_claim_and_reuses_session(tmp_path):
     async with build_engine(tmp_path, providers=providers) as engine:
         run = await asyncio.wait_for(engine.serve_one(), 3)
         assert run.run_id == original.run_id and run.status == "completed"
-        assert engine.sessions.get(run.session_id).meta.interaction_mode == "unattended"
+        assert engine.sessions.get(run.session_id).meta.unattended is True
         latest = engine.tasks.store.get_task(task.task_id)
         assert latest.status == "waiting" and latest.active_execution_id is None
         assert engine.tasks.dispatch_due(latest.next_run_at) == 1
@@ -286,7 +288,7 @@ async def test_mcp_stdio_capability(tmp_path):
             )
             sid = (
                 await engine.sessions.create_with_input(
-                    SessionMeta(approval_mode="auto"),
+                    SessionMeta(approval_mode="full_auto"),
                     SessionUiMeta(),
                     QueuedInput({"text": "Echo a value."}),
                 )
@@ -302,12 +304,12 @@ async def test_mcp_stdio_capability(tmp_path):
             await engine.plugins.host.configure("remote", enabled=False)
             remote = snapshot.tool_runtime(name)
             assert (
-                remote.permission(
+                remote.authorize(
                     engine.sessions.get(sid),
                     ToolCallRecord("batch", "call", 0, name, {}),
                     snapshot.tools[name],
                 )
-                == "deny"
+                is None
             )
 
 
@@ -325,7 +327,7 @@ async def test_native_business_failures_continue_through_the_same_submission(tmp
     async with build_engine(tmp_path, providers={"default": lambda _: provider}) as engine:
         sid = (
             await engine.sessions.create_with_input(
-                SessionMeta(workspace=str(tmp_path), approval_mode="auto"),
+                SessionMeta(workspace=str(tmp_path), approval_mode="full_auto"),
                 SessionUiMeta(),
                 QueuedInput({"text": "check"}),
             )

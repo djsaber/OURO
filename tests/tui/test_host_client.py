@@ -490,7 +490,7 @@ async def test_host_configures_preset_and_custom_providers(
 
 
 @pytest.mark.asyncio
-async def test_host_rejects_overrides_for_contract_controlled_plugin_tools(tmp_path, window_client):
+async def test_host_allows_user_policy_overrides_on_control_plugin_tools(tmp_path, window_client):
     client = await window_client(tmp_path)
     package = tmp_path / "controlled"
     package.mkdir()
@@ -498,7 +498,7 @@ async def test_host_rejects_overrides_for_contract_controlled_plugin_tools(tmp_p
         "from ouro.sdk.plugins import Capabilities, PluginRegistration, Result, Tool\n"
         "async def run(call): return Result('done')\n"
         "def register(ctx):\n"
-        "    tool = Tool('controlled__run', 'Run', run, permission_control='tool')\n"
+        "    tool = Tool('controlled__run', 'Run', run, effect='control')\n"
         "    return PluginRegistration(Capabilities(tools=(tool,)))\n",
         encoding="utf-8",
     )
@@ -508,11 +508,15 @@ async def test_host_rejects_overrides_for_contract_controlled_plugin_tools(tmp_p
     host = HostClient(client=client, configuration=configuration)
     await host.start()
     try:
-        with pytest.raises(
-            ConfigError, match="Permissions for controlled__run cannot be changed here"
-        ):
-            await host.config.set_tool_permission("controlled__run", None)
-        assert configuration.execution.permission_config().plugins == {}
+        updated = await host.config.set_tool_permission("controlled:controlled__run", "deny")
+        assert updated is not None and updated.effective_policy == "deny"
+        assert (
+            configuration.execution.permission_config().tools["controlled:controlled__run"]
+            == "deny"
+        )
+        cleared = await host.config.set_tool_permission("controlled:controlled__run", None)
+        assert cleared is not None and cleared.policy_override is None
+        assert configuration.execution.permission_config().tools == {}
     finally:
         await host.close()
 
@@ -683,7 +687,9 @@ async def test_host_creates_mcp_configuration(window_client, tmp_path: Path) -> 
             reconnect_backoff_seconds=0.5,
             timeout_seconds=30.0,
             health_check_interval_seconds=30.0,
-            permission_mode="approval",
+            policy="ask",
+            tool_policy_overrides=None,
+            trust_annotations=False,
             tool_effect_overrides=None,
         )
 

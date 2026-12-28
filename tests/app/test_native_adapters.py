@@ -126,14 +126,14 @@ async def test_mcp_registration_dispatches_via_native_runtime_and_skill_catalog(
 
     registry = ToolRegistry()
     tool = adapt_mcp_tool(
-        MCPServerConfig(server_id="local", name="Local", command="fixture", permission_mode="auto"),
+        MCPServerConfig(server_id="local", name="Local", command="fixture", policy="allow"),
         MCPRemoteTool(
             name="find", input_schema={"type": "object"}, annotations={"readOnlyHint": True}
         ),
         remote,
     )
     registry.register(tool)
-    runtime = EngineTools(registry, lambda session, tool: tool.permission_mode)
+    runtime = EngineTools(registry, lambda session, tool: "allow")
     name = tool.definition.name
     with home(Script([tool_call(name), StreamChunk("done")], reply()), runtime) as h:
         h.host.tools = runtime.definitions()

@@ -1,11 +1,12 @@
 import re
 from urllib.parse import urlsplit, urlunsplit
 
+_BEARER = re.compile(r"(?i)\bbearer\s+[^\s,;\"']+")
 _SENSITIVE_ASSIGNMENT = re.compile(
-    r"(?i)\b(api[_-]?key|token|password|authorization|secret)\b"
-    r"(\s*[:=]\s*)([^\s,;]+)"
+    r"(?i)\b((?:[\w-]{1,64}[_-])?(?:api[_-]?key|token|password|authorization|secret|credential))\b"
+    r"""(['"]?\s*[:=]\s*)(?:(?:bearer|basic|digest|token)\s+)?"""
+    r"""(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;"']+)"""
 )
-_BEARER = re.compile(r"(?i)\bbearer\s+[^\s,;]+")
 _URL = re.compile(r"https?://[^\s]+")
 _SENSITIVE_KEY = re.compile(
     r"(?i)(api[_-]?key|token(?!s(?:$|[_-]))|password|authorization|secret|credential)"
@@ -15,8 +16,8 @@ _SENSITIVE_KEY = re.compile(
 def redact_text(value: str) -> str:
     """Remove common credential shapes before text crosses a trust boundary."""
 
-    redacted = _SENSITIVE_ASSIGNMENT.sub(r"\1\2***", value)
-    redacted = _BEARER.sub("Bearer ***", redacted)
+    redacted = _BEARER.sub("Bearer ***", value)
+    redacted = _SENSITIVE_ASSIGNMENT.sub(r"\1\2***", redacted)
     return _URL.sub(lambda match: public_url(match.group(0)), redacted)
 
 

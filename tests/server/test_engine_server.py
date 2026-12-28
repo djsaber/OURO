@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 import sqlite3
 from contextlib import asynccontextmanager, closing
@@ -10,12 +11,19 @@ import pytest
 
 from ouro.bootstrap import build_engine
 from ouro.cli.main import main
-from ouro.kernel.errors import ConflictError
+from ouro.kernel.errors import ConfigError, ConflictError
 from ouro.kernel.message import MessageRecord
 from ouro.kernel.ports.provider import StreamChunk
 from ouro.kernel.run import RunRecord
 from ouro.server.client import EngineClient
-from ouro.server.discovery import Endpoint, _probe, discover, publish
+from ouro.server.discovery import (
+    ENGINE_PROTOCOL,
+    Endpoint,
+    _probe,
+    discover,
+    publish,
+    write_startup_error,
+)
 from ouro.server.http import EngineServer
 
 
@@ -90,11 +98,12 @@ async def test_conversation_page_matches_message_and_run_responses(tmp_path):
 
 
 async def test_second_window_attaches_to_live_buffer_and_approves(tmp_path):
+    from ouro.config.permissions import PermissionConfigManager
+
+    PermissionConfigManager(tmp_path).set_tool_policy("goal:GetGoal", "ask")
     provider = PausedProvider()
     async with windows(tmp_path, provider) as (engine, server, a, b):
-        sid = (await a.request("POST", "/v1/sessions", approval_mode="approval"))["meta"][
-            "session_id"
-        ]
+        sid = (await a.request("POST", "/v1/sessions", approval_mode="ask"))["meta"]["session_id"]
         url = "/v1/sessions/" + sid
         async with a.stream(sid) as first:
             assert (await anext(first))["kind"] == "snapshot"
@@ -194,6 +203,118 @@ async def test_discovery_accepts_only_the_authenticated_loopback_endpoint(tmp_pa
         assert await _probe(tmp_path) == endpoint
 
 
+async def test_discovery_rejects_incompatible_running_engine_immediately(tmp_path):
+    async def legacy_health(reader, writer):
+        await reader.readuntil(b"\r\n\r\n")
+        body = b'{"ok":true}'
+        writer.write(
+            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+            + f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode()
+            + body
+        )
+        await writer.drain()
+        writer.close()
+        await writer.wait_closed()
+
+    async with await asyncio.start_server(legacy_health, "127.0.0.1", 0) as legacy:
+        port = legacy.sockets[0].getsockname()[1]
+        publish(tmp_path / "engine.json", Endpoint(424242, "127.0.0.1", port, "legacy-token", ""))
+        with pytest.raises(ConfigError, match="incompatible local OURO engine.*424242"):
+            await asyncio.wait_for(discover(tmp_path), timeout=2)
+
+
+async def test_invalid_session_workspace_does_not_default_to_engine_directory(tmp_path):
+    async with windows(tmp_path, PausedProvider()) as (_, _, client, _):
+        url = "/v1/sessions"
+        saved = await client.request("POST", url, workspace=str(tmp_path))
+        target = url + "/" + saved["meta"]["session_id"]
+        for value in ("", "  "):
+            with pytest.raises(ValueError, match="workspace"):
+                await client.request("POST", url, workspace=value, approval_mode="review")
+            with pytest.raises(ValueError, match="workspace"):
+                await client.request("PATCH", target + "/meta", workspace=value)
+        assert (await client.request("GET", target))["meta"]["workspace"] == str(tmp_path)
+
+
+async def test_startup_validation_error_hides_inputs(tmp_path):
+    from ouro.server.__main__ import serve
+    from ouro.server.discovery import _consume_startup_error
+
+    (tmp_path / "config").mkdir(exist_ok=True)
+    (tmp_path / "config" / "config.json").write_text(
+        json.dumps(
+            {
+                "permissions": {
+                    "token": "EXAMPLE_NOT_SECRET",
+                    "reviewer_id": {"api_key": "EXAMPLE_NOT_SECRET"},
+                }
+            }
+        )
+    )
+    with pytest.raises(ConfigError):
+        await serve(tmp_path, idle_timeout=1)
+    assert "EXAMPLE_NOT_SECRET" not in (tmp_path / "engine.error").read_text("utf8")
+    error = _consume_startup_error(tmp_path)
+    assert isinstance(error, ConfigError)
+    assert "permissions" in str(error)
+    assert "EXAMPLE_NOT_SECRET" not in str(error)
+
+
+async def test_discovery_ignores_stale_startup_error(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    write_startup_error(tmp_path, ConfigError("old password=hidden"))
+    path = tmp_path / "engine.error"
+    assert "hidden" not in path.read_text("utf8")
+
+    def launch(*args, **kwargs):
+        assert not path.exists()
+        child = Mock()
+        child.poll.return_value = 1
+        return child
+
+    monkeypatch.setattr("ouro.server.discovery.subprocess.Popen", launch)
+    with pytest.raises(RuntimeError, match="^local engine exited during startup$"):
+        await discover(tmp_path)
+
+
+def test_cli_preserves_engine_startup_config_error(tmp_path, capsys):
+    (tmp_path / "config").mkdir(exist_ok=True)
+    (tmp_path / "config" / "mcp.json").write_text(
+        json.dumps(
+            {
+                "mcp": {
+                    "servers": {
+                        "old": {"name": "Old", "command": "fake", "permission_mode": "deny"}
+                    }
+                }
+            }
+        )
+    )
+    assert main(["run", "--home", str(tmp_path), "--json", "hello"]) == 2
+    result = json.loads(capsys.readouterr().out)
+    assert result["error_type"] == "ConfigError"
+    assert "permission_mode" in result["error"]
+    assert not (tmp_path / "engine.error").exists()
+
+
+async def test_discovery_surfaces_child_engine_startup_error(tmp_path):
+    database = tmp_path / "ouro.db"
+    with closing(sqlite3.connect(database)) as connection, connection:
+        connection.execute("CREATE TABLE legacy (id INTEGER)")
+        connection.execute("PRAGMA application_id=1330991695")
+        connection.execute("PRAGMA user_version=10")
+    before = database.read_bytes()
+    with pytest.raises(
+        RuntimeError,
+        match=r"local engine exited during startup: unrecognized ouro\.db format "
+        r"\(schema version 10, expected 11",
+    ):
+        await discover(tmp_path, idle_timeout=1)
+    assert database.read_bytes() == before
+    assert not (tmp_path / "engine.error").exists()
+
+
 async def test_auto_start_single_owner_authentication_and_idle_exit(tmp_path):
     (tmp_path / "engine.json").write_text('{"stale":true}')
     a, b = await asyncio.gather(*(discover(tmp_path, idle_timeout=1) for _ in range(2)))
@@ -267,7 +388,10 @@ async def test_lost_response_header_reopens_reads_without_replaying_writes(tmp_p
                 with pytest.raises(ConnectionError):
                     await client.request("POST", "/v1/sessions")
                 assert client.endpoint == expired
-                assert await client.request("GET", "/health") == {"ok": True}
+                assert await client.request("GET", "/health") == {
+                    "ok": True,
+                    "protocol": ENGINE_PROTOCOL,
+                }
                 assert client.endpoint == live.endpoint
         assert requests == [b"POST", b"GET"]
 
@@ -399,6 +523,29 @@ async def test_task_editor_reads_shared_schedule_and_rejects_stale_writes(tmp_pa
         assert (await a.request("GET", url)) == paused
         await b.request("DELETE", url, revision=paused["revision"])
         assert await a.request("GET", "/v1/tasks") == []
+
+
+@pytest.mark.parametrize("workspace", ["", "   ", None, 42, "bad\x00path"])
+async def test_task_invalid_workspace_rejected_before_create_or_update(tmp_path, workspace):
+    schedule = {"frequency": "daily", "starts_at": "2099-01-01T00:00:00+00:00"}
+    target = {"model": "default", "workspace": workspace, "prompt": "Read this"}
+    async with windows(tmp_path, PausedProvider()) as (_, _, client, _):
+        with pytest.raises(ValueError, match="workspace"):
+            await client.request("POST", "/v1/tasks", target=target, schedule=schedule)
+        assert await client.request("GET", "/v1/tasks") == []
+        saved = await client.request(
+            "POST", "/v1/tasks", target=target | {"workspace": "."}, schedule=schedule
+        )
+        assert saved["target"]["workspace"] == str(Path.cwd().resolve())
+        url = "/v1/tasks/" + saved["task_id"]
+        with pytest.raises(ValueError, match="workspace"):
+            await client.request(
+                "PATCH",
+                url,
+                revision=saved["revision"],
+                configuration={"target": target, "schedule": schedule},
+            )
+        assert await client.request("GET", url) == saved
 
 
 async def test_mcp_status_and_edits_are_shared_across_windows(tmp_path):

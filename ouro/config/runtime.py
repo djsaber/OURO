@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from threading import Lock
 
-from pydantic import Field, field_validator
+from pydantic import ConfigDict, Field, field_validator
 
 from ouro.config.compaction import CompactionConfig
 from ouro.config.file import JsonConfigFile
@@ -18,6 +18,8 @@ from ouro.serialization import OuroModel
 
 
 class RuntimeSettings(OuroModel):
+    model_config = ConfigDict(hide_input_in_errors=True)
+
     permissions: PermissionConfig = Field(default_factory=PermissionConfig)
     tool_execution: ToolExecutionConfig = Field(default_factory=ToolExecutionConfig)
     queued_inputs: QueuedInputConfig = Field(default_factory=QueuedInputConfig)

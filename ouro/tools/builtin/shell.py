@@ -175,7 +175,6 @@ def builtin_command_tool(shell: CommandShell) -> Tool:
                 stderr_truncated="boolean",
                 timed_out="boolean",
             ),
-            permission_mode="approval",
             effect="state_changing",
         ),
         handler=execute,

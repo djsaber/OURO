@@ -47,9 +47,7 @@ async def test_control_pending_write(tmp_path, capsys, action):
     arguments = {"path": str(target), "content": "approved"}
     script = Script([call("Write", arguments), StreamChunk("done")], reply("Done."))
     async with host(tmp_path, script) as engine:
-        sid = await session(
-            engine, "Write the file.", approval_mode="approval", workspace=str(tmp_path)
-        )
+        sid = await session(engine, "Write the file.", approval_mode="ask", workspace=str(tmp_path))
         rid = await wait_for_approval(engine, sid)
         code = await control_run(
             "approve" if action == "modify" else action,
@@ -108,7 +106,7 @@ async def test_approve_while_mcp_reconnects_in_background(tmp_path, monkeypatch)
     )
     async with host(tmp_path, script) as engine:
         await wait_for_mcp_connected(engine, config.server_id)
-        sid = await session(engine, "Use Echo.", approval_mode="approval")
+        sid = await session(engine, "Use Echo.", approval_mode="ask")
         rid = await wait_for_approval(engine, sid)
 
     # Keep the tool unavailable until approval completes, even on a fast restart.

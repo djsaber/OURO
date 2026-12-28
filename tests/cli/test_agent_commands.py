@@ -318,3 +318,99 @@ def test_agent_runtime_config_cli_is_typed(tmp_path, capsys) -> None:
     assert policy["allow_write"] is False
     assert policy["allow_mcp"] is False
     assert updated["change"]["effective_from"] == "next_request"
+
+
+def test_agent_definition_cli_approval_and_unattended_flags_and_handle_display(
+    tmp_path, capsys
+) -> None:
+    home = str(tmp_path)
+
+    code, created = _json_command(
+        [
+            "agent",
+            "definition",
+            "create",
+            "--name",
+            "Pinned Worker",
+            "--description",
+            "Fixed policy worker.",
+            "--system-prompt",
+            "Work carefully.",
+            "--approval-mode",
+            "review",
+            "--no-unattended",
+            "--home",
+            home,
+            "--json",
+        ],
+        capsys,
+    )
+    assert code == 0
+    worker_id = created["catalog"]["definitions"][1]["agent_id"]
+
+    code, shown = _json_command(
+        ["agent", "definition", "show", worker_id, "--home", home, "--json"],
+        capsys,
+    )
+    assert code == 0
+    assert shown["definition"]["approval_mode"] == "review"
+    assert shown["definition"]["unattended"] is False
+
+    # Spawn via CLI and verify handle exposes the child's resolved approval_mode and unattended.
+    code, parent = _json_command(
+        ["run", "--json", "--approval-mode", "ask", "--unattended", "--home", home, "Parent."],
+        capsys,
+    )
+    assert code == 0
+    code, spawned = _json_command(
+        [
+            "agent",
+            "spawn",
+            str(parent["session_id"]),
+            str(parent["run_id"]),
+            worker_id,
+            "Run pinned worker.",
+            "--description",
+            "Pinned CLI child",
+            "--request-id",
+            "cli/pinned-1",
+            "--home",
+            home,
+            "--json",
+        ],
+        capsys,
+    )
+    assert code == 0
+    assert spawned["agent"]["approval_mode"] == "review"
+    assert spawned["agent"]["unattended"] is False
+
+    # Update back to inherit both approval_mode and unattended.
+    code, updated = _json_command(
+        [
+            "agent",
+            "definition",
+            "update",
+            worker_id,
+            "--name",
+            "Pinned Worker",
+            "--description",
+            "Inherited now.",
+            "--system-prompt",
+            "Work carefully.",
+            "--approval-mode",
+            "inherit",
+            "--inherit-unattended",
+            "--home",
+            home,
+            "--json",
+        ],
+        capsys,
+    )
+    assert code == 0
+    code, shown_after = _json_command(
+        ["agent", "definition", "show", worker_id, "--home", home, "--json"],
+        capsys,
+    )
+    assert code == 0
+    assert shown_after["definition"]["approval_mode"] is None
+    assert shown_after["definition"]["unattended"] is None

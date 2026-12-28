@@ -1,9 +1,11 @@
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal, Protocol
 
+from ..permissions import AuthorizationRequirement
 from ..session import SessionSnapshot
-from ..tool import ToolCallRecord, ToolDefinition, ToolOutcomeRecord
+from ..tool import FileScope, ToolCallRecord, ToolDefinition, ToolOutcomeRecord
 from ..values import JsonObject
 
 
@@ -35,10 +37,17 @@ class ToolWait:
     unattended_reply: str | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class ResolvedToolCall:
+    requirement: AuthorizationRequirement
+    file_scope: FileScope | None
+    invoke: Callable[[ToolCallRecord, JsonObject | None], Awaitable[ToolOutcomeRecord | ToolWait]]
+
+
 class ToolRuntimePort(Protocol):
-    def permission(
-        self, session: SessionSnapshot, call: ToolCallRecord, definition: ToolDefinition
-    ) -> Literal["auto", "approval", "deny"]: ...
-    async def invoke(
-        self, session: SessionSnapshot, call: ToolCallRecord, *, answer: JsonObject | None
-    ) -> ToolOutcomeRecord | ToolWait: ...
+    def authorize(
+        self,
+        session: SessionSnapshot,
+        call: ToolCallRecord,
+        definition: ToolDefinition,
+    ) -> ResolvedToolCall | None: ...

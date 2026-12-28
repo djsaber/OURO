@@ -33,6 +33,7 @@ from ouro.tui.workspace.session_flow import SessionFlow
 from ouro.tui.workspace.window import Window
 
 _LOG = logging.getLogger(__name__)
+_PERMISSION_COMMANDS = {"/approval"}
 
 
 @dataclass(eq=False, repr=False)
@@ -45,7 +46,7 @@ class Commands:
     models: ModelControls
 
     def on_composer_command_submitted(self, message: Composer.CommandSubmitted) -> None:
-        if self.side_command_interrupted(message.command_text, message.session_id):
+        if self.command_interrupted(message.command_text, message.session_id):
             return
         if self.win.state.session.read_only:
             self.win.app.notify(
@@ -103,13 +104,19 @@ class Commands:
             group="composer-command",
         )
 
-    def side_command_interrupted(self, value: str, source_id: str | None) -> bool:
+    def command_interrupted(self, value: str, source_id: str | None) -> bool:
         if (
             source_id == self.win.client.selection.session_id
             and not self.win.state.session.read_only
         ):
             return False
         command, _ = resolve_command(value)
+        if command is not None and command.name in _PERMISSION_COMMANDS:
+            self.win.app.notify(
+                "Conversation changed. Permission settings were not changed.",
+                severity="warning",
+            )
+            return True
         if command is None or command.name != "/btw":
             return False
         if source_id is not None:
@@ -125,7 +132,7 @@ class Commands:
     ) -> None:
         with self.win.app.query_one(ActivityIndicator).pending_operation():
             async with self.win.state.interaction.submission_lock:
-                if self.side_command_interrupted(value, source_id):
+                if self.command_interrupted(value, source_id):
                     return
                 if history != self.win.visible_history():
                     command, _ = resolve_command(value)
@@ -205,9 +212,9 @@ class Commands:
                 await self.models.select_model(argument)
         elif command.name == "/approval":
             if argument:
-                await self.models.set_approval_mode(argument.casefold())
+                await self.models.apply_approval_command(argument)
             else:
-                self.models.action_approval_settings()
+                self.open_approval_command()
         elif command.name == "/thinking":
             if argument:
                 await self.models.set_reasoning(argument.casefold())
@@ -256,6 +263,59 @@ class Commands:
             self.action_abort()
         elif command.name == "/help":
             self.actions.request_menu_navigation("help")
+
+    def open_approval_command(self) -> None:
+        if self.win.state.session.read_only or self.win.state.interaction.pending is not None:
+            return
+        composer = self.win.app.query_one(Composer)
+        if composer.disabled:
+            return
+        context = composer.command_context()
+        draft = context[1] if context is not None else composer.input_text
+        self.completion.dismissed = None
+        self.inputs.edit_command("/approval ", draft=draft)
+        self.completion.show_command_arguments("/approval ")
+
+    def on_composer_command_toggled(self) -> None:
+        if self.win.state.session.read_only or self.win.state.interaction.pending is not None:
+            return
+        popup = self.win.app.query_one(CommandPopup)
+        if (
+            not popup.display
+            or popup.argument_command is None
+            or popup.argument_command.name != "/approval"
+        ):
+            return
+        source_id = self.win.client.selection.session_id
+        self.win.start(
+            partial(self._toggle_approval_presence, source_id),
+            group="composer-command",
+        )
+
+    async def _toggle_approval_presence(self, source_id: str | None) -> None:
+        with self.win.app.query_one(ActivityIndicator).pending_operation():
+            async with self.win.state.interaction.submission_lock:
+                if self.command_interrupted("/approval", source_id):
+                    return
+                if not await self.models.set_unattended("", notify=self.win.has_active_run()):
+                    return
+                if not self.win.surface_available():
+                    return
+                self.win.apply_approval_status(
+                    self.win.state.status.approval_mode,
+                    unattended=self.win.state.status.unattended,
+                )
+                popup = self.win.app.query_one(CommandPopup)
+                composer = self.win.app.query_one(Composer)
+                context = composer.command_context()
+                if (
+                    popup.display
+                    and popup.argument_command is not None
+                    and popup.argument_command.name == "/approval"
+                    and context is not None
+                    and " " in context[0]
+                ):
+                    self.completion.show_command_arguments(context[0])
 
     async def select_workspace(self, value: str) -> None:
         status = self.win.state.status

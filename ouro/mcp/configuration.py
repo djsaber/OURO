@@ -4,14 +4,14 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from pydantic import ConfigDict, ValidationError
+from pydantic import ConfigDict, ValidationError, model_validator
 
 from ouro.config.file import JsonConfigFile, atomic_config_update
 from ouro.config.views import MCPServerConfigView
 from ouro.kernel.errors import ConfigError
-from ouro.kernel.permissions import PermissionMode
+from ouro.kernel.permissions import ToolPolicyOverride
 from ouro.kernel.redaction import public_url
-from ouro.kernel.tool import ToolEffect
+from ouro.kernel.tool import ExternalToolEffect
 from ouro.kernel.values import new_id
 from ouro.mcp.models import MCPServerConfig, MCPTransport
 from ouro.serialization import OuroModel
@@ -44,8 +44,24 @@ class MCPServerConfigUpdate(OuroModel):
     reconnect_backoff_seconds: float | None = None
     timeout_seconds: float | None = None
     health_check_interval_seconds: float | None = None
-    permission_mode: PermissionMode | None = None
-    tool_effect_overrides: dict[str, ToolEffect] | None = None
+    policy: ToolPolicyOverride | None = None
+    tool_policy_overrides: dict[str, ToolPolicyOverride] | None = None
+    tool_policy_changes: dict[str, ToolPolicyOverride | None] | None = None
+    trust_annotations: bool | None = None
+    tool_effect_overrides: dict[str, ExternalToolEffect] | None = None
+
+    @model_validator(mode="after")
+    def _validate_policy_patch(self) -> MCPServerConfigUpdate:
+        if (
+            "tool_policy_overrides" in self.model_fields_set
+            and "tool_policy_changes" in self.model_fields_set
+        ):
+            raise ValueError("tool_policy_overrides and tool_policy_changes cannot be combined")
+        if self.tool_policy_changes is not None and any(
+            not name.strip() for name in self.tool_policy_changes
+        ):
+            raise ValueError("tool policy override names must not be blank")
+        return self
 
 
 class MCPConfigStore:
@@ -171,11 +187,21 @@ class MCPConfigStore:
             mode="python",
             include=update.model_fields_set,
         )
+        tool_policy_changes = changes.pop("tool_policy_changes", None)
         current_transport = payload["transport"]
         target_transport = changes.get("transport", payload["transport"])
         if (current_transport == "stdio") != (target_transport == "stdio"):
             self._reset_transport_fields(payload, target_transport)
         payload.update(changes)
+        if tool_policy_changes is not None:
+            merged = dict(payload.get("tool_policy_overrides") or {})
+            for tool_name, override in tool_policy_changes.items():
+                cleaned = tool_name.strip()
+                if override is None:
+                    merged.pop(cleaned, None)
+                else:
+                    merged[cleaned] = override
+            payload["tool_policy_overrides"] = merged
 
         try:
             config = MCPServerConfig.model_validate(payload)

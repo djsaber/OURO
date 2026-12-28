@@ -14,7 +14,7 @@ Suppose the repair could preserve compatibility with an old reader or support lo
 
 OURO keeps questions about intent separate from approval of a proposed action. A user can approve routine operations automatically and still decide which readers the project needs to support. That choice can change the entire approach.
 
-When the user chooses unattended work, OURO tells the agent that the user is away if it asks a general question. The agent can use existing evidence, finish independent checks and explain any unresolved choice. Some decisions have an explicit unattended policy. Others may require a person. Switching modes leaves earlier questions pending so a change of preference cannot answer a question the user has yet to see.
+When the user chooses unattended work, OURO tells the agent that the user is away if it asks a general question. The agent can use existing evidence, finish independent checks and explain any unresolved choice. Some decisions have an explicit unattended policy, while new requests for tool execution approval are automatically declined so unattended mode never widens permissions (see [tool approval and unattended control](tool-approval.md)). Switching modes leaves earlier questions and approvals pending so a change of preference cannot answer a question the user has yet to see.
 
 ## Make room for a plan
 

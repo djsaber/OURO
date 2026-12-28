@@ -199,7 +199,7 @@ class SessionLedger:
                     model_route=original.model_route,
                     reasoning=original.reasoning,
                     approval_mode=original.approval_mode,
-                    interaction_mode=original.interaction_mode,
+                    unattended=original.unattended,
                 )
                 ui = replace(
                     ui,
@@ -224,7 +224,7 @@ class SessionLedger:
             db.execute(
                 "INSERT INTO sessions (session_id,kind,root_session_id,parent_session_id,"
                 "delegation_id,"
-                "workspace,model_route,reasoning_json,approval_mode,interaction_mode,"
+                "workspace,model_route,reasoning_json,approval_mode,unattended,"
                 "title,title_source,"
                 "pinned,archived,tags_json,created_at,updated_at,last_activity_at,namespace)"
                 " VALUES "
@@ -239,7 +239,7 @@ class SessionLedger:
                     meta.model_route,
                     encode(meta.reasoning),
                     meta.approval_mode,
-                    meta.interaction_mode,
+                    meta.unattended,
                     ui.title,
                     ui.title_source,
                     ui.pinned,
@@ -278,6 +278,14 @@ class SessionLedger:
     ) -> SessionSnapshot:
         if meta and meta.keys() - SessionMetaPatch.__annotations__.keys():
             raise ValueError("unsupported session metadata field")
+        if meta and "unattended" in meta and type(meta["unattended"]) is not bool:
+            raise ValueError("unattended must be a boolean")
+        if (
+            meta
+            and "approval_mode" in meta
+            and meta["approval_mode"] not in {"ask", "review", "full_auto"}
+        ):
+            raise ValueError("invalid approval_mode")
         if ui and ui.keys() - SessionUiMetaPatch.__annotations__.keys():
             raise ValueError("unsupported UI metadata field")
         values = dict(meta or {}) | dict(ui or {})
@@ -287,6 +295,13 @@ class SessionLedger:
             if name in values:
                 values[name + "_json"] = encode(values.pop(name))
         with self.db.transaction(write=True) as db:
+            if meta and ("approval_mode" in meta or "unattended" in meta):
+                current = records.session_row(db, session_id)
+                if current["kind"] == "subagent":
+                    raise ConflictError(
+                        "subagent approval_mode and unattended are fixed at creation and "
+                        "cannot be changed"
+                    )
             if values:
                 values["updated_at"] = stamp(now())
                 assignments = ",".join(f"{key}=?" for key in values)

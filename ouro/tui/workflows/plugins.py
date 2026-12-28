@@ -1,14 +1,18 @@
+import asyncio
 from contextlib import nullcontext
 from functools import partial
 
 from ouro.config.plugin_settings import InstalledPlugin
+from ouro.kernel.permissions import ToolPolicyOverride
 from ouro.tui.runtime.models import TuiPluginInstallConfiguration
+from ouro.tui.terminal.presentation import PERMISSION_LABELS
 from ouro.tui.terminal.theme import DEFAULT_TUI_THEME, TuiTheme
 from ouro.tui.ui.editors import ConfirmationScreen
 from ouro.tui.ui.form import FieldSpec, FormScreen, SaveAction
 from ouro.tui.ui.menu import ChoiceScreen, open_navigation_menu
 from ouro.tui.ui.menu_parts import Choice
 from ouro.tui.workflows.context import WorkflowContext
+from ouro.tui.workflows.settings_forms import TOOL_PERMISSION_CHOICES, tool_permission_choices
 
 
 class PluginInstallScreen(FormScreen[TuiPluginInstallConfiguration]):
@@ -69,6 +73,7 @@ _CONTRIBUTION_LABELS = {
     "prompt_policies": "prompt",
     "turn_policies": "turn",
     "tool_policies": "tool policy",
+    "approval_reviewers": "approval reviewer",
     "session_controllers": "host",
 }
 
@@ -114,13 +119,43 @@ class PluginWorkflows:
 
     async def manage_plugin(self, plugin_id: str, menu: ChoiceScreen) -> None:
         try:
-            plugin = await self._ui.client.sessions.plugin(plugin_id)
+            plugin, permissions = await asyncio.gather(
+                self._ui.client.sessions.plugin(plugin_id),
+                self._ui.client.config.permission_configuration(),
+            )
         except Exception as exc:  # noqa: BLE001
             self._ui.notify_error(exc, title="Could not load plugins")
             return
+        current_plugin = plugin
 
         async def select_action(selected: str) -> tuple[Choice, ...] | None:
             revision = menu.page_revision
+            if selected == "tool_policy":
+                theme = self._ui.theme()
+                try:
+                    current_permissions = await self._ui.client.config.permission_configuration()
+                except Exception as exc:
+                    self._ui.notify_error(exc, title="Could not load plugin tool policy")
+                    return None
+                if not menu.is_attached or menu.page_revision != revision:
+                    return None
+                current_policy = current_permissions.plugins.get(plugin_id) or "default"
+
+                async def save_policy(value: str) -> bool:
+                    with self._ui.reporting("Could not change plugin tool policy"):
+                        await self._ui.client.config.set_plugin_permission(
+                            plugin_id, TOOL_PERMISSION_CHOICES[value]
+                        )
+                        return True
+                    return False
+
+                menu.push_picker(
+                    f"TOOL POLICY{theme.inline_separator}{current_plugin.display_name}",
+                    tool_permission_choices(),
+                    current=current_policy,
+                    save=save_policy,
+                )
+                return None
             with self._ui.loading(selected) if selected in {"enable", "disable"} else nullcontext():
                 if selected in {"enable", "disable"}:
                     await self._set_plugin_enabled(plugin_id, enabled=selected == "enable")
@@ -139,17 +174,30 @@ class PluginWorkflows:
                 elif selected == "remove":
                     await self._remove_plugin(plugin_id, menu=menu)
                     return None
-                refreshed = await self._ui.client.sessions.plugin(plugin_id)
-                if menu.is_attached and menu.page_revision == revision:
-                    menu.update_description(_plugin_description(refreshed))
-                return _plugin_action_choices(refreshed, theme=self._ui.theme())
+                choices = await refresh_plugin_actions()
+                if choices is not None and menu.is_attached and menu.page_revision == revision:
+                    menu.update_description(
+                        _plugin_description(current_plugin, theme=self._ui.theme())
+                    )
+                return choices
 
-        choices = _plugin_action_choices(plugin, theme=self._ui.theme())
+        choices = _plugin_action_choices(
+            plugin, tool_policy=permissions.plugins.get(plugin_id), theme=self._ui.theme()
+        )
 
         async def refresh_plugin_actions() -> tuple[Choice, ...] | None:
+            nonlocal current_plugin
             with self._ui.reporting("Could not load plugins"):
-                refreshed = await self._ui.client.sessions.plugin(plugin_id)
-                return _plugin_action_choices(refreshed, theme=self._ui.theme())
+                refreshed, refreshed_permissions = await asyncio.gather(
+                    self._ui.client.sessions.plugin(plugin_id),
+                    self._ui.client.config.permission_configuration(),
+                )
+                current_plugin = refreshed
+                return _plugin_action_choices(
+                    refreshed,
+                    tool_policy=refreshed_permissions.plugins.get(plugin_id),
+                    theme=self._ui.theme(),
+                )
             return None
 
         menu.push_page(
@@ -271,7 +319,10 @@ def _plugin_description(plugin: InstalledPlugin, *, theme: TuiTheme = DEFAULT_TU
 
 
 def _plugin_action_choices(
-    plugin: InstalledPlugin, *, theme: TuiTheme = DEFAULT_TUI_THEME
+    plugin: InstalledPlugin,
+    *,
+    tool_policy: ToolPolicyOverride | None = None,
+    theme: TuiTheme = DEFAULT_TUI_THEME,
 ) -> tuple[Choice, ...]:
     actions: list[Choice] = []
     if not plugin.builtin:
@@ -294,6 +345,15 @@ def _plugin_action_choices(
             ),
         )
     )
+    if not plugin.builtin or bool(plugin.contributions.get("tools")) or tool_policy is not None:
+        actions.append(
+            Choice(
+                "tool_policy",
+                "Tool policy",
+                trailing=PERMISSION_LABELS[tool_policy or "default"],
+                group="ACTIONS",
+            )
+        )
     if not plugin.builtin:
         actions.append(
             Choice("remove", "Delete", group="ACTIONS", accent=theme.danger, destructive=True)

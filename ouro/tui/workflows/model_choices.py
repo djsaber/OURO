@@ -1,18 +1,21 @@
 from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, replace
+from typing import cast
 
 from ouro.config.models import AvailableModel, ModelReasoningState
 from ouro.config.reasoning import REASONING_REQUEST
+from ouro.kernel.permissions import SESSION_APPROVAL_MODES
 from ouro.kernel.reasoning import REASONING_EFFORTS, ReasoningCapability, ReasoningRequest
 from ouro.kernel.session import DEFAULT_MODEL
-from ouro.tui.runtime.models import TUI_APPROVAL_PRESETS
-from ouro.tui.runtime.state import SessionState
+from ouro.tui.runtime.models import TUI_SAFE_APPROVAL_CYCLE, SessionApprovalMode
+from ouro.tui.runtime.state import SessionState, StatusState
 from ouro.tui.runtime.status import model_display_label
 from ouro.tui.terminal.presentation import (
     APPROVAL_DESCRIPTIONS,
+    APPROVAL_MODE_LABELS,
     MODEL_THINKING_LABEL,
     THINKING_LABELS,
-    TOOL_APPROVAL_LABEL,
+    approval_effect_summary,
 )
 from ouro.tui.terminal.theme import DEFAULT_TUI_THEME, TuiTheme
 from ouro.tui.ui.menu import ChoiceScreen
@@ -63,7 +66,7 @@ def approval_choices(
     return tuple(
         Choice(
             mode,
-            mode,
+            APPROVAL_MODE_LABELS.get(mode, mode),
             marker=theme.selected_choice_marker if mode == selected else "",
             trailing=APPROVAL_DESCRIPTIONS[mode],
         )
@@ -234,6 +237,7 @@ _RUNTIME_MODEL = "__ouro_runtime_model__"
 class ModelControls:
     nav: WorkflowContext
     session: SessionState
+    status: StatusState
     active_run: Callable[[], bool]
     remember_configuration: Callable[[], None]
 
@@ -250,53 +254,107 @@ class ModelControls:
                 f"The next model request will use {status_model_label(model)}.", markup=False
             )
 
-    def action_approval_settings(self) -> None:
-        if self.session.read_only:
-            return
-        self.nav.start(self.choose_approval_mode, exclusive=True, group="navigation")
-
     async def action_cycle_approval(self) -> None:
         if self.session.read_only:
             return
+        revision = self.session.revision
         try:
-            current = await self.nav.client.session_approval_preset()
+            current = await self.nav.client.session_approval_mode()
         except Exception as exc:  # noqa: BLE001 - application errors are user-visible.
             self.nav.notify_error(exc, title="Could not load approval settings")
             return
-        await self.set_approval_mode(_next_cycle_value(TUI_APPROVAL_PRESETS, current))
+        if revision == self.session.revision:
+            await self.set_approval_mode(_next_cycle_value(TUI_SAFE_APPROVAL_CYCLE, current))
 
-    async def choose_approval_mode(self) -> None:
-        try:
-            with self.nav.loading(None):
-                current = await self.nav.client.session_approval_preset()
-        except Exception as exc:  # noqa: BLE001 - application errors are user-visible.
-            self.nav.notify_error(exc, title="Could not load approval settings")
-            return
-        choices = approval_choices(TUI_APPROVAL_PRESETS, selected=current, theme=self.nav.theme())
-        selected = await self.nav.choose(
-            ChoiceScreen(
-                title=TOOL_APPROVAL_LABEL.upper(),
-                placeholder=None,
-                choices=choices,
-                initial_value=current,
+    async def apply_approval_command(self, argument: str) -> bool:
+        parts = argument.strip().casefold().split()
+        if not parts:
+            return False
+        head, rest = parts[0], parts[1:]
+        if not rest and "/" in head:
+            mode_part, suffix = head.split("/", 1)
+            mode_value = "full_auto" if mode_part == "auto" else mode_part
+            if mode_value in SESSION_APPROVAL_MODES and suffix == "away":
+                return await self.set_approval_mode(mode_value, unattended=True)
+        mode_value = "full_auto" if head == "auto" else head
+        if mode_value in SESSION_APPROVAL_MODES and not rest:
+            return await self.set_approval_mode(mode_value)
+        if head in {"away", "unattended"}:
+            if not rest:
+                return await self.set_unattended("")
+            if len(rest) == 1 and rest[0] in {"on", "off"}:
+                return await self.set_unattended(rest[0])
+            self.nav.notify_error(
+                "Use /approval away, /approval away on, or /approval away off.",
+                severity="warning",
             )
+            return False
+        self.nav.notify_error(
+            "Use /approval ask, review, auto, or away [on|off].",
+            severity="warning",
         )
-        if selected is not None:
-            with self.nav.loading(None):
-                await self.set_approval_mode(selected)
+        return False
 
-    async def set_approval_mode(self, value: str) -> None:
-        if value not in TUI_APPROVAL_PRESETS:
-            return
-        applies_to_next_approval = self.active_run()
+    async def set_approval_mode(
+        self,
+        value: str,
+        *,
+        unattended: bool | None = None,
+        notify: bool = True,
+    ) -> bool:
+        if value not in SESSION_APPROVAL_MODES:
+            self.nav.notify_error(
+                "Use /approval ask, review, auto, or away [on|off].",
+                severity="warning",
+            )
+            return False
         try:
-            mode = await self.nav.client.set_session_approval_preset(value)
+            mode = await self.nav.client.set_session_approval_mode(
+                cast(SessionApprovalMode, value), unattended=unattended
+            )
         except Exception as exc:  # noqa: BLE001 - application validation is user-visible.
             self.nav.notify_error(exc, title="Could not change approval settings")
-            return
+            return False
+        self.status.approval_mode = mode
+        if unattended is not None:
+            self.status.unattended = unattended
         self.remember_configuration()
-        if applies_to_next_approval:
-            self.nav.notify(f"The next approval decision will use {mode} mode.", markup=False)
+        if notify:
+            summary = approval_effect_summary(mode, unattended=self.status.unattended)
+            if self.active_run() or unattended is not None:
+                summary = f"{summary} Existing requests stay pending."
+            self.nav.notify(summary, markup=False)
+        return True
+
+    async def set_unattended(self, value: str = "", *, notify: bool = True) -> bool:
+        normalized = value.strip().casefold()
+        if normalized not in {"", "on", "off"}:
+            self.nav.notify_error(
+                "Use /approval away, /approval away on, or /approval away off.",
+                severity="warning",
+            )
+            return False
+        revision = self.session.revision
+        try:
+            enabled = (
+                not await self.nav.client.session_unattended()
+                if normalized == ""
+                else normalized == "on"
+            )
+            if revision != self.session.revision:
+                return False
+            await self.nav.client.set_session_unattended(enabled)
+        except Exception as exc:  # noqa: BLE001
+            self.nav.notify_error(exc, title="Could not change unattended settings")
+            return False
+        self.status.unattended = enabled
+        self.remember_configuration()
+        if notify:
+            summary = approval_effect_summary(self.status.approval_mode, unattended=enabled)
+            if self.active_run():
+                summary = f"{summary} Existing requests stay pending."
+            self.nav.notify(summary, markup=False)
+        return True
 
     def action_thinking_settings(self) -> None:
         if self.session.read_only:

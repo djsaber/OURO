@@ -17,6 +17,7 @@ def test_config_permissions_default_json(tmp_path, capsys) -> None:
     assert payload["status"] == "ok"
     assert payload["tools"] == {}
     assert payload["plugins"] == {}
+    assert payload["reviewer_id"] == "builtin.rules"
 
 
 def test_config_permissions_set_tool(tmp_path, capsys) -> None:
@@ -26,8 +27,8 @@ def test_config_permissions_set_tool(tmp_path, capsys) -> None:
             "permissions",
             "--tool",
             "Write",
-            "--mode",
-            "approval",
+            "--policy",
+            "ask",
             "--home",
             str(tmp_path),
             "--json",
@@ -37,11 +38,11 @@ def test_config_permissions_set_tool(tmp_path, capsys) -> None:
 
     assert code == 0
     assert payload["status"] == "ok"
-    assert payload["tools"] == {"Write": "approval"}
+    assert payload["tools"] == {"ouro.host/tools/Write": "ask"}
 
     manager = PermissionConfigManager(tmp_path)
     snapshot = manager.snapshot()
-    assert snapshot.tools == {"Write": "approval"}
+    assert snapshot.tools == {"ouro.host/tools/Write": "ask"}
 
 
 def test_config_permissions_sets_and_clears_plugin_default(tmp_path, capsys) -> None:
@@ -51,7 +52,7 @@ def test_config_permissions_sets_and_clears_plugin_default(tmp_path, capsys) -> 
             "permissions",
             "--plugin",
             "dev.ouro.deploy",
-            "--mode",
+            "--policy",
             "deny",
             "--home",
             str(tmp_path),
@@ -69,6 +70,8 @@ def test_config_permissions_sets_and_clears_plugin_default(tmp_path, capsys) -> 
             "permissions",
             "--plugin",
             "dev.ouro.deploy",
+            "--policy",
+            "clear",
             "--home",
             str(tmp_path),
             "--json",
@@ -80,12 +83,12 @@ def test_config_permissions_sets_and_clears_plugin_default(tmp_path, capsys) -> 
     assert payload["plugins"] == {}
 
 
-def test_config_permissions_rejects_mode_without_target(tmp_path, capsys) -> None:
+def test_config_permissions_rejects_policy_without_target(tmp_path, capsys) -> None:
     code = main(
         [
             "config",
             "permissions",
-            "--mode",
+            "--policy",
             "deny",
             "--home",
             str(tmp_path),
@@ -98,7 +101,7 @@ def test_config_permissions_rejects_mode_without_target(tmp_path, capsys) -> Non
     assert payload["error_type"] == "ConfigError"
 
 
-def test_config_permissions_invalid_mode(tmp_path, capsys) -> None:
+def test_config_permissions_invalid_policy(tmp_path, capsys) -> None:
     with pytest.raises(SystemExit) as exc_info:
         main(
             [
@@ -106,7 +109,7 @@ def test_config_permissions_invalid_mode(tmp_path, capsys) -> None:
                 "permissions",
                 "--tool",
                 "Write",
-                "--mode",
+                "--policy",
                 "invalid",
                 "--home",
                 str(tmp_path),
@@ -119,35 +122,37 @@ def test_config_permissions_invalid_mode(tmp_path, capsys) -> None:
 
 
 def test_config_permissions_human_readable(tmp_path, capsys) -> None:
-    main(
-        ["config", "permissions", "--tool", "Write", "--mode", "approval", "--home", str(tmp_path)]
-    )
+    main(["config", "permissions", "--tool", "Write", "--policy", "ask", "--home", str(tmp_path)])
     captured = capsys.readouterr()
 
-    assert "Write" in captured.out
-    assert "approval" in captured.out
+    assert "ouro.host/tools/Write" in captured.out
+    assert "ask" in captured.out
 
 
 def test_config_permissions_human_readable_includes_plugin_defaults(tmp_path, capsys) -> None:
-    PermissionConfigManager(tmp_path).set_plugin_mode("dev.ouro.deploy", "deny")
+    PermissionConfigManager(tmp_path).set_plugin_policy("dev.ouro.deploy", "deny")
 
     code = main(["config", "permissions", "--home", str(tmp_path)])
     captured = capsys.readouterr()
 
     assert code == 0
-    assert "Plugin tool permission defaults" in captured.out
+    assert "Plugin tool policies:" in captured.out
     assert "dev.ouro.deploy: deny" in captured.out
 
 
-def test_config_permissions_supports_hard_deny(tmp_path, capsys) -> None:
+def test_config_permissions_supports_hard_deny_and_reviewer_settings(tmp_path, capsys) -> None:
     code = main(
         [
             "config",
             "permissions",
             "--tool",
-            "Bash",
-            "--mode",
+            "ouro.host/tools/Bash",
+            "--policy",
             "deny",
+            "--reviewer",
+            "custom.reviewer",
+            "--reviewer-timeout",
+            "5",
             "--home",
             str(tmp_path),
             "--json",
@@ -156,12 +161,19 @@ def test_config_permissions_supports_hard_deny(tmp_path, capsys) -> None:
     payload = json.loads(capsys.readouterr().out)
 
     assert code == 0
-    assert payload["tools"]["Bash"] == "deny"
+    assert payload["tools"]["ouro.host/tools/Bash"] == "deny"
+    assert payload["reviewer_id"] == "custom.reviewer"
+    assert payload["reviewer_timeout_seconds"] == 5.0
 
 
 @pytest.mark.parametrize(
     "permissions",
-    ["approval", {"tools": []}, {"tools": {"Write": "sometimes"}}],
+    [
+        "approval",
+        {"tools": []},
+        {"tools": {"ouro.host/tools/Write": "sometimes"}},
+        {"tools": {"Write": "deny"}},
+    ],
 )
 def test_permission_config_rejects_invalid_persisted_shape(tmp_path, permissions) -> None:
     config_dir = tmp_path / "config"
@@ -171,5 +183,50 @@ def test_permission_config_rejects_invalid_persisted_shape(tmp_path, permissions
         encoding="utf-8",
     )
 
-    with pytest.raises(ConfigError, match="permissions config|invalid permissions config"):
+    with pytest.raises(
+        ConfigError, match="permissions config|invalid permissions config|canonical"
+    ):
         PermissionConfigManager(tmp_path).snapshot()
+
+
+def test_config_permissions_combined_update_is_atomic_on_error(tmp_path) -> None:
+    from ouro.cli.commands.config import show_permissions_config
+
+    manager = PermissionConfigManager(tmp_path)
+    before = manager.snapshot()
+
+    with pytest.raises(ConfigError):
+        show_permissions_config(
+            tool_name="Write",
+            policy="allow",
+            reviewer_timeout=-1,
+            home=tmp_path,
+        )
+
+    after = manager.snapshot()
+    assert after.tools == before.tools == {}
+    assert after.plugins == before.plugins == {}
+    assert after.reviewer_id == before.reviewer_id
+    assert after.reviewer_timeout_seconds == before.reviewer_timeout_seconds
+
+
+def test_permissions_reject_run_code_carrier_key(tmp_path, capsys) -> None:
+    with pytest.raises(ConfigError, match="tool_execution.ptc.enabled"):
+        PermissionConfigManager(tmp_path).set_tool_policy("ouro.host/tools/RunCode", "deny")
+
+    code = main(
+        [
+            "config",
+            "permissions",
+            "--tool",
+            "RunCode",
+            "--policy",
+            "deny",
+            "--home",
+            str(tmp_path),
+            "--json",
+        ]
+    )
+    payload = json.loads(capsys.readouterr().out)
+    assert code == 2
+    assert "tool_execution.ptc.enabled" in payload["error"]

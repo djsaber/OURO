@@ -1,6 +1,7 @@
 import asyncio
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 from rich.text import Text
@@ -8,6 +9,7 @@ from textual.pilot import Pilot
 from textual.widgets import Input, OptionList, Static
 
 from ouro.bootstrap import build_configuration
+from ouro.kernel.errors import ConfigError
 from ouro.mcp import MCPServerConfigUpdate
 from ouro.tools import Tool, ToolDefinition, ToolResult
 from ouro.tui.app import OuroTuiApp
@@ -482,17 +484,35 @@ def tool_sources(monkeypatch):
                 name,
                 source=source,
                 owner_id=owner,
-                permission_mode="auto" if controlled else "approval",
-                permission_control="tool" if controlled else "host",
+                identity=identity,
+                effect=effect,
             ),
             execute,
         )
-        for name, source, owner, controlled in (
-            ("BuiltinTest", "builtin", None, False),
-            ("McpTest", "mcp", None, False),
-            ("BuiltinPluginTest", "builtin_plugin", "dev.ouro.builtin", False),
-            ("UserPluginTest", "user_plugin", "dev.ouro.user", False),
-            ("ContractControlledTest", "user_plugin", "dev.ouro.user", True),
+        for name, source, owner, identity, effect in (
+            ("BuiltinTest", "builtin", None, "ouro.host/tools/BuiltinTest", "state_changing"),
+            ("McpTest", "mcp", None, "ouro.host/tools/McpTest", "unknown"),
+            (
+                "BuiltinPluginTest",
+                "builtin_plugin",
+                "dev.ouro.builtin",
+                "dev.ouro.builtin:BuiltinPluginTest",
+                "state_changing",
+            ),
+            (
+                "UserPluginTest",
+                "user_plugin",
+                "dev.ouro.user",
+                "dev.ouro.user:UserPluginTest",
+                "state_changing",
+            ),
+            (
+                "ControlPluginTest",
+                "user_plugin",
+                "dev.ouro.user",
+                "dev.ouro.user:ControlPluginTest",
+                "control",
+            ),
         )
     ]
     monkeypatch.setattr("ouro.tools.builtin.builtin_tools", lambda: tools)
@@ -502,7 +522,12 @@ def tool_sources(monkeypatch):
 async def test_tool_permissions_group_all_registered_sources(
     tmp_path: Path, window_client, tool_sources
 ) -> None:
-    build_configuration(tmp_path).execution.set_tool_permission("UnavailableTest", "deny")
+    cfg = build_configuration(tmp_path)
+    cfg.execution.set_tool_permission("ouro.host/tools/UnavailableTest", "deny")
+    saved_mcp = cfg.mcp.set_mcp_server_by_name(
+        "Docs",
+        MCPServerConfigUpdate(command="python", auto_start=False),
+    )
     app = OuroTuiApp(home=tmp_path, client=await window_client(tmp_path))
 
     async with run_ready_app(app, size=(100, 34)) as pilot:
@@ -513,20 +538,45 @@ async def test_tool_permissions_group_all_registered_sources(
         await choose_menu(pilot, "Approval", title="APPROVAL")
 
         description = visible_label(app.screen.query_one("#choice-description", Static))
-        assert "inherit" in description and "deny" in description
+        assert "policy" in description.lower() and "deny" in description
         groups = list(dict.fromkeys(choice.group for choice in current_menu(app)._choices))
-        assert groups == ["Unavailable", "Built-in", "MCP", "Plugin"]
+        assert groups == [
+            "Review",
+            "Built-in Tools",
+            "Plugin Tools",
+            "MCP Tools",
+            "Plugins",
+            "MCP Servers",
+            "Unavailable",
+        ]
         choices = {choice.value: choice for choice in current_menu(app)._choices}
+        assert choices["__ouro_reviewer_id__"].label == "Approval reviewer"
+        assert choices["__ouro_reviewer_id__"].trailing == "builtin.rules"
+        assert choices["__ouro_reviewer_timeout__"].label == "Reviewer timeout"
+        assert choices["__ouro_reviewer_timeout__"].trailing == "10 seconds"
+        assert "__ouro_plugin_policy__:agent_context" not in choices
+        assert choices["__ouro_plugin_policy__:dev.ouro.builtin"].group == "Plugins"
+        assert choices["__ouro_plugin_policy__:dev.ouro.user"].trailing == "default"
+        mcp_choice = choices[f"__ouro_mcp_policy__:{saved_mcp.server_id}"]
+        assert mcp_choice.group == "MCP Servers"
+        assert mcp_choice.label == "Docs"
+        assert mcp_choice.trailing == "default"
         assert choices["BuiltinTest"].label == "BuiltinTest"
+        assert choices["BuiltinTest"].group == "Built-in Tools"
         assert choices["McpTest"].label == "McpTest"
+        assert choices["McpTest"].group == "MCP Tools"
         assert choices["BuiltinPluginTest"].label == "dev.ouro.builtin: BuiltinPluginTest"
+        assert choices["BuiltinPluginTest"].group == "Plugin Tools"
         assert choices["UserPluginTest"].label == "dev.ouro.user: UserPluginTest"
-        assert choices["UnavailableTest"].group == "Unavailable"
-        assert choices["BuiltinTest"].trailing == "approval"
-        assert choices["ContractControlledTest"].trailing == "auto"
-        assert choices["ContractControlledTest"].disabled is True
+        assert choices["ouro.host/tools/UnavailableTest"].group == "Unavailable"
+        sep = app.tui_theme.inline_separator
+        assert choices["BuiltinTest"].trailing == f"write{sep}default"
+        assert choices["ControlPluginTest"].trailing == f"control{sep}default"
+        assert choices["McpTest"].trailing == "unavailable"
+        assert choices["McpTest"].disabled is True
+        assert choices["ControlPluginTest"].disabled is False
         assert choices["UserPluginTest"].disabled is False
-        assert choices["UnavailableTest"].trailing == "unavailable"
+        assert choices["ouro.host/tools/UnavailableTest"].trailing == f"unavailable{sep}deny"
         assert all(choice.description == "" for choice in choices.values())
         assert all(choice.group_trailing == "" for choice in choices.values())
         search = app.screen.query_one("#choice-filter", Input)
@@ -543,6 +593,371 @@ async def test_tool_permissions_group_all_registered_sources(
         search.value = "no-matching-tool"
         await pilot.pause()
         assert options.option_count == 0
+
+
+@pytest.mark.parametrize(
+    "field,value", [("mcp-tool-policies", "ask"), ("mcp-tool-effects", "read_only")]
+)
+def test_mcp_form_rejects_blank_tool_names(field, value):
+    screen = MCPConfigurationScreen()
+    screen.values.update(
+        {"mcp-name": "Docs", "mcp-target": "python", field: '{"  ":"' + value + '"}'}
+    )
+    with pytest.raises(ValueError, match="Tool names"):
+        screen.draft()
+
+
+@pytest.mark.asyncio
+async def test_offline_tool_policies_keep_their_owner_and_saved_value(tmp_path, window_client):
+    cfg = build_configuration(tmp_path)
+    cfg.execution.set_tool_permission("offline:Save", "allow")
+    cfg.execution.set_plugin_permission("offline", "deny")
+    saved = cfg.mcp.set_mcp_server_by_name(
+        "Docs",
+        MCPServerConfigUpdate(
+            command="python", enabled=False, policy="deny", tool_policy_overrides={"search": "ask"}
+        ),
+    )
+    app = OuroTuiApp(home=tmp_path, client=await window_client(tmp_path))
+    async with run_ready_app(app, size=(100, 34)) as pilot:
+        await pilot.press("ctrl+p")
+        await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
+        await choose_menu(pilot, "Tool", title="TOOL")
+        await choose_menu(pilot, "Approval", title="APPROVAL")
+        menu = current_menu(app)
+        mcp_key = f"{saved.server_id}__search"
+        for name, saved_policy, group in (
+            ("offline:Save", "allow", "plugin"),
+            (mcp_key, "ask", "MCP server"),
+        ):
+            row = menu._list.filtered[name]
+            assert row.group == "Unavailable"
+            assert saved_policy in row.trailing
+            options = menu.query_one(OptionList)
+            options.highlighted = options.get_option_index(name)
+            options.focus()
+            await pilot.press("enter")
+            choices = {c.value: c.trailing for c in menu._choices}
+            assert choices["default"] == f"Inherit {group} (deny)"
+            for mode in ("allow", "ask"):
+                assert f"{group} deny" in choices[mode]
+            if name == mcp_key:
+                with pytest.raises(ConfigError, match="owning MCP server"):
+                    await app.client.config.set_tool_permission(name, "allow")
+                options = menu.query_one(OptionList)
+                options.highlighted = options.get_option_index("default")
+                await pilot.pause()
+                await pilot.press("enter")
+            else:
+                await pilot.press("escape")
+            await _wait_for_screen(app, ChoiceScreen, title="APPROVAL")
+        assert cfg.mcp.mcp_server(saved.server_id).tool_policy_overrides == {}
+        assert cfg.execution.permission_config().tools == {"offline:Save": "allow"}
+
+
+@pytest.mark.asyncio
+async def test_tool_approval_screen_configures_reviewer_timeout_and_plugin_defaults(
+    tmp_path: Path, window_client, tool_sources, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = OuroTuiApp(home=tmp_path, client=await window_client(tmp_path))
+
+    async with run_ready_app(app, size=(100, 34), notifications=True) as pilot:
+        await pilot.pause()
+        original_capabilities = app.client.sessions.capabilities
+
+        async def capabilities_with_custom_reviewer():
+            catalog = dict(await original_capabilities())
+            catalog["approval_reviewers"] = ["builtin.rules", "custom.reviewer"]
+            return catalog
+
+        config = app.client.config
+        reads = {
+            "_capabilities": AsyncMock(wraps=capabilities_with_custom_reviewer),
+            "permission_configuration": AsyncMock(wraps=config.permission_configuration),
+            "mcp_configurations": AsyncMock(wraps=config.mcp_configurations),
+        }
+        for name, counter in reads.items():
+            monkeypatch.setattr(config, name, counter)
+
+        await pilot.press("ctrl+p")
+        await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
+        await choose_menu(pilot, "Tool", title="TOOL")
+        await choose_menu(pilot, "Approval", title="APPROVAL")
+        menu = current_menu(app)
+
+        assert all(counter.await_count == 1 for counter in reads.values())
+        # 1. Select custom approval reviewer.
+        await choose_menu(pilot, "Approval reviewer", title="APPROVAL • REVIEWER")
+        assert [c.value for c in menu._choices] == ["builtin.rules", "custom.reviewer"]
+        options = menu.query_one(OptionList)
+        options.highlighted = options.get_option_index("custom.reviewer")
+        await pilot.pause()
+        await pilot.press("enter")
+        await _wait_for_screen(app, ChoiceScreen, title="APPROVAL")
+        assert (
+            build_configuration(tmp_path).execution.permission_config().reviewer_id
+            == "custom.reviewer"
+        )
+        assert menu._list.filtered["__ouro_reviewer_id__"].trailing == "custom.reviewer"
+        assert all(counter.await_count == 2 for counter in reads.values())
+
+        # 2. Inline-edit reviewer timeout with validation.
+        menu.query_one("#choice-filter", Input).value = ""
+        await pilot.pause()
+        options = menu.query_one(OptionList)
+        options.highlighted = options.get_option_index("__ouro_reviewer_timeout__")
+        options.focus()
+        await pilot.press("enter", "ctrl+u", *"999", "enter")
+        await _wait_until(
+            lambda: bool(app.screen.query("#textual-toastrack Toast")),
+            pilot,
+            description="invalid reviewer timeout error toast",
+        )
+        assert (
+            build_configuration(tmp_path).execution.permission_config().reviewer_timeout_seconds
+            == 10.0
+        )
+        await pilot.press("ctrl+u", *"25", "enter")
+        await _wait_until(
+            lambda: (
+                build_configuration(tmp_path).execution.permission_config().reviewer_timeout_seconds
+                == 25.0
+            ),
+            pilot,
+            description="saved reviewer timeout",
+        )
+        assert menu._list.filtered["__ouro_reviewer_timeout__"].trailing == "25 seconds"
+
+        # 3. Configure plugin default policy and verify child tool inherits it live.
+        options.highlighted = options.get_option_index("__ouro_plugin_policy__:dev.ouro.user")
+        options.focus()
+        await pilot.press("enter")
+        await _wait_for_screen(app, ChoiceScreen, title="APPROVAL • dev.ouro.user")
+        options = menu.query_one(OptionList)
+        options.highlighted = options.get_option_index("allow")
+        await pilot.pause()
+        await pilot.press("enter")
+        await _wait_for_screen(app, ChoiceScreen, title="APPROVAL")
+        assert (
+            build_configuration(tmp_path).execution.permission_config().plugins["dev.ouro.user"]
+            == "allow"
+        )
+        sep = app.tui_theme.inline_separator
+        assert menu._list.filtered["__ouro_plugin_policy__:dev.ouro.user"].trailing == "allow"
+        assert menu._list.filtered["UserPluginTest"].trailing == f"write{sep}allow"
+
+        # Child tool picker displays inherited plugin policy beside default.
+        options.highlighted = options.get_option_index("UserPluginTest")
+        options.focus()
+        await pilot.press("enter")
+        await _wait_for_screen(app, ChoiceScreen, title="APPROVAL • UserPluginTest")
+        default_opt = next(c for c in menu._choices if c.value == "default")
+        assert default_opt.trailing == "Inherit plugin (allow)"
+        await pilot.press("escape")
+        await _wait_for_screen(app, ChoiceScreen, title="APPROVAL")
+
+        # 4. Reset plugin default back to default.
+        options.highlighted = options.get_option_index("__ouro_plugin_policy__:dev.ouro.user")
+        options.focus()
+        await pilot.press("enter")
+        await _wait_for_screen(app, ChoiceScreen, title="APPROVAL • dev.ouro.user")
+        options = menu.query_one(OptionList)
+        options.highlighted = options.get_option_index("default")
+        await pilot.pause()
+        await pilot.press("enter")
+        await _wait_for_screen(app, ChoiceScreen, title="APPROVAL")
+        assert (
+            "dev.ouro.user"
+            not in build_configuration(tmp_path).execution.permission_config().plugins
+        )
+        assert menu._list.filtered["__ouro_plugin_policy__:dev.ouro.user"].trailing == "default"
+        assert menu._list.filtered["UserPluginTest"].trailing == f"write{sep}default"
+
+        # Control tool explains automatic control default in picker.
+        options.highlighted = options.get_option_index("ControlPluginTest")
+        options.focus()
+        await pilot.press("enter")
+        await _wait_for_screen(app, ChoiceScreen, title="APPROVAL • ControlPluginTest")
+        assert (
+            next(c for c in menu._choices if c.value == "default").trailing
+            == "Allow automatically (control)"
+        )
+
+
+@pytest.mark.asyncio
+async def test_tool_approval_screen_configures_mcp_servers_and_mcp_tools_in_place(
+    tmp_path: Path, window_client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    saved = build_configuration(tmp_path).mcp.set_mcp_server_by_name(
+        "Docs",
+        MCPServerConfigUpdate(command="python", auto_start=False),
+    )
+    app = OuroTuiApp(home=tmp_path, client=await window_client(tmp_path))
+
+    async with run_ready_app(app, size=(100, 34)) as pilot:
+        await pilot.pause()
+        original_capabilities = app.client.sessions.capabilities
+        mcp_tool_name = f"{saved.server_id}__search"
+
+        async def capabilities_with_mcp_tool():
+            catalog = dict(await original_capabilities())
+            catalog["tools"] = [
+                *catalog["tools"],
+                {
+                    "name": mcp_tool_name,
+                    "display_name": "Docs: Search",
+                    "source": "mcp",
+                    "owner_id": None,
+                    "identity": f"ouro.host/tools/{mcp_tool_name}",
+                    # Untrusted read-only annotation projects as unknown execution_effect.
+                    "effect": "read_only",
+                    "execution_effect": "unknown",
+                    "ptc_by_default": True,
+                    "metadata": {
+                        "mcp_server_id": saved.server_id,
+                        "mcp_tool_name": "search",
+                        "effect_source": "mcp_annotation",
+                        "trust_annotations": False,
+                    },
+                },
+            ]
+            return catalog
+
+        monkeypatch.setattr(app.client.config, "_capabilities", capabilities_with_mcp_tool)
+
+        await pilot.press("ctrl+p")
+        await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
+        await choose_menu(pilot, "Tool", title="TOOL")
+        await choose_menu(pilot, "Approval", title="APPROVAL")
+        menu = current_menu(app)
+        sep = app.tui_theme.inline_separator
+        server_key = f"__ouro_mcp_policy__:{saved.server_id}"
+
+        # Untrusted MCP read-only hint renders as unknown, not read-only.
+        assert menu._list.filtered[mcp_tool_name].group == "MCP Tools"
+        assert menu._list.filtered[mcp_tool_name].disabled is False
+        assert menu._list.filtered[mcp_tool_name].trailing == f"unknown{sep}default"
+        assert menu._list.filtered[server_key].group == "MCP Servers"
+        assert menu._list.filtered[server_key].trailing == "default"
+
+        # 1. Configure MCP server default policy in place; MCP tool inherits live.
+        options = menu.query_one(OptionList)
+        options.highlighted = options.get_option_index(server_key)
+        options.focus()
+        await pilot.press("enter")
+        await _wait_for_screen(app, ChoiceScreen, title="APPROVAL • Docs")
+        options = menu.query_one(OptionList)
+        options.highlighted = options.get_option_index("allow")
+        await pilot.pause()
+        await pilot.press("enter")
+        await _wait_for_screen(app, ChoiceScreen, title="APPROVAL")
+        assert build_configuration(tmp_path).mcp.mcp_server(saved.server_id).policy == "allow"
+        assert menu._list.filtered[server_key].trailing == "allow"
+        assert menu._list.filtered[mcp_tool_name].trailing == f"unknown{sep}allow"
+
+        # 2. MCP tool picker shows inherited MCP server policy and saves tool-level override.
+        options = menu.query_one(OptionList)
+        options.highlighted = options.get_option_index(mcp_tool_name)
+        options.focus()
+        await pilot.press("enter")
+        await _wait_for_screen(app, ChoiceScreen, title="APPROVAL • Docs: Search")
+        assert (
+            next(c for c in menu._choices if c.value == "default").trailing
+            == "Inherit MCP server (allow)"
+        )
+        options = menu.query_one(OptionList)
+        options.highlighted = options.get_option_index("deny")
+        await pilot.pause()
+        await pilot.press("enter")
+        await _wait_for_screen(app, ChoiceScreen, title="APPROVAL")
+        assert build_configuration(tmp_path).mcp.mcp_server(
+            saved.server_id
+        ).tool_policy_overrides == {"search": "deny"}
+        assert menu._list.filtered[mcp_tool_name].trailing == f"unknown{sep}deny"
+
+        # 3. Reset MCP tool and MCP server policies back to default.
+        options = menu.query_one(OptionList)
+        options.highlighted = options.get_option_index(mcp_tool_name)
+        options.focus()
+        await pilot.press("enter")
+        await _wait_for_screen(app, ChoiceScreen, title="APPROVAL • Docs: Search")
+        options = menu.query_one(OptionList)
+        options.highlighted = options.get_option_index("default")
+        await pilot.pause()
+        await pilot.press("enter")
+        await _wait_for_screen(app, ChoiceScreen, title="APPROVAL")
+        assert (
+            build_configuration(tmp_path).mcp.mcp_server(saved.server_id).tool_policy_overrides
+            == {}
+        )
+        assert menu._list.filtered[mcp_tool_name].trailing == f"unknown{sep}allow"
+
+        options = menu.query_one(OptionList)
+        options.highlighted = options.get_option_index(server_key)
+        options.focus()
+        await pilot.press("enter")
+        await _wait_for_screen(app, ChoiceScreen, title="APPROVAL • Docs")
+        options = menu.query_one(OptionList)
+        options.highlighted = options.get_option_index("default")
+        await pilot.pause()
+        await pilot.press("enter")
+        await _wait_for_screen(app, ChoiceScreen, title="APPROVAL")
+        assert build_configuration(tmp_path).mcp.mcp_server(saved.server_id).policy is None
+        assert menu._list.filtered[server_key].trailing == "default"
+        assert menu._list.filtered[mcp_tool_name].trailing == f"unknown{sep}default"
+
+
+@pytest.mark.asyncio
+async def test_mcp_configuration_screen_saves_approval_policy_and_trust_settings(
+    window_client, tmp_path: Path
+) -> None:
+    saved = build_configuration(tmp_path).mcp.set_mcp_server_by_name(
+        "local",
+        MCPServerConfigUpdate(command="python", auto_start=False),
+    )
+    app = OuroTuiApp(home=tmp_path, client=await window_client(tmp_path))
+
+    async with run_ready_app(app, size=(100, 38)) as pilot:
+        await pilot.pause()
+        await _open_mcp_management(app, pilot, "edit")
+        await pilot.press("enter")
+        await _wait_for_screen(app, MCPConfigurationScreen, title="EDIT MCP SERVER")
+        editor = current_menu(app)
+        options = editor.query_one(OptionList)
+
+        options.highlighted = options.get_option_index("mcp-policy")
+        options.focus()
+        await pilot.press("enter")
+        await _wait_for_screen(app, ChoiceScreen, title="TOOL APPROVAL")
+        picker_options = app.screen.query_one(OptionList)
+        picker_options.highlighted = picker_options.get_option_index("ask")
+        await pilot.pause()
+        await pilot.press("enter")
+        await _wait_for_screen(app, MCPConfigurationScreen, title="EDIT MCP SERVER")
+
+        options = editor.query_one(OptionList)
+        options.highlighted = options.get_option_index("mcp-trust-annotations")
+        options.focus()
+        await pilot.press("enter")
+
+        for field, value in (
+            ("mcp-tool-policies", '{"search":"allow"}'),
+            ("mcp-tool-effects", '{"search":"read_only"}'),
+        ):
+            options.highlighted = options.get_option_index(field)
+            options.focus()
+            await pilot.press("enter", *value, "enter")
+
+        options.highlighted = options.get_option_index("mcp-save")
+        options.focus()
+        await pilot.press("enter")
+        await _wait_for_screen(app, ChoiceScreen, title="MCP • local")
+
+        reloaded = build_configuration(tmp_path).mcp.mcp_server(saved.server_id)
+        assert reloaded.policy == "ask"
+        assert reloaded.trust_annotations is True
+        assert reloaded.tool_policy_overrides == {"search": "allow"}
+        assert reloaded.tool_effect_overrides == {"search": "read_only"}
 
 
 @pytest.mark.asyncio
@@ -564,28 +979,30 @@ async def test_tool_permission_selection_returns_to_refreshed_approval_menu(
         current = next(choice for choice in current_menu(app)._choices if choice.value == "default")
         assert [choice.label for choice in current_menu(app)._choices] == [
             "default",
-            "auto",
-            "approval",
+            "allow",
+            "ask",
             "deny",
         ]
         assert current.label == "default"
         assert current.marker == DEFAULT_TUI_THEME.selected_choice_marker
-        assert current.trailing == "approval"
         assert all(choice.trailing != "current" for choice in current_menu(app)._choices)
         assert not app.screen.query_one("#choice-filter", Input).display
         options = app.screen.query_one(OptionList)
-        options.highlighted = options.get_option_index("auto")
+        options.highlighted = options.get_option_index("allow")
         await pilot.pause()
         await pilot.press("enter")
         await _wait_for_screen(app, ChoiceScreen, title="APPROVAL")
 
         assert app.screen is menu
+        sep = app.tui_theme.inline_separator
         assert menu.query_one("#choice-filter", Input).value == "BuiltinTest"
-        assert menu._list.filtered["BuiltinTest"].trailing == "auto"
+        assert menu._list.filtered["BuiltinTest"].trailing == f"write{sep}allow"
         assert not list(app.screen.query("Toast"))
         assert (
-            build_configuration(tmp_path).execution.permission_config().tools["BuiltinTest"]
-            == "auto"
+            build_configuration(tmp_path)
+            .execution.permission_config()
+            .tools["ouro.host/tools/BuiltinTest"]
+            == "allow"
         )
 
         await pilot.press("enter")
@@ -593,6 +1010,10 @@ async def test_tool_permission_selection_returns_to_refreshed_approval_menu(
         assert app.screen is menu
         assert "default" in {choice.value for choice in current_menu(app)._choices}
         assert "inherit" not in {choice.value for choice in current_menu(app)._choices}
+        assert (
+            next(c for c in current_menu(app)._choices if c.value == "default").trailing
+            == "Follow session approval mode"
+        )
         assert not app.screen.query_one("#choice-filter", Input).display
         options = app.screen.query_one(OptionList)
         options.highlighted = options.get_option_index("default")
@@ -600,10 +1021,11 @@ async def test_tool_permission_selection_returns_to_refreshed_approval_menu(
         await pilot.press("enter")
         await _wait_for_screen(app, ChoiceScreen, title="APPROVAL")
         assert app.screen is menu
-        assert menu._list.filtered["BuiltinTest"].trailing == "approval"
+        assert menu._list.filtered["BuiltinTest"].trailing == f"write{sep}default"
         assert not list(app.screen.query("Toast"))
         assert (
-            "BuiltinTest" not in build_configuration(tmp_path).execution.permission_config().tools
+            "ouro.host/tools/BuiltinTest"
+            not in build_configuration(tmp_path).execution.permission_config().tools
         )
 
         await pilot.press("enter")

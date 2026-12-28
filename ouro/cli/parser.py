@@ -47,20 +47,30 @@ Use 'ouro COMMAND --help' to inspect a workflow and its examples.""",
     parser.add_argument("--home", metavar="HOME", help="Override OURO_HOME for the TUI")
 
     parser.add_argument("--system-prompt", help="Override the default system prompt")
-    parser.add_argument("--session", dest="resume_session_id", help="Resume a durable Session")
-    tui_policy = parser.add_mutually_exclusive_group()
-    tui_policy.add_argument(
+    parser.add_argument(
+        "--session",
+        dest="resume_session_id",
+        help="Resume a saved session with its own approval and unattended settings",
+    )
+    parser.add_argument(
         "--approval-mode",
         dest="tui_approval_mode",
         choices=SESSION_APPROVAL_MODES,
-        default="inherit",
+        default=None,
         help="Initial approval mode for a new TUI Session",
     )
-    tui_policy.add_argument(
+    parser.add_argument(
+        "--unattended",
+        dest="tui_unattended",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Set unattended operation for new sessions without changing approval mode",
+    )
+    parser.add_argument(
         "--afk",
         dest="tui_afk",
         action="store_true",
-        help="Start new TUI Sessions in unattended AFK mode",
+        help="AFK preset for new sessions (--approval-mode full_auto --unattended)",
     )
     parser.add_argument(
         "--version",

@@ -15,7 +15,6 @@ from textual.widgets import TextArea
 from textual.worker import Worker
 
 from ouro.kernel.session import ApprovalMode as SessionApprovalMode
-from ouro.kernel.session import InteractionMode
 from ouro.tui.runtime.client import HostClient
 from ouro.tui.terminal.driver import terminal_driver, write_system_clipboard
 from ouro.tui.terminal.rendering import HostScreen
@@ -23,7 +22,7 @@ from ouro.tui.terminal.startup import TerminalStartup, startup_driver, startup_s
 from ouro.tui.terminal.styles import _OURO_TUI_CSS, MENU_CSS
 from ouro.tui.terminal.theme import TuiTheme
 from ouro.tui.ui.menu_parts import MenuDestination
-from ouro.tui.ui.widgets import BrandHeader
+from ouro.tui.ui.widgets import ActivityIndicator, BrandHeader
 from ouro.tui.workspace.assembly import Workspace
 from ouro.tui.workspace.composer.input import COMPOSER_MAX_HEIGHT, COMPOSER_MIN_HEIGHT, Composer
 from ouro.tui.workspace.composer.popup import (
@@ -100,8 +99,8 @@ class OuroTuiApp(App[int]):
         *,
         home: str | Path | None = None,
         system_prompt: str | None = None,
-        approval_mode: SessionApprovalMode = "inherit",
-        interaction_mode: InteractionMode = "interactive",
+        approval_mode: SessionApprovalMode = "ask",
+        unattended: bool = False,
         resume_session_id: str | None = None,
         theme: TuiTheme | None = None,
         welcome_packages: tuple[ThemePackage, ...] = (),
@@ -115,7 +114,7 @@ class OuroTuiApp(App[int]):
             home=home,
             system_prompt=system_prompt,
             approval_mode=approval_mode,
-            interaction_mode=interaction_mode,
+            unattended=unattended,
             publish_status_changed=lambda: self.window.configuration_status_changed(),
             client=client,
         )
@@ -262,6 +261,11 @@ class OuroTuiApp(App[int]):
     async def action_cycle_approval(self) -> None:
         await self.workspace.models.action_cycle_approval()
 
+    @on(ActivityIndicator.ApprovalRequested)
+    def _approval_indicator_clicked(self) -> None:
+        if not self.state.starting and not self.window.modal_open():
+            self.workspace.commands.open_approval_command()
+
     async def action_copy_or_abort(self) -> None:
         await self.workspace.commands.action_copy_or_abort()
 
@@ -273,6 +277,7 @@ class OuroTuiApp(App[int]):
     @on(Composer.CommandSubmitted)
     @on(Composer.CommandNavigated)
     @on(Composer.CommandDismissed)
+    @on(Composer.CommandToggled)
     def _editor_event(
         self,
         message: Composer.Submitted
@@ -282,7 +287,8 @@ class OuroTuiApp(App[int]):
         | TextArea.SelectionChanged
         | Composer.CommandSubmitted
         | Composer.CommandNavigated
-        | Composer.CommandDismissed,
+        | Composer.CommandDismissed
+        | Composer.CommandToggled,
     ) -> None:
         if isinstance(message, Composer.Submitted):
             self.workspace.inputs.on_composer_submitted(message)
@@ -300,6 +306,8 @@ class OuroTuiApp(App[int]):
             self.workspace.completion.on_composer_command_navigated(message)
         elif isinstance(message, Composer.CommandDismissed):
             self.workspace.completion.on_composer_command_dismissed(message)
+        elif isinstance(message, Composer.CommandToggled):
+            self.workspace.commands.on_composer_command_toggled()
 
     @on(InteractionBar.Decision)
     @on(AskUserPanel.Completed)

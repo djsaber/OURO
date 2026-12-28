@@ -16,4 +16,6 @@ Linked tasks need a way to represent prerequisites, retry failed steps, and repo
 
 ## Historical decisions
 
+The [tool approval refactoring plan](2026-12-24-approval-architecture-refactoring-plan.md) records the 2026-12-24 review, implemented decisions and acceptance criteria.
+
 The [review archive](archive/README.md) records the core, terminal and SQLite storage redesigns and their original evaluation criteria.

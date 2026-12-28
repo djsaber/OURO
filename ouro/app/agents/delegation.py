@@ -2,7 +2,7 @@
 
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
-from typing import Literal, cast
+from typing import cast
 
 from ouro.app.events import EventBus
 from ouro.app.execution.engine import SessionScheduler
@@ -16,7 +16,7 @@ from ouro.kernel.delegation import (
     SpawnPolicy,
 )
 from ouro.kernel.errors import ConflictError, MissingRecordError
-from ouro.kernel.permissions import PermissionMode, restrict_tool_permission
+from ouro.kernel.permissions import AuthorizationRequirement, restrict_requirement
 from ouro.kernel.ports.storage import (
     DelegationStorePort,
     ResourceStorePort,
@@ -26,6 +26,7 @@ from ouro.kernel.ports.storage import (
 )
 from ouro.kernel.run import RunBudget, RunRecord
 from ouro.kernel.session import (
+    ApprovalMode,
     QueuedInput,
     SessionMeta,
     SessionSnapshot,
@@ -69,7 +70,7 @@ def remaining_budget(usage: UsageLedgerPort, root: RunRecord) -> RunBudget | Non
 @dataclass(frozen=True, slots=True)
 class AgentConfiguration:
     profiles: Callable[[], tuple[Mapping[str, AgentDefinition], SpawnPolicy]]
-    permission: Callable[[SessionSnapshot, ToolDefinition], PermissionMode]
+    requirement: Callable[[SessionSnapshot, ToolDefinition], AuthorizationRequirement]
     redact_error: Callable[[str], str]
 
 
@@ -117,15 +118,17 @@ class Agents:
 
     def ceiling(
         self, session: SessionSnapshot, definition: ToolDefinition
-    ) -> Literal["auto", "approval", "deny"]:
+    ) -> AuthorizationRequirement:
         link = self.authority(session)
         if link is None:
-            return "auto"
-        return link.authority.permission(definition)
+            return "allow"
+        return link.authority.requirement(definition)
 
-    def permission(self, session: SessionSnapshot, tool: ToolDefinition) -> PermissionMode:
-        return restrict_tool_permission(
-            self.config.permission(session, tool), self.ceiling(session, tool)
+    def requirement(
+        self, session: SessionSnapshot, tool: ToolDefinition
+    ) -> AuthorizationRequirement:
+        return restrict_requirement(
+            self.config.requirement(session, tool), self.ceiling(session, tool)
         )
 
     def available(
@@ -140,7 +143,7 @@ class Agents:
             if isinstance(name := grant.get("name"), str)
             and name in tools
             and link.authority.matches(grant, tools[name])
-            and grant["permission"] != "deny"
+            and grant.get("requirement") != "deny"
         )
 
     def prepare_child(self, link: DelegationRecord) -> DelegationRecord:
@@ -161,7 +164,7 @@ class Agents:
                     workspace=authority.workspace,
                     model_route=authority.model,
                     approval_mode=authority.approval_mode,
-                    interaction_mode=authority.interaction_mode,
+                    unattended=authority.unattended,
                 ),
                 SessionUiMeta(link.definition["name"]),
             )
@@ -292,13 +295,35 @@ class Agents:
             name not in catalog for name in allowed if isinstance(name, str)
         ):
             raise ConflictError("selected agent tools are unavailable")
+        raw_approval = definition.get("approval_mode")
+        if raw_approval is not None and raw_approval not in {"ask", "review", "full_auto"}:
+            raise ValueError(f"invalid agent approval_mode: {raw_approval!r}")
+        child_approval_mode: ApprovalMode = (
+            cast(ApprovalMode, raw_approval)
+            if raw_approval is not None
+            else session.meta.approval_mode
+        )
+        raw_unattended = definition.get("unattended")
+        if raw_unattended is not None and type(raw_unattended) is not bool:
+            raise ValueError("agent unattended must be a boolean or None")
+        child_unattended: bool = (
+            raw_unattended if raw_unattended is not None else session.meta.unattended
+        )
+        child_policy_view = replace(
+            session,
+            meta=replace(
+                session.meta,
+                approval_mode=child_approval_mode,
+                unattended=child_unattended,
+            ),
+        )
         grants: tuple[JsonObject, ...] = tuple(
-            DelegatedAuthority.tool_identity(d) | {"permission": grant}
+            DelegatedAuthority.tool_identity(d) | {"requirement": grant}
             for d in catalog.values()
             if d.name not in AGENT_CONTROL_TOOL_NAMES
             and (allowed is None or isinstance(allowed, list) and d.name in allowed)
             and policy.allows_tool(d)
-            and (grant := self.permission(session, d)) != "deny"
+            and (grant := self.config.requirement(child_policy_view, d)) != "deny"
         )
         parent = self.query.get_run(session.meta.session_id, run_id)
         budget = (
@@ -312,8 +337,8 @@ class Agents:
         authority = DelegatedAuthority(
             session.meta.workspace,
             definition.get("model") or session.meta.model_route,
-            session.meta.approval_mode,
-            "unattended" if origin.batch_id is None else session.meta.interaction_mode,
+            child_approval_mode,
+            child_unattended,
             grants,
             {
                 "resource_refs": refs,

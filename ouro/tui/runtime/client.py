@@ -10,9 +10,10 @@ from ouro.bootstrap import LocalSettings
 from ouro.config.models import AvailableModel, ModelReasoningState
 from ouro.config.plugin_settings import InstalledPlugin
 from ouro.kernel.errors import ConfigError, MissingRecordError, PersistenceError
+from ouro.kernel.permissions import SESSION_APPROVAL_MODES
 from ouro.kernel.reasoning import ReasoningRequest, resolve_reasoning
 from ouro.kernel.session import ApprovalMode as SessionApprovalMode
-from ouro.kernel.session import InteractionMode, SessionInputMode
+from ouro.kernel.session import SessionInputMode
 from ouro.kernel.usage import UsageReport
 from ouro.kernel.values import new_id
 from ouro.local import resolve_home
@@ -52,8 +53,8 @@ class HostClient:
         *,
         home: str | Path | None = None,
         system_prompt: str | None = None,
-        approval_mode: SessionApprovalMode = "inherit",
-        interaction_mode: InteractionMode = "interactive",
+        approval_mode: SessionApprovalMode = "ask",
+        unattended: bool = False,
         client: EngineConnection | None = None,
         configuration: LocalSettings | None = None,
         publish_status_changed: Callable[[], None] | None = None,
@@ -62,13 +63,11 @@ class HostClient:
             home = client.home
         self.home = resolve_home(home)
         self._system_prompt = system_prompt
-        self._defaults = m.TuiDraftConfiguration(
-            approval_mode=approval_mode, interaction_mode=interaction_mode
-        )
+        self._defaults = m.TuiDraftConfiguration(approval_mode=approval_mode, unattended=unattended)
         self.started = False
         self.changed = publish_status_changed or (lambda: None)
         self.selection = WindowSelection(
-            approval_mode, interaction_mode, ReasoningRequest(), self.changed
+            approval_mode, unattended, ReasoningRequest(), self.changed
         )
         self.stream = WindowStreams(client)
         self.sessions = SessionGateway(self.selection, self.stream)
@@ -127,7 +126,7 @@ class HostClient:
             model=self.selection.model_route,
             reasoning=self.selection.reasoning,
             approval_mode=self.selection.approval_mode,
-            interaction_mode=self.selection.interaction_mode,
+            unattended=self.selection.unattended,
         )
 
     async def submit(
@@ -252,7 +251,7 @@ class HostClient:
         self.selection.model_route = prepared.initial_model
         draft = prepared.configuration or self._defaults
         self.selection.approval_mode = draft.approval_mode
-        self.selection.interaction_mode = draft.interaction_mode
+        self.selection.unattended = draft.unattended
         self.selection.reasoning = draft.reasoning
 
     async def _leaving_session_defaults(self) -> tuple[str | None, str | None]:
@@ -289,10 +288,26 @@ class HostClient:
         self.changed()
         return model
 
+    async def tool_approval_catalog(self) -> m.ToolApprovalCatalog:
+        (catalog, permissions, servers), plugins = await asyncio.gather(
+            self.config.tool_settings(), self.sessions.plugins()
+        )
+        reviewers = catalog.get("approval_reviewers") or ()
+        return m.ToolApprovalCatalog(
+            permissions=permissions,
+            reviewers=tuple(sorted({str(item) for item in reviewers})),
+            plugins=plugins,
+            mcp_servers=servers,
+            tools=decode.tool_options(catalog, permissions, servers),
+        )
+
     async def session_status(
         self,
     ) -> tuple[
-        ModelReasoningState | None, tuple[m.TuiSessionControlStatus, ...], m.TuiApprovalPreset
+        ModelReasoningState | None,
+        tuple[m.TuiSessionControlStatus, ...],
+        SessionApprovalMode,
+        bool,
     ]:
         source = await self._current()
         try:
@@ -303,26 +318,44 @@ class HostClient:
         return (
             state,
             controls(modes),
-            _approval_preset(source.approval_mode, source.interaction_mode),
+            source.approval_mode,
+            source.unattended,
         )
 
-    async def session_approval_preset(self) -> m.TuiApprovalPreset:
+    async def session_approval(self) -> tuple[SessionApprovalMode, bool]:
         source = await self._current()
-        return _approval_preset(source.approval_mode, source.interaction_mode)
+        return source.approval_mode, source.unattended
 
-    async def set_session_approval_preset(self, preset: m.TuiApprovalPreset) -> m.TuiApprovalPreset:
-        if preset not in m.TUI_APPROVAL_PRESETS:
-            raise ValueError(f"invalid TUI approval preset: {preset}")
-        approval: SessionApprovalMode = "auto" if preset == "afk" else preset
-        interaction: InteractionMode = "unattended" if preset == "afk" else "interactive"
+    async def session_approval_mode(self) -> SessionApprovalMode:
+        return (await self._current()).approval_mode
+
+    async def session_unattended(self) -> bool:
+        return (await self._current()).unattended
+
+    async def set_session_approval_mode(
+        self, mode: SessionApprovalMode, *, unattended: bool | None = None
+    ) -> SessionApprovalMode:
+        if mode not in SESSION_APPROVAL_MODES:
+            raise ValueError(f"invalid approval mode: {mode}")
         if self.selection.session_id:
+            changes = {} if unattended is None else {"unattended": unattended}
             await self.sessions.update_meta(
-                self.selection.session_id, approval_mode=approval, interaction_mode=interaction
+                self.selection.session_id, approval_mode=mode, **changes
             )
         else:
-            self.selection.approval_mode, self.selection.interaction_mode = approval, interaction
+            self.selection.approval_mode = mode
+            if unattended is not None:
+                self.selection.unattended = unattended
         self.changed()
-        return preset
+        return mode
+
+    async def set_session_unattended(self, unattended: bool) -> bool:
+        if self.selection.session_id:
+            await self.sessions.update_meta(self.selection.session_id, unattended=unattended)
+        else:
+            self.selection.unattended = unattended
+        self.changed()
+        return unattended
 
     async def session_reasoning(self) -> ModelReasoningState:
         source = await self._current()
@@ -396,17 +429,10 @@ class HostClient:
         return m.LoadedSession(
             snapshot=snapshot,
             session_controls=controls(snapshot.session.active_modes),
-            approval_preset=_approval_preset(
-                snapshot.session.approval_mode, snapshot.session.interaction_mode
-            ),
+            approval_mode=snapshot.session.approval_mode,
+            unattended=snapshot.session.unattended,
             reasoning_state=reasoning,
         )
-
-
-def _approval_preset(
-    approval_mode: SessionApprovalMode, interaction_mode: InteractionMode
-) -> m.TuiApprovalPreset:
-    return "afk" if approval_mode == "auto" and interaction_mode == "unattended" else approval_mode
 
 
 _PLUGIN_ISSUE_STATUSES = frozenset(

@@ -165,7 +165,7 @@ async def test_approval_and_answer_resume_across_independent_engines(home):
             )
 
     runtime = Ask()
-    runtime.policy = "approval"
+    runtime.policy = "ask"
     definition = ToolDefinition("Ask", "ask", resumable=True)
     with home(Script([tool_call("Ask"), StreamChunk("done")]), runtime) as h:
         sid = h.create()
@@ -212,7 +212,7 @@ async def test_approval_and_answer_resume_across_independent_engines(home):
 async def test_permission_revocation_blocks_an_approved_call(home):
     with home(Script([tool_call("Write"), StreamChunk("done")], reply())) as h:
         h.host.tools["Write"] = ToolDefinition("Write", "write")
-        h.runtime.policy = "approval"
+        h.runtime.policy = "ask"
         sid = h.create()
         await h.sessions.enqueue(sid, QueuedInput({"text": "change"}))
         waiting = await h.engine.serve_one()

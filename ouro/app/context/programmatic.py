@@ -45,7 +45,6 @@ def _row(tool: ToolDefinition) -> str:
         "name": tool.name,
         "purpose": _brief(tool.description),
         "effect": tool.execution_effect,
-        "permission": tool.permission_mode,
         "arguments": _schema(tool.parameters_schema),
         "structured": _schema(tool.result_schema) or "unknown",
     }

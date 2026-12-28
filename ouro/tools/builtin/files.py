@@ -5,8 +5,10 @@ from typing import Literal, TextIO
 
 from pydantic import Field
 
+from ouro.kernel.values import JsonObject
 from ouro.kernel.values import now as utc_now
 from ouro.tools.base import (
+    FileScope,
     Tool,
     ToolDefinition,
     ToolExecutionContext,
@@ -65,9 +67,12 @@ class _WriteArguments(BuiltinArguments):
     content: str = Field(
         description="Exact text, including any final newline.",
     )
-    mode: Literal["overwrite", "append"] = Field(
+    mode: Literal["create", "overwrite", "append"] = Field(
         default="overwrite",
-        description="Both modes create a missing file.",
+        description=(
+            "create writes only a new file (fails if it exists); overwrite replaces the file; "
+            "append adds to the end. Prefer create for new files."
+        ),
     )
 
 
@@ -116,7 +121,6 @@ def builtin_file_tools() -> list[Tool]:
                     truncated="boolean",
                     error_type="string",
                 ),
-                permission_mode="auto",
                 effect="read_only",
                 batch_behavior="parallel",
             ),
@@ -127,16 +131,16 @@ def builtin_file_tools() -> list[Tool]:
                 name="Write",
                 description=(
                     "Create, overwrite or append UTF-8 text, creating parent directories as "
-                    "needed. Overwrite replaces the entire file."
+                    "needed. Use mode='create' for new files; overwrite replaces the entire file."
                 ),
                 parameters_schema=tool_parameters(_WriteArguments),
                 result_schema=result_schema(
                     path="string", bytes="integer", mode="string", error_type="string"
                 ),
-                permission_mode="approval",
                 effect="state_changing",
             ),
             handler=_write,
+            describe_file_scope=_write_file_scope,
         ),
         Tool(
             definition=ToolDefinition(
@@ -153,12 +157,27 @@ def builtin_file_tools() -> list[Tool]:
                     replace_all="boolean",
                     error_type="string",
                 ),
-                permission_mode="approval",
                 effect="state_changing",
             ),
             handler=_edit,
+            describe_file_scope=_edit_file_scope,
         ),
     ]
+
+
+def _write_file_scope(arguments: JsonObject) -> FileScope | None:
+    path = arguments.get("path")
+    mode = arguments.get("mode", "overwrite")
+    if not isinstance(path, str) or not path or mode not in {"create", "overwrite", "append"}:
+        return None
+    return FileScope(additive=mode in {"create", "append"}, paths=(path,))
+
+
+def _edit_file_scope(arguments: JsonObject) -> FileScope | None:
+    path = arguments.get("path")
+    if not isinstance(path, str) or not path:
+        return None
+    return FileScope(additive=False, paths=(path,))
 
 
 def _file_error(invocation: ToolInvocation, error: Exception) -> ToolResult:
@@ -214,13 +233,14 @@ def _write(invocation: ToolInvocation, context: ToolExecutionContext) -> ToolRes
         path = context.resolve_path(arguments.path)
         byte_count = len(content.encode("utf-8"))
         path.parent.mkdir(parents=True, exist_ok=True)
-        stream = path.open("w" if mode == "overwrite" else "a", encoding="utf-8", newline="")
+        open_mode = {"create": "x", "overwrite": "w", "append": "a"}[mode]
+        stream = path.open(open_mode, encoding="utf-8", newline="")
     except (OSError, UnicodeError) as error:
         return _file_error(invocation, error)
     # After opening with truncation, write and close failures have uncertain effects.
     with stream:
         stream.write(content)
-    action = "Wrote" if mode == "overwrite" else "Appended"
+    action = {"create": "Created", "overwrite": "Wrote", "append": "Appended"}[mode]
     return ToolResult(
         tool_call_id=invocation.tool_call_id,
         tool_name=invocation.tool_name,

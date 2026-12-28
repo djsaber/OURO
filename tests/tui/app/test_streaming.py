@@ -61,7 +61,7 @@ async def test_streaming_assistant_keeps_completed_lines_while_the_tail_grows(
         assert turn.tail.rendered_text == "first\nsecond grows"
 
 
-async def streaming_window(window_client, home, *, approval_mode="approval"):
+async def streaming_window(window_client, home, *, approval_mode="ask"):
     source = StreamInput()
     client = await window_client(home, provider=source)
     session = await client.request(
@@ -79,7 +79,7 @@ async def test_tool_call_with_null_argument_delta_keeps_reply_and_status_live(
     window_client, tmp_path: Path
 ) -> None:
     (tmp_path / "note.txt").write_text("hello", encoding="utf-8")
-    app, chunks = await streaming_window(window_client, tmp_path, approval_mode="auto")
+    app, chunks = await streaming_window(window_client, tmp_path, approval_mode="full_auto")
     async with run_ready_app(app) as pilot:
         indicator = app.query_one(ActivityIndicator)
         chunks.put_nowait(

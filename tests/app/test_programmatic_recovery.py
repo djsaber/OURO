@@ -53,7 +53,7 @@ def _crash(home, boundary):
             if boundary == "hook":
                 h.host.hooks = [HookRegistration("after_tool_call", "test", interrupt)]
             if boundary == "approval":
-                h.runtime.policy = "approval"
+                h.runtime.policy = "ask"
             if boundary == "stopped":
                 ids = json.loads((home / "ids").read_text())
                 configure(h, Program(WRITE, DONE))
@@ -137,9 +137,9 @@ async def test_program_process_restart(tmp_path, home, boundary):
             else h.store.query.get_run(*ids).checkpoint["program"]["started_at"]
         )
         if boundary == "approval":
-            h.runtime.policy = "approval"
+            h.runtime.policy = "ask"
             pending = current(h, ids)
-            h.runtime.permission = lambda s, c, d: "approval" if c.tool_name == "Write" else "auto"
+            h.runtime.requirement = lambda s, c, d: "ask" if c.tool_name == "Write" else "allow"
             result = await answer(h, ids, pending, approved=True, arguments={"path": "edited"})
             assert h.runtime.invocations[0][0].arguments == {"path": "edited"}
         else:
@@ -247,7 +247,7 @@ async def test_abort_cannot_partially_publish_a_parent(home, tmp_path):
     with home(Script(reply())) as h:
         program = Program(WRITE, DONE)
         ids = admit(h, program)
-        h.runtime.policy = "approval"
+        h.runtime.policy = "ask"
         assert (await h.engine.resume(*ids)).status == "suspended"
         pending = current(h, ids)
         with closing(sqlite3.connect(tmp_path / "ouro.db")) as db, db:
@@ -294,7 +294,7 @@ async def test_sync_agent_finishes_on_one_worker_and_resumes_same_program_step(t
     )
     async with build_engine(tmp_path, providers={"default": lambda _: script}) as engine:
         sid = engine.sessions.create(
-            SessionMeta(approval_mode="auto"), SessionUiMeta()
+            SessionMeta(approval_mode="full_auto"), SessionUiMeta()
         ).meta.session_id
         pipeline = engine.runs.pipeline
         pipeline.programs = Programs(lambda: program)

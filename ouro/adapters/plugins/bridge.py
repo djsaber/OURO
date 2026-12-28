@@ -3,7 +3,7 @@
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import AsyncExitStack, closing
 from copy import deepcopy
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from typing import Protocol
 
 from ouro.kernel.context import CompactionRecord, PreparedRequest
@@ -14,12 +14,18 @@ from ouro.kernel.driver import (
     RunDriverContext,
 )
 from ouro.kernel.message import public_message
-from ouro.kernel.ports.extensions import CompactionStrategy, SkillPackage
+from ouro.kernel.permissions import (
+    AuthorizationRequirement,
+    ReviewCall,
+    ReviewContext,
+    ReviewDecision,
+)
+from ouro.kernel.ports.extensions import ApprovalReviewer, CompactionStrategy, SkillPackage
 from ouro.kernel.ports.provider import ModelProviderFactory, ProviderUsage, StreamChunk
 from ouro.kernel.ports.tools import ToolRuntimePort
 from ouro.kernel.provider_input import provider_tool
 from ouro.kernel.session import SessionSnapshot
-from ouro.kernel.tool import ToolCallRecord, ToolDefinition
+from ouro.kernel.tool import FileScope, ToolCallRecord, ToolDefinition
 from ouro.kernel.values import Json, JsonObject, new_id
 from ouro.sdk import plugins as sdk
 
@@ -138,12 +144,65 @@ class NativeTools:
     definitions: Callable[[], dict[str, ToolDefinition]]
     runtimes: Callable[[Mapping[str, ToolDefinition]], Mapping[str, ToolRuntimePort]]
     revision: Callable[[], object] = lambda: 0
+    approval_reviewers: Mapping[str, ApprovalReviewer] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
 class NativeModels:
     routes: Mapping[str, ModelProviderFactory]
     resolve: Callable[[str, Mapping[str, ModelProviderFactory]], ModelProviderFactory]
+
+
+def _sdk_file_scope(scope: FileScope | None) -> sdk.FileScope | None:
+    return (
+        sdk.FileScope(scope.additive, scope.paths, scope.base_dir, scope.resolved_paths)
+        if scope is not None
+        else None
+    )
+
+
+def _sdk_review_call(call: ReviewCall) -> sdk.ReviewCall:
+    return sdk.ReviewCall(
+        tool_call_id=call.tool_call_id,
+        tool_name=call.tool_name,
+        identity=call.identity,
+        source=call.source,
+        effect=call.effect,
+        batch_index=call.batch_index,
+        file_scope=_sdk_file_scope(call.file_scope),
+        arguments=deepcopy(call.arguments),
+        metadata=deepcopy(call.metadata),
+    )
+
+
+class PluginApprovalReviewer:
+    def __init__(self, reviewer: sdk.ApprovalReviewer) -> None:
+        self._reviewer = reviewer
+        self.needs_context = bool(getattr(reviewer, "needs_context", True))
+
+    async def review(self, context: ReviewContext) -> ReviewDecision:
+        view = sdk.ReviewContext(
+            call=_sdk_review_call(context.call),
+            session_id=context.session_id,
+            session_kind=context.session_kind,
+            workspace=context.workspace,
+            approval_mode=context.approval_mode,
+            unattended=context.unattended,
+            active_modes=context.active_modes,
+            batch=tuple(_sdk_review_call(item) for item in context.batch),
+            batch_truncated=context.batch_truncated,
+            recent_inputs=tuple(
+                sdk.ReviewInput(item.source, item.text) for item in context.recent_inputs
+            ),
+            recent_steps=tuple(
+                sdk.ReviewStep(item.tool_name, item.effect, item.is_error, item.summary)
+                for item in context.recent_steps
+            ),
+        )
+        result = await self._reviewer.review(view)
+        if not isinstance(result, sdk.ReviewDecision):
+            raise TypeError("approval reviewer must return a ReviewDecision")
+        return ReviewDecision(result.decision, result.reason)
 
 
 @dataclass(frozen=True, slots=True)
@@ -153,6 +212,6 @@ class NativeCatalog:
     skills: tuple[SkillPackage, ...]
     compactions: Mapping[str, CompactionStrategy]
     tokens: Callable[[str, str], int | None]
-    permission: Callable[[SessionSnapshot, ToolDefinition], sdk.Permission]
+    requirement: Callable[[SessionSnapshot, ToolDefinition], AuthorizationRequirement]
     mcp: MCPConnection
     instructions: Callable[[str | None], str]

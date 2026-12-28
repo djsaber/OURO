@@ -77,7 +77,11 @@ class Workspace:
             start=win.app.run_worker,
         )
         self.models = ModelControls(
-            nav, win.state.session, win.has_active_run, self.inputs.remember_draft_configuration
+            nav,
+            win.state.session,
+            win.state.status,
+            win.has_active_run,
+            self.inputs.remember_draft_configuration,
         )
         self.actions = self.build_actions(nav)
         self.commands = Commands(

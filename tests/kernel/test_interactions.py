@@ -25,13 +25,13 @@ def test_host_policy_answer_requires_resolver_identity() -> None:
 
 def test_user_answer_cannot_claim_policy_resolver_identity() -> None:
     with pytest.raises(ValidationError, match="cannot contain resolver_id"):
-        AnswerResolution(value=True, resolver_id="ouro.afk")
+        AnswerResolution(value=True, resolver_id="ouro.unattended")
 
 
 def test_unattended_resolution_has_distinct_non_answer_kind() -> None:
     resolution = UnattendedResolution(
-        resolver_id="ouro.afk",
-        reason="AFK mode does not wait for user input",
+        resolver_id="ouro.unattended",
+        reason="Unattended mode does not wait for user input",
     )
 
     assert resolution.kind == "unattended"

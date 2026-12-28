@@ -195,7 +195,7 @@ async def test_program_bundle_rebuilds_pending_steps_on_import(tmp_path, legacy)
     )
 
     runtime = Runtime()
-    runtime.permission = lambda s, c, d: "auto" if c.tool_name == "Read" else "approval"
+    runtime.requirement = lambda s, c, d: "allow" if c.tool_name == "Read" else "ask"
     program = Program(READ, WRITE, DONE)
     with SQLiteStore(tmp_path / "source") as store:
         h = Harness(store, Host(Script()), runtime)
@@ -236,7 +236,7 @@ async def test_timed_program_cannot_receive_a_late_tool_observation(store):
     from tests.app.test_programmatic import DONE, WRITE, Program, admit, receipt
 
     h = Harness(store, Host(Script()), Runtime())
-    h.runtime.policy = "approval"
+    h.runtime.policy = "ask"
     ids = admit(h, Program(WRITE, DONE))
     assert (await h.engine.resume(*ids)).suspend_reason == "approval"
     end = await h.engine.abort(*ids)
@@ -272,7 +272,7 @@ async def test_imported_approval_cannot_authorize_the_next_resume(tmp_path):
         approved = await answer(h, ids, current(h, ids), approved=True, arguments={"path": "b"})
         assert approved.status == "suspended"
         waiting = current(h, ids)
-        assert waiting.status == "waiting_user" and waiting.interaction["approved"]
+        assert waiting.status == "waiting_user" and waiting.interaction["granted"] == "user"
         data = manifest(source, ids[0])
 
     with SQLiteStore(tmp_path / "restored") as dest:
@@ -280,7 +280,7 @@ async def test_imported_approval_cannot_authorize_the_next_resume(tmp_path):
         h = Harness(dest, Host(Script(reply())), runtime)
         configure(h, program)
         pending = current(h, ids)
-        assert "approved" not in pending.interaction
+        assert "granted" not in pending.interaction
         assert (await answer(h, ids, pending, kind="answer", value="second")).status == "suspended"
         local = current(h, ids)
         assert local.status == "waiting_approval" and local.arguments == {"path": "b"}

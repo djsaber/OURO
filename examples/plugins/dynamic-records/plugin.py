@@ -40,7 +40,7 @@ def register(context: PluginContext) -> PluginRegistration:
                 "RecordData",
                 "Save a structured record in the current session.",
                 record,
-                schema,
+                parameters=schema,
                 effect="state_changing",
             ),
         )

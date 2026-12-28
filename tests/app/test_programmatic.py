@@ -139,8 +139,8 @@ async def test_program_is_timed_but_only_dispatched_steps_count(home, steps):
 
 
 class Multi(Runtime):
-    def permission(self, session, call, definition):
-        return "approval" if call.tool_name == "Write" else "auto"
+    def requirement(self, session, call, definition):
+        return "ask" if call.tool_name == "Write" else "allow"
 
     async def invoke(self, session, call, *, answer):
         self.invocations.append((call, answer))
@@ -234,8 +234,8 @@ async def test_recovery_checks_history_before_any_authorized_side_effect(home, c
     runtime = Runtime()
     with home(Script(), runtime) as h:
         ids = admit(h, program)
-        runtime.permission = lambda session, call, definition: (
-            "auto" if call.tool_name == "Read" else "approval"
+        runtime.requirement = lambda session, call, definition: (
+            "allow" if call.tool_name == "Read" else "ask"
         )
         waiting = await h.engine.resume(*ids)
         assert waiting.status == "suspended"
@@ -253,7 +253,7 @@ async def test_recovery_checks_history_before_any_authorized_side_effect(home, c
         elif change == "binding":
             h.host.tools["Write"] = replace(TOOLS["Write"], identity="replacement")
         elif change == "permission":
-            runtime.permission = lambda *a: "deny"
+            runtime.requirement = lambda *a: "deny"
         elif change == "new_tool":
             h.host.tools["New"] = ToolDefinition("New", "new")
             program.events = (
@@ -340,7 +340,7 @@ async def test_cancellation_closes_only_the_parent_and_releases_scope(home, at):
     with home(Script(), Wait()) as h:
         ids = admit(h, program)
         if at == "approval":
-            h.runtime.policy = "approval"
+            h.runtime.policy = "ask"
         if at in ("approval", "suspended"):
             assert (await h.engine.resume(*ids)).status == "suspended"
         if at in ("running", "computing"):
@@ -509,7 +509,7 @@ async def test_only_the_current_wait_can_continue_and_reapproval_keeps_the_answe
             end = await answer(h, ids, waiting, delegation_id="child")
             assert runtime.invocations == [None, {"delegation_id": "child"}]
         else:
-            runtime.policy = "approval"
+            runtime.policy = "ask"
             value = {"chosen": "blue"}
             assert (await answer(h, ids, waiting, kind="answer", value=value)).status == "suspended"
             next_wait = current(h, ids)
@@ -571,7 +571,7 @@ async def test_native_truncation_precedes_exchange_and_survives_cold_replay(home
     registry.register(Tool(definition=NativeDefinition("Write", "write"), handler=handle))
     runtime = EngineTools(
         registry,
-        lambda session, d: "auto" if d.name == "Read" else "approval",
+        lambda session, d: "allow" if d.name == "Read" else "ask",
         lambda session: ToolExecutionContext(max_output_chars=80),
     )
     program = Program(READ, WRITE, DONE)
@@ -588,7 +588,7 @@ async def test_native_truncation_precedes_exchange_and_survives_cold_replay(home
         )
     with home(Script(reply()), runtime) as h:
         configure(h, program, runtime.definitions())
-        runtime.live_permission = lambda *a: "deny"
+        runtime.live_requirement = lambda *a: "deny"
         assert (await answer(h, ids, pending, approved=True)).status == "completed"
         assert program.inputs == [value] and len(reads) == 1
         block, history = receipt(h, ids)
@@ -601,8 +601,8 @@ async def test_resource_replay_keeps_step_identity_and_fails_if_the_file_disappe
     home, tmp_path, missing
 ):
     class Media(Runtime):
-        def permission(self, session, call, definition):
-            return "auto" if call.tool_name == "Read" else "approval"
+        def requirement(self, session, call, definition):
+            return "allow" if call.tool_name == "Read" else "ask"
 
         async def invoke(self, session, call, *, answer):
             self.invocations.append(call.tool_name)

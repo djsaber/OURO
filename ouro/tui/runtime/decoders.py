@@ -6,7 +6,7 @@ from typing import Any
 
 from ouro.config import plugin_settings as plugin
 from ouro.config.endpoints import EndpointOptions
-from ouro.config.views import PermissionConfigView
+from ouro.config.views import MCPServerConfigView, PermissionConfigView
 from ouro.kernel.context import ContextBudget
 from ouro.kernel.message import MessageRecord
 from ouro.kernel.reasoning import ReasoningRequest
@@ -92,7 +92,7 @@ def read_session(row: dict[str, Any]) -> SessionView:
         model_route=meta["model_route"],
         reasoning=ReasoningRequest(**meta["reasoning"]),
         approval_mode=meta["approval_mode"],
-        interaction_mode=meta["interaction_mode"],
+        unattended=bool(meta["unattended"]),
         lineage=SessionLineage(**row["lineage"]) if row.get("lineage") else None,
         title=ui["title"],
         title_source=ui["title_source"],
@@ -273,52 +273,104 @@ def read_execution(row: dict[str, Any]) -> TaskExecution:
 
 
 def tool_options(
-    catalog: dict[str, Any], permissions: PermissionConfigView
+    catalog: dict[str, Any],
+    permissions: PermissionConfigView,
+    mcp_servers: tuple[MCPServerConfigView, ...] = (),
 ) -> tuple[TuiToolConfiguration, ...]:
     definitions = {item["name"]: item for item in catalog["tools"]}
+    servers_by_id = {server.server_id: server for server in mcp_servers}
     configured_overrides = permissions.tools
     builtins = set(catalog["builtin_packages"])
-    names = sorted(set(definitions).union(configured_overrides))
     items: list[TuiToolConfiguration] = []
-    for name in names:
-        definition = definitions.get(name)
-        if definition is None:
-            items.append(
-                TuiToolConfiguration(
-                    name=name,
-                    display_name=name,
-                    source="unavailable",
-                    effect="unknown",
-                    default_permission=None,
-                    plugin_id=None,
-                    plugin_name=None,
-                    plugin_permission_override=None,
-                    permission_override=configured_overrides.get(name),
-                    permission_control="host",
-                    available=False,
-                )
-            )
-            continue
+    seen_identities: set[str] = set()
+    seen_mcp_tools: set[tuple[str, str]] = set()
+    for name in sorted(definitions):
+        definition = definitions[name]
+        identity = definition.get("identity") or name
+        seen_identities.add(identity)
         owner = definition["owner_id"]
         source = definition["source"]
         if source == "extension":
             source = "builtin_plugin" if owner in builtins else "user_plugin"
+        metadata = definition.get("metadata")
+        meta = metadata if isinstance(metadata, dict) else {}
+        effect = definition["execution_effect"]
+        mcp_server_id = (
+            meta.get("mcp_server_id")
+            if source == "mcp" and owner is None and isinstance(meta.get("mcp_server_id"), str)
+            else None
+        )
+        mcp_tool_name = (
+            meta.get("mcp_tool_name")
+            if mcp_server_id is not None and isinstance(meta.get("mcp_tool_name"), str)
+            else None
+        )
+        server = servers_by_id.get(mcp_server_id) if mcp_server_id is not None else None
+        if server is not None and mcp_tool_name is not None:
+            seen_mcp_tools.add((server.server_id, mcp_tool_name))
+            policy_override = server.tool_policy_overrides.get(mcp_tool_name)
+            mcp_server_policy_override = server.policy
+        else:
+            policy_override = configured_overrides.get(identity)
+            mcp_server_policy_override = None
         items.append(
             TuiToolConfiguration(
                 name=name,
                 display_name=definition["display_name"] or name,
                 source=source,
-                effect=definition["effect"],
-                default_permission=definition["permission_mode"],
+                effect=effect,
                 plugin_id=owner,
                 plugin_name=owner,
-                plugin_permission_override=permissions.plugins.get(owner) if owner else None,
-                permission_override=configured_overrides.get(name),
-                permission_control=definition["permission_control"],
-                identity=definition.get("identity") or name,
+                plugin_policy_override=permissions.plugins.get(owner) if owner else None,
+                policy_override=policy_override,
+                identity=identity,
                 ptc_by_default=definition.get("ptc_by_default", True),
+                mcp_server_id=mcp_server_id,
+                mcp_tool_name=mcp_tool_name,
+                mcp_server_policy_override=mcp_server_policy_override,
             )
         )
+    for identity in sorted(configured_overrides):
+        if identity in seen_identities:
+            continue
+        # Validated policy keys are either ouro.host/tools/... or owner:tool.
+        owner = identity.partition(":")[0] if ":" in identity else None
+        items.append(
+            TuiToolConfiguration(
+                name=identity,
+                display_name=identity,
+                source="unavailable",
+                effect="unknown",
+                plugin_id=owner,
+                plugin_name=owner,
+                plugin_policy_override=permissions.plugins.get(owner) if owner else None,
+                policy_override=configured_overrides[identity],
+                available=False,
+                identity=identity,
+            )
+        )
+    for server in sorted(mcp_servers, key=lambda item: (item.name.casefold(), item.server_id)):
+        for remote_name in sorted(server.tool_policy_overrides):
+            if (server.server_id, remote_name) in seen_mcp_tools:
+                continue
+            synthetic_name = f"{server.server_id}__{remote_name}"
+            items.append(
+                TuiToolConfiguration(
+                    name=synthetic_name,
+                    display_name=f"{server.name}: {remote_name}",
+                    source="unavailable",
+                    effect="unknown",
+                    plugin_id=None,
+                    plugin_name=None,
+                    plugin_policy_override=None,
+                    policy_override=server.tool_policy_overrides[remote_name],
+                    available=False,
+                    identity=f"ouro.host/tools/{synthetic_name}",
+                    mcp_server_id=server.server_id,
+                    mcp_tool_name=remote_name,
+                    mcp_server_policy_override=server.policy,
+                )
+            )
     return tuple(items)
 
 
@@ -473,10 +525,11 @@ def endpoint_options(draft: TuiEndpointConfiguration) -> EndpointOptions:
 def mcp_options(draft: TuiMCPServerConfiguration) -> dict[str, Any]:
     from ouro.mcp import MCPServerConfigUpdate
 
-    values = {
+    values: dict[str, Any] = {
         f.name: getattr(draft, f.name)
         for f in fields(draft)
-        if f.name not in {"target", "server_id"} and getattr(draft, f.name) is not None
+        if f.name not in {"target", "server_id"}
+        and (f.name == "policy" or getattr(draft, f.name) is not None)
     }
     if draft.target is not None:
         values["command" if draft.transport == "stdio" else "url"] = draft.target

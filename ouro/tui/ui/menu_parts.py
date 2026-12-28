@@ -51,8 +51,23 @@ class Choice:
     search_alias: str = ""
 
     @classmethod
-    def toggle(cls, value: str, label: str, enabled: bool, *, group: str = "") -> Choice:
-        return cls(value, label, group=group, trailing=toggle_label(enabled), enabled_state=enabled)
+    def toggle(
+        cls,
+        value: str,
+        label: str,
+        enabled: bool,
+        *,
+        group: str = "",
+        search_alias: str = "",
+    ) -> Choice:
+        return cls(
+            value,
+            label,
+            group=group,
+            trailing=toggle_label(enabled),
+            enabled_state=enabled,
+            search_alias=search_alias,
+        )
 
     @property
     def row_description(self) -> str:

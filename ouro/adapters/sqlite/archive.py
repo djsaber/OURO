@@ -113,7 +113,7 @@ def export_selection(database: Database, ids: tuple[str, ...]) -> tuple[SessionB
                 {
                     "format": "ouro-data",
                     "kind": "sessions",
-                    "version": 5,
+                    "version": 6,
                     "data": {"root_session_ids": roots, "records": tables},
                 }
             ).encode()
@@ -158,7 +158,7 @@ def _manifest(
         or data.get("format") != "ouro-data"
         or data.get("kind") != "sessions"
         or type(data.get("version")) is not int
-        or data["version"] != 5
+        or data["version"] != 6
     ):
         raise InvalidBundleError("unsupported session bundle")
     data = data["data"]
@@ -248,9 +248,9 @@ def _validate_tools(tables: dict[str, list[dict[str, Any]]]) -> None:
             )
         except ConflictError as exc:
             raise InvalidBundleError(str(exc)) from exc
-        if interaction and row["status"].startswith("waiting_"):
+        if interaction and (row["status"] == "ready" or row["status"].startswith("waiting_")):
             # Imported observations are historical evidence, never local permission.
-            interaction.pop("approved", None)
+            interaction.pop("granted", None)
             interaction.pop("approval", None)
             row["interaction_json"] = encode(interaction)
 

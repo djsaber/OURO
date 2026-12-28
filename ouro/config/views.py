@@ -16,11 +16,11 @@ from ouro.config.provider_models import (
 from ouro.config.reasoning import EndpointReasoningConfig
 from ouro.config.tool_execution import PtcConfig
 from ouro.kernel.delegation import SpawnPolicy
-from ouro.kernel.permissions import PermissionMode
+from ouro.kernel.permissions import ToolPolicyOverride
 from ouro.kernel.reasoning import ReasoningRequest
 from ouro.kernel.request_context import ProviderRetryPolicy
 from ouro.kernel.skill import SkillPackageId
-from ouro.kernel.tool import ToolExecutionMode
+from ouro.kernel.tool import ExternalToolEffect, ToolExecutionMode
 from ouro.serialization import ApplicationDTO, Diagnostic
 
 ConfigurationSection = Literal[
@@ -192,8 +192,10 @@ class SystemPromptConfigView(ApplicationDTO):
 
 class PermissionConfigView(ApplicationDTO):
     config_path: str
-    tools: dict[str, PermissionMode] = Field(default_factory=dict)
-    plugins: dict[str, PermissionMode] = Field(default_factory=dict)
+    tools: dict[str, ToolPolicyOverride] = Field(default_factory=dict)
+    plugins: dict[str, ToolPolicyOverride] = Field(default_factory=dict)
+    reviewer_id: str = "builtin.rules"
+    reviewer_timeout_seconds: float = 10.0
     change: ConfigurationChange | None = None
 
 
@@ -271,10 +273,10 @@ class MCPServerConfigView(ApplicationDTO):
     reconnect_backoff_seconds: float
     timeout_seconds: float
     health_check_interval_seconds: float
-    permission_mode: PermissionMode
-    tool_effect_overrides: dict[str, Literal["read_only", "state_changing", "unknown"]] = Field(
-        default_factory=dict
-    )
+    policy: ToolPolicyOverride | None = None
+    tool_policy_overrides: dict[str, ToolPolicyOverride] = Field(default_factory=dict)
+    trust_annotations: bool = False
+    tool_effect_overrides: dict[str, ExternalToolEffect] = Field(default_factory=dict)
 
 
 class MCPConfigCatalogView(ApplicationDTO):

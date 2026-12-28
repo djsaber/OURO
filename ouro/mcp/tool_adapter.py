@@ -22,8 +22,12 @@ _MCP_TOOL_NAME = re.compile(r"^[A-Za-z0-9_-]+$")
 class _MCPToolDefinition(ToolDefinition):
     @property
     def execution_effect(self) -> ToolEffect:
-        # A server can advertise a read, but only local policy can rule out writes.
-        if self.effect == "read_only" and self.metadata["effect_source"] == "mcp_annotation":
+        # A server can advertise a read, but only local trust or override can rule out writes.
+        if (
+            self.effect == "read_only"
+            and self.metadata.get("effect_source") == "mcp_annotation"
+            and not self.metadata.get("trust_annotations", False)
+        ):
             return "unknown"
         return self.effect
 
@@ -54,13 +58,13 @@ def mcp_tool_for_registration(
         result_schema=remote.output_schema,
         ptc_by_default=True,  # Routing is local policy, independent of remote annotations.
         source="mcp",
-        permission_mode=config.permission_mode,
         effect=effect,
         metadata={
             "mcp_server_id": config.server_id,
             "mcp_tool_name": remote.name,
             "mcp_annotations": dict(remote.annotations),
             "effect_source": effect_source,
+            "trust_annotations": config.trust_annotations,
         },
     )
 
@@ -80,6 +84,9 @@ def _resolve_effect(
     override = config.tool_effect_overrides.get(remote.name)
     if override is not None:
         return override, "user_override"
+    destructive = remote.annotations.get("destructiveHint")
+    if destructive is True:
+        return "state_changing", "mcp_annotation"
     read_only = remote.annotations.get("readOnlyHint")
     if read_only is True:
         return "read_only", "mcp_annotation"

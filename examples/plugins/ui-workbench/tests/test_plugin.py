@@ -20,7 +20,7 @@ def _context(tmp_path):
 
 
 def _session():
-    return sdk.Session("s", "primary", None, {}, "interactive", None, lambda _: None, {})
+    return sdk.Session("s", "primary", None, {}, "ask", False, None, lambda _: None, {})
 
 
 async def no_model(*args):
@@ -36,7 +36,6 @@ async def test_declared_contributions_and_default_capabilities(tmp_path):
     assert [s.name for s in capabilities.skills] == ["ui-workbench"]
     for name, tool in tools.items():
         assert tool.description and tool.name == f"ui_workbench__{name}"
-        assert tool.permission == ("auto" if name == "status" else "approval")
         assert tool.effect == ("read_only" if name == "status" else "state_changing")
         assert tool.exclusive == (name == "capture")
     status = await commands["status"].invoke(sdk.CommandContext(None, no_model), "")

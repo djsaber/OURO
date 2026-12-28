@@ -90,7 +90,7 @@ async def test_each_tool_hook_receives_its_own_arguments_and_deny_wins(home):
         sid = h.create()
         h.host.tools["Act"] = ToolDefinition("Act", "Act")
         h.host.hooks = [
-            HookRegistration("before_tool_call", "review", handler("approval"), 1),
+            HookRegistration("before_tool_call", "review", handler("ask"), 1),
             HookRegistration("before_tool_call", "plan", handler("deny"), 2),
         ]
         await h.sessions.enqueue(sid, QueuedInput({"text": "input"}))

@@ -110,7 +110,7 @@ def test_config_commands_preserve_concurrent_section_updates(tmp_path, monkeypat
     queued_inputs.file.read = blocking_read  # type: ignore[method-assign]
 
     def update_permission() -> None:
-        permissions.set_tool_mode("Read", "auto")
+        permissions.set_tool_policy("ouro.host/tools/Read", "allow")
         second_update_finished.set()
 
     with ThreadPoolExecutor(max_workers=2) as executor:
@@ -130,22 +130,22 @@ def test_config_commands_preserve_concurrent_section_updates(tmp_path, monkeypat
 
     raw = JsonConfigFile(tmp_path).read()
     assert raw["queued_inputs"] == {"consumption_mode": "all_at_once"}
-    assert permissions.snapshot().tools == {"Read": "auto"}
+    assert permissions.snapshot().tools == {"ouro.host/tools/Read": "allow"}
 
 
 def test_permission_config_preserves_tool_and_plugin_overrides_independently(tmp_path) -> None:
     permissions = PermissionConfigManager(tmp_path)
 
-    permissions.set_plugin_mode("dev.ouro.deploy", "approval")
-    permissions.set_tool_mode("deploy__preview", "auto")
-    permissions.clear_plugin_mode("dev.ouro.deploy")
+    permissions.set_plugin_policy("dev.ouro.deploy", "ask")
+    permissions.set_tool_policy("dev.ouro.deploy:preview", "allow")
+    permissions.clear_plugin_policy("dev.ouro.deploy")
 
     snapshot = permissions.snapshot()
     assert snapshot.plugins == {}
-    assert snapshot.tools == {"deploy__preview": "auto"}
+    assert snapshot.tools == {"dev.ouro.deploy:preview": "allow"}
 
-    permissions.set_plugin_mode("dev.ouro.deploy", "deny")
-    permissions.clear_tool_mode("deploy__preview")
+    permissions.set_plugin_policy("dev.ouro.deploy", "deny")
+    permissions.clear_tool_policy("dev.ouro.deploy:preview")
     snapshot = permissions.snapshot()
     assert snapshot.plugins == {"dev.ouro.deploy": "deny"}
     assert snapshot.tools == {}

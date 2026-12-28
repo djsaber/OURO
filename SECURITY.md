@@ -10,7 +10,9 @@ Maintainers should acknowledge and assess the report, reproduce the issue, prepa
 
 ## Security boundaries
 
-- The `deny` policy disables a tool. The `approval` policy requires an authorization decision. Automatic approval can resolve eligible requests without a human review.
+- The [session approval mode](docs/specs/tools-and-interactions.md) governs tool calls. By default, `ask` requires confirmation for changes and unknown effects, `review` sends them to a reviewer, and `full_auto` skips those prompts. Read-only and control tools normally run automatically.
+- A tool, plugin or MCP server policy can override those defaults. An applicable `deny` always blocks execution. Otherwise a tool policy takes priority over its group. `allow` skips confirmation across workspaces and `ask` requires it except in `full_auto`. Workflow guards and delegation limits still apply.
+- [Unattended operation](docs/specs/automation.md#unattended-execution) automatically declines new requests for human approval and leaves existing waits pending. The AFK preset also selects `full_auto`. Use `--unattended` alone to keep the approval mode unchanged.
 - A session workspace sets the default working directory and the base for relative paths. OURO provides no filesystem or network sandbox. Access follows host and service permissions.
 - Prefer environment references for credentials. Public responses and CLI output redact inline keys, but local storage holds them in plain text.
 - Review the origin and permissions of MCP servers, plugins, skills, and imported resources. Treat model-generated tool arguments as untrusted input.

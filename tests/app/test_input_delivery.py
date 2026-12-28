@@ -196,7 +196,7 @@ async def test_steering_follows_tool_results_across_execution_and_approval(home,
 
         h.runtime.invoke = echo
         h.host.tools["Echo"] = ToolDefinition("Echo", "Echo")
-        h.runtime.policy = "approval" if stage == "approval" else "auto"
+        h.runtime.policy = "ask" if stage == "approval" else "allow"
         sid = h.create()
         await h.sessions.enqueue(sid, QueuedInput({"text": "start"}))
         async with asyncio.timeout(8):

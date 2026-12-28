@@ -140,3 +140,39 @@ def test_mode_change_cannot_reenable_a_mode_disabled_by_another_window(tmp_path)
     with pytest.raises(ConfigError, match="At least one execution mode"):
         second.update_runtime_policy(allowed_execution_modes={"sync": False})
     assert first.snapshot().runtime.spawn_policy.allowed_execution_modes == ("sync",)
+
+
+def test_agent_definition_approval_and_unattended_persistence_and_validation(tmp_path) -> None:
+    manager = AgentDefinitionsConfigManager(tmp_path)
+    inherited = manager.create(_definition("inherit-worker"))
+    assert inherited.definitions[0].approval_mode is None
+    assert inherited.definitions[0].unattended is None
+
+    fixed = manager.create(
+        replace(_definition("fixed-worker"), approval_mode="full_auto", unattended=False)
+    )
+    fixed_item = next(item for item in fixed.definitions if item.agent_id == "fixed-worker")
+    assert fixed_item.approval_mode == "full_auto"
+    assert fixed_item.unattended is False
+
+    reloaded = AgentDefinitionsConfigManager(tmp_path).snapshot()
+    reloaded_fixed = next(item for item in reloaded.definitions if item.agent_id == "fixed-worker")
+    assert reloaded_fixed.approval_mode == "full_auto"
+    assert reloaded_fixed.unattended is False
+
+    with pytest.raises(ValueError, match="approval_mode"):
+        AgentProfile(
+            agent_id="bad",
+            name="Bad",
+            description="Invalid mode.",
+            system_prompt="Invalid.",
+            approval_mode="inherit",  # type: ignore[arg-type]
+        )
+    with pytest.raises(ValueError, match="unattended"):
+        AgentProfile(
+            agent_id="bad2",
+            name="Bad2",
+            description="Invalid unattended.",
+            system_prompt="Invalid.",
+            unattended=1,  # type: ignore[arg-type]
+        )

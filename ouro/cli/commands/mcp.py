@@ -107,7 +107,29 @@ def add_mcp_parser(subparsers: argparse._SubParsersAction) -> None:
     set_parser.add_argument("--reconnect-backoff", type=float, metavar="SECONDS")
     set_parser.add_argument("--timeout", type=float, metavar="SECONDS")
     set_parser.add_argument("--health-check-interval", type=float, metavar="SECONDS")
-    set_parser.add_argument("--permission-mode", choices=("auto", "approval", "deny"))
+    set_parser.add_argument(
+        "--policy",
+        choices=("allow", "ask", "deny", "clear"),
+        help="Server-level tool policy override, or clear to reset",
+    )
+    policies = set_parser.add_mutually_exclusive_group()
+    policies.add_argument(
+        "--tool-policy",
+        dest="tool_policies",
+        action="append",
+        type=_tool_policy_override,
+        metavar="REMOTE_TOOL=allow|ask|deny|clear",
+        help="Set or clear one tool policy. Repeat for other tools. Unspecified policies are kept.",
+    )
+    policies.add_argument(
+        "--clear-tool-policies", action="store_true", help="Clear all per-tool policy overrides"
+    )
+    set_parser.add_argument(
+        "--trust-annotations",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Trust remote MCP readOnlyHint annotations for execution effects",
+    )
     _add_replaceable_option(
         set_parser,
         "tool-effect",
@@ -170,6 +192,13 @@ def _key_value(value: str) -> tuple[str, str]:
     if not separator or not key:
         raise argparse.ArgumentTypeError("expected NAME=VALUE")
     return key, item
+
+
+def _tool_policy_override(value: str) -> tuple[str, str]:
+    tool_name, policy = _key_value(value)
+    if policy not in {"allow", "ask", "deny", "clear"}:
+        raise argparse.ArgumentTypeError("tool policy must be allow, ask, deny, or clear")
+    return tool_name, policy
 
 
 def _tool_effect_override(value: str) -> tuple[str, str]:
@@ -266,7 +295,9 @@ def show_mcp_config(
                 f"Enabled: {'yes' if public['enabled'] else 'no'}",
                 f"Auto start: {'yes' if public['auto_start'] else 'no'}",
                 f"Auto reconnect: {'yes' if public['auto_reconnect'] else 'no'}",
-                f"Permission: {public['permission_mode']}",
+                f"Policy: {public['policy'] or 'default'}",
+                f"Tool policies: {public['tool_policy_overrides']}",
+                f"Trust annotations: {'yes' if public['trust_annotations'] else 'no'}",
                 f"Tool effects: {public['tool_effect_overrides']}",
                 f"Config: {store.config_path}",
             ]

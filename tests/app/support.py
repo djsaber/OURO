@@ -1,3 +1,5 @@
+from functools import partial
+
 from ouro.app.context import ContextBuilder
 from ouro.app.context.media import MediaProjection
 from ouro.app.context.programmatic import ProgramDirectory
@@ -9,8 +11,10 @@ from ouro.app.execution.tools import ToolBatchExecutor
 from ouro.app.sessions import Sessions
 from ouro.app.sessions.attachments import InputFiles
 from ouro.kernel.context import CompactionRecord
+from ouro.kernel.permissions import AuthorizationRequirement
 from ouro.kernel.ports.extensions import SkillPackage
 from ouro.kernel.ports.provider import StreamChunk
+from ouro.kernel.ports.tools import ResolvedToolCall
 from ouro.kernel.session import SessionMeta, SessionUiMeta
 from ouro.kernel.tool import ToolOutcomeRecord
 from ouro.tools.builtin import builtin_run_code_definition
@@ -61,6 +65,9 @@ class Snapshot:
     def get_compaction(self, strategy_id):
         return self.host.compact
 
+    def get_approval_reviewer(self, reviewer_id):
+        return self.host.reviewers.get(reviewer_id)
+
     def close(self):
         assert not self.closed
         self.host.leases -= 1
@@ -74,6 +81,7 @@ class Host:
         self.hooks = []
         self.modes = {}
         self.drivers = {}
+        self.reviewers = {}
         self.leases = 0
         self.compactions = []
 
@@ -94,10 +102,20 @@ class Host:
 class Runtime:
     def __init__(self):
         self.invocations = []
-        self.policy = "auto"
+        self.policy: AuthorizationRequirement = "allow"
 
-    def permission(self, session, call, definition):
+    def requirement(self, session, call, definition) -> AuthorizationRequirement:
         return self.policy
+
+    def authorize(self, session, call, definition) -> ResolvedToolCall | None:
+        return ResolvedToolCall(
+            requirement=self.requirement(session, call, definition),
+            file_scope=None,
+            invoke=partial(self._invoke, session),
+        )
+
+    async def _invoke(self, session, call, answer):
+        return await self.invoke(session, call, answer=answer)
 
     async def invoke(self, session, call, *, answer):
         self.invocations.append((call, answer))

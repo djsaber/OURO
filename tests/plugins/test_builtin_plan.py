@@ -13,7 +13,7 @@ from ouro.sdk.plugins import PluginContext, Question, Session, ToolCall
 async def test_review_applies_to_the_exact_plan_and_keeps_unaccepted_work(tmp_path, action):
     context = PluginContext("plan", tmp_path, tmp_path, {}, lambda: None, lambda workspace: "")
     plugin = register(context)
-    start = Session("main", "primary", str(tmp_path), {}, "interactive", None, lambda key: 0, {})
+    start = Session("main", "primary", str(tmp_path), {}, "ask", False, None, lambda key: 0, {})
     tools = {tool.name: tool.invoke for tool in plugin.capabilities.tools}
     enter = tools["EnterPlanMode"]
     leave = tools["ExitPlanMode"]

@@ -1,63 +1,149 @@
-from typing import Literal, assert_never, cast, get_args
+from dataclasses import dataclass, field
+from typing import Literal, cast, get_args
 
-from .session import ApprovalMode
+from .redaction import redact_text
+from .session import ApprovalMode, SessionKind
+from .tool import FileScope, ToolEffect
+from .values import JsonObject
 
-ToolPolicyMode = Literal["approval", "deny"]
-
-PermissionMode = Literal["auto", "approval", "deny"]
-ToolPermissionControl = Literal["host", "tool"]
+type ToolPolicyOverride = Literal["allow", "ask", "deny"]
+type AuthorizationRequirement = Literal["allow", "review", "ask", "deny"]
+type AuthorizationGrant = Literal["none", "reviewer", "user"]
 
 SESSION_APPROVAL_MODES = cast(
     tuple[ApprovalMode, ...],
     get_args(ApprovalMode.__value__),
 )
+TOOL_POLICY_OVERRIDES = cast(
+    tuple[ToolPolicyOverride, ...],
+    get_args(ToolPolicyOverride.__value__),
+)
 
-_PERMISSION_RANK: dict[PermissionMode, int] = {
-    "auto": 0,
-    "approval": 1,
-    "deny": 2,
+MAX_REVIEW_REASON_LENGTH = 512
+
+_REQUIREMENT_RANK: dict[AuthorizationRequirement, int] = {
+    "allow": 0,
+    "review": 1,
+    "ask": 2,
+    "deny": 3,
 }
 
 
-def restrict_tool_permission(
-    permission_mode: PermissionMode,
-    constraint: PermissionMode,
-) -> PermissionMode:
-    """Return the stricter of two permission decisions."""
+def restrict_requirement(
+    requirement: AuthorizationRequirement,
+    constraint: AuthorizationRequirement,
+) -> AuthorizationRequirement:
+    """Return the stricter of two authorization requirements."""
 
-    if _PERMISSION_RANK[constraint] > _PERMISSION_RANK[permission_mode]:
+    if _REQUIREMENT_RANK[constraint] > _REQUIREMENT_RANK[requirement]:
         return constraint
-    return permission_mode
+    return requirement
 
 
-def resolve_tool_permission(
-    permission_mode: PermissionMode,
+def resolve_policy_override(
+    tool_override: ToolPolicyOverride | None,
+    group_override: ToolPolicyOverride | None = None,
+) -> ToolPolicyOverride | None:
+    """Combine a single-tool override with its at-most-one owning group override."""
+
+    if tool_override == "deny" or group_override == "deny":
+        return "deny"
+    return tool_override if tool_override is not None else group_override
+
+
+def resolve_tool_requirement(
+    effect: ToolEffect,
     approval_mode: ApprovalMode,
     *,
-    permission_control: ToolPermissionControl = "host",
-    override: PermissionMode | None = None,
-) -> PermissionMode:
-    """Resolve permission according to the authority declared by the tool definition."""
+    tool_override: ToolPolicyOverride | None = None,
+    group_override: ToolPolicyOverride | None = None,
+) -> AuthorizationRequirement:
+    """Resolve the pre-dispatch authorization requirement for a tool call."""
 
-    match permission_control:
-        case "tool":
-            return permission_mode
-        case "host":
-            configured_mode = override or permission_mode
-        case _ as invalid_control:
-            assert_never(invalid_control)
-
-    if configured_mode == "deny":
+    override = resolve_policy_override(tool_override, group_override)
+    if override == "deny":
         return "deny"
+    if override == "ask":
+        return "allow" if approval_mode == "full_auto" else "ask"
+    if override == "allow":
+        return "allow"
+    if effect in {"control", "read_only"} or approval_mode == "full_auto":
+        return "allow"
+    if approval_mode == "review":
+        return "review"
+    return "ask"
 
-    match approval_mode:
-        case "inherit":
-            return configured_mode
-        case "auto":
-            return "auto"
-        case "approval":
-            return "approval"
-        case "deny":
-            return "deny"
-        case _ as invalid_mode:
-            assert_never(invalid_mode)
+
+def evaluate_grant(
+    requirement: AuthorizationRequirement,
+    granted: AuthorizationGrant,
+) -> AuthorizationRequirement:
+    """Single pure transition shared by initial evaluation and pre-dispatch verification."""
+
+    if requirement == "deny":
+        return "deny"
+    if requirement == "ask":
+        return "allow" if granted == "user" else "ask"
+    if requirement == "review":
+        return "allow" if granted in {"reviewer", "user"} else "review"
+    return "allow"
+
+
+def sanitize_review_reason(reason: str) -> str:
+    """Redact credentials, normalize whitespace, and bound reviewer explanations."""
+
+    return " ".join(redact_text(reason).split())[:MAX_REVIEW_REASON_LENGTH]
+
+
+@dataclass(frozen=True, slots=True)
+class ReviewCall:
+    tool_call_id: str
+    tool_name: str
+    identity: str
+    source: str
+    effect: ToolEffect
+    batch_index: int
+    file_scope: FileScope | None = None
+    arguments: JsonObject = field(default_factory=dict)
+    metadata: JsonObject = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class ReviewInput:
+    source: Literal["user", "task", "delegation", "plugin", "host"]
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
+class ReviewStep:
+    tool_name: str
+    effect: ToolEffect
+    is_error: bool
+    summary: str
+
+
+@dataclass(frozen=True, slots=True)
+class ReviewContext:
+    call: ReviewCall
+    session_id: str
+    session_kind: SessionKind
+    workspace: str | None
+    approval_mode: ApprovalMode
+    unattended: bool
+    active_modes: tuple[str, ...]
+    batch: tuple[ReviewCall, ...] = ()
+    batch_truncated: bool = False
+    recent_inputs: tuple[ReviewInput, ...] = ()
+    recent_steps: tuple[ReviewStep, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class ReviewDecision:
+    decision: Literal["allow", "ask"]
+    reason: str = ""
+
+    def __post_init__(self) -> None:
+        if self.decision not in {"allow", "ask"}:
+            raise ValueError("review decision must be 'allow' or 'ask'")
+        if not isinstance(self.reason, str):
+            raise ValueError("review reason must be a string")

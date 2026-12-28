@@ -2,12 +2,13 @@
 
 import json
 from collections.abc import Mapping
-from typing import Literal, cast
+from functools import partial
+from typing import cast
 
 from ouro.kernel.delegation import INTERRUPT_AGENT, SEND_AGENT_MESSAGE, SPAWN_AGENT
 from ouro.kernel.errors import ToolNotDispatched
 from ouro.kernel.ports.storage import message_text
-from ouro.kernel.ports.tools import ToolWait
+from ouro.kernel.ports.tools import ResolvedToolCall, ToolWait
 from ouro.kernel.session import SessionSnapshot
 from ouro.kernel.tool import ToolCallRecord, ToolDefinition, ToolOutcomeRecord
 from ouro.kernel.values import Json, JsonObject
@@ -24,13 +25,20 @@ class AgentTools:
         self.agents = agents
         self.catalog = catalog
 
-    def permission(
+    def authorize(
         self, session: SessionSnapshot, call: ToolCallRecord, definition: ToolDefinition
-    ) -> Literal["auto", "approval", "deny"]:
-        return self.agents.permission(session, definition)
+    ) -> ResolvedToolCall | None:
+        live = self.catalog.get(call.tool_name)
+        if live is None or live.binding != definition.binding:
+            return None
+        return ResolvedToolCall(
+            requirement=self.agents.requirement(session, live),
+            file_scope=None,
+            invoke=partial(self._invoke, session),
+        )
 
-    async def invoke(
-        self, session: SessionSnapshot, call: ToolCallRecord, *, answer: JsonObject | None
+    async def _invoke(
+        self, session: SessionSnapshot, call: ToolCallRecord, answer: JsonObject | None
     ) -> ToolOutcomeRecord | ToolWait:
         if call.tool_name == SPAWN_AGENT:
             return self._spawn(session, call)

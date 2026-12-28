@@ -71,9 +71,9 @@ async def test_agent_outcomes_are_independent_of_delivery_channel(name):
         {"delegation_id": "task", "message": "go"},
         interaction={"delegation_id": "task"},
     )
-    outcome = await tools.invoke(session, call, answer=None)
+    outcome = await tools._invoke(session, call, None)
     step = call.with_host(parent_call_id="program", step=1)
-    assert await tools.invoke(session, step, answer=None) == outcome
+    assert await tools._invoke(session, step, None) == outcome
     assert json.loads(outcome.result["content"])["delegation_id"] == "task"
     if name == "SpawnAgent":
         ref = ResourceRef("private-id", 1, "file.txt", "text/plain")
@@ -90,7 +90,7 @@ async def test_unknown_agent_control_cannot_interrupt_a_child():
     session = SimpleNamespace(meta=SimpleNamespace(session_id="parent"))
     call = ToolCallRecord("b", "c", 0, "Unknown", {"delegation_id": "task"})
     with pytest.raises(ToolNotDispatched):
-        await tools.invoke(session, call, answer=None)
+        await tools._invoke(session, call, None)
     agents.interrupt.assert_not_called()
 
 

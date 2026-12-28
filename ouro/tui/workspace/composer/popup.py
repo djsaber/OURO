@@ -1,6 +1,7 @@
 """Command and skill completion popup presentation."""
 
 from collections.abc import Callable
+from dataclasses import dataclass
 
 from rich.cells import cell_len
 from rich.text import Text
@@ -13,7 +14,7 @@ from textual.timer import Timer
 from textual.widget import Widget
 from textual.widgets import Static
 
-from ouro.tui.terminal.theme import theme_for
+from ouro.tui.terminal.theme import TuiTheme, theme_for
 from ouro.tui.terminal.wrapping import _SINGLE_LINE_TRANSLATION
 from ouro.tui.workspace.composer.catalog import TuiCommand, TuiCommandArgument, argument_suggestion
 
@@ -21,6 +22,15 @@ COMMAND_POPUP_MIN_HEIGHT = 3
 
 
 COMMAND_POPUP_MAX_HEIGHT = 14
+
+
+@dataclass(frozen=True, slots=True)
+class PopupFooterToggle:
+    left: str
+    right: str
+    right_active: bool
+    description: str = ""
+    key_hint: str = ""
 
 
 class _CommandPopupRows(Widget):
@@ -63,6 +73,7 @@ class CommandPopup(VerticalScroll):
         self._heading_widget = Static(id="command-popup-heading")
         self._heading_widget.display = False
         self._heading = ""
+        self._footer_toggle: PopupFooterToggle | None = None
         self._selection_count: int | None = None
         self._hint = ""
         self._loading = False
@@ -119,6 +130,7 @@ class CommandPopup(VerticalScroll):
             self._argument_command = None
             self._arguments = ()
             self._heading = self._hint = ""
+            self._footer_toggle = None
             self._selection_count = None
             self._selected = next(
                 (index for index, item in enumerate(commands) if item.name == selected_name),
@@ -135,7 +147,9 @@ class CommandPopup(VerticalScroll):
         *,
         query: str = "",
         heading: str = "",
+        footer_toggle: PopupFooterToggle | None = None,
         selection_count: int | None = None,
+        initial_value: str | None = None,
         hint: str = "",
     ) -> None:
         """Show matches without implicitly accepting suggestions over typed input."""
@@ -151,16 +165,20 @@ class CommandPopup(VerticalScroll):
             self._argument_query = query
             self._argument_input_hint = command.input_hint or ""
             self._heading, self._hint = heading, hint
+            self._footer_toggle = footer_toggle
             self._selection_count = selection_count
             self._label_width = max((cell_len(item.display_label) for item in arguments), default=0)
             self._has_selection_marks = any(item.checked is not None for item in arguments)
             self._selected = None
             if not query.strip() or not any(item.is_suggestion for item in arguments):
+                preferred = selected_value if selected_value is not None else initial_value
                 self._selected = next(
-                    (index for index, item in enumerate(arguments) if item.value == selected_value),
+                    (index for index, item in enumerate(arguments) if item.value == preferred),
                     0,
                 )
-            self.display = bool(heading) or bool(arguments) or not query.strip()
+            self.display = (
+                bool(heading) or footer_toggle is not None or bool(arguments) or not query.strip()
+            )
             if self.display:
                 self._refresh_rows()
 
@@ -181,6 +199,7 @@ class CommandPopup(VerticalScroll):
             self._arguments = ()
             self._selected = 0
             self._heading = self._hint = ""
+            self._footer_toggle = None
             self._selection_count = None
             self._heading_widget.display = False
 
@@ -238,7 +257,8 @@ class CommandPopup(VerticalScroll):
 
     def _refresh_rows(self) -> None:
         count = len(self._arguments) if self._argument_command is not None else len(self._commands)
-        row_count = max(1, count) + bool(self._hint)
+        footer_rows = 2 if self._footer_toggle is not None else int(bool(self._hint))
+        row_count = max(1, count) + footer_rows
         resized = row_count != self._content.row_count
         self._content.row_count = row_count
         self._heading_widget.display = bool(self._heading)
@@ -263,7 +283,12 @@ class CommandPopup(VerticalScroll):
     def _render_row(self, index: int, width: int) -> Text:
         theme = theme_for(self)
         marker = f"{theme.spinner_frames[self._spinner_frame]} " if self._loading else "› "
-        if self._hint and index == self._content.row_count - 1:
+        if self._footer_toggle is not None:
+            if index == self._content.row_count - 2:
+                return Text()
+            if index == self._content.row_count - 1:
+                return _render_footer_toggle(self._footer_toggle, width, theme)
+        elif self._hint and index == self._content.row_count - 1:
             return Text(self._hint, style=theme.text_lowlight)
         if self._argument_command is not None and not self._arguments:
             return Text.assemble(
@@ -307,7 +332,9 @@ class CommandPopup(VerticalScroll):
                 "  " + argument.description,
                 style=theme.text_primary if selected else theme.text_lowlight,
             )
-        if argument.trailing_badge:
+        if argument.trailing:
+            row = _trailing_label(row, argument.trailing, width, theme.text_lowlight)
+        elif argument.trailing_badge:
             row = _trailing_badge(row, argument.trailing_badge, width, theme.accent)
         return row
 
@@ -324,6 +351,21 @@ class CommandPopup(VerticalScroll):
             spacing=spacing,
             immediate=True,
         )
+
+
+def _render_footer_toggle(toggle: PopupFooterToggle, width: int, theme: TuiTheme) -> Text:
+    row = Text.assemble(
+        ("  ", ""),
+        (toggle.left, theme.text_lowlight if toggle.right_active else theme.accent),
+        (" / ", theme.text_lowlight),
+        (toggle.right, theme.accent if toggle.right_active else theme.text_lowlight),
+    )
+    if toggle.description:
+        row.append("  ")
+        row.append(toggle.description, style=theme.text_lowlight)
+    if toggle.key_hint:
+        row = _trailing_label(row, toggle.key_hint, width, theme.text_lowlight)
+    return row
 
 
 def _trailing_badge(row: Text, label: str, width: int, accent: str) -> Text:

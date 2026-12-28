@@ -62,7 +62,7 @@ def test_invalid_goal_commands_are_rejected(argument):
 
 def session(used=0):
     return Session(
-        "main", "primary", None, {}, "interactive", None, lambda key: used, {"goal": "live"}
+        "main", "primary", None, {}, "ask", False, None, lambda key: used, {"goal": "live"}
     )
 
 

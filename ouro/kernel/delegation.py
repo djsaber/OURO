@@ -3,8 +3,9 @@ from dataclasses import asdict, dataclass, field
 from fnmatch import fnmatchcase
 from typing import Literal, NotRequired, TypedDict
 
+from .permissions import AuthorizationRequirement
 from .run import RunBudget
-from .session import ApprovalMode, InteractionMode
+from .session import ApprovalMode
 from .tool import ToolDefinition
 from .values import JsonObject, new_id
 
@@ -46,6 +47,8 @@ class AgentProfileContent:
     system_prompt: str = ""
     tool_selection: ToolSelection = field(default_factory=ToolSelection)
     model: str | None = None
+    approval_mode: ApprovalMode | None = None
+    unattended: bool | None = None
 
     def __post_init__(self) -> None:
         if not 1 <= len(self.name) <= 80:
@@ -54,6 +57,14 @@ class AgentProfileContent:
             raise ValueError("Description must contain between 1 and 500 characters")
         if len(self.system_prompt) > 20000:
             raise ValueError("Instructions must contain at most 20000 characters")
+        if self.approval_mode is not None and self.approval_mode not in {
+            "ask",
+            "review",
+            "full_auto",
+        }:
+            raise ValueError(f"invalid approval_mode: {self.approval_mode!r}")
+        if self.unattended is not None and type(self.unattended) is not bool:
+            raise ValueError("unattended must be a boolean or None")
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -77,6 +88,8 @@ class AgentProfile(AgentProfileContent):
                 "names": list(self.tool_selection.names),
             },
             "model": self.model,
+            "approval_mode": self.approval_mode,
+            "unattended": self.unattended,
             "default_budget": asdict(self.default_budget),
         }
 
@@ -112,7 +125,7 @@ class SpawnPolicy:
         return model is None or any(fnmatchcase(model, p) for p in self.allowed_model_patterns)
 
     def allows_tool(self, tool: ToolDefinition) -> bool:
-        return (self.allow_write or tool.execution_effect == "read_only") and (
+        return (self.allow_write or tool.execution_effect in {"read_only", "control"}) and (
             self.allow_mcp or tool.source != "mcp"
         )
 
@@ -130,6 +143,8 @@ class AgentDefinition(TypedDict):
     description: str
     system_prompt: NotRequired[str]
     model: NotRequired[str | None]
+    approval_mode: NotRequired[ApprovalMode | None]
+    unattended: NotRequired[bool | None]
     tool_selection: NotRequired[JsonObject]
     default_budget: NotRequired[JsonObject]
 
@@ -138,8 +153,8 @@ class AgentDefinition(TypedDict):
 class DelegatedAuthority:
     workspace: str | None = None
     model: str | None = None
-    approval_mode: ApprovalMode = "inherit"
-    interaction_mode: InteractionMode = "interactive"
+    approval_mode: ApprovalMode = "ask"
+    unattended: bool = False
     effective_tools: tuple[JsonObject, ...] = ()
     constraints: JsonObject = field(default_factory=dict)
 
@@ -156,13 +171,16 @@ class DelegatedAuthority:
     def matches(cls, grant: JsonObject, tool: ToolDefinition) -> bool:
         return all(grant.get(k) == v for k, v in cls.tool_identity(tool).items())
 
-    def permission(self, tool: ToolDefinition) -> Literal["auto", "approval", "deny"]:
+    def requirement(self, tool: ToolDefinition) -> AuthorizationRequirement:
         for grant in self.effective_tools:
             if grant.get("name") == tool.name and self.matches(grant, tool):
-                if grant["permission"] == "auto":
-                    return "auto"
-                if grant["permission"] == "approval":
-                    return "approval"
+                value = grant.get("requirement")
+                if value == "allow":
+                    return "allow"
+                if value == "review":
+                    return "review"
+                if value == "ask":
+                    return "ask"
         return "deny"
 
 

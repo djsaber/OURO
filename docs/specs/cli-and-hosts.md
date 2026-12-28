@@ -4,9 +4,11 @@ Run `ouro` to open the full-screen terminal or `ouro run --print "hello"` to sub
 
 ## Command scope
 
-Top-level `--session`, `--approval-mode`, and `--afk` apply to the terminal. For a CLI request, place them after `run`. The command saves the selected approval mode or [AFK preset](automation.md#unattended-execution) on the session, including when reopening one with `--session`. An explicit approval mode and `--afk` are mutually exclusive.
+Top-level `--approval-mode` (`ask`, `review`, `full_auto`), `--unattended`/`--no-unattended` and `--afk` set terminal defaults for new sessions. A remembered welcome draft retains its choices. Opening an existing session with `ouro --session <id>` keeps that session's saved settings, even if you supply startup defaults.
 
-The selected home identifies a shared local engine. Short storage operations can run locally. The terminal uses `ConfigGateway` for static configuration, account management, and offline transfer. `SessionGateway` connects to the engine for sessions, plugins, tasks, MCP, and usage.
+With `ouro run`, put these options after `run`. The command saves explicitly selected settings on the new session or updates the `run --session <id>` target before submitting input. Omitted settings on an existing session stay unchanged. In both forms, the [AFK preset](automation.md#unattended-execution) selects `full_auto` and enables unattended operation. It cannot be combined with either individual setting.
+
+The selected home identifies a shared local engine. The launcher clears stale `engine.error` files before startup and consumes the diagnostic on failure. Runtime validation errors omit input values. The host redacts common credential assignments before writing the diagnostic. A configuration error during engine startup returns exit code 2. Short storage operations can run locally. The terminal uses `ConfigGateway` for static configuration, account management, and offline transfer. `SessionGateway` connects to the engine for sessions, plugins, tasks, MCP, and usage.
 
 - `run`, `approve`, `reject`, and `abort` control work.
 - `session`, `resource`, and `agent` manage conversations, files, and delegation.
@@ -16,7 +18,7 @@ The selected home identifies a shared local engine. Short storage operations can
 
 ## Results
 
-Command groups using `--json` return a JSON object with a top-level `status` (`"ok"` on success, `"failed"` with `error` and `error_type` on failure; plugin lifecycle records are nested under `plugin` / `plugins` so domain state does not collide with the command envelope). `run` displays reasoning and answers as text by default. `--json` returns a single object with `session_id`, `run_id`, `status`, `final_text`, `usage`, `had_tool_error`, error details, and startup diagnostics. `had_tool_error` reports any recorded tool error observation in the run, including legacy observations. The run can still complete successfully. A later unrelated failure returns 1. Only a tool pipeline failure that directly terminates the run sets the host-reserved `checkpoint.error_code=tool_execution_failed`. Continuation clears the old termination cause. Argument parsing can fail before JSON output begins. Check the exit code and standard error.
+Command groups using `--json` return a JSON object with a top-level `status` (`"ok"` on success, `"failed"` with `error` and `error_type` on failure; plugin lifecycle records are nested under `plugin` / `plugins` so domain state does not collide with the command envelope). `run` displays reasoning and answers as text by default. `--json` returns a single object with `session_id`, `run_id`, `status`, `approval_mode`, `unattended`, `final_text`, `usage`, `had_tool_error`, error details, and startup diagnostics. `had_tool_error` reports any recorded tool error observation in the run, including legacy observations. The run can still complete successfully. A later unrelated failure returns 1. Only a tool pipeline failure that directly terminates the run sets the host-reserved `checkpoint.error_code=tool_execution_failed`. Continuation clears the old termination cause. Argument parsing can fail before JSON output begins. Check the exit code and standard error.
 
 | Exit code | Meaning |
 |---|---|
@@ -49,7 +51,14 @@ ouro config tool-execution --ptc off
 
 Under **Tool → Execution**, switch **Execution mode** between `native` and `ptc`. In PTC mode, **PTC ROUTING** shows each tool's effective mode and saved routes for offline tools. Select a tool to choose `default`, `ptc` or `native`. The `default` option shows the tool's declared mode when available and clears the override when selected. Changes save immediately. Switching to `native` preserves saved routes.
 
-Under **Tool → Approval**, set each tool's default for sessions using `inherit`. A `deny` setting applies in every session approval mode.
+Under **Tool → Approval**, configure the `review` mode approval reviewer and timeout, per-tool policy overrides across built-in, plugin, and MCP tools, and group-level policies for plugins and MCP servers (`default`, `allow`, `ask`, `deny`). Plugin default policies are also available under **Manage plugins**, and MCP server trust/effect settings (`--trust-annotations`, `--tool-effect`) are managed in the MCP menu or via `ouro mcp set`. A `deny` setting applies in every approval mode, including when a tool has an explicit `allow` under a denied plugin or server. Offline rows show the saved tool override.
+
+```sh
+ouro config permissions --tool Write --policy allow
+ouro config permissions --plugin my-plugin --policy deny
+ouro config permissions --reviewer builtin.rules --reviewer-timeout 10
+ouro mcp set "Docs" --policy ask --tool-policy search=allow --trust-annotations
+```
 
 ## Managed accounts
 
@@ -67,7 +76,7 @@ Press `Enter` to switch a setting **On** or **Off**. For a list of options, the 
 
 In **Tool**, turn on **Run together** to let eligible tools run at the same time. **Max at once** limits how many can run together. **Output limit** caps the number of characters in each tool result. Choose **Save** to apply the two limits.
 
-Standalone switches save immediately, even on pages with a Save action. The engine uses **Run together** and **Max at once** when it forms the next tool group. It checks **Queued messages** the next time it takes messages from the queue, including messages already waiting. Changes to subagent permissions apply to new delegations.
+Standalone switches save immediately, even on pages with a Save action. The engine uses **Run together** and **Max at once** when it forms the next tool group. It checks **Queued messages** the next time it takes messages from the queue, including messages already waiting. Changes to subagent permissions and subagent definition approval/unattended settings (`ouro agent definition create/update --approval-mode {inherit,ask,review,full_auto}` and `--unattended` / `--no-unattended` / `--inherit-unattended`) apply only when creating new subagent sessions.
 
 Create and edit forms show **Unsaved** in the title while changes are pending. Choose Save to submit the form or Apply for plugin settings. Limits, thresholds and the allowed model list also use Save. Leaving a form with `Esc` discards only pending changes.
 
@@ -87,7 +96,7 @@ The focused control handles local actions first. `Enter` confirms a menu choice 
 | `Ctrl+T` | Manage tasks |
 | `Alt+P` | Manage plugins |
 | `Alt+T` | Cycle reasoning settings |
-| `Alt+A` | Cycle approval settings |
+| `Alt+A` | Cycle safe approval modes (`ask` ↔ `review`) |
 | `Alt+Home`, `Alt+End` | Jump to the top or bottom |
 | `Alt+Up`, `Alt+Down` | Move between user messages or past the last one to the bottom |
 | `Alt+Left`, `Alt+Right` | Navigate side conversations, the return node, and child agents |
@@ -103,7 +112,8 @@ Type a slash at the start of the composer for completion. Built-in names take pr
 - `/sessions` or `/resume` opens the session list. `/navigate` moves within the conversation.
 - `/fork` or `/branch` copies history. Select `full` or a message such as `#3`. `/btw` opens a side conversation.
 - `/model <provider/endpoint>` selects a route. `/thinking` or `/reasoning` sets reasoning preferences. `/thoughts expand` and `/thoughts collapse` affect display only.
-- `/approval` selects `inherit`, `auto`, `approval`, `deny`, or the unattended preset `afk`.
+- Open `/approval` or click the approval indicator to select `ask`, `review` or `auto` (`full_auto`). Tab toggles unattended operation immediately. You can also type `/approval away on` or `/approval away off`. The status line shows `/away` when unattended operation is enabled.
+- `/approval auto/away` applies the same settings as `ouro session afk <id> on`. The CLI command `ouro session afk <id> off` resets both settings to interactive `ask`. Queued approval commands are cancelled if you switch conversations before execution. Changes leave pending requests intact.
 - `/context` shows the latest ordinary model request and completed reply for the visible session or a supplied session ID. `/compact` requests compaction. `/summary` displays the latest summary.
 - `/unqueue` recovers pending input. `/edit #N` loads a user message. Submission replaces that message and the history after it.
 - `/continue` resumes eligible work. `/abort` requests cancellation. `/export` saves the current conversation and attachments.

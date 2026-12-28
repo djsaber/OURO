@@ -16,7 +16,7 @@ If the model calls a program-only tool directly, OURO rejects the call and expla
 
 All callers follow the same rules for access, approval and cancellation. A program can combine available tools, but it gains no additional authority. The user can review the actual change once its target and scope are known.
 
-A Model Context Protocol (MCP) server can offer a search across an external document collection. The service has its own access to those documents. Describing a search as read-only helps the model choose a tool, but the service's description alone cannot grant permission. OURO relies on local policy to decide whether the call may proceed.
+A Model Context Protocol (MCP) server can offer a search across an external document collection. The service has its own access to those documents. Describing a search as read-only helps the model choose a tool, but the service's description alone cannot grant permission unless the user explicitly opts in to trusting that server's annotations. OURO relies on local policy and explicit trust to decide whether the call may proceed (see [tool approval and unattended control](tool-approval.md)).
 
 Approval belongs to the proposal the user saw. A late reply from another window cannot authorize a similar action that has since taken its place. If the destination of a report changes after review, the earlier approval no longer covers it.
 

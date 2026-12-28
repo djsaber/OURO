@@ -28,8 +28,11 @@ def test_mcp_cli_set_list_show_and_remove(tmp_path, capsys) -> None:
             "--env",
             "MODE=test",
             "--auto-start",
-            "--permission-mode",
-            "auto",
+            "--policy",
+            "allow",
+            "--tool-policy",
+            "delete=deny",
+            "--trust-annotations",
             "--tool-effect",
             "read=read_only",
             "--json",
@@ -50,7 +53,9 @@ def test_mcp_cli_set_list_show_and_remove(tmp_path, capsys) -> None:
     assert main(["mcp", "show", "Local tools", "--home", str(tmp_path), "--json"]) == 0
     shown = json.loads(capsys.readouterr().out)["server"]
     assert shown["name"] == "Local tools"
-    assert shown["permission_mode"] == "auto"
+    assert shown["policy"] == "allow"
+    assert shown["tool_policy_overrides"] == {"delete": "deny"}
+    assert shown["trust_annotations"] is True
     assert shown["tool_effect_overrides"] == {"read": "read_only"}
 
     assert main(["mcp", "remove", "Local tools", "--home", str(tmp_path), "--json"]) == 0
@@ -393,3 +398,55 @@ def test_mcp_cli_check_failure_is_visible(tmp_path, capsys) -> None:
     assert config is not None
     assert config.server_id not in json.dumps(payload)
     assert "server_id" not in json.dumps(payload)
+
+
+def test_mcp_config_rejects_removed_permission_mode_field(tmp_path) -> None:
+    from ouro.kernel.errors import ConfigError
+
+    store = MCPConfigStore(tmp_path)
+    store.config_path.parent.mkdir(parents=True, exist_ok=True)
+    store.config_path.write_text(
+        json.dumps(
+            {
+                "mcp": {
+                    "servers": {
+                        "old": {
+                            "name": "Old",
+                            "command": "fake",
+                            "permission_mode": "deny",
+                        }
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ConfigError, match="permission_mode.*policy"):
+        store.snapshot()
+
+
+def test_mcp_interleaved_tool_policy_updates_preserve_both_entries(tmp_path) -> None:
+    from ouro.cli.dispatch import _mcp_config_update
+
+    store = MCPConfigStore(tmp_path)
+    assert main(["mcp", "set", "docs", "--home", str(tmp_path), "--command", "python"]) == 0
+
+    parser = build_parser()
+    update_a = _mcp_config_update(
+        parser.parse_args(["mcp", "set", "docs", "--tool-policy", "A=deny"])
+    )
+    update_b = _mcp_config_update(
+        parser.parse_args(["mcp", "set", "docs", "--tool-policy", "B=allow"])
+    )
+    store.set_by_name("docs", update_a)
+    store.set_by_name("docs", update_b)
+
+    saved = store.require_name("docs")
+    assert saved.tool_policy_overrides == {"A": "deny", "B": "allow"}
+
+    clear_a = _mcp_config_update(
+        parser.parse_args(["mcp", "set", "docs", "--tool-policy", "A=clear"])
+    )
+    store.set_by_name("docs", clear_a)
+    assert store.require_name("docs").tool_policy_overrides == {"B": "allow"}

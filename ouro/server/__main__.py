@@ -3,12 +3,13 @@
 import argparse
 import asyncio
 import os
+from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
 
 from ouro.bootstrap import build_engine
 
-from .discovery import Endpoint, publish, try_lock
+from .discovery import Endpoint, publish, try_lock, write_startup_error
 from .http import EngineServer
 
 
@@ -17,6 +18,9 @@ async def serve(home: Path, idle_timeout: float | None) -> None:
         if not owner:
             return
         path = home / "engine.json"
+        with suppress(OSError):
+            (home / "engine.error").unlink(missing_ok=True)
+        started = False
         try:
             async with (
                 build_engine(home) as engine,
@@ -30,7 +34,13 @@ async def serve(home: Path, idle_timeout: float | None) -> None:
                     datetime.now(UTC).isoformat(),
                 )
                 publish(path, endpoint)
+                started = True
                 await server.wait_idle()
+        except Exception as exc:
+            if not started:
+                with suppress(OSError):
+                    write_startup_error(home, exc)
+            raise
         finally:
             path.unlink(missing_ok=True)
 

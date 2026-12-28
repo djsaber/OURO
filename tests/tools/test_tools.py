@@ -59,7 +59,7 @@ async def test_read_runs_automatically(tmp_path) -> None:
         ),
     )
 
-    assert _registry().get("Read").definition.permission_mode == "auto"
+    assert _registry().get("Read").definition.effect == "read_only"
     assert isinstance(outcome, ToolResult)
     assert outcome.content == "1\thello"
 

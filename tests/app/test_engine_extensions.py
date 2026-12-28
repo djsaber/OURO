@@ -194,7 +194,7 @@ async def test_release_multiple_activations_targets_only_owned_user_wait(tmp_pat
         "async def ask(c): return Question({'prompt':'Choose a value'},'beta')\n"
         "def register(ctx):\n"
         "    return PluginRegistration(Capabilities(tools=(Tool('AskBeta','Ask.',ask,\n"
-        "        resumable=True),),commands=(Command('begin','Activate.',start),\n"
+        "        effect='control',resumable=True),),commands=(Command('begin','Activate.',start),\n"
         "        Command('end','Release.',stop))),\n"
         "        modes=(SessionMode('alpha'),SessionMode('beta')))\n",
         encoding="utf-8",
@@ -303,7 +303,9 @@ async def test_owned_interaction_routes_exact_call_and_resource(tmp_path):
         assert parent.suspend_reason == "child_wait"
         link = engine.agents.relations.list_delegations(sid)[0]
         assert engine.agents.resources.list(link.child_session_id) == [ref]
-        engine.sessions.update_meta(link.child_session_id, {"approval_mode": "approval"})
+        from ouro.config.permissions import PermissionConfigManager
+
+        PermissionConfigManager(tmp_path).set_tool_policy("goal:GetGoal", "ask")
         child = await engine.serve_one()
         assert child.suspend_reason == "approval", child
         [pending] = engine.agents.interactions(sid)
@@ -332,7 +334,7 @@ async def test_answer_to_a_builtin_question_completes_the_call_after_restart(tmp
     )
     providers = {"default": lambda _: provider}
     async with build_engine(tmp_path, providers=providers) as engine:
-        sid = await session(engine, "Pick a scope", approval_mode="auto")
+        sid = await session(engine, "Pick a scope", approval_mode="full_auto")
         await engine.serve_one()
         rid = engine.sessions.get(sid).state.active_run_id
         batch = engine.sessions.query.get_active_tool_batch(sid, rid)
@@ -364,7 +366,7 @@ async def test_session_upload_tracks_native_tool_edits_across_model_requests(tmp
     script = Script()
     async with build_engine(tmp_path, providers={"default": lambda _: script}) as engine:
         sessions = engine.sessions
-        meta = SessionMeta(approval_mode="auto", workspace=str(tmp_path))
+        meta = SessionMeta(approval_mode="full_auto", workspace=str(tmp_path))
         sid = sessions.create(meta, SessionUiMeta()).meta.session_id
         other = sessions.create(SessionMeta(), SessionUiMeta()).meta.session_id
 

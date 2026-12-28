@@ -18,6 +18,7 @@ from ouro.tui.ui.menu_list import matches_filter
 from ouro.tui.ui.menu_parts import (
     Choice,
     ChoiceEditHandler,
+    ChoiceRefreshHandler,
     ChoiceTabHandler,
     CredentialEdit,
     MultiChoiceConfirmationHandler,
@@ -77,6 +78,8 @@ class EditableChoiceScreen[ScreenResultT = str](ChoiceScreen[ScreenResultT]):
         placeholder: str | None,
         choices: tuple[Choice, ...],
         on_save: ChoiceEditHandler,
+        description: str = "",
+        on_refresh: ChoiceRefreshHandler | None = None,
         on_tab: ChoiceTabHandler | None = None,
         interaction_hint: str | None = None,
     ) -> None:
@@ -84,6 +87,8 @@ class EditableChoiceScreen[ScreenResultT = str](ChoiceScreen[ScreenResultT]):
             title=title,
             placeholder=placeholder,
             choices=choices,
+            description=description,
+            on_refresh=on_refresh,
             on_tab=on_tab,
             interaction_hint=interaction_hint,
         )

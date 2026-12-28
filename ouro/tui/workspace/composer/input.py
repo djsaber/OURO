@@ -45,6 +45,7 @@ class Composer(ElementTextArea):
         Binding("ctrl+g", "submit_steer", "Guide", show=False, priority=True),
         Binding("up", "history_previous", show=False, priority=True),
         Binding("down", "history_next", show=False, priority=True),
+        Binding("tab", "toggle_command_modifier", show=False, priority=True),
         Binding("escape", "dismiss_command", show=False, priority=True),
     ]
 
@@ -84,6 +85,9 @@ class Composer(ElementTextArea):
             self.offset = offset
 
     class CommandDismissed(Message):
+        pass
+
+    class CommandToggled(Message):
         pass
 
     def __init__(
@@ -489,6 +493,14 @@ class Composer(ElementTextArea):
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         if self.import_pending:
             return False
+        if action == "toggle_command_modifier":
+            context = self.command_context()
+            return (
+                context is not None
+                and " " in context[0]
+                and not self.attachment_menu_open
+                and context[0].partition(" ")[0].casefold() == "/approval"
+            )
         return super().check_action(action, parameters)
 
     def insert_attachments(self, attachments: tuple[InputFile, ...]) -> None:
@@ -587,3 +599,6 @@ class Composer(ElementTextArea):
     def action_dismiss_command(self) -> None:
         if self.command_context() is not None or self.context_element is not None:
             self.post_message(self.CommandDismissed())
+
+    def action_toggle_command_modifier(self) -> None:
+        self.post_message(self.CommandToggled())

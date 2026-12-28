@@ -103,14 +103,14 @@ class DeepSeekSearchPlugin:
                 "deepseek__search",
                 SEARCH_TOOL_DESCRIPTION,
                 self.search,
-                SEARCH_PARAMETERS_SCHEMA,
+                parameters=SEARCH_PARAMETERS_SCHEMA,
                 effect="read_only",
             ),
             sdk.Tool(
                 "deepseek__fetch",
                 FETCH_TOOL_DESCRIPTION,
                 self.fetch,
-                FETCH_PARAMETERS_SCHEMA,
+                parameters=FETCH_PARAMETERS_SCHEMA,
                 effect="read_only",
             ),
         )

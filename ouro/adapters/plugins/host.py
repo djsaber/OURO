@@ -10,6 +10,7 @@ from types import MappingProxyType
 from ouro.kernel.delegation import require_unreserved_tool_name
 from ouro.kernel.driver import RunDriver
 from ouro.kernel.ports.extensions import (
+    ApprovalReviewer,
     CommandSpec,
     CompactionStrategy,
     HookPoint,
@@ -19,9 +20,15 @@ from ouro.kernel.ports.extensions import (
     StandaloneCommandSpec,
 )
 from ouro.kernel.ports.provider import ModelProviderFactory
-from ouro.kernel.ports.tools import ToolRuntimePort, ToolWait
+from ouro.kernel.ports.tools import ResolvedToolCall, ToolRuntimePort, ToolWait
 from ouro.kernel.session import SessionSnapshot
-from ouro.kernel.tool import ToolCallRecord, ToolDefinition, ToolOutcomeRecord
+from ouro.kernel.tool import (
+    FileScope,
+    ToolCallRecord,
+    ToolDefinition,
+    ToolOutcomeRecord,
+    valid_file_scope,
+)
 from ouro.kernel.values import JsonObject
 from ouro.sdk import plugins as sdk
 
@@ -32,6 +39,7 @@ from .bridge import (
     NativeCatalog,
     NativeModels,
     NativeTools,
+    PluginApprovalReviewer,
     Provider,
     compact,
     drive,
@@ -85,17 +93,12 @@ class RemoteTool:
         self.package = package
         self.runtime = runtime
 
-    def permission(
+    def authorize(
         self, session: SessionSnapshot, call: ToolCallRecord, definition: ToolDefinition
-    ) -> sdk.Permission:
+    ) -> ResolvedToolCall | None:
         if self.host.packages.get(self.owner) is not self.package:
-            return "deny"
-        return self.runtime.permission(session, call, definition)
-
-    async def invoke(
-        self, session: SessionSnapshot, call: ToolCallRecord, *, answer: JsonObject | None
-    ) -> ToolOutcomeRecord | ToolWait:
-        return await self.runtime.invoke(session, call, answer=answer)
+            return None
+        return self.runtime.authorize(session, call, definition)
 
 
 class PluginTool:
@@ -114,8 +117,6 @@ class PluginTool:
             deepcopy(tool.parameters),
             result_schema=deepcopy(tool.result_schema),
             effect=tool.effect,
-            permission_mode=tool.permission,
-            permission_control=tool.permission_control,
             batch_behavior="exclusive"
             if tool.exclusive
             else "parallel"
@@ -129,20 +130,37 @@ class PluginTool:
             owner_id=owner,
         )
 
-    def permission(
+    def _describe_file_scope(self, arguments: JsonObject) -> FileScope | None:
+        if self.tool.describe_file_scope is None:
+            return None
+        try:
+            scope = self.tool.describe_file_scope(deepcopy(arguments))
+        except Exception:
+            return None
+        if not isinstance(scope, sdk.FileScope):
+            return None
+        return valid_file_scope(scope.additive, scope.paths)
+
+    def authorize(
         self, session: SessionSnapshot, call: ToolCallRecord, definition: ToolDefinition
-    ) -> sdk.Permission:
+    ) -> ResolvedToolCall | None:
         live = self.host.catalog.tools.get(call.tool_name)
         if (
             self.host.packages.get(self.owner) is not self.package
             or live is None
             or live.binding != definition.binding
         ):
-            return "deny"
-        return self.host.native.permission(session, live)
+            return None
+        requirement = self.host.native.requirement(session, live)
+        file_scope = self._describe_file_scope(call.arguments)
+        return ResolvedToolCall(
+            requirement=requirement,
+            file_scope=file_scope,
+            invoke=partial(self._invoke, session),
+        )
 
-    async def invoke(
-        self, session: SessionSnapshot, call: ToolCallRecord, *, answer: JsonObject | None
+    async def _invoke(
+        self, session: SessionSnapshot, call: ToolCallRecord, answer: JsonObject | None
     ) -> ToolOutcomeRecord | ToolWait:
         pending = (call.interaction or {}).get("request")
         activations = (call.interaction or {}).get("mode_activations")
@@ -223,6 +241,7 @@ class Catalog:
         providers = dict(host.native.providers.routes)
         drivers: dict[str, RunDriver] = {}
         compactions = dict(host.native.compactions)
+        approval_reviewers: dict[str, ApprovalReviewer] = dict(host.native.tools.approval_reviewers)
         for owner, loaded in packages.items():
             reg = loaded.registration
             capabilities = reg.capabilities
@@ -237,7 +256,11 @@ class Catalog:
             if loaded.remote is not None:
                 runtime = RemoteTool(host, owner, loaded, loaded.remote)
                 for name, definition in self._read_tools(loaded.remote).items():
-                    self.add(tools, name, replace(definition, owner_id=owner))
+                    self.add(
+                        tools,
+                        name,
+                        replace(definition, owner_id=owner, identity=f"{owner}:{name}"),
+                    )
                     self.runtimes[name] = runtime
             for command in capabilities.commands:
                 if isinstance(command, sdk.StandaloneCommand):
@@ -279,6 +302,7 @@ class Catalog:
                     h.priority,
                     h.when_mode,
                     h.timeout_seconds,
+                    phase=h.phase,
                 )
                 for h in reg.hooks
             )
@@ -296,6 +320,8 @@ class Catalog:
             for name, strategy in reg.extensions.compactions.items():
                 bound_strategy: CompactionStrategy = partial(compact, strategy)
                 self.add(compactions, name, bound_strategy)
+            for name, reviewer in reg.extensions.approval_reviewers.items():
+                self.add(approval_reviewers, name, PluginApprovalReviewer(reviewer))
         self.runtimes.update(host.native.tools.runtimes(tools))
         self.tools = MappingProxyType(tools)
         self.commands = MappingProxyType(commands)
@@ -305,6 +331,7 @@ class Catalog:
         self.providers = MappingProxyType(providers)
         self.drivers = MappingProxyType(drivers)
         self.compactions = MappingProxyType(compactions)
+        self.approval_reviewers = MappingProxyType(approval_reviewers)
 
     def _read_tools(self, source: NativeTools | MCPTools) -> Mapping[str, ToolDefinition]:
         # An empty server can publish tools later, including after a reconnect.
@@ -331,6 +358,7 @@ class Snapshot:
         self.tools = catalog.tools
         self.skills = catalog.skills
         self.compaction_strategies = tuple(catalog.compactions)
+        self.approval_reviewers = tuple(catalog.approval_reviewers)
         self.commands = catalog.commands
         self.closed = False
         for package in catalog.packages:
@@ -372,6 +400,9 @@ class Snapshot:
     def get_compaction(self, strategy_id: str) -> CompactionStrategy:
         return self.catalog.compactions[strategy_id]
 
+    def get_approval_reviewer(self, reviewer_id: str) -> ApprovalReviewer | None:
+        return self.catalog.approval_reviewers.get(reviewer_id)
+
 
 class ExtensionHost:
     def __init__(self, store: PluginStore, native: NativeCatalog) -> None:
@@ -400,7 +431,8 @@ class ExtensionHost:
             meta.kind,
             meta.workspace,
             {m.mode_id: deepcopy(m.state) for m in session.modes.modes},
-            meta.interaction_mode,
+            meta.approval_mode,
+            meta.unattended,
             session.state.active_run_id,
             partial(self.native.tokens, meta.session_id),
             {m.mode_id: m.activation_id for m in session.modes.modes},
@@ -528,6 +560,7 @@ class ExtensionHost:
                 "providers": list(active.registration.extensions.providers),
                 "drivers": list(active.registration.extensions.drivers),
                 "compactions": list(active.registration.extensions.compactions),
+                "approval_reviewers": list(active.registration.extensions.approval_reviewers),
             }
         return self.store.describe(package) | {
             "status": "active" if active else "disabled",

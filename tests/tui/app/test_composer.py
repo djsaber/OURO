@@ -254,7 +254,8 @@ async def test_input_drafts_restore_per_surface_across_tui_restarts(
         await pilot.pause()
         composer = app.query_one(Composer)
         assert composer.text == "welcome seed"
-        await app.workspace.models.set_approval_mode("afk")
+        await app.workspace.models.set_approval_mode("full_auto")
+        await app.workspace.models.set_unattended("on")
         model_key = await app.client.selected_model_key()
         assert model_key is not None
         await app.workspace.models.select_model(model_key)
@@ -270,7 +271,8 @@ async def test_input_drafts_restore_per_surface_across_tui_restarts(
         await app.workspace.sessions.open_session(first)
         await pilot.pause()
         assert composer.text == "first seed"
-        assert await app.client.session_approval_preset() == "inherit"
+        assert await app.client.session_approval_mode() == "ask"
+        assert await app.client.session_unattended() is False
         composer.load_text("first edited")
         await _wait_until(
             lambda: draft_store.load().draft_for(first) == "first edited",

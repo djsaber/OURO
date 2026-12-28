@@ -24,6 +24,7 @@ class FieldSpec:
     options: tuple[Choice, ...] = ()
     placeholder: str = ""
     description: str = ""
+    group_trailing: str = ""
     visible_when: Callable[[FormScreen[Any]], bool] | None = None
     trailing: str | None = None
     empty: str = ""
@@ -56,6 +57,7 @@ class FieldSpec:
             self.label,
             self.description,
             group=self.group,
+            group_trailing=self.group_trailing,
             trailing=trailing or "",
             edit_value=edit,
             edit_placeholder=self.placeholder,

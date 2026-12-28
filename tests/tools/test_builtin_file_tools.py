@@ -37,6 +37,7 @@ def test_file_tool_schema_exposes_paging_and_mutation_options() -> None:
     assert read_fields["offset"]["default"] == 1
     assert read_fields["limit"]["maximum"] == 1_000
     assert write_fields["mode"]["enum"] == [
+        "create",
         "overwrite",
         "append",
     ]
@@ -297,7 +298,7 @@ async def test_write_rejects_unknown_mode_before_requesting_approval(tmp_path) -
     )
     async with build_engine(tmp_path, providers={"default": lambda _: provider}) as engine:
         session = await engine.sessions.create_with_input(
-            SessionMeta(approval_mode="approval"),
+            SessionMeta(approval_mode="ask"),
             SessionUiMeta(),
             QueuedInput({"text": "Write the file"}),
         )

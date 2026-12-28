@@ -10,6 +10,7 @@ from typing import cast
 from .errors import ConflictError
 from .message import ResourceRef
 from .ports.tools import ToolRequest
+from .redaction import redact_text
 from .submission import Submission, interrupted_call
 from .tool import ToolBatchView, ToolCallRecord, ToolDefinition, ToolOutcomeRecord, same_json
 from .values import Json, JsonObject, new_id
@@ -232,6 +233,13 @@ class ProgramProgress:
             )
         if call.status != "completed":
             reason = str(call.host.get("error_code", call.status))
+            if reason in {"approval_declined", "approval_unattended_declined"}:
+                diagnostic_text = call.host.get("diagnostic")
+                if isinstance(diagnostic_text, str) and diagnostic_text.strip():
+                    safe = " ".join(redact_text(diagnostic_text).split())[:600]
+                    raise ProgramError(
+                        reason, f"{step} stopped ({reason}): {safe} No further tools executed."
+                    )
             detail = (
                 "Outcome unknown. Verify before repeating."
                 if call.status == "unknown_outcome"

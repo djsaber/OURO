@@ -5,7 +5,6 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from ouro.kernel.session import ApprovalMode as SessionApprovalMode
-    from ouro.kernel.session import InteractionMode
     from ouro.tui.terminal.startup import TerminalStartup
     from ouro.tui.terminal.theme import TuiTheme
     from ouro.tui.workspace.welcome.model import ThemePackage
@@ -15,8 +14,8 @@ def run_tui(
     *,
     home: str | Path | None = None,
     system_prompt: str | None = None,
-    approval_mode: SessionApprovalMode = "inherit",
-    interaction_mode: InteractionMode = "interactive",
+    approval_mode: SessionApprovalMode = "ask",
+    unattended: bool = False,
     resume_session_id: str | None = None,
     theme: TuiTheme | None = None,
     welcome_packages: tuple[ThemePackage, ...] = (),
@@ -43,7 +42,7 @@ def run_tui(
                 home=root,
                 system_prompt=system_prompt,
                 approval_mode=approval_mode,
-                interaction_mode=interaction_mode,
+                unattended=unattended,
                 resume_session_id=resume_session_id,
                 theme=theme,
                 welcome_packages=welcome_packages,

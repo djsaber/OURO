@@ -16,6 +16,7 @@ These documents explain the needs, constraints and trade-offs behind those choic
 | [Models and accounts](models-and-accounts.md) | Where will the next request go, under whose account and with what capabilities? |
 | [Usage and budgets](usage-and-budgets.md) | Why should correcting a cost report leave the agent's allowance unchanged? |
 | [Tool execution](tool-execution.md) | Who may authorize an action, and how can OURO establish what happened? |
+| [Tool approval and unattended control](tool-approval.md) | How does OURO balance safety and autonomy across dynamic tools without hardcoding tool-specific rules? |
 | [Plugin system](plugin-system.md) | How can a plugin shape session behavior, and what happens when the user updates or disables it? |
 | [Scheduled tasks](scheduled-tasks.md) | What should happen when the schedule changes or the machine misses a due time? |
 | [Delegation to child agents](agent-delegation.md) | How can a child investigate independently while the parent stays accountable for the result? |

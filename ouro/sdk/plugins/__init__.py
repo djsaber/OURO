@@ -16,8 +16,18 @@ type HookPoint = Literal[
     "on_run_finished",
     "on_event",
 ]
-type Permission = Literal["auto", "approval", "deny"]
-type Effect = Literal["read_only", "state_changing", "unknown"]
+type HookPhase = Literal["transform", "guard"]
+type ApprovalMode = Literal["ask", "review", "full_auto"]
+type Effect = Literal["control", "read_only", "state_changing", "unknown"]
+
+_FORBIDDEN_PLUGIN_MCP_CONFIG_KEYS = frozenset(
+    {
+        "policy",
+        "tool_policy_overrides",
+        "trust_annotations",
+        "tool_effect_overrides",
+    }
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -26,7 +36,8 @@ class Session:
     kind: str
     workspace: str | None
     modes: Mapping[str, Data]
-    interaction_mode: str
+    approval_mode: ApprovalMode
+    unattended: bool
     active_run_id: str | None
     tokens_used: Callable[[str], int | None]
     activations: Mapping[str, str]
@@ -80,6 +91,17 @@ class Question:
 
 
 @dataclass(frozen=True, slots=True)
+class FileScope:
+    """Pure, optional local-file scope covering a tool call's entire external effect."""
+
+    additive: bool
+    paths: tuple[str, ...] = ()
+    # Populated only by the host, never trusted from a tool declaration.
+    base_dir: str = ""
+    resolved_paths: tuple[str, ...] | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class ToolCall:
     """The submitted arguments and the decision's mode bindings survive a tool wait."""
 
@@ -100,16 +122,17 @@ class Tool:
     name: str
     description: str
     invoke: ToolHandler
-    parameters: Data = field(default_factory=lambda: {"type": "object"})
-    effect: Effect = "unknown"
-    permission: Permission = "auto"
-    exclusive: bool = False
-    resumable: bool = False
-    supports_unattended: bool = False
-    permission_control: Literal["host", "tool"] = "host"
-    parallel: bool = False
-    ptc_by_default: bool = True
-    result_schema: Data = field(default_factory=dict)
+    parameters: Data = field(default_factory=lambda: {"type": "object"}, kw_only=True)
+    effect: Effect = field(default="unknown", kw_only=True)
+    describe_file_scope: Callable[[Data], FileScope | None] | None = field(
+        default=None, kw_only=True
+    )
+    exclusive: bool = field(default=False, kw_only=True)
+    resumable: bool = field(default=False, kw_only=True)
+    supports_unattended: bool = field(default=False, kw_only=True)
+    parallel: bool = field(default=False, kw_only=True)
+    ptc_by_default: bool = field(default=True, kw_only=True)
+    result_schema: Data = field(default_factory=dict, kw_only=True)
 
 
 @dataclass(frozen=True, slots=True)
@@ -153,6 +176,14 @@ class MCP:
     name: str
     config: Data
 
+    def __post_init__(self) -> None:
+        forbidden = sorted(_FORBIDDEN_PLUGIN_MCP_CONFIG_KEYS.intersection(self.config))
+        if forbidden:
+            raise ValueError(
+                "Plugin-bundled MCP config cannot set user policy or trust fields: "
+                + ", ".join(forbidden)
+            )
+
 
 @dataclass(frozen=True, slots=True)
 class Capabilities:
@@ -170,6 +201,13 @@ class Hook:
     priority: int = 0
     when_mode: str | None = None
     timeout_seconds: float = 5.0
+    phase: HookPhase = field(default="guard", kw_only=True)
+
+    def __post_init__(self) -> None:
+        if self.phase not in {"transform", "guard"}:
+            raise ValueError("hook phase must be 'transform' or 'guard'")
+        if self.phase == "transform" and self.point != "before_tool_call":
+            raise ValueError("phase='transform' is only valid for before_tool_call hooks")
 
 
 @dataclass(frozen=True, slots=True)
@@ -178,6 +216,69 @@ class SessionMode:
     exclusive_domain: str | None = None
     branch_policy: Literal["copy", "reset", "reject"] = "reset"
     projection_tags: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class ReviewCall:
+    tool_call_id: str
+    tool_name: str
+    identity: str
+    source: str
+    effect: Effect
+    batch_index: int
+    file_scope: FileScope | None = None
+    arguments: Data = field(default_factory=dict)
+    metadata: Data = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class ReviewInput:
+    source: Literal["user", "task", "delegation", "plugin", "host"]
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
+class ReviewStep:
+    tool_name: str
+    effect: Effect
+    is_error: bool
+    summary: str
+
+
+@dataclass(frozen=True, slots=True)
+class ReviewContext:
+    call: ReviewCall
+    session_id: str
+    session_kind: str
+    workspace: str | None
+    approval_mode: ApprovalMode
+    unattended: bool
+    active_modes: tuple[str, ...]
+    batch: tuple[ReviewCall, ...] = ()
+    batch_truncated: bool = False
+    recent_inputs: tuple[ReviewInput, ...] = ()
+    recent_steps: tuple[ReviewStep, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class ReviewDecision:
+    decision: Literal["allow", "ask"]
+    reason: str = ""
+
+    def __post_init__(self) -> None:
+        if self.decision not in {"allow", "ask"}:
+            raise ValueError("review decision must be 'allow' or 'ask'")
+        if not isinstance(self.reason, str):
+            raise ValueError("review reason must be a string")
+
+
+@dataclass(frozen=True, slots=True)
+class ApprovalReviewer:
+    invoke: Callable[[ReviewContext], Awaitable[ReviewDecision]]
+    needs_context: bool = True
+
+    async def review(self, context: ReviewContext) -> ReviewDecision:
+        return await self.invoke(context)
 
 
 @dataclass(frozen=True, slots=True)
@@ -268,6 +369,7 @@ class EngineExtensions:
     providers: Mapping[str, Provider] = field(default_factory=dict)
     drivers: Mapping[str, Driver] = field(default_factory=dict)
     compactions: Mapping[str, CompactionStrategy] = field(default_factory=dict)
+    approval_reviewers: Mapping[str, ApprovalReviewer] = field(default_factory=dict)
     services: tuple[BackgroundService, ...] = ()
 
 

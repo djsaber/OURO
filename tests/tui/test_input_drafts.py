@@ -26,8 +26,8 @@ def test_input_drafts_round_trip_and_keep_a_bounded_session_mru(tmp_path: Path) 
     configuration = TuiDraftConfiguration(
         model="provider/endpoint",
         reasoning=ReasoningRequest(mode="enabled", effort="high", summary="detailed"),
-        approval_mode="auto",
-        interaction_mode="unattended",
+        approval_mode="full_auto",
+        unattended=True,
     )
     drafts = TuiInputDrafts(welcome_configuration=configuration).remember(None, "welcome draft")
     for index in range(MAX_SESSION_DRAFTS + 2):

@@ -4,6 +4,7 @@ import asyncio
 import logging
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import AsyncExitStack, closing, suppress
+from dataclasses import asdict
 from time import monotonic
 from typing import Any, Self
 
@@ -62,8 +63,9 @@ class OuroEngine:
             await self.plugins.start()
             self.observer = asyncio.create_task(self.sessions.observe_hooks())
             await asyncio.sleep(0)
+            await self.tasks.recover()
             await self.recovery.recover()
-            await self.tasks.start()
+            self.tasks.start()
             self.runs.recover_queue()
         except BaseException:
             await self.close()
@@ -207,11 +209,15 @@ class OuroEngine:
         with closing(self.plugins.host.snapshot()) as capabilities:
             _, policy = self.agents.config.profiles()
             return {
-                "tools": list(capabilities.tools.values()),
+                "tools": [
+                    asdict(tool) | {"execution_effect": tool.execution_effect}
+                    for tool in capabilities.tools.values()
+                ],
                 "compaction_strategies": [
                     "builtin.llm_summary",
                     *capabilities.compaction_strategies,
                 ],
+                "approval_reviewers": list(capabilities.approval_reviewers),
                 "spawn_policy": policy,
                 "builtin_packages": [p["name"] for p in self.plugins.installed() if p["builtin"]],
             }

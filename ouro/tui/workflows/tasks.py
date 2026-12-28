@@ -9,12 +9,14 @@ from pydantic import ValidationError
 from tzlocal import get_localzone_name
 
 from ouro.config.models import AvailableModel
+from ouro.kernel.permissions import SESSION_APPROVAL_MODES
 from ouro.kernel.reasoning import ReasoningRequest, resolve_reasoning
 from ouro.kernel.schedule import TaskSchedule
 from ouro.kernel.session import DEFAULT_MODEL
 from ouro.kernel.task import AgentTaskTarget, TaskRecord
-from ouro.tui.runtime.models import TUI_APPROVAL_PRESETS, TaskConfiguration
+from ouro.tui.runtime.models import TaskConfiguration
 from ouro.tui.terminal.presentation import (
+    APPROVAL_MODE_LABELS,
     MODEL_THINKING_LABEL,
     THINKING_LABELS,
     TOOL_APPROVAL_LABEL,
@@ -68,7 +70,7 @@ class TaskConfigurationScreen(FormScreen[TaskConfiguration]):
         workspace: str | None,
         default_model: str | None = None,
         system_default_model: AvailableModel | None = None,
-        configuration: TaskConfiguration | None = None,
+        configuration: TaskConfiguration | TaskRecord | None = None,
     ) -> None:
         self._models = models
         self._system_default_model = system_default_model
@@ -81,7 +83,7 @@ class TaskConfigurationScreen(FormScreen[TaskConfiguration]):
         values: dict[str, str] = {
             "title": config.title or "" if config else "",
             "description": target.prompt if target else "",
-            "workspace": target.workspace if target else workspace or "",
+            "workspace": (target.workspace or "") if target else workspace or "",
             "model": (
                 target.model
                 if target
@@ -90,7 +92,7 @@ class TaskConfigurationScreen(FormScreen[TaskConfiguration]):
                 or any(model.key == default_model for model in models)
                 else ""
             ),
-            "approval": target.approval_mode if target else "afk",
+            "approval": target.approval_mode if target else "review",
             "session": target.session_mode if target else "new",
             "frequency": schedule.frequency if schedule else "daily",
             "timezone": timezone,
@@ -117,6 +119,7 @@ class TaskConfigurationScreen(FormScreen[TaskConfiguration]):
         super().__init__(
             title="EDIT TASK" if config else "CREATE TASK",
             values=values,
+            toggles={"unattended": target.unattended if target else True},
             save=SaveAction(error_detail=True),
         )
 
@@ -163,7 +166,7 @@ class TaskConfigurationScreen(FormScreen[TaskConfiguration]):
             )
         elif selected == "approval":
             title = TOOL_APPROVAL_LABEL.upper()
-            choices = approval_choices(TUI_APPROVAL_PRESETS, selected=current, theme=theme)
+            choices = approval_choices(SESSION_APPROVAL_MODES, selected=current, theme=theme)
         elif selected == "reasoning":
             title = MODEL_THINKING_LABEL.upper()
             current = self._reasoning_value()
@@ -228,6 +231,7 @@ class TaskConfigurationScreen(FormScreen[TaskConfiguration]):
                 workspace=values["workspace"].strip(),
                 model=values["model"].strip(),
                 approval_mode=cast(Any, values["approval"]),
+                unattended=self.toggles["unattended"],
                 session_mode=cast(Any, values["session"]),
                 reasoning=asdict(self._reasoning),
             ),
@@ -278,7 +282,6 @@ class TaskConfigurationScreen(FormScreen[TaskConfiguration]):
         yield text("title", "Title", "TASK")
         yield text("description", "Instructions", "TASK", 3)
         yield text("workspace", "Workspace", "EXECUTION")
-        yield Choice("approval", "Approval", group="EXECUTION", trailing=v["approval"])
         model = v["model"]
         label = (
             "Default model"
@@ -302,6 +305,20 @@ class TaskConfigurationScreen(FormScreen[TaskConfiguration]):
             "Session",
             group="EXECUTION",
             trailing=SESSION_LABELS[v["session"]],
+        )
+        yield Choice(
+            "approval",
+            "Approval",
+            group="APPROVAL",
+            group_trailing="Used when creating a new session",
+            trailing=APPROVAL_MODE_LABELS.get(v["approval"], v["approval"]),
+        )
+        yield FieldSpec(
+            "unattended",
+            "Unattended",
+            "APPROVAL",
+            "toggle",
+            group_trailing="Used when creating a new session",
         )
         freq = v["frequency"]
         custom = freq == "custom"
@@ -421,9 +438,7 @@ class TaskWorkflows:
                 workspace=self._ui.client.selection.workspace,
                 default_model=default,
                 system_default_model=system_default_model,
-                configuration=TaskConfiguration(task.schedule, task.target, task.title)
-                if task
-                else None,
+                configuration=task,
             )
             draft = await menu.open_child(screen)
             if draft is None:
@@ -455,7 +470,11 @@ class TaskWorkflows:
                 Choice(
                     "status",
                     TASK_STATUS_LABELS[task.status],
-                    description=task.error or _task_schedule_label(task, self._ui.theme()),
+                    description=(
+                        task.error or _task_schedule_label(task, self._ui.theme())
+                        if task.target.has_absolute_workspace
+                        else "Edit the task and specify an absolute workspace before resuming."
+                    ),
                     group="STATUS",
                     disabled=True,
                 ),

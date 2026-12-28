@@ -23,16 +23,16 @@ async def test_tool_groups_use_live_mode_and_limit_without_restarting(tmp_path, 
     (tmp_path / "input.txt").write_text("data")
     async with build_engine(tmp_path, providers={"default": lambda _: provider}) as engine:
         runtime = engine.runs.pipeline.tools.runtime
-        invoke = runtime.invoke
+        invoke = runtime._invoke
 
-        async def read(session, record, *, answer):
+        async def read(session, tool, record, answer):
             # A larger group must also be able to run concurrently on the existing executor.
             if record.batch_id not in barriers:
                 barriers[record.batch_id] = asyncio.Barrier(sizes[len(barriers)])
             await barriers[record.batch_id].wait()
-            return await invoke(session, record, answer=answer)
+            return await invoke(session, tool, record, answer)
 
-        monkeypatch.setattr(runtime, "invoke", read)
+        monkeypatch.setattr(runtime, "_invoke", read)
         for mode, limit, sizes in (
             ("parallel", 2, [2, 1]),
             ("parallel", 3, [3]),
@@ -42,7 +42,7 @@ async def test_tool_groups_use_live_mode_and_limit_without_restarting(tmp_path, 
             barriers = {}
             calls = [call("Read", {"path": "input.txt"}, i) for i in range(3)]
             provider.rounds.extend([[*calls, StreamChunk("done")], reply("Done.")])
-            sid = await session(engine, "Read.", workspace=str(tmp_path), approval_mode="auto")
+            sid = await session(engine, "Read.", workspace=str(tmp_path), approval_mode="full_auto")
             async with asyncio.timeout(8):
                 run = await engine.serve_one()
             assert run.status == "completed", run.error
@@ -127,7 +127,7 @@ async def test_read_only_restrictions_require_local_mcp_authority(tmp_path, monk
             engine, tmp_path, "direct", tool_effect_overrides={"trusted": "read_only"}
         )
         hinted, trusted = f"{server_id}__hinted", f"{server_id}__trusted"
-        sid = await session(engine, "Inspect.", approval_mode="auto")
+        sid = await session(engine, "Inspect.", approval_mode="full_auto")
         if mode == "plan":
             await engine.plugins.command(sid, "plan", "on")
             provider.rounds.extend(
@@ -176,7 +176,7 @@ async def test_mcp_refresh_replaces_model_tools_and_dispatches_calls(tmp_path, m
             assert read in previous.tools and search not in previous.tools
 
         provider.rounds.extend([[call(search, {}), StreamChunk("done")], reply("Done.")])
-        await session(engine, "Search.", approval_mode="auto")
+        await session(engine, "Search.", approval_mode="full_auto")
         run = await engine.serve_one()
         assert run.status == "completed", run.error
         names = {t.name for t in provider.requests[0].tools}
@@ -230,7 +230,7 @@ def register(ctx):
             (ctx.data_dir / "executed").touch()
             return Result(field + ":" + call.arguments[field])
         schema = {"type": "object", "properties": {field: {"type": "string"}}, "required": [field]}
-        return (Tool("Search", "Search records.", handle, schema, permission=PERMISSION),)
+        return (Tool("Search", "Search records.", handle, parameters=schema, effect=EFFECT),)
     async def refresh(session, argument):
         choice.write_text(argument)
         ctx.invalidate_tools()
@@ -238,7 +238,7 @@ def register(ctx):
     return PluginRegistration(Capabilities(
         commands=(Command("refresh", "Refresh the search field.", refresh),), dynamic_tools=tools
     ))
-""".replace("PERMISSION", repr("approval" if approval else "auto")),
+""".replace("EFFECT", repr("state_changing" if approval else "read_only")),
         encoding="utf-8",
     )
     return source

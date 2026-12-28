@@ -28,20 +28,20 @@ async def test_preflight_interaction_appears_with_its_durable_checkpoint(
         reply("Finished."),
     )
     settings = PermissionConfigManager(tmp_path)
-    settings.set_tool_mode("Write", "approval")
-    settings.set_tool_mode("Read", "auto")
+    settings.set_tool_policy("ouro.host/tools/Write", "ask")
+    settings.set_tool_policy("ouro.host/tools/Read", "allow")
     entered, release = asyncio.Event(), asyncio.Event()
     async with windows(tmp_path, model) as (engine, _, client, other):
         runtime = engine.runs.pipeline.tools.runtime
-        invoke = runtime.invoke
+        invoke = runtime._invoke
 
-        async def hold_reader(session, call, *, answer):
+        async def hold_reader(session, tool, call, answer):
             if call.tool_name == "Read":
                 entered.set()
                 await release.wait()
-            return await invoke(session, call, answer=answer)
+            return await invoke(session, tool, call, answer)
 
-        monkeypatch.setattr(runtime, "invoke", hold_reader)
+        monkeypatch.setattr(runtime, "_invoke", hold_reader)
         sid = (await client.request("POST", "/v1/sessions", workspace=str(tmp_path)))["meta"][
             "session_id"
         ]

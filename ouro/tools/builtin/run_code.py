@@ -24,6 +24,7 @@ def builtin_run_code_definition() -> ToolDefinition:
             "at submission for replay. Committed actions survive later errors."
         ),
         parameters_schema=tool_parameters(_RunCodeArguments),
+        effect="control",
         batch_behavior="exclusive",
         ptc_by_default=False,
     )

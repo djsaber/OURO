@@ -40,7 +40,7 @@ async def test_approval_panel_selects_with_arrows_and_resumes_run(
     target = tmp_path / "approved.txt"
     app = OuroTuiApp(
         client=await window_client(tmp_path, writes(target), configured=True),
-        approval_mode="approval",
+        approval_mode="ask",
     )
 
     async with run_ready_app(app, size=(100, 32)) as pilot:
@@ -95,7 +95,7 @@ async def test_approval_panel_keeps_selected_action_visible_in_short_terminal(
     target = tmp_path / "approved.txt"
     app = OuroTuiApp(
         client=await window_client(tmp_path, writes(target), configured=True),
-        approval_mode="approval",
+        approval_mode="ask",
     )
 
     async with run_ready_app(app, size=(40, 12)) as pilot:
@@ -130,7 +130,7 @@ async def test_serial_writes_advance_one_approval_at_a_time_without_stalling(
     second = tmp_path / "second.txt"
     app = OuroTuiApp(
         client=await window_client(tmp_path, writes(first, second), configured=True),
-        approval_mode="approval",
+        approval_mode="ask",
     )
 
     async with run_ready_app(app, size=(100, 36)) as pilot:
@@ -176,7 +176,7 @@ async def test_approval_panel_denies_selected_tool(window_client, tmp_path: Path
     target = tmp_path / "denied.txt"
     app = OuroTuiApp(
         client=await window_client(tmp_path, writes(target), configured=True),
-        approval_mode="approval",
+        approval_mode="ask",
     )
 
     async with run_ready_app(app, size=(100, 32)) as pilot:

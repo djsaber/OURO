@@ -1,14 +1,15 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from datetime import datetime
 from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import ConfigDict, Field, field_validator, model_validator
 
-from ouro.kernel.permissions import PermissionMode
-from ouro.kernel.tool import ToolEffect
+from ouro.kernel.permissions import ToolPolicyOverride
+from ouro.kernel.tool import ExternalToolEffect
 from ouro.serialization import Metadata, MetadataField, OuroModel, WireToolContent
 
 MCPTransport = Literal["stdio", "http", "sse"]
@@ -31,6 +32,8 @@ _HEADER_NAME = re.compile(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
 
 class MCPServerConfig(OuroModel):
     """Validated, durable configuration for one MCP server."""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
     server_id: ServerId
     name: str
@@ -63,9 +66,21 @@ class MCPServerConfig(OuroModel):
     reconnect_backoff_seconds: float = Field(default=0.5, gt=0, le=300)
     timeout_seconds: float = Field(default=30.0, gt=0, le=3600)
     health_check_interval_seconds: float = Field(default=30.0, gt=0, le=3600)
-    permission_mode: PermissionMode = "approval"
-    tool_effect_overrides: dict[str, ToolEffect] = Field(default_factory=dict)
+    policy: ToolPolicyOverride | None = None
+    tool_policy_overrides: dict[str, ToolPolicyOverride] = Field(default_factory=dict)
+    trust_annotations: bool = False
+    tool_effect_overrides: dict[str, ExternalToolEffect] = Field(default_factory=dict)
     metadata: Metadata = MetadataField
+
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_removed_fields(cls, value: object) -> object:
+        if isinstance(value, Mapping) and "permission_mode" in value:
+            raise ValueError(
+                "permission_mode is no longer supported; use policy (allow, ask, or deny) "
+                "and tool_policy_overrides instead"
+            )
+        return value
 
     @field_validator("name")
     @classmethod
@@ -108,12 +123,22 @@ class MCPServerConfig(OuroModel):
             raise ValueError("header values must not contain newlines")
         return value
 
+    @field_validator("tool_policy_overrides")
+    @classmethod
+    def _validate_tool_policy_overrides(
+        cls,
+        value: dict[str, ToolPolicyOverride],
+    ) -> dict[str, ToolPolicyOverride]:
+        if any(not name.strip() for name in value):
+            raise ValueError("tool policy override names must not be blank")
+        return {name.strip(): policy for name, policy in value.items()}
+
     @field_validator("tool_effect_overrides")
     @classmethod
     def _validate_tool_effect_overrides(
         cls,
-        value: dict[str, ToolEffect],
-    ) -> dict[str, ToolEffect]:
+        value: dict[str, ExternalToolEffect],
+    ) -> dict[str, ExternalToolEffect]:
         if any(not name.strip() for name in value):
             raise ValueError("tool effect override names must not be blank")
         return {name.strip(): effect for name, effect in value.items()}

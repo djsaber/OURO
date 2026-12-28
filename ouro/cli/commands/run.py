@@ -12,7 +12,7 @@ from ouro.config.provider_models import ProviderRuntimeOptions
 from ouro.kernel.errors import MissingRecordError, OuroError
 from ouro.kernel.permissions import SESSION_APPROVAL_MODES
 from ouro.kernel.run import TOOL_EXECUTION_FAILED, public_run_status
-from ouro.kernel.session import ApprovalMode, InteractionMode
+from ouro.kernel.session import ApprovalMode
 from ouro.kernel.values import new_id
 from ouro.local import resolve_home
 
@@ -52,16 +52,21 @@ them exactly; unsupported requests fail before an HTTP request is sent.""",
         help="Attach an imported Session resource to this input (repeatable)",
     )
     run_parser.add_argument("--title", help="Title for a new session")
-    run_policy = run_parser.add_mutually_exclusive_group()
-    run_policy.add_argument(
+    run_parser.add_argument(
         "--approval-mode",
         choices=SESSION_APPROVAL_MODES,
         help="Set the session approval mode before running",
     )
-    run_policy.add_argument(
+    run_parser.add_argument(
+        "--unattended",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Save unattended operation without changing approval mode",
+    )
+    run_parser.add_argument(
         "--afk",
         action="store_true",
-        help="Save automatic approval and unattended operation for this session",
+        help="Save the AFK preset (--approval-mode full_auto --unattended) on this session",
     )
     run_parser.add_argument(
         "--queue-mode",
@@ -100,7 +105,7 @@ async def run_prompt(
     system_prompt: str | None = None,
     queue_mode: Literal["follow_up", "steer"] = "follow_up",
     approval_mode: ApprovalMode | None = None,
-    interaction_mode: InteractionMode | None = None,
+    unattended: bool | None = None,
     resource_refs: list[str] | None = None,
 ) -> int:
     from ouro.server.client import EngineClient
@@ -116,11 +121,11 @@ async def run_prompt(
         if provider_options
         else {},
     }
-    settings = {
-        k: v
-        for k, v in (("approval_mode", approval_mode), ("interaction_mode", interaction_mode))
-        if v
-    }
+    settings: dict[str, Any] = {}
+    if approval_mode is not None:
+        settings["approval_mode"] = approval_mode
+    if unattended is not None:
+        settings["unattended"] = unattended
     try:
         async with await EngineClient.connect(resolve_home(home)) as client:
             startup = await client.request("GET", "/v1/startup")
@@ -160,7 +165,7 @@ async def run_prompt(
                 "run_id": run["run_id"],
                 "status": status,
                 "approval_mode": session["meta"]["approval_mode"],
-                "interaction_mode": session["meta"]["interaction_mode"],
+                "unattended": session["meta"]["unattended"],
                 "final_text": outcome["final_text"],
                 "error": run["error"],
                 "error_code": (run["checkpoint"] or {}).get("error_code"),

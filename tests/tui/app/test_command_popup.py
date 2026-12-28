@@ -69,13 +69,13 @@ async def test_builtin_arguments_work_when_plugin_discovery_fails(
     async with run_ready_app(app, notifications=True, message_hook=record_notification) as pilot:
         monkeypatch.setattr(app.client.sessions, "plugin_commands", unavailable)
         composer = app.query_one(Composer)
-        composer.load_command("/approval a")
+        composer.load_command("/approval r")
         await pilot.pause()
         popup = app.query_one(CommandPopup)
-        assert popup.selected_argument.value == "auto"
+        assert popup.selected_argument.value == "review"
         await pilot.press("enter")
         await wait_for_worker_group(app, pilot, group="composer-command")
-        assert await app.client.session_approval_preset() == "auto"
+        assert await app.client.session_approval_mode() == "review"
         assert not any(note.title == "Could not load plugin commands" for note in notes)
 
         await pilot.press("slash")

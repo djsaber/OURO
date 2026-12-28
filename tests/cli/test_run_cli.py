@@ -175,7 +175,7 @@ async def test_run_print_does_not_wait_for_configured_mcp_tool(
             command=sys.executable,
             args=["-c", "raise SystemExit(2)"],
             auto_start=True,
-            permission_mode="auto",
+            policy="allow",
             timeout_seconds=5,
         ),
     )
@@ -222,7 +222,7 @@ async def test_run_json_composes_mcp_without_corrupting_machine_output(
             command=sys.executable,
             args=[str(MCP_ECHO_SERVER), "--transport", "stdio"],
             auto_start=True,
-            permission_mode="auto",
+            policy="allow",
         ),
     )
     batches = [

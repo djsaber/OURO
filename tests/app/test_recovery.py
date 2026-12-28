@@ -134,11 +134,36 @@ async def test_unattended_approval_and_tool_resolution(home, supports, asks_agai
                 call.batch_id, call.tool_call_id, call.attempt, {"received": answer}
             )
 
+    # Unattended mode auto-declines required approvals instead of widening permissions.
+    declined_runtime = Ask()
+    declined_runtime.policy = "ask"
+    with home(Script([tool_call("Ask"), StreamChunk("done")], reply()), declined_runtime) as h:
+        sid = h.create()
+        h.store.ledger.update_metadata(sid, meta={"unattended": True})
+        h.host.tools["Ask"] = ToolDefinition(
+            "Ask", "Ask a question", resumable=True, supports_unattended=supports
+        )
+        await h.sessions.enqueue(sid, QueuedInput({"text": "run"}))
+        end = await h.engine.serve_one()
+        assert end.status == "completed", end.error
+        assert declined_runtime.invocations == []
+        outcome = h.store.query.list_messages(sid).messages[-2].content[0]["result"]
+        assert "Unattended mode is active" in outcome["error"]
+        messages = h.store.query.list_messages(sid).messages
+        assistant = next(
+            m for m in reversed(messages) if m.role == "assistant" and isinstance(m.content, list)
+        )
+        [declined_call] = h.store.tool_history.list_calls(
+            sid, end.run_id, assistant.message_id
+        ).calls
+        assert declined_call.host["error_code"] == "approval_unattended_declined"
+
+    # Authorized resumable tools receive unattended resolution when supported.
     runtime = Ask()
-    runtime.policy = "approval"
+    runtime.policy = "allow"
     with home(Script([tool_call("Ask"), StreamChunk("done")], reply()), runtime) as h:
         sid = h.create()
-        h.store.ledger.update_metadata(sid, meta={"interaction_mode": "unattended"})
+        h.store.ledger.update_metadata(sid, meta={"unattended": True})
         h.host.tools["Ask"] = ToolDefinition(
             "Ask", "Ask a question", resumable=True, supports_unattended=supports
         )
@@ -146,8 +171,6 @@ async def test_unattended_approval_and_tool_resolution(home, supports, asks_agai
         end = await h.engine.serve_one()
         assert end.status == "completed", end.error
         assert len(runtime.invocations) == 1 + int(supports)
-        approval = runtime.invocations[0][0].interaction["approval"]
-        assert approval == {"resolved_by": "host_policy", "resolver_id": "ouro.afk"}
         outcome = h.store.query.list_messages(sid).messages[-2].content[0]["result"]
         if supports and not asks_again:
             assert outcome["received"]["kind"] == "unattended"
@@ -160,7 +183,7 @@ async def test_cold_abort_settles_suspended_owner_without_invoking_its_tool(home
 
     with home(Script([tool_call("Write"), StreamChunk("done")])) as h:
         h.host.tools["Write"] = ToolDefinition("Write", "change a file")
-        h.runtime.policy = "approval"
+        h.runtime.policy = "ask"
         sid = h.create()
         await h.sessions.enqueue(sid, QueuedInput({"text": "run"}))
         wait = await h.engine.serve_one()
@@ -199,7 +222,7 @@ async def test_first_input_policy_precedes_session_publication(home):
         sid = created.meta.session_id
         assert h.store.query.list_messages(sid).messages[0].content == "accepted"
         assert h.sessions.update_ui(sid, {"title": "Review"}).title == "Review"
-        assert h.sessions.update_meta(sid, {"approval_mode": "deny"}).approval_mode == "deny"
+        assert h.sessions.update_meta(sid, {"approval_mode": "review"}).approval_mode == "review"
         assert h.sessions.get(sid).state.active_run_id is None
 
 

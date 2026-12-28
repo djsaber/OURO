@@ -371,6 +371,176 @@ async def test_subagent_definition_editor_does_not_limit_selected_tool_count(
         assert draft.model == models[0].key
         assert draft.tool_selection.mode == "selected"
         assert len(draft.tool_selection.names) == 40
+        assert draft.approval_mode is None
+        assert draft.unattended is None
         assert all(choice.trailing == "read only" for choice in tool_choices)
         assert all("selected" not in choice.trailing for choice in tool_choices)
         await pilot.press("escape")
+
+
+@pytest.mark.asyncio
+async def test_subagent_definition_editor_configures_inherit_and_fixed_approval_policy(
+    window_client,
+    tmp_path: Path,
+) -> None:
+    app = OuroTuiApp(client=await window_client(tmp_path, configured=True))
+    tools = (
+        AgentToolOptionView(
+            name="Read",
+            description="Read files.",
+            effect="read_only",
+            owner_id="ouro.host",
+        ),
+    )
+
+    async with run_ready_app(app, size=(100, 34)) as pilot:
+        await pilot.pause()
+        models = await app.client.config.models()
+        screen = AgentDefinitionConfigurationScreen(tools, models)
+        app.push_screen(screen)
+        await pilot.pause()
+
+        approval_choice = next(
+            choice for choice in screen._choices if choice.value == "agent-definition-approval"
+        )
+        unattended_choice = next(
+            choice for choice in screen._choices if choice.value == "agent-definition-unattended"
+        )
+        assert approval_choice.trailing == "Inherit parent"
+        assert "creating new subagent sessions" in approval_choice.group_trailing
+        assert unattended_choice.trailing == "Inherit parent"
+        assert "creating new subagent sessions" in unattended_choice.group_trailing
+
+        options = screen.query_one("#choice-list", OptionList)
+        options.highlighted = options.get_option_index("agent-definition-approval")
+        options.focus()
+        await pilot.press("enter")
+        await _wait_for_screen(app, ChoiceScreen, title="SUBAGENT APPROVAL")
+        picker_options = app.screen.query_one("#choice-list", OptionList)
+        picker_options.highlighted = picker_options.get_option_index("full_auto")
+        picker_options.focus()
+        await pilot.press("enter")
+        await _wait_for_screen(app, AgentDefinitionConfigurationScreen, title="CREATE SUBAGENT")
+
+        screen.values.update(
+            {
+                "agent-definition-name": "Auto Worker",
+                "agent-definition-description": "Runs automatically.",
+                "agent-definition-prompt": "Execute bounded tasks.",
+                "agent-definition-unattended": "off",
+            }
+        )
+        draft = screen.draft()
+        assert draft.approval_mode == "full_auto"
+        assert draft.unattended is False
+
+        saved = await app.client.config.save_agent_definition(None, draft)
+        created = next(item for item in saved.definitions if item.name == "Auto Worker")
+        assert created.approval_mode == "full_auto"
+        assert created.unattended is False
+        await pilot.press("escape")
+
+
+@pytest.mark.asyncio
+async def test_tui_status_line_shows_read_only_subagent_approval_and_unattended_across_navigation(
+    tmp_path: Path,
+) -> None:
+    from contextlib import closing
+
+    from ouro.bootstrap import build_configuration
+    from ouro.config.agents import AgentDefinitionsConfigManager
+    from ouro.kernel.delegation import AgentProfile
+    from ouro.kernel.session import QueuedInput, SessionMeta, SessionUiMeta
+    from ouro.providers import FauxProvider
+    from ouro.tui.terminal.presentation import approval_status_label
+    from ouro.tui.ui.widgets import ActivityIndicator
+    from tests.tui.helpers import visible_label, wait_until
+    from tests.tui.test_tasks import task_windows
+
+    build_configuration(tmp_path).models.add_provider(
+        display_name="Primary", provider_type="openai", make_default=True
+    )
+    profiles = AgentDefinitionsConfigManager(tmp_path)
+    for mode in ("review", "ask"):
+        profiles.create(
+            AgentProfile(
+                agent_id=f"pinned_{mode}",
+                name=f"Pinned {mode}",
+                description="Fixed interactive child.",
+                system_prompt="Check.",
+                approval_mode=mode,
+                unattended=False,
+            )
+        )
+
+    app = OuroTuiApp(home=tmp_path)
+    async with (
+        task_windows(tmp_path, FauxProvider()) as (engine, _),
+        run_ready_app(app) as pilot,
+    ):
+
+        async def parent():
+            await engine.sessions.create_with_input(
+                SessionMeta(approval_mode="full_auto", unattended=True),
+                SessionUiMeta("Parent"),
+                QueuedInput({"text": "Start."}),
+            )
+            run = await engine.serve_one()
+            assert run.status == "completed"
+            return run
+
+        async def child(owner, profile):
+            with closing(engine.plugins.host.snapshot()) as catalog:
+                link = engine.agents.spawn_host(
+                    owner.session_id,
+                    owner.run_id,
+                    f"tui-{profile}",
+                    {"agent_id": profile, "task": "Check.", "execution_mode": "async"},
+                    catalog.tools,
+                )
+            assert (await engine.serve_one()).status == "completed"
+            assert (await engine.serve_one()).status == "completed"
+            assert link.child_session_id is not None
+            return link.child_session_id
+
+        first = await parent()
+        inherited = await child(first, "general")
+        engine.sessions.update_meta(first.session_id, {"approval_mode": "ask", "unattended": False})
+        review = await child(first, "pinned_review")
+        second = await parent()
+        ask = await child(second, "pinned_ask")
+        expected = {
+            first.session_id: ("ask", False, False),
+            inherited: ("full_auto", True, True),
+            review: ("review", False, True),
+            second.session_id: ("full_auto", True, False),
+            ask: ("ask", False, True),
+        }
+        indicator = app.query_one(ActivityIndicator)
+
+        async def visit(sid):
+            mode, unattended, read_only = expected[sid]
+            label = approval_status_label(mode, unattended=unattended)
+            await app.workspace.sessions.open_session(sid)
+            await wait_until(
+                lambda: label in visible_label(indicator),
+                pilot,
+                description=f"show {label}",
+            )
+            assert app.state.session.read_only is read_only
+
+        # Direct, parent-child, sibling, and reverse-mode navigation.
+        for sid in (
+            inherited,
+            first.session_id,
+            inherited,
+            review,
+            first.session_id,
+            second.session_id,
+            ask,
+            second.session_id,
+        ):
+            await visit(sid)
+        for sid, (mode, unattended, _) in expected.items():
+            meta = engine.sessions.get(sid).meta
+            assert (meta.approval_mode, meta.unattended) == (mode, unattended)

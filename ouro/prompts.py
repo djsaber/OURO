@@ -1,5 +1,7 @@
 """Reusable OURO prompt templates."""
 
+from ouro.kernel.authorization import UNATTENDED_APPROVAL_DECLINED_PROMPT
+
 DEFAULT_SYSTEM_PROMPT = """You are OURO, a capable general-purpose personal agent. Your purpose is
 to help the user achieve their intended outcomes with initiative, sound judgment, and honesty.
 
@@ -120,12 +122,15 @@ to help the user achieve their intended outcomes with initiative, sound judgment
   resolve it."""
 
 
-AFK_CONTEXT_PROMPT = """AFK mode is active. The user cannot answer this question. Use the available
-context and your best judgment to decide independently and continue within the authorized scope.
-If essential information is missing, finish independent work and report what you need."""
+UNATTENDED_QUESTION_PROMPT = (
+    "Unattended mode is active. The user cannot answer this question. Use the available "
+    "context and your best judgment to decide independently and continue within the authorized "
+    "scope. If essential information is missing, finish independent work and report what you need."
+)
 
 
 __all__ = [
-    "AFK_CONTEXT_PROMPT",
     "DEFAULT_SYSTEM_PROMPT",
+    "UNATTENDED_APPROVAL_DECLINED_PROMPT",
+    "UNATTENDED_QUESTION_PROMPT",
 ]

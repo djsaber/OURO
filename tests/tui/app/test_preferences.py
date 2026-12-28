@@ -453,7 +453,8 @@ async def test_action_menu_toggles_input_draft_memory_and_clears_disabled_state(
         await pilot.pause()
         composer = app.query_one(Composer)
         assert composer.text == "remember this draft"
-        await app.workspace.models.set_approval_mode("afk")
+        await app.workspace.models.set_approval_mode("review")
+        await app.workspace.models.set_unattended("on")
 
         await pilot.press("home", "slash", *"approval", "ctrl+p")
         await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")

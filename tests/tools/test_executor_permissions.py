@@ -1,7 +1,6 @@
 """Effective tool permissions at invocation and approval boundaries."""
 
 from contextlib import closing
-from dataclasses import replace
 
 import pytest
 
@@ -14,33 +13,53 @@ from tests.app.test_engine import call, reply
 from tests.app.test_engine_extensions import measured, session
 
 
-def test_tool_controlled_permission_rejects_approval_mode():
-    with pytest.raises(ValueError, match="tool-controlled permission must be auto or deny"):
-        ToolDefinition("Control", "Control", permission_mode="approval", permission_control="tool")
-
-
-@pytest.mark.parametrize("mode", ["auto", "approval", "deny", "inherit"])
-async def test_live_session_permission_combines_host_overrides_and_tool_ownership(tmp_path, mode):
+@pytest.mark.parametrize("mode", ["ask", "review", "full_auto"])
+async def test_live_session_authorization_combines_host_overrides_and_tool_ownership(
+    tmp_path, mode
+):
     config = PermissionConfigManager(tmp_path)
     async with build_engine(tmp_path) as engine:
         current = engine.sessions.create(SessionMeta(approval_mode=mode), SessionUiMeta())
-        permission = engine.agents.permission
-        for source in ("builtin", "extension", "mcp"):
-            tool = ToolDefinition(
-                "Inspect", "Inspect", permission_mode="approval", source=source, owner_id="example"
-            )
-            assert permission(current, tool) == ("approval" if mode == "inherit" else mode)
-            config.set_plugin_mode("example", "deny")
-            assert permission(current, tool) == "deny"
-            config.set_tool_mode("Inspect", "auto")
-            assert permission(current, tool) == ("auto" if mode == "inherit" else mode)
-            config.set_tool_mode("Inspect", "deny")
-            assert permission(current, tool) == "deny"
-            for declared in ("auto", "deny"):
-                controlled = replace(tool, permission_control="tool", permission_mode=declared)
-                assert permission(current, controlled) == declared
-            config.clear_tool_mode("Inspect")
-            config.clear_plugin_mode("example")
+        authorize = engine.agents.config.requirement
+        tool = ToolDefinition(
+            "Inspect",
+            "Inspect",
+            source="extension",
+            owner_id="example",
+            identity="example:Inspect",
+            effect="state_changing",
+        )
+        expected_default = {"ask": "ask", "review": "review", "full_auto": "allow"}[mode]
+        assert authorize(current, tool) == expected_default
+        config.set_plugin_policy("example", "deny")
+        assert authorize(current, tool) == "deny"
+        # Tool allow cannot override owning plugin deny.
+        config.set_tool_policy("example:Inspect", "allow")
+        assert authorize(current, tool) == "deny"
+        # Clearing plugin deny allows tool allow to take effect across all modes.
+        config.clear_plugin_policy("example")
+        assert authorize(current, tool) == "allow"
+        config.set_tool_policy("example:Inspect", "ask")
+        assert authorize(current, tool) == ("allow" if mode == "full_auto" else "ask")
+        config.set_tool_policy("example:Inspect", "deny")
+        assert authorize(current, tool) == "deny"
+        # Control tools follow explicit deny and ask overrides, bypassing default approval.
+        control = ToolDefinition(
+            "Control",
+            "Control",
+            source="extension",
+            owner_id="example",
+            identity="example:Control",
+            effect="control",
+        )
+        assert authorize(current, control) == "allow"
+        config.set_tool_policy("example:Control", "ask")
+        assert authorize(current, control) == ("allow" if mode == "full_auto" else "ask")
+        config.set_plugin_policy("example", "deny")
+        assert authorize(current, control) == "deny"
+        config.clear_tool_policy("example:Inspect")
+        config.clear_tool_policy("example:Control")
+        config.clear_plugin_policy("example")
 
 
 async def test_write_checks_current_permission_after_approval_and_before_execution(tmp_path):
@@ -49,13 +68,13 @@ async def test_write_checks_current_permission_after_approval_and_before_executi
     provider = Script(measured(write), reply("denied"), measured(write), reply("saved"))
     async with build_engine(tmp_path / "home", providers={"default": lambda _: provider}) as engine:
         config = PermissionConfigManager(tmp_path / "home")
-        config.set_tool_mode("Write", "approval")
+        config.set_tool_policy("ouro.host/tools/Write", "ask")
         sid = await session(engine, "Save.")
         run = await engine.serve_one()
         assert run.suspend_reason == "approval" and not path.exists()
         batch = engine.sessions.query.get_active_tool_batch(sid, run.run_id)
         [pending] = batch.calls
-        config.set_tool_mode("Write", "deny")
+        config.set_tool_policy("ouro.host/tools/Write", "deny")
         await engine.answer_call(
             sid,
             run.run_id,
@@ -70,7 +89,7 @@ async def test_write_checks_current_permission_after_approval_and_before_executi
         assert "permission denied" in str(
             next(m.content for m in messages if m.role == "tool_result")
         )
-        config.set_tool_mode("Write", "auto")
+        config.set_tool_policy("ouro.host/tools/Write", "allow")
         await session(engine, "Save.")
         assert (await engine.serve_one()).status == "completed"
         assert path.read_text() == "written"
@@ -95,6 +114,7 @@ def register(ctx):
             definition = old.tools["Inspect"]
             pending = ToolCallRecord("batch", "one", 0, definition.name)
             runtime = old.tool_runtime(pending.tool_name)
-            assert runtime.permission(state, pending, definition) != "deny"
+            resolved = runtime.authorize(state, pending, definition)
+            assert resolved is not None and resolved.requirement != "deny"
             await engine.plugins.configure("example", enabled=False)
-            assert runtime.permission(state, pending, definition) == "deny"
+            assert runtime.authorize(state, pending, definition) is None

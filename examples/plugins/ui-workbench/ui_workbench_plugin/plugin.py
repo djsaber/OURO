@@ -271,7 +271,6 @@ def _tool(
         description=description,
         invoke=handler,
         parameters=dict(parameters),
-        permission="auto" if read_only else "approval",
         effect="read_only" if read_only else "state_changing",
         exclusive=exclusive,
     )

@@ -1,9 +1,11 @@
 """Claim scheduled occurrences and drive them through durable session inputs."""
 
 import asyncio
+import logging
 from contextlib import suppress
 from dataclasses import asdict, replace
 from datetime import datetime
+from pathlib import Path
 
 from ouro.app.execution.engine import RunEngine
 from ouro.app.sessions.inputs import input_message
@@ -19,6 +21,19 @@ from ouro.kernel.schedule import TaskSchedule, next_occurrence
 from ouro.kernel.session import QueuedInput, SessionMeta, SessionUiMeta
 from ouro.kernel.task import AgentTaskTarget, TaskExecution, TaskRecord, TaskStatus
 from ouro.kernel.values import new_id, now
+
+_WORKSPACE_ERROR = "Cannot verify the task workspace. Edit the task and specify its directory."
+
+
+def _normalize_target(target: AgentTaskTarget) -> AgentTaskTarget:
+    workspace = target.workspace
+    if not isinstance(workspace, str) or not workspace.strip() or "\0" in workspace:
+        raise ValueError("A task requires a valid workspace directory")
+    try:
+        directory = Path(workspace).expanduser().resolve()
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise ValueError("Cannot resolve the task workspace") from exc
+    return replace(target, workspace=str(directory))
 
 
 class Tasks:
@@ -36,15 +51,43 @@ class Tasks:
         self.changed = asyncio.Event()
         self.timer: asyncio.Task[None] | None = None
 
-    async def start(self) -> None:
+    async def recover(self) -> None:
+        """Check outstanding claims before a child result or the queue can resume them."""
         for task in self.store.list_tasks():
-            if (
-                task.active_execution_id
-                and self.store.list_executions(task.task_id, limit=1)[0].cancel_requested
-            ):
+            if not task.active_execution_id:
+                continue
+            execution = self.store.list_executions(task.task_id, limit=1)[0]
+            if execution.cancel_requested:
                 await self.cancel(task.task_id)
+                continue
+            target = execution.target or task.target
+            try:
+                session = self.query.get_session(execution.session_id)
+            except MissingRecordError:
+                session = None  # The claim can precede session creation.
+            if not target.has_absolute_workspace or (
+                session is not None and not target.matches_workspace(session.meta.workspace)
+            ):
+                self._stop_unbound(execution)
+
+    def start(self) -> None:
         self.dispatch_due()
         self.timer = asyncio.create_task(self._clock())
+
+    def _stop_unbound(self, execution: TaskExecution) -> None:
+        sid = execution.session_id
+        try:
+            run = self.query.get_run(sid, execution.run_id)
+        except MissingRecordError:
+            self.ledger.cancel_queued_input(sid, execution.run_id)
+            self.store.record_execution(replace(execution, status="failed", error=_WORKSPACE_ERROR))
+            return
+        if run.status not in {"completed", "terminated"}:
+            run = replace(
+                run.transition("terminated", termination_reason="aborted"), error=_WORKSPACE_ERROR
+            )
+            self.ledger.finish_run(sid, run)
+        self._settle(execution, run)
 
     async def close(self) -> None:
         if self.timer is not None:
@@ -74,6 +117,12 @@ class Tasks:
                 continue
 
     def save(self, task: TaskRecord, *, at: datetime | None = None) -> TaskRecord:
+        target = _normalize_target(task.target)
+        if not task.target.has_absolute_workspace and (
+            self.store.get_task(task.task_id).target.workspace == task.target.workspace
+        ):
+            # An unrelated edit must not bind an old relative path to today's directory.
+            raise ValueError(_WORKSPACE_ERROR)
         next_run = (
             next_occurrence(task.schedule, at or now(), inclusive=True) if task.enabled else None
         )
@@ -86,7 +135,9 @@ class Tasks:
             if next_run
             else "completed"
         )
-        updated = self.store.save_task(replace(task, next_run_at=next_run, status=status))
+        updated = self.store.save_task(
+            replace(task, target=target, next_run_at=next_run, status=status)
+        )
         self.changed.set()
         return updated
 
@@ -106,7 +157,7 @@ class Tasks:
             TaskRecord(
                 title,
                 schedule,
-                target,
+                _normalize_target(target),
                 next_run_at=next_occurrence(schedule, at or now(), inclusive=True),
             )
         )
@@ -121,31 +172,41 @@ class Tasks:
         for task in self.store.list_tasks():
             if task.active_execution_id:
                 execution = self.store.list_executions(task.task_id, limit=1)[0]
-            elif (
-                task.enabled
-                and task.next_run_at
-                and task.schedule.ends_at
-                and instant > task.schedule.ends_at
-            ):
+            elif not task.enabled or task.next_run_at is None:
+                continue
+            elif not task.target.has_absolute_workspace:
+                self.store.save_task(
+                    replace(task, enabled=False, next_run_at=None, status="paused")
+                )
+                logging.getLogger(__name__).warning(
+                    "Task %s paused. %s", task.task_id, _WORKSPACE_ERROR
+                )
+                continue
+            elif task.schedule.ends_at and instant > task.schedule.ends_at:
                 self.store.save_task(replace(task, next_run_at=None, status="completed"))
                 continue
-            elif (
-                task.enabled
-                and task.next_run_at
-                and task.next_run_at <= instant
-                and (not task.schedule.ends_at or instant <= task.schedule.ends_at)
-            ):
+            elif task.next_run_at <= instant:
                 previous = (
                     self.store.list_executions(task.task_id, limit=1)
                     if task.target.session_mode == "reuse"
                     else []
                 )
-                if previous and self.query.get_session(previous[0].session_id).state.active_run_id:
-                    continue
+                reusable_session_id: str | None = None
+                if previous:
+                    try:
+                        prior_session = self.query.get_session(previous[0].session_id)
+                    except MissingRecordError:
+                        prior_session = None
+                    if prior_session is not None and task.target.matches_workspace(
+                        prior_session.meta.workspace
+                    ):
+                        if prior_session.state.active_run_id:
+                            continue
+                        reusable_session_id = previous[0].session_id
                 execution = TaskExecution(
                     task.task_id,
                     task.next_run_at,
-                    previous[0].session_id if previous else new_id("ses"),
+                    reusable_session_id or new_id("ses"),
                     new_id("run"),
                     task_revision=task.revision,
                     claimed_at=instant,
@@ -187,12 +248,8 @@ class Tasks:
                     workspace=target.workspace,
                     model_route=target.model,
                     reasoning=target.reasoning,
-                    interaction_mode="unattended"
-                    if target.approval_mode == "afk"
-                    else "interactive",
-                    approval_mode="inherit"
-                    if target.approval_mode == "afk"
-                    else target.approval_mode,
+                    approval_mode=target.approval_mode,
+                    unattended=target.unattended,
                 ),
                 SessionUiMeta(task.title),
                 entry,

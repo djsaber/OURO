@@ -6,7 +6,7 @@ from ouro.bootstrap import build_configuration, build_engine
 from ouro.config.prompts import PromptDraft
 from ouro.kernel.ports.provider import StreamChunk
 from ouro.kernel.session import QueuedInput, SessionMeta, SessionUiMeta
-from ouro.prompts import AFK_CONTEXT_PROMPT, DEFAULT_SYSTEM_PROMPT
+from ouro.prompts import DEFAULT_SYSTEM_PROMPT, UNATTENDED_QUESTION_PROMPT
 
 from .support import Script
 from .test_engine import call, reply
@@ -21,14 +21,14 @@ async def test_switching_afk_preserves_the_system_prompt(tmp_path, replacement):
     if replacement:
         config.save_prompt("replacement", PromptDraft(text=replacement, enabled=True))
     async with build_engine(tmp_path, providers={"default": lambda _: provider}) as engine:
-        sid = await session(engine, "Start.", approval_mode="auto")
+        sid = await session(engine, "Start.", approval_mode="full_auto")
         assert (await engine.serve_one()).status == "completed"
         initial = provider.requests[0].system_prompt
         assert initial.startswith(replacement or DEFAULT_SYSTEM_PROMPT)
-        assert "Use the test data." in initial and AFK_CONTEXT_PROMPT not in initial
+        assert "Use the test data." in initial and UNATTENDED_QUESTION_PROMPT not in initial
 
-        for mode in ("unattended", "interactive"):
-            engine.sessions.update_meta(sid, {"interaction_mode": mode})
+        for unattended in (True, False):
+            engine.sessions.update_meta(sid, {"unattended": unattended})
             await engine.sessions.enqueue(sid, QueuedInput({"text": "Continue."}))
             assert (await engine.serve_one()).status == "completed"
             assert provider.requests[-1].system_prompt == initial
@@ -45,9 +45,7 @@ async def test_afk_replies_only_in_the_builtin_ask_user_result(tmp_path):
     ask = measured(call("AskUser", {"questions": [question]}))
     provider = Script(ask, reply("Using local scope."), ask)
     async with build_engine(tmp_path, providers={"default": lambda _: provider}) as engine:
-        sid = await session(
-            engine, "Pick a scope.", approval_mode="auto", interaction_mode="unattended"
-        )
+        sid = await session(engine, "Pick a scope.", approval_mode="full_auto", unattended=True)
         with engine.events.observations() as events:
             run = await engine.serve_one()
         assert run.status == "completed", run.error
@@ -57,23 +55,25 @@ async def test_afk_replies_only_in_the_builtin_ask_user_result(tmp_path):
 
         before, after = provider.requests
         assert before.system_prompt == after.system_prompt
-        assert AFK_CONTEXT_PROMPT not in before.system_prompt
-        assert all(AFK_CONTEXT_PROMPT not in m.text for f in after.frames for m in f.messages)
+        assert UNATTENDED_QUESTION_PROMPT not in before.system_prompt
+        assert all(
+            UNATTENDED_QUESTION_PROMPT not in m.text for f in after.frames for m in f.messages
+        )
         message = after.frames[-1].messages[-1]
         assert message.role == "tool_result"
         [receipt] = message.content
         assert receipt["name"] == "AskUser" and receipt["is_error"] is False
-        assert receipt["result"]["content"] == AFK_CONTEXT_PROMPT
+        assert receipt["result"]["content"] == UNATTENDED_QUESTION_PROMPT
         assert "answer" not in receipt["result"].get("structured", {})
 
-        engine.sessions.update_meta(sid, {"interaction_mode": "interactive"})
+        engine.sessions.update_meta(sid, {"unattended": False})
         await engine.sessions.enqueue(sid, QueuedInput({"text": "Pick again."}))
         pending = await engine.serve_one()
         assert pending.suspend_reason == "user_input"
         query = engine.sessions.query
         [question_call] = query.get_active_tool_batch(sid, pending.run_id).latest
         assert question_call.wait_id
-        engine.sessions.update_meta(sid, {"interaction_mode": "unattended"})
+        engine.sessions.update_meta(sid, {"unattended": True})
         [still_pending] = query.get_active_tool_batch(sid, pending.run_id).latest
         assert still_pending.status == "waiting_user"
         assert still_pending.wait_id == question_call.wait_id
@@ -82,7 +82,7 @@ async def test_afk_replies_only_in_the_builtin_ask_user_result(tmp_path):
 async def test_afk_preserves_ask_user_validation_errors(tmp_path):
     provider = Script(measured(call("AskUser", {"questions": []})), reply("Done."))
     async with build_engine(tmp_path, providers={"default": lambda _: provider}) as engine:
-        await session(engine, "Pick a scope.", interaction_mode="unattended")
+        await session(engine, "Pick a scope.", unattended=True)
         assert (await engine.serve_one()).status == "completed"
         [receipt] = provider.requests[-1].frames[-1].messages[-1].content
         assert receipt["is_error"] and receipt["status"] == "failed"
@@ -113,7 +113,11 @@ async def test_plan_denies_outside_write_and_resolves_unattended_review(tmp_path
     (project / "AGENTS.md").write_text("Use the offline fixture.", encoding="utf-8")
     async with build_engine(tmp_path, providers={"default": lambda _: provider}) as engine:
         sid = await session(
-            engine, "Prepare a plan.", workspace=str(project), interaction_mode="unattended"
+            engine,
+            "Prepare a plan.",
+            workspace=str(project),
+            approval_mode="full_auto",
+            unattended=True,
         )
         path = Path((await engine.plugins.command(sid, "plan", "on"))["data"]["plan_path"])
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -138,7 +142,9 @@ async def test_plan_denies_outside_write_and_resolves_unattended_review(tmp_path
         assert results[0]["is_error"] and "plan" in str(results[0]["result"]).lower()
         assert results[2]["result"]["structured"]["resolved_by"] == "host_policy"
         assert "unattended" in results[2]["result"]["content"]
-        assert all(AFK_CONTEXT_PROMPT not in item["result"].get("content", "") for item in results)
+        assert all(
+            UNATTENDED_QUESTION_PROMPT not in item["result"].get("content", "") for item in results
+        )
         assert not engine.sessions.get(sid).modes.modes
 
 
@@ -180,7 +186,9 @@ async def test_dynamic_tool_invalidates_next_model_decision_and_passive_observer
         "    async def observe(session,event):\n"
         "        if event['kind']=='state': (ctx.data_dir/'observed').touch()\n"
         "    def tools():\n"
-        "        return (Tool('Withdraw','Remove this tool.',withdraw),) if visible else ()\n"
+        "        return (\n"
+        "            Tool('Withdraw','Remove this tool.',withdraw,effect='control'),\n"
+        "        ) if visible else ()\n"
         "    return PluginRegistration(Capabilities(dynamic_tools=tools),\n"
         "        hooks=(Hook('on_event',observe),))\n",
         encoding="utf-8",
@@ -274,7 +282,10 @@ async def test_tool_installed_skill_is_visible_to_the_next_model_decision(tmp_pa
     )
     async with build_engine(tmp_path, providers={"default": lambda _: provider}) as engine:
         sid = await session(
-            engine, "Install the reviewer skill.", workspace=str(tmp_path), approval_mode="auto"
+            engine,
+            "Install the reviewer skill.",
+            workspace=str(tmp_path),
+            approval_mode="full_auto",
         )
         run = await engine.serve_one()
         assert run.status == "completed" and target.read_text(encoding="utf-8") == text

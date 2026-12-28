@@ -35,7 +35,56 @@ def test_plugin_management_offers_lifecycle_actions_and_marks_delete_destructive
     choices = _plugin_action_choices(_detail())
     actions = {choice.value: choice for choice in choices}
     assert actions["remove"].destructive
-    assert set(actions) == {"configure", "update", "enable", "restart", "remove"}
+    assert actions["tool_policy"].trailing == "default"
+    assert set(actions) == {"configure", "update", "enable", "restart", "tool_policy", "remove"}
+
+
+async def test_plugin_management_updates_plugin_default_tool_policy(tmp_path, monkeypatch):
+    from ouro.bootstrap import build_configuration
+
+    app = OuroTuiApp(home=tmp_path)
+    detail = _detail()
+
+    async def plugin(_plugin_id):
+        return detail
+
+    async with run_ready_app(app, notifications=True) as pilot:
+        monkeypatch.setattr(app.client.sessions, "plugin", plugin)
+        menu = ChoiceScreen(title="PLUGINS", placeholder="Filter…", choices=())
+        await app.push_screen(menu)
+        await app.workspace.actions.plugins.manage_plugin(detail.name, menu=menu)
+        assert next(c for c in menu._choices if c.value == "tool_policy").trailing == "default"
+
+        await choose_menu(pilot, "Tool policy", title="TOOL POLICY • Example")
+        options = menu.query_one(OptionList)
+        options.highlighted = options.get_option_index("deny")
+        await pilot.pause()
+        await pilot.press("enter")
+        await _wait_for_screen(app, ChoiceScreen, title="PLUGIN • Example")
+        assert next(c for c in menu._choices if c.value == "tool_policy").trailing == "deny"
+        assert (
+            build_configuration(tmp_path).execution.permission_config().plugins[detail.name]
+            == "deny"
+        )
+
+        await choose_menu(pilot, "Tool policy", title="TOOL POLICY • Example")
+        options = menu.query_one(OptionList)
+        options.highlighted = options.get_option_index("default")
+        await pilot.pause()
+        await pilot.press("enter")
+        await _wait_for_screen(app, ChoiceScreen, title="PLUGIN • Example")
+        assert next(c for c in menu._choices if c.value == "tool_policy").trailing == "default"
+        assert (
+            detail.name not in build_configuration(tmp_path).execution.permission_config().plugins
+        )
+
+        async def failed_read():
+            raise ValueError("Policy file unavailable")
+
+        monkeypatch.setattr(app.client.config, "permission_configuration", failed_read)
+        await choose_menu(pilot, "Tool policy")
+        assert menu.page_title.endswith("Example")
+        assert any(n.message == "Policy file unavailable" for n in app._notifications)
 
 
 @pytest.mark.parametrize("leave", ("stay", "back", "close"))

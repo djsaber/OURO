@@ -2,7 +2,12 @@ from dataclasses import dataclass
 from typing import cast
 
 from ouro.config import QueuedInputConsumptionMode
-from ouro.tui.runtime.models import TuiToolConfiguration, TuiToolExecutionConfiguration
+from ouro.kernel.permissions import ToolPolicyOverride
+from ouro.tui.runtime.models import (
+    ToolApprovalCatalog,
+    TuiToolConfiguration,
+    TuiToolExecutionConfiguration,
+)
 from ouro.tui.ui.menu import ChoiceScreen
 from ouro.tui.ui.menu_parts import Choice
 from ouro.tui.workflows.context import WorkflowContext
@@ -158,50 +163,42 @@ class ConfigurationWorkflows:
     async def _configure_tool_approval(
         self, parent: ChoiceScreen[TuiToolExecutionConfiguration]
     ) -> None:
-        from ouro.tui.workflows.settings_forms import (
-            TOOL_PERMISSION_CHOICES,
-            tool_approval_choices,
-            tool_mode_choices,
-        )
+        from ouro.tui.workflows.settings_forms import ToolApprovalScreen
 
         config = self._ui.client.config
-        tools: dict[str, TuiToolConfiguration]
+        sessions = self._ui.client.sessions
 
-        async def refresh() -> tuple[Choice, ...] | None:
-            nonlocal tools
+        async def load_catalog() -> ToolApprovalCatalog | None:
             with self._ui.reporting("Could not load tool approval settings"):
-                current = await config.tool_configurations()
-                tools = {tool.name: tool for tool in current}
-                return tool_approval_choices(current)
+                return await self._ui.client.tool_approval_catalog()
             return None
 
-        async def select_tool(name: str) -> None:
-            tool = tools[name]
-            theme = self._ui.theme()
-            current = tool.permission_override or "default"
+        async def set_mcp_server_policy(server_id: str, policy: ToolPolicyOverride | None) -> None:
+            await sessions.save_mcp(server_id, policy=policy)
 
-            async def save_permission(value: str) -> bool:
-                with self._ui.reporting("Could not change tool permission"):
-                    await config.set_tool_permission(name, TOOL_PERMISSION_CHOICES[value])
-                    return True
-                return False
+        async def set_tool_policy(
+            tool: TuiToolConfiguration, policy: ToolPolicyOverride | None
+        ) -> None:
+            if tool.mcp_server_id and tool.mcp_tool_name:
+                await sessions.save_mcp(
+                    tool.mcp_server_id,
+                    tool_policy_changes={tool.mcp_tool_name: policy},
+                )
+                return
+            await config.set_tool_permission(tool, policy)
 
-            menu.push_picker(
-                f"APPROVAL{theme.inline_separator}{tool.display_name}",
-                tool_mode_choices(TOOL_PERMISSION_CHOICES, default=tool.inherited_permission or ""),
-                current=current,
-                save=save_permission,
-            )
-
-        choices = await refresh()
-        if choices is None:
+        catalog = await load_catalog()
+        if catalog is None:
             return
-        menu = ChoiceScreen(
-            title="APPROVAL",
-            description='Sessions in "inherit" mode use these defaults. "deny" always applies.',
-            placeholder="Filter tools…",
-            choices=choices,
-            on_select=select_tool,
-            on_refresh=refresh,
+        screen = ToolApprovalScreen(
+            catalog,
+            on_reload=load_catalog,
+            on_set_reviewer=lambda reviewer_id, timeout: config.set_approval_reviewer(
+                reviewer_id, timeout_seconds=timeout
+            ),
+            on_set_plugin=config.set_plugin_permission,
+            on_set_mcp_server=set_mcp_server_policy,
+            on_set_tool=set_tool_policy,
+            theme=self._ui.theme(),
         )
-        await parent.open_child(menu)
+        await parent.open_child(screen)

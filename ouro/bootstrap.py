@@ -2,7 +2,7 @@
 
 from collections.abc import AsyncGenerator, Mapping
 from contextlib import AsyncExitStack, ExitStack, asynccontextmanager
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass
 from functools import partial
 from pathlib import Path
 from shutil import rmtree
@@ -24,8 +24,9 @@ from ouro.config.views import ConfigurationOverview
 from ouro.kernel.context import compose_system_prompt
 from ouro.kernel.delegation import AGENT_CONTROL_TOOL_NAMES, AgentDefinition, SpawnPolicy
 from ouro.kernel.permissions import (
-    PermissionMode,
-    resolve_tool_permission,
+    AuthorizationRequirement,
+    ToolPolicyOverride,
+    resolve_tool_requirement,
 )
 from ouro.kernel.ports.extensions import SkillPackage
 from ouro.kernel.ports.provider import ModelProviderFactory
@@ -93,6 +94,7 @@ def build_engine(
     from ouro.app.execution.limits import RunLimits
     from ouro.app.execution.pipeline import TurnPipeline
     from ouro.app.execution.programmatic import Programs
+    from ouro.app.execution.reviewers import BUILTIN_RULES_REVIEWER_ID, RuleApprovalReviewer
     from ouro.app.execution.tools import ToolBatchExecutor
     from ouro.app.plugins import Plugins
     from ouro.app.sessions import Sessions
@@ -146,16 +148,41 @@ def build_engine(
         events = EventBus()
         scheduler = SessionScheduler()
 
-        def configured_permission(
+        registry = ToolRegistry.with_builtins()
+        run_code = builtin_run_code_definition()
+        mcp = MCPRuntimeResource.from_config(root, registry)
+        stack.push_async_callback(mcp.close)
+
+        def configured_requirement(
             session: SessionSnapshot, definition: ToolDefinition
-        ) -> PermissionMode:
+        ) -> AuthorizationRequirement:
             permissions = settings.resolver.snapshot().permissions
-            return resolve_tool_permission(
-                definition.permission_mode,
+            tool_override: ToolPolicyOverride | None = None
+            group_override: ToolPolicyOverride | None = None
+            if definition.source == "mcp" and definition.owner_id is None:
+                metadata = getattr(definition, "metadata", {})
+                server_id = metadata.get("mcp_server_id") if isinstance(metadata, dict) else None
+                remote_name = metadata.get("mcp_tool_name") if isinstance(metadata, dict) else None
+                server_config = None
+                if isinstance(server_id, str):
+                    try:
+                        server_config = mcp.manager.get(server_id).config
+                    except KeyError:
+                        server_config = mcp.config.get(server_id) if mcp.config else None
+                if server_config is not None:
+                    group_override = server_config.policy
+                    if isinstance(remote_name, str):
+                        tool_override = server_config.tool_policy_overrides.get(remote_name)
+            else:
+                identity = definition.identity or definition.name
+                tool_override = permissions.tools.get(identity)
+                if definition.owner_id is not None:
+                    group_override = permissions.plugins.get(definition.owner_id)
+            return resolve_tool_requirement(
+                definition.execution_effect,
                 session.meta.approval_mode,
-                permission_control=definition.permission_control,
-                override=permissions.tools.get(definition.name)
-                or (permissions.plugins.get(definition.owner_id) if definition.owner_id else None),
+                tool_override=tool_override,
+                group_override=group_override,
             )
 
         delegation = Agents(
@@ -167,15 +194,11 @@ def build_engine(
             events,
             AgentConfiguration(
                 agent_profiles,
-                configured_permission,
+                configured_requirement,
                 redact_text,
             ),
             store.resources,
         )
-        registry = ToolRegistry.with_builtins()
-        run_code = builtin_run_code_definition()
-        mcp = MCPRuntimeResource.from_config(root, registry)
-        stack.push_async_callback(mcp.close)
 
         def tool_context(session: SessionSnapshot) -> ToolExecutionContext:
             return ToolExecutionContext(
@@ -184,7 +207,7 @@ def build_engine(
             )
 
         runtime = EngineTools(
-            registry, delegation.permission, tool_context, validate_arguments=False
+            registry, delegation.requirement, tool_context, validate_arguments=False
         )
 
         def tools() -> dict[str, ToolDefinition]:
@@ -198,12 +221,14 @@ def build_engine(
         async def connect(
             owner: str, servers: tuple[MCP, ...], stack: AsyncExitStack
         ) -> EngineTools:
-            remote_registry = ToolRegistry()
+            remote_registry = ToolRegistry(owner_id=owner)
             manager = MCPManager(registry=remote_registry)
             stack.push_async_callback(manager.close)
             for server in servers:
+                # Revalidate a private snapshot in case the plugin mutated its config.
+                config = MCP(server.name, dict(server.config)).config
                 server_config = MCPServerConfig.model_validate(
-                    server.config | {"server_id": owner + "-" + server.name, "name": server.name}
+                    config | {"server_id": owner + "-" + server.name, "name": server.name}
                 )
                 manager.configure(server_config)
                 record = await manager.start(server_config.server_id)
@@ -211,7 +236,7 @@ def build_engine(
                     raise ValueError(f"MCP server {server.name} did not start")
             return EngineTools(
                 remote_registry,
-                lambda session, tool: delegation.permission(session, replace(tool, owner_id=owner)),
+                delegation.requirement,
                 tool_context,
                 validate_arguments=False,
             )
@@ -228,12 +253,17 @@ def build_engine(
             return available_skills(catalog) + tuple(s for s in declared if not s.owner_id)
 
         native = NativeCatalog(
-            NativeTools(tools, runtimes, lambda: (runtime.revision(), profiles.file.revision())),
+            NativeTools(
+                tools,
+                runtimes,
+                lambda: (runtime.revision(), profiles.file.revision()),
+                approval_reviewers={BUILTIN_RULES_REVIEWER_ID: RuleApprovalReviewer()},
+            ),
             model_routes,
             (),
             {},
             store.usage.bound_tokens,
-            delegation.permission,
+            delegation.requirement,
             connect,
             instructions.render,
         )
@@ -291,6 +321,11 @@ def build_engine(
             available=delegation.available,
             workspace_skills=skills,
         )
+
+        def reviewer_settings() -> tuple[str, float]:
+            permissions = settings.resolver.snapshot().permissions
+            return permissions.reviewer_id, permissions.reviewer_timeout_seconds
+
         executor = ToolBatchExecutor(
             store.ledger,
             store.query,
@@ -298,6 +333,7 @@ def build_engine(
             store.tool_history,
             max_concurrency=tool_concurrency,
             argument_error=tool_argument_error,
+            reviewer_settings=reviewer_settings,
         )
         files = InputFiles(store.resources, lambda path: path.open("rb"))
         pipeline = TurnPipeline(

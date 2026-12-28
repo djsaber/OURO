@@ -12,6 +12,9 @@ from ouro.tui.runtime.models import (
 )
 from ouro.tui.runtime.status import model_display_label
 from ouro.tui.terminal.presentation import (
+    APPROVAL_DESCRIPTIONS,
+    APPROVAL_MODE_LABELS,
+    PRESENCE_DESCRIPTIONS,
     THINKING_LABELS,
 )
 from ouro.tui.terminal.theme import DEFAULT_TUI_THEME
@@ -36,7 +39,7 @@ from ouro.tui.workspace.composer.catalog import (
     resolve_command,
 )
 from ouro.tui.workspace.composer.input import Composer
-from ouro.tui.workspace.composer.popup import CommandPopup
+from ouro.tui.workspace.composer.popup import CommandPopup, PopupFooterToggle
 from ouro.tui.workspace.composer.queue import QueuedInputPanel, queued_badge
 from ouro.tui.workspace.composer.skill_picker import SkillPicker
 from ouro.tui.workspace.conversation.history import ConversationHistory
@@ -172,6 +175,25 @@ class CommandCompletion:
             composer.suggestion = ""
             return
         arguments = matching_arguments(command, argument)
+        if command.name == "/approval":
+            unattended = self.win.state.status.unattended
+            popup.show_arguments(
+                command,
+                arguments,
+                query=argument,
+                footer_toggle=PopupFooterToggle(
+                    "here",
+                    "away",
+                    unattended,
+                    description=PRESENCE_DESCRIPTIONS[unattended],
+                    key_hint="Tab switch",
+                ),
+                initial_value=APPROVAL_MODE_LABELS.get(
+                    self.win.state.status.approval_mode, self.win.state.status.approval_mode
+                ),
+            )
+            composer.update_suggestion()
+            return
         popup.show_arguments(command, arguments, query=argument)
         composer.update_suggestion()
 
@@ -310,6 +332,8 @@ class CommandCompletion:
                 options = self.fork_arguments()
             case "/edit":
                 options = self.user_message_arguments(direct_only=True)
+            case "/approval":
+                options = self.approval_arguments()
             case "/thinking" if self.win.state.status.reasoning is not None:
                 options = _reasoning_arguments(self.win.state.status.reasoning)
                 hint = "[" + "|".join(option.value for option in options) + "]" if options else None
@@ -338,6 +362,17 @@ class CommandCompletion:
         name, separator, _ = context[0].partition(" ")
         command = command_named(name)
         return bool(separator) and command is not None and command.name == "/model"
+
+    def approval_arguments(self) -> tuple[TuiCommandArgument, ...]:
+        mode = self.win.state.status.approval_mode
+        return tuple(
+            TuiCommandArgument(
+                APPROVAL_MODE_LABELS[value],
+                description,
+                trailing="current" if value == mode else "",
+            )
+            for value, description in APPROVAL_DESCRIPTIONS.items()
+        )
 
     def workspace_arguments(self) -> tuple[TuiCommandArgument, ...]:
         recent_workspaces = (

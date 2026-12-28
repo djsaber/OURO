@@ -40,3 +40,21 @@ def test_redact_data_distinguishes_token_metrics_from_credentials() -> None:
         "token_value": "***",
         "token": "***",
     }
+
+
+def test_redact_text_strips_authorization_schemes_and_nested_headers() -> None:
+    samples = [
+        "Authorization: Bearer EXAMPLE_NOT_SECRET",
+        "upstream failed with headers={'Authorization': 'Bearer EXAMPLE_NOT_SECRET'}",
+        'Authorization: "Bearer EXAMPLE_NOT_SECRET"',
+        "Authorization: Basic EXAMPLE_NOT_SECRET",
+        "Authorization=Token EXAMPLE_NOT_SECRET",
+        "Bearer EXAMPLE_NOT_SECRET",
+        '{"password": "a multiword EXAMPLE_NOT_SECRET"}',
+        "{'api_key': 'EXAMPLE_NOT_SECRET'}",
+        "access_token=EXAMPLE_NOT_SECRET",
+        "client_secret=EXAMPLE_NOT_SECRET",
+    ]
+    for sample in samples:
+        redacted = redact_text(sample)
+        assert "EXAMPLE_NOT_SECRET" not in redacted, sample

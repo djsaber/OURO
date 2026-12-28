@@ -26,7 +26,7 @@ def required(row: sqlite3.Row | None, identity: str) -> sqlite3.Row:
     return row
 
 
-_SCHEMA_VERSION = 10
+_SCHEMA_VERSION = 11
 _SCHEMA_PATH = Path(__file__).with_name("schema.sql")
 
 
@@ -56,10 +56,15 @@ class Database:
                     conn.executescript(_SCHEMA_PATH.read_text("utf-8"))
                     conn.execute("PRAGMA application_id=1330991695")
                     conn.execute(f"PRAGMA user_version={_SCHEMA_VERSION}")
-        if (
-            conn.execute("PRAGMA user_version").fetchone()[0] != _SCHEMA_VERSION
-            or conn.execute("PRAGMA application_id").fetchone()[0] != 1330991695
-        ):
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+        application = conn.execute("PRAGMA application_id").fetchone()[0]
+        if version != _SCHEMA_VERSION or application != 1330991695:
+            if application == 1330991695:
+                raise ValueError(
+                    f"unrecognized ouro.db format (schema version {version}, "
+                    f"expected {_SCHEMA_VERSION}; use a new --home or move the existing "
+                    "ouro.db aside)"
+                )
             raise ValueError("unrecognized ouro.db format")
         if conn.execute("PRAGMA journal_mode").fetchone()[0] != "wal":
             # SQLite can return BUSY immediately when two first openers change journal mode.

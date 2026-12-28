@@ -13,8 +13,7 @@ from pydantic import Field, JsonValue
 from ouro.kernel.cancellation import invoke_owned_callback
 from ouro.kernel.content import ContentPart, content_parts, content_text
 from ouro.kernel.errors import UnknownToolOutcome
-from ouro.kernel.permissions import PermissionMode, ToolPermissionControl
-from ouro.kernel.tool import ToolBatchBehavior, ToolEffect
+from ouro.kernel.tool import FileScope, ToolBatchBehavior, ToolEffect
 from ouro.kernel.tool import ToolDefinition as CapabilityDefinition
 from ouro.kernel.values import JsonObject, new_id
 from ouro.local.processes.commands import (
@@ -27,7 +26,7 @@ from ouro.serialization import OuroModel, ToolSource, WireToolContent
 from ouro.serialization.interactions import ToolInputResolution
 
 __all__ = [
-    "PermissionMode",
+    "FileScope",
     "Tool",
     "ToolDefinition",
     "ToolBatchBehavior",
@@ -37,7 +36,6 @@ __all__ = [
     "ToolExecutionInterrupted",
     "ToolInputRequest",
     "ToolInvocation",
-    "ToolPermissionControl",
     "ProcessResult",
     "ToolResult",
     "ToolSource",
@@ -110,6 +108,7 @@ class ToolExecutionContext:
     workspace: str | Path | None = None
     max_output_chars: int | None = DEFAULT_PROCESS_OUTPUT_LIMIT
     max_output_media_chars: int = 20 * 1024 * 1024
+    file_scope: FileScope | None = None
 
     @property
     def is_aborted(self) -> bool:
@@ -127,6 +126,9 @@ class ToolExecutionContext:
     def resolve_path(self, path: str) -> Path:
         """Resolve absolute and workspace-relative paths in the host filesystem."""
 
+        scope = self.file_scope
+        if scope is not None and scope.resolved_paths is not None:
+            return Path(scope.resolved_paths[scope.paths.index(path)])
         candidate = Path(path).expanduser()
         if not candidate.is_absolute():
             candidate = (self._resolved_workspace() or Path.cwd()) / candidate
@@ -222,11 +224,15 @@ class Tool:
     handler: ToolHandler
     resume_handler: ToolResumeHandler | None = None
     unattended_reply: str | None = None
+    describe_file_scope: Callable[[JsonObject], FileScope | None] | None = None
 
     def __post_init__(self) -> None:
+        if self.describe_file_scope is not None and self.definition.source == "mcp":
+            raise ValueError("MCP tools cannot declare a local file scope")
         for name, handler, arity in (
             ("handler", self.handler, 2),
             ("resume_handler", self.resume_handler, 4),
+            ("describe_file_scope", self.describe_file_scope, 1),
         ):
             if handler is not None:
                 try:

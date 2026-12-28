@@ -38,7 +38,8 @@ def test_registered_subscription_cli_setup_disclosure_and_missing_login(tmp_path
     assert json.loads(capsys.readouterr().out)["error_code"] == "authentication_required"
     assert main(["run", "Reply OK.", "--afk", "--json", *home]) == 1
     failed = json.loads(capsys.readouterr().out)
-    assert failed["interaction_mode"] == "unattended"
+    assert failed["approval_mode"] == "full_auto"
+    assert failed["unattended"] is True
     assert failed["error_code"] == "authentication_required"
     assert main(["provider", "auth", "logout", provider_id, "--json", *home]) == 0
     assert json.loads(capsys.readouterr().out)["credential"]["state"] == "logged_out"

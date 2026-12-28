@@ -14,8 +14,9 @@ Find the operation you want to change, then follow its entry point to the module
 | Schedule and drive a turn | [Execution engine](../../ouro/app/execution/engine.py) | `SessionScheduler` queues eligible sessions. `RunAttempt` supplies the session scope and capabilities to the turn pipeline. |
 | Prepare model input | [PreparedTurn](../../ouro/app/context/__init__.py) | Keep the request, resolved provider and private program directory together until the model response is admitted. |
 | Group calls | [Submission](../../ouro/kernel/submission.py) | Freeze targets and batch boundaries, advance the cursor and reconstruct skipped receipts. |
-| Authorize a call | [CallAuthorization](../../ouro/kernel/authorization.py) | Check the saved binding, apply argument edits and decide whether a live permission permits dispatch or requires a new wait. |
-| Execute tools | [ToolBatchExecutor](../../ouro/app/execution/tools.py) | Run hooks, validate final arguments, query current permission and persist starts, waits and outcomes for native calls and program steps. |
+| Authorize a call | [CallAuthorization](../../ouro/kernel/authorization.py) | Verify binding and workspace consistency, apply phased hook and review decisions, evaluate live requirements against earned grants, and settle approvals or unattended declines. |
+| Review risky calls | [RuleApprovalReviewer](../../ouro/app/execution/reviewers.py) | Deterministic reviewer (no file reads, existence probes, or history queries) for `review` mode and batch-cached bounded context builder for pluggable semantic reviewers. |
+| Execute tools | [ToolBatchExecutor](../../ouro/app/execution/tools.py) | Run phased `before_tool_call` hooks, validate final arguments, evaluate policy and approval review, handle unattended interactions, and persist starts, waits and outcomes for native calls and program steps. |
 | Resume a program | [ProgramProgress](../../ouro/kernel/program.py) and [ProgramExecution](../../ouro/app/execution/programmatic.py) | The kernel checks step identity, settlement and stop conditions. The coordinator replays observations through the interpreter and publishes one parent receipt. |
 | Settle a batch | `ouro/app/execution/settlement.py` | Prepare hooks, mode updates and ordered receipts for the batch transaction. |
 | Close a model exchange | `ouro/kernel/message.py` and `ouro/kernel/submission.py` | The kernel matches receipts and selects missing results. The SQLite ledger commits them with termination or input takeover. |
@@ -30,7 +31,7 @@ Find the operation you want to change, then follow its entry point to the module
 
 The composition root wires concrete storage, provider, tool and extension implementations. Domain code uses the standard library. Application use cases depend on inner contracts. The SQLite adapter maps those contracts to indexed columns, transactions and resource files.
 
-The normalized database identifies its layout with SQLite application ID and user version 10. Session archive manifests use [version 5](../specs/data-transfer.md). The database adapter opens its own layout and creates a fresh database for a new home.
+The normalized database identifies its layout with SQLite application ID and user version 11. Session archive manifests use [version 6](../specs/data-transfer.md). The database adapter opens its own layout and creates a fresh database for a new home.
 
 ## Terminal host
 

@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING
 
 from ouro.tui.terminal.presentation import (
     APPROVAL_DESCRIPTIONS,
+    APPROVAL_MODE_LABELS,
     MODEL_THINKING_LABEL,
     TOOL_APPROVAL_LABEL,
 )
@@ -19,6 +20,7 @@ class TuiCommandArgument:
     argument_hint: str | None = None
     label: str | None = None
     accent: str | None = None
+    trailing: str = ""
     trailing_badge: str = ""
     checked: bool | None = None
     is_suggestion: bool = False
@@ -161,10 +163,11 @@ TUI_COMMANDS: tuple[TuiCommand, ...] = (
     TuiCommand(
         "/approval",
         TOOL_APPROVAL_LABEL,
-        "Choose how to handle tool approvals and questions",
-        "[inherit|auto|approval|deny|afk]",
+        "Choose session tool approval mode (Tab toggles away)",
+        "[ask|review|auto]",
+        freeform_arguments=True,
         argument_options=tuple(
-            TuiCommandArgument(value, description)
+            TuiCommandArgument(APPROVAL_MODE_LABELS[value], description)
             for value, description in APPROVAL_DESCRIPTIONS.items()
         ),
     ),

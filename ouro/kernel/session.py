@@ -1,6 +1,6 @@
 from dataclasses import dataclass, field, replace
 from datetime import datetime
-from typing import Literal, TypedDict, cast, get_args
+from typing import Literal, TypedDict
 
 from .errors import ConflictError
 from .message import MessageRecord
@@ -12,10 +12,8 @@ DEFAULT_SESSION_TITLE = "New conversation"
 
 type SessionKind = Literal["primary", "subagent"]
 type SessionStatus = Literal["idle", "running", "suspended", "failed"]
-type ApprovalMode = Literal["inherit", "approval", "auto", "deny"]
-type InteractionMode = Literal["interactive", "unattended"]
+type ApprovalMode = Literal["ask", "review", "full_auto"]
 type SessionInputMode = Literal["follow_up", "steer"]
-INTERACTION_MODES = cast(tuple[InteractionMode, ...], get_args(InteractionMode.__value__))
 
 
 @dataclass(frozen=True, slots=True)
@@ -28,12 +26,20 @@ class SessionMeta:
     workspace: str | None = None
     model_route: str | None = None
     reasoning: JsonObject = field(default_factory=dict)
-    approval_mode: ApprovalMode = "inherit"
-    interaction_mode: InteractionMode = "interactive"
+    approval_mode: ApprovalMode = "ask"
+    unattended: bool = False
     created_at: datetime = field(default_factory=now)
     namespace: str = "default"
 
     def __post_init__(self) -> None:
+        if self.workspace is not None and (
+            not isinstance(self.workspace, str) or not self.workspace.strip()
+        ):
+            raise ValueError("workspace must be a nonblank path or None")
+        if self.approval_mode not in {"ask", "review", "full_auto"}:
+            raise ValueError(f"invalid approval_mode: {self.approval_mode!r}")
+        if type(self.unattended) is not bool:
+            raise ValueError("unattended must be a boolean")
         if self.kind == "primary":
             if (
                 self.parent_session_id
@@ -51,7 +57,7 @@ class SessionMetaPatch(TypedDict, total=False):
     model_route: str | None
     reasoning: JsonObject
     approval_mode: ApprovalMode
-    interaction_mode: InteractionMode
+    unattended: bool
 
 
 def normalize_session_title(value: str) -> str:

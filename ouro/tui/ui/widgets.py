@@ -8,10 +8,16 @@ from rich.text import Text
 from textual import events, on
 from textual.app import ComposeResult
 from textual.containers import Horizontal
+from textual.message import Message
 from textual.timer import Timer
 from textual.widgets import Static
 
-from ouro.tui.terminal.presentation import ACTIVITY_LABELS, BUSY_ACTIVITIES, format_compact_count
+from ouro.tui.terminal.presentation import (
+    ACTIVITY_LABELS,
+    BUSY_ACTIVITIES,
+    approval_status_label,
+    format_compact_count,
+)
 from ouro.tui.terminal.theme import DEFAULT_TUI_THEME, TuiTheme, label_text, theme_for
 from ouro.tui.ui.menu_parts import Choice
 
@@ -19,13 +25,20 @@ from ouro.tui.ui.menu_parts import Choice
 class ActivityIndicator(Static):
     """Animated activity and model status shown beside the composer."""
 
+    class ApprovalRequested(Message):
+        """Posted when the user clicks the approval status segment."""
+
     def __init__(self) -> None:
         super().__init__(id="activity-indicator")
         self._frame = 0
         self._activity = "idle"
         self._pending_operations = 0
         self._show_pending = False
-        self._approval_mode: str = "inherit"
+        self._approval_mode: str = "ask"
+        self._unattended: bool = False
+        self._approval_interactive: bool = True
+        self._approval_span: tuple[int, int] | None = None
+        self._approval_hover: bool = False
         self._model = "starting"
         self._model_attempt: int | None = None
         self._model_max_attempts: int | None = None
@@ -90,11 +103,53 @@ class ActivityIndicator(Static):
         self._sync_spinner_timer()
         self._render_indicator()
 
-    def set_approval_mode(self, mode: str) -> None:
-        if mode == self._approval_mode:
+    def set_approval_mode(
+        self,
+        mode: str,
+        *,
+        unattended: bool = False,
+        interactive: bool | None = None,
+    ) -> None:
+        next_interactive = self._approval_interactive if interactive is None else interactive
+        if (
+            mode == self._approval_mode
+            and unattended == self._unattended
+            and next_interactive == self._approval_interactive
+        ):
             return
         self._approval_mode = mode
+        self._unattended = unattended
+        self._approval_interactive = next_interactive
+        if not next_interactive:
+            self._approval_hover = False
         self._render_indicator()
+
+    def _in_approval_span(self, x: int, y: int) -> bool:
+        return (
+            y == 0
+            and self._approval_span is not None
+            and self._approval_span[0] <= x < self._approval_span[1]
+        )
+
+    def on_mouse_move(self, event: events.MouseMove) -> None:
+        hovered = self._approval_interactive and self._in_approval_span(event.x, event.y)
+        if hovered != self._approval_hover:
+            self._approval_hover = hovered
+            self._render_indicator()
+
+    def on_leave(self, _event: events.Leave) -> None:
+        if self._approval_hover:
+            self._approval_hover = False
+            self._render_indicator()
+
+    def on_click(self, event: events.Click) -> None:
+        if (
+            event.button == 1
+            and self._approval_interactive
+            and self._in_approval_span(event.x, event.y)
+        ):
+            event.stop()
+            self.post_message(self.ApprovalRequested())
 
     def set_reasoning(self, value: str | None, *, peak: bool = False) -> None:
         if value == self._reasoning and peak == self._reasoning_peak:
@@ -178,9 +233,30 @@ class ActivityIndicator(Static):
         content.append(label, style=theme.text_primary)
         content.append(theme.section_separator, style=theme.text_lowlight)
         approval_style = (
-            theme.danger if self._approval_mode in {"auto", "afk"} else theme.text_primary
+            theme.danger
+            if self._approval_mode == "full_auto"
+            else theme.warning
+            if self._approval_mode == "review"
+            else theme.text_primary
         )
-        content.append(self._approval_mode, style=approval_style)
+        hovered = self._approval_hover and self._approval_interactive
+        mode_style = (
+            theme.text_highlight
+            if hovered and approval_style == theme.text_primary
+            else f"bold {approval_style}"
+            if hovered
+            else approval_style
+        )
+        approval_text = approval_status_label(self._approval_mode, unattended=self._unattended)
+        approval_start = content.cell_len
+        if "/" in approval_text:
+            mode_part, away_part = approval_text.split("/", 1)
+            content.append(mode_part, style=mode_style)
+            content.append("/", style=theme.text_lowlight)
+            content.append(away_part, style=theme.text_highlight if hovered else theme.text_primary)
+        else:
+            content.append(approval_text, style=mode_style)
+        self._approval_span = (approval_start, content.cell_len)
         if self._model:
             content.append(theme.section_separator, style=theme.text_lowlight)
             content.append(self._model, style=theme.text_primary)

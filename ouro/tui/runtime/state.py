@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from ouro.config.models import AvailableModel, ModelReasoningState
     from ouro.kernel.reasoning import ReasoningRequest
-    from ouro.kernel.session import ApprovalMode, InteractionMode
+    from ouro.kernel.session import ApprovalMode
     from ouro.serialization.input import SourceHistory
     from ouro.tui.runtime.models import (
         AgentTreeNode,
@@ -94,7 +94,7 @@ class LatestRunner[T]:
 @dataclass(slots=True)
 class WindowSelection:
     approval_mode: ApprovalMode
-    interaction_mode: InteractionMode
+    unattended: bool
     reasoning: ReasoningRequest
     changed: Callable[[], None]
     session_id: str | None = None
@@ -110,7 +110,7 @@ class WindowSelection:
             workspace=self.workspace,
             model_route=self.model_route,
             approval_mode=self.approval_mode,
-            interaction_mode=self.interaction_mode,
+            unattended=self.unattended,
             reasoning=asdict(self.reasoning),
         )
 
@@ -216,6 +216,8 @@ class StatusState:
     model: str = ""
     workspace: str | None = None
     reasoning: ModelReasoningState | None = None
+    approval_mode: ApprovalMode = "ask"
+    unattended: bool = False
     task_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 

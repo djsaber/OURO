@@ -53,7 +53,7 @@ def test_view_image_is_registered_with_codex_argument_contract_and_read_only_eff
     assert set(schema["properties"]) == {"path", "detail"}
     assert schema["properties"]["detail"]["enum"] == ["high", "original"]
     assert schema["properties"]["detail"]["default"] == "high"
-    assert definition.effect == "read_only" and definition.permission_mode == "auto"
+    assert definition.effect == "read_only"
 
 
 @pytest.mark.parametrize(

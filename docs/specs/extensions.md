@@ -28,15 +28,17 @@ Uninstalling removes the user package and its stored configuration. Private data
 
 | Primitive | Contributions and behavior |
 |---|---|
-| Capabilities | Tools, commands, skill documents and MCP servers. A package can supply a dynamic tool factory and call `context.invalidate_tools()` when its inventory changes. |
-| Hooks and session modes | Hooks run in priority order at `on_input`, `before_model_request`, `before_tool_call`, `after_tool_call`, `on_turn_complete`, `on_run_finished` and `on_event`. Mode-scoped hooks observe the applicable activation. Modes declare their exclusive domain and branch policy. |
-| Engine extensions | Provider factories, run drivers, compaction strategies and background services. The host starts and closes services. |
+| Capabilities | Tools, commands, skill documents and MCP servers. A package can supply a dynamic tool factory and call `context.invalidate_tools()` when its inventory changes. The SDK and host both reject `policy`, `tool_policy_overrides`, `trust_annotations` and `tool_effect_overrides` in `sdk.MCP.config`. The host checks its own copy before connecting. |
+| Hooks and session modes | Hooks run in priority order at `on_input`, `before_model_request`, `before_tool_call` (with `phase="transform"` before schema validation or `phase="guard"` after validation with final arguments and any trusted `file_scope`; default `"guard"`), `after_tool_call`, `on_turn_complete`, `on_run_finished` and `on_event`. Mode-scoped hooks observe the applicable activation. Modes declare their exclusive domain and branch policy. |
+| Engine extensions | Provider factories, run drivers, compaction strategies, `ApprovalReviewer` adapters (`approval_reviewers`) and background services. The host starts and closes services. |
 
 OURO reserves `SpawnAgent`, `SendAgentMessage` and `InterruptAgent` for child session control. Static and dynamic plugin tools must use other names even when all child profiles are disabled.
 
-The SDK keeps `Tool(exclusive=True)` and accepts `parallel=True` for independent calls. The two flags are mutually exclusive. Existing definitions default to serial execution. A valid `Result` reaches the post-tool hook even when `is_error=True`. Host rejections and broken returns bypass that hook. A plugin requesting continuation without input resumes any unfinished exchange with the original Driver and budget.
+`sdk.Tool` takes positional `(name, description, invoke)` with keyword-only optional fields: `parameters`, `effect` (`"control"`, `"read_only"`, `"state_changing"`, or `"unknown"`), `describe_file_scope` (optional declaration of the complete local effects using `sdk.FileScope`), `result_schema`, `exclusive` and `parallel` (both default to false and cannot both be true), `ptc_by_default` (default true), `resumable`, and `supports_unattended`. Tools never declare user policy overrides; user overrides live strictly in host configuration. Existing definitions default to serial execution. A valid `Result` reaches the post-tool hook even when `is_error=True`. Host rejections and broken returns bypass that hook. A plugin requesting continuation without input resumes any unfinished exchange with the original Driver and budget.
 
-A run attempt takes a capability snapshot. The host checks current permission before tool execution. Tool starts and outcomes are separate durable facts. A process restart can distinguish an unstarted call, an unknown outcome and a recorded result. An unanswered approval or user interaction belongs to the session and its tool batch. Removing a mode releases its owned input and settles the associated suspended work.
+Tools declare only `additive` and `paths`. The host supplies `base_dir` and `resolved_paths` in the guard event's `file_scope` and the reviewer's `call.file_scope`. Resolved targets correspond to the declared paths in order. The host ignores resolution fields supplied by tools. If resolution fails, `resolved_paths` is null and the call cannot execute with that scope.
+
+A run attempt takes a capability snapshot. The host checks current permission and workspace/binding integrity before tool execution. Tool starts and outcomes are separate durable facts. A process restart can distinguish an unstarted call, an unknown outcome and a recorded result. An unanswered approval or user interaction belongs to the session and its tool batch. Removing a mode releases its owned input and settles the associated suspended work.
 
 SDK tools may describe structured results in `Tool.result_schema` and set `ptc_by_default` (default true). A user override applies in either direction. See [built-in routing defaults](tools-and-interactions.md#programmatic-tool-calling). Scheduling and permission decisions remain independent of this preference.
 
@@ -189,7 +191,9 @@ The shared engine owns local and remote server connections for a home. A termina
 - Streamable HTTP and SSE entries require an HTTP or HTTPS URL. They reject process settings. Public headers and credential references are separate. Credential keys identify headers.
 - Timeout, health checks, retry counts, and backoff must meet their configured bounds. `auto_start` defaults to false. Startup connects only enabled entries selected for automatic startup.
 
-The store validates and atomically replaces a complete configuration. Collection updates replace the whole collection. Empty collections clear it. Switching transport clears incompatible fields. A terminal save finishes the configuration transaction before connecting. If reconciliation fails, the engine attempts to restore the affected entry and apply the restored value.
+The store validates and atomically replaces the configuration under a lock. It rejects unknown or removed fields, including the legacy `permission_mode`. Use `policy` for a server default and `tool_policy_overrides` for a complete map keyed by remote tool name. Supplying a collection replaces it, and an empty collection clears it. The MCP form preserves a map left blank.
+
+The approval picker and `ouro mcp set --tool-policy` use `tool_policy_changes` to patch individual entries under the same lock. Repeat the option to change several tools. `--tool-policy search=clear` removes only the override for `search`, while `--clear-tool-policies` removes every per-tool override. Switching transport clears incompatible fields. A terminal save commits before connecting. If reconciliation fails, the engine attempts to restore the affected entry and apply the restored value.
 
 ### Connection lifetime
 
@@ -201,12 +205,17 @@ An inventory notification wakes the owner. Manual and automatic discovery publis
 
 ### Calls and diagnostics
 
-A registered address combines `<server_id>__<remote_tool_name>`. The remote session receives its original tool name and arguments. Invalid names, duplicate tools, oversized addresses, or invalid schemas prevent publication. Tool permission defaults to approval. Remote annotations cannot grant access. Local processes use host permissions and remote calls use the server's account privileges.
+The exposed tool name is `<server_id>__<remote_tool_name>` for every MCP server. The server receives the original remote name and arguments. Invalid names, duplicate tools, oversized addresses or invalid schemas prevent publication.
 
-When programmatic tool calling (PTC) is enabled, MCP tools default to programmatic calls. A routing override uses the registered identity `ouro.host/tools/<server_id>__<remote_tool_name>`. Only local configuration can change routing. The directory uses the advertised input and output schemas. Programs may handle a valid error result and continue. A transport or protocol failure stops the program before its next dispatch.
+- A user-configured server can set `policy` (`allow`, `ask` or `deny`), `tool_policy_overrides`, `trust_annotations` (default `false`) and `tool_effect_overrides` (`read_only`, `state_changing` or `unknown`). MCP tools cannot declare `control` or file scope.
+- For a bundled server the host constructs `server_id` as `<owner>-<server_name>`. For example, plugin `notes` with server `demo` exposes `notes-demo__Save`. Its canonical identity is `notes:notes-demo__Save`. The host looks up that identity in `permissions.tools` and the owner in `permissions.plugins`.
+
+Local processes use host permissions and remote calls use the server's account privileges.
+
+When programmatic tool calling (PTC) is enabled, MCP tools default to programmatic calls. A routing override uses the registered identity `ouro.host/tools/<server_id>__<remote_tool_name>` (or `<owner>:<exposed_name>` for plugin-bundled MCP). Only local configuration can change routing. The directory uses the advertised input and output schemas. Programs may handle a valid error result and continue. A transport or protocol failure stops the program before its next dispatch.
 
 MCP tools default to serial scheduling. A valid `isError=true` response completes the call with an error observation. A disconnected client before send or an explicit rejection proving no execution yields a host failure. Cancellation before dispatch produces `aborted`. After dispatch, losing a result can leave `unknown_outcome`. Reconnection restores service for later calls without replaying the interrupted operation.
 
-Discovery can display a server's `readOnlyHint`. The MCP adapter assigns an execution effect of `unknown` when that hint is the only evidence of read-only behavior. A local `tool_effect_overrides` entry can mark the tool `read_only`. Plan mode, child agent grants, the program directory, the `before_tool_call` hook and recovery use the execution effect. A stored child grant must still match that effect before the tool becomes available.
+Discovery reports remote annotations. A local effect override takes precedence. Otherwise `destructiveHint=true` or `readOnlyHint=false` yields `state_changing`. An isolated `readOnlyHint=true` yields `read_only` only with `trust_annotations=true`. All remaining cases use `unknown`, including untrusted read-only claims. Plan mode, child grants, the program directory, hooks and recovery use the execution effect. A stored child grant must match that effect.
 
 `ouro mcp check "Display name"` creates a temporary enabled connection, performs one handshake and discovery without reconnection, and closes it. It reports original remote names and leaves saved settings intact. Invalid configuration exits with code 2 and a failed check with code 3.

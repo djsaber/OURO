@@ -250,12 +250,12 @@ def _present_write(arguments: dict[str, JsonValue], *, theme: TuiTheme) -> ToolP
     line_count = _text_line_count(content) if isinstance(content, str) else None
     mode = arguments.get("mode", "overwrite")
     detail = _text_parts(path)
-    if detail and (line_count is not None or mode in {"overwrite", "append"}):
+    if detail and (line_count is not None or mode in {"create", "overwrite", "append"}):
         detail.append(ToolPresentationPart(theme.inline_separator, "muted"))
     if line_count is not None:
         detail.append(ToolPresentationPart(f"+{line_count}", "added"))
         detail.append(ToolPresentationPart(f" {_plural_noun(line_count, 'line')}", "muted"))
-    if mode in {"overwrite", "append"}:
+    if mode in {"create", "overwrite", "append"}:
         if line_count is not None:
             detail.append(ToolPresentationPart(theme.inline_separator, "muted"))
         detail.append(ToolPresentationPart(str(mode), "muted"))
@@ -425,21 +425,82 @@ def file_counts(uploads: int, references: int) -> str:
 TOOL_APPROVAL_LABEL = "Tool approval"
 MODEL_THINKING_LABEL = "Model thinking"
 
-APPROVAL_DESCRIPTIONS = {
-    "inherit": "Use the default approval setting",
-    "auto": "Auto-approve tools and wait for your answers",
-    "approval": "Ask before tools that need permission",
-    "deny": "Block tools that need permission",
-    "afk": "Auto-approve tools and let the agent decide",
+APPROVAL_MODE_LABELS = {
+    "ask": "ask",
+    "review": "review",
+    "full_auto": "auto",
 }
+
+APPROVAL_DESCRIPTIONS = {
+    "ask": "Ask before changes",
+    "review": "Ask only for risky changes",
+    "full_auto": "Run tools without asking",
+}
+
+PRESENCE_DESCRIPTIONS = {
+    False: "Pause for approvals and questions",
+    True: "Decline approvals; auto-answer questions",
+}
+
+
+def approval_status_label(mode: str, *, unattended: bool = False) -> str:
+    """Compact status-bar label for the session approval state."""
+    short = APPROVAL_MODE_LABELS.get(mode, mode)
+    return f"{short}/away" if unattended else short
+
+
+def approval_effect_summary(mode: str, *, unattended: bool = False) -> str:
+    """Plain-language summary of what the active approval and presence combination does."""
+    if mode == "full_auto" and unattended:
+        return "Auto/away: tools run without asking; questions are handled automatically."
+    if mode == "full_auto":
+        return "Auto: tools run without asking; questions still wait for you."
+    if mode == "review" and unattended:
+        return "Review/away: safe additions run; risky calls are declined."
+    if mode == "review":
+        return "Review: safe additions run; risky calls ask first."
+    if unattended:
+        return "Ask/away: read-only tools run; changes are declined."
+    return "Ask: read-only tools run; changes ask first."
+
 
 PERMISSION_LABELS = {
     "default": "default",
-    "auto": "auto",
-    "approval": "approval",
+    "allow": "allow",
+    "ask": "ask",
     "deny": "deny",
     "unavailable": "unavailable",
 }
+
+TOOL_EFFECT_LABELS = {
+    "read_only": "read-only",
+    "state_changing": "write",
+    "control": "control",
+    "unknown": "unknown",
+}
+
+TOOL_POLICY_DESCRIPTIONS = {
+    "allow": "Allow without asking",
+    "ask": "Ask before running (except full_auto)",
+    "deny": "Block in all modes",
+}
+
+
+def default_policy_description(
+    *,
+    effect: str | None = None,
+    inherited_policy: str | None = None,
+    inherited_source: Literal["plugin", "mcp"] | None = None,
+) -> str:
+    if inherited_policy:
+        scope = "MCP server" if inherited_source == "mcp" else "plugin"
+        return f"Inherit {scope} ({inherited_policy})"
+    if effect == "read_only":
+        return "Allow automatically (read-only)"
+    if effect == "control":
+        return "Allow automatically (control)"
+    return "Follow session approval mode"
+
 
 THINKING_LABELS = {
     "default": "Model default",

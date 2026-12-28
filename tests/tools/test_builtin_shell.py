@@ -190,10 +190,11 @@ def test_pending_shell_call_accepts_aliases_and_rejects_a_different_dialect():
     registry = ToolRegistry()
     registry.register(alias)
     accepted = registry.get(call.tool_name).definition
-    for tool, permission in ((installed, "approval"), (legacy, "deny")):
+    for tool, expected in ((installed, "ask"), (legacy, None)):
         registry.replace((call.tool_name,), (tool,))
-        runtime = EngineTools(registry, lambda session, definition: definition.permission_mode)
-        assert runtime.permission(session, call, accepted) == permission
+        runtime = EngineTools(registry, lambda session, definition: "ask")
+        resolved = runtime.authorize(session, call, accepted)
+        assert (resolved.requirement if resolved is not None else None) == expected
 
 
 @pytest.mark.parametrize(

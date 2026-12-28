@@ -94,13 +94,15 @@ async def test_published_native_result_owns_its_nested_content(tmp_path, resume)
     registry = ToolRegistry()
     definition = ToolDefinition("Probe", "Probe", resumable=True)
     registry.register(Tool(definition, handler, handler))
-    runtime = EngineTools(registry, lambda session, tool: "auto")
+    runtime = EngineTools(registry, lambda session, tool: "allow")
     async with build_engine(tmp_path) as engine:
         session = engine.sessions.create(SessionMeta(), SessionUiMeta())
         call = ToolCallRecord(
             "b", "one", 0, "Probe", interaction={"request": {"data": {"question": "Continue?"}}}
         )
-        outcome = await runtime.invoke(session, call, answer={"value": "yes"} if resume else None)
+        resolved = runtime.authorize(session, call, registry.get("Probe").definition)
+        assert resolved is not None
+        outcome = await resolved.invoke(call, {"value": "yes"} if resume else None)
     assert isinstance(outcome, ToolOutcomeRecord)
     returned.structured["items"].append(2)
     returned.metadata["labels"].append("changed")

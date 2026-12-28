@@ -16,6 +16,8 @@ from ouro.kernel.delegation import (
     ToolSelection,
 )
 from ouro.kernel.errors import ConfigError
+from ouro.kernel.session import ApprovalMode
+from ouro.kernel.tool import ToolEffect
 from ouro.kernel.values import new_id
 from ouro.serialization import ApplicationDTO
 
@@ -26,6 +28,8 @@ class AgentDefinitionView(ApplicationDTO):
     description: str
     tool_selection: ToolSelection
     model: str | None = None
+    approval_mode: ApprovalMode | None = None
+    unattended: bool | None = None
     source: Literal["builtin", "user"]
     editable: bool
     enabled: bool = True
@@ -47,7 +51,7 @@ class AgentDefinitionCatalogView(ApplicationDTO):
 class AgentToolOptionView(ApplicationDTO):
     name: str
     description: str
-    effect: Literal["read_only", "state_changing", "unknown"]
+    effect: ToolEffect
     owner_id: str
 
 
@@ -58,7 +62,7 @@ class AgentProfiles:
             AgentToolOptionView(
                 name=t["name"],
                 description=t["description"],
-                effect=t["effect"],
+                effect=t["execution_effect"],
                 owner_id=t["owner_id"] or "ouro.host",
             )
             for t in capabilities["tools"]
@@ -75,6 +79,8 @@ class AgentProfiles:
             description=profile.description,
             tool_selection=profile.tool_selection,
             model=profile.model,
+            approval_mode=profile.approval_mode,
+            unattended=profile.unattended,
             source="builtin" if builtin else "user",
             editable=not builtin,
             enabled=profile.agent_id not in config.disabled_agent_ids,
@@ -113,6 +119,8 @@ class AgentProfiles:
         system_prompt: str,
         tool_selection: ToolSelection,
         model: str | None,
+        approval_mode: ApprovalMode | None = None,
+        unattended: bool | None = None,
     ) -> AgentDefinitionCatalogView:
         if missing := sorted(set(tool_selection.names) - self.names):
             raise ConfigError("unknown selected tools: " + ", ".join(missing))
@@ -123,6 +131,8 @@ class AgentProfiles:
             system_prompt=system_prompt,
             tool_selection=tool_selection,
             model=model,
+            approval_mode=approval_mode,
+            unattended=unattended,
         )
         if agent_id is None:
             self.store.create(profile)

@@ -44,8 +44,10 @@ def _main(argv: Sequence[str] | None = None) -> int:
                 return run_tui(
                     home=args.home,
                     system_prompt=args.system_prompt,
-                    approval_mode="auto" if args.tui_afk else args.tui_approval_mode,
-                    interaction_mode="unattended" if args.tui_afk else "interactive",
+                    approval_mode=(
+                        "full_auto" if args.tui_afk else (args.tui_approval_mode or "ask")
+                    ),
+                    unattended=True if args.tui_afk else bool(args.tui_unattended),
                     resume_session_id=args.resume_session_id,
                     startup=startup,
                 )
@@ -63,11 +65,18 @@ def _main(argv: Sequence[str] | None = None) -> int:
 def _validate_host_options(args: argparse.Namespace) -> None:
     from ouro.kernel.errors import ConfigError
 
+    if args.tui_afk and (args.tui_approval_mode is not None or args.tui_unattended is not None):
+        raise ConfigError(
+            "--afk cannot be combined with --approval-mode or --unattended/--no-unattended"
+        )
     if args.command is not None and (
-        args.resume_session_id is not None or args.tui_afk or args.tui_approval_mode != "inherit"
+        args.resume_session_id is not None
+        or args.tui_afk
+        or args.tui_approval_mode is not None
+        or args.tui_unattended is not None
     ):
         raise ConfigError(
-            "--session, --approval-mode, and --afk before a command are TUI options; "
+            "--session, --approval-mode, --unattended, and --afk before a command are TUI options; "
             "use 'ouro COMMAND --help' for command-specific options"
         )
 

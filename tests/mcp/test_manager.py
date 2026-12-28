@@ -223,10 +223,10 @@ async def test_manager_owns_connection_discovery_invocation_and_cleanup() -> Non
     definition = registry.get("fs__read").definition
     assert definition.source == "mcp"
     assert definition.display_name == "Filesystem: Read"
-    assert definition.permission_mode == "approval"
     assert definition.effect == "read_only"
     assert definition.execution_effect == definition.binding["effect"] == "unknown"
     assert definition.metadata["effect_source"] == "mcp_annotation"
+    assert definition.metadata["trust_annotations"] is False
     assert definition.metadata["mcp_server_id"] == "fs"
     assert definition.metadata["mcp_tool_name"] == "read"
 
@@ -371,22 +371,29 @@ async def test_tool_policy_update_reprojects_connected_tools_without_restarting(
     factory = FakeFactory(session)
     registry = ToolRegistry()
     manager = MCPManager(registry=registry, client_factory=factory)
-    manager.configure(_config(permission_mode="auto"))
+    manager.configure(_config(policy="allow", trust_annotations=True))
     await manager.start("fs")
-    executor = EngineTools(registry, lambda session, definition: definition.permission_mode)
+    executor = EngineTools(
+        registry,
+        lambda session, definition: (
+            "allow" if manager.get("fs").config.policy == "allow" else "ask"
+        ),
+    )
     with SQLiteStore(tmp_path) as store:
         durable = store.ledger.create_session(SessionMeta(), SessionUiMeta())
     invocation = ToolCallRecord("batch", "call", 0, "fs__read", {"path": "README.md"})
-    assert (
-        executor.permission(durable, invocation, registry.get(invocation.tool_name).definition)
-        == "auto"
+    resolved = executor.authorize(
+        durable, invocation, registry.get(invocation.tool_name).definition
     )
+    assert resolved is not None and resolved.requirement == "allow"
+    assert registry.get("fs__read").definition.execution_effect == "read_only"
 
     before_revision = registry.revision
     updated = manager.apply_config(
         _config(
             name="Renamed",
-            permission_mode="approval",
+            policy="ask",
+            trust_annotations=False,
             tool_effect_overrides={"read": "state_changing"},
         )
     )
@@ -394,16 +401,17 @@ async def test_tool_policy_update_reprojects_connected_tools_without_restarting(
     definition = registry.get("fs__read").definition
     assert definition.display_name == "Renamed: Read"
     assert updated.config.server_id == "fs"
-    assert updated.config.permission_mode == "approval"
+    assert updated.config.policy == "ask"
+    assert updated.config.trust_annotations is False
     assert updated.config.tool_effect_overrides == {"read": "state_changing"}
-    assert definition.permission_mode == "approval"
     assert definition.effect == "state_changing"
+    assert definition.execution_effect == "state_changing"
     assert definition.metadata["effect_source"] == "user_override"
     assert registry.revision == before_revision + 1
-    assert (
-        executor.permission(durable, invocation, registry.get(invocation.tool_name).definition)
-        == "approval"
+    resolved = executor.authorize(
+        durable, invocation, registry.get(invocation.tool_name).definition
     )
+    assert resolved is not None and resolved.requirement == "ask"
     assert manager.get("fs").status == "connected"
     assert factory.open_count == 1
     assert factory.opened_configs[0].name == "Filesystem"
@@ -412,7 +420,7 @@ async def test_tool_policy_update_reprojects_connected_tools_without_restarting(
 
     assert restarted.status == "connected"
     assert factory.open_count == 2
-    assert factory.opened_configs[1].permission_mode == "approval"
+    assert factory.opened_configs[1].policy == "ask"
     assert factory.opened_configs[1].name == "Renamed"
     assert factory.opened_configs[1].tool_effect_overrides == {"read": "state_changing"}
     await manager.close()
@@ -523,7 +531,7 @@ async def test_remote_request_error_keeps_connection_and_never_replays(tmp_path,
     factory = FakeFactory(session)
     registry = ToolRegistry()
     manager = MCPManager(registry=registry, client_factory=factory)
-    manager.configure(_config(permission_mode="auto"))
+    manager.configure(_config(policy="allow"))
     await manager.start("fs")
     try:
         tool = registry.get("fs__read")
@@ -553,7 +561,7 @@ async def test_remote_request_error_keeps_connection_and_never_replays(tmp_path,
         )
         model = ModelMetadata(model_id="test", provider_id="test")
         with SQLiteStore(tmp_path) as store:
-            runtime = EngineTools(registry, lambda session, definition: definition.permission_mode)
+            runtime = EngineTools(registry, lambda session, definition: "allow")
             host = Host(EngineProvider(RuntimeAdapter(provider, model)))
             host.tools = runtime.definitions()
             harness = Harness(store, host, runtime)

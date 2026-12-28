@@ -36,7 +36,11 @@ ouro abort <session_id> --home ./.ouro-dev
 
 Answer questions in the terminal. A normal follow-up waits in the queue. To steer a running session at its next eligible model request, use `ouro run --home ./.ouro-dev --session <session_id> --queue-mode steer "Check the tests first"`.
 
-Use `/approval auto` to approve eligible tools while keeping questions interactive. Use `/approval afk` for [unattended work](../specs/automation.md#unattended-execution). When the agent calls `AskUser`, OURO tells it you are away and asks it to decide from context. Switch back to `/approval auto` to answer future questions yourself.
+Open `/approval` or click the approval indicator. Choose `ask` (the default), `review` or `auto`. In `review`, the configured reviewer can approve eligible calls. The terminal label `auto` means `full_auto`. Enter applies the highlighted option immediately, even if you typed only a prefix.
+
+To step away while keeping the same approval mode, press Tab in the approval menu or type `/approval away on`. The status line shows both settings, for example `review/away`. OURO declines new requests for human approval and tells the agent to handle new `AskUser` questions from context. Existing approvals and questions stay pending. Use `/approval away off` to answer future requests yourself.
+
+**AFK changes both settings.** The CLI command `ouro session afk <session_id> on` and the terminal command `/approval auto/away` select `full_auto` and enable [unattended execution](../specs/automation.md#unattended-execution). The CLI command `ouro session afk <session_id> off` resets the session to interactive `ask`, even if you previously used `review`.
 
 ## Attach and retrieve files
 
@@ -66,7 +70,7 @@ Use `session archive` to organize the list. `session remove` moves the confirmed
 
 ## Check delegation settings
 
-Before delegating a task, inspect the available agent definitions, tools, and routing policy. To inspect a session tree, replace `<session_id>` with its actual ID.
+Before delegating a task, inspect the available agent definitions, tools, and routing policy. Each agent definition defaults to inheriting the parent session's `approval_mode` and `unattended` at creation time, or can pin fixed values (`--approval-mode`, `--unattended` / `--no-unattended` / `--inherit-unattended`) applied when new subagent sessions are created. To inspect a session tree, replace `<session_id>` with its actual ID.
 
 ```bash
 ouro agent definition list --home ./.ouro-dev
@@ -82,13 +86,15 @@ The local engine schedules tasks for one OURO home. Keep the machine awake and t
 ### Create and verify a task
 
 1. Press `Ctrl+T` in the terminal or open Tasks from `Ctrl+P`.
-2. Create a task with an existing working directory and a specific instruction. For a first test, try “List the most recently edited documents and summarize the changes.”
-3. Select a model, reasoning settings, and approval policy. If you require human approval, arrange for someone to check pending requests.
-4. Choose the frequency, time zone, start time, and optional end time. Reuse a session to retain context or start a new one for each occurrence.
+2. Create a task with an existing working directory and a specific instruction. The engine saves the absolute directory when you configure the task. Use an absolute path if several terminals share the engine. For a first test, try “List the most recently edited documents and summarize the changes.”
+3. Select a model, reasoning settings, and initial approval and unattended settings (applied when creating a new session). If you require human approval, arrange for someone to check pending requests.
+4. Choose the frequency, time zone, start time, and optional end time. Reuse a session to retain context (reused sessions follow that session's current approval and unattended settings) or start a new one for each occurrence. Changing a reused task's workspace starts a fresh session for the new directory.
 5. Save the task and check its next execution time. After it runs, open the history entry to inspect the session, tool calls, and usage.
 
 ### Pause or troubleshoot
 
 Pausing prevents future starts. Abort any accepted execution separately. Finish active work before deleting the task.
+
+If OURO pauses an older task because it cannot verify the workspace, open **Edit**, specify the absolute directory, save, then choose **Resume**. Check **History** for interrupted work before scheduling another run.
 
 If a task appears late, check the engine, enabled state, time zone, workspace, credentials, and whether the target session is busy. A recurring task can show its next scheduled time immediately after completion. Check history for the result of an individual occurrence.

@@ -25,6 +25,8 @@ from ouro.kernel.task import AgentTaskTarget
 from ouro.kernel.tool import ToolCallRecord
 from ouro.kernel.values import new_id
 
+from .discovery import ENGINE_PROTOCOL
+
 
 def _visible_call(call: ToolCallRecord) -> dict[str, Any]:
     return asdict(replace(call, interaction=call.public_interaction)) | {"wait_id": call.wait_id}
@@ -92,7 +94,7 @@ async def dispatch(
         case "GET", ["v1", "startup"]:
             return {"diagnostics": engine.plugins.host.startup_diagnostics}
         case "GET", ["health"]:
-            return {"ok": True}
+            return {"ok": True, "protocol": ENGINE_PROTOCOL}
         case "POST", ["v1", "sessions"]:
             meta = SessionMeta(
                 **{
@@ -102,7 +104,7 @@ async def dispatch(
                         "namespace",
                         "workspace",
                         "approval_mode",
-                        "interaction_mode",
+                        "unattended",
                         "model_route",
                         "reasoning",
                     )

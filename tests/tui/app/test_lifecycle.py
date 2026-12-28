@@ -82,8 +82,10 @@ async def test_long_live_markdown_closes_without_blocking_the_ui_event_loop(
 @pytest.mark.asyncio
 async def test_tool_batch_mounts_once_after_the_complete_streamed_text(window_client, tmp_path):
     release = asyncio.Event()
+    from ouro.config.permissions import PermissionConfigManager
     from ouro.config.tool_execution import ToolExecutionConfigManager
 
+    PermissionConfigManager(tmp_path).set_tool_policy("ouro.host/tools/Read", "ask")
     ToolExecutionConfigManager(tmp_path).update(mode="parallel", max_concurrency=4)
     prefix = "".join(f"[{i}]" for i in range(129))
 
@@ -98,7 +100,7 @@ async def test_tool_batch_mounts_once_after_the_complete_streamed_text(window_cl
 
     client = await window_client(tmp_path, BatchProvider(), configured=True)
     observer = await window_client(tmp_path)
-    sid = (await observer.request("POST", "/v1/sessions", approval_mode="approval"))["meta"][
+    sid = (await observer.request("POST", "/v1/sessions", approval_mode="ask"))["meta"][
         "session_id"
     ]
     app = OuroTuiApp(home=tmp_path, client=client, resume_session_id=sid)

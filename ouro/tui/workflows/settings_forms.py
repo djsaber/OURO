@@ -1,17 +1,30 @@
 from collections.abc import Awaitable, Callable, Iterable
+from typing import Literal
 
 from ouro.config.models import AvailableModel
-from ouro.config.views import CompactionConfigView, ToolExecutionConfigView
-from ouro.kernel.permissions import PermissionMode
+from ouro.config.permissions import DEFAULT_REVIEWER_ID
+from ouro.config.views import (
+    CompactionConfigView,
+    ToolExecutionConfigView,
+)
+from ouro.kernel.permissions import ToolPolicyOverride
 from ouro.kernel.reasoning import ReasoningRequest
 from ouro.kernel.session import DEFAULT_MODEL
 from ouro.tui.runtime.models import (
+    ToolApprovalCatalog,
     TuiCompactionConfiguration,
     TuiToolConfiguration,
     TuiToolExecutionConfiguration,
 )
-from ouro.tui.terminal.presentation import PERMISSION_LABELS, THINKING_LABELS
+from ouro.tui.terminal.presentation import (
+    PERMISSION_LABELS,
+    THINKING_LABELS,
+    TOOL_EFFECT_LABELS,
+    TOOL_POLICY_DESCRIPTIONS,
+    default_policy_description,
+)
 from ouro.tui.terminal.theme import DEFAULT_TUI_THEME, TuiTheme, theme_for
+from ouro.tui.ui.editors import EditableChoiceScreen
 from ouro.tui.ui.form import FieldSpec, FormScreen, SaveAction, positive_float, positive_int
 from ouro.tui.ui.menu import ChoiceScreen
 from ouro.tui.ui.menu_parts import Choice
@@ -373,31 +386,317 @@ class ToolExecutionScreen(ChoiceScreen):
         )
 
 
-TOOL_PERMISSION_CHOICES: dict[str, PermissionMode | None] = {
+TOOL_PERMISSION_CHOICES: dict[str, ToolPolicyOverride | None] = {
     "default": None,
-    "auto": "auto",
-    "approval": "approval",
+    "allow": "allow",
+    "ask": "ask",
     "deny": "deny",
 }
 
+REVIEWER_ID_KEY = "__ouro_reviewer_id__"
+REVIEWER_TIMEOUT_KEY = "__ouro_reviewer_timeout__"
+_PLUGIN_POLICY_PREFIX = "__ouro_plugin_policy__:"
+_MCP_POLICY_PREFIX = "__ouro_mcp_policy__:"
+_MAX_REVIEWER_TIMEOUT_SECONDS = 300.0
 
-_TOOL_SOURCE_LABELS = {
-    "builtin": "Built-in",
-    "mcp": "MCP",
-    "builtin_plugin": "Plugin",
-    "user_plugin": "Plugin",
-    "unavailable": "Unavailable",
+
+class ToolApprovalScreen(EditableChoiceScreen):
+    """Manage review-mode reviewer settings, tool overrides, and plugin/MCP defaults."""
+
+    DEFAULT_HINT = ChoiceScreen.DEFAULT_HINT
+    BACK_HINT = ChoiceScreen.BACK_HINT
+
+    def __init__(
+        self,
+        catalog: ToolApprovalCatalog,
+        *,
+        on_reload: Callable[[], Awaitable[ToolApprovalCatalog | None]],
+        on_set_reviewer: Callable[[str | None, float | None], Awaitable[object]],
+        on_set_plugin: Callable[[str, ToolPolicyOverride | None], Awaitable[object]],
+        on_set_mcp_server: Callable[[str, ToolPolicyOverride | None], Awaitable[object]],
+        on_set_tool: Callable[[TuiToolConfiguration, ToolPolicyOverride | None], Awaitable[object]],
+        theme: TuiTheme = DEFAULT_TUI_THEME,
+    ) -> None:
+        self._initial_tui_theme = theme
+        self._catalog = catalog
+        self._tools = {tool.name: tool for tool in catalog.tools}
+        self._reload_catalog = on_reload
+        self._set_reviewer = on_set_reviewer
+        self._set_plugin = on_set_plugin
+        self._set_mcp_server = on_set_mcp_server
+        self._set_tool = on_set_tool
+        super().__init__(
+            title="APPROVAL",
+            description=(
+                "Reviewer applies in review mode. Tool, plugin, and MCP server policy overrides "
+                'apply across modes; "deny" always applies.'
+            ),
+            placeholder="Filter approval settings…",
+            choices=approval_setting_choices(catalog, theme=theme),
+            on_save=self._save_timeout,
+            on_refresh=self._refresh_choices,
+        )
+
+    async def _refresh_choices(self) -> tuple[Choice, ...] | None:
+        reloaded = await self._reload_catalog()
+        if reloaded is None:
+            return None
+        self._catalog = reloaded
+        self._tools = {tool.name: tool for tool in reloaded.tools}
+        return approval_setting_choices(reloaded, theme=theme_for(self))
+
+    async def _select_choice(self, selected: str) -> None:
+        if self._page_stack:
+            await ChoiceScreen._select_choice(self, selected)
+            return
+        if self._editing_value is not None or selected == REVIEWER_TIMEOUT_KEY:
+            await super()._select_choice(selected)
+            return
+        await self._open_picker(selected)
+
+    async def _commit(self, title: str, operation: Callable[[], Awaitable[object]]) -> bool:
+        try:
+            await operation()
+        except Exception as exc:  # noqa: BLE001 - validation and write failures are user-visible.
+            self.notify(str(exc), title=title, severity="error", markup=False)
+            return False
+        return True
+
+    async def _save_timeout(self, _key: str, raw: str) -> tuple[Choice, ...] | None:
+        async def save() -> None:
+            seconds = positive_float(raw, "Reviewer timeout")
+            if seconds > _MAX_REVIEWER_TIMEOUT_SECONDS:
+                raise ValueError(
+                    f"Reviewer timeout must not exceed {_MAX_REVIEWER_TIMEOUT_SECONDS:g} seconds"
+                )
+            await self._set_reviewer(None, seconds)
+
+        if not await self._commit("Could not change reviewer timeout", save):
+            return None
+        return await self._refresh_choices()
+
+    async def _open_picker(self, selected: str) -> None:
+        theme = theme_for(self)
+        if selected == REVIEWER_ID_KEY:
+            current = self._catalog.permissions.reviewer_id
+            self.push_picker(
+                f"APPROVAL{theme.inline_separator}REVIEWER",
+                _reviewer_choices(self._catalog.reviewers, current=current),
+                current=current,
+                save=lambda value: self._commit(
+                    "Could not change approval reviewer", lambda: self._set_reviewer(value, None)
+                ),
+            )
+            return
+
+        if selected.startswith(_PLUGIN_POLICY_PREFIX):
+            plugin_id = selected.removeprefix(_PLUGIN_POLICY_PREFIX)
+            plugin = next((item for item in self._catalog.plugins if item.name == plugin_id), None)
+            display_name = plugin.display_name if plugin is not None else plugin_id
+            self.push_picker(
+                f"APPROVAL{theme.inline_separator}{display_name}",
+                tool_permission_choices(),
+                current=self._catalog.permissions.plugins.get(plugin_id) or "default",
+                save=lambda value: self._commit(
+                    "Could not change plugin policy",
+                    lambda: self._set_plugin(plugin_id, TOOL_PERMISSION_CHOICES[value]),
+                ),
+            )
+            return
+
+        if selected.startswith(_MCP_POLICY_PREFIX):
+            server_id = selected.removeprefix(_MCP_POLICY_PREFIX)
+            server = next(
+                (item for item in self._catalog.mcp_servers if item.server_id == server_id),
+                None,
+            )
+            display_name = server.name if server is not None else server_id
+            self.push_picker(
+                f"APPROVAL{theme.inline_separator}{display_name}",
+                tool_permission_choices(),
+                current=(server.policy if server is not None else None) or "default",
+                save=lambda value: self._commit(
+                    "Could not change MCP server policy",
+                    lambda: self._set_mcp_server(server_id, TOOL_PERMISSION_CHOICES[value]),
+                ),
+            )
+            return
+
+        tool = self._tools[selected]
+        self.push_picker(
+            f"APPROVAL{theme.inline_separator}{tool.display_name}",
+            tool_permission_choices(
+                effect=tool.effect if tool.available else None,
+                inherited_policy=tool.inherited_policy,
+                inherited_source=tool.inherited_source,
+            ),
+            current=tool.policy_override or "default",
+            save=lambda value: self._commit(
+                "Could not change tool policy",
+                lambda: self._set_tool(tool, TOOL_PERMISSION_CHOICES[value]),
+            ),
+        )
+
+
+def tool_permission_choices(
+    *,
+    effect: str | None = None,
+    inherited_policy: str | None = None,
+    inherited_source: Literal["plugin", "mcp"] | None = None,
+) -> tuple[Choice, ...]:
+    scope = "MCP server" if inherited_source == "mcp" else "plugin"
+    return (
+        Choice(
+            "default",
+            "default",
+            trailing=default_policy_description(
+                effect=effect,
+                inherited_policy=inherited_policy,
+                inherited_source=inherited_source,
+            ),
+        ),
+        *(
+            Choice(
+                mode,
+                mode,
+                trailing=(
+                    f"Blocked by {scope} deny in all modes"
+                    if inherited_policy == "deny" and mode != "deny"
+                    else TOOL_POLICY_DESCRIPTIONS[mode]
+                ),
+            )
+            for mode in ("allow", "ask", "deny")
+        ),
+    )
+
+
+def _reviewer_choices(available: tuple[str, ...], *, current: str) -> tuple[Choice, ...]:
+    ordered = sorted(
+        dict.fromkeys((*available, current)),
+        key=lambda item: (item != DEFAULT_REVIEWER_ID, item not in available, item.casefold()),
+    )
+    return tuple(
+        Choice(
+            reviewer_id,
+            reviewer_id,
+            trailing=(
+                "Built-in rules"
+                if reviewer_id == DEFAULT_REVIEWER_ID and reviewer_id in available
+                else "unavailable"
+                if reviewer_id not in available
+                else ""
+            ),
+        )
+        for reviewer_id in ordered
+    )
+
+
+def approval_setting_choices(
+    catalog: ToolApprovalCatalog, *, theme: TuiTheme = DEFAULT_TUI_THEME
+) -> tuple[Choice, ...]:
+    permissions = catalog.permissions
+    timeout_text = f"{permissions.reviewer_timeout_seconds:g}"
+    review_choices = (
+        Choice(
+            REVIEWER_ID_KEY,
+            "Approval reviewer",
+            group="Review",
+            trailing=permissions.reviewer_id,
+            trailing_badge="" if permissions.reviewer_id in catalog.reviewers else "Unavailable",
+            search_alias="reviewer\nreview mode",
+        ),
+        Choice(
+            REVIEWER_TIMEOUT_KEY,
+            "Reviewer timeout",
+            group="Review",
+            trailing=f"{timeout_text} seconds",
+            edit_value=timeout_text,
+            edit_placeholder="Enter seconds (0 < value <= 300)",
+            search_alias="timeout\nreview mode",
+        ),
+    )
+    installed = {plugin.name: plugin for plugin in catalog.plugins}
+    tool_owners = {tool.plugin_id for tool in catalog.tools if tool.available and tool.plugin_id}
+    plugin_ids = (
+        tool_owners
+        | set(permissions.plugins)
+        | {
+            plugin.name
+            for plugin in catalog.plugins
+            if not plugin.builtin or bool(plugin.contributions.get("tools"))
+        }
+    )
+    plugin_choices = tuple(
+        Choice(
+            f"{_PLUGIN_POLICY_PREFIX}{plugin_id}",
+            installed[plugin_id].display_name if plugin_id in installed else plugin_id,
+            group="Plugins",
+            trailing=PERMISSION_LABELS[permissions.plugins.get(plugin_id) or "default"],
+            trailing_badge=""
+            if plugin_id in installed or plugin_id in tool_owners
+            else "Unavailable",
+            search_alias=(
+                plugin_id
+                if plugin_id in installed and installed[plugin_id].display_name != plugin_id
+                else ""
+            ),
+        )
+        for plugin_id in sorted(
+            plugin_ids,
+            key=lambda pid: (
+                (installed[pid].display_name if pid in installed else pid).casefold(),
+                pid.casefold(),
+            ),
+        )
+    )
+    mcp_choices = tuple(
+        Choice(
+            f"{_MCP_POLICY_PREFIX}{server.server_id}",
+            server.name,
+            group="MCP Servers",
+            trailing=PERMISSION_LABELS[server.policy or "default"],
+            trailing_badge="" if server.enabled else "Disabled",
+            enabled_state=server.enabled,
+            search_alias=server.server_id if server.server_id != server.name else "",
+        )
+        for server in sorted(
+            catalog.mcp_servers,
+            key=lambda item: (item.name.casefold(), item.server_id),
+        )
+    )
+    all_tool_choices = tool_approval_choices(catalog.tools, theme=theme)
+    available_tools = tuple(choice for choice in all_tool_choices if choice.group != "Unavailable")
+    unavailable_tools = tuple(
+        choice for choice in all_tool_choices if choice.group == "Unavailable"
+    )
+    return (*review_choices, *available_tools, *plugin_choices, *mcp_choices, *unavailable_tools)
+
+
+_TOOL_GROUP_ORDER = {
+    "Built-in Tools": 0,
+    "Plugin Tools": 1,
+    "MCP Tools": 2,
+    "Unavailable": 3,
 }
 
 
-_TOOL_SOURCE_ORDER = {"Unavailable": 0, "Built-in": 1, "MCP": 2, "Plugin": 3}
+def _tool_group(tool: TuiToolConfiguration) -> str:
+    if tool.source == "unavailable":
+        return "Unavailable"
+    if tool.source == "builtin":
+        return "Built-in Tools"
+    if tool.is_user_mcp:
+        return "MCP Tools"
+    return "Plugin Tools"
 
 
-def tool_approval_choices(tools: tuple[TuiToolConfiguration, ...]) -> tuple[Choice, ...]:
+def tool_approval_choices(
+    tools: tuple[TuiToolConfiguration, ...], *, theme: TuiTheme = DEFAULT_TUI_THEME
+) -> tuple[Choice, ...]:
     ordered = sorted(
         tools,
         key=lambda tool: (
-            _TOOL_SOURCE_ORDER[_TOOL_SOURCE_LABELS[tool.source]],
+            _TOOL_GROUP_ORDER[_tool_group(tool)],
             (tool.plugin_name or tool.plugin_id or "").casefold(),
             (tool.plugin_id or "").casefold(),
             tool.display_name.casefold(),
@@ -406,20 +705,28 @@ def tool_approval_choices(tools: tuple[TuiToolConfiguration, ...]) -> tuple[Choi
     )
     choices: list[Choice] = []
     for tool in ordered:
-        source = _TOOL_SOURCE_LABELS[tool.source]
+        group = _tool_group(tool)
         plugin_name = tool.plugin_name or tool.plugin_id
         label = tool.display_name
-        if source == "Plugin" and plugin_name:
+        if group == "Plugin Tools" and plugin_name:
             label = f"{plugin_name}: {label}"
+        unmanaged_mcp = tool.is_user_mcp and not (tool.mcp_server_id and tool.mcp_tool_name)
+        if unmanaged_mcp:
+            trailing = PERMISSION_LABELS["unavailable"]
+        elif not tool.available:
+            saved = PERMISSION_LABELS[tool.policy_override or "default"]
+            trailing = theme.inline_separator.join(("unavailable", saved))
+        else:
+            effect = TOOL_EFFECT_LABELS[tool.effect]
+            policy = PERMISSION_LABELS[tool.effective_policy or "default"]
+            trailing = theme.inline_separator.join((effect, policy))
         choices.append(
             Choice(
                 tool.name,
                 label,
-                group=source,
-                trailing=PERMISSION_LABELS[
-                    (tool.effective_permission if tool.available else None) or "unavailable"
-                ],
-                disabled=tool.permission_control == "tool",
+                group=group,
+                trailing=trailing,
+                disabled=unmanaged_mcp,
             )
         )
     return tuple(choices)

@@ -35,7 +35,7 @@ def register(context):
         return Result("ok", {"index": call.arguments["index"]})
     def tools():
         return (Tool("StageZeroProbe", "Read probe", probe,
-                     {"type":"object","properties":{"index":{"type":"integer"}}},
+                     parameters={"type":"object","properties":{"index":{"type":"integer"}}},
                      effect="read_only"),) if enabled else ()
     return PluginRegistration(Capabilities(commands=(Command("arm","Enable probe",arm),),
                                            dynamic_tools=tools))

@@ -8,7 +8,7 @@ One engine home owns `ouro.db`. SQLite stores sessions, queued inputs and receip
 
 Each session owns an ordinary file at `resources/<session_id>/<resource_id>/<filename>` for each upload. A reference records identity, filename, media type, creation time and visibility. Size and content come from the current file. Session ZIP export streams each selected file into its own entry and import validates the archive before publishing the selected trees.
 
-SQLite uses application ID 1330991695 and user version 10. Session transfer exports and imports manifest version 5. OURO rejects earlier formats without converting them.
+SQLite uses application ID 1330991695 and user version 11. Session transfer exports and imports manifest version 6. OURO rejects earlier formats without converting them.
 
 ## Write conflicts
 

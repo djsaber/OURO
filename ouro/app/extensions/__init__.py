@@ -5,7 +5,7 @@ from collections.abc import AsyncIterator, Callable
 from copy import deepcopy
 
 from ouro.kernel.errors import ConflictError
-from ouro.kernel.ports.extensions import CapabilitySnapshot, HookPoint, HookRegistration
+from ouro.kernel.ports.extensions import CapabilitySnapshot, HookPhase, HookPoint, HookRegistration
 from ouro.kernel.ports.storage import SessionLedgerPort, SessionQueryPort
 from ouro.kernel.redaction import redact_text
 from ouro.kernel.session import (
@@ -27,12 +27,17 @@ class HookRunner:
         session: SessionSnapshot,
         payload: JsonObject,
         *,
+        phase: HookPhase | None = None,
         before_invoke: Callable[[], None] | None = None,
     ) -> AsyncIterator[tuple[HookRegistration, JsonObject]]:
         active = frozenset(m.mode_id for m in session.modes.modes)
         hooks = snapshot.hooks_for(point, active_modes=active)
         for hook in sorted(hooks, key=lambda h: (h.priority, h.owner_id)):
-            if hook.point != point or hook.when_mode is not None and hook.when_mode not in active:
+            if (
+                hook.point != point
+                or (phase is not None and hook.phase != phase)
+                or (hook.when_mode is not None and hook.when_mode not in active)
+            ):
                 continue
             if before_invoke is not None:
                 before_invoke()

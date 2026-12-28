@@ -327,12 +327,18 @@ async def test_command_and_approval_menus_fit_resized_terminal(
         await pilot.pause()
         assert popup.region.height > 0 and popup.region in app.screen.region
         assert popup.region.bottom <= composer.region.y
+        for _ in range(len(popup._commands) - 1):
+            await pilot.press("down")
+        await pilot.pause()
+        assert popup.selected_command == popup._commands[-1]
+        assert popup.scroll_y > 0
 
         composer.load_text("/approval ")
         composer.move_cursor((0, len(composer.text)))
         await pilot.pause()
         assert popup.argument_command is not None
         assert popup.argument_command.name == "/approval"
+        assert tuple(arg.value for arg in popup._arguments) == ("ask", "review", "auto")
         assert popup.region.bottom <= composer.region.y
         assert popup.region in app.screen.region
 
@@ -340,7 +346,6 @@ async def test_command_and_approval_menus_fit_resized_terminal(
             await pilot.press("down")
         await pilot.pause()
         assert popup.selected_argument == popup._arguments[-1]
-        assert popup.scroll_y > 0
 
         await resize_terminal(pilot, 100, 32)
         composer.load_text("/")

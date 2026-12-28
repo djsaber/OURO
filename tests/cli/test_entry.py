@@ -32,8 +32,8 @@ def test_default_command_starts_tui_with_host_options(monkeypatch, tmp_path) -> 
     assert captured == {
         "home": str(tmp_path),
         "system_prompt": None,
-        "approval_mode": "auto",
-        "interaction_mode": "unattended",
+        "approval_mode": "full_auto",
+        "unattended": True,
         "resume_session_id": "ses_saved",
     }
 
@@ -57,7 +57,12 @@ def test_version_uses_canonical_short_option(capsys) -> None:
 
 @pytest.mark.parametrize(
     "option",
-    (["--session", "ses_saved"], ["--approval-mode", "auto"], ["--afk"]),
+    (
+        ["--session", "ses_saved"],
+        ["--approval-mode", "full_auto"],
+        ["--unattended"],
+        ["--afk"],
+    ),
 )
 def test_tui_only_options_are_not_silently_applied_to_commands(option, capsys) -> None:
     code = main([*option, "run", "prompt"])

@@ -9,6 +9,7 @@ from ouro.cli.arguments import add_command_options, canonical_choice
 from ouro.cli.io import print_json
 from ouro.kernel.delegation import ToolSelection
 from ouro.kernel.errors import ConfigError
+from ouro.kernel.permissions import SESSION_APPROVAL_MODES
 from ouro.local import resolve_home
 
 
@@ -49,6 +50,38 @@ def add_agent_parser(subparsers: argparse._SubParsersAction) -> None:
         model_selection.add_argument(
             "--session-model", action="store_true", help="Use the parent conversation model"
         )
+        command.add_argument(
+            "--approval-mode",
+            choices=("inherit", *SESSION_APPROVAL_MODES),
+            default=None,
+            help=(
+                "Approval mode when creating new subagent sessions "
+                "('inherit' copies the parent session)"
+            ),
+        )
+        unattended_selection = command.add_mutually_exclusive_group()
+        unattended_selection.add_argument(
+            "--unattended",
+            dest="unattended_setting",
+            action="store_const",
+            const="on",
+            default=None,
+            help="Create new subagent sessions in unattended mode",
+        )
+        unattended_selection.add_argument(
+            "--no-unattended",
+            dest="unattended_setting",
+            action="store_const",
+            const="off",
+            help="Create new subagent sessions in interactive mode",
+        )
+        unattended_selection.add_argument(
+            "--inherit-unattended",
+            dest="unattended_setting",
+            action="store_const",
+            const="inherit",
+            help="Inherit parent session unattended state when creating new subagent sessions",
+        )
         command.add_argument("--all-tools", action="store_true")
         command.add_argument("--tool", dest="tool_names", action="append", default=[])
         add_command_options(command)
@@ -73,7 +106,7 @@ def add_agent_parser(subparsers: argparse._SubParsersAction) -> None:
 
     spawn = commands.add_parser(
         "spawn",
-        help="Run an unattended Host delegation from a completed parent Run",
+        help="Run a Host delegation from a completed parent Run",
     )
     spawn.add_argument("parent_session_id")
     spawn.add_argument("parent_run_id")
@@ -166,6 +199,14 @@ async def _definition_command(args: argparse.Namespace) -> tuple[dict[str, Any],
             system_prompt=args.system_prompt,
             tool_selection=_tool_selection(args),
             model=args.model,
+            approval_mode=(None if args.approval_mode in (None, "inherit") else args.approval_mode),
+            unattended=(
+                True
+                if args.unattended_setting == "on"
+                else False
+                if args.unattended_setting == "off"
+                else None
+            ),
         )
     elif command == "update":
         current = definitions.get(args.agent_id)
@@ -181,6 +222,20 @@ async def _definition_command(args: argparse.Namespace) -> tuple[dict[str, Any],
                 else args.model
                 if args.model is not None
                 else current.model
+            ),
+            approval_mode=(
+                current.approval_mode
+                if args.approval_mode is None
+                else None
+                if args.approval_mode == "inherit"
+                else args.approval_mode
+            ),
+            unattended=(
+                current.unattended
+                if args.unattended_setting is None
+                else None
+                if args.unattended_setting == "inherit"
+                else args.unattended_setting == "on"
             ),
         )
     elif command == "delete":

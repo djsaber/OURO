@@ -360,7 +360,7 @@ async def test_driver_checkpoint_budget_and_approved_programmatic_call(home):
         sid = h.create()
         h.host.drivers["workflow"] = driver
         h.host.tools["Act"] = ToolDefinition("Act", "act")
-        h.runtime.policy = "approval"
+        h.runtime.policy = "ask"
         await h.sessions.enqueue(sid, QueuedInput({"text": "go"}))
         run = await h.engine.run_next(sid, driver_id="workflow")
         assert run.suspend_reason == "approval"

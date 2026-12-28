@@ -23,7 +23,7 @@ from ouro.config.prompts import PromptDraft, PromptKind
 from ouro.kernel.cancellation import run_blocking
 from ouro.kernel.delegation import AgentProfileContent
 from ouro.kernel.errors import ConfigError
-from ouro.kernel.permissions import PermissionMode
+from ouro.kernel.permissions import ToolPolicyOverride
 from ouro.kernel.ports.extensions import SkillPackage
 from ouro.kernel.reasoning import ReasoningRequest
 from ouro.kernel.session import DEFAULT_MODEL
@@ -236,25 +236,64 @@ class ConfigGateway:
     async def remove_endpoint(self, provider_id: str, endpoint_id: str) -> None:
         await self._write(self._local.models.remove_endpoint, provider_id, endpoint_id)
 
-    async def tool_configurations(self) -> tuple[m.TuiToolConfiguration, ...]:
-        catalog, permissions = await asyncio.gather(
-            self._capabilities(), to_thread(self._local.execution.permission_config)
+    async def permission_configuration(self) -> views.PermissionConfigView:
+        return await to_thread(self._local.execution.permission_config)
+
+    async def set_approval_reviewer(
+        self,
+        reviewer_id: str | None = None,
+        *,
+        timeout_seconds: float | None = None,
+    ) -> views.PermissionConfigView:
+        return await self._write(
+            self._local.execution.set_approval_reviewer,
+            reviewer_id,
+            timeout_seconds=timeout_seconds,
         )
-        return decode.tool_options(catalog, permissions)
+
+    async def set_plugin_permission(
+        self, plugin_id: str, policy: ToolPolicyOverride | None
+    ) -> views.PermissionConfigView:
+        if policy is None:
+            return await self._write(self._local.execution.clear_plugin_permission, plugin_id)
+        return await self._write(self._local.execution.set_plugin_permission, plugin_id, policy)
+
+    async def tool_settings(
+        self,
+    ) -> tuple[dict[str, Any], views.PermissionConfigView, tuple[views.MCPServerConfigView, ...]]:
+        catalog, permissions, servers = await asyncio.gather(
+            self._capabilities(), self.permission_configuration(), self.mcp_configurations()
+        )
+        return catalog, permissions, servers
+
+    async def tool_configurations(self) -> tuple[m.TuiToolConfiguration, ...]:
+        return decode.tool_options(*await self.tool_settings())
 
     async def set_tool_permission(
-        self, tool_name: str, mode: PermissionMode | None
+        self, tool_name: str | m.TuiToolConfiguration, policy: ToolPolicyOverride | None
     ) -> m.TuiToolConfiguration | None:
-        current = next((t for t in await self.tool_configurations() if t.name == tool_name), None)
-        if current is None:
-            raise ConfigError(f"tool not found: {tool_name}")
-        if current.permission_control == "tool":
-            raise ConfigError(f"Permissions for {tool_name} cannot be changed here.")
-        if mode is None:
-            await self._write(self._local.execution.clear_tool_permission, tool_name)
+        if isinstance(tool_name, m.TuiToolConfiguration):
+            current = tool_name
         else:
-            await self._write(self._local.execution.set_tool_permission, tool_name, mode)
-        return replace(current, permission_override=mode) if current.available or mode else None
+            matched = next(
+                (
+                    t
+                    for t in await self.tool_configurations()
+                    if t.name == tool_name or t.canonical_identity == tool_name
+                ),
+                None,
+            )
+            if matched is None:
+                raise ConfigError(f"tool not found: {tool_name}")
+            current = matched
+        if current.is_user_mcp:
+            raise ConfigError("MCP tool policies must be saved on the owning MCP server.")
+        identity = current.canonical_identity
+        if policy is None:
+            await self._write(self._local.execution.clear_tool_permission, identity)
+        else:
+            await self._write(self._local.execution.set_tool_permission, identity, policy)
+        return replace(current, policy_override=policy) if current.available or policy else None
 
     async def tool_execution_configuration(self) -> views.ToolExecutionConfigView:
         return await to_thread(self._local.execution.tool_execution_config)
@@ -327,6 +366,8 @@ class ConfigGateway:
             system_prompt=draft.system_prompt,
             tool_selection=draft.tool_selection,
             model=draft.model,
+            approval_mode=draft.approval_mode,
+            unattended=draft.unattended,
         )
 
     async def set_agent_definition_enabled(

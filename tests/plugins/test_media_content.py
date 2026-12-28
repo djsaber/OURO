@@ -21,7 +21,7 @@ async def test_rich_tool_output_survives_storage_and_route_changes(tmp_path, kin
         "    async def render(call):\n"
         f"        return Result([dict(type='text', text='rendered'), dict(type='{kind}', "
         f"media_type='{mime}', uri='{uri}')])\n"
-        "    tool = Tool('Render', 'Render media.', render)\n"
+        "    tool = Tool('Render', 'Render media.', render, effect='read_only')\n"
         "    return PluginRegistration(Capabilities(tools=(tool,)))",
         encoding="utf8",
     )

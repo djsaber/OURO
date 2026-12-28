@@ -6,7 +6,6 @@ from math import isfinite
 from typing import Any, Literal
 
 from .errors import ConflictError
-from .permissions import ToolPermissionControl
 from .run import SuspendReason
 from .values import Json, JsonObject, new_id, now
 
@@ -14,7 +13,72 @@ ToolExecutionMode = Literal["sequential", "parallel"]
 
 ToolBatchBehavior = Literal["serial", "parallel", "exclusive"]
 
-ToolEffect = Literal["read_only", "state_changing", "unknown"]
+ExternalToolEffect = Literal["read_only", "state_changing", "unknown"]
+ToolEffect = Literal["control", "read_only", "state_changing", "unknown"]
+
+
+@dataclass(frozen=True, slots=True)
+class FileScope:
+    """Pure, optional local-file scope covering a call's entire external effect."""
+
+    additive: bool
+    paths: tuple[str, ...] = ()
+    # Populated only by the host, never trusted from a tool declaration.
+    base_dir: str = ""
+    resolved_paths: tuple[str, ...] | None = None
+
+
+def valid_file_scope(
+    additive: object,
+    paths: object,
+    *,
+    allow_list: bool = False,
+) -> FileScope | None:
+    """Validate a declared FileScope from a trusted local tool or host record."""
+    allowed_paths = (tuple, list) if allow_list else tuple
+    if (
+        type(additive) is not bool
+        or not isinstance(paths, allowed_paths)
+        or not all(isinstance(path, str) and path for path in paths)
+    ):
+        return None
+    return FileScope(additive=additive, paths=tuple(paths))
+
+
+def encode_file_scope(scope: FileScope | None) -> JsonObject | None:
+    if scope is None:
+        return None
+    return {
+        "additive": scope.additive,
+        "paths": list(scope.paths),
+        "base_dir": scope.base_dir,
+        "resolved_paths": list(scope.resolved_paths) if scope.resolved_paths is not None else None,
+    }
+
+
+def decode_file_scope(raw: object) -> tuple[bool, FileScope | None]:
+    """Decode an optional persisted FileScope, returning (valid, scope)."""
+    if raw is None:
+        return True, None
+    if not isinstance(raw, dict):
+        return False, None
+    scope = valid_file_scope(raw.get("additive"), raw.get("paths"), allow_list=True)
+    base = raw.get("base_dir")
+    targets = raw.get("resolved_paths")
+    if scope is None or not isinstance(base, str) or "resolved_paths" not in raw:
+        return False, None
+    if targets is None:
+        # The user can correct an unresolved path by explicitly editing the arguments.
+        return True, replace(scope, base_dir=base)
+    if (
+        not base
+        or not isinstance(targets, list)
+        or len(targets) != len(scope.paths)
+        or not all(isinstance(path, str) and path for path in targets)
+    ):
+        return False, None
+    return True, replace(scope, base_dir=base, resolved_paths=tuple(targets))
+
 
 type CallStatus = Literal[
     "ready",
@@ -51,7 +115,7 @@ class ToolCallRecord:
         return {
             k: v
             for k, v in (self.interaction or {}).items()
-            if k in {"request", "question", "delegation_id", "owner_activation_id"}
+            if k in {"request", "question", "delegation_id", "owner_activation_id", "review"}
         } or None
 
     @property
@@ -104,7 +168,7 @@ class ToolCallRecord:
         call = self.with_host(wait_id=wait_id, action=action)
         interaction = (call.interaction or {}).copy()
         if status != "waiting_approval":
-            for key in ("request", "question", "delegation_id", "owner_activation_id"):
+            for key in ("request", "question", "delegation_id", "owner_activation_id", "review"):
                 interaction.pop(key, None)
         return replace(call, status=status, interaction=interaction | data)
 
@@ -213,7 +277,6 @@ class ToolDefinition:
     parameters_schema: JsonObject = field(default_factory=dict)
     result_schema: JsonObject = field(default_factory=dict)
     effect: ToolEffect = "unknown"
-    permission_mode: Literal["auto", "approval", "deny"] = "auto"
     batch_behavior: ToolBatchBehavior = "serial"
     resumable: bool = False
     identity: str | None = None
@@ -221,14 +284,15 @@ class ToolDefinition:
     source: str = "builtin"
     owner_id: str | None = None
     display_name: str | None = None
-    permission_control: ToolPermissionControl = "host"
     ptc_by_default: bool = field(default=True, kw_only=True)
 
     def __post_init__(self) -> None:
+        if self.effect not in {"control", "read_only", "state_changing", "unknown"}:
+            raise ValueError("invalid tool effect")
+        if self.source == "mcp" and self.effect == "control":
+            raise ValueError("MCP tools cannot declare the control effect")
         if self.batch_behavior not in {"serial", "parallel", "exclusive"}:
             raise ValueError("invalid tool batch behavior")
-        if self.permission_control == "tool" and self.permission_mode == "approval":
-            raise ValueError("tool-controlled permission must be auto or deny")
 
     @property
     def execution_effect(self) -> ToolEffect:
@@ -258,6 +322,35 @@ def same_json(left: Json, right: Json) -> bool:
             same_json(a, b) for a, b in zip(left, right, strict=True)
         )
     return isinstance(left, bool) == isinstance(right, bool) and left == right
+
+
+def clone_json_value(value: object) -> Json:
+    """Return an isolated host-owned copy of a strictly valid JSON value."""
+    if value is None or isinstance(value, (bool, str, int)):
+        return value
+    if isinstance(value, float):
+        if not isfinite(value):
+            raise ValueError("JSON numbers must be finite")
+        return value
+    if isinstance(value, list):
+        return [clone_json_value(item) for item in value]
+    if isinstance(value, dict):
+        cloned: JsonObject = {}
+        for key, item in value.items():
+            if not isinstance(key, str):
+                raise ValueError("JSON object keys must be strings")
+            cloned[key] = clone_json_value(item)
+        return cloned
+    raise ValueError(f"unsupported JSON value type: {type(value).__name__}")
+
+
+def clone_json_object(value: object) -> JsonObject:
+    """Return an isolated host-owned copy of a strictly valid JSON object."""
+    if not isinstance(value, dict):
+        raise ValueError("expected a JSON object")
+    cloned = clone_json_value(value)
+    assert isinstance(cloned, dict)
+    return cloned
 
 
 def validate_call_facts(

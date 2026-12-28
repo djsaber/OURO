@@ -83,7 +83,7 @@ async def test_policy_decision_and_external_mode_release_close_only_the_parent(
     tmp_path, unattended
 ):
     async with build_engine(tmp_path) as engine:
-        meta = SessionMeta(interaction_mode="unattended" if unattended else "interactive")
+        meta = SessionMeta(unattended=unattended)
         sid = engine.sessions.create(meta, SessionUiMeta()).meta.session_id
         path = Path((await engine.plugins.command(sid, "plan", "on"))["data"]["plan_path"])
         path.parent.mkdir(parents=True, exist_ok=True)

@@ -11,9 +11,10 @@ from ouro.tools.schema import validate_tool_definition
 
 
 class ToolRegistry:
-    def __init__(self) -> None:
+    def __init__(self, *, owner_id: str | None = None) -> None:
         self._tools: dict[str, Tool] = {}
         self.revision = 0
+        self._owner_id = owner_id
 
     @classmethod
     def with_builtins(cls) -> Self:
@@ -47,8 +48,14 @@ class ToolRegistry:
                 raise ValueError("unattended tool input handling requires a resumable tool")
             if check_schemas:
                 validate_tool_definition(definition)
-            identity = definition.identity or f"ouro.host/tools/{name}"
-            registered = replace(deepcopy(definition), identity=identity)
+            owner_id: str | None
+            if self._owner_id is not None:
+                identity = definition.identity or f"{self._owner_id}:{name}"
+                owner_id = self._owner_id
+            else:
+                identity = definition.identity or f"ouro.host/tools/{name}"
+                owner_id = definition.owner_id
+            registered = replace(deepcopy(definition), identity=identity, owner_id=owner_id)
             updated[name] = replace(tool, definition=registered)
         self._tools = updated
         self.revision += 1

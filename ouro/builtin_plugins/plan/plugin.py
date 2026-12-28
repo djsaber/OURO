@@ -26,10 +26,14 @@ from ouro.sdk.plugins.interactions import (
     PlanOption,
 )
 
-_PLAN_WRITERS = {
-    "ouro.host/tools/Write",
-    "ouro.host/tools/Edit",
-}
+_BLOCKED_IN_PLAN = frozenset(
+    {
+        "ouro.host/tools/SpawnAgent",
+        "ouro.host/tools/SendAgentMessage",
+        "ouro.host/tools/InterruptAgent",
+    }
+)
+_PLAN_DENY = {"deny": "Plan mode permits read-only tools and edits to the designated plan file."}
 
 ENTER_PLAN_MODE_DESCRIPTION = (
     "Enter read-only planning when the user requests plan review or a design decision "
@@ -46,7 +50,7 @@ _PLAN_INSTRUCTIONS = """Plan mode is active. Deliver an actionable plan in the f
 Cover the intended outcome, proposed changes, material trade-offs and how to verify success.
 Check feasibility against available evidence and address review feedback before resubmitting.
 
-Use read-only tools and Write or Edit only the designated plan file. Use ExitPlanMode for
+Use read-only tools and write or edit only the designated plan file. Use ExitPlanMode for
 review. Implementation requires both an end to plan mode and authorization for the work.
 
 Plan file: {plan_path}"""
@@ -196,17 +200,16 @@ def register(context: PluginContext) -> PluginRegistration:
         return {"prefix": _PLAN_INSTRUCTIONS.format(plan_path=session.modes["plan"]["plan_path"])}
 
     async def gate(session: Session, event: Data) -> Data | None:
-        if (
-            event["identity"] in {"plan:EnterPlanMode", "plan:ExitPlanMode"}
-            or event["effect"] == "read_only"
-        ):
+        if event["identity"] in _BLOCKED_IN_PLAN:
+            return _PLAN_DENY
+        if event["effect"] in {"read_only", "control"}:
             return None
-        raw = event["arguments"].get("path")
-        if event["identity"] in _PLAN_WRITERS and isinstance(raw, str):
-            target = Path(session.workspace or ".") / Path(raw).expanduser()
-            if target.resolve() == Path(session.modes["plan"]["plan_path"]).resolve():
+        scope = event.get("file_scope")
+        if isinstance(scope, dict) and (paths := scope.get("resolved_paths")):
+            plan_path = Path(session.modes["plan"]["plan_path"])
+            if all(Path(path) == plan_path for path in paths):
                 return None
-        return {"deny": "Plan mode permits read-only tools and edits to the designated plan file."}
+        return _PLAN_DENY
 
     return PluginRegistration(
         Capabilities(
@@ -215,7 +218,7 @@ def register(context: PluginContext) -> PluginRegistration:
                     "EnterPlanMode",
                     ENTER_PLAN_MODE_DESCRIPTION,
                     enter_tool,
-                    effect="state_changing",
+                    effect="control",
                     exclusive=True,
                     ptc_by_default=False,
                 ),
@@ -223,8 +226,11 @@ def register(context: PluginContext) -> PluginRegistration:
                     "ExitPlanMode",
                     EXIT_PLAN_MODE_DESCRIPTION,
                     exit_tool,
-                    {"type": "object", "properties": {"options": {"type": "array", "maxItems": 3}}},
-                    effect="state_changing",
+                    parameters={
+                        "type": "object",
+                        "properties": {"options": {"type": "array", "maxItems": 3}},
+                    },
+                    effect="control",
                     exclusive=True,
                     ptc_by_default=False,
                     resumable=True,
@@ -247,7 +253,7 @@ def register(context: PluginContext) -> PluginRegistration:
         ),
         (
             Hook("before_model_request", prefix, when_mode="plan"),
-            Hook("before_tool_call", gate, when_mode="plan"),
+            Hook("before_tool_call", gate, when_mode="plan", phase="guard"),
         ),
         (SessionMode("plan", "primary_behavior", projection_tags=("plan-context",)),),
     )
