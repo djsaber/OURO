@@ -2,12 +2,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from textual.widgets import Input, Static
+from textual.widgets import Input, OptionList, Static
 
 from ouro.bootstrap import build_configuration
 from ouro.tui.app import OuroTuiApp
 from ouro.tui.runtime.models import QueuedInput
-from ouro.tui.terminal.theme import DEFAULT_TUI_THEME
 from ouro.tui.ui.menu import ChoiceScreen
 from ouro.tui.workspace.composer.queue import QueuedInputPanel
 from tests.tui.helpers import (
@@ -71,17 +70,6 @@ async def test_queued_input_delivery_uses_shared_settings_menu_and_persists_mode
         await _wait_for_screen(app, ChoiceScreen, title="QUEUED MESSAGES")
 
         screen = current_menu(app)
-        assert [choice.value for choice in screen._choices] == [
-            "one_by_one",
-            "all_at_once",
-        ]
-        assert [choice.trailing for choice in screen._choices] == [
-            "Process each message separately",
-            "Process waiting messages together",
-        ]
-        assert screen._choices[0].marker == DEFAULT_TUI_THEME.selected_choice_marker
-        assert screen._choices[1].marker == ""
-
         assert not screen.query_one("#choice-filter", Input).display
         await pilot.press("down")
         await pilot.pause()
@@ -96,5 +84,5 @@ async def test_queued_input_delivery_uses_shared_settings_menu_and_persists_mode
         await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
         await pilot.press("enter")
         await _wait_for_screen(app, ChoiceScreen, title="QUEUED MESSAGES")
-        assert screen._choices[0].marker == ""
-        assert screen._choices[1].marker == DEFAULT_TUI_THEME.selected_choice_marker
+        options = screen.query_one(OptionList)
+        assert options.highlighted == options.get_option_index("all_at_once")

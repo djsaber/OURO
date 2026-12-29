@@ -13,7 +13,7 @@ from ouro.providers.http_transport import HttpxProviderHTTPTransport, ProviderTr
 from ouro.providers.openai_chat_completions.adapter import OpenAIChatCompletionsProvider
 from ouro.providers.openai_responses.adapter import OpenAIResponsesProvider
 from ouro.serialization.provider import ModelMetadata
-from tests.auth.test_driver_contracts import BrowserFixtureDriver, DeviceFixtureDriver
+from tests.auth.driver_fixtures import BrowserFixtureDriver, DeviceFixtureDriver
 from tests.auth.test_request_auth import authenticated
 from tests.providers.responses_fixtures import delta, message, terminal
 

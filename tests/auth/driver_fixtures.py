@@ -1,9 +1,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 
-import pytest
 from pydantic import ValidationError
 
 from ouro.auth.authorization import TaskAuthorizationAttempt
@@ -14,7 +12,6 @@ from ouro.auth.contracts import (
     CredentialIdentity,
     CredentialRecord,
 )
-from ouro.auth.credentials import CredentialService
 from ouro.auth.driver_contracts import (
     AuthDriver,
     AuthDriverDescriptor,
@@ -24,8 +21,6 @@ from ouro.auth.driver_contracts import (
     DeviceAuthorizationChallenge,
     RequestAuthMaterial,
 )
-from ouro.auth.store import FileCredentialStore
-from ouro.kernel.values import new_id
 
 NOW = datetime(2026, 9, 16, tzinfo=UTC)
 
@@ -164,65 +159,3 @@ class DeviceFixtureDriver:
 
 def drivers() -> tuple[AuthDriver, ...]:
     return BrowserFixtureDriver(), DeviceFixtureDriver()
-
-
-@pytest.mark.parametrize("driver", drivers(), ids=lambda driver: driver.descriptor.driver_id)
-async def test_distinct_drivers_authorize_commit_encode_and_logout_through_the_same_core(
-    tmp_path: Path, driver: AuthDriver
-) -> None:
-    store = FileCredentialStore(tmp_path)
-    service = CredentialService(store)
-    credential_id = new_id("cred")
-    method = driver.descriptor.methods[0]
-    with pytest.raises(AuthError) as failure:
-        await driver.begin_authorization("not-a-menu-index")
-    assert failure.value.code == "authorization_unsupported"
-    attempt = await driver.begin_authorization(method.method_id)
-    try:
-        assert attempt.challenge.kind == method.kind
-        grant = await attempt.wait()
-        assert not store.directory.exists()
-        record = await service.commit(
-            credential_id, driver.descriptor.driver_id, grant, expected_revision=0
-        )
-        material = driver.encode(record)
-        assert material.headers
-        if driver.refresh is not None:
-            updated = await service.refresh(
-                credential_id,
-                driver.descriptor.driver_id,
-                expected_revision=1,
-                refresh=driver.refresh,
-            )
-            replacement = driver.encode(updated)
-            assert material.headers != replacement.headers
-            assert material.account_scope == replacement.account_scope
-        summary = await service.status(credential_id)
-        assert summary is not None and summary.state == "active"
-        assert "secret_payload" not in summary.model_dump()
-        await service.logout(credential_id, driver.descriptor.driver_id)
-        cleared = await service.read(credential_id)
-        assert cleared is not None and cleared.secret_payload == {}
-    finally:
-        await attempt.close()
-        await service.close()
-
-
-async def test_different_driver_payloads_are_not_interpreted_by_the_generic_store(
-    tmp_path: Path,
-) -> None:
-    service = CredentialService(FileCredentialStore(tmp_path))
-    browser, device = drivers()
-    attempt = await browser.begin_authorization("external-browser")
-    try:
-        record = await service.commit(
-            new_id("cred"), browser.descriptor.driver_id, await attempt.wait(), expected_revision=0
-        )
-        assert browser.encode(record).headers == {"Authorization": "Bearer fixture-access"}
-        with pytest.raises(AuthError) as failure:
-            device.encode(record)
-        assert failure.value.code == "authentication_required"
-        assert "fixture-access" not in str(failure.value)
-    finally:
-        await attempt.close()
-        await service.close()

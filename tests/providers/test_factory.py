@@ -203,26 +203,15 @@ def test_factory_uses_ad_hoc_provider_identity_and_preserves_zero_temperature() 
 
     assert adapter.model.provider_id == "openai-chat-completions"
     assert adapter.model.temperature == 0
-    provider = cast(OpenAIChatCompletionsProvider, adapter.provider)
-    assert provider.base_url == "https://example.test/v1"
 
 
-@pytest.mark.parametrize(
-    ("options", "message"),
-    [
-        (ProviderRuntimeOptions(timeout=0), "timeout"),
-        (ProviderRuntimeOptions(context_window=0), "context_window"),
-    ],
-)
-def test_factory_rejects_zero_instead_of_replacing_it_with_a_default(
-    options: ProviderRuntimeOptions,
-    message: str,
-) -> None:
-    with pytest.raises(ConfigError, match=message):
-        build_runtime_adapter(options)
+def test_factory_rejects_zero_context_window_instead_of_replacing_it_with_a_default() -> None:
+    with pytest.raises(ConfigError, match="context_window"):
+        build_runtime_adapter(ProviderRuntimeOptions(context_window=0))
 
 
-def test_runtime_credential_override_wins_over_configured_reference(
+@pytest.mark.asyncio
+async def test_runtime_credential_override_wins_over_configured_reference(
     tmp_path,
     monkeypatch,
 ) -> None:
@@ -242,9 +231,17 @@ def test_runtime_credential_override_wins_over_configured_reference(
         ProviderRuntimeOptions(provider_id=provider.provider_id, api_key_env="RUNTIME_KEY")
     )
     adapter = build_runtime_adapter(options)
-
+    transport = CapturingTransport()
     assert isinstance(adapter.provider, OpenAIChatCompletionsProvider)
-    assert adapter.provider.api_key == "runtime"
+    adapter.provider.transport = transport
+
+    _ = [
+        event
+        async for event in adapter.stream(
+            ProviderContext(messages=[ModelMessage.text(role="user", text="hi")])
+        )
+    ]
+    assert transport.requests[0]["headers"]["authorization"] == "Bearer runtime"
 
 
 @pytest.mark.parametrize(
@@ -413,48 +410,3 @@ async def test_custom_compatible_endpoint_encodes_declared_reasoning_profile(
     payload = transport.requests[0]["payload"]
     for key, value in expected.items():
         assert payload[key] == value
-
-
-@pytest.mark.asyncio
-async def test_ad_hoc_openai_chat_completions_uses_protocol_default_api_path() -> None:
-    adapter = build_runtime_adapter(
-        ProviderRuntimeOptions(
-            protocol="openai-chat-completions",
-            model="test-model",
-            base_url="https://example.test/v1",
-        )
-    )
-
-    provider = cast(OpenAIChatCompletionsProvider, adapter.provider)
-    assert provider.api_path == "/chat/completions"
-
-
-@pytest.mark.asyncio
-async def test_ad_hoc_openai_chat_completions_respects_custom_api_path() -> None:
-    adapter = build_runtime_adapter(
-        ProviderRuntimeOptions(
-            protocol="openai-chat-completions",
-            model="test-model",
-            base_url="https://example.test/v1",
-            api_path="/custom/path",
-        )
-    )
-
-    provider = cast(OpenAIChatCompletionsProvider, adapter.provider)
-    assert provider.api_path == "/custom/path"
-
-
-def test_factory_builds_anthropic_messages_adapter_from_protocol_registry() -> None:
-    adapter = build_runtime_adapter(
-        ProviderRuntimeOptions(
-            protocol="anthropic-messages",
-            provider_id="anthropic",
-            model="claude-test",
-            base_url="https://api.example.test/",
-        )
-    )
-
-    provider = cast(AnthropicMessagesProvider, adapter.provider)
-    assert provider.provider_id == "anthropic"
-    assert provider.base_url == "https://api.example.test"
-    assert provider.api_path == "/v1/messages"

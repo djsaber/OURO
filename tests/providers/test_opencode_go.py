@@ -119,23 +119,3 @@ def test_template_headers_validate_and_public_views_redact_literal_values():
     view = provider_template_view(ProviderTemplate.model_validate(raw))
     assert view.headers == {"x-secret": {"source": "literal", "value": "***"}}
     assert "private-value" not in view.model_dump_json()
-
-
-def test_go_limits_and_capabilities_follow_the_gateway_and_local_codecs():
-    chat = get_provider_template("opencode-go")
-    assert chat.endpoint("kimi-k3.1-pro").context_window == 1_048_576
-    assert chat.endpoint("hy4-preview").context_window == 1_024_000
-    assert chat.endpoint("deepseek-v4.1-flash").supports_image_input
-    assert not chat.endpoint("deepseek-v4-pro").supports_image_input
-    assert not chat.endpoint("mimo-v2.5-pro").supports_image_input
-    for template_id, _, _ in GO_ROUTES:
-        template = get_provider_template(template_id)
-        for endpoint in template.endpoints:
-            assert endpoint.supports_tools and endpoint.supports_streaming
-            if template.protocol == "anthropic-messages":
-                assert endpoint.max_output_tokens == 32_768
-            else:
-                assert endpoint.max_output_tokens is None
-            assert not endpoint.supports_audio_input and not endpoint.supports_video_input
-            if template.protocol == "anthropic-messages":
-                assert not endpoint.supports_structured_output

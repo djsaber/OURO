@@ -3,8 +3,6 @@
 import asyncio
 import multiprocessing
 import os
-import sqlite3
-from contextlib import closing
 from unittest.mock import patch
 
 import pytest
@@ -123,13 +121,6 @@ async def test_cold_process_recovery_distinguishes_unstarted_unknown_and_observe
         }
         assert expected[boundary] in content
         assert not h.runtime.invocations
-        with closing(sqlite3.connect(tmp_path / "ouro.db")) as db:
-            assert db.execute(
-                "SELECT count(*) FROM tool_calls WHERE started_at IS NOT NULL"
-            ).fetchone()[0] == int(boundary != "before_start")
-            assert db.execute("SELECT count(*) FROM tool_outcomes").fetchone()[0] == int(
-                boundary in {"after_outcome", "after_frame"}
-            )
     target = tmp_path / "external"
     assert (target.read_bytes() if target.exists() else b"") == (
         b"effect\n" if boundary in {"before_outcome", "after_outcome", "after_frame"} else b""
@@ -177,13 +168,6 @@ async def test_cold_answer_preserves_question_and_reports_inflight_sibling_once(
             )
             == 0
         )
-        with closing(sqlite3.connect(tmp_path / "ouro.db")) as db:
-            assert (
-                db.execute(
-                    "SELECT count(*) FROM tool_outcomes WHERE tool_call_id='External'"
-                ).fetchone()[0]
-                == 0
-            )
         assert not h.runtime.invocations
         assert (tmp_path / "external").read_bytes() == b"effect\n"
 

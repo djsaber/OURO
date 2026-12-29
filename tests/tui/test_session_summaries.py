@@ -1,12 +1,6 @@
 from ouro.tui.workspace.composer.catalog import matching_commands, resolve_command
 
 
-async def wait_for_summary(app):
-    for worker in tuple(app.workers):
-        if worker.group == "session-summary":
-            await worker.wait()
-
-
 def test_summary_command_is_discoverable_without_arguments():
     assert [item.name for item in matching_commands("/summ")] == ["/summary"]
     command, argument = resolve_command("/summary")

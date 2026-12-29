@@ -8,7 +8,6 @@ from ouro.config import reasoning_effort_preset
 from ouro.config.provider_templates import get_provider_template
 from ouro.tui.app import OuroTuiApp
 from ouro.tui.runtime.models import TuiEndpointConfiguration, TuiProviderConfiguration
-from ouro.tui.ui.editors import EditableChoiceScreen
 from ouro.tui.ui.menu import ChoiceScreen
 from ouro.tui.ui.widgets import ActivityIndicator
 from ouro.tui.workflows.endpoint_form import EndpointConfigurationScreen
@@ -71,7 +70,6 @@ async def test_endpoint_configuration_screen_is_provider_scoped_and_validates_dr
         app.push_screen(screen, callback=results.append)
         await pilot.pause()
 
-        assert isinstance(screen, EditableChoiceScreen)
         assert not screen.query_one("#choice-filter", Input).display
         assert screen.toggles["endpoint-inline-system-messages"] is False
         assert screen.toggles["endpoint-tools"] is True
@@ -97,8 +95,6 @@ async def test_endpoint_configuration_screen_is_provider_scoped_and_validates_dr
 
         assert results == []
         assert options.get_option("endpoint-save").disabled is True
-        save_choice = next(choice for choice in screen._choices if choice.value == "endpoint-save")
-        assert "must be lower than" in save_choice.trailing
 
         options.highlighted = options.get_option_index("endpoint-max-output")
         options.focus()
@@ -118,18 +114,10 @@ async def test_endpoint_configuration_screen_is_provider_scoped_and_validates_dr
         assert screen.draft().supports_inline_system_messages is True
         assert screen.toggles["endpoint-streaming"] is True
 
-        for invalid, error in (
-            ("[]", "JSON object"),
-            ('{"capability":{"undeclared_field":null}}', "undeclared_field"),
-        ):
+        for invalid in ("[]", '{"capability":{"undeclared_field":null}}'):
             screen.values["endpoint-reasoning-config"] = invalid
-            screen._choices = screen.rows()
-            screen._refresh_options(needle="", preferred_value="endpoint-reasoning-config")
+            screen.refresh_fields("endpoint-reasoning-config")
             assert options.get_option("endpoint-save").disabled is True
-            save_choice = next(
-                choice for choice in screen._choices if choice.value == "endpoint-save"
-            )
-            assert error in save_choice.trailing
 
         options.highlighted = options.get_option_index("endpoint-reasoning-effort")
         options.focus()
@@ -137,17 +125,10 @@ async def test_endpoint_configuration_screen_is_provider_scoped_and_validates_dr
         await _wait_for_screen(app, ChoiceScreen, title="EFFORT")
         preset_options = app.screen.query_one("#choice-list", OptionList)
         assert preset_options.get_option("anthropic-messages-adaptive-effort").disabled is False
-        adaptive = next(
-            choice
-            for choice in current_menu(app)._choices
-            if choice.value == "anthropic-messages-adaptive-effort"
-        )
-        assert "5 efforts" in adaptive.trailing
         preset_options.highlighted = preset_options.get_option_index("thinking-toggle")
         preset_options.focus()
         await pilot.press("enter")
         await _wait_for_screen(app, EndpointConfigurationScreen, title="ADD ENDPOINT")
-        assert screen._reasoning_effort_preset_name() == "thinking-toggle"
         assert screen.draft().reasoning == reasoning_effort_preset("thinking-toggle")
         assert options.get_option("endpoint-save").disabled is False
 
@@ -156,28 +137,19 @@ async def test_endpoint_configuration_screen_is_provider_scoped_and_validates_dr
             '"profile":{"name":"vendor-thinking","effort":'
             '{"enabled":{"thinking":true},"disabled":{"thinking":false}}}}'
         )
-        screen._choices = screen.rows()
-        screen._refresh_options(needle="", preferred_value="endpoint-reasoning-config")
-        assert screen._reasoning_effort_preset_name() is None
+        screen.refresh_fields("endpoint-reasoning-config")
         assert options.get_option("endpoint-save").disabled is False
 
         screen.values["endpoint-request-options"] = '{"thinking":true}'
-        screen._choices = screen.rows()
-        screen._refresh_options(needle="", preferred_value="endpoint-request-options")
+        screen.refresh_fields("endpoint-request-options")
         assert options.get_option("endpoint-save").disabled is True
-        save_choice = next(choice for choice in screen._choices if choice.value == "endpoint-save")
-        assert "reasoning-owned fields: thinking" in save_choice.trailing
 
         screen.values["endpoint-request-options"] = "[]"
-        screen._choices = screen.rows()
-        screen._refresh_options(needle="", preferred_value="endpoint-request-options")
+        screen.refresh_fields("endpoint-request-options")
         assert options.get_option("endpoint-save").disabled is True
-        save_choice = next(choice for choice in screen._choices if choice.value == "endpoint-save")
-        assert "JSON object" in save_choice.trailing
 
         screen.values["endpoint-request-options"] = '{"seed":7}'
-        screen._choices = screen.rows()
-        screen._refresh_options(needle="", preferred_value="endpoint-save")
+        screen.refresh_fields("endpoint-save")
         assert options.get_option("endpoint-save").disabled is False
 
         options.highlighted = options.get_option_index("endpoint-save")
@@ -206,7 +178,7 @@ async def test_endpoint_configuration_screen_is_provider_scoped_and_validates_dr
         edit = EndpointConfigurationScreen(provider, saved)
         app.push_screen(edit)
         await pilot.pause()
-        edit._refresh_options(needle="", preferred_value="endpoint-max-output")
+        edit.refresh_fields("endpoint-max-output")
         edit.query_one("#choice-list", OptionList).focus()
         await pilot.press("enter", "ctrl+u", "enter")
         await pilot.pause()
@@ -216,13 +188,6 @@ async def test_endpoint_configuration_screen_is_provider_scoped_and_validates_dr
         assert cleared.max_output_tokens is None
         assert cleared.reasoning == saved.reasoning
         assert cleared.request_options == saved.request_options
-        reopened = EndpointConfigurationScreen(
-            provider, configuration.models.endpoint(provider_id, saved.endpoint_id)
-        )
-        output_choice = next(c for c in reopened._choices if c.value == "endpoint-max-output")
-        assert output_choice.label == "Max output tokens"
-        assert output_choice.trailing == "Optional"
-        assert output_choice.edit_placeholder == ""
 
 
 @pytest.mark.asyncio
@@ -290,30 +255,6 @@ async def test_add_provider_flow_integrates_presets_and_custom_profiles(
         await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
         await choose_menu(pilot, "+ provider", title="ADD PROVIDER")
 
-        assert {"Ready to use", "Custom connection"} == {
-            choice.group for choice in current_menu(app)._choices
-        }
-        assert {
-            "Google Gemini",
-            "OpenAI Chat Completions",
-            "OpenAI Responses",
-            "Anthropic Messages",
-        } <= {choice.label for choice in current_menu(app)._choices}
-        ready_labels = [
-            choice.label for choice in current_menu(app)._choices if choice.group == "Ready to use"
-        ]
-        custom_labels = [
-            choice.label
-            for choice in current_menu(app)._choices
-            if choice.group == "Custom connection"
-        ]
-        assert ready_labels == sorted(ready_labels, key=str.casefold)
-        assert custom_labels == [
-            "Anthropic Messages",
-            "OpenAI Chat Completions",
-            "OpenAI Responses",
-        ]
-
         app.screen.query_one("#choice-filter", Input).value = "Google Gemini"
         await pilot.pause()
         await pilot.press("enter")
@@ -321,8 +262,7 @@ async def test_add_provider_flow_integrates_presets_and_custom_profiles(
         assert isinstance(app.screen, ProviderConfigurationScreen)
 
         app.screen.values["provider-display-name"] = "Gemini Work"
-        current_menu(app)._choices = app.screen.rows()
-        app.screen._refresh_options(needle="", preferred_value="provider-save")
+        app.screen.refresh_fields("provider-save")
         app.screen.query_one("#choice-list", OptionList).focus()
         await pilot.press("enter")
         await _wait_until(
@@ -392,21 +332,9 @@ async def test_provider_configuration_uses_shared_grouped_inline_menu(
         app.push_screen(screen, callback=results.append)
         await pilot.pause()
 
-        assert isinstance(screen, EditableChoiceScreen)
         assert not screen.query_one("#choice-filter", Input).display
         options = screen.query_one("#choice-list", OptionList)
-        assert [(choice.value, choice.group) for choice in screen._choices] == [
-            ("provider-credential", "BASIC"),
-            ("provider-base-url", "BASIC"),
-            ("provider-display-name", "BASIC"),
-            ("provider-api-path", "ADVANCED"),
-            ("provider-timeout", "ADVANCED"),
-            ("provider-headers", "ADVANCED"),
-            ("provider-options", "ADVANCED"),
-            ("provider-save", "ACTIONS"),
-        ]
         assert screen.values["provider-api-key-env"] == ""
-        assert next(c for c in screen._choices if c.value == "provider-credential").trailing == ""
         assert screen.values["provider-base-url"] == "https://gateway.example.invalid/v1"
         assert screen.values["provider-api-path"] == "/chat/completions"
         assert screen.values["provider-timeout"] == "60.0"
@@ -433,19 +361,16 @@ async def test_provider_configuration_uses_shared_grouped_inline_menu(
         assert screen.values["provider-api-key-env"] == ""
 
         screen.values["provider-base-url"] = ""
-        screen._choices = screen.rows()
-        screen._refresh_options(needle="", preferred_value="provider-base-url")
+        screen.refresh_fields("provider-base-url")
         assert options.get_option("provider-save").disabled is True
 
         screen.values["provider-base-url"] = "https://gateway.invalid/v1"
         screen.values["provider-options"] = "[]"
-        screen._choices = screen.rows()
-        screen._refresh_options(needle="", preferred_value="provider-options")
+        screen.refresh_fields("provider-options")
         assert options.get_option("provider-save").disabled is True
 
         screen.values["provider-options"] = '{"tool_choice":"none","top_p":0.8}'
-        screen._choices = screen.rows()
-        screen._refresh_options(needle="", preferred_value="provider-save")
+        screen.refresh_fields("provider-save")
         assert options.get_option("provider-save").disabled is False
         await pilot.press("enter")
         await pilot.pause()

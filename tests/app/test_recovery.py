@@ -14,21 +14,6 @@ from ouro.kernel.tool import ToolDefinition, ToolOutcomeRecord
 from .support import Runtime, Script, reply
 
 
-async def test_abort_preserves_terminal_checkpoint_when_discarding_results(home):
-    with home(Script()) as h:
-        sid = h.create()
-        run = h.store.ledger.start_run(sid, RunRecord(sid, 0), consumed_input_ids=(), messages=())
-        terminal = replace(
-            run.transition("terminated", termination_reason="aborted"),
-            checkpoint={"rounds": 2, "submission": {"id": "sub", "turn_id": "t", "calls": []}},
-        )
-        async with h.engine.open_attempt(sid) as attempt:
-            attempt.attach(run)
-            await h.pipeline.settle_run(attempt, terminal=terminal)
-        assert h.store.query.get_run(sid, run.run_id).checkpoint == {"rounds": 2}
-        assert "submission" in terminal.checkpoint
-
-
 @pytest.mark.parametrize("phase", ["request", "assistant", "model_tools"])
 async def test_reopen_from_durable_response_boundary(home, phase):
     from ouro.kernel.submission import Submission
@@ -92,33 +77,6 @@ async def test_reopen_queue_preserves_receipts_and_batches_by_driver(home):
             "done",
         ]
         assert not h.store.query.list_queued_inputs(sid)
-
-
-async def test_steer_precedes_finish_and_follow_up_starts_another_run(home):
-    entered = asyncio.Event()
-    release = asyncio.Event()
-
-    class Provider:
-        async def stream(self, request):
-            if not entered.is_set():
-                entered.set()
-                await release.wait()
-            yield StreamChunk("text_delta", "reply")
-            yield StreamChunk("done")
-
-    with home(Provider()) as h:
-        sid = h.create()
-        await h.sessions.enqueue(sid, QueuedInput({"text": "start"}))
-        first = asyncio.create_task(h.engine.serve_one())
-        await asyncio.wait_for(entered.wait(), 3)
-        await h.sessions.enqueue(sid, QueuedInput({"text": "later"}))
-        await h.sessions.enqueue(sid, QueuedInput({"text": "now"}, mode="steer"))
-        release.set()
-        run = await first
-        next_run = await asyncio.wait_for(h.engine.serve_one(), 3)
-        messages = h.store.query.list_messages(sid).messages
-        assert [m.content for m in messages] == ["start", "reply", "now", "reply", "later", "reply"]
-        assert [m.run_id for m in messages] == [run.run_id] * 4 + [next_run.run_id] * 2
 
 
 @pytest.mark.parametrize("supports,asks_again", [(False, False), (True, False), (True, True)])

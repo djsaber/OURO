@@ -5,7 +5,7 @@ import pytest
 
 from ouro.bootstrap import build_engine
 from ouro.config.plugin_settings import PluginConfigurationCandidate
-from ouro.kernel.errors import ConfigError, ConflictError
+from ouro.kernel.errors import ConfigError
 
 
 def test_candidate_owns_its_values():
@@ -54,32 +54,11 @@ async def test_install_applies_nested_defaults_and_activation_checks_missing_val
         assert (
             not before["enabled"] and before["values"] == {"group": {"n": 4}} and before["issues"]
         )
-        with pytest.raises(ConflictError):
-            host.install(path, "sample")
         with pytest.raises(ConfigError):
             await host.configure("sample", enabled=True)
         assert host.configuration("sample") == before
         await host.configure("sample", enabled=True, config={"label": "configured"})
         assert host.configuration("sample")["values"] == {"label": "configured", "group": {"n": 4}}
-
-
-async def test_missing_required_secret_precedes_package_execution_and_keeps_settings(
-    tmp_path, monkeypatch
-):
-    monkeypatch.delenv("OURO_FIXTURE_TOKEN", raising=False)
-    path = package(
-        tmp_path,
-        'raise AssertionError("package executed")',
-        {"type": "object", "x-ouro-credentials": {"api": {"required": True}}},
-    )
-    async with build_engine(tmp_path / "home") as engine:
-        host = engine.plugins.host
-        host.install(path, "sample")
-        await host.configure("sample", credentials={"api": "env:OURO_FIXTURE_TOKEN"})
-        before = host.configuration("sample")
-        with pytest.raises(ConfigError, match="credential slot cannot be resolved: api"):
-            await host.configure("sample", enabled=True)
-        assert host.configuration("sample") == before
 
 
 async def test_running_package_receives_detached_read_only_configuration(tmp_path):

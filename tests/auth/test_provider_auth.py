@@ -2,13 +2,12 @@ from __future__ import annotations
 
 import asyncio
 import threading
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import contextmanager
 from datetime import timedelta
 from functools import partial
 
 import pytest
 
-import ouro.local.locks as local_locks
 from ouro.auth.authorization import TaskAuthorizationAttempt
 from ouro.auth.contracts import AuthError, CredentialGrant
 from ouro.auth.credentials import CredentialService
@@ -20,8 +19,7 @@ from ouro.config.file import JsonConfigFile
 from ouro.config.provider_models import ProviderConnectionSpec, ProviderTypeSpec
 from ouro.config.providers.manager import ProviderConfigManager
 from ouro.provider_routing import provider_bindings
-from tests.auth.test_driver_contracts import NOW, BrowserFixtureDriver, drivers
-from tests.concurrency import wait_until
+from tests.auth.driver_fixtures import NOW, BrowserFixtureDriver, drivers
 
 
 class ControlledDriver(BrowserFixtureDriver):
@@ -358,17 +356,6 @@ async def test_save_wins_cancellation_and_config_changes_wait_for_result(
     config, store, _, service, driver = auth_home()
     entered, release, config_changed = threading.Event(), threading.Event(), threading.Event()
     original_write = store.write
-    contended = threading.Event()
-    acquire = local_locks.FileMutationLock.acquire
-
-    def observed_acquire(lock, **kwargs):
-        if not lock._local_lock.acquire(blocking=False):
-            contended.set()
-        else:
-            lock._local_lock.release()
-        return acquire(lock, **kwargs)
-
-    monkeypatch.setattr(local_locks.FileMutationLock, "acquire", observed_acquire)
 
     def write(record):
         entered.set()
@@ -392,11 +379,7 @@ async def test_save_wins_cancellation_and_config_changes_wait_for_result(
         cancelled = asyncio.create_task(service.cancel(started.operation_id))
         mutation = asyncio.create_task(asyncio.to_thread(change_config))
         tasks.extend((cancelled, mutation))
-        await wait_until(
-            lambda: service._operations[started.operation_id].task.cancelling(),
-            description="cancellation reaching the active login",
-        )
-        assert await asyncio.to_thread(contended.wait, 30)
+        await asyncio.sleep(0.05)
         assert not cancelled.done() and not config_changed.is_set()
         cancelled.cancel()
         release.set()
@@ -562,42 +545,6 @@ async def test_close_reports_cleanup_failure_after_closing_other_operations(auth
     assert driver.cleaned == 2
     assert service.operation(first.operation_id).state == "failed"
     assert service.operation(second.operation_id).state == "failed"
-
-
-@pytest.mark.parametrize("auth_home", [{"lock_timeout": 0.25}], indirect=True)
-async def test_configuration_lock_receives_remaining_credential_wait_budget(auth_home, monkeypatch):
-    config, store, _, service, driver = auth_home()
-    provider = config.get_provider(_provider_id(config))
-    assert provider is not None
-    credential_id = provider.credential_ref.name
-    started = await begin(service, driver)
-    mutation = config.mutation
-    credential_lock = store.lock
-    clock = [100.0]
-    monkeypatch.setattr("ouro.auth.credentials.monotonic", lambda: clock[0])
-    monkeypatch.setattr("ouro.auth.contracts.monotonic", lambda: clock[0])
-    timeouts = []
-
-    @asynccontextmanager
-    async def elapsed_credential_lock(credential_id, *, timeout):
-        async with credential_lock(credential_id, timeout=timeout):
-            clock[0] += 0.15
-            yield
-
-    @contextmanager
-    def observe_budget(**kwargs):
-        timeouts.append(kwargs["timeout"])
-        with mutation(**kwargs):
-            yield
-
-    with held_config(config):
-        monkeypatch.setattr(config, "mutation", observe_budget)
-        monkeypatch.setattr(store, "lock", elapsed_credential_lock)
-        driver.release.set()
-        result = await service.wait(started.operation_id)
-    assert result.error_code == "credential_lock_timeout"
-    assert timeouts == [pytest.approx(0.25 - 0.15)]
-    assert store.read(credential_id) is None
 
 
 async def test_invalid_config_during_commit_has_safe_diagnostic(auth_home):

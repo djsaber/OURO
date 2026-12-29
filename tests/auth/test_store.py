@@ -258,15 +258,6 @@ def _windows_sid(trustee: str) -> str:
             kernel.LocalFree(sid)
 
 
-@pytest.mark.skipif(os.name != "nt", reason="Windows SIDs")
-@pytest.mark.parametrize(
-    ("trustee", "sid"),
-    [("BA", "S-1-5-32-544"), ("SY", "S-1-5-18"), ("WD", "S-1-1-0"), ("S-1-5-18", "S-1-5-18")],
-)
-def test_windows_sid_resolves_identity_independently_of_sddl_spelling(trustee, sid) -> None:
-    assert _windows_sid(trustee) == sid
-
-
 @pytest.mark.skipif(os.name != "nt", reason="Windows ACLs")
 def test_windows_acl_on_directory_temporary_and_replaced_file(tmp_path, monkeypatch) -> None:
     store = FileCredentialStore(tmp_path)

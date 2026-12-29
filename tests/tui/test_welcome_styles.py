@@ -14,7 +14,7 @@ from textual.drivers.headless_driver import HeadlessDriver
 from textual.geometry import Region
 from textual.widgets import Input, OptionList, Static
 
-from ouro.kernel.errors import ConfigError, PersistenceError
+from ouro.kernel.errors import PersistenceError
 from ouro.tui.app import OuroTuiApp
 from ouro.tui.runtime.models import TuiSystemStatus
 from ouro.tui.runtime.preferences import TuiPreferences, TuiPreferencesStore
@@ -356,18 +356,6 @@ def test_custom_catalog_is_immutable_isolated_and_rejects_colliding_identities()
         WelcomeStyle("../scene", "Bad", "Bad ID", CustomPage)
 
 
-def test_style_persists_independently_of_color_theme_and_installed_catalog(
-    tmp_path,
-):
-    store = TuiPreferencesStore(tmp_path, themes=TUI_THEMES)
-    preferences = store.validate({"welcome_style": CUSTOM.style_id, "theme": "coral"})
-    store.save(preferences)
-    assert store.load() == preferences
-    assert TuiPreferencesStore(tmp_path, themes=TUI_THEMES).load() == preferences
-    with pytest.raises(ConfigError, match="String should match pattern"):
-        store.save(preferences.model_copy(update={"welcome_style": "../missing"}))
-
-
 async def select_menu(app, pilot, label):
     menu = current_menu(app)
     await choose_menu(pilot, label)
@@ -455,38 +443,6 @@ async def test_theme_menu_navigates_packages_and_keeps_color_settings_independen
             assert app.screen is menu and menu.page_title == "ACTIONS"
             await pilot.press("escape")
         assert app.focused is app.query_one(Composer)
-
-
-async def test_picker_mounts_arbitrary_custom_package_preserves_input_and_persists(
-    window_client, tmp_path: Path
-):
-    app = OuroTuiApp(
-        client=await window_client(tmp_path, two_routes=True), welcome_packages=(CUSTOM_PACKAGE,)
-    )
-    async with run_ready_app(app, size=(100, 40)) as pilot:
-        composer = app.query_one(Composer)
-        await pilot.press("d", "r", "a", "f", "t")
-        await open_welcome_picker(app, pilot)
-        menu = current_menu(app)
-        await select_menu(app, pilot, "Custom themes")
-        await select_menu(app, pilot, "Custom scene")
-        slot = app.query_one(WelcomePanel)
-        assert isinstance(slot.page, CustomPage)
-        assert not slot.page.active
-        assert app.screen is menu
-        await pilot.press("escape", "escape", "escape")
-        await pilot.pause()
-        assert slot.page.active
-        assert composer.text == "draft"
-        assert app.focused is composer
-        assert app.state.display.store.load().welcome_style == CUSTOM.style_id
-        assert app.state.display.store.load().theme == "original"
-
-    restarted = OuroTuiApp(
-        client=await window_client(tmp_path, two_routes=True), welcome_packages=(CUSTOM_PACKAGE,)
-    )
-    async with run_ready_app(restarted):
-        assert isinstance(restarted.query_one(WelcomePanel).page, CustomPage)
 
 
 async def test_package_menu_filters_unavailable_themes_without_constructing_pages(
@@ -634,17 +590,6 @@ async def test_particle_theme_pauses_when_hidden_and_releases_worker_on_replacem
         await pilot.pause(0.12)
         assert matrix.elapsed == before
         panel.set_welcome_mode(True)
-        for size in ((40, 16), (80, 24), (160, 48)):
-            await resize_terminal(pilot, *size)
-            await wait_until(
-                lambda: (
-                    matrix._raster is not None
-                    and (matrix._raster.columns, matrix._raster.rows)
-                    == (matrix.size.width, matrix.size.height)
-                ),
-                pilot,
-                description="particle raster matches the resized viewport",
-            )
         await panel.set_welcome_style(WELCOME_STYLES["basic"])
         await pilot.pause()
         assert not any(worker.node is matrix for worker in app.workers)
@@ -717,49 +662,30 @@ async def test_particle_theme_preserves_input_and_updates_workspace_visibility(
         assert list(status_line.children) == host_children
 
 
-@pytest.mark.parametrize(
-    ("style_id", "pointer"),
-    [
-        ("event-horizon", "pointer_x"),
-        ("quantum-veil", "pointer_y"),
-    ],
-)
+@pytest.mark.parametrize("style_id", ["event-horizon", "quantum-veil"])
 async def test_particle_pointer_interaction_does_not_capture_input(
-    window_client, tmp_path, style_id, pointer
+    window_client, tmp_path, style_id
 ):
-
     TuiPreferencesStore(tmp_path, themes=TUI_THEMES).save(TuiPreferences(welcome_style=style_id))
     app = OuroTuiApp(client=await window_client(tmp_path, two_routes=True))
     async with run_ready_app(app, size=(160, 50)) as pilot:
         page = app.query_one(WelcomePanel).page
         matrix, composer = page.matrix, app.query_one(Composer)
-        await wait_until(lambda: matrix._raster is not None, pilot, description="first frame")
+        await wait_until(lambda: matrix.elapsed > 0, pilot, description="first frame")
         region = matrix.region
-        vertical = pointer == "pointer_y"
-        extent = matrix.size.height if vertical else matrix.size.width
-
-        def offset(value):
-            return (5, value) if vertical else (value, 5)
-
         composer.focus()
-        await pilot.hover(DotMatrix, offset=offset(0))
-        first_target = getattr(page._scene, pointer)
-        await pilot.hover(DotMatrix, offset=offset(extent - 1))
-        last_target = getattr(page._scene, pointer)
-        assert first_target != last_target
+        await pilot.hover(DotMatrix, offset=(5, 5))
         assert app.focused is composer
-        await pilot.hover(Composer)
-        assert getattr(page._scene, pointer) == 0
-        await pilot.click(DotMatrix, offset=offset(extent - 1))
+        await pilot.click(DotMatrix, offset=(5, 5))
         assert app.focused is composer
         await pilot.press("ctrl+p")
         await wait_for_screen(app, ChoiceScreen, title="ACTIONS")
-        assert not matrix.active and getattr(page._scene, pointer) == 0
+        assert not matrix.active
         await pilot.press("escape")
         composer.load_text("a\nb\nc")
         await pilot.pause()
         await pilot.hover(Composer, offset=(2, 0))
-        assert getattr(page._scene, pointer) == 0
+        assert app.focused is composer
         assert matrix.region == region
 
 

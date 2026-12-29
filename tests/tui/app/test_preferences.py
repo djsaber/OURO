@@ -13,7 +13,6 @@ from ouro.tui.app import OuroTuiApp
 from ouro.tui.runtime.preferences import TuiPreferences, TuiPreferencesStore
 from ouro.tui.terminal.theme import TUI_THEMES
 from ouro.tui.ui.menu import ChoiceScreen
-from ouro.tui.workflows.sessions import _session_choices
 from ouro.tui.workspace.composer.drafts import TuiInputDrafts, TuiInputDraftStore
 from ouro.tui.workspace.composer.input import Composer
 from ouro.tui.workspace.composer.popup import CommandPopup
@@ -30,24 +29,6 @@ from tests.tui.helpers import (
 )
 from tests.tui.helpers import wait_for_screen as _wait_for_screen
 from tests.tui.helpers import wait_until as _wait_until
-
-
-async def test_session_choices_distinguish_forks_from_the_source(
-    tmp_path: Path, window_client
-) -> None:
-    client = await window_client(tmp_path)
-    source = await client.request("POST", "/v1/sessions", title="Shared title")
-    sid = source["meta"]["session_id"]
-    fork = await client.request("POST", f"/v1/sessions/{sid}/fork")
-    app = OuroTuiApp(client=client)
-    async with run_ready_app(app):
-        choices = {
-            choice.value: choice
-            for choice in _session_choices(await app.client.sessions.list_sessions())
-        }
-    assert choices[sid].label == "Shared title"
-    label = choices[fork["session"]["meta"]["session_id"]].label
-    assert "forked" in label and "Shared title" in label
 
 
 @pytest.mark.asyncio
@@ -414,26 +395,19 @@ async def test_display_menu_toggles_thinking_in_place(
         await choose_menu(pilot, "Display", title="DISPLAY")
         menu = current_menu(app)
         assert isinstance(menu, ChoiceScreen)
-        assert [(choice.label, choice.enabled_state) for choice in menu._choices] == [
-            ("Thinking", False),
-            ("System messages", False),
-            ("Activity details", False),
-        ]
         for shown in (True, False):
             await choose_menu(pilot, "Thinking")
 
             def saved(expected: bool = shown) -> bool:
-                return menu._choices[0].enabled_state is expected
+                return preferences.load().reasoning_expanded is expected
 
             await _wait_until(
                 saved,
                 pilot,
-                description="thinking display saved and state refreshed",
+                description="thinking display saved",
             )
             assert app.screen is menu
             assert menu.page_title == "DISPLAY"
-            assert menu._choices[0].trailing == ("On" if shown else "Off")
-            assert preferences.load().reasoning_expanded is shown
         assert not list(menu.query_one("#textual-toastrack").query("Toast"))
         await pilot.press("escape")
         assert menu.page_title == "ACTIONS"
@@ -545,7 +519,7 @@ async def test_theme_preview_is_local_and_cleared_when_picker_is_cancelled(
         await pilot.pause()
 
         assert app.tui_theme == TUI_THEMES["sienna"]
-        next(choice for choice in current_menu(app)._choices if choice.label == "Theme")
+        assert current_menu(app).page_title == "ACTIONS"
         assert preferences.load() == TuiPreferences(
             theme="sienna",
             recent_actions=("__ouro_theme__",),

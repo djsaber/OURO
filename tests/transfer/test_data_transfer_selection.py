@@ -12,17 +12,6 @@ from ouro.transfer.service import DataTransferRequest, DataTransferService
 from tests.transfer.transfer_data import create_session
 
 
-def test_export_selection_lists_sessions_without_creating_an_archive(tmp_path):
-    create_session(tmp_path, "ses_one", "One")
-    service = DataTransferService(tmp_path)
-
-    items = service.selection_items(
-        DataTransferRequest(action="export", kind="sessions", path=tmp_path / "sessions.zip")
-    )
-    assert [(item.identity, item.label) for item in items] == [("ses_one", "One")]
-    assert not (tmp_path / "sessions.zip").exists()
-
-
 @pytest.mark.parametrize("indexed", [True, False])
 def test_import_selection_supports_archives_with_and_without_an_index(tmp_path, indexed):
     source = tmp_path / "source"

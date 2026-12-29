@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from ouro.kernel.authorization import AuthorizedCall, CallAuthorization, resolve_base_directory
+from ouro.kernel.authorization import AuthorizedCall, CallAuthorization
 from ouro.kernel.delegation import DelegatedAuthority, SpawnPolicy
 from ouro.kernel.permissions import (
     AuthorizationGrant,
@@ -191,7 +191,6 @@ def test_user_edited_approval_remains_valid_without_transform_rewrite() -> None:
     assert authorized.call.arguments == {"value": 1}
     assert authorized.call.interaction is not None
     assert authorized.call.interaction["granted"] == "user"
-    assert "approved" not in authorized.call.interaction
 
 
 def test_workspace_change_before_resume_or_dispatch_fails_closed() -> None:
@@ -283,7 +282,6 @@ def test_missing_target_evidence_cannot_reuse_stored_grant_or_approval() -> None
     assert isinstance(rejected, ToolCallRecord)
     assert rejected.status == "failed"
     assert rejected.host["error_code"] == "binding_changed"
-    assert resolve_base_directory(None)
 
 
 def test_transform_hook_isolates_arguments_and_rejects_unhashable_permission() -> None:
@@ -307,7 +305,7 @@ def test_transform_hook_isolates_arguments_and_rejects_unhashable_permission() -
     assert bad_json.host["error_code"] == "invalid_hook_decision"
 
 
-def test_guard_hook_rejects_argument_edits_and_legacy_or_unknown_permissions() -> None:
+def test_guard_hook_rejects_argument_edits_and_invalid_permissions() -> None:
     definition = ToolDefinition("Save", "Save settings", effect="state_changing")
     call = ToolCallRecord("batch", "call", 0, "Save", {"value": 1})
 
@@ -317,7 +315,7 @@ def test_guard_hook_rejects_argument_edits_and_legacy_or_unknown_permissions() -
     assert rejected is not None
     assert rejected.host["error_code"] == "invalid_hook_decision"
 
-    for bad_perm in ("approval", "auto", "allow", "review", 123):
+    for bad_perm in ("allow", "review", "unknown", 123):
         auth = CallAuthorization.begin(call, definition, None, workspace="/ws")
         assert isinstance(auth, CallAuthorization)
         rejected = auth.apply_guard_hook({"permission": bad_perm})

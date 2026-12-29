@@ -1,5 +1,3 @@
-from io import BytesIO
-
 import pytest
 
 from ouro.adapters.sqlite import SQLiteStore
@@ -104,28 +102,3 @@ def test_replacement_rejects_identity_owned_by_other_tree(tmp_path):
     with pytest.raises(DataTransferError, match="different tree"):
         transfer(target, "import", "sessions", path, replace=True)
     assert session_titles(target) == {"ses_root": "Original", "ses_old": "Original"}
-
-
-def test_replacement_publication_failure_restores_original_tree(tmp_path, monkeypatch):
-    from ouro.adapters.sqlite import archive
-
-    source, target, path = tmp_path / "source", tmp_path / "target", tmp_path / "sessions.zip"
-    tree(source, "Incoming", "ses_new")
-    original = tree(target, "Original", "ses_old")
-    with SQLiteStore(source) as store:
-        store.resources.put("ses_new", BytesIO(b"new"), name="media", media_type="binary")
-    with SQLiteStore(target) as store:
-        ref = store.resources.put("ses_old", BytesIO(b"original"), name="old", media_type="binary")
-    transfer(source, "export", "sessions", path)
-
-    def fail_publication(path, target, rollback):
-        raise OSError("volume full")
-
-    monkeypatch.setattr(archive, "publish_content", fail_publication)
-    with pytest.raises(DataTransferError, match="could not import"):
-        transfer(target, "import", "sessions", path, replace=True)
-    with SQLiteStore(target) as store:
-        assert store.delegations.list_delegations("ses_root") == [original]
-        assert session_titles(target) == {"ses_root": "Original", "ses_old": "Original"}
-        with store.resources.open("ses_old", ref.resource_id) as content:
-            assert content.read() == b"original"

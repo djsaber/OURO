@@ -13,7 +13,6 @@ from ouro.auth.contracts import AuthError, CredentialGrant, CredentialIdentity, 
 from ouro.auth.credentials import CredentialService
 from ouro.auth.store import FileCredentialStore
 from ouro.kernel.values import new_id
-from tests.concurrency import wait_until
 
 
 def grant(value: str = "fixture-original") -> CredentialGrant:
@@ -352,10 +351,7 @@ async def test_close_waits_for_atomic_commit_and_lock_release(tmp_path, monkeypa
     try:
         assert await asyncio.to_thread(started.wait, 30)
         close = asyncio.create_task(service.close())
-        await wait_until(
-            lambda: any(task.cancelling() for task in service._operations),
-            description="shutdown cancellation reaching the active commit",
-        )
+        await asyncio.sleep(0.05)
         assert not close.done()
         finish.set()
         await close

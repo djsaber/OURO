@@ -163,7 +163,8 @@ def test_configuration_rows_hide_absent_values_and_keep_explicit_empty_values(
     assert choices[field_ids["nullable"]].trailing == "null"
     assert choices[field_ids["toggle"]].enabled_state is False
     assert choices[field_ids["mapping"]].trailing == "{}"
-    assert choices["credential:key"].trailing == DEFAULT_TUI_THEME.mask_character * 5 + " [ENV]"
+    assert "EXAMPLE_API_KEY" not in choices["credential:key"].trailing
+    assert choices["credential:key"].trailing.endswith("[ENV]")
     for name in ("name", "nullable", "mapping", "count"):
         assert choices[field_ids[name]].trailing_badge == ""
     assert choices["credential:key"].trailing_badge == ""
@@ -278,7 +279,7 @@ async def test_plugin_credentials_are_masked_without_changing_saved_values(
         options.highlighted = options.get_option_index(name_id)
         await pilot.press("enter")
         await pilot.press(*"Visible")
-        assert options.get_option(name_id).prompt.plain == "Visible "
+        assert screen.editor.text == "Visible"
         await pilot.press("enter")
         await screen._select_choice("save")
         await pilot.pause()

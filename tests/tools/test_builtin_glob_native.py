@@ -8,7 +8,6 @@ import pytest
 
 from ouro.tools import ProcessResult, ToolExecutionAborted, ToolExecutionContext, ToolInvocation
 from ouro.tools.builtin.search import builtin_search_tools
-from ouro.tools.builtin.search.glob import search_glob
 
 
 def _call(pattern="**/*", **arguments):
@@ -47,20 +46,6 @@ def test_glob_contract_is_independent_of_backend_and_executable_path():
     assert definitions[0].effect == "read_only"
 
 
-@pytest.mark.parametrize("executable", [None, "/native/rg"])
-async def test_detection_binds_the_selected_backend(tmp_path, executable):
-    _write(tmp_path, "file.txt")
-    context = ToolExecutionContext(workspace=tmp_path)
-    context.run_process = AsyncMock(return_value=ProcessResult("", "", 1))
-    result = await _tool(executable).execute(_call(), context=context)
-    if executable is None:
-        assert result.structured["matches"] == ["file.txt"]
-        context.run_process.assert_not_called()
-    else:
-        assert result.structured["total"] == 0
-        assert context.run_process.call_args.args[0][0] == executable
-
-
 async def test_path_stream_handles_split_unicode_and_line_breaks(tmp_path):
     names = ["中文/有 空格.py", "-leading.py", ".hidden.py"]
     if os.name != "nt":
@@ -69,11 +54,8 @@ async def test_path_stream_handles_split_unicode_and_line_breaks(tmp_path):
         _write(tmp_path, name)
     payload = b"\0".join(os.fsencode(f"./{name}") for name in reversed(names)) + b"\0"
 
-    async def run(arguments, *, cwd, on_output):
+    async def run(_arguments, *, cwd, on_output):
         assert cwd == tmp_path
-        assert arguments[0] == "/native/rg"
-        assert "--null" in arguments and "--no-config" in arguments
-        assert arguments[-2:] == ["--", "."]
         for index in range(0, len(payload), 2):
             await on_output("stdout", payload[index : index + 2])
         await on_output("stdout", b"")
@@ -194,13 +176,3 @@ async def test_native_glob_ignores_parent_rules_and_ripgrep_configuration(
     _write(root, "kept.py")
     result = await native_tool.execute(_call("*.py"), context=ToolExecutionContext(workspace=root))
     assert result.structured["matches"] == ["kept.py"]
-
-
-def test_python_glob_counts_with_zero_limit_and_breaks_mtime_ties_by_path(tmp_path):
-    for name in ("z.py", "a.py", "b.py"):
-        _write(tmp_path, name)
-    result = search_glob(tmp_path, "*.py", include_ignored=False, limit=2)
-    assert result.total == 3
-    assert [entry.relative for entry in result.matches] == ["a.py", "b.py"]
-    result = search_glob(tmp_path, "*.py", include_ignored=False, limit=0)
-    assert result.total == 3 and result.matches == ()

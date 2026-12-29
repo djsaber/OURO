@@ -19,8 +19,8 @@ from ouro.tui.workflows.provider_auth import (
     ProviderLoginScreen,
 )
 from ouro.tui.workflows.provider_forms import ProviderConfigurationScreen, profile_for_provider
+from tests.auth.driver_fixtures import NOW, BrowserFixtureDriver, DeviceFixtureDriver
 from tests.auth.managed_runtime import managed_runtime as managed_runtime
-from tests.auth.test_driver_contracts import NOW, BrowserFixtureDriver, DeviceFixtureDriver
 from tests.auth.test_provider_auth import auth_home as auth_home
 from tests.tui.helpers import choose_menu, run_ready_app, wait_for_menu_action, wait_for_screen
 

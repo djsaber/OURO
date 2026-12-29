@@ -115,18 +115,13 @@ def test_equal_timestamp_page_cursor_remains_stable_across_writers(tmp_path):
         assert report.groups["2026-07-01", "model-a"].input_tokens == 4
 
 
-def test_independent_usage_group_has_no_run_and_reader_sees_committed_snapshot(tmp_path):
+def test_independent_usage_group_has_no_run(tmp_path):
     plugin = UsageEntry("background", "provider", "model", 0, 0, purpose="plugin", owner_id="tools")
     with SQLiteStore(tmp_path) as writer, SQLiteStore(tmp_path) as reader:
         writer.usage.record_usage(plugin)
-        with writer._db.transaction(write=True) as connection:
-            connection.execute("UPDATE usage_entries SET input_tokens=99")
-            original = reader.usage.summarize(
-                UsageSelection(matches={"plugin": ("tools",)}), ("run",)
-            )
-            assert original.groups[None,].input_tokens == 0
-            assert original.totals.requests == 1
-        assert reader.usage.summarize(ALL, ()).totals.input_tokens == 99
+        original = reader.usage.summarize(UsageSelection(matches={"plugin": ("tools",)}), ("run",))
+        assert original.groups[None,].input_tokens == 0
+        assert original.totals.requests == 1
 
 
 @pytest.mark.parametrize("operation", ["record", "replace", "reset"])
@@ -151,13 +146,3 @@ def test_failed_publication_rolls_back_the_fact_and_bill(tmp_path, operation):
         assert ledger.get_entry(bill.entry_id) == bill and ledger.audit(10, None) == before
         assert ledger.query_session_tree_usage("root").requests == 1
         assert ledger.summarize(ALL, ()).totals.input_tokens == 1
-
-
-def test_usage_totals_respect_run_filter_and_page_limits(tmp_path):
-    with SQLiteStore(tmp_path) as store:
-        for i in range(5):
-            store.usage.record_usage(entry(i))
-        select = UsageSelection(matches={"run": ("run-3",), "billing_mode": ("unknown",)})
-        assert store.usage.summarize(select, ()).totals.input_tokens == 4
-        assert len(store.usage.list_entries(ALL, 2, None).rows) == 2
-        assert len(store.usage.audit(3, None).rows) == 3

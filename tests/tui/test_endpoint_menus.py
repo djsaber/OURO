@@ -147,10 +147,10 @@ async def test_endpoint_menu_remains_available_without_a_resolvable_selection(
 
     async with run_ready_app(app) as pilot:
 
-        def unavailable(*_args):
+        async def unavailable(*_args):
             raise ConfigError("default model is unavailable")
 
-        monkeypatch.setattr(app.client.config._models, "current_model", unavailable)
+        monkeypatch.setattr(app.client.config, "default_model", unavailable)
         await pilot.press("ctrl+p")
         await wait_for_screen(app, ChoiceScreen, title="ACTIONS")
         await choose_menu(pilot, "Manage endpoints", title="ENDPOINTS")
@@ -160,4 +160,3 @@ async def test_endpoint_menu_remains_available_without_a_resolvable_selection(
         assert menu._choices[0].marker == ""
         assert menu._choices[0].trailing == ""
         assert menu._choices[0].trailing_badge == ""
-        assert endpoint_id not in menu._choices[0].trailing

@@ -5,7 +5,7 @@ import pytest
 from textual.widgets import OptionList
 
 from ouro.bootstrap import build_configuration
-from ouro.config import EndpointReasoningConfig, reasoning_effort_preset, reasoning_summary_preset
+from ouro.config import reasoning_effort_preset, reasoning_summary_preset
 from ouro.kernel.errors import ConfigError
 from ouro.tui.app import OuroTuiApp
 from ouro.tui.ui.editors import EditableChoiceScreen
@@ -168,11 +168,6 @@ async def test_endpoint_reasoning_presets_sync_settings_and_can_be_saved(
         app.push_screen(screen)
         await pilot.pause()
         await screen._save_field("endpoint-model-id", "custom-model")
-        choices = {choice.value: choice for choice in screen._choices}
-        assert choices["endpoint-reasoning-effort"].label == "Thinking effort"
-        assert choices["endpoint-reasoning-summary"].label == "Thinking summary"
-        assert choices["endpoint-reasoning-config"].label == "Thinking settings (JSON)"
-        assert not choices["endpoint-reasoning-summary"].disabled
         await select_choice(app, pilot, "endpoint-reasoning-summary", title="SUMMARY")
         options = app.screen.query_one("#choice-list", OptionList)
         assert not options.get_option(f"preset:{summary_preset}").disabled
@@ -192,11 +187,8 @@ async def test_endpoint_reasoning_presets_sync_settings_and_can_be_saved(
         await select_choice(app, pilot, preset)
         await wait_for_menu_action(pilot, screen)
         assert app.screen is screen
-        assert screen._reasoning_effort_preset_name() == preset
         assert screen.draft().reasoning.capability.supported_summaries == summaries
         await select_choice(app, pilot, "endpoint-reasoning-summary", title="SUMMARY")
-        assert all(choice.group == "PRESETS" for choice in app.screen._choices)
-        assert all(choice.value.startswith("preset:") for choice in app.screen._choices)
         await select_choice(app, pilot, f"preset:{summary_preset}")
         await wait_for_menu_action(pilot, screen)
         assert screen.draft().reasoning.capability.default.summary == summaries[0]
@@ -205,9 +197,7 @@ async def test_endpoint_reasoning_presets_sync_settings_and_can_be_saved(
         expected.capability.supported_summaries = summaries
         expected.capability.default.summary = summaries[0]
         expected.profile.summary = reasoning_summary_preset(summary_preset).profile.summary
-        settings = next(c for c in screen._choices if c.value == "endpoint-reasoning-config")
-        assert settings.trailing == settings.edit_value
-        assert EndpointReasoningConfig.model_validate_json(settings.edit_value) == expected
+        assert screen.draft().reasoning == expected
         await select_choice(app, pilot, "endpoint-reasoning-config")
         assert json.loads(screen.editor.text) == expected.model_dump(mode="json", exclude_none=True)
         await pilot.press("escape")
@@ -221,7 +211,6 @@ async def test_endpoint_reasoning_presets_sync_settings_and_can_be_saved(
         assert cleared.capability.default.effort == expected.capability.default.effort
         assert cleared.profile.effort == expected.profile.effort
         assert cleared.profile.summary == {}
-        assert screen._reasoning_summary_label() == "None"
 
         expected.capability.default.effort = (
             "medium" if expected.capability.default.effort == "high" else "high"
@@ -231,8 +220,6 @@ async def test_endpoint_reasoning_presets_sync_settings_and_can_be_saved(
             await screen._save_field("endpoint-reasoning-config", expected.model_dump_json()),
             preferred_value="endpoint-reasoning-config",
         )
-        assert screen._reasoning_effort_preset_name() is None
-        assert screen._reasoning_summary_label() == ", ".join(value.title() for value in summaries)
         await select_choice(app, pilot, "endpoint-reasoning-summary", title="SUMMARY")
         await select_choice(app, pilot, f"preset:{summary_preset}")
         await wait_for_menu_action(pilot, screen)
@@ -240,7 +227,6 @@ async def test_endpoint_reasoning_presets_sync_settings_and_can_be_saved(
         saved = await app.client.config.add_endpoint(provider_id, screen.draft())
         assert saved.reasoning == expected
         editor = EndpointConfigurationScreen(facade.models.provider(provider_id), saved)
-        assert editor._reasoning_summary_label() == screen._reasoning_summary_label()
         assert editor.draft().reasoning is None
 
 
@@ -369,11 +355,3 @@ def test_static_preset_credentials_remain_unbound_until_explicitly_configured(tm
     assert provider.credential.reference == "none"
     reopened = ProviderConfigurationScreen(profile, provider)
     assert reopened.draft().api_key_env is None
-
-
-@pytest.mark.parametrize("profile", CUSTOM_PROVIDER_PROFILES)
-def test_custom_connection_profile_selects_its_protocol_and_default_path(profile):
-    screen = ProviderConfigurationScreen(replace(profile, base_url="https://gateway.test"))
-    assert all(choice.value != "provider-protocol" for choice in screen._choices)
-    assert screen.draft().protocol == profile.protocol
-    assert screen.draft().api_path == profile.api_path

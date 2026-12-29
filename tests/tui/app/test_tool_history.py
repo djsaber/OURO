@@ -1,18 +1,15 @@
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import cast
 
 import pytest
 
-from ouro.kernel.message import MessageRecord, MessageRole
+from ouro.kernel.message import MessageRecord
 from ouro.tui.app import OuroTuiApp
 from ouro.tui.runtime.models import RuntimeToolCallActivity
 from ouro.tui.workspace.conversation.history import ConversationHistory
-from ouro.tui.workspace.conversation.transcript import (
-    _tool_activities_from_messages,
-    project_transcript_entries,
-)
+from ouro.tui.workspace.conversation.tools import ToolActivityRow
+from ouro.tui.workspace.conversation.transcript import project_transcript_entries
 from ouro.tui.workspace.conversation.view import ConversationView
 from tests.tui.helpers import run_ready_app, screen_text, wait_for_history_render
 
@@ -185,9 +182,9 @@ async def test_history_load_keeps_the_active_tool_batch_in_live_rows(
 
         history = conversation.query_one(ConversationHistory)
         assert not [entry for entry in history.entries if entry.tool is not None]
-        row = conversation._tools[tool_call_id]
+        row = conversation.query_one(ToolActivityRow)
+        assert row.tool_call_id == tool_call_id
         assert row.is_attached is True
-        assert row._timer is not None
 
 
 def test_history_does_not_infer_tool_execution_timing_from_message_boundaries() -> None:
@@ -216,7 +213,11 @@ def test_history_does_not_infer_tool_execution_timing_from_message_boundaries() 
         ],
     )
 
-    activity = _tool_activities_from_messages((request, result))[(None, None, call_id)]
+    [activity] = [
+        entry.tool
+        for entry in project_transcript_entries((request, result))
+        if entry.tool is not None
+    ]
 
     assert activity.started_at is None
     assert activity.ended_at is None
@@ -285,44 +286,6 @@ def test_history_keeps_reused_provider_call_ids_in_their_native_scope(
         mutable_tool_call_keys=frozenset({(second_run, second_batch, "reused")}),
     )
     assert [entry.tool for entry in selected if entry.tool is not None] == [tools[0]]
-
-
-@pytest.mark.asyncio
-async def test_history_load_projects_harness_visibility_from_message_record(
-    window_client,
-    tmp_path: Path,
-) -> None:
-    app = OuroTuiApp(client=await window_client(tmp_path))
-    messages = tuple(
-        MessageRecord(
-            message_id=f"entry-{i}",
-            created_at=datetime.now(UTC),
-            role=cast(MessageRole, role),
-            content=text,
-            seq=i,
-            meta={"semantic_tag": tag},
-        )
-        for i, (role, text, tag) in enumerate(
-            (
-                ("harness", "internal goal instruction", "goal-create"),
-                ("user", "Ship the visible objective", None),
-                ("harness", "internal assistant harness", None),
-                ("assistant", "Visible answer", None),
-            ),
-            1,
-        )
-    )
-
-    async with run_ready_app(app, size=(100, 32)) as pilot:
-        await pilot.pause()
-        conversation = app.query_one(ConversationView)
-        await conversation.load_transcript(project_transcript_entries(messages))
-
-        entries = conversation.query_one(ConversationHistory).entries
-        assert [(entry.kind, entry.text) for entry in entries] == [
-            ("user", "Ship the visible objective"),
-            ("assistant", "Visible answer"),
-        ]
 
 
 @pytest.mark.asyncio

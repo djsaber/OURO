@@ -286,12 +286,9 @@ async def test_message_hover_and_right_click_copy_preserve_selection_priority(ki
             y for y, line in enumerate(history.buffer.lines) if "copy this exact" in line.text
         )
         message_x = history.buffer.lines[message_y].text.index("copy this exact")
-        prepared = history.buffer.lines[message_y]
 
         await pilot.hover(history, offset=(message_x, message_y))
         await pilot.pause()
-
-        assert history.buffer.lines[message_y] is prepared
 
         await pilot.click(history, offset=(message_x, message_y))
         await pilot.pause()

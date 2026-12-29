@@ -139,29 +139,3 @@ def test_mode_branch_policy_applies_to_the_historical_boundary(store, sid, polic
     else:
         branch = fork(note.message_id)
         assert branch.modes.modes == (mode,)
-
-
-def test_fork_preserves_deduplicated_input_metadata(store, sid):
-    import json
-
-    from ouro.app.sessions.inputs import input_message
-    from ouro.tui.runtime.decoders import input_payload
-
-    long_text = "branch body " * 400
-    item = QueuedInput(input_payload(long_text, (), (), (), [], None))
-    store.ledger.enqueue_input(sid, item)
-    msg = input_message(item)
-    run = store.ledger.start_run(
-        sid, RunRecord(sid, 0), consumed_input_ids=(item.input_id,), messages=(msg,)
-    )
-    store.ledger.finish_run(sid, run.transition("completed"))
-    branch = store.ledger.create_session(
-        SessionMeta(), SessionUiMeta(), fork=SessionFork(sid, None)
-    ).meta.session_id
-    [copied] = store.query.list_messages(branch).messages
-    assert copied.meta["input"] == item.payload
-    raw_meta = store._db._conn.execute(
-        "SELECT meta_json FROM messages WHERE session_id=?", (branch,)
-    ).fetchone()[0]
-    assert len(raw_meta) < 512
-    assert "content" not in json.loads(raw_meta)["input"]

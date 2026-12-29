@@ -34,7 +34,6 @@ async def test_pending_inline_save_preserves_new_edits_and_respects_close(action
         await pilot.press("enter", *"saved", "enter")
         await asyncio.wait_for(entered.wait(), timeout=2)
         try:
-            assert form.progress.timer is None
             await pilot.press(*" later" if action == "type" else ("escape",))
             if action == "close":
                 await pilot.press("escape")
@@ -107,12 +106,9 @@ async def test_empty_single_line_editor_bounds_placeholder_through_typing_and_re
             await pilot.pause()
             prompt = options.get_option("json").prompt
             assert isinstance(prompt, Text)
-            assert prompt.cell_len <= form._editor_width()
+            width = options.scrollable_content_region.width
             assert (
-                options._get_visual(options.get_option("json")).get_height(
-                    options.styles, form._editor_width()
-                )
-                == 1
+                len(app.console.render_lines(prompt, app.console.options.update_width(width))) == 1
             )
 
         await assert_single_line()
@@ -121,7 +117,10 @@ async def test_empty_single_line_editor_bounds_placeholder_through_typing_and_re
         await pilot.press("ctrl+u")
         await resize_terminal(pilot, 30, 18)
         await wait_until(
-            lambda: options.get_option("json").prompt.cell_len <= form._editor_width(),
+            lambda: (
+                options.get_option("json").prompt.cell_len
+                <= options.scrollable_content_region.width
+            ),
             pilot,
             description="placeholder fits the resized editor",
         )

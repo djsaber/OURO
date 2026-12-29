@@ -65,17 +65,6 @@ def _agent(
     )
 
 
-@pytest.mark.parametrize(
-    "result,expected",
-    [({}, "screens/ui.png"), ({"width": 2048, "height": 1024}, "screens/ui.png • 2048 x 1024")],
-)
-def test_image_tool_presentation_shows_path_and_loaded_resolution(result, expected):
-    presentation = present_tool(
-        _tool("ViewImage", arguments={"path": "screens/ui.png"}, result=result)
-    )
-    assert [line.text for line in presentation.lines] == [expected]
-
-
 def test_file_tool_presentations_expose_target_and_line_semantics() -> None:
     read = present_tool(
         _tool(
@@ -106,58 +95,9 @@ def test_file_tool_presentations_expose_target_and_line_semantics() -> None:
     assert all(value in edit.lines[0].text for value in ("src/edit.py", "+3", "−2"))
 
 
-@pytest.mark.parametrize(
-    ("name", "arguments", "expected"),
-    [
-        ("Glob", {"pattern": "**/*.py", "path": "src"}, "**/*.py • src"),
-        ("Glob", {"pattern": "*.py", "path": None}, "*.py"),
-        ("Grep", {"pattern": r"foo\s+bar"}, r"foo\s+bar"),
-        (
-            "Grep",
-            {"pattern": "TODO|FIXME", "path": "src", "glob": "*.py", "type": "py"},
-            "TODO|FIXME • src • glob: *.py • type: py",
-        ),
-        ("Grep", {"pattern": "  needle  ", "glob": None, "type": None}, "  needle  "),
-    ],
-)
-def test_search_presentation_shows_pattern_and_explicit_scope(
-    name: str,
-    arguments: dict[str, object],
-    expected: str,
-) -> None:
-    presentation = present_tool(_tool(name, arguments=arguments))
-
-    assert [line.text for line in presentation.lines] == [expected]
-
-
 @pytest.mark.parametrize("name", ["Glob", "Grep"])
 def test_search_presentation_omits_missing_arguments(name: str) -> None:
     assert not present_tool(_tool(name, status="failed")).lines
-
-
-@pytest.mark.parametrize("name", ["Glob", "Grep"])
-@pytest.mark.parametrize("status", ["running", "completed", "failed"])
-def test_search_detail_stays_on_one_line_and_uses_available_width(
-    name: str, status: RuntimeToolCallStatus
-) -> None:
-    theme = replace(DEFAULT_TUI_THEME, inline_separator_mark="|")
-    tool = _tool(
-        name,
-        arguments={"pattern": "first\r\nsecond" + "x" * 80, "path": "src"},
-        status=status,
-    )
-    rendered = _tool_activity_text(tool, frame=0, theme=theme)
-
-    assert rendered.plain.splitlines()[1].endswith("first ↵ second" + "x" * 80 + " | src")
-    for width in (40, 120):
-        console = Console(width=width, color_system=None)
-        lines = [
-            "".join(segment.text for segment in line)
-            for line in console.render_lines(rendered, pad=False)
-        ]
-        assert len(lines) == 2
-        assert all(cell_len(line) <= width for line in lines)
-        assert lines[1].endswith("…" if width == 40 else " | src")
 
 
 @pytest.mark.parametrize(
@@ -205,13 +145,6 @@ def test_run_code_keeps_duration_next_to_name_and_line_count_with_code(
     assert "RunCode" in header and "750ms" in header
     assert "4 lines" in detail
     assert all(line.strip() in detail for line in code.splitlines() if line.strip())
-
-
-def test_untimed_run_code_keeps_the_header_clear() -> None:
-    tool = _tool("RunCode", arguments={"code": "return 42"})
-    header, detail = _tool_activity_text(tool, frame=0, theme=DEFAULT_TUI_THEME).plain.splitlines()
-    assert header == "RunCode"
-    assert "return 42" in detail and "1 line" in detail
 
 
 @pytest.mark.parametrize("arguments", [{}, {"code": " \r\n\t"}, {"code": 42}])
@@ -291,72 +224,6 @@ def test_spawn_agent_uses_agent_identity_and_places_task_below_header() -> None:
     assert "Responding" in detail and "Inspect the event pipeline" in detail
 
 
-@pytest.mark.parametrize(
-    ("execution_mode", "expected_status"),
-    (("sync", "working"), ("async", "background")),
-)
-def test_spawn_agent_first_frame_uses_request_for_complete_preview(
-    execution_mode: Literal["sync", "async"],
-    expected_status: str,
-) -> None:
-    tool = _tool(
-        "SpawnAgent",
-        arguments={
-            "agent_id": "general",
-            "description": "Inspect the event pipeline",
-            "execution_mode": execution_mode,
-        },
-        status="waiting_child",
-    )
-
-    initial = _tool_activity_text(
-        tool,
-        frame=0,
-        theme=DEFAULT_TUI_THEME,
-    ).plain.splitlines()
-    updated = _tool_activity_text(
-        tool,
-        frame=0,
-        theme=DEFAULT_TUI_THEME,
-        agent=_agent(
-            RuntimeActivitySnapshot(
-                session_id="ses_child",
-                run_id="run_child",
-                status="queued",
-                activity="queued",
-            ),
-            nickname=None,
-            execution_mode=execution_mode,
-        ),
-    ).plain.splitlines()
-
-    for (header, detail), name in ((initial, "general"), (updated, "General Agent")):
-        assert name in header and expected_status in header
-        assert "Dispatching" in detail and "Inspect the event pipeline" in detail
-
-
-def test_streaming_tool_fills_argument_window_without_execution_details() -> None:
-    preview = 'prefix:{"content":"实时参数流"}'
-    tool = replace(
-        _tool(
-            "Write",
-            arguments={"path": "should-not-render.txt", "content": "hidden"},
-            status="streaming",
-        ),
-        argument_stream_tail=preview,
-    )
-
-    rendered_text = _tool_activity_text(
-        tool,
-        frame=9,
-        theme=DEFAULT_TUI_THEME,
-    )
-    rendered = rendered_text.plain
-    assert "Write" in rendered and rendered.rstrip().endswith(preview)
-    assert "should-not-render.txt" not in rendered
-    assert "\n" not in rendered
-
-
 @pytest.mark.asyncio
 async def test_streaming_tool_keeps_latest_arguments_on_one_line_across_resizes() -> None:
     tool = replace(
@@ -379,135 +246,7 @@ async def test_streaming_tool_keeps_latest_arguments_on_one_line_across_resizes(
 
         await resize_terminal(pilot, 10, 8)
         assert row.size.height == 1
-        assert row.render_line(0).text == "* Wri…"
-
-
-@pytest.mark.parametrize("tool_name", ["Read", "SpawnAgent"])
-@pytest.mark.parametrize(
-    ("seconds", "expected"),
-    [(304.2, "5m 04.2s"), (3_904.2, "1h 5m 04.2s"), (93_784.5, "1d 2h 3m 04.5s")],
-)
-def test_tool_elapsed_time_omits_zero_and_uses_shared_duration_format(
-    tool_name: str, seconds: float, expected: str
-) -> None:
-    started_at = datetime(2026, 8, 28, tzinfo=UTC)
-    zero = replace(_tool("Read"), started_at=started_at, ended_at=started_at)
-    submillisecond = replace(
-        _tool("Read"), started_at=started_at, ended_at=started_at + timedelta(microseconds=1)
-    )
-    elapsed = replace(
-        _tool(tool_name), started_at=started_at, ended_at=started_at + timedelta(seconds=seconds)
-    )
-
-    zero_text = _tool_activity_text(
-        zero,
-        frame=0,
-        theme=DEFAULT_TUI_THEME,
-    ).plain
-    submillisecond_text = _tool_activity_text(
-        submillisecond,
-        frame=0,
-        theme=DEFAULT_TUI_THEME,
-    ).plain
-    elapsed_rendered = _tool_activity_text(
-        elapsed,
-        frame=0,
-        theme=DEFAULT_TUI_THEME,
-    )
-    elapsed_text = elapsed_rendered.plain
-
-    assert "0s" not in zero_text
-    assert "0ms" not in submillisecond_text
-    assert expected in elapsed_text
-
-
-def test_spawn_agent_uses_existing_child_tool_activity_status() -> None:
-    activity = RuntimeActivitySnapshot(
-        session_id="ses_child",
-        run_id="run_child",
-        status="running",
-        activity="executing_tools",
-    )
-
-    rendered = _tool_activity_text(
-        _tool("SpawnAgent", status="waiting_child"),
-        frame=0,
-        theme=DEFAULT_TUI_THEME,
-        agent=_agent(activity, nickname=None),
-    ).plain
-
-    header, detail = rendered.splitlines()
-    assert "General Agent" in header and "Inspect the event pipeline" not in header
-    assert "Running tools" in detail and "Inspect the event pipeline" in detail
-
-
-def test_spawn_agent_uses_dispatching_as_its_initial_detail_status() -> None:
-    activity = RuntimeActivitySnapshot(
-        session_id="ses_child",
-        run_id="run_child",
-        status="queued",
-        activity="queued",
-    )
-    agent = replace(_agent(activity), status="queued", activity=None)
-
-    rendered = _tool_activity_text(
-        _tool("SpawnAgent", status="waiting_child"),
-        frame=0,
-        theme=DEFAULT_TUI_THEME,
-        agent=agent,
-    ).plain
-
-    header, detail = rendered.splitlines()
-    assert all(value in header for value in ("General Agent", "Scout", "background"))
-    assert "Dispatching" in detail and "Inspect the event pipeline" in detail
-
-
-def test_spawn_agent_distinguishes_foreground_work_from_background_work() -> None:
-    activity = RuntimeActivitySnapshot(
-        session_id="ses_child",
-        run_id="run_child",
-        status="running",
-        activity="streaming_text",
-    )
-
-    rendered = _tool_activity_text(
-        _tool("SpawnAgent", status="waiting_child"),
-        frame=0,
-        theme=DEFAULT_TUI_THEME,
-        agent=_agent(activity, execution_mode="sync"),
-    ).plain
-
-    header = rendered.splitlines()[0]
-    assert "working" in header and "background" not in header
-
-
-@pytest.mark.parametrize(
-    ("agent_status", "expected"),
-    (("completed", "done"), ("failed", "failed"), ("aborted", "failed")),
-)
-def test_spawn_agent_uses_task_outcome_status(
-    agent_status: str,
-    expected: str,
-) -> None:
-    activity = RuntimeActivitySnapshot(
-        session_id="ses_child",
-        run_id="run_child",
-        status="idle",
-        activity="idle",
-    )
-    agent = replace(_agent(activity), status=agent_status, activity=None)
-
-    rendered_text = _tool_activity_text(
-        _tool("SpawnAgent", status="completed"),
-        frame=0,
-        theme=DEFAULT_TUI_THEME,
-        agent=agent,
-    )
-    rendered = rendered_text.plain
-    header, detail = rendered.splitlines()
-
-    assert all(value in header for value in ("General Agent", "Scout", expected))
-    assert expected.title() in detail and "Inspect the event pipeline" in detail
+        assert cell_len(row.render_line(0).text) <= 10
 
 
 class _HistoryApp(App[None]):

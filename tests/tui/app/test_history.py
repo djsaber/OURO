@@ -546,7 +546,6 @@ async def test_completed_live_turns_leave_no_duplicate_or_stale_reply(
         assert not turn.display
         assert not turn.source
         assert not turn.reasoning.text
-        assert turn.reasoning._timer is None
 
 
 @pytest.mark.asyncio

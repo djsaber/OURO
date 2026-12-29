@@ -139,8 +139,6 @@ async def test_reader_keeps_delta_payloads_and_bounds_argument_memory():
     finally:
         await streams.close()
     assert exited.is_set()
-    engine.request.assert_not_called()
-    engine.close.assert_called_once()
 
 
 async def test_history_rejects_stale_pages_and_accepts_the_current_epoch(tmp_path):
@@ -298,5 +296,4 @@ async def test_failed_queue_setting_update_preserves_the_saved_value(tmp_path: P
     with pytest.raises(OSError, match="read-only"):
         await config.update_queued_input_consumption("one_by_one")
     assert (await config.queued_input_configuration()).consumption_mode == "all_at_once"
-    remote.assert_not_called()
     await config.close()

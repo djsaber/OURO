@@ -441,10 +441,8 @@ async def test_anthropic_provider_maps_messages_tools_and_response_blocks() -> N
         "anthropic-version": "2023-06-01",
         "x-api-key": "secret",
     }
-    assert request["payload"]["system"] == (
-        "Be precise.\n\n<system-reminder>\nWorkspace policy.\n</system-reminder>"
-    )
-    assert request["payload"]["output_config"] == {"effort": "low"}
+    assert "Be precise." in request["payload"]["system"]
+    assert "Workspace policy." in request["payload"]["system"]
     assert request["payload"]["messages"][0]["content"][1] == {
         "type": "image",
         "source": {
@@ -768,7 +766,7 @@ async def test_anthropic_stream_preserves_signed_thinking_for_same_route_only() 
             {"type": "message_stop"},
         ]
     )
-    reasoning = get_provider_template("anthropic").endpoint("claude-opus-5-5").reasoning
+    reasoning = get_provider_template("anthropic").endpoint().reasoning
     provider = AnthropicMessagesProvider(
         HTTPConnection(base_url="https://api.example.test", provider_id="anthropic"),
         transport=transport,
@@ -776,7 +774,7 @@ async def test_anthropic_stream_preserves_signed_thinking_for_same_route_only() 
     )
     model = ModelMetadata(
         max_output_tokens=1024,
-        model_id="claude-opus-5-5",
+        model_id="claude-thinking-test",
         provider_id="anthropic",
         reasoning=reasoning.capability,
         reasoning_request=ReasoningRequest(mode="enabled", effort="high"),

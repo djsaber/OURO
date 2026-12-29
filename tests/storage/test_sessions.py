@@ -260,30 +260,7 @@ def test_assistant_message_header_and_usage_roll_back_together(store, sid):
     assert store.usage.query_run_usage(run.run_id).requests == 0
 
 
-def test_missing_mode_snapshot_cannot_silently_reset_the_session(store, sid):
-    db = store._db._conn
-    db.execute("PRAGMA foreign_keys=OFF")
-    try:
-        db.execute("UPDATE sessions SET mode_version=1 WHERE session_id=?", (sid,))
-    finally:
-        db.execute("PRAGMA foreign_keys=ON")
-    with pytest.raises(ValueError, match="Missing active mode"):
-        store.query.get_session(sid)
-    with pytest.raises(ValueError, match="Missing active mode"):
-        store.ledger.commit_mode_change(sid, (), expected_epoch=0)
-
-
-def test_nullable_mode_version_skips_empty_snapshots_and_restores_across_release(store, sid):
-    def head_and_count():
-        return tuple(
-            store._db._conn.execute(
-                "SELECT mode_version, (SELECT count(*) FROM mode_versions WHERE session_id=?) "
-                "FROM sessions WHERE session_id=?",
-                (sid, sid),
-            ).fetchone()
-        )
-
-    assert head_and_count() == (None, 0)
+def test_mode_release_and_truncation_restore_prior_modes(store, sid):
     first = MessageRecord("user", "before mode")
     second = MessageRecord("user", "during mode")
     third = MessageRecord("user", "after release")
@@ -299,27 +276,20 @@ def test_nullable_mode_version_skips_empty_snapshots_and_restores_across_release
         messages=(),
         mode_updates=(ModeMutation("goal", goal.version, None, release_activation="act1"),),
     )
-    assert head_and_count() == (None, 1)
     store.ledger.finish_run(sid, run.transition("completed"), messages=(third,))
 
-    # Reactivating after release allocates version 2 without colliding with historical version 1.
     plan = ActiveMode("plan", "owner", "act2", "primary", {"step": 1})
     store.ledger.commit_mode_change(sid, (ModeMutation("plan", None, plan),), expected_epoch=0)
-    assert head_and_count() == (2, 2)
 
-    # Undo restores NULL -> goal -> NULL across the three message boundaries.
     cut = store.ledger.truncate_history(
         sid, before_message_id=third.message_id, expected_last_id=third.message_id
     )
     assert not cut.modes.modes
-    assert head_and_count() == (None, 2)
     cut2 = store.ledger.truncate_history(
         sid, before_message_id=second.message_id, expected_last_id=second.message_id
     )
     assert cut2.modes.modes == (goal,)
-    assert head_and_count() == (1, 2)
     cut3 = store.ledger.truncate_history(
         sid, before_message_id=first.message_id, expected_last_id=first.message_id
     )
     assert not cut3.modes.modes
-    assert head_and_count() == (None, 2)

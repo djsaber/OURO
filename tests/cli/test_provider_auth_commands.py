@@ -17,7 +17,7 @@ from ouro.cli.parser import build_parser
 from ouro.config import provider_models
 from ouro.config.provider_models import ProviderConnectionSpec, ProviderTypeSpec
 from ouro.config.providers.manager import ProviderConfigManager
-from tests.auth.test_driver_contracts import drivers
+from tests.auth.driver_fixtures import drivers
 from tests.auth.test_provider_auth import ControlledDriver
 
 
@@ -129,19 +129,13 @@ def test_empty_home_and_static_provider_need_no_runtime_or_secret_directory(tmp_
     assert list(tmp_path.iterdir()) == []
 
 
-def test_home_precedence_and_auth_help(tmp_path, capsys):
+def test_home_precedence(tmp_path):
     root = tmp_path / "global"
     parser = build_parser()
     args = parser.parse_args(["--home", str(root), "provider", "auth", "list"])
     assert args.home == str(root)
     args = parser.parse_args(["--home", str(root), *command(tmp_path, "list")])
     assert args.home == str(tmp_path)
-    with pytest.raises(SystemExit) as exit_info:
-        main(["provider", "auth", "login", "--help"])
-    assert exit_info.value.code == 0
-    help_text = capsys.readouterr().out
-    assert "--method" in help_text and "--open-browser" in help_text
-    assert "stderr" in help_text
 
 
 @pytest.mark.parametrize("driver", drivers(), ids=lambda value: value.descriptor.driver_id)

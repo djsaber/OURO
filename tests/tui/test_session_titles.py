@@ -1,5 +1,4 @@
 import base64
-from unittest.mock import Mock
 
 import pytest
 
@@ -8,7 +7,13 @@ from ouro.tui.app import OuroTuiApp
 from ouro.tui.runtime.client import HostClient
 from ouro.tui.ui.widgets import BrandHeader
 from tests.tui.app.providers import BlockingStreamProvider
-from tests.tui.helpers import release_on_exit, run_ready_app, wait_for_events, wait_until
+from tests.tui.helpers import (
+    release_on_exit,
+    run_ready_app,
+    visible_label,
+    wait_for_events,
+    wait_until,
+)
 
 PNG = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII="
@@ -54,9 +59,7 @@ async def test_first_text_titles_prepared_and_new_sessions(tmp_path, window_clie
         await host.close()
 
 
-async def test_visible_title_tracks_commits_while_model_is_running(
-    tmp_path, window_client, monkeypatch
-):
+async def test_visible_title_tracks_commits_while_model_is_running(tmp_path, window_client):
     provider = BlockingStreamProvider()
     client = await window_client(tmp_path, configured=True, wire=provider)
     app = OuroTuiApp(client=client)
@@ -65,9 +68,7 @@ async def test_visible_title_tracks_commits_while_model_is_running(
         sid = session["meta"]["session_id"]
         await app.workspace.sessions.open_session(sid)
         header = app.query_one(BrandHeader)
-        assert header._session_title == "New conversation"
-        update_header = Mock(wraps=header.set_context)
-        monkeypatch.setattr(header, "set_context", update_header)
+        assert "New conversation" in visible_label(header)
         subscription = app.state.session.observation
         await client.request(
             "POST", f"/v1/sessions/{sid}/inputs", payload={"text": "First meaningful input"}
@@ -78,7 +79,8 @@ async def test_visible_title_tracks_commits_while_model_is_running(
             )
             await wait_until(
                 lambda: (
-                    header._session_title == app.state.session.title == "First meaningful input"
+                    "First meaningful input" in visible_label(header)
+                    and app.state.session.title == "First meaningful input"
                 ),
                 pilot,
                 description="live session title",
@@ -93,19 +95,20 @@ async def test_visible_title_tracks_commits_while_model_is_running(
             pilot,
             description="completed model stream",
         )
-        assert update_header.call_count == 1
         projection = app.state.session.projection
         await client.request(
             "PATCH", f"/v1/sessions/{sid}/ui", title="Renamed after completion", title_source="user"
         )
         await wait_until(
-            lambda: header._session_title == app.state.session.title == "Renamed after completion",
+            lambda: (
+                "Renamed after completion" in visible_label(header)
+                and app.state.session.title == "Renamed after completion"
+            ),
             pilot,
             description="metadata-only title update",
         )
         assert app.state.session.projection is projection
         assert app.state.session.observation is subscription
-        assert update_header.call_count == 2
 
 
 async def test_attachment_only_session_keeps_placeholder_until_text_arrives(

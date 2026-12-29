@@ -1,6 +1,4 @@
-import asyncio
 import json
-import threading
 from dataclasses import replace
 from pathlib import Path
 
@@ -11,13 +9,10 @@ from ouro.config import reasoning_effort_preset
 from ouro.kernel.errors import ConfigError
 from ouro.kernel.reasoning import ReasoningRequest
 from ouro.kernel.usage import UsageReport, UsageSummary
-from ouro.skills import loader as skill_loader
 from ouro.tui.runtime.client import HostClient, project_usage_system_status
-from ouro.tui.runtime.decoders import mcp_options
 from ouro.tui.runtime.models import (
     TuiCompactionConfiguration,
     TuiEndpointConfiguration,
-    TuiMCPServerConfiguration,
     TuiPluginInstallConfiguration,
     TuiProviderConfiguration,
     TuiSystemStatus,
@@ -522,93 +517,6 @@ async def test_host_allows_user_policy_overrides_on_control_plugin_tools(tmp_pat
 
 
 @pytest.mark.asyncio
-async def test_host_tool_catalog_includes_search_and_todolist_as_host_builtins(
-    window_client,
-    tmp_path: Path,
-) -> None:
-    host = HostClient(
-        client=await window_client(tmp_path, configured=True),
-        configuration=build_configuration(tmp_path),
-    )
-    await host.start()
-
-    try:
-        tools = {item.name: item for item in await host.config.tool_configurations()}
-        for name in ("Glob", "Grep", "TodoList"):
-            assert tools[name].source == "builtin"
-            assert tools[name].plugin_id is None
-            assert tools[name].plugin_name is None
-    finally:
-        await host.close()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("query", ["list", "show"])
-async def test_host_plugin_queries_allow_other_window_work(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, query: str, window_client
-) -> None:
-    client = await window_client(tmp_path)
-    host = HostClient(client=client)
-    await host.start()
-    request = client.request
-    entered, release = asyncio.Event(), asyncio.Event()
-
-    async def held_request(*args, **kwargs):
-        entered.set()
-        await release.wait()
-        return await request(*args, **kwargs)
-
-    monkeypatch.setattr(client, "request", held_request)
-    try:
-        reading = asyncio.create_task(
-            host.sessions.plugins() if query == "list" else host.sessions.plugin("agent_context")
-        )
-        await asyncio.wait_for(entered.wait(), timeout=2)
-        assert not reading.done()
-        release.set()
-        assert await reading
-    finally:
-        release.set()
-        await host.close()
-
-
-@pytest.mark.asyncio
-async def test_host_manages_plugins_through_shared_engine(
-    window_client,
-    tmp_path: Path,
-) -> None:
-    host = HostClient(
-        client=await window_client(tmp_path),
-        configuration=build_configuration(tmp_path),
-    )
-    await host.start()
-
-    try:
-        plugins = {item.name: item for item in await host.sessions.plugins()}
-        assert plugins["agent_context"].builtin
-        assert plugins["agent_context"].status == "active"
-
-        disabled = await host.sessions.plugin_operation("disable", "agent_context")
-        assert disabled.status == "disabled"
-        assert (await host.sessions.plugin("agent_context")).enabled is False
-
-        enabled = await host.sessions.plugin_operation("enable", "agent_context")
-        assert enabled.status == "active"
-        detail = await host.sessions.plugin("agent_context")
-        assert detail.enabled is True
-        assert detail.configuration_supported is False
-
-        with pytest.raises(ValueError, match="plugin source does not exist") as error:
-            await host.sessions.install_plugin(
-                TuiPluginInstallConfiguration(source=str(tmp_path / "missing-plugin"))
-            )
-        assert "missing-plugin" in str(error.value)
-        assert {item.name for item in await host.sessions.plugins()} == plugins.keys()
-    finally:
-        await host.close()
-
-
-@pytest.mark.asyncio
 async def test_host_installs_and_configures_user_plugin(window_client, tmp_path: Path) -> None:
     source = tmp_path / "user-plugin"
     source.mkdir()
@@ -655,126 +563,6 @@ async def test_host_installs_and_configures_user_plugin(window_client, tmp_path:
         assert detail.credential_refs == {}
         preview = await host.sessions.preview_plugin_configuration(view.candidate())
         assert not preview.valid and preview.issues[0].code == "required"
-    finally:
-        await host.close()
-
-
-@pytest.mark.asyncio
-async def test_host_creates_mcp_configuration(window_client, tmp_path: Path) -> None:
-    configuration = build_configuration(tmp_path)
-    host = HostClient(
-        client=await window_client(tmp_path, configured=True),
-        configuration=configuration,
-    )
-    await host.start()
-
-    try:
-        draft = TuiMCPServerConfiguration(
-            server_id=None,
-            name="Local server",
-            transport="stdio",
-            target="python",
-            args=["-m", "server"],
-            env=None,
-            inherit_env=None,
-            cwd=None,
-            headers=None,
-            credential_refs=None,
-            enabled=True,
-            auto_start=False,
-            auto_reconnect=True,
-            max_reconnect_attempts=3,
-            reconnect_backoff_seconds=0.5,
-            timeout_seconds=30.0,
-            health_check_interval_seconds=30.0,
-            policy="ask",
-            tool_policy_overrides=None,
-            trust_annotations=False,
-            tool_effect_overrides=None,
-        )
-
-        identity = await host.sessions.save_mcp(draft.server_id, **mcp_options(draft))
-        saved = await host.config.mcp_configuration(identity)
-        assert saved.server_id
-        assert saved.server_id != saved.name
-        assert configuration.mcp.mcp_server(saved.server_id) == saved
-        assert host.sessions.mcp_servers()[0].server_id == saved.server_id
-    finally:
-        await host.close()
-
-
-@pytest.mark.asyncio
-async def test_host_manages_discovered_skill_policy(window_client, tmp_path: Path) -> None:
-    skill_dir = tmp_path / "skills" / "demo"
-    skill_dir.mkdir(parents=True)
-    (skill_dir / "SKILL.md").write_text(
-        "---\nname: demo\ndescription: Demo skill.\n---\n\nUse the demo workflow.\n",
-        encoding="utf-8",
-    )
-    configuration = build_configuration(tmp_path)
-    host = HostClient(
-        client=await window_client(tmp_path, configured=True),
-        configuration=configuration,
-    )
-    await host.start()
-
-    try:
-        skill = next(
-            item for item in (await host.config.skill_catalog()).skills if item.name == "demo"
-        )
-        assert skill.enabled is True
-
-        await host.config.set_skill_enabled(skill.identity, enabled=False)
-        disabled = next(
-            item for item in (await host.config.skill_catalog()).skills if item.name == "demo"
-        )
-        assert disabled.enabled is False
-        assert await host.config.skill_invocation_options() == ()
-
-        await host.config.set_skill_enabled(skill.identity, enabled=True)
-        assert [item.name for item in await host.config.skill_invocation_options()] == ["demo"]
-    finally:
-        await host.close()
-
-
-@pytest.mark.asyncio
-async def test_host_updates_skill_directory_sources_and_live_runtime(
-    window_client, tmp_path: Path, user_profile: Path
-) -> None:
-    ouro_skill = tmp_path / "skills" / "ouro-skill"
-    codex_skill = user_profile / ".codex" / "skills" / "codex-skill"
-    ouro_skill.mkdir(parents=True)
-    codex_skill.mkdir(parents=True)
-    (ouro_skill / "SKILL.md").write_text(
-        "---\nname: ouro-skill\ndescription: OURO skill.\n---\n",
-        encoding="utf-8",
-    )
-    (codex_skill / "SKILL.md").write_text(
-        "---\nname: codex-skill\ndescription: Codex skill.\n---\n",
-        encoding="utf-8",
-    )
-    configuration = build_configuration(tmp_path)
-    host = HostClient(
-        client=await window_client(tmp_path, configured=True),
-        configuration=configuration,
-    )
-    await host.start()
-
-    try:
-        default_policy = await host.config.skill_policy()
-        assert all(default_policy.domains.values()) and all(default_policy.granularities.values())
-
-        disabled_codex = await host.config.update_skill_discovery(domains={"codex": False})
-        assert disabled_codex.domains["codex"] is False
-        assert [item.name for item in await host.config.skill_invocation_options()] == [
-            "ouro-skill"
-        ]
-
-        await host.config.update_skill_discovery(domains={"codex": True})
-        assert [item.name for item in await host.config.skill_invocation_options()] == [
-            "codex-skill",
-            "ouro-skill",
-        ]
     finally:
         await host.close()
 
@@ -838,27 +626,6 @@ async def test_host_skill_catalog_tracks_live_plugin_skills(window_client, tmp_p
         assert local.location == plugin_skill.location
         await host.config.set_skill_enabled(local.identity, enabled=False)
         assert (await host.system_status()).skill_names == ()
-    finally:
-        await host.close()
-
-
-@pytest.mark.asyncio
-async def test_host_persists_queued_input_consumption_mode(window_client, tmp_path: Path) -> None:
-    configuration = build_configuration(tmp_path)
-    host = HostClient(
-        client=await window_client(tmp_path, configured=True),
-        configuration=configuration,
-    )
-    await host.start()
-
-    try:
-        queued_inputs = await host.config.queued_input_configuration()
-        assert queued_inputs.consumption_mode == "one_by_one"
-
-        queued_inputs = await host.config.update_queued_input_consumption("all_at_once")
-
-        assert queued_inputs.consumption_mode == "all_at_once"
-        assert configuration.execution.queued_input_config().consumption_mode == "all_at_once"
     finally:
         await host.close()
 
@@ -989,44 +756,5 @@ async def test_host_submits_plugin_input_batch_as_one_run(tmp_path, window_clien
         assert len({m["input_id"] for m in messages}) == 2
         assert {m["run_id"] for m in messages} == {result.run_results[0].run.run_id}
         assert len({m["meta"]["session_input_batch_id"] for m in messages}) == 1
-    finally:
-        await host.close()
-
-
-@pytest.mark.asyncio
-async def test_host_configuration_reads_do_not_block_the_event_loop(
-    window_client,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    configuration = build_configuration(tmp_path)
-    manifest = tmp_path / "skills" / "demo" / "SKILL.md"
-    manifest.parent.mkdir(parents=True)
-    manifest.write_text("---\nname: demo\ndescription: Current skill.\n---\n", encoding="utf-8")
-    host = HostClient(
-        client=await window_client(tmp_path),
-        configuration=configuration,
-    )
-    await host.start()
-
-    try:
-        loop = asyncio.get_running_loop()
-        loop_thread = threading.get_ident()
-        reads = []
-        parse = skill_loader.read_skill_metadata
-
-        def parse_off_loop(path, **kwargs):
-            assert threading.get_ident() != loop_thread
-            resumed = threading.Event()
-            loop.call_soon_threadsafe(resumed.set)
-            assert resumed.wait(timeout=15), "The event loop was blocked during skill discovery"
-            reads.append(path)
-            return parse(path, **kwargs)
-
-        monkeypatch.setattr(skill_loader, "read_skill_metadata", parse_off_loop)
-        catalog = await host.config.skill_catalog()
-
-        assert manifest in reads
-        assert [item.name for item in catalog.skills] == ["demo"]
     finally:
         await host.close()

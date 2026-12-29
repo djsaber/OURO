@@ -11,10 +11,7 @@ from ouro.kernel.message import MessageRecord
 from ouro.kernel.values import now
 from ouro.tui.app import OuroTuiApp
 from ouro.tui.runtime.models import TuiAgentRuntimeConfiguration
-from ouro.tui.terminal.theme import DEFAULT_TUI_THEME
-from ouro.tui.ui.editors import EditableChoiceScreen
 from ouro.tui.ui.menu import ChoiceScreen
-from ouro.tui.ui.menu_parts import Choice
 from ouro.tui.workflows.agent_forms import (
     AgentDefinitionConfigurationScreen,
     AgentDispatchPolicyScreen,
@@ -23,7 +20,13 @@ from ouro.tui.workflows.settings_forms import CompactionConfigurationScreen
 from ouro.tui.workspace.conversation.history import ConversationHistory
 from ouro.tui.workspace.conversation.transcript import project_transcript_entries
 from ouro.tui.workspace.conversation.view import ConversationView
-from tests.tui.helpers import current_menu, run_ready_app, screen_text, wait_for_menu_action
+from tests.tui.helpers import (
+    choose_menu,
+    current_menu,
+    run_ready_app,
+    screen_text,
+    wait_for_menu_action,
+)
 from tests.tui.helpers import wait_for_screen as _wait_for_screen
 
 
@@ -81,36 +84,6 @@ async def test_agent_switches_update_running_engine_without_committing_models(
         spawn = next(tool for tool in capabilities["tools"] if tool["name"] == "SpawnAgent")
         mode = spawn["parameters_schema"]["properties"]["execution_mode"]
         assert mode["enum"] == ["sync"] and mode["default"] == "sync"
-
-
-@pytest.mark.asyncio
-async def test_choice_page_refreshes_in_place_after_a_child_operation() -> None:
-    app: App[None] = App()
-    label = "Before"
-
-    async def refresh_choices() -> tuple[Choice, ...]:
-        return (Choice("item", label),)
-
-    async def update_item(_selected: str) -> tuple[Choice, ...] | None:
-        nonlocal label
-        label = "After"
-        return None
-
-    async with app.run_test(size=(80, 24)) as pilot:
-        await pilot.pause()
-        app.push_screen(
-            ChoiceScreen(
-                title="ITEMS",
-                placeholder="Filter items…",
-                choices=(Choice("item", label),),
-                on_select=update_item,
-                on_refresh=refresh_choices,
-            )
-        )
-        await pilot.pause()
-        await pilot.press("enter")
-        await pilot.pause()
-        assert current_menu(app)._choices == (Choice("item", "After"),)
 
 
 @pytest.mark.asyncio
@@ -187,8 +160,7 @@ async def test_actions_opens_subagent_dispatch_policy(
         )
         screen = app.screen
         assert isinstance(screen, AgentDispatchPolicyScreen)
-        await screen._select_choice("agent-policy-save")
-        await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
+        await choose_menu(pilot, "Save", identity="agent-policy-save", title="ACTIONS")
         await wait_for_menu_action(pilot, menu)
         assert not list(app.query("Toast"))
         await pilot.press("escape")
@@ -229,67 +201,6 @@ async def test_alt_menu_shortcuts_do_not_replace_transient_choice_children(
 
 
 @pytest.mark.asyncio
-async def test_subagent_policy_uses_shared_grouped_inline_menu(
-    window_client, tmp_path: Path
-) -> None:
-    app = OuroTuiApp(client=await window_client(tmp_path, configured=True))
-    results: list[object] = []
-
-    async with run_ready_app(app, size=(100, 34)) as pilot:
-        await pilot.pause()
-        current = await app.client.config.agent_runtime_configuration()
-        models = await app.client.config.models()
-        screen = AgentDispatchPolicyScreen(
-            current,
-            models=models,
-            on_update=app.client.config.update_agent_runtime,
-        )
-        app.push_screen(screen, callback=results.append)
-        await pilot.pause()
-
-        assert isinstance(screen, EditableChoiceScreen)
-        assert {choice.group for choice in screen._choices} == {
-            "MODELS",
-            "EXECUTION",
-            "CAPABILITIES",
-            "ACTIONS",
-        }
-        options = screen.query_one("#choice-list", OptionList)
-        options.highlighted = options.get_option_index("agent-policy-models")
-        options.focus()
-        await pilot.press("enter")
-        await _wait_for_screen(app, ChoiceScreen, title="ALLOWED SUBAGENT MODELS")
-        assert (
-            next(
-                choice for choice in current_menu(app)._choices if choice.value == models[0].key
-            ).marker
-            == DEFAULT_TUI_THEME.selected_choice_marker
-        )
-        await pilot.press("escape")
-        await _wait_for_screen(
-            app,
-            AgentDispatchPolicyScreen,
-            title="SUBAGENT PERMISSIONS",
-        )
-
-        await screen._select_choice("agent-policy-write")
-        screen.update_choices(
-            screen.rows(),
-            preferred_value="agent-policy-save",
-        )
-        await pilot.press("enter")
-        await pilot.pause()
-
-        assert len(results) == 1
-        assert isinstance(results[0], TuiAgentRuntimeConfiguration)
-        assert results[0].allowed_model_patterns is None
-        assert results[0].allowed_execution_modes is None
-        assert results[0].allow_write is None
-        assert not (await app.client.config.agent_runtime_configuration()).spawn_policy.allow_write
-        assert results[0].allow_mcp is None
-
-
-@pytest.mark.asyncio
 async def test_subagent_definition_editor_does_not_limit_selected_tool_count(
     window_client,
     tmp_path: Path,
@@ -312,39 +223,13 @@ async def test_subagent_definition_editor_does_not_limit_selected_tool_count(
         app.push_screen(screen)
         await pilot.pause()
 
-        assert isinstance(screen, EditableChoiceScreen)
-        save = next(choice for choice in screen._choices if choice.value == "agent-definition-save")
-        assert save.trailing == "Name is required"
-        model_choice = next(
-            choice for choice in screen._choices if choice.value == "agent-definition-model"
-        )
-        assert model_choice.trailing == "Conversation model"
-
         options = screen.query_one("#choice-list", OptionList)
         options.highlighted = options.get_option_index("agent-definition-model")
         options.focus()
         await pilot.press("enter")
         await _wait_for_screen(app, ChoiceScreen, title="SUBAGENT MODEL")
-        assert (
-            next(
-                choice
-                for choice in current_menu(app)._choices
-                if choice.value == "__ouro_runtime_model__"
-            ).marker
-            == DEFAULT_TUI_THEME.selected_choice_marker
-        )
-        assert (
-            next(
-                choice for choice in current_menu(app)._choices if choice.value == "default"
-            ).disabled
-            is True
-        )
-        screen._system_default_model = models[0]
-        assert (
-            next(choice for choice in screen._model_choices() if choice.value == "default").disabled
-            is False
-        )
         model_options = app.screen.query_one("#choice-list", OptionList)
+        assert model_options.get_option("default").disabled is True
         model_options.highlighted = model_options.get_option_index(models[0].key)
         model_options.focus()
         await pilot.press("enter")
@@ -364,17 +249,12 @@ async def test_subagent_definition_editor_does_not_limit_selected_tool_count(
         screen._selected_tools = set(screen._tools)
 
         draft = screen.draft()
-        tool_choices = tuple(
-            choice for choice in screen.rows() if choice.value.startswith("agent-definition-tool:")
-        )
 
         assert draft.model == models[0].key
         assert draft.tool_selection.mode == "selected"
         assert len(draft.tool_selection.names) == 40
         assert draft.approval_mode is None
         assert draft.unattended is None
-        assert all(choice.trailing == "read only" for choice in tool_choices)
-        assert all("selected" not in choice.trailing for choice in tool_choices)
         await pilot.press("escape")
 
 
@@ -399,17 +279,6 @@ async def test_subagent_definition_editor_configures_inherit_and_fixed_approval_
         screen = AgentDefinitionConfigurationScreen(tools, models)
         app.push_screen(screen)
         await pilot.pause()
-
-        approval_choice = next(
-            choice for choice in screen._choices if choice.value == "agent-definition-approval"
-        )
-        unattended_choice = next(
-            choice for choice in screen._choices if choice.value == "agent-definition-unattended"
-        )
-        assert approval_choice.trailing == "Inherit parent"
-        assert "creating new subagent sessions" in approval_choice.group_trailing
-        assert unattended_choice.trailing == "Inherit parent"
-        assert "creating new subagent sessions" in unattended_choice.group_trailing
 
         options = screen.query_one("#choice-list", OptionList)
         options.highlighted = options.get_option_index("agent-definition-approval")

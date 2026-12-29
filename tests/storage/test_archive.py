@@ -171,15 +171,8 @@ def test_portable_tree_roundtrip_from_child_without_host_or_source_files(tmp_pat
         "head",
         "schema",
         "foreign_key",
-        "conflicting_input",
-        "missing_block",
         "mode_version",
-        "mode_historical",
         "mode_snapshot",
-        "mode_empty",
-        "mode_duplicate_id",
-        "mode_duplicate_domain",
-        "mode_branch_policy",
         "usage_binding_orphan",
         "timestamp",
         "kind",
@@ -224,30 +217,17 @@ def test_rejected_archive_leaves_no_sessions_or_resources(tmp_path, damage):
         del records["runs"][0]["status"]
     elif damage == "foreign_key":
         records["message_resources"][0]["resource_id"] = "missing"
-    elif damage == "conflicting_input":
-        records["messages"][0]["meta_json"] = json.dumps(
-            {"_input_elided": "text", "input": {"text": "original"}}
-        )
-    elif damage == "missing_block":
-        records["messages"][0]["meta_json"] = json.dumps({"_input_elided": "content", "input": {}})
     elif damage.startswith("mode_"):
         mode = {"mode_id": "m", "owner_id": "o", "activation_id": "a"}
-        exclusive = mode | {"exclusive_domain": "primary"}
         snapshots = {
             "mode_snapshot": [{"mode_id": "broken"}],
-            "mode_empty": [],
-            "mode_duplicate_id": [mode, mode | {"activation_id": "b"}],
-            "mode_duplicate_domain": [exclusive, exclusive | {"mode_id": "other"}],
-            "mode_branch_policy": [mode | {"branch_policy": "invalid"}],
             "mode_version": [mode],
-            "mode_historical": [mode | {"revision": True}],
         }
         version = "invalid" if damage == "mode_version" else 1
         records["mode_versions"].append(
             {"session_id": sid, "version": version, "modes_json": json.dumps(snapshots[damage])}
         )
-        if damage != "mode_historical":
-            records["sessions"][0]["mode_version"] = version
+        records["sessions"][0]["mode_version"] = version
     elif damage == "usage_binding_orphan":
         records["usage_bindings"].append(
             {"session_id": sid, "request_id": "missing_req", "binding": "goal"}

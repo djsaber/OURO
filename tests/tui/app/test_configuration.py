@@ -1,15 +1,14 @@
 from pathlib import Path
 
 import pytest
-from textual.containers import Vertical
 from textual.widgets import Input, OptionList
 
 from ouro.bootstrap import build_configuration
 from ouro.config.tool_execution import ToolExecutionConfigManager
 from ouro.tui.app import OuroTuiApp
-from ouro.tui.ui.editors import EditableChoiceScreen
+from ouro.tui.runtime.preferences import TuiPreferencesStore
+from ouro.tui.terminal.theme import TUI_THEMES
 from ouro.tui.ui.menu import ChoiceScreen
-from ouro.tui.workflows.settings_forms import CompactionConfigurationScreen
 from tests.app.support import Script, reply
 from tests.tui.helpers import (
     choose_menu,
@@ -44,18 +43,16 @@ async def test_live_tool_switches_survive_escape_without_saving_limits(window_cl
         assert "Unsaved" in screen_text(app)
         await choose_menu(pilot, "Execution", identity="execution", title="EXECUTION")
         menu = current_menu(app)
-        assert menu._list.filtered["ptc-enabled"].trailing_badge == "ptc"
-        assert "ptc:ouro.host/tools/Read" in menu._list.filtered
+        assert menu.query_one(OptionList).get_option("ptc:ouro.host/tools/Read") is not None
         await choose_menu(pilot, "ptc", identity="ptc-enabled")
         await wait_for_menu_action(pilot, menu)
         assert not settings.snapshot().ptc.enabled
         assert settings.snapshot().ptc.tools == routes
-        assert menu._list.filtered["ptc-enabled"].trailing_badge == "native"
-        assert not any(row.group == "PTC ROUTING" for row in menu._choices)
+        assert menu.query_one(OptionList).option_count == 1
         await pilot.press("escape")
         await _wait_for_screen(app, ChoiceScreen, title="TOOL")
         await wait_for_menu_action(pilot, parent)
-        assert parent._list.filtered["tool-max-concurrency"].trailing == "9 tools"
+        assert parent.values["tool-max-concurrency"] == "9"
         assert "Unsaved" in screen_text(app)
         await pilot.press("escape")
         await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
@@ -64,7 +61,6 @@ async def test_live_tool_switches_survive_escape_without_saving_limits(window_cl
         await app.client.submit("After")
         names = {tool.name for tool in script.requests[-1].tools}
         assert "RunCode" not in names and "Read" in names
-        assert "<programmatic-tools>" not in script.requests[-1].system_prompt
 
 
 async def test_failed_ptc_enable_keeps_saved_switch_and_draft(window_client, tmp_path, monkeypatch):
@@ -81,8 +77,7 @@ async def test_failed_ptc_enable_keeps_saved_switch_and_draft(window_client, tmp
         await choose_menu(pilot, "ptc")
         await wait_for_menu_action(pilot, menu)
         assert current_menu(app) is menu
-        assert menu._list.filtered["ptc-enabled"].trailing_badge == "native"
-        assert not any(row.group == "PTC ROUTING" for row in menu._choices)
+        assert "PTC ROUTING" not in screen_text(app)
         assert "Unsaved" not in screen_text(app)
         assert not ToolExecutionConfigManager(tmp_path).snapshot().ptc.enabled
         assert list(menu.query("Toast"))
@@ -109,30 +104,6 @@ async def test_compaction_switch_is_independent_of_unsaved_thresholds(window_cli
         await wait_for_menu_action(pilot, parent)
         assert settings.compaction_config().policy["trigger_ratio"] == 0.6
         assert settings.compaction_config().policy["auto_enabled"] is True
-
-
-@pytest.mark.asyncio
-async def test_configuration_editor_restores_retained_action_menu(
-    window_client, tmp_path: Path
-) -> None:
-    app = OuroTuiApp(home=tmp_path, client=await window_client(tmp_path))
-
-    async with run_ready_app(app, size=(100, 34)) as pilot:
-        await pilot.pause()
-        await pilot.press("ctrl+p")
-        await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
-        action_screen = app.screen
-        action_screen.query_one("#choice-filter", Input).value = "+ mcp"
-        await pilot.pause()
-        await pilot.press("enter")
-        await _wait_for_screen(app, EditableChoiceScreen, title="ADD MCP SERVER")
-
-        assert action_screen.query_one("#choice-panel", Vertical).display is False
-        assert app.screen is not action_screen
-        await pilot.press("escape")
-        await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
-        assert app.screen.query_one("#choice-filter", Input).value == "+ mcp"
-        assert app.screen.query_one("#choice-panel", Vertical).display is True
 
 
 @pytest.mark.asyncio
@@ -172,52 +143,9 @@ async def test_returning_from_lists_and_help_updates_recent_actions(
             await pilot.press("escape")
             await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
 
-        assert [
-            choice.label for choice in current_menu(app)._choices if choice.group == "Recent"
-        ] == [
-            "Keyboard help",
-            "Manage skills",
-            "Manage providers",
-        ]
-        await pilot.press("escape")
-
-
-@pytest.mark.asyncio
-async def test_configuration_editors_replace_visible_parent_at_every_depth(
-    window_client,
-    tmp_path: Path,
-) -> None:
-    app = OuroTuiApp(home=tmp_path, client=await window_client(tmp_path))
-
-    async with run_ready_app(app, size=(100, 42)) as pilot:
-        await pilot.pause()
-        await pilot.press("ctrl+p")
-        await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
-        action_screen = app.screen
-        action_screen.query_one("#choice-filter", Input).value = "Context compaction"
-        await pilot.pause()
-        await pilot.press("enter")
-        await _wait_for_screen(app, CompactionConfigurationScreen, title="CONTEXT COMPACTION")
-
-        compaction_screen = app.screen
-        assert action_screen.query_one("#choice-panel", Vertical).display is False
-
-        compaction_screen.query_one(
-            "#choice-list", OptionList
-        ).highlighted = compaction_screen.query_one("#choice-list", OptionList).get_option_index(
-            "compaction-model"
+        assert TuiPreferencesStore(tmp_path, themes=TUI_THEMES).load().recent_actions[:3] == (
+            "/help",
+            "__ouro_system_setting__:skills.list",
+            "__ouro_system_setting__:providers.list",
         )
-        await pilot.press("enter")
-        await _wait_for_screen(app, ChoiceScreen, title="COMPACTION MODEL")
-
-        assert compaction_screen.query_one("#choice-panel", Vertical).display is False
-
         await pilot.press("escape")
-        await _wait_for_screen(app, CompactionConfigurationScreen, title="CONTEXT COMPACTION")
-        assert app.screen is compaction_screen
-        assert compaction_screen.query_one("#choice-panel", Vertical).display is True
-
-        await pilot.press("escape")
-        await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
-        assert app.screen is action_screen
-        assert action_screen.query_one("#choice-panel", Vertical).display is True

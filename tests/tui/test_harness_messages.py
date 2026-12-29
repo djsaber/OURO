@@ -74,19 +74,8 @@ async def test_settings_toggle_refreshes_visible_session_and_survives_navigation
         controlled_id = app.client.selection.session_id
         await pilot.press("ctrl+p")
         await wait_for_screen(app, ChoiceScreen, title="ACTIONS")
-        if session_kind == "subagent":
-            assert {choice.label for choice in app.screen._choices} == {
-                "Theme",
-                "Display",
-                "Remember drafts",
-                "Session grouping",
-                "New session",
-                "Open session",
-                "Keyboard help",
-            }
         await choose_menu(pilot, "Display", title="DISPLAY")
         menu = app.screen
-        assert menu._choices[1].enabled_state is False
         await choose_menu(pilot, "System messages")
         await wait_until(
             lambda: any((entry.kind == "harness") for entry in history.entries),

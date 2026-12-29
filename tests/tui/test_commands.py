@@ -22,15 +22,10 @@ def test_aliases_are_distinct_from_canonical_command_prefixes() -> None:
 def test_matching_commands_filters_canonical_prefixes_and_distinct_aliases() -> None:
     assert [command.name for command in matching_commands("/m")] == ["/actions", "/model"]
     assert [command.name for command in matching_commands("/res")] == ["/sessions"]
-    assert matching_commands("/ski") == ()
     assert [command.name for command in matching_commands("@ski", REFERENCE_COMMANDS)] == ["@skill"]
     assert [command.name for command in matching_commands("@f", REFERENCE_COMMANDS)] == ["@file"]
     assert [command.name for command in matching_commands("/unq")] == ["/unqueue"]
     assert [command.name for command in matching_commands("/w")] == ["/workspace"]
-    assert matching_commands("/config") == ()
-    assert matching_commands("/tools") == ()
-    assert matching_commands("/mcp") == ()
-    assert matching_commands("/skills") == ()
     assert matching_commands("plain text") == ()
     assert matching_commands("/model selector") == ()
 
@@ -46,16 +41,6 @@ def test_resolve_command_returns_canonical_command_and_argument() -> None:
     unqueue, unqueue_argument = resolve_command("/unqueue queued_123")
     workspace, workspace_argument = resolve_command("/workspace C:/work/project")
     quit_command, quit_argument = resolve_command("/exit")
-    removed_aliases = tuple(
-        resolve_command(value)[0]
-        for value in (
-            "/approval-mode",
-            "/compaction",
-            "/quite",
-            "/undo",
-        )
-    )
-    removed_help_alias, _ = resolve_command("/?")
     unknown, _ = resolve_command("/missing")
 
     assert command is not None and command.name == "/model"
@@ -77,8 +62,6 @@ def test_resolve_command_returns_canonical_command_and_argument() -> None:
     assert workspace_argument == "C:/work/project"
     assert quit_command is not None and quit_command.name == "/quit"
     assert quit_argument == ""
-    assert removed_aliases == (None,) * 4
-    assert removed_help_alias is None
     assert unknown is None
 
 

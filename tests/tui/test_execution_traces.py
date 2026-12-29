@@ -5,7 +5,7 @@ from threading import Event
 import pytest
 from textual.app import App, ComposeResult
 from textual.geometry import Region
-from textual.widgets import Input, Static
+from textual.widgets import Input
 
 from ouro.adapters.sqlite import SQLiteStore
 from ouro.kernel.delegation import DelegationRecord
@@ -23,7 +23,7 @@ from ouro.tui.terminal.theme import DEFAULT_TUI_THEME, TUI_THEMES
 from ouro.tui.ui.menu import ChoiceScreen
 from ouro.tui.workspace.conversation.history import ConversationHistory
 from ouro.tui.workspace.conversation.history_models import TranscriptEntry
-from ouro.tui.workspace.conversation.renderer import _HISTORY_ACTION, ReasoningLines
+from ouro.tui.workspace.conversation.renderer import ReasoningLines
 from ouro.tui.workspace.conversation.view import ConversationView
 from tests.tui.helpers import (
     choose_menu,
@@ -244,11 +244,6 @@ async def test_runs_without_a_final_text_or_without_trace_cannot_collapse(ending
         before = history.rendered_text
         await history.toggle_trace(len(entries) - 1)
         assert history.rendered_text == before
-        assert not any(
-            _HISTORY_ACTION in segment.style.meta
-            for segment in history.buffer.lines[history.buffer.entry_line(len(entries) - 1)]
-            if segment.style
-        )
 
 
 async def test_hidden_tool_updates_stay_hidden_until_the_trace_is_expanded():
@@ -273,7 +268,6 @@ async def test_hidden_tool_updates_stay_hidden_until_the_trace_is_expanded():
 @pytest.mark.parametrize("width", [24, 80])
 async def test_hover_and_click_keep_summary_height_and_viewport_anchor(width):
     app = TraceApp()
-    app.tui_theme = replace(DEFAULT_TUI_THEME, section_separator_mark="~")
     async with app.run_test(size=(width, 20)) as pilot:
         history = app.query_one(ConversationHistory)
         entries = (
@@ -289,16 +283,12 @@ async def test_hover_and_click_keep_summary_height_and_viewport_anchor(width):
         await pilot.pause()
         assert len(history.buffer.lines) == row_count
         if width == 80:
-            assert f"{app.tui_theme.section_separator}show trace" in history.rendered_text
-        assert any(
-            DEFAULT_TUI_THEME.collapsed_disclosure_marker in line.text
-            for line in history.buffer.lines
-        )
+            assert "show trace" in history.rendered_text
         await pilot.click(offset=(4, screen_y))
         await pilot.pause()
         assert "Investigating" in history.rendered_text
         if width == 80:
-            assert f"{app.tui_theme.section_separator}hide trace" in history.rendered_text
+            assert "hide trace" in history.rendered_text
         assert history.region.y + history.buffer.entry_line(summary_index) == screen_y
         await pilot.click(offset=(4, screen_y))
         await pilot.pause()
@@ -308,7 +298,7 @@ async def test_hover_and_click_keep_summary_height_and_viewport_anchor(width):
         await pilot.pause()
         assert "show trace" not in history.rendered_text
         assert "hide trace" not in history.rendered_text
-        assert f"{app.tui_theme.brand_mark} Test model" in history.rendered_text
+        assert "Test model" in history.rendered_text
 
 
 async def test_final_thinking_disclosure_remains_independent_of_trace():
@@ -387,7 +377,6 @@ async def test_actions_trace_setting_persists_and_is_available_to_child_observer
         await choose_menu(pilot, "Display", title="DISPLAY")
         menu = app.screen
         assert isinstance(menu, ChoiceScreen)
-        assert menu.query_one("#choice-title", Static).render().plain == "DISPLAY"
         await choose_menu(pilot, "Activity details")
         await wait_until(
             lambda: not app.state.display.preferences.collapse_traces,

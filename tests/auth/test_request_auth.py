@@ -11,7 +11,7 @@ from ouro.auth.managed_requests import ManagedRequestAuthenticator, RequestTarge
 from ouro.auth.request_auth import StaticRequestAuthenticator
 from ouro.auth.store import FileCredentialStore
 from ouro.kernel.values import new_id
-from tests.auth.test_driver_contracts import NOW, BrowserFixtureDriver, DeviceFixtureDriver
+from tests.auth.driver_fixtures import NOW, BrowserFixtureDriver, DeviceFixtureDriver
 
 URL = "https://fixture.invalid/api/messages"
 

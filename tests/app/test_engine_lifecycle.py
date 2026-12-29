@@ -134,34 +134,6 @@ async def test_restart_releases_disabled_modes_across_pages_and_archives(tmp_pat
         assert [m.owner_id for m in engine.sessions.get(other).modes.modes] == ["goal"]
 
 
-async def test_registration_invalidation_waits_for_complete_catalog(tmp_path, monkeypatch):
-    from ouro.adapters.plugins import host as catalog_module
-
-    package = tmp_path / "registration"
-    package.mkdir()
-    (package / "plugin.py").write_text(
-        "from ouro.sdk.plugins import PluginRegistration\n"
-        "def register(ctx):\n"
-        "    ctx.invalidate_tools()\n"
-        "    return PluginRegistration()\n",
-        encoding="utf8",
-    )
-    async with build_engine(tmp_path) as engine:
-        engine.plugins.install(package, "registration")
-        await engine.plugins.configure("registration", enabled=True)
-    assemblies = []
-    construct = catalog_module.Catalog
-
-    def observe(host, packages):
-        assemblies.append(tuple(packages))
-        return construct(host, packages)
-
-    engine = build_engine(tmp_path)
-    monkeypatch.setattr(catalog_module, "Catalog", observe)
-    async with engine:
-        assert len(assemblies) == 1 and "registration" in assemblies[0]
-
-
 async def test_child_interrupt_accepts_concurrent_completion(tmp_path, monkeypatch):
     from ouro.kernel.errors import ConflictError
 

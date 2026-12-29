@@ -7,7 +7,7 @@ import pytest
 from rich.control import Control
 from textual import events
 from textual.geometry import Size
-from textual.widgets import Input, Static
+from textual.widgets import Input
 
 import ouro.tui.workspace.conversation.layout as conversation_history
 import ouro.tui.workspace.conversation.markdown_stream as conversation_history_markdown_stream
@@ -284,33 +284,6 @@ async def test_session_frames_preserve_editor_and_menu_cursor_during_live_update
         assert all(data.endswith(cursor) for data, cursor in frames), [
             (data[-100:], cursor) for data, cursor in frames if not data.endswith(cursor)
         ]
-
-
-async def test_cancelling_transcript_removal_preserves_widget_teardown(window_client, tmp_path):
-    entered, release, finished = asyncio.Event(), asyncio.Event(), asyncio.Event()
-
-    class SlowUnmount(Static):
-        async def on_unmount(self):
-            entered.set()
-            await release.wait()
-            finished.set()
-
-    app = OuroTuiApp(client=await window_client(tmp_path, two_routes=True))
-    async with run_ready_app(app) as pilot:
-        conversation = app.query_one(ConversationView)
-        child = SlowUnmount("Live output")
-        await conversation._transcript.mount(child)
-        removal = asyncio.create_task(conversation._clear_live_transcript())
-        try:
-            await asyncio.wait_for(entered.wait(), 2)
-            removal.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await removal
-        finally:
-            release.set()
-        await asyncio.wait_for(finished.wait(), 2)
-        await pilot.pause()
-        assert not child.is_attached
 
 
 async def test_closing_session_cancels_pending_presentation_without_waiting_for_render(

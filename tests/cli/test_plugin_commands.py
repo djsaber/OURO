@@ -179,13 +179,11 @@ def test_plugin_cli_full_lifecycle_without_model_provider(tmp_path, capsys) -> N
     listed = next(p for p in listed_payload["plugins"] if not p["builtin"])
     assert listed["plugin_id"] == "dev.ouro.cli"
     assert not listed["builtin"]
-    assert "scope" not in listed
     assert main(["plugin", "show", "dev.ouro.cli", "--home", str(home), "--json"]) == 0
     detail_payload = json.loads(capsys.readouterr().out)
     assert detail_payload["status"] == "ok"
     detail = detail_payload["plugin"]
     assert not detail["enabled"]
-    assert "trust" not in detail
     assert main(["plugin", "enable", "dev.ouro.cli", "--home", str(home), "--json"]) == 0
     enabled = json.loads(capsys.readouterr().out)
     assert enabled["status"] == "ok" and enabled["plugin"]["status"] == "active"
@@ -248,21 +246,6 @@ def test_plugin_cli_full_lifecycle_without_model_provider(tmp_path, capsys) -> N
     assert main(["plugin", "gc", "--home", str(home), "--json"]) == 0
     gc_payload = json.loads(capsys.readouterr().out)
     assert gc_payload["status"] == "ok" and "removed" in gc_payload
-
-
-def test_plugin_cli_has_no_workspace_install_scope(tmp_path) -> None:
-    with pytest.raises(SystemExit):
-        main(
-            [
-                "plugin",
-                "install",
-                str(tmp_path),
-                "--scope",
-                "workspace",
-                "--home",
-                str(tmp_path / "home"),
-            ]
-        )
 
 
 def test_inspecting_unreadable_package_settings_preserves_the_index(tmp_path, capsys):

@@ -40,8 +40,7 @@ def test_unified_data_command_round_trip(tmp_path, capsys, kind):
         assert result["kind"] == kind
         assert result["action"] == action
     if kind not in {"skills", "sessions"}:
-        assert not (target / "sessions").exists()
-        assert not (target / "sessions.sqlite3").exists()
+        assert not (target / "ouro.db").exists()
 
 
 def test_data_cli_round_trips_personal_prompts_without_restart_notice(tmp_path, capsys):

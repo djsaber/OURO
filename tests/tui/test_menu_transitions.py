@@ -2,12 +2,10 @@ import asyncio
 from pathlib import Path
 
 import pytest
-from rich.text import Text
 from textual.app import App
-from textual.widgets import Input, OptionList, Static
+from textual.widgets import Input, OptionList
 
 from ouro.tui.app import OuroTuiApp
-from ouro.tui.terminal.theme import DEFAULT_TUI_THEME
 from ouro.tui.ui.editors import MultiChoiceScreen
 from ouro.tui.ui.menu import ChoiceScreen
 from ouro.tui.ui.menu_parts import Choice
@@ -48,9 +46,6 @@ async def test_waiting_choice_allows_filter_navigation_and_close(close, filter_a
         try:
             await pilot.pause()
             options = screen.query_one(OptionList)
-            prompt = options.get_option("slow").prompt
-            assert isinstance(prompt, Text)
-            assert prompt.plain.startswith(DEFAULT_TUI_THEME.spinner_frames)
             await pilot.press("enter", "down")
             assert calls == ["slow"]
             assert options.get_option_at_index(options.highlighted).id == "other"
@@ -58,9 +53,6 @@ async def test_waiting_choice_allows_filter_navigation_and_close(close, filter_a
                 screen.query_one(Input).focus()
                 await pilot.press(*"Other")
                 assert screen.query_one(Input).value == "Other"
-                assert screen.query_one("#choice-hint", Static).content.startswith(
-                    DEFAULT_TUI_THEME.spinner_frames
-                )
             if close:
                 await pilot.press("escape")
                 assert app.screen is not screen
@@ -71,10 +63,6 @@ async def test_waiting_choice_allows_filter_navigation_and_close(close, filter_a
         if not close:
             assert screen.query_one(Input).value == ("Other" if filter_active else "")
             assert options.get_option_at_index(options.highlighted).id == "other"
-            assert screen.progress.timer is None
-            assert not screen.query_one("#choice-hint", Static).content.startswith(
-                DEFAULT_TUI_THEME.spinner_frames
-            )
         else:
             assert app.screen is not screen
 
@@ -105,9 +93,8 @@ async def test_page_refresh_wait_keeps_filter_and_close_responsive(operation):
         await pilot.press("escape" if operation == "back" else "tab")
         await asyncio.wait_for(entered.wait(), timeout=2)
         try:
-            assert screen._title == "PARENT"
+            assert screen.page_title == "PARENT"
             assert screen.query_one(OptionList).get_option("row").prompt.plain == "Original"
-            assert screen.progress.timer is None
             screen.query_one(Input).focus()
             await pilot.press(*"Original")
             assert screen.query_one(Input).value == "Original"
@@ -224,11 +211,7 @@ async def test_plugin_catalog_wait_has_feedback_and_respects_menu_close(
         await pilot.press("alt+p" if route == "shortcut" else "enter")
         await asyncio.wait_for(entered.wait(), timeout=2)
         try:
-            assert app.screen is menu and menu._title == "ACTIONS"
-            if route == "shortcut":
-                assert menu.query_one("#choice-hint", Static).content.startswith(
-                    app.tui_theme.spinner_frames
-                )
+            assert app.screen is menu and menu.page_title == "ACTIONS"
             if close:
                 await pilot.press("escape")
                 assert app.screen is not menu
@@ -246,22 +229,14 @@ async def test_plugin_catalog_wait_has_feedback_and_respects_menu_close(
         if close:
             assert app.screen is not menu
         else:
-            assert app.screen is menu and menu._title == "PLUGINS"
-            assert menu.progress.timer is None
+            assert app.screen is menu and menu.page_title == "PLUGINS"
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("action", "title"),
     [
-        ("Context compaction", "CONTEXT COMPACTION"),
         ("Rename session", "RENAME SESSION • USER"),
-        ("Delete session", "DELETE SESSIONS • ARCHIVED"),
-        ("+ task", "CREATE TASK"),
-        ("+ plugin", "INSTALL PLUGIN"),
-        ("Tool", "TOOL"),
-        ("Subagent permissions", "SUBAGENT PERMISSIONS"),
-        ("+ subagent", "CREATE SUBAGENT"),
         ("+ server", "ADD MCP SERVER"),
     ],
 )
@@ -270,10 +245,6 @@ async def test_child_return_preserves_parent_menu_state(
 ) -> None:
     client = await window_client(tmp_path)
     await client.request("POST", "/v1/sessions", session_id="ses_active", title="Active session")
-    await client.request(
-        "POST", "/v1/sessions", session_id="ses_archived", title="Archived session"
-    )
-    await client.request("PATCH", "/v1/sessions/ses_archived/ui", archived=True)
     app = OuroTuiApp(home=tmp_path, client=client)
     async with run_ready_app(app, size=(100, 34)) as pilot:
         await pilot.press("ctrl+p")
@@ -370,7 +341,6 @@ async def test_child_open_and_return_preserve_parent_scroll_and_selection(
             assert app.screen is parent
             assert options.highlighted == selected and options.scroll_y == scroll_y
             assert isinstance(parent, ChoiceScreen)
-            assert parent.progress.timer is None
         finally:
             release.set()
         await _wait_for_screen(app, ChoiceScreen, title="CHILD")

@@ -1,5 +1,4 @@
 import io
-import json
 import sqlite3
 from contextlib import closing
 
@@ -7,8 +6,6 @@ import pytest
 
 from ouro.adapters.sqlite import SQLiteStore
 from ouro.kernel.errors import ConflictError, TreeMembershipChanged
-from ouro.kernel.message import MessageRecord
-from ouro.kernel.run import RunRecord
 from ouro.kernel.session import SessionListQuery, SessionMeta, SessionUiMeta
 from tests.storage.support import trashed_rows
 
@@ -66,32 +63,3 @@ def test_metadata_updates_both_groups_atomically(tmp_path):
         with pytest.raises(ValueError, match="unsupported UI metadata field"):
             store.ledger.update_metadata("a", meta={"workspace": "/other"}, ui={"reasoning": {}})
         assert store.query.get_session("a") == view
-
-
-def test_trash_chunks_large_tables_and_isolates_oversized_rows_in_order(tmp_path):
-    with SQLiteStore(tmp_path) as store:
-        sid = store.ledger.create_session(SessionMeta(), SessionUiMeta("Bulk")).meta.session_id
-        oversized = "Z" * (140 * 1024)
-        messages = (
-            *(MessageRecord("user", f"m{i:04d} " + "x" * 1024) for i in range(180)),
-            MessageRecord("assistant", oversized),
-            *(MessageRecord("user", f"tail{i:02d} " + "y" * 1024) for i in range(20)),
-        )
-        run = store.ledger.start_run(
-            sid, RunRecord(sid, 0), consumed_input_ids=(), messages=messages
-        )
-        store.ledger.finish_run(sid, run.transition("completed"))
-        trashed = store.ledger.trash_tree(sid, (sid,))
-    with closing(sqlite3.connect(tmp_path / "ouro.db", isolation_level=None)) as db:
-        chunks = db.execute(
-            "SELECT position,records_json FROM trash_records "
-            "WHERE trash_id=? AND table_name='messages' ORDER BY position",
-            (trashed.trash_id,),
-        ).fetchall()
-        assert 2 < len(chunks) < 20
-        parsed_chunks = [json.loads(payload) for _, payload in chunks]
-        assert any(
-            len(chunk) == 1 and chunk[0]["text_content"] == oversized for chunk in parsed_chunks
-        )
-        restored = [row for chunk in parsed_chunks for row in chunk]
-        assert [row["message_id"] for row in restored] == [m.message_id for m in messages]

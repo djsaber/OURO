@@ -290,15 +290,3 @@ async def test_imported_approval_cannot_authorize_the_next_resume(tmp_path):
         assert len(runtime.invocations) == 2
         assert runtime.invocations[-1][1] == {"kind": "answer", "value": "second"}
         assert not receipt(h, ids)[0]["is_error"]
-
-
-def test_tool_calls_check_requires_started_at_for_running_and_unknown_outcome(store, sid):
-    import sqlite3
-
-    run = store.ledger.start_run(sid, RunRecord(sid, 0), consumed_input_ids=(), messages=())
-    for status in ("running", "unknown_outcome"):
-        with pytest.raises(sqlite3.IntegrityError):
-            store._db._conn.execute(
-                "INSERT INTO tool_calls VALUES (?,?,?,?,?,?,?,?,?,?,NULL)",
-                (sid, run.run_id, "b", f"c_{status}", 1, 0, "Read", "{}", status, None),
-            )

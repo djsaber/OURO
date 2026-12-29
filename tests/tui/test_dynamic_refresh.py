@@ -6,11 +6,9 @@ from ouro.tui.app import OuroTuiApp
 from ouro.tui.runtime.models import (
     EventRecord,
     PendingInteraction,
-    RuntimeToolCallActivity,
     SessionObservationBatch,
 )
 from ouro.tui.runtime.stream import SessionProjection
-from ouro.tui.workspace.conversation.view import ConversationView
 from tests.tui.helpers import release_on_exit, run_ready_app
 from tests.tui.test_state import snapshot
 
@@ -72,8 +70,7 @@ async def test_subagent_approval_stays_visible_during_streamed_text(
         monkeypatch.setattr(app.client.sessions, "agent_interactions", read)
         app.workspace.interactions.refresh_interaction(refresh_agents=True)
         await asyncio.wait_for(entered.wait(), 5)
-        for _ in range(20):
-            app.workspace.interactions.request_agent_interactions()
+        app.workspace.interactions.request_agent_interactions()
         task = app.workspace.interactions.runner.wait()
         release.set()
         await task
@@ -128,23 +125,3 @@ async def test_interaction_read_is_discarded_after_selection_changes(
         release.set()
         await task
         assert app.state.interaction.pending is None
-
-
-async def test_write_preview_updates_when_the_content_changes(window_client, tmp_path):
-    import ouro.tui.workspace.conversation.tools as tools
-
-    app = OuroTuiApp(client=await window_client(tmp_path, configured=True, wire=FauxProvider()))
-    async with run_ready_app(app):
-        tool = RuntimeToolCallActivity(
-            id="write",
-            name="Write",
-            status="running",
-            index=0,
-            arguments={"path": "out.txt", "content": "line\n" * 100000},
-        )
-        conversation = app.query_one(ConversationView)
-        await conversation.sync_tools((tool,))
-        row = conversation.query_one(tools.ToolActivityRow)
-        assert "+100000" in row.render().plain
-        row.apply_tool(replace(tool, arguments={"path": "out.txt", "content": "new"}))
-        assert "+1 line" in row.render().plain

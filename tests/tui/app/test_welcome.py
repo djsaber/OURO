@@ -11,11 +11,12 @@ from ouro.tui.workspace.composer.input import Composer
 from ouro.tui.workspace.composer.surface import WelcomePanel
 from ouro.tui.workspace.conversation.history import ConversationHistory
 from ouro.tui.workspace.conversation.view import ConversationView
-from ouro.tui.workspace.welcome.centered import CenteredWelcomePage
+from ouro.tui.workspace.welcome.components import WelcomeUsage
 from tests.tui.app.providers import BlockingStreamProvider
 from tests.tui.helpers import (
     _wait_for_welcome_render,
     run_ready_app,
+    screen_text,
     visible_label,
     wait_for_history_render,
     wait_for_observed_status,
@@ -79,11 +80,10 @@ async def test_welcome_refreshes_live_system_status_each_time_it_opens(
         assert app.state.status.system.skill_names == ()
 
         await app.workspace.sessions.show_welcome()
-        welcome = await _wait_for_welcome_render(app, pilot, contains="live-skill")
+        await _wait_for_welcome_render(app, pilot, contains="live-skill")
 
         assert app.state.status.system.skill_names == ("live-skill",)
-        assert isinstance(welcome.page, CenteredWelcomePage)
-        assert "1 available • live-skill" in visible_label(welcome.page._system._skills)
+        assert "1 available • live-skill" in screen_text(app)
 
 
 @pytest.mark.asyncio
@@ -117,35 +117,27 @@ async def test_welcome_usage_hover_selects_day_and_previews_totals(
 
     async with run_ready_app(app, size=(100, 32)) as pilot:
         welcome = await _wait_for_welcome_render(app, pilot, contains="Commands")
-        assert isinstance(welcome.page, CenteredWelcomePage)
-        usage = welcome.page._usage
+        usage = welcome.query_one(WelcomeUsage)
         usage.set_system_status(status)
         await pilot.pause()
 
-        chart = visible_label(usage._chart)
-        assert "last 2 days" in chart
-        assert visible_label(usage._requests) == "3 request(s)"
-        assert visible_label(usage._tokens) == "2.0K in • 500 out • 25.00% cache"
+        chart, requests, tokens = usage.query(".welcome-usage-line")
+        assert "last 2 days" in visible_label(chart)
+        assert visible_label(requests) == "3 request(s)"
+        assert visible_label(tokens) == "2.0K in • 500 out • 25.00% cache"
 
-        await pilot.hover(usage._chart, offset=(0, 0))
+        await pilot.hover(chart, offset=(0, 0))
         await pilot.pause()
 
-        hovered_chart = visible_label(usage._chart)
-        assert "2026-09-01" in hovered_chart
-        assert visible_label(usage._requests) == "1 request(s)"
-        assert visible_label(usage._tokens) == "800 in • 200 out • 12.50% cache"
+        assert "2026-09-01" in visible_label(chart)
+        assert visible_label(requests) == "1 request(s)"
+        assert visible_label(tokens) == "800 in • 200 out • 12.50% cache"
 
         await pilot.hover(None, offset=(0, 31))
         await pilot.pause()
 
-        assert "last 2 days" in visible_label(usage._chart)
-        assert visible_label(usage._tokens) == "2.0K in • 500 out • 25.00% cache"
-
-
-def test_welcome_usage_cache_hit_rate_is_zero_without_input_tokens() -> None:
-    from ouro.tui.workspace.welcome.components import _cache_hit_rate
-
-    assert _cache_hit_rate(100, 0) == 0.0
+        assert "last 2 days" in visible_label(chart)
+        assert visible_label(tokens) == "2.0K in • 500 out • 25.00% cache"
 
 
 @pytest.mark.asyncio

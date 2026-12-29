@@ -8,10 +8,7 @@ from ouro.tui.app import OuroTuiApp
 from ouro.tui.ui.editors import ConfirmationScreen
 from ouro.tui.ui.menu import ChoiceScreen
 from ouro.tui.ui.menu_parts import Choice
-from ouro.tui.workflows.plugins import (
-    PluginInstallScreen,
-    _plugin_action_choices,
-)
+from ouro.tui.workflows.plugins import PluginInstallScreen
 from ouro.tui.workspace.conversation.history import ConversationHistory
 from ouro.tui.workspace.conversation.view import ConversationView
 from tests.tui.helpers import choose_menu, run_ready_app, wait_for_workers
@@ -29,14 +26,6 @@ def _detail() -> InstalledPlugin:
         builtin=False,
         configuration_supported=True,
     )
-
-
-def test_plugin_management_offers_lifecycle_actions_and_marks_delete_destructive() -> None:
-    choices = _plugin_action_choices(_detail())
-    actions = {choice.value: choice for choice in choices}
-    assert actions["remove"].destructive
-    assert actions["tool_policy"].trailing == "default"
-    assert set(actions) == {"configure", "update", "enable", "restart", "tool_policy", "remove"}
 
 
 async def test_plugin_management_updates_plugin_default_tool_policy(tmp_path, monkeypatch):
@@ -133,7 +122,7 @@ async def test_plugin_delete_prevents_duplicate_requests_and_respects_navigation
             assert calls == [_detail().name]
             if leave != "stay":
                 await pilot.press("escape")
-                assert menu._title == "PLUGINS"
+                assert menu.page_title == "PLUGINS"
                 if leave == "close":
                     await pilot.press("escape", "escape")
                     assert app.screen is not menu
@@ -149,9 +138,8 @@ async def test_plugin_delete_prevents_duplicate_requests_and_respects_navigation
             assert app.screen is not menu
         else:
             expected_title = "PLUGIN • Example" if failure and leave == "stay" else "PLUGINS"
-            assert app.screen is menu and menu._title == expected_title
+            assert app.screen is menu and menu.page_title == expected_title
             assert menu.query_one(Input).value == ("Example" if leave == "back" else "")
-            assert menu.progress.timer is None
 
 
 @pytest.mark.parametrize("compatible", (True, False))

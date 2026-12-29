@@ -8,7 +8,19 @@ from ouro.tui.app import OuroTuiApp
 from ouro.tui.workspace.composer.input import Composer
 from ouro.tui.workspace.composer.surface import WelcomePanel
 from ouro.tui.workspace.conversation.view import ConversationView
-from tests.tui.helpers import run_conversation, run_ready_app, wait_for_workers
+from tests.tui.helpers import (
+    run_conversation,
+    run_ready_app,
+    visible_label,
+    wait_for_workers,
+)
+
+
+def welcome_text(app: OuroTuiApp) -> str:
+    panel = app.query_one(WelcomePanel)
+    return "\n".join(
+        visible_label(widget) for widget in panel.query(".welcome-value, .welcome-usage-line")
+    )
 
 
 async def wait_for_status_refresh(app):
@@ -38,7 +50,7 @@ async def test_welcome_is_visible_and_editable_before_status_read_finishes(
             await asyncio.wait_for(app.workspace.sessions.new_session(), 2)
             await asyncio.wait_for(entered.wait(), 2)
             assert app.client.selection.session_id is None
-            assert app.query_one(WelcomePanel)._status == previous
+            assert app.state.status.system == previous
             composer = app.query_one(Composer)
             assert not composer.disabled
             await pilot.press("d", "r", "a", "f", "t")
@@ -46,8 +58,10 @@ async def test_welcome_is_visible_and_editable_before_status_read_finishes(
         finally:
             release.set()
         await wait_for_status_refresh(app)
-        assert app.query_one(WelcomePanel)._status.usage_request_count == 11
-        assert app.query_one(WelcomePanel)._status.skill_count == 3
+        assert app.state.status.system.usage_request_count == 11
+        assert app.state.status.system.skill_count == 3
+        rendered = welcome_text(app)
+        assert "11 request(s)" in rendered and "3 available" in rendered
         assert composer.text == "draft"
 
 
@@ -77,7 +91,7 @@ async def test_late_system_status_cannot_update_another_page_or_welcome_visit(
             await app.workspace.sessions.new_session()
             await asyncio.wait_for(entered.wait(), 2)
             await app.workspace.sessions.open_session(session_id)
-            previous = app.query_one(WelcomePanel)._status
+            previous = app.state.status.system
             if reenter:
                 await app.workspace.sessions.new_session()
                 await pilot.pause()
@@ -85,10 +99,11 @@ async def test_late_system_status_cannot_update_another_page_or_welcome_visit(
             release.set()
         await wait_for_status_refresh(app)
         if reenter:
-            assert app.query_one(WelcomePanel)._status.usage_request_count == 2
+            assert app.state.status.system.usage_request_count == 2
+            assert "2 request(s)" in welcome_text(app)
         else:
             assert app.client.selection.session_id == session_id
-            assert app.query_one(WelcomePanel)._status == previous
+            assert app.state.status.system == previous
 
 
 async def test_completion_during_welcome_refresh_preserves_latest_totals_and_skills(
@@ -117,8 +132,10 @@ async def test_completion_during_welcome_refresh_preserves_latest_totals_and_ski
         finally:
             release.set()
         await wait_for_status_refresh(app)
-        assert app.query_one(WelcomePanel)._status.usage_request_count == 9
-        assert app.query_one(WelcomePanel)._status.skill_count == 3
+        assert app.state.status.system.usage_request_count == 9
+        assert app.state.status.system.skill_count == 3
+        rendered = welcome_text(app)
+        assert "9 request(s)" in rendered and "3 available" in rendered
 
 
 async def test_workspace_change_during_refresh_keeps_current_selection(
@@ -148,8 +165,9 @@ async def test_workspace_change_during_refresh_keeps_current_selection(
         finally:
             release.set()
         await wait_for_status_refresh(app)
-        assert app.query_one(WelcomePanel)._status.workspace == str(workspace.resolve())
-        assert app.query_one(WelcomePanel)._status.skill_count == 3
+        assert app.state.status.system.workspace == str(workspace.resolve())
+        assert app.state.status.system.skill_count == 3
+        assert "3 available" in welcome_text(app)
 
 
 async def test_failed_background_status_read_preserves_welcome_and_last_values(
@@ -169,6 +187,6 @@ async def test_failed_background_status_read_preserves_welcome_and_last_values(
         await pilot.pause()
         await wait_for_status_refresh(app)
         assert app.query_one(ConversationView).showing_welcome
-        assert app.query_one(WelcomePanel)._status == previous
+        assert app.state.status.system == previous
         assert not app.query_one(Composer).disabled
         assert notifications == ["Could not refresh system status: temporary read failure"]

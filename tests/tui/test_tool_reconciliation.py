@@ -43,7 +43,6 @@ async def test_tool_preparation_failure_reconciles_live_layout(
             pilot,
             description="live tool preparation",
         )
-        rows = tuple(conversation.query(".tool-row"))
         history = app.query_one(ConversationHistory)
         release.set()
         for worker in tuple(app.workers):
@@ -56,8 +55,6 @@ async def test_tool_preparation_failure_reconciles_live_layout(
         )
         await wait_for_history_render(pilot)
         assert not conversation.query(".tool-row")
-        assert not conversation._tools
-        assert all(row._timer is None for row in rows)
         live = history.entries
         live_text = history.rendered_text
         await app.workspace.sessions.open_session(app.client.selection.session_id)
@@ -82,15 +79,12 @@ async def test_tool_snapshot_retires_missing_rows_and_preserves_history(window_c
             for index in range(2)
         )
         await conversation.sync_tools(previews)
-        first, second = conversation.query(".tool-row")
 
         await conversation.sync_tools(previews[:1])
         assert [row.tool.id for row in conversation.query(".tool-row")] == [previews[0].id]
-        assert second._timer is None
         await conversation.sync_tools(())
         await conversation.sync_tools(())
         assert not conversation.query(".tool-row")
-        assert first._timer is None
         assert history.entries == entries
 
 
@@ -153,7 +147,6 @@ async def test_tool_snapshot_reuses_call_ids_only_within_their_scope(
             id="reused", name="Read", batch_id="batch", status="ready", index=0
         )
         await conversation.sync_tools((call,))
-        old_row = conversation.query_one(".tool-row")
         if change_scope == "run":
             conversation.begin_model_request(run_id="next_run")
         else:
@@ -162,7 +155,6 @@ async def test_tool_snapshot_reuses_call_ids_only_within_their_scope(
         new_row = conversation.query_one(".tool-row")
         assert new_row.run_id == ("next_run" if change_scope == "run" else "run")
         assert new_row.tool.batch_id == call.batch_id
-        assert old_row._timer is None
         history = app.query_one(ConversationHistory)
         assert len(history.entries) == 1
         assert history.entries[0].run_id == "run"

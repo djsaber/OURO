@@ -189,19 +189,27 @@ def test_permission_config_rejects_invalid_persisted_shape(tmp_path, permissions
         PermissionConfigManager(tmp_path).snapshot()
 
 
-def test_config_permissions_combined_update_is_atomic_on_error(tmp_path) -> None:
-    from ouro.cli.commands.config import show_permissions_config
-
+def test_config_permissions_combined_update_is_atomic_on_error(tmp_path, capsys) -> None:
     manager = PermissionConfigManager(tmp_path)
     before = manager.snapshot()
 
-    with pytest.raises(ConfigError):
-        show_permissions_config(
-            tool_name="Write",
-            policy="allow",
-            reviewer_timeout=-1,
-            home=tmp_path,
-        )
+    code = main(
+        [
+            "config",
+            "permissions",
+            "--tool",
+            "Write",
+            "--policy",
+            "allow",
+            "--reviewer-timeout",
+            "-1",
+            "--home",
+            str(tmp_path),
+            "--json",
+        ]
+    )
+    assert code == 2
+    assert json.loads(capsys.readouterr().out)["error_type"] == "ConfigError"
 
     after = manager.snapshot()
     assert after.tools == before.tools == {}

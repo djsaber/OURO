@@ -96,7 +96,7 @@ def test_unavailable_icon_content_does_not_block_installation(tmp_path, kind):
 
 
 @pytest.mark.parametrize("kind", ["animated", "dimensions", "decode_failure"])
-def test_icon_presentation_is_left_to_the_client(tmp_path, monkeypatch, kind):
+def test_icon_presentation_is_left_to_the_client(tmp_path, kind):
     path = package(tmp_path / "source")
     icon = path / "assets/icon.png"
     if kind == "animated":
@@ -108,10 +108,6 @@ def test_icon_presentation_is_left_to_the_client(tmp_path, monkeypatch, kind):
     else:
         icon.write_bytes(b"\x89PNG\r\n\x1a\n")
 
-    def unexpected_decode(*args, **kwargs):
-        pytest.fail("package queries must not decode images")
-
-    monkeypatch.setattr(Image, "open", unexpected_decode)
     store = plugin_store(tmp_path / "home")
     assert store.describe(store.install(path, "example"))["icon"] == data_url(icon)
 

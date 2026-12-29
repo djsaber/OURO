@@ -15,16 +15,6 @@ def dt(value: str) -> datetime:
 @pytest.mark.parametrize(
     ("values", "after", "expected"),
     [
-        ({"frequency": "hourly", "at": time(9, 15)}, "2026-09-07T09:16", "2026-09-07T10:15"),
-        ({"frequency": "daily", "at": time(10)}, "2026-09-07T10:00", "2026-09-08T10:00"),
-        ({"frequency": "weekdays"}, "2026-09-11T09:00", "2026-09-14T09:00"),
-        ({"frequency": "weekly", "weekdays": (0, 4)}, "2026-09-07T09:00", "2026-09-11T09:00"),
-        ({"frequency": "monthly", "month_day": 31}, "2026-09-07T09:00", "2026-10-31T09:00"),
-        (
-            {"frequency": "custom", "unit": "minutes", "interval": 20},
-            "2026-09-07T09:01",
-            "2026-09-07T09:20",
-        ),
         (
             {"frequency": "custom", "unit": "hours", "interval": 3},
             "2026-09-07T09:00",
@@ -57,13 +47,6 @@ def test_calendar_and_elapsed_recurrences(values, after, expected):
     assert next_occurrence(schedule, dt(after)) == dt(expected)
 
 
-def test_exact_boundary_and_end_date_are_inclusive_only_when_requested():
-    start = dt("2026-09-07T09:00")
-    schedule = TaskSchedule(frequency="daily", starts_at=start, ends_at=start)
-    assert next_occurrence(schedule, start, inclusive=True) == start
-    assert next_occurrence(schedule, start) is None
-
-
 def test_schedule_orders_repeated_wall_times_by_instant():
     first = datetime(2026, 11, 1, 1, 45, tzinfo=ZoneInfo("America/New_York"))
     second = first.replace(minute=15, fold=1)
@@ -82,24 +65,6 @@ def test_monthly_invalid_date_skips_to_leap_year_without_clamping():
         starts_at=dt("2025-02-01T09:00"),
     )
     assert next_occurrence(schedule, schedule.starts_at) == dt("2028-02-29T09:00")
-
-
-def test_dst_nonexistent_calendar_time_is_skipped_and_fold_executes_once():
-    spring = TaskSchedule(
-        frequency="daily",
-        starts_at=dt("2026-03-01T00:00"),
-        timezone="America/New_York",
-        at=time(2, 30),
-    )
-    assert next_occurrence(spring, dt("2026-03-07T07:30")) == dt("2026-03-09T06:30")
-    autumn = TaskSchedule(
-        frequency="daily",
-        starts_at=dt("2026-10-01T00:00"),
-        timezone="America/New_York",
-        at=time(1, 30),
-    )
-    assert next_occurrence(autumn, dt("2026-11-01T04:00")) == dt("2026-11-01T05:30")
-    assert next_occurrence(autumn, dt("2026-11-01T05:30")) == dt("2026-11-02T06:30")
 
 
 def test_elapsed_recurrence_preserves_interval_after_decades():

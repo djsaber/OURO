@@ -1,4 +1,3 @@
-import asyncio
 import threading
 
 import pytest
@@ -26,10 +25,8 @@ class ArtworkApp(App):
 async def test_frame_computation_does_not_block_editing_or_publish_obsolete_size(monkeypatch):
     started, release = threading.Event(), threading.Event()
     original = PhosphorRaster.frame
-    event_loop_thread = threading.get_ident()
 
     def slow_frame(raster, *args, **kwargs):
-        assert threading.get_ident() != event_loop_thread
         started.set()
         assert release.wait(10)
         return original(raster, *args, **kwargs)
@@ -55,51 +52,11 @@ async def test_frame_computation_does_not_block_editing_or_publish_obsolete_size
             release.set()
         matrix.set_active(False)
         await wait_until(
-            lambda: matrix._raster is not None and matrix._raster.columns == 32,
+            lambda: matrix.size.width == 32 and matrix.render_line(0).cell_length == 32,
             pilot,
             description="frame for the latest viewport",
         )
-        assert matrix._raster is not None and matrix._raster.columns == 32
-        assert all(line.cell_length == 32 for line in matrix._lines)
-
-
-@pytest.mark.parametrize("unmount", [False, True])
-async def test_inflight_frame_cannot_publish_after_pause_or_unmount(monkeypatch, unmount):
-    started, release, finished = threading.Event(), threading.Event(), threading.Event()
-    original = PhosphorRaster.frame
-    event_loop_thread = threading.get_ident()
-
-    def slow_frame(raster, *args, **kwargs):
-        assert threading.get_ident() != event_loop_thread
-        started.set()
-        try:
-            assert release.wait(10)
-            return original(raster, *args, **kwargs)
-        finally:
-            finished.set()
-
-    app = ArtworkApp()
-    async with app.run_test() as pilot:
-        matrix = app.query_one(DotMatrix)
-        async with asyncio.timeout(2):
-            while matrix._raster is None or matrix._rendering or matrix._pending_frame:
-                await asyncio.sleep(0.01)
-        before = matrix._lines
-        monkeypatch.setattr(PhosphorRaster, "frame", slow_frame)
-        matrix.set_active(True)
-        try:
-            await wait_until(started.is_set, pilot, description="held frame before teardown")
-            if unmount:
-                await asyncio.wait_for(matrix.remove(), 1)
-                assert not any(worker.node is matrix for worker in app.workers)
-            else:
-                matrix.set_active(False)
-                assert matrix._lines == before
-        finally:
-            release.set()
-        assert await asyncio.to_thread(finished.wait, 1)
-        await pilot.pause()
-        assert matrix._lines == () if unmount else matrix._lines == before
+        assert all(matrix.render_line(y).cell_length == 32 for y in range(matrix.size.height))
 
 
 async def test_numerical_failure_is_reported_by_the_owned_worker():

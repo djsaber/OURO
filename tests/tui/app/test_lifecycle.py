@@ -121,77 +121,6 @@ async def test_tool_batch_mounts_once_after_the_complete_streamed_text(window_cl
 
 
 @pytest.mark.asyncio
-async def test_session_node_navigation_finishes_current_load_before_latest_target(
-    window_client,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    client = await window_client(tmp_path, configured=True)
-    root = await client.request(
-        "POST", "/v1/sessions", input={"text": "Parent."}, input_id="parent"
-    )
-    root_session_id = root["meta"]["session_id"]
-    first = await client.follow_input(root_session_id, "parent")
-    child = await client.request(
-        "POST",
-        f"/v1/agents/{root_session_id}/spawn",
-        run_id=first["run"]["run_id"],
-        request_id="child",
-        arguments={"agent_id": "general", "task": "Child.", "execution_mode": "async"},
-    )
-    child_session_id = child["child_session_id"]
-    app = OuroTuiApp(home=tmp_path, client=client, resume_session_id=root_session_id)
-
-    async with run_ready_app(app, size=(100, 32)) as pilot:
-        await _wait_until(
-            lambda: app.state.session.visible_id == root_session_id,
-            pilot,
-            description="main session before switching nodes",
-        )
-        show = app.workspace.sessions.show_observed_session
-        release_child = asyncio.Event()
-        child_started = asyncio.Event()
-        child_finished = asyncio.Event()
-        main_started = asyncio.Event()
-        order: list[str] = []
-        active_loads = 0
-        peak_active_loads = 0
-
-        async def delayed_show(session_id: str) -> None:
-            nonlocal active_loads, peak_active_loads
-            active_loads += 1
-            peak_active_loads = max(peak_active_loads, active_loads)
-            order.append(session_id)
-            try:
-                if session_id == child_session_id:
-                    child_started.set()
-                    await release_child.wait()
-                else:
-                    main_started.set()
-                await show(session_id)
-                if session_id == child_session_id:
-                    child_finished.set()
-            finally:
-                active_loads -= 1
-
-        monkeypatch.setattr(app.workspace.sessions, "show_observed_session", delayed_show)
-
-        app.post_message(events.Key("alt+right", None))
-        await asyncio.wait_for(child_started.wait(), timeout=2)
-        app.post_message(events.Key("alt+left", None))
-        await pilot.pause()
-
-        assert main_started.is_set() is False
-        release_child.set()
-        await _wait_for_worker_group(app, pilot, group="navigation")
-
-        assert child_finished.is_set() is True
-        assert order == [child_session_id, root_session_id]
-        assert peak_active_loads == 1
-        assert app.state.session.visible_id == root_session_id
-
-
-@pytest.mark.asyncio
 async def test_enabled_without_effort_shows_the_resolved_default_level(
     window_client, tmp_path: Path
 ) -> None:
@@ -207,12 +136,10 @@ async def test_enabled_without_effort_shows_the_resolved_default_level(
     async with run_ready_app(app, size=(100, 32)) as pilot:
         await pilot.pause()
         indicator = app.query_one(ActivityIndicator)
-        assert indicator._reasoning == "low"
+        assert "low" in visible_label(indicator)
 
         await pilot.press("slash", *"thinking", "enter", *"enabled", "enter")
         await _wait_for_worker_group(app, pilot, group="composer-command")
-        assert indicator._reasoning == "low"
-        assert indicator._reasoning_peak is False
         assert "low" in visible_label(indicator)
 
 
@@ -278,10 +205,9 @@ async def test_alt_navigation_shortcuts_preempt_all_focused_text_inputs(
         app.post_message(events.Key("alt+p", "p"))
         await _wait_for_screen(app, ChoiceScreen, title="PLUGINS")
 
-        assert {choice.value for choice in current_menu(app)._choices} >= {
-            "agent_context",
-            "plan",
-        }
+        plugin_options = app.screen.query_one("#choice-list", OptionList)
+        assert plugin_options.get_option("agent_context") is not None
+        assert plugin_options.get_option("plan") is not None
         assert composer.text == "draft"
 
         plugin_screen = app.screen

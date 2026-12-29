@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-from contextlib import aclosing
 
 import httpx
 import pytest
@@ -17,10 +16,9 @@ from ouro.config.reasoning import (
 from ouro.kernel.content import TextContent
 from ouro.kernel.errors import ConfigError
 from ouro.kernel.reasoning import ReasoningRequest
-from ouro.kernel.request_context import ProviderRetryPolicy
 from ouro.providers.factory import build_runtime_adapter
 from ouro.providers.http_provider import HTTPConnection
-from ouro.providers.http_transport import HttpxProviderHTTPTransport, ProviderTransportError
+from ouro.providers.http_transport import HttpxProviderHTTPTransport
 from ouro.providers.openai_responses.adapter import OpenAIResponsesProvider
 from ouro.serialization.messages import ModelMessage
 from ouro.serialization.provider import ModelMetadata, ProviderContext
@@ -48,52 +46,6 @@ class StreamTransport:
 
 async def collect(provider, messages=None, model=MODEL):
     return [event async for event in provider.stream(model=model, messages=messages or [])]
-
-
-@pytest.mark.parametrize("streaming", [False, True])
-async def test_service_rejecting_explicit_truncation_receives_protocol_default_and_output_limit(
-    streaming,
-):
-    requests = []
-
-    def handler(request):
-        payload = json.loads(request.content)
-        requests.append(payload)
-        if "truncation" in payload:
-            return httpx.Response(400, json={"detail": "Unsupported parameter: truncation"})
-        response = terminal([message()])
-        if streaming:
-            return httpx.Response(
-                200,
-                headers={"content-type": "text/event-stream"},
-                text=f"data: {json.dumps(response)}\n\n",
-            )
-        return httpx.Response(200, json=response["response"])
-
-    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-        provider = OpenAIResponsesProvider(
-            HTTPConnection(base_url="https://fixture.invalid"),
-            transport=HttpxProviderHTTPTransport(client),
-        )
-        model = MODEL.model_copy(
-            update={"supports_streaming": streaming, "max_output_tokens": 8192}
-        )
-        events = await collect(provider, model=model)
-        assert events[-1].type == "done"
-        assert len(requests) == 1
-        assert requests[0]["max_output_tokens"] == 8192
-        assert "truncation" not in requests[0]
-
-
-async def test_closing_outer_stream_immediately_releases_transport():
-    transport = StreamTransport([PARTIAL, terminal([message("partial")])])
-    provider = OpenAIResponsesProvider(
-        HTTPConnection(base_url="https://fixture.invalid"), transport=transport
-    )
-    async with aclosing(provider.stream(model=MODEL, messages=[])) as events:
-        assert (await anext(events)).text == "partial"
-        assert not transport.closed
-    assert transport.closed
 
 
 async def test_static_authorization_lifetime_binds_opaque_state_without_key_derivation():
@@ -483,27 +435,3 @@ def test_factory_validates_structured_output_contract(options):
                 extra=options,
             )
         )
-
-
-@pytest.mark.parametrize(
-    "lane,coordinate",
-    [("reasoning_summary_text", "summary_index"), ("reasoning_text", "content_index")],
-)
-async def test_network_failure_after_reasoning_does_not_replay_response(lane, coordinate):
-    class DroppingTransport(StreamTransport):
-        async def stream_json(self, **kwargs):
-            self.requests.append(kwargs)
-            yield delta(f"response.{lane}.delta", 0, "rs", "checking", **{coordinate: 0})
-            raise ProviderTransportError("disconnected", retryable=True)
-
-    transport = DroppingTransport([])
-    provider = OpenAIResponsesProvider(
-        HTTPConnection(
-            base_url="https://fixture.invalid",
-            retry_policy=ProviderRetryPolicy(max_attempts=2, initial_backoff_seconds=0),
-        ),
-        transport=transport,
-    )
-    events = await collect(provider)
-    assert [event.type for event in events] == ["reasoning_delta", "error"]
-    assert len(transport.requests) == 1

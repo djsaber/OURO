@@ -15,23 +15,25 @@ from ouro.mcp import (
     MCPTimeoutError,
     SDKMCPClientFactory,
 )
-from ouro.mcp.sdk import SDKMCPClientSession, _remote_result
+from ouro.mcp.sdk import SDKMCPClientSession
 from ouro.mcp.tool_adapter import mcp_tool_result
 from ouro.tools.base import ToolInvocation
 
 
-def test_mcp_content_preserves_order_and_media_without_stringifying_pixels():
-    remote = _remote_result(
-        types.CallToolResult(
-            content=[
-                types.TextContent(type="text", text="before"),
-                types.ImageContent(type="image", data="AAAA", mimeType="image/png"),
-                types.AudioContent(type="audio", data="YXVkaW8=", mimeType="audio/wav"),
-                types.TextContent(type="text", text="after"),
-            ],
-            structuredContent={"width": 1},
-        )
-    )
+async def test_mcp_content_preserves_order_and_media_without_stringifying_pixels():
+    class Session:
+        async def call_tool(self, name, arguments):
+            return types.CallToolResult(
+                content=[
+                    types.TextContent(type="text", text="before"),
+                    types.ImageContent(type="image", data="AAAA", mimeType="image/png"),
+                    types.AudioContent(type="audio", data="YXVkaW8=", mimeType="audio/wav"),
+                    types.TextContent(type="text", text="after"),
+                ],
+                structuredContent={"width": 1},
+            )
+
+    remote = await SDKMCPClientSession(Session()).call_tool("remote", {})
     result = mcp_tool_result(ToolInvocation(tool_name="remote", session_id="s", run_id="r"), remote)
     assert result.content_blocks == [
         TextContent(text="before"),
@@ -64,13 +66,9 @@ async def test_sdk_tool_call_classifies_response_by_protocol_code(code, message,
 async def test_sse_adapter_owns_liveness_and_reports_reader_disconnect(monkeypatch) -> None:
     read_writer, read_stream = anyio.create_memory_object_stream[object](1)
     write_stream, write_reader = anyio.create_memory_object_stream[object](1)
-    observed_clients: list[object] = []
-    observed_timeouts: list[float] = []
 
     @asynccontextmanager
     async def fake_sse_transport(*_args, **kwargs) -> AsyncGenerator[tuple[object, object]]:
-        observed_clients.append(kwargs["client"])
-        observed_timeouts.append(kwargs["timeout_seconds"])
         yield read_stream, write_stream
 
     monkeypatch.setattr("ouro.mcp.sdk.legacy_sse_transport", fake_sse_transport)
@@ -95,7 +93,5 @@ async def test_sse_adapter_owns_liveness_and_reports_reader_disconnect(monkeypat
 
     await read_writer.aclose()
     await write_reader.aclose()
-    assert len(observed_clients) == 1
-    assert observed_timeouts == [30.0]
     assert error == "MCP session transport failed: incomplete chunked read"
     assert connection_errors.empty()

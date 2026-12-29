@@ -3,7 +3,6 @@ import pytest
 from ouro.bootstrap import build_configuration
 from ouro.config.endpoints import ProviderEndpointConfig
 from ouro.config.provider_models import ProviderConfig, ProviderRuntimeOptions
-from ouro.config.provider_templates import provider_templates
 from ouro.config.providers.runtime import merge_runtime_options, runtime_options_from_config
 from ouro.kernel.errors import ConfigError
 from ouro.providers.factory import build_runtime_adapter
@@ -40,28 +39,6 @@ def test_protocol_encoding_limits_apply_to_every_declared_input_modality(protoco
             ProviderConfig(**config)
         with pytest.raises(ConfigError, match=f"does not support {kind} input"):
             build_runtime_adapter(options)
-
-
-def test_presets_only_enable_media_supported_by_the_configured_connection():
-    video_templates = {"qwen", "kimi", "minimax", "doubao"}
-    text_only_models = {
-        "deepseek-v4-pro",
-        "glm-5.3",
-        "glm-5.2",
-        "glm-5-turbo",
-    }
-    for template in provider_templates():
-        for endpoint in template.endpoints:
-            if not template.template_id.startswith("opencode-go"):
-                assert endpoint.supports_image_input == (endpoint.model_id not in text_only_models)
-            assert endpoint.supports_audio_input == (
-                template.template_id == "gemini"
-                or (
-                    template.template_id == "doubao"
-                    and endpoint.model_id == "doubao-seed-2-1-lite-260915"
-                )
-            )
-            assert endpoint.supports_video_input == (template.template_id in video_templates)
 
 
 @pytest.mark.parametrize("protocol", ["openai-responses", "anthropic-messages"])

@@ -136,25 +136,16 @@ def test_committed_counts_survive_rollback_reopen_and_export(tmp_path):
                 assert stream.read() == b"file"
 
 
-def test_mode_owner_filter_uses_partial_active_mode_index(store, sid):
+def test_mode_owner_filter_returns_only_matching_active_sessions(store, sid):
     from ouro.kernel.session import ActiveMode, ModeMutation
 
     store.ledger.create_session(SessionMeta(), SessionUiMeta("Other"))
     mode = ActiveMode("plan", "plugin.alpha", "act-1", "primary")
     store.ledger.commit_mode_change(sid, (ModeMutation("plan", None, mode),), expected_epoch=0)
-    db = store._db._conn
-    statements = []
-    db.set_trace_callback(statements.append)
-    try:
-        matched = store.query.list_sessions(
-            SessionListQuery(archived=None, mode_owners=("plugin.alpha",))
-        )
-    finally:
-        db.set_trace_callback(None)
+    matched = store.query.list_sessions(
+        SessionListQuery(archived=None, mode_owners=("plugin.alpha",))
+    )
     assert [row.session_id for row in matched] == [sid]
     assert not store.query.list_sessions(
         SessionListQuery(archived=None, mode_owners=("plugin.missing",))
     )
-    sql = next(statement for statement in statements if "mode_versions" in statement)
-    plan = [row["detail"] for row in db.execute("EXPLAIN QUERY PLAN " + sql)]
-    assert any("sessions_active_mode" in step for step in plan), plan

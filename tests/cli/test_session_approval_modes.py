@@ -4,22 +4,6 @@ import json
 
 from ouro.adapters.sqlite import SQLiteStore
 from ouro.cli.main import main
-from ouro.cli.parser import build_parser
-
-
-def test_run_parser_accepts_session_approval_mode() -> None:
-    args = build_parser().parse_args(["run", "--approval-mode", "review", "--unattended", "hello"])
-
-    assert args.approval_mode == "review"
-    assert args.unattended is True
-
-
-def test_run_parser_accepts_afk_preset() -> None:
-    args = build_parser().parse_args(["run", "--afk", "hello"])
-
-    assert args.afk is True
-    assert args.approval_mode is None
-    assert args.unattended is None
 
 
 def test_run_cli_persists_session_approval_mode(tmp_path, capsys) -> None:

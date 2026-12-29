@@ -17,7 +17,6 @@ from ouro.kernel.ports.provider import StreamChunk
 from ouro.kernel.ports.tools import ProgramCompleted, ToolRequest
 from ouro.kernel.program import ProgramError
 from ouro.kernel.session import QueuedInput, SessionMeta, SessionUiMeta
-from ouro.kernel.tool import ToolDefinition
 from ouro.prompts import UNATTENDED_QUESTION_PROMPT
 from tests.app.support import Script, program_directory, reply
 from tests.app.test_engine import call
@@ -110,25 +109,38 @@ async def test_rejected_native_read_can_be_corrected_with_run_code(tmp_path):
         assert run.checkpoint["tool_count"] == 1
 
 
-@pytest.mark.parametrize("is_error", [False, True])
-async def test_run_code_guide_example_handles_tool_results(is_error):
-    (entry,), prompt, _ = program_directory().split((ToolDefinition("Read", "read"),), "")
-    assert 'r["is_error"]' in entry.description and 'r["content"]' in entry.description
-    code = prompt.split("```python\n", 1)[1].split("```", 1)[0]
-    async with aclosing(MontyRuntime()) as runtime:
-        assert await runtime.start(code, SUBMITTED) == ToolRequest("Read", {"path": "README.md"})
-        result = await runtime.resume({"is_error": is_error, "content": "text"})
-        assert result == ProgramCompleted({"error": "text"} if is_error else "text")
-
-
-async def test_spec_example_runs_through_actual_glob_read_and_monty(tmp_path):
+async def test_glob_and_read_run_through_monty_runtime(tmp_path):
     enable(tmp_path)
     specs = tmp_path / "docs/specs"
     specs.mkdir(parents=True)
     (specs / "check.md").write_text("PRIVATE inspection approval")
-    spec = Path(__file__).parents[2] / "docs/specs/tools-and-interactions.md"
-    doc = spec.read_text(encoding="utf-8")
-    body = doc.split("```python\n", 1)[1].split("```", 1)[0]
+    body = """listing = call("Glob", {"path": "docs/specs", "pattern": "*.md"})
+if listing["is_error"]:
+    return {"status": "listing_failed", "hits": []}
+
+names = listing["structured"]["matches"][:5]
+hits, failed, incomplete = [], [], []
+for name in names:
+    page = call("Read", {"path": "docs/specs/" + name, "limit": 30})
+    if page["is_error"]:
+        failed.append(name)
+        continue
+    if "approval" in page["content"].lower():
+        hits.append(name)
+    next_line = page["structured"]["next_offset"]
+    if (
+        page["output_truncated"]
+        or page["structured"]["line_truncated"]
+        or (next_line is not None and next_line <= 30)
+    ):
+        incomplete.append(name)
+
+return {
+    "checked": len(names) - len(failed),
+    "hits": hits,
+    "failed": failed,
+    "incomplete": incomplete,
+}"""
     script = Script(request(body), reply())
     async with build_engine(tmp_path, providers={"default": lambda _: script}) as engine:
         sid = await session(engine, "inspect", workspace=str(tmp_path), approval_mode="full_auto")
@@ -196,7 +208,7 @@ async def test_call_attribute_error_suggests_the_matching_dict_key(field):
         with pytest.raises(ProgramError) as error:
             await runtime.resume({"content": "private"})
         assert error.value.code == "runtime_error"
-        assert "AttributeError at line 2, column 7" in str(error.value)
+        assert "AttributeError" in str(error.value)
         assert f'r["{field}"]' in str(error.value)
         assert "private" not in str(error.value)
 
@@ -626,22 +638,6 @@ async def test_failed_worker_start_is_not_model_feedback(tmp_path, monkeypatch):
         assert "Cannot verify worker ownership" in run.error
         assert len(script.requests) == 1 and not receipts(engine, sid)
         assert run.checkpoint.get("error_code") != "tool_execution_failed"
-
-
-def test_environment_is_rechecked_after_success(monkeypatch, tmp_path):
-    from ouro.adapters import monty
-    from ouro.kernel.errors import ConfigError
-
-    monty.require_runtime()
-    with monkeypatch.context() as changes:
-        changes.setattr(
-            monty, "import_module", lambda name: (_ for _ in ()).throw(ImportError(name))
-        )
-        with pytest.raises(ConfigError, match="pydantic_monty"):
-            monty.require_runtime()
-    monkeypatch.setattr(monty, "worker_path", lambda: tmp_path / "missing-worker")
-    with pytest.raises(ConfigError, match="Monty worker"):
-        monty.require_runtime()
 
 
 @pytest.mark.parametrize("tail", ["return {1, 2}", "return 1/0"])

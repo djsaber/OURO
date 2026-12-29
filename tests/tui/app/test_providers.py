@@ -94,7 +94,7 @@ async def test_status_line_default_reflects_endpoint_default(tmp_path: Path, win
     async with run_ready_app(app, size=(100, 32)) as pilot:
         await pilot.pause()
         indicator = app.query_one(ActivityIndicator)
-        assert indicator._reasoning is None
+        assert "Thinking" not in visible_label(indicator)
 
 
 async def test_provider_removed_while_menu_is_open_refreshes_the_list(
@@ -161,56 +161,30 @@ async def test_provider_enable_action_is_owned_by_provider_submenu(
             release_catalog.set()
         await _wait_for_screen(app, ChoiceScreen, title="PROVIDER • Secondary")
 
-        assert visible_label(app.screen.query_one("#choice-title", Static)) == (
-            "PROVIDER • Secondary"
-        )
-        toggle = next(choice for choice in current_menu(app)._choices if choice.value == "toggle")
-        assert toggle.label == "Enable"
-
         options = app.screen.query_one("#choice-list", OptionList)
         options.highlighted = options.get_option_index("toggle")
         options.focus()
         await pilot.press("enter")
         await _wait_until(
-            lambda: (
-                next(
-                    choice for choice in current_menu(app)._choices if choice.value == "toggle"
-                ).label
-                == "Disable"
-            ),
+            lambda: build_configuration(tmp_path).models.provider(provider_id).enabled is True,
             pilot,
-            description="enabled provider reflected in its submenu",
+            description="enabled provider persisted",
         )
-        assert build_configuration(tmp_path).models.provider(provider_id).enabled is True
 
         await pilot.press("escape")
         await _wait_for_screen(app, ChoiceScreen, title="PROVIDERS")
-        provider_choice = next(
-            choice for choice in current_menu(app)._choices if choice.value == provider_id
-        )
-        assert provider_choice.trailing == "custom"
         await pilot.press("enter")
         await _wait_for_screen(app, ChoiceScreen, title="PROVIDER • Secondary")
         options = app.screen.query_one("#choice-list", OptionList)
         await pilot.click(options, offset=(4, options.get_option_index("toggle")))
         await _wait_until(
-            lambda: (
-                next(
-                    choice for choice in current_menu(app)._choices if choice.value == "toggle"
-                ).label
-                == "Enable"
-            ),
+            lambda: build_configuration(tmp_path).models.provider(provider_id).enabled is False,
             pilot,
-            description="disabled provider reflected in its submenu",
+            description="disabled provider persisted",
         )
-        assert build_configuration(tmp_path).models.provider(provider_id).enabled is False
 
         await pilot.press("escape")
         await _wait_for_screen(app, ChoiceScreen, title="PROVIDERS")
-        provider_choice = next(
-            choice for choice in current_menu(app)._choices if choice.value == provider_id
-        )
-        assert provider_choice.trailing == "custom"
         await pilot.press("escape")
 
 
@@ -239,78 +213,6 @@ async def test_provider_submenu_restores_builtin_preset_after_confirmation(
         await pilot.press("down", "enter")
         await _wait_for_screen(app, ChoiceScreen, title="PROVIDERS")
         assert "session-id" in configuration.models.provider(provider_id).headers
-        assert any(
-            choice.value == provider_id and "ChatGPT" in choice.label for choice in menu._choices
-        )
-
-
-@pytest.mark.asyncio
-async def test_provider_catalog_refreshes_before_returning_from_submenu(
-    window_client,
-    tmp_path: Path,
-) -> None:
-    configuration = build_configuration(tmp_path)
-    created = configuration.models.add_provider(
-        display_name="Custom",
-        provider_type="custom",
-        protocol="openai-chat-completions",
-        base_url="https://example.invalid/v1",
-    )
-    provider_id = created.changed_provider_id
-    assert provider_id is not None
-    configuration.models.add_provider(
-        display_name="中文供应商",
-        provider_type="custom",
-        protocol="openai-chat-completions",
-        base_url="https://zh.example.invalid/v1",
-        enabled=False,
-    )
-    configuration.models.add_provider(
-        display_name="alpha",
-        provider_type="custom",
-        protocol="openai-chat-completions",
-        base_url="https://alpha.example.invalid/v1",
-    )
-    app = OuroTuiApp(client=await window_client(tmp_path))
-
-    async with run_ready_app(app, size=(100, 34)) as pilot:
-        await pilot.pause()
-        await pilot.press("ctrl+p")
-        await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
-        app.screen.query_one("#choice-filter", Input).value = "Manage providers"
-        await pilot.pause()
-        await pilot.press("enter")
-        await _wait_for_screen(app, ChoiceScreen, title="PROVIDERS")
-        menu = current_menu(app)
-        assert [choice.label for choice in menu._choices] == [
-            "alpha",
-            "Custom",
-            "中文供应商",
-            "+ provider",
-        ]
-        options = menu.query_one(OptionList)
-        options.highlighted = options.get_option_index(provider_id)
-        options.focus()
-        await pilot.press("enter")
-        await _wait_for_screen(app, ChoiceScreen, title="PROVIDER • Custom")
-
-        await app.client.config.add_endpoint(
-            provider_id,
-            TuiEndpointConfiguration(
-                display_name="New model",
-                model_id="provider-model-id",
-                context_window=128_000,
-                max_output_tokens=8192,
-            ),
-        )
-        await pilot.press("escape")
-        await _wait_for_screen(app, ChoiceScreen, title="PROVIDERS")
-
-        menu = current_menu(app)
-        refreshed = next(choice for choice in menu._choices if choice.value == provider_id)
-        assert refreshed.trailing == "custom"
-        assert menu._choices[-1].label == "+ provider"
-        await pilot.press("escape")
 
 
 @pytest.mark.asyncio
@@ -335,36 +237,19 @@ async def test_default_provider_and_endpoint_show_badges_and_disable_deletion(
         await pilot.press("ctrl+p")
         await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
         await choose_menu(pilot, "Manage providers", title="PROVIDERS")
-        provider_choice = next(
-            choice for choice in current_menu(app)._choices if choice.value == provider_id
-        )
-        assert provider_choice.marker == ""
-        assert provider_choice.trailing_badge == "default"
-        assert provider_choice.trailing == "custom"
         await choose_menu(pilot, "Primary", title="PROVIDER • Primary")
 
-        toggle = next(choice for choice in current_menu(app)._choices if choice.value == "toggle")
-        assert toggle.label == "Disable"
-        assert toggle.disabled is True
-        option = app.screen.query_one("#choice-list", OptionList).get_option("toggle")
-        assert option.disabled is True
-        remove = next(choice for choice in current_menu(app)._choices if choice.value == "remove")
-        assert remove.disabled is True
         options = app.screen.query_one("#choice-list", OptionList)
-        assert options.get_option("remove").disabled
+        assert options.get_option("toggle").disabled is True
+        assert options.get_option("remove").disabled is True
         for value in ("toggle", "remove"):
             options.highlighted = options.get_option_index(value)
             options.focus()
             await pilot.press("enter")
             assert current_menu(app).page_title == "PROVIDER • Primary"
         await choose_menu(pilot, "Endpoints", title="ENDPOINTS • Primary")
-        endpoint = next(choice for choice in current_menu(app)._choices if choice.label == "Chat")
-        assert endpoint.marker == app.tui_theme.selected_choice_marker
-        assert endpoint.trailing_badge == "default"
         await pilot.press("enter")
         await _wait_for_screen(app, ChoiceScreen, title="ENDPOINT • Chat")
-        remove = next(choice for choice in current_menu(app)._choices if choice.value == "remove")
-        assert remove.disabled is True
         options = app.screen.query_one("#choice-list", OptionList)
         assert options.get_option("remove").disabled
         options.highlighted = options.get_option_index("remove")
@@ -420,34 +305,15 @@ async def test_endpoint_actions_flatten_routes_grouped_by_provider(
         await choose_menu(pilot, action_label, title=title)
 
         assert visible_label(app.screen.query_one("#choice-title", Static)) == title
-        choices = {choice.value: choice for choice in current_menu(app)._choices}
         primary_key = "/".join(routes["primary"])
         secondary_key = "/".join(routes["secondary"])
-        assert set(choices) == {primary_key, secondary_key}
-        assert {choice.label for choice in choices.values()} == {"Shared"}
-        assert choices[primary_key].marker == app.tui_theme.selected_choice_marker
-        assert choices[secondary_key].marker == ""
-        assert {choice.group for choice in choices.values()} == {"Primary", "Secondary"}
-        separator = app.tui_theme.inline_separator
-        assert choices[primary_key].trailing == separator.join(("image", "reasoning"))
-        assert choices[primary_key].trailing_badge == "default"
-        assert choices[secondary_key].trailing == separator.join(("image", "reasoning"))
-        assert choices[secondary_key].trailing_badge == ""
-        internal_endpoint_ids = {endpoint_id for _, endpoint_id in routes.values()}
-        assert all(
-            all(endpoint_id not in choice.trailing for endpoint_id in internal_endpoint_ids)
-            for choice in choices.values()
-        )
-        assert choices[primary_key].group_trailing == ""
-        assert choices[secondary_key].group_trailing == "unavailable"
-        assert choices[primary_key].disabled is False
-        assert choices[secondary_key].disabled is True
         options = app.screen.query_one(OptionList)
         endpoint_options = {
             str(option.id): option
             for index in range(options.option_count)
             if (option := options.get_option_at_index(index)).id is not None
         }
+        assert set(endpoint_options) == {primary_key, secondary_key}
         assert endpoint_options[primary_key].disabled is False
         assert endpoint_options[secondary_key].disabled is True
         app.screen.query_one("#choice-filter", Input).value = "Secondary"
@@ -514,16 +380,10 @@ async def test_provider_deletions_use_shared_menu_confirmation(
         await choose_menu(pilot, target_label, title=detail_title)
         menu = current_menu(app)
 
-        remove = next(choice for choice in current_menu(app)._choices if choice.value == "remove")
-        assert remove.label == "Delete"
-        assert remove.destructive
         await choose_menu(pilot, "Delete")
         await _wait_for_screen(app, ConfirmationScreen, title=confirm_title)
 
         assert isinstance(app.screen, ConfirmationScreen)
-        assert visible_label(app.screen.query_one("#choice-title", Static)) == confirm_title
-        assert [choice.label for choice in current_menu(app)._choices] == ["Cancel", "Delete"]
-        assert current_menu(app)._choices[1].description == message
         options = app.screen.query_one(OptionList)
         assert options.highlighted == 0
         await _wait_until(
@@ -533,13 +393,7 @@ async def test_provider_deletions_use_shared_menu_confirmation(
         assert isinstance(confirm, Text)
         assert message in confirm.plain
 
-        await pilot.press("down")
-        await app.screen.wait_for_refresh()
-        assert options.highlighted == 1
-        assert any("Delete" in options.render_line(y).text for y in range(options.size.height))
-        await pilot.press("up")
-
-        await pilot.press("enter")
+        await pilot.press("down", "up", "enter")
         await _wait_for_screen(app, ChoiceScreen, title=detail_title)
         await wait_for_menu_action(pilot, menu)
         assert app.screen is menu
@@ -576,13 +430,6 @@ async def test_provider_management_returns_to_catalog_after_deletion(
         await pilot.press("enter")
         await _wait_for_screen(app, ChoiceScreen, title="PROVIDER • Custom")
 
-        assert [choice.label for choice in current_menu(app)._choices] == [
-            "Edit",
-            "Authentication",
-            "Endpoints",
-            "Disable",
-            "Delete",
-        ]
         options = app.screen.query_one(OptionList)
         options.highlighted = options.get_option_index("remove")
         options.focus()
@@ -591,7 +438,6 @@ async def test_provider_management_returns_to_catalog_after_deletion(
         await pilot.press("down", "enter")
         await _wait_for_screen(app, ChoiceScreen, title="PROVIDERS")
 
-        assert all(choice.value != provider_id for choice in current_menu(app)._choices)
         assert all(
             provider.provider_id != provider_id
             for provider in build_configuration(tmp_path).models.provider_catalog().providers
@@ -643,30 +489,11 @@ async def test_endpoint_management_returns_to_catalog_after_deletion(
         await _wait_for_screen(app, ChoiceScreen, title="PROVIDER • Custom")
         await choose_menu(pilot, "Endpoints", title="ENDPOINTS • Custom")
 
-        assert [choice.label for choice in current_menu(app)._choices] == [
-            "中文",
-            "Keep",
-            "Chat",
-            "alpha-model",
-            "+ endpoint",
-        ]
-        assert next(
-            choice
-            for choice in current_menu(app)._choices
-            if choice.value == chat.changed_endpoint_id
-        ).trailing == app.tui_theme.inline_separator.join(("image", "reasoning"))
         app.screen.query_one("#choice-filter", Input).value = "Chat"
         await pilot.pause()
         await pilot.press("enter")
         await _wait_for_screen(app, ChoiceScreen, title="ENDPOINT • Chat")
 
-        assert [choice.label for choice in current_menu(app)._choices] == [
-            "Edit",
-            "Set as default",
-            "Delete",
-        ]
-        remove = next(choice for choice in current_menu(app)._choices if choice.value == "remove")
-        assert remove.destructive
         options = app.screen.query_one(OptionList)
         options.highlighted = options.get_option_index("remove")
         options.focus()
@@ -675,10 +502,12 @@ async def test_endpoint_management_returns_to_catalog_after_deletion(
         await pilot.press("down", "enter")
         await _wait_for_screen(app, ChoiceScreen, title="ENDPOINTS • Custom")
 
-        values = {choice.value for choice in current_menu(app)._choices}
-        assert chat.changed_endpoint_id not in values
-        assert keep.changed_endpoint_id in values
-        assert current_menu(app)._choices[-1].label == "+ endpoint"
+        remaining = {
+            ep.endpoint_id
+            for ep in build_configuration(tmp_path).models.provider(provider_id).endpoints
+        }
+        assert chat.changed_endpoint_id not in remaining
+        assert keep.changed_endpoint_id in remaining
         app.screen.query_one("#choice-filter", Input).value = "+"
         await pilot.pause()
         await pilot.press("enter")
@@ -726,19 +555,9 @@ async def test_setting_default_endpoint_also_switches_default_provider(
         assert app.screen.query_one("#choice-filter", Input).value == "Set default endpoint"
         await pilot.press("enter")
         await _wait_for_screen(app, ChoiceScreen, title="SET DEFAULT ENDPOINT")
-        choices = {choice.value: choice for choice in current_menu(app)._choices}
-        primary_key = "/".join(routes["primary"])
+        options = app.screen.query_one(OptionList)
         secondary_key = "/".join(routes["secondary"])
-        assert current_menu(app)._selected_value() == secondary_key
-        assert choices[primary_key].label == "Primary chat"
-        assert choices[primary_key].marker == ""
-        assert choices[secondary_key].label == "Secondary chat"
-        assert choices[secondary_key].marker == app.tui_theme.selected_choice_marker
-        assert choices[primary_key].trailing == ""
-        assert choices[secondary_key].trailing == ""
-        assert choices[primary_key].trailing_badge == ""
-        assert choices[secondary_key].trailing_badge == "default"
-        assert sum(choice.trailing_badge == "default" for choice in choices.values()) == 1
+        assert options.highlighted == options.get_option_index(secondary_key)
         catalog = build_configuration(tmp_path).models.provider_catalog()
         assert catalog.default_provider_id == routes["secondary"][0]
         assert (

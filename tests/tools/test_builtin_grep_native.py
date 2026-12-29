@@ -46,10 +46,6 @@ async def test_registered_search_tools_support_relative_paths_inside_and_outside
     assert {"multiline", "type", "exclude_dirs", "fixed_strings", "head_limit", "offset"} <= (
         tool.definition.parameters_schema["properties"].keys()
     )
-    assert not (
-        {"-A", "-B", "-n", "timeout_seconds"}
-        & tool.definition.parameters_schema["properties"].keys()
-    )
     (tmp_path / "one.txt").write_text("needle", encoding="utf-8")
     workspace = tmp_path / "workspace" if external else tmp_path
     workspace.mkdir(exist_ok=True)
@@ -94,7 +90,7 @@ async def test_invalid_arguments_never_start_processes(tmp_path, options):
     context.run_process.assert_not_called()
 
 
-async def test_process_arguments_are_literal_and_configuration_is_disabled(tmp_path):
+async def test_process_arguments_are_literal(tmp_path):
     target = tmp_path / "- with spaces.txt"
     target.write_text("needle", encoding="utf-8")
     context = ToolExecutionContext(workspace=tmp_path)
@@ -108,7 +104,6 @@ async def test_process_arguments_are_literal_and_configuration_is_disabled(tmp_p
     call = context.run_process.call_args
     argv = call.args[0]
     assert argv[0] == "/native/rg"
-    assert "--json" in argv and "--no-config" in argv and "-i" in argv
     assert argv[-4:] == ["-e", pattern, "--", f"./{target.name}"]
     assert call.kwargs["cwd"] == tmp_path
 

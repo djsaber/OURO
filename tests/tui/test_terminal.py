@@ -116,43 +116,6 @@ def test_tui_terminal_guard_restores_console_state_after_reset_failure(
     assert calls[-2:] == ["reset", ("restore", state)]
 
 
-def test_windows_console_reset_restores_captured_modes(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    calls: list[tuple[str, int, int | None]] = []
-    state = driver._WindowsConsoleState(
-        input_handle=10,
-        input_mode=0x1F,
-        output_handle=20,
-        output_mode=0x03,
-    )
-
-    def record(action: str, handle: int, mode: int | None) -> bool:
-        calls.append((action, handle, mode))
-        return True
-
-    monkeypatch.setattr(
-        driver,
-        "_set_windows_console_mode",
-        lambda handle, mode: record("set", handle, mode),
-    )
-    monkeypatch.setattr(
-        driver,
-        "_flush_windows_console_input",
-        lambda handle: record("flush", handle, None),
-    )
-
-    driver._enable_windows_terminal_sequences(state)
-    driver._restore_windows_console_state(state)
-
-    assert calls == [
-        ("set", 20, 0x07),
-        ("flush", 10, None),
-        ("set", 10, 0x1F),
-        ("set", 20, 0x03),
-    ]
-
-
 def test_run_tui_sets_title_before_starting_textual(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

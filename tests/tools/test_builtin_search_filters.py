@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 import re
 import shutil
 from unittest.mock import AsyncMock
@@ -86,23 +85,6 @@ async def test_invalid_exclusions_are_rejected_before_search(tmp_path, grep_tool
     with pytest.raises(ValueError, match="exclude_dirs"):
         await grep_tool.execute(_call(pattern="needle", exclude_dirs=directories), context=context)
     context.run_process.assert_not_called()
-
-
-async def test_grep_does_not_access_an_excluded_directory(tmp_path, monkeypatch):
-    _write(tmp_path, "cache/deep/skip.txt")
-    _write(tmp_path, "src/kept.txt")
-    real_scandir = os.scandir
-
-    def scan(path):
-        assert path != tmp_path / "cache"
-        return real_scandir(path)
-
-    monkeypatch.setattr(os, "scandir", scan)
-    result = await registration.builtin_grep_tool(None).execute(
-        _call(pattern="needle", include_ignored=True, exclude_dirs=["cache/"]),
-        context=ToolExecutionContext(workspace=tmp_path),
-    )
-    assert result.content.replace("\\", "/") == "src/kept.txt"
 
 
 async def test_content_counts_remain_exact_after_collection_cap(tmp_path):

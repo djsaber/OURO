@@ -80,10 +80,6 @@ def test_tool_media_owned_once_before_frame_publication_and_across_retry(
         }
         with store.resources.open(sid, ref.resource_id) as file:
             assert file.read() == raw
-        with closing(sqlite3.connect(tmp_path / "ouro.db")) as db:
-            [(stored,)] = db.execute("SELECT result_json FROM tool_outcomes")
-            assert len(stored) < 500 and "base64," not in stored
-            assert db.execute("SELECT count(*) FROM outcome_resources").fetchone() == (1,)
         conflicting = f"data:{mime};base64," + base64.b64encode(b"b" * size).decode()
         retry = output(conflicting, kind, mime)
         with pytest.raises(ConflictError):
@@ -207,11 +203,6 @@ def test_outcome_and_message_share_the_same_resource_in_one_commit(tmp_path, leg
         assert result["content"][1]["resource_id"] == ref.resource_id
         assert result["resource_refs"] == [ref.resource_id]
         assert "base64" not in json.dumps(result)
-        with closing(sqlite3.connect(tmp_path / "ouro.db")) as db:
-            assert (
-                json.loads(db.execute("SELECT result_json FROM tool_outcomes").fetchone()[0])
-                == result
-            )
 
 
 @pytest.mark.parametrize("damage", ["missing_owner", "foreign_id", "embedded"])

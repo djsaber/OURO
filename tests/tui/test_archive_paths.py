@@ -1,4 +1,3 @@
-import asyncio
 from pathlib import Path
 
 import pytest
@@ -6,7 +5,7 @@ from textual.app import App
 from textual.widgets import OptionList
 
 from ouro.tui.workflows.transfer import ArchivePathScreen
-from tests.tui.helpers import wait_for_menu_action, wait_until
+from tests.tui.helpers import wait_for_menu_action
 
 
 @pytest.mark.parametrize("filename", [None, "backup.zip"])
@@ -57,23 +56,7 @@ async def test_invalid_path_warns_and_preserves_editor_until_corrected(
         assert screen.editor.text == invalid
         assert screen._directory == tmp_path
         assert screen.values["filename"] == "original.zip"
-        listing_started = asyncio.Event()
-        release_listing = asyncio.Event()
-        path_choices = screen._path_choices
-
-        async def delayed_choices():
-            listing_started.set()
-            await release_listing.wait()
-            return await path_choices()
-
-        monkeypatch.setattr(screen, "_path_choices", delayed_choices)
-        try:
-            await pilot.press("ctrl+u", *valid, "enter")
-            await wait_until(listing_started.is_set, pilot, description="corrected path listing")
-            assert screen._editing_value == field
-            assert screen.editor.text == valid
-        finally:
-            release_listing.set()
+        await pilot.press("ctrl+u", *valid, "enter")
         await wait_for_menu_action(pilot, screen)
         assert screen._editing_value is None
         assert screen._directory == (tmp_path / valid if field == "location" else tmp_path)

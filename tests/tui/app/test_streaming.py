@@ -167,12 +167,11 @@ async def test_reasoning_stream_lines_match_whole_block_rendering(
         assert body.text == text
         await body.wait_until_rendered()
         console = app.console
-        options = console.options.update_width(body._render_width)
+        width = body.content_region.width
+        options = console.options.update_width(width)
         from ouro.tui.terminal.wrapping import ProseText
 
-        lines = console.render_lines(
-            ProseText(text), options.update_width(body._render_width - 2), pad=False
-        )
+        lines = console.render_lines(ProseText(text), options.update_width(width - 2), pad=False)
         whole_block = ["│ " + "".join(segment.text for segment in line).rstrip() for line in lines]
         whole_block = [line.rstrip() for line in whole_block]
         assert body.rendered_text.splitlines() == whole_block
@@ -209,7 +208,6 @@ async def test_live_surface_resets_round_content_and_reasoning_clock(
         assert not turn.display
         assert not turn.reasoning.text
         assert not turn.tail.text
-        assert turn.reasoning._timer is None
 
         conversation.begin_model_request(run_id="next_run")
         await conversation.append_reasoning("Next thought", started_at=now)
@@ -218,12 +216,11 @@ async def test_live_surface_resets_round_content_and_reasoning_clock(
         assert turn.run_id == "next_run"
         assert turn.reasoning.text == "Next thought"
         assert turn.reasoning.duration_seconds is None
-        assert turn.reasoning._elapsed_seconds() == 0
         clock[0] += 2
-        assert turn.reasoning._elapsed_seconds() == 2
-        assert turn.reasoning._timer is not None
+        await conversation.append_assistant("Next answer")
+        assert turn.reasoning.duration_seconds == 2
         await conversation.finish_assistant()
-        assert turn.reasoning._timer is None
+        assert not turn.display
 
 
 @pytest.mark.asyncio

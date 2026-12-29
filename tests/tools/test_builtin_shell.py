@@ -6,7 +6,7 @@ from asyncio import create_task, sleep
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Literal
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -209,12 +209,10 @@ def test_pending_shell_call_accepts_aliases_and_rejects_a_different_dialect():
     ],
 )
 def test_builtin_tool_list_exposes_exactly_the_detected_shell(monkeypatch, shell) -> None:
-    detect = Mock(return_value=shell)
-    monkeypatch.setattr("ouro.tools.builtin.shell.detect_command_shell", detect)
+    monkeypatch.setattr("ouro.tools.builtin.shell.detect_command_shell", lambda: shell)
     command_definitions = [
         tool.definition for tool in builtin_tools() if tool.definition.execution_variant is not None
     ]
-    detect.assert_called_once_with()
 
     if shell is None:
         assert command_definitions == []

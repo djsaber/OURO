@@ -8,11 +8,10 @@ from ouro.app.execution.programmatic import Programs
 from ouro.bootstrap import build_engine
 from ouro.kernel.ports.tools import ToolRequest
 from ouro.kernel.session import SessionMeta, SessionUiMeta
-from ouro.kernel.tool import use_ptc
 from tests.app.test_programmatic import DONE, Program, seed
 
 
-@pytest.mark.parametrize("route", ["native", "return", "continue"])
+@pytest.mark.parametrize("route", ["return", "continue"])
 @pytest.mark.parametrize("action", ["accept", "revise", "reject"])
 async def test_real_plan_confirmation(tmp_path, route, action):
     async with build_engine(tmp_path) as engine:
@@ -30,13 +29,8 @@ async def test_real_plan_confirmation(tmp_path, route, action):
         query = pipeline.query
         async with engine.runs.open_attempt(sid) as attempt:
             tools = attempt.snapshot.tools
-            for name in ("EnterPlanMode", "ExitPlanMode", "CreateGoal", "UpdateGoal"):
-                assert not use_ptc(tools[name], True, {})
-                assert use_ptc(tools[name], True, {tools[name].identity: True})
             active = tuple(m.activation_id for m in query.get_session(sid).modes.modes)
-            _, rid = seed(
-                pipeline.ledger, sid, tools, active, request if route == "native" else None
-            )
+            _, rid = seed(pipeline.ledger, sid, tools, active, None)
             attempt.attach(query.get_run(sid, rid))
             result = await pipeline.execute_tool_batch(attempt, (), None, source="recovery")
             assert result.suspended, result
@@ -58,10 +52,6 @@ async def test_real_plan_confirmation(tmp_path, route, action):
             [message] = [m for m in query.list_messages(sid).messages if m.role == "tool_result"]
             [block] = message.content
             assert block["tool_call_id"] == "p"
-            if route == "native":
-                assert "decision_summary" not in block["result"]
-                assert block["is_error"] == (action != "accept") and not program.starts
-                return
             assert block["is_error"] == (route == "continue")
             assert program.starts == program.closes == 2
             [value] = program.inputs

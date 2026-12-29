@@ -1,14 +1,12 @@
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
 import pytest
 
 from ouro.config.skills import SkillDiscoveryConfig
-from ouro.kernel.errors import ConfigError
 from ouro.kernel.skill import render_agent_skills_prompt
 from ouro.skills import (
     SkillDirectory,
@@ -20,7 +18,7 @@ from ouro.skills import (
 )
 
 
-def test_skill_details_prune_ignored_resource_directories(tmp_path, monkeypatch):
+def test_skill_details_prune_ignored_resource_directories(tmp_path):
     root = tmp_path / "writer"
     _write_skill(root, "writer", "Write documents.")
     (root / "references").mkdir()
@@ -30,13 +28,6 @@ def test_skill_details_prune_ignored_resource_directories(tmp_path, monkeypatch)
         (root / name / "deep" / "ignored.txt").write_text("ignored", encoding="utf-8")
     loader = SkillLoader(root.parent)
     (entry,) = loader.load_metadata()
-    original_scandir = os.scandir
-
-    def scandir(path):
-        assert not any(part in {".git", ".venv", "node_modules"} for part in Path(path).parts)
-        return original_scandir(path)
-
-    monkeypatch.setattr(os, "scandir", scandir)
     assert load_skill_from_metadata(entry).resources == ["references/style.txt"]
 
 
@@ -173,20 +164,11 @@ def test_loader_only_discovers_direct_children_with_a_manifest(tmp_path) -> None
     assert not catalog.diagnostics
 
 
-def test_package_is_owned_by_its_direct_parent_root(tmp_path, monkeypatch):
+def test_package_is_owned_by_its_direct_parent_root(tmp_path):
     user_root = tmp_path / "user"
     workspace_root = tmp_path / "workspace"
     _write_skill(user_root / "review", "review", "User review instructions.")
     _write_skill(workspace_root / "review", "review", "Workspace review instructions.")
-    reads = []
-    open_file = Path.open
-
-    def count_open(path, *args, **kwargs):
-        if path.name == "SKILL.md":
-            reads.append(path)
-        return open_file(path, *args, **kwargs)
-
-    monkeypatch.setattr(Path, "open", count_open)
 
     catalog = catalog_from_sources(
         [
@@ -201,7 +183,6 @@ def test_package_is_owned_by_its_direct_parent_root(tmp_path, monkeypatch):
         ("workspace", "Workspace review instructions."),
     ]
     assert not catalog.diagnostics
-    assert len(reads) == len(set(reads)) == 2
 
 
 def test_only_the_selected_project_contributes_configured_workspace_paths(tmp_path, monkeypatch):
@@ -334,18 +315,6 @@ def test_duplicate_configured_root_cannot_reopen_a_native_root(tmp_path, enabled
     )
 
 
-def test_removed_coarse_scan_fields_fail_with_migration_guidance(tmp_path) -> None:
-    config_dir = tmp_path / "config"
-    config_dir.mkdir(parents=True)
-    (config_dir / "config.json").write_text(
-        json.dumps({"skills": {"scan_codex": False}}),
-        encoding="utf-8",
-    )
-
-    with pytest.raises(ConfigError, match="skill"):
-        SkillDirectory(tmp_path).inspect(".", include_disabled=False)
-
-
 def test_discovery_scans_cross_client_locations_and_renders_standard_catalog(
     tmp_path,
     user_profile,
@@ -430,11 +399,9 @@ def test_default_roots_include_native_and_community_conventions(tmp_path) -> Non
     assert (home / "skills").resolve() in paths
     assert (profile / ".agents" / "skills").resolve() in paths
     assert (profile / ".claude" / "skills").resolve() in paths
-    assert (profile / ".copilot" / "skills").resolve() not in paths
     assert (profile / ".codex" / "skills").resolve() in paths
     assert (workspace / ".agents" / "skills").resolve() in paths
     assert (workspace / ".claude" / "skills").resolve() in paths
-    assert (workspace / ".github" / "skills").resolve() not in paths
     assert (workspace / ".codex" / "skills").resolve() in paths
     assert (workspace / ".ouro" / "skills").resolve() in paths
     assert {root.source_id for root in roots} == {

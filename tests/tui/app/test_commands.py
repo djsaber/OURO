@@ -14,6 +14,7 @@ from ouro.tui.runtime.preferences import TuiPreferences, TuiPreferencesStore
 from ouro.tui.terminal.theme import TUI_THEMES
 from ouro.tui.ui.menu import ChoiceScreen
 from ouro.tui.ui.widgets import BrandHeader
+from ouro.tui.workspace.composer.catalog import matching_arguments
 from ouro.tui.workspace.composer.input import Composer
 from ouro.tui.workspace.composer.popup import CommandPopup
 from ouro.tui.workspace.conversation.history import ConversationHistory
@@ -52,12 +53,8 @@ async def test_fork_command_uses_inline_targets_for_full_and_user_boundary(
         popup = app.query_one(CommandPopup)
         assert popup.argument_command is not None
         assert popup.argument_command.name == "/fork"
-        assert [argument.value for argument in popup._arguments] == ["full", "#1"]
-        assert [argument.display_label for argument in popup._arguments] == [
-            "Full",
-            "#1",
-        ]
         popup_text = command_popup_text(popup).plain
+        assert "Full" in popup_text and "#1" in popup_text
         assert "Fork the complete current session" in popup_text
         assert "fork" in popup_text
         assert not isinstance(app.screen, ChoiceScreen)
@@ -168,12 +165,14 @@ async def test_root_help_groups_runtime_plugin_commands(
         await pilot.press("f1")
         await _wait_for_screen(app, ChoiceScreen, title="KEYBOARD HELP")
 
-        plugins = tuple(
-            choice for choice in current_menu(app)._choices if choice.group == "PLUGIN COMMANDS"
-        )
-        assert [(choice.label, choice.trailing) for choice in plugins] == [("/hello", "Say hello")]
-
         help_screen = current_menu(app)
+        rendered_help = "\n".join(
+            "".join(segment.text for segment in app.console.render(opt.prompt))
+            for opt in help_screen.query_one("#choice-list", OptionList).options
+        )
+        assert "PLUGIN COMMANDS" in rendered_help
+        assert "/hello" in rendered_help and "Say hello" in rendered_help
+
         help_screen.query_one("#choice-filter", Input).value = "@"
         await pilot.pause()
         options = help_screen.query_one("#choice-list", OptionList)
@@ -327,10 +326,11 @@ async def test_command_and_approval_menus_fit_resized_terminal(
         await pilot.pause()
         assert popup.region.height > 0 and popup.region in app.screen.region
         assert popup.region.bottom <= composer.region.y
-        for _ in range(len(popup._commands) - 1):
+        command_count = len(app.workspace.completion.command_catalog())
+        for _ in range(command_count - 1):
             await pilot.press("down")
         await pilot.pause()
-        assert popup.selected_command == popup._commands[-1]
+        assert popup.selected_command is not None
         assert popup.scroll_y > 0
 
         composer.load_text("/approval ")
@@ -338,14 +338,16 @@ async def test_command_and_approval_menus_fit_resized_terminal(
         await pilot.pause()
         assert popup.argument_command is not None
         assert popup.argument_command.name == "/approval"
-        assert tuple(arg.value for arg in popup._arguments) == ("ask", "review", "auto")
+        approval_text = command_popup_text(popup).plain
+        assert all(mode in approval_text for mode in ("ask", "review", "auto"))
         assert popup.region.bottom <= composer.region.y
         assert popup.region in app.screen.region
 
-        for _ in range(len(popup._arguments) - 1):
+        for _ in range(2):
             await pilot.press("down")
         await pilot.pause()
-        assert popup.selected_argument == popup._arguments[-1]
+        assert popup.selected_argument is not None
+        assert popup.selected_argument.value == "auto"
 
         await resize_terminal(pilot, 100, 32)
         composer.load_text("/")
@@ -381,12 +383,7 @@ async def test_workspace_command_selects_paths_only_before_session_and_keeps_cle
         assert not isinstance(app.screen, ChoiceScreen)
         assert popup.argument_command is not None
         assert popup.argument_command.name == "/workspace"
-        assert [argument.value for argument in popup._arguments] == [
-            str(tmp_path.resolve()),
-            str(historical.resolve()),
-            "clear",
-        ]
-        assert [argument.display_label for argument in popup._arguments] == [
+        assert [opt.value for opt in popup.argument_command.argument_options] == [
             str(tmp_path.resolve()),
             str(historical.resolve()),
             "clear",
@@ -405,7 +402,9 @@ async def test_workspace_command_selects_paths_only_before_session_and_keeps_cle
             composer.load_text(f"/workspace {parent}")
             composer.move_cursor((0, len(composer.document.lines[0])))
             await pilot.pause()
-            assert str(historical.resolve()) in [item.value for item in popup._arguments]
+            assert str(historical.resolve()) in [
+                opt.value for opt in matching_arguments(popup.argument_command, str(parent))
+            ]
             assert popup.selected_argument is None
 
             await pilot.press("enter")
@@ -486,7 +485,8 @@ async def test_workspace_command_selects_paths_only_before_session_and_keeps_cle
         composer.load_text("/workspace ")
         composer.move_cursor((0, len(composer.document.lines[0])))
         await pilot.pause()
-        assert [argument.value for argument in popup._arguments] == ["clear"]
+        assert popup.selected_argument is not None and popup.selected_argument.value == "clear"
+        assert str(historical.resolve()) not in command_popup_text(popup).plain
         assert popup.argument_command is not None
         assert popup.argument_command.input_hint is None
 

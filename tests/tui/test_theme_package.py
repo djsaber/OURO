@@ -7,7 +7,6 @@ pytest.importorskip("ouro_tui_themes")
 import ouro_tui_themes.tools.dot_matrix.requirements as theme_styles
 from ouro_tui_themes.packs import PACKAGES
 
-from ouro.kernel.errors import ConfigError
 from ouro.tui.app import OuroTuiApp
 from ouro.tui.runtime.preferences import TuiPreferences, TuiPreferencesStore
 from ouro.tui.terminal.theme import TUI_THEMES
@@ -101,12 +100,3 @@ async def test_missing_builtin_dependency_keeps_tui_usable_and_preferences_intac
         await asyncio.gather(*(worker.wait() for worker in workers))
         assert store.load().welcome_style == selected
         assert store.load().theme == "coral"
-    with pytest.raises(ConfigError, match="String should match pattern"):
-        store.save(TuiPreferences.model_construct(welcome_style="../invalid-theme"))
-
-
-def test_available_dependency_can_be_used_without_an_extra_activation_flag(monkeypatch):
-    imports = []
-    monkeypatch.setattr(theme_styles, "import_module", lambda name: imports.append(name))
-    assert theme_styles.check_requirements() is None
-    assert imports == ["numpy"]

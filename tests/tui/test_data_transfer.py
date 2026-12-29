@@ -15,7 +15,6 @@ from ouro.tui.app import OuroTuiApp
 from ouro.tui.ui.editors import MultiChoiceScreen
 from ouro.tui.ui.menu import ChoiceScreen
 from ouro.tui.workflows.transfer import ArchivePathScreen, DataTransferScreen
-from ouro.tui.workspace.composer.catalog import resolve_command
 from ouro.tui.workspace.composer.input import Composer
 from ouro.tui.workspace.conversation.history import ConversationHistory
 from tests.transfer.transfer_data import create_session, session_titles
@@ -26,16 +25,6 @@ from tests.tui.helpers import (
     wait_for_worker_group,
     wait_until,
 )
-
-
-def test_transfer_command_only_exports_current_session_without_arguments():
-    command, argument = resolve_command("/export")
-    assert command is not None and command.name == "/export"
-    assert not argument
-    assert not command.takes_arguments
-    assert not command.input_hint
-    assert resolve_command("/import")[0] is None
-    assert resolve_command("/data")[0] is None
 
 
 @pytest.mark.asyncio
@@ -86,12 +75,6 @@ async def test_tui_data_form_and_command_use_application_service(tmp_path, capsy
         )
         assert result.kind == "providers"
         assert result.restart_required
-        assert "__ouro_system_setting__:data.transfer" in {
-            choice.value for choice in app.workspace.actions.action_choices()
-        }
-        assert not {"/import", "/export"}.intersection(
-            choice.value for choice in app.workspace.actions.action_choices()
-        )
 
 
 @pytest.mark.asyncio
@@ -195,9 +178,6 @@ async def _open_data_menu(app, pilot, action, kind=None):
         "sessions",
         "skills",
     }
-    assert next(row for row in menu._choices if row.value == "prompts").label == (
-        "Personal prompt configuration"
-    )
     await _choose_menu_row(app, pilot, kind)
     await wait_for_screen(app, DataTransferScreen, title="EXPORT DATA")
     assert isinstance(app.screen, DataTransferScreen)
@@ -216,9 +196,6 @@ async def test_tui_exports_personal_prompt_configuration(tmp_path, monkeypatch):
         await _open_data_menu(app, pilot, "export", "prompts")
         form = app.screen
         assert isinstance(form, DataTransferScreen)
-        assert next(row for row in form._choices if row.value == "kind").trailing == (
-            "Personal prompt configuration"
-        )
         await _choose_menu_row(app, pilot, "submit")
         await wait_for_worker_group(app, pilot, group="data-transfer-operation")
         assert form._path is not None

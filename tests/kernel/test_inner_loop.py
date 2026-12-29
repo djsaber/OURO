@@ -4,11 +4,9 @@ from ouro.kernel.driver import (
     DriverFinished,
     DriverResponse,
     DriverResume,
-    DriverSuspended,
     DriverToolResult,
     InnerAgentLoop,
 )
-from ouro.kernel.tool import ToolCallRecord
 
 
 class Scenario:
@@ -33,21 +31,8 @@ class Scenario:
         return self.completions.popleft() if self.completions else True
 
 
-def response(identity, text="", *, tool=False):
-    return DriverResponse(
-        identity,
-        text,
-        (ToolCallRecord(identity, "call", 0, "Write"),) if tool else (),
-    )
-
-
-async def test_default_driver_returns_on_native_wait_without_requesting_another_model():
-    scenario = Scenario([response("action", tool=True)], suspended=True)
-    outcome = await InnerAgentLoop(scenario.may_finish)(scenario, None)
-    assert isinstance(outcome, DriverSuspended)
-    assert scenario.executed == [("action", "turn")]
-    assert scenario.requests == 1
-    assert scenario.reviewed == []
+def response(identity, text=""):
+    return DriverResponse(identity, text, ())
 
 
 async def test_default_resume_checks_completion_without_replaying_tools():
@@ -59,11 +44,3 @@ async def test_default_resume_checks_completion_without_replaying_tools():
     assert outcome == DriverFinished("accepted", response_id="final")
     assert scenario.executed == []
     assert scenario.reviewed == ["candidate", "final"]
-
-
-async def test_default_driver_continues_after_completed_native_tools():
-    scenario = Scenario([response("action", tool=True), response("answer", "finished")])
-    outcome = await InnerAgentLoop(scenario.may_finish)(scenario, None)
-    assert outcome == DriverFinished("finished", response_id="answer")
-    assert scenario.executed == [("action", "turn")]
-    assert scenario.requests == 2

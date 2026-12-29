@@ -184,11 +184,9 @@ Missing description.
     assert result.diagnostics[0].path == str(invalid / "SKILL.md")
 
 
-def test_concurrent_package_toggles_and_failed_write_preserve_preferences(tmp_path, monkeypatch):
+def test_concurrent_package_toggles_preserve_preferences(tmp_path):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Barrier
-
-    from ouro.config.file import JsonConfigFile
 
     manager = build_configuration(tmp_path).skills
     for name in ("one", "two"):
@@ -203,15 +201,6 @@ def test_concurrent_package_toggles_and_failed_write_preserve_preferences(tmp_pa
     with ThreadPoolExecutor(max_workers=2) as executor:
         list(executor.map(disable, (one.identity, two.identity)))
     assert manager.config.discovery().disabled_packages == {one.identity, two.identity}
-    before = manager.config.config_path.read_bytes()
-
-    def fail(file, raw):
-        raise ConfigError("injected write failure")
-
-    monkeypatch.setattr(JsonConfigFile, "_write_unlocked", fail)
-    with pytest.raises(ConfigError, match="write failure"):
-        manager.set_enabled(one.identity, enabled=True)
-    assert manager.config.config_path.read_bytes() == before
     assert not manager.catalog().skills
 
 

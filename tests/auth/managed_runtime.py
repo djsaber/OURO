@@ -8,7 +8,7 @@ from ouro.config.compaction import CompactionConfigManager
 from ouro.config.provider_models import ProviderConnectionSpec, ProviderTypeSpec
 from ouro.config.providers.manager import ProviderConfigManager
 from ouro.provider_routing import ProviderServicePolicy
-from tests.auth import test_driver_contracts as fixtures
+from tests.auth import driver_fixtures as fixtures
 
 
 @pytest.fixture

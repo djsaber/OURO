@@ -13,6 +13,7 @@ from tests.tui.helpers import (
     release_on_exit,
     run_ready_app,
     seed_child,
+    visible_label,
     wait_for_events,
     wait_for_worker_group,
     wait_until,
@@ -166,7 +167,7 @@ async def test_return_to_visible_session_discards_inflight_load_without_reloadin
         assert observations[0].loaded.snapshot.session.session_id == child_id
         assert observations[0].subscription.closed
         assert app.state.session.visible_id == root_id
-        assert app.query_one(ActivityIndicator)._activity != "loading_session"
+        assert "Loading session" not in visible_label(app.query_one(ActivityIndicator))
 
 
 @pytest.mark.parametrize("destination", ["menu", "welcome", "session"])
@@ -224,7 +225,7 @@ async def test_cancelled_child_load_preserves_final_surface_and_draft(
         assert app.client.selection.session_id == expected_id
         assert composer.text == expected_draft
         assert not composer.disabled
-        assert app.query_one(ActivityIndicator)._activity != "loading_session"
+        assert "Loading session" not in visible_label(app.query_one(ActivityIndicator))
         if destination == "menu":
             await pilot.press("escape")
         await app.workspace.sessions.open_session(root_id)

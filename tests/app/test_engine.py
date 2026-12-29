@@ -12,7 +12,6 @@ from ouro.kernel.ports.provider import StreamChunk
 from ouro.kernel.schedule import TaskSchedule
 from ouro.kernel.session import QueuedInput, SessionMeta, SessionUiMeta
 from ouro.kernel.task import AgentTaskTarget
-from ouro.kernel.tool import ToolCallRecord
 from ouro.kernel.values import now
 from ouro.tools.builtin.shell import detect_command_shell
 
@@ -281,36 +280,26 @@ async def test_mcp_stdio_capability(tmp_path):
         with closing(engine.plugins.host.snapshot()) as snapshot:
             matches = [name for name in snapshot.tools if "echo" in name.lower()]
             assert matches and all(snapshot.tool_runtime(name) for name in matches)
-
             [name] = matches
-            provider.rounds.extend(
-                [[call(name, {"value": "engine request"}), StreamChunk("done")], reply("Received.")]
+        provider.rounds.extend(
+            [[call(name, {"value": "engine request"}), StreamChunk("done")], reply("Received.")]
+        )
+        sid = (
+            await engine.sessions.create_with_input(
+                SessionMeta(approval_mode="full_auto"),
+                SessionUiMeta(),
+                QueuedInput({"text": "Echo a value."}),
             )
-            sid = (
-                await engine.sessions.create_with_input(
-                    SessionMeta(approval_mode="full_auto"),
-                    SessionUiMeta(),
-                    QueuedInput({"text": "Echo a value."}),
-                )
-            ).meta.session_id
-            run = await engine.serve_one()
-            assert run.status == "completed", run.error
-            result = next(
-                m
-                for m in engine.sessions.query.list_messages(sid).messages
-                if m.role == "tool_result"
-            )
-            assert "engine request" in str(result.content) and not result.content[0]["is_error"]
-            await engine.plugins.host.configure("remote", enabled=False)
-            remote = snapshot.tool_runtime(name)
-            assert (
-                remote.authorize(
-                    engine.sessions.get(sid),
-                    ToolCallRecord("batch", "call", 0, name, {}),
-                    snapshot.tools[name],
-                )
-                is None
-            )
+        ).meta.session_id
+        run = await engine.serve_one()
+        assert run.status == "completed", run.error
+        result = next(
+            m for m in engine.sessions.query.list_messages(sid).messages if m.role == "tool_result"
+        )
+        assert "engine request" in str(result.content) and not result.content[0]["is_error"]
+        await engine.plugins.host.configure("remote", enabled=False)
+        with closing(engine.plugins.host.snapshot()) as updated:
+            assert name not in updated.tools
 
 
 async def test_native_business_failures_continue_through_the_same_submission(tmp_path):

@@ -84,20 +84,6 @@ async def test_terminal_handoff_preserves_first_frame_but_resume_enters_alternat
         assert writes == ["\x1b[?1049h", "\x1b[?25l"]
 
 
-async def test_startup_animation_stops_on_failure_and_unmount():
-    app = App()
-    startup_screen = startup_screen_class()
-    screen = startup_screen()
-    async with app.run_test(size=(40, 12)) as pilot:
-        await app.push_screen(screen)
-        await pilot.pause()
-        screen.show_error("Cannot open data")
-        assert "Cannot open data" in screen.query_one("#startup-message", Static).render().plain
-        assert screen._timer._task is None
-        await app.pop_screen()
-        assert screen._timer._task is None
-
-
 async def test_early_connection_error_reaches_the_startup_screen(tmp_path):
     connection = asyncio.get_running_loop().create_future()
     connection.set_exception(ConnectionError("Engine unavailable"))

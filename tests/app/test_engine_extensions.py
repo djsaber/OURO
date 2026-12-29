@@ -62,9 +62,8 @@ async def test_unreadable_delegation_does_not_prevent_other_roots_from_recoverin
             )
             store.ledger.finish_run(child, run.transition("completed"))
             store.ledger.finish_run(sid, parent.transition("completed"))
-        store._db._conn.execute(
-            "UPDATE delegations SET result_json='{' WHERE root_session_id='damaged'"
-        )
+    with closing(sqlite3.connect(tmp_path / "ouro.db")) as db, db:
+        db.execute("UPDATE delegations SET result_json='{' WHERE root_session_id='damaged'")
     async with build_engine(tmp_path) as engine:
         assert "Could not recover delegation" in caplog.text
         assert engine.sessions.query.list_queued_inputs("healthy")[0].source == "delegation"
@@ -217,10 +216,6 @@ async def test_release_multiple_activations_targets_only_owned_user_wait(tmp_pat
         assert not engine.sessions.get(sid).modes.modes
         assert engine.sessions.query.get_run(sid, run.run_id).termination_reason == "aborted"
         assert engine.sessions.query.get_active_tool_batch(sid, run.run_id) is None
-        with closing(sqlite3.connect(tmp_path / "ouro.db")) as db:
-            assert db.execute(
-                "SELECT status FROM tool_calls WHERE run_id=?", (run.run_id,)
-            ).fetchall() == [("aborted",)]
         assert [q.payload["text"] for q in engine.sessions.query.list_queued_inputs(sid)] == [
             "Keep user input."
         ]

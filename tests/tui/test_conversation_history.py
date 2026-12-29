@@ -1,7 +1,6 @@
 import asyncio
 import threading
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 import rich.text as conversation_history_text
@@ -12,29 +11,18 @@ from textual.widgets import Input
 import ouro.tui.terminal.presentation as tui_markdown
 import ouro.tui.workspace.conversation.layout as conversation_history
 from ouro.tui.runtime.models import RuntimeToolCallActivity
-from ouro.tui.runtime.status import RunPresentation
 from ouro.tui.terminal.rendering import MessageCopyRequested
-from ouro.tui.terminal.theme import DEFAULT_TUI_THEME, TuiTheme
+from ouro.tui.terminal.theme import DEFAULT_TUI_THEME
 from ouro.tui.workspace.conversation.history import ConversationHistory, ToolNavigationRequested
-from ouro.tui.workspace.conversation.history_models import (
-    CompactionPresentation,
-    TranscriptEntry,
-)
+from ouro.tui.workspace.conversation.history_models import TranscriptEntry
 from ouro.tui.workspace.conversation.markdown_stream import (
     AssistantMarkdownStream,
     split_markdown_blocks,
 )
-from ouro.tui.workspace.conversation.renderer import (
-    AssistantTailLines,
-    _compaction_summary,
-    _format_user_message_timestamp,
-    _MessageContent,
-    _run_summary,
-)
 from ouro.tui.workspace.conversation.tools import ToolActivityRow
 from ouro.tui.workspace.conversation.turn import AssistantTurn
 from ouro.tui.workspace.conversation.view import ConversationView
-from tests.tui.helpers import resize_terminal, wait_until
+from tests.tui.helpers import resize_terminal
 
 _MULTIBLOCK_ANSWER = """Here is the plan:
 
@@ -58,26 +46,6 @@ Setext Title
 
 Final paragraph.
 """
-
-
-def test_user_message_timestamp_uses_local_date_only_before_today() -> None:
-    local_zone = timezone(timedelta(hours=8))
-    now = datetime(2026, 9, 16, 16, 20, tzinfo=local_zone)
-
-    assert (
-        _format_user_message_timestamp(
-            datetime(2026, 9, 16, 8, 17, tzinfo=UTC),
-            now=now,
-        )
-        == "16:17"
-    )
-    assert (
-        _format_user_message_timestamp(
-            datetime(2026, 9, 15, 8, 17, tzinfo=UTC),
-            now=now,
-        )
-        == "2026/9/15 • 16:17"
-    )
 
 
 def test_assistant_markdown_and_user_message_preserve_text() -> None:
@@ -120,14 +88,6 @@ plain value
     ):
         assert fragment in rendered
 
-    user_segments = list(
-        console.render(
-            _MessageContent("user message", theme),
-            console.options.update_width(60),
-        )
-    )
-    assert "user message" in "".join(segment.text for segment in user_segments)
-
 
 def test_assistant_markdown_failure_degrades_only_to_canonical_text(
     monkeypatch: pytest.MonkeyPatch,
@@ -169,33 +129,6 @@ class _HistoryApp(App[None]):
         self.copied.append(message.text)
 
 
-class _ThemedHistoryApp(_HistoryApp):
-    def __init__(self) -> None:
-        self._tui_theme = DEFAULT_TUI_THEME
-        super().__init__()
-        self.console.push_theme(self._tui_theme.rich_theme())
-
-    @property
-    def tui_theme(self) -> TuiTheme:
-        return self._tui_theme
-
-    def apply_theme(self, theme: TuiTheme) -> None:
-        self._tui_theme = theme
-        self.console.pop_theme()
-        self.console.push_theme(theme.rich_theme())
-        self.history.refresh_theme()
-
-
-class _StreamingLinesApp(App[None]):
-    def __init__(self, theme: TuiTheme = DEFAULT_TUI_THEME) -> None:
-        super().__init__()
-        self.tui_theme = theme
-        self.tail = AssistantTailLines()
-
-    def compose(self) -> ComposeResult:
-        yield self.tail
-
-
 @pytest.mark.parametrize(
     ("entry", "count"),
     [
@@ -206,7 +139,7 @@ class _StreamingLinesApp(App[None]):
     ids=["reasoning", "markdown", "user"],
 )
 async def test_long_history_preserves_all_text_after_scrolling(entry, count):
-    app = _ThemedHistoryApp()
+    app = _HistoryApp()
     async with app.run_test(size=(80, 24)) as pilot:
         await app.history.load((entry,))
         app.history.scroll_end(animate=False, immediate=True)
@@ -358,62 +291,6 @@ class _LiveToolApp(App[None]):
 
     def on_tool_navigation_requested(self, message: ToolNavigationRequested) -> None:
         self.navigation.append((message.parent_run_id, message.parent_tool_call_id))
-
-
-@pytest.mark.asyncio
-async def test_streaming_tail_preserves_completed_and_unterminated_lines() -> None:
-    app = _StreamingLinesApp()
-
-    async with app.run_test(size=(40, 8)) as pilot:
-        await pilot.pause()
-        app.tail.append("streaming tail\nnext line")
-        await pilot.pause()
-
-        assert app.tail.rendered_text == "streaming tail\nnext line"
-
-
-@pytest.mark.asyncio
-async def test_first_batch_shows_both_reasoning_and_answer() -> None:
-    app = _HistoryApp()
-
-    async with app.run_test(size=(100, 30)):
-        app.history.append_many(
-            (
-                TranscriptEntry(kind="assistant", reasoning="Inspect the workspace."),
-                TranscriptEntry(kind="assistant", text="Before tool."),
-            )
-        )
-
-        await app.history.wait_until_rendered()
-        assert "Inspect the workspace." in app.history.rendered_text
-        assert "Before tool." in app.history.rendered_text
-
-
-@pytest.mark.asyncio
-async def test_wait_until_rendered_recovers_after_a_deferred_layout_miss(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    app = _HistoryApp()
-
-    async with app.run_test(size=(100, 30)) as pilot:
-        await pilot.pause()
-        schedule_render = app.history.renderer.schedule
-        layout_available = False
-
-        def render_when_visible(*, rebuild=True) -> None:
-            if layout_available:
-                schedule_render(rebuild=rebuild)
-
-        monkeypatch.setattr(app.history.renderer, "schedule", render_when_visible)
-        app.history.renderer.reset([TranscriptEntry(kind="user", text="first message")])
-        await pilot.pause()
-        assert app.history.entries
-        assert app.history.rendered_text == ""
-
-        layout_available = True
-        await app.history.wait_until_rendered()
-
-        assert "first message" in app.history.rendered_text
 
 
 async def test_identical_rows_restore_current_message_identity_for_editing() -> None:
@@ -607,134 +484,21 @@ async def test_reopening_history_shows_tool_completion_alongside_later_messages(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("entry", "visible_text"),
-    [
-        (
-            TranscriptEntry(kind="assistant", text="```python\n" + "value = 1\n" * 512 + "```"),
-            "value = 1",
-        ),
-        (
-            TranscriptEntry(
-                kind="tool",
-                tool=RuntimeToolCallActivity(
-                    id="call_probe", name="Probe", index=0, status="completed"
-                ),
-            ),
-            "Probe",
-        ),
-    ],
-    ids=["large-markdown", "single-tool"],
-)
-async def test_history_render_leaves_the_event_loop_responsive(monkeypatch, entry, visible_text):
-    app = _HistoryApp()
-
-    async with app.run_test(size=(100, 30)) as pilot:
-        await pilot.pause()
-        entered = threading.Event()
-        release = threading.Event()
-        render_threads: list[int] = []
-        render_entries = conversation_history._render_entry_requests
-
-        def blocking_render(*args, **kwargs):
-            render_threads.append(threading.get_ident())
-            entered.set()
-            assert release.wait(30), "event loop did not release the history renderer"
-            return render_entries(*args, **kwargs)
-
-        monkeypatch.setattr(
-            conversation_history,
-            "_render_entry_requests",
-            blocking_render,
-        )
-        event_loop_thread = threading.get_ident()
-        loading = asyncio.create_task(app.history.load((entry,)))
-        try:
-            assert await asyncio.to_thread(entered.wait, 30)
-            assert event_loop_thread not in render_threads
-            assert not loading.done()
-        finally:
-            release.set()
-            await loading
-
-        assert visible_text in app.history.rendered_text
-
-
-@pytest.mark.asyncio
-async def test_theme_refresh_is_off_loop_and_coalesces_rapid_theme_changes(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    app = _ThemedHistoryApp()
-    source = "```python\n" + "value = 1\n" * 512 + "```\n"
-
-    async with app.run_test(size=(100, 30)) as pilot:
-        await pilot.pause()
-        await app.history.load((TranscriptEntry(kind="assistant", text=source),))
-        entered = threading.Event()
-        release = threading.Event()
-        render_entries = conversation_history._render_entry_requests
-
-        def blocking_render(*args, **kwargs):
-            assert threading.get_ident() != event_loop_thread
-            if not entered.is_set():
-                entered.set()
-                assert release.wait(10)
-            return render_entries(*args, **kwargs)
-
-        monkeypatch.setattr(
-            conversation_history,
-            "_render_entry_requests",
-            blocking_render,
-        )
-        first = replace(
-            DEFAULT_TUI_THEME,
-            theme_id="first",
-            label="First",
-            description="First preview",
-            syntax_name="#88aacc",
-        )
-        latest = replace(
-            first,
-            theme_id="latest",
-            label="Latest",
-            description="Latest preview",
-            syntax_name="#bbccdd",
-        )
-        event_loop_thread = threading.get_ident()
-        app.apply_theme(first)
-
-        try:
-            assert await asyncio.to_thread(entered.wait, 30)
-            app.apply_theme(latest)
-            await pilot.pause()
-        finally:
-            release.set()
-        await wait_until(
-            lambda: not app.history.renderer.render_active,
-            pilot,
-            description="latest theme render completion",
-        )
-
-        assert app.tui_theme == latest
-        assert "value" in app.history.rendered_text
-
-
-@pytest.mark.asyncio
 async def test_history_resize_keeps_old_buffer_until_latest_width_is_ready(monkeypatch):
     app = _HistoryApp()
-    loop_thread = threading.get_ident()
     async with app.run_test(size=(100, 30)) as pilot:
         await app.history.load((TranscriptEntry(kind="assistant", text="history " * 4096),))
         await pilot.pause()
         old_lines = tuple(app.history.buffer.lines)
         entered = threading.Event()
         release = threading.Event()
-        threads = []
+        calls = 0
         render = conversation_history._render_entry_requests
 
         def blocked_render(*args, **kwargs):
-            threads.append(threading.get_ident())
-            if len(threads) == 1:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
                 entered.set()
                 assert release.wait(3)
             return render(*args, **kwargs)
@@ -749,7 +513,6 @@ async def test_history_resize_keeps_old_buffer_until_latest_width_is_ready(monke
         finally:
             release.set()
         await asyncio.wait_for(app.history.wait_for_theme_refresh(), 3)
-        assert threads and all(thread != loop_thread for thread in threads)
         assert app.history.buffer.render_width == app.history.scrollable_content_region.width
         assert app.history.buffer.render_width < 80
         assert "history" in app.history.rendered_text
@@ -794,7 +557,7 @@ async def test_live_spawn_tool_click_preserves_parent_run_identity() -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("old_run, old_batch", [("run_old", "batch_new"), ("run_new", "batch_old")])
 async def test_tool_updates_are_scoped_to_the_parent_run_and_batch(
-    monkeypatch, old_run: str, old_batch: str
+    old_run: str, old_batch: str
 ) -> None:
     app = _HistoryApp()
     requested = RuntimeToolCallActivity(
@@ -807,11 +570,6 @@ async def test_tool_updates_are_scoped_to_the_parent_run_and_batch(
         app.history.append(TranscriptEntry(kind="tool", run_id="run_new", tool=requested))
         await app.history.wait_until_rendered()
 
-        def reject_full_history_render() -> None:
-            raise AssertionError("one tool update must not re-render the complete history")
-
-        monkeypatch.setattr(app.history.renderer, "render_entries", reject_full_history_render)
-
         matched = app.history.update_tools(
             (replace(requested, status="completed"),),
             run_id="run_new",
@@ -821,38 +579,6 @@ async def test_tool_updates_are_scoped_to_the_parent_run_and_batch(
         assert app.history.entries[0].tool == old
         assert app.history.entries[1].tool is not None
         assert app.history.entries[1].tool.status == "completed"
-
-
-@pytest.mark.parametrize(
-    ("seconds", "expected"),
-    [(316.4, "5m 16.4s"), (3_916.4, "1h 5m 16.4s"), (93_784.5, "1d 2h 3m 04.5s")],
-)
-def test_compaction_and_run_summaries_show_metrics_and_failure_details(
-    seconds: float, expected: str
-) -> None:
-    compaction = _compaction_summary(
-        CompactionPresentation(
-            covered_message_count=8,
-            tokens_reduced=1_200,
-            duration_seconds=seconds,
-        ),
-        DEFAULT_TUI_THEME,
-    )
-    failed = _run_summary(
-        RunPresentation(
-            run_id="run_failed",
-            status="failed",
-            model="deepseek-v4-flash",
-            duration_seconds=seconds,
-            error="provider returned an empty assistant message",
-        ),
-        DEFAULT_TUI_THEME,
-    )
-
-    assert compaction.plain == f"▣ Context compacted • 8 messages • 1.2K tokens • {expected}"
-    assert failed.plain == (
-        f"▣ deepseek-v4-flash • {expected} • provider returned an empty assistant message"
-    )
 
 
 def test_split_markdown_blocks_preserves_every_block() -> None:

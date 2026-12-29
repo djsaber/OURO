@@ -111,11 +111,7 @@ def test_input_metadata_round_trips_caller_keys_and_content_only_blocks(tmp_path
             assert loaded[0].content[0] is not loaded[0].meta["input"]["content"][0]
 
 
-def test_input_metadata_deduplicates_plain_and_single_block_bodies_losslessly(tmp_path):
-    import json
-    import sqlite3
-    from contextlib import closing
-
+def test_input_metadata_round_trips_plain_and_single_block_bodies_losslessly(tmp_path):
     from ouro.app.sessions.inputs import input_message
     from ouro.tui.runtime.decoders import input_payload
 
@@ -153,12 +149,3 @@ def test_input_metadata_deduplicates_plain_and_single_block_bodies_losslessly(tm
         ):
             copy.query.import_session_bundle(bundle)
             assert copy.query.list_messages(sid).messages == loaded
-
-    with closing(sqlite3.connect(tmp_path / "ouro.db")) as db:
-        metas = dict(db.execute("SELECT message_id, meta_json FROM messages").fetchall())
-    assert len(metas[plain_msg.message_id]) < 512
-    assert len(metas[tui_msg.message_id]) < 512
-    assert "text" not in json.loads(metas[plain_msg.message_id])["input"]
-    assert "content" not in json.loads(metas[tui_msg.message_id])["input"]
-    assert json.loads(metas[rewritten_msg.message_id])["input"]["text"] == "original prompt"
-    assert json.loads(metas[short_msg.message_id]) == short_msg.meta

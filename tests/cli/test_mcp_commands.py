@@ -427,26 +427,13 @@ def test_mcp_config_rejects_removed_permission_mode_field(tmp_path) -> None:
 
 
 def test_mcp_interleaved_tool_policy_updates_preserve_both_entries(tmp_path) -> None:
-    from ouro.cli.dispatch import _mcp_config_update
-
     store = MCPConfigStore(tmp_path)
     assert main(["mcp", "set", "docs", "--home", str(tmp_path), "--command", "python"]) == 0
-
-    parser = build_parser()
-    update_a = _mcp_config_update(
-        parser.parse_args(["mcp", "set", "docs", "--tool-policy", "A=deny"])
-    )
-    update_b = _mcp_config_update(
-        parser.parse_args(["mcp", "set", "docs", "--tool-policy", "B=allow"])
-    )
-    store.set_by_name("docs", update_a)
-    store.set_by_name("docs", update_b)
+    assert main(["mcp", "set", "docs", "--home", str(tmp_path), "--tool-policy", "A=deny"]) == 0
+    assert main(["mcp", "set", "docs", "--home", str(tmp_path), "--tool-policy", "B=allow"]) == 0
 
     saved = store.require_name("docs")
     assert saved.tool_policy_overrides == {"A": "deny", "B": "allow"}
 
-    clear_a = _mcp_config_update(
-        parser.parse_args(["mcp", "set", "docs", "--tool-policy", "A=clear"])
-    )
-    store.set_by_name("docs", clear_a)
+    assert main(["mcp", "set", "docs", "--home", str(tmp_path), "--tool-policy", "A=clear"]) == 0
     assert store.require_name("docs").tool_policy_overrides == {"B": "allow"}

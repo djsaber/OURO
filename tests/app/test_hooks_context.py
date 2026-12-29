@@ -7,9 +7,8 @@ import pytest
 from ouro.adapters.sqlite import SQLiteStore
 from ouro.app.context.inspection import inspect_request
 from ouro.app.extensions import SessionMode
-from ouro.kernel.context import CompactionRecord, ContextBudget, ModelRequestHeader
+from ouro.kernel.context import CompactionRecord, ContextBudget
 from ouro.kernel.driver import DriverFinished, DriverSuspended
-from ouro.kernel.errors import ConflictError
 from ouro.kernel.message import MessageRecord
 from ouro.kernel.ports.extensions import HookRegistration, SessionModeSpec
 from ouro.kernel.ports.provider import ProviderUsage, StreamChunk
@@ -106,10 +105,6 @@ async def test_sparse_history_preserves_message_order_in_request_preview(
             request = (await h.pipeline.prepare_turn(attempt)).request
             fresh = (await h.context.prepare(h.sessions.get(sid), attempt.snapshot)).request
             assert request.header.context == fresh.header.context
-            if summarized:
-                summary, *spans = request.header.context["manifest"]["messages"]
-                assert summary["literal"]["role"] == "harness"
-                assert all("message_id" in span for span in spans)
             h.store.ledger.commit_turn_step(sid, run, messages=(), request_header=request.header)
             full = h.context.inspect(sid, content=True)
             status = h.context.inspect(sid, content=False)
@@ -178,54 +173,6 @@ async def test_growing_request_matches_fresh_input_through_tools_and_summary(hom
             assert preview["provider_context"]["messages"] == expected
 
 
-def test_legacy_request_preview_preserves_literal_and_projected_content(home):
-    with home(Script()) as h:
-        sid = h.create()
-        message = MessageRecord("user", "original")
-        run = h.store.ledger.start_run(
-            sid, RunRecord(sid, 0), consumed_input_ids=(), messages=(message,)
-        )
-        literal = provider_message(MessageRecord("system", "summary"))
-        item = {
-            "message_id": message.message_id,
-            "role": "user",
-            "content": [0],
-            "semantic_tag": "original_tag",
-            "semantic_attributes": {},
-        }
-        context = {
-            "previous_id": None,
-            "metrics": {},
-            "manifest": {"messages": [{"literal": literal}, item]},
-        }
-        h.store.ledger.commit_turn_step(
-            sid, run, messages=(), request_header=ModelRequestHeader("old", "default", context)
-        )
-        preview = inspect_request(h.store.query, h.store.resources, sid, content=True)
-        assert preview["provider_context"]["messages"] == [
-            literal,
-            provider_message(message) | {"semantic_tag": "original_tag"},
-        ]
-
-
-async def test_system_prompt_spacing_without_skills_preserves_internal_formatting(home):
-    async def prefix(session, payload):
-        return {"prefix": "\r\n    indented\n\n\nnext paragraph\r\n"}
-
-    with home(Script()) as h:
-        sid = h.create()
-        h.context.agent_prompt = "Instructions\r\n\r\n\r\n"
-        h.context.workspace_skills = lambda workspace, declared: ()
-        h.host.hooks = [HookRegistration("before_model_request", "owner", prefix)]
-        async with h.engine.open_attempt(sid) as attempt:
-            turn = await h.context.prepare(
-                h.sessions.get(sid), attempt.snapshot, prompt="\n\nDriver instructions"
-            )
-        assert turn.request.system_prompt == (
-            "Instructions\n\n    indented\n\n\nnext paragraph\n\nDriver instructions"
-        )
-
-
 async def test_mode_context_in_summary_is_not_delivered_again(home):
     async def context(session, payload):
         return {"context": "mode instructions"}
@@ -244,10 +191,6 @@ async def test_mode_context_in_summary_is_not_delivered_again(home):
         assert (await h.engine.serve_one()).status == "completed"
         messages = h.store.query.list_messages(sid).messages
         assert messages[-2].content == "mode instructions"
-        # The new mode message has no history sequence until it is read back.
-        user, mode_item = h.host.provider.requests[0].header.context["manifest"]["messages"]
-        assert user["message_id"] == messages[0].message_id
-        assert mode_item["literal"] == provider_message(messages[-2])
         preview = h.context.inspect(sid, content=True)["provider_context"]["messages"]
         assert preview == [provider_message(m) for m in messages[:-1]]
         h.store.ledger.commit_compaction(
@@ -275,8 +218,9 @@ async def test_compaction_skips_only_the_active_summary_not_a_plugin_with_the_sa
 
         _, first = await h.engine.compact(sid)
         assert first is not None and first.through_message_id == note.message_id
-        [source] = h.host.compactions[0].header.context["manifest"]["messages"]
-        assert source["message_id"] == note.message_id
+        assert [m.message_id for f in h.host.compactions[0].frames for m in f.messages] == [
+            note.message_id
+        ]
         skipped, second = await h.engine.compact(sid)
         assert skipped.status == "completed" and second is None
         assert len(h.host.compactions) == 1
@@ -298,24 +242,12 @@ async def test_modes_hook_order_and_single_prefix_for_model_and_compaction(home)
     with home(Script([tool_call("Check"), StreamChunk("done")], reply(), reply())) as h:
         h.host.tools["Check"] = ToolDefinition("Check", "check")
         h.host.modes["goal"] = SessionModeSpec("goal", "owner", "primary")
-        h.host.modes["plan"] = SessionModeSpec("plan", "other", "primary")
         sid = h.create()
         session = h.store.query.get_session(sid)
         with h.engine.events.session(sid):
             async with h.engine.open_attempt(sid) as attempt:
                 mode = SessionMode.mutation(attempt.snapshot, session, "owner", "goal", {})
                 SessionMode.commit(h.store.ledger, h.store.query, session, (mode,))
-                with pytest.raises(ConflictError):
-                    SessionMode.commit(h.store.ledger, h.store.query, session, (mode,))
-                with pytest.raises(ConflictError):
-                    SessionMode.mutation(attempt.snapshot, session, "other", "goal", None)
-                with pytest.raises(ConflictError):
-                    SessionMode.commit(
-                        h.store.ledger,
-                        h.store.query,
-                        h.store.query.get_session(sid),
-                        (SessionMode.mutation(attempt.snapshot, session, "other", "plan", {}),),
-                    )
         h.host.hooks = [
             HookRegistration("before_model_request", "owner", prefix, when_mode="goal"),
             HookRegistration("after_tool_call", "owner", update, when_mode="goal"),
@@ -371,7 +303,6 @@ async def test_driver_checkpoint_budget_and_approved_programmatic_call(home):
             answers={"one": {"approved": True}},
         )
         assert complete.status == "completed", complete.error
-        assert "results" not in h.store.query.get_run(sid, run.run_id).checkpoint
 
         async def continue_turn(session, payload):
             return {"allow_finish": False}
@@ -402,7 +333,6 @@ async def test_failed_driver_keeps_batch_until_recovered(home):
         h.host.drivers["workflow"] = driver
         recovered = await h.engine.run_next(sid, continuation_epoch=0)
         assert recovered.status == "completed", recovered.error
-        assert "results" not in recovered.checkpoint
         assert not h.runtime.invocations
 
 

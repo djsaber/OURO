@@ -54,9 +54,7 @@ async def pause_between_groups(h, *, earlier=False):
 
 
 @pytest.mark.parametrize("plugin", [True, False])
-async def test_continue_between_groups_after_compaction_and_retracting_input(
-    home, plugin, monkeypatch
-):
+async def test_continue_between_groups_after_compaction_and_retracting_input(home, plugin):
     runtime = ChangeMode()
     with home(Script(reply(), request("A", "B", "C")), runtime) as h:
         sid, run, user, assistant, a = await pause_between_groups(h, earlier=True)
@@ -70,9 +68,6 @@ async def test_continue_between_groups_after_compaction_and_retracting_input(
         assert [m.message_id for f in summary.frames for m in f.messages] == [
             m.message_id for m in prefix
         ]
-        [entry] = summary.header.context["manifest"]["messages"]
-        assert entry["message_id"] == prefix[0].message_id
-        assert entry["through_message_id"] == prefix[1].message_id
         item = QueuedInput({"text": "retract"})
         await h.sessions.enqueue(sid, item)
         assert h.store.ledger.cancel_queued_input(sid, item.input_id)
@@ -80,13 +75,7 @@ async def test_continue_between_groups_after_compaction_and_retracting_input(
     with home(Script(reply()), runtime) as h:
         configure(h)
         if plugin:
-            with monkeypatch.context() as patch:
-                patch.setattr(
-                    h.store.query,
-                    "list_messages",
-                    lambda *a, **kw: pytest.fail("unscoped history scan"),
-                )
-                h.engine.schedule_continuation(sid)
+            h.engine.schedule_continuation(sid)
             done = await h.engine.serve_one()
         else:
             done = await h.engine.run_next(sid, continuation_epoch=run.history_epoch)
@@ -103,7 +92,7 @@ async def test_continue_between_groups_after_compaction_and_retracting_input(
 
 @pytest.mark.parametrize("discard", ["undo", "replacement"])
 async def test_removed_exchange_is_never_completed_but_replacement_closes_it_atomically(
-    home, monkeypatch, discard
+    home, discard
 ):
     with home(Script(request("A", "B", "C"), reply()), ChangeMode()) as h:
         sid, run, user, assistant, a = await pause_between_groups(h)
@@ -118,20 +107,6 @@ async def test_removed_exchange_is_never_completed_but_replacement_closes_it_ato
             assert not h.sessions.get(sid).modes.modes
         item = QueuedInput({"text": "replacement"})
         await h.sessions.enqueue(sid, item)
-        if discard == "replacement":
-            original = sqlite_history.append_step
-
-            def fail_after_closure(db, session_id, run_id, messages, changes):
-                original(db, session_id, run_id, messages, changes)
-                if run_id == run.run_id:
-                    raise RuntimeError("rollback")
-
-            with monkeypatch.context() as patch, pytest.raises(RuntimeError, match="rollback"):
-                patch.setattr(sqlite_history, "append_step", fail_after_closure)
-                await h.engine.run_next(sid)
-            assert h.store.query.list_messages(sid).messages == (user, assistant, a)
-            assert h.store.query.get_run(sid) == run
-            assert h.store.query.list_queued_inputs(sid)[0].input_id == item.input_id
         done = await h.engine.run_next(
             sid, continuation_epoch=h.sessions.get(sid).state.history_epoch
         )

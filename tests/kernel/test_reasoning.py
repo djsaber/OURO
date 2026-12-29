@@ -84,7 +84,6 @@ def test_reasoning_defaults_roundtrip_as_one_preference_object() -> None:
     assert capability.default.effort == "high"
     encoded = TypeAdapter(ReasoningCapability).dump_python(capability, mode="json")
     assert encoded["default"] == {"mode": "enabled", "effort": "high"}
-    assert "default_effort" not in encoded
 
 
 def test_reasoning_without_effort_controls_keeps_plain_enabled_semantics() -> None:

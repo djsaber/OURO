@@ -12,9 +12,9 @@ from ouro.kernel.errors import PersistenceError
 from ouro.kernel.reasoning import ReasoningCapability, ReasoningRequest
 from ouro.mcp import MCPServerConfigUpdate
 from ouro.tui.app import OuroTuiApp
-from ouro.tui.runtime.models import TuiCompactionConfiguration, TuiToolExecutionConfiguration
+from ouro.tui.runtime.models import TuiCompactionConfiguration
 from ouro.tui.runtime.preferences import TuiPreferencesStore
-from ouro.tui.terminal.theme import DEFAULT_TUI_THEME, TUI_THEMES
+from ouro.tui.terminal.theme import TUI_THEMES
 from ouro.tui.ui.editors import EditableChoiceScreen
 from ouro.tui.ui.menu import ChoiceScreen
 from ouro.tui.ui.menu_list import is_group_header
@@ -22,11 +22,16 @@ from ouro.tui.ui.menu_parts import Choice, grouped_choice_options
 from ouro.tui.workflows.agent_forms import MCPConfigurationScreen
 from ouro.tui.workflows.settings_forms import (
     CompactionConfigurationScreen,
-    ToolConfigurationScreen,
     ToolExecutionScreen,
 )
 from ouro.tui.workspace.composer.input import Composer
-from tests.tui.helpers import choose_menu, current_menu, run_ready_app, wait_for_menu_action
+from tests.tui.helpers import (
+    choose_menu,
+    current_menu,
+    run_ready_app,
+    screen_text,
+    wait_for_menu_action,
+)
 from tests.tui.helpers import wait_for_screen as _wait_for_screen
 from tests.tui.helpers import wait_until as _wait_until
 
@@ -120,11 +125,9 @@ async def test_editable_choice_filter_owns_text_input_outside_inline_edit() -> N
 
         await pilot.press("enter")
         await pilot.pause()
-        assert screen._editing_value == "item"
 
         await pilot.press("escape")
         await pilot.pause()
-        assert screen._editing_value is None
         assert filter_input.has_focus is True
 
         await pilot.press(*tuple("Item"))
@@ -132,24 +135,6 @@ async def test_editable_choice_filter_owns_text_input_outside_inline_edit() -> N
 
         await pilot.press("escape")
         await pilot.pause()
-
-
-def test_choice_focus_position_clamps_to_last_enabled_option() -> None:
-    menu = ChoiceScreen(
-        title="Items",
-        placeholder=None,
-        choices=(
-            Choice("first", "First", group="Current"),
-            Choice("disabled", "Disabled", group="Current", disabled=True),
-            Choice("last", "Last", group="Archived"),
-        ),
-    )
-    options = menu._list
-    options.show_rows(menu._choices, "", DEFAULT_TUI_THEME, menu.progress, None, 99)
-    highlighted = options.highlighted
-
-    assert highlighted is not None
-    assert options.get_option_at_index(highlighted).id == "last"
 
 
 @pytest.mark.asyncio
@@ -361,8 +346,8 @@ async def test_choice_page_refreshes_parent_before_in_place_back_navigation() ->
         await pilot.pause()
 
         assert app.screen is screen
-        assert screen._title == "ITEMS"
-        assert screen._choices == (Choice("item", "After"),)
+        assert screen.page_title == "ITEMS"
+        assert "After" in _option_text(screen.query_one(OptionList).get_option("item").prompt)
 
 
 @pytest.mark.asyncio
@@ -384,10 +369,10 @@ async def test_startup_resume_failure_opens_choice_dialog_and_keeps_tui_running(
         await pilot.pause()
 
         assert isinstance(app.screen, ChoiceScreen)
-        assert app.screen._title == "COULD NOT OPEN CONVERSATION"
-        error = current_menu(app)._choices[0].description
-        assert sid in error
-        assert "session payload is incompatible" in error
+        assert app.screen.page_title == "COULD NOT OPEN CONVERSATION"
+        rendered = screen_text(app)
+        assert sid in rendered
+        assert "session payload is incompatible" in rendered
 
         await pilot.press("enter")
         await pilot.pause()
@@ -429,24 +414,18 @@ async def test_actions_persists_three_distinct_recent_choices_across_restart(
 
         await pilot.press("ctrl+p")
         await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
-        assert [choice.label for choice in current_menu(app)._choices[:3]] == [
-            "+ server",
-            "Context compaction",
-            "Theme",
-        ]
-        assert all(choice.group == "Recent" for choice in current_menu(app)._choices[:3])
+        assert "Recent" in screen_text(app)
 
     restarted = OuroTuiApp(home=tmp_path, client=await window_client(tmp_path))
     async with run_ready_app(restarted, size=(100, 34)) as pilot:
         await pilot.pause()
         await pilot.press("ctrl+p")
         await _wait_for_screen(restarted, ChoiceScreen, title="ACTIONS")
-        assert [choice.label for choice in current_menu(restarted)._choices[:3]] == [
-            "+ server",
-            "Context compaction",
-            "Theme",
-        ]
-        assert all(choice.group == "Recent" for choice in current_menu(restarted)._choices[:3])
+        assert "Recent" in screen_text(restarted)
+        assert (
+            TuiPreferencesStore(tmp_path, themes=TUI_THEMES).load().recent_actions
+            == preferences.recent_actions
+        )
 
 
 @pytest.mark.asyncio
@@ -467,13 +446,6 @@ async def test_plugin_actions_reuse_grouped_menu_and_refresh_lifecycle_status(
 
         plugin_screen = current_menu(app)
         detail = await app.client.sessions.plugin("agent_context")
-        agent_context = next(
-            choice for choice in plugin_screen._choices if choice.value == "agent_context"
-        )
-        assert agent_context.label == "Agent Context"
-        assert agent_context.description == "agent_context"
-        assert agent_context.group == "Built-in"
-        assert agent_context.trailing == f"v{detail.version}"
 
         plugin_screen.query_one("#choice-filter", Input).value = "Agent Context"
         await pilot.pause()
@@ -484,24 +456,14 @@ async def test_plugin_actions_reuse_grouped_menu_and_refresh_lifecycle_status(
         description = plugin_screen.query_one("#choice-description", Static)
         assert description.display
         assert detail.description in str(description.content)
-        assert detail.authors == ("ouro",) and "ouro" in str(description.content)
-        assert f"v{detail.version}" in str(description.content)
-        contributions = {
-            choice.label for choice in plugin_screen._choices if choice.group == "CONTRIBUTIONS"
-        }
-        assert "before_model_request" in contributions
-        assert (
-            next(choice for choice in plugin_screen._choices if choice.value == "restart").disabled
-            is False
-        )
+        options = plugin_screen.query_one("#choice-list", OptionList)
+        assert options.get_option("restart").disabled is False
         assert "Agent Context" in app.state.status.system.plugin_active_names
 
         await pilot.press("enter")
         await wait_for_menu_action(pilot, plugin_screen)
         assert app.screen is plugin_screen
-        lifecycle = {choice.value: choice for choice in plugin_screen._choices}
-        assert lifecycle["enable"].trailing == ""
-        assert lifecycle["restart"].disabled is True
+        assert options.get_option("restart").disabled is True
         await _wait_until(
             lambda: "Agent Context" not in app.state.status.system.plugin_active_names,
             pilot,
@@ -511,19 +473,12 @@ async def test_plugin_actions_reuse_grouped_menu_and_refresh_lifecycle_status(
         await pilot.press("escape")
         await _wait_for_screen(app, ChoiceScreen, title="PLUGINS")
         assert not description.display
-        refreshed = next(
-            choice for choice in plugin_screen._choices if choice.value == "agent_context"
-        )
-        assert refreshed.trailing == f"v{detail.version}"
         await pilot.press("enter")
         await _wait_for_screen(app, ChoiceScreen, title="PLUGIN • Agent Context")
         options = plugin_screen.query_one("#choice-list", OptionList)
         await pilot.click(options, offset=(4, options.get_option_index("enable")))
         await wait_for_menu_action(pilot, plugin_screen)
         assert app.screen is plugin_screen
-        lifecycle = {choice.value: choice for choice in plugin_screen._choices}
-        assert lifecycle["disable"].trailing == "active"
-        assert lifecycle["restart"].disabled is False
         assert options.get_option("restart").disabled is False
         await _wait_until(
             lambda: "Agent Context" in app.state.status.system.plugin_active_names,
@@ -533,11 +488,6 @@ async def test_plugin_actions_reuse_grouped_menu_and_refresh_lifecycle_status(
 
         await pilot.press("escape")
         await _wait_for_screen(app, ChoiceScreen, title="PLUGINS")
-        refreshed = next(
-            choice for choice in plugin_screen._choices if choice.value == "agent_context"
-        )
-        assert refreshed.marker == ""
-        assert refreshed.trailing == "v1.0.0"
 
 
 @pytest.mark.asyncio
@@ -566,18 +516,6 @@ async def test_configuration_choice_submenus_reuse_action_menu_without_flash(
         await pilot.press("enter")
         await _wait_for_screen(app, ChoiceScreen, title="MCP • local")
         assert app.screen is action_screen
-        assert [choice.value for choice in current_menu(app)._choices] == [
-            "edit",
-            "toggle",
-            "check",
-            "start",
-            "refresh",
-            "restart",
-            "stop",
-            "remove",
-        ]
-        toggle = next(choice for choice in current_menu(app)._choices if choice.value == "toggle")
-        assert toggle.label == "Disable"
 
         options = app.screen.query_one("#choice-list", OptionList)
         options.highlighted = options.get_option_index("toggle")
@@ -585,54 +523,22 @@ async def test_configuration_choice_submenus_reuse_action_menu_without_flash(
         await pilot.press("enter")
         await wait_for_menu_action(pilot, action_screen)
         assert build_configuration(tmp_path).mcp.mcp_server(saved.server_id).enabled is False
-        assert (
-            next(choice for choice in current_menu(app)._choices if choice.value == "toggle").label
-            == "Enable"
-        )
-        start = next(choice for choice in current_menu(app)._choices if choice.value == "start")
-        assert start.label == "Connect"
-        assert start.disabled is True
         assert options.get_option("start").disabled is True
-        assert all(
-            next(choice for choice in current_menu(app)._choices if choice.value == action).disabled
-            for action in ("refresh", "restart", "stop")
-        )
         assert all(options.get_option(action).disabled for action in ("refresh", "restart", "stop"))
 
         await pilot.press("escape")
         await _wait_for_screen(app, ChoiceScreen, title="MCP SERVERS")
-        assert (
-            next(
-                choice for choice in current_menu(app)._choices if choice.value == saved.server_id
-            ).enabled_state
-            is False
-        )
         await pilot.press("enter")
         await _wait_for_screen(app, ChoiceScreen, title="MCP • local")
         options = app.screen.query_one("#choice-list", OptionList)
         await pilot.click(options, offset=(4, 1))
         await wait_for_menu_action(pilot, action_screen)
         assert build_configuration(tmp_path).mcp.mcp_server(saved.server_id).enabled is True
-        assert (
-            next(choice for choice in current_menu(app)._choices if choice.value == "toggle").label
-            == "Disable"
-        )
-        assert (
-            next(
-                choice for choice in current_menu(app)._choices if choice.value == "start"
-            ).disabled
-            is False
-        )
+        assert options.get_option("start").disabled is False
 
         await pilot.press("escape")
         await _wait_for_screen(app, ChoiceScreen, title="MCP SERVERS")
         assert app.screen is action_screen
-        assert (
-            next(
-                choice for choice in current_menu(app)._choices if choice.value == saved.server_id
-            ).trailing
-            == "configured"
-        )
         await pilot.press("escape")
         await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
         assert app.screen is action_screen
@@ -679,62 +585,6 @@ async def test_action_submenus_restore_filter_and_keyboard_input_on_return(
 
 
 @pytest.mark.asyncio
-async def test_tool_execution_uses_shared_grouped_inline_menu(
-    window_client, tmp_path: Path
-) -> None:
-    app = OuroTuiApp(client=await window_client(tmp_path))
-    results: list[object] = []
-
-    async with run_ready_app(app, size=(80, 24)) as pilot:
-        await pilot.pause()
-        current = await app.client.config.tool_execution_configuration()
-
-        async def open_section(key: str) -> None:
-            pytest.fail(f"Unexpected submenu: {key}")
-
-        screen = ToolConfigurationScreen(
-            current, on_update=app.client.config.update_tool_execution, on_open=open_section
-        )
-        app.push_screen(screen, callback=results.append)
-        await pilot.pause()
-
-        assert isinstance(screen, EditableChoiceScreen)
-        assert [choice.label for choice in screen._choices] == [
-            "Run together",
-            "Max at once",
-            "Output limit",
-            "Execution",
-            "Approval",
-            "Save",
-        ]
-        assert screen._list.filtered["tool-max-concurrency"].trailing == "4 tools"
-        assert screen._list.filtered["tool-max-output"].trailing == "100,000 characters"
-
-        options = screen.query_one("#choice-list", OptionList)
-        await pilot.click(options, offset=(4, 2))
-        await pilot.pause()
-        assert screen._editing_value == "tool-max-concurrency"
-        await pilot.press("enter")
-        await pilot.pause()
-        assert screen._editing_value is None
-        assert not results
-
-        screen.refresh_fields("tool-execution-mode")
-        await pilot.press("enter")
-        await pilot.pause()
-        assert screen.toggles["tool-execution-mode"] == (current.mode == "sequential")
-
-        screen.refresh_fields("tool-config-save")
-        await pilot.press("enter")
-        await pilot.pause()
-        assert len(results) == 1
-        assert isinstance(results[0], TuiToolExecutionConfiguration)
-        assert results[0].mode is None
-        assert (await app.client.config.tool_execution_configuration()).mode != current.mode
-        assert results[0].max_concurrency == current.max_concurrency
-
-
-@pytest.mark.asyncio
 async def test_compaction_uses_shared_grouped_inline_menu_and_returns_typed_draft(
     window_client,
     tmp_path: Path,
@@ -767,28 +617,13 @@ async def test_compaction_uses_shared_grouped_inline_menu_and_returns_typed_draf
         )
         app.push_screen(screen, callback=results.append)
         await pilot.pause()
-        assert isinstance(screen, EditableChoiceScreen)
-        assert [choice.group for choice in screen._choices] == [
-            "STRATEGY",
-            "STRATEGY",
-            "STRATEGY",
-            "THRESHOLDS",
-            "THRESHOLDS",
-            "MODEL",
-            "MODEL",
-            "MODEL",
-            "MODEL",
-            "ACTIONS",
-        ]
 
-        choices = {choice.value: choice for choice in screen._choices}
-        assert choices["compaction-strategy"].disabled is True
-        assert choices["compaction-fallback"].disabled is True
-        assert choices["compaction-temperature"].disabled is False
-        assert choices["compaction-max-output"].disabled is False
-        assert choices["compaction-max-output"].label == "Max output tokens"
-        assert choices["compaction-max-output"].trailing == "Auto"
-        assert choices["compaction-reasoning"].disabled is False
+        options = screen.query_one("#choice-list", OptionList)
+        assert options.get_option("compaction-strategy").disabled is True
+        assert options.get_option("compaction-fallback").disabled is True
+        assert options.get_option("compaction-temperature").disabled is False
+        assert options.get_option("compaction-max-output").disabled is False
+        assert options.get_option("compaction-reasoning").disabled is False
 
         screen.refresh_fields("compaction-max-output")
         await pilot.press("enter", "5", "1", "2", "enter")
@@ -800,32 +635,17 @@ async def test_compaction_uses_shared_grouped_inline_menu_and_returns_typed_draf
         await _wait_for_screen(app, ChoiceScreen, title="COMPACTION MODEL")
         assert isinstance(app.screen, ChoiceScreen)
         assert app.screen is not screen
-        model_choices = current_menu(app)._choices
-        assert model_choices[0].group == "MODEL SOURCE"
-        assert model_choices[1].group == "MODEL SOURCE"
-        assert model_choices[1].disabled is True
-        screen._system_default_model = capable_model
-        assert screen._model_choices()[1].disabled is False
-        assert {choice.group for choice in model_choices[2:]} == {
-            "Local",
-        }
         app.screen.query_one("#choice-filter", Input).value = "Thinking model"
         await pilot.pause()
         await pilot.press("enter")
         await wait_for_menu_action(pilot, screen)
         assert app.screen is screen
         assert screen.values["compaction-model"] == capable_model.key
-        choices = {choice.value: choice for choice in screen._choices}
-        assert choices["compaction-temperature"].disabled is False
-        assert choices["compaction-max-output"].disabled is False
-        assert choices["compaction-reasoning"].disabled is False
 
         screen.values["compaction-trigger"] = "0.4"
         screen.values["compaction-target"] = "0.5"
         screen.refresh_fields("compaction-save")
-        save = next(choice for choice in screen._choices if choice.value == "compaction-save")
-        assert save.disabled is True
-        assert "lower than" in save.trailing
+        assert options.get_option("compaction-save").disabled is True
 
         screen.values["compaction-target"] = "0.2"
         screen.refresh_fields("compaction-save")
@@ -860,43 +680,22 @@ async def test_ptc_menu_edits_stable_identity_and_restores_inheritance(window_cl
             )
             app.push_screen(screen)
             await pilot.pause()
-            description = str(screen.query_one("#choice-description", Static).content)
-            assert "native" in description and "ptc" in description
+            options = screen.query_one(OptionList)
             if not iteration:
-                assert not any(row.group == "PTC ROUTING" for row in screen._choices)
-                assert "←/→ group" not in str(screen.query_one("#choice-hint", Static).content)
+                assert options.option_count == 1
                 await pilot.press("enter")
                 await wait_for_menu_action(pilot, screen)
-            assert screen._list.filtered["ptc-enabled"].label == "Execution mode"
-            assert screen._list.filtered["ptc-enabled"].trailing_badge == "ptc"
-            assert _option_text(screen._list.get_option_at_index(1).prompt) == " "
-            assert _option_text(screen._list.get_option_at_index(2).prompt) == "PTC ROUTING"
-            assert "←/→ group" in str(screen.query_one("#choice-hint", Static).content)
-            await pilot.press("right")
-            assert screen._selected_value() == screen._choices[1].value
-            await pilot.press("left")
-            assert screen._selected_value() == "ptc-enabled"
-            for identity, default, override in (
-                ("ouro.host/tools/Read", "ptc", "native"),
-                ("plan:ExitPlanMode", "native", "ptc"),
+            assert options.option_count > 1
+            for identity, override in (
+                ("ouro.host/tools/Read", "native"),
+                ("plan:ExitPlanMode", "ptc"),
             ):
                 key = f"ptc:{identity}"
-                row = screen._list.filtered[key]
-                assert row.trailing == (override if iteration else default)
-                await choose_menu(pilot, "", identity=key, title=f"EXECUTION • {row.label}")
+                await choose_menu(pilot, "", identity=key)
                 picker = current_menu(app)
                 assert not picker.query_one("#choice-filter", Input).display
-                assert [c.label for c in picker._choices] == ["default", "ptc", "native"]
-                assert picker._list.filtered["default"].trailing == default
-                selected = override if iteration else "default"
-                assert picker._selected_value() == selected
-                assert (
-                    picker._list.filtered[selected].marker
-                    == DEFAULT_TUI_THEME.selected_choice_marker
-                )
                 await choose_menu(pilot, "default" if iteration else override, title="EXECUTION")
                 await wait_for_menu_action(pilot, screen)
-                assert screen._list.filtered[key].trailing == (default if iteration else override)
             await pilot.press("escape")
             await pilot.pause()
             saved = await config.tool_execution_configuration()

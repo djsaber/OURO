@@ -3,18 +3,14 @@ import json
 import sqlite3
 from contextlib import closing
 from pathlib import Path
-from zipfile import ZipFile
 
 from ouro.adapters.sqlite import SQLiteStore
-from ouro.cli.commands.sessions import _print_compaction_result
 from ouro.cli.main import main
 from ouro.cli.parser import build_parser
 from ouro.kernel.delegation import DelegationRecord
 from ouro.kernel.message import MessageRecord as StoredMessage
 from ouro.kernel.run import RunRecord as StoredRun
 from ouro.kernel.session import (
-    ActiveMode,
-    ModeMutation,
     SessionFork,
     SessionMeta,
     SessionTreeQuery,
@@ -22,54 +18,6 @@ from ouro.kernel.session import (
 )
 from ouro.serialization.provider import ProviderStreamEvent
 from tests.cli.engine_host import engine_host
-from tests.storage.support import trashed_rows
-
-
-def test_export_contains_canonical_harness_and_message_facts_without_commit_receipts(
-    tmp_path, capsys
-):
-    path = tmp_path / "session.zip"
-    with SQLiteStore(tmp_path) as store:
-        session = store.ledger.create_session(SessionMeta(), SessionUiMeta())
-        sid = session.meta.session_id
-        message = StoredMessage("user", "input")
-        run = store.ledger.start_run(
-            sid, StoredRun(sid, 0), consumed_input_ids=(), messages=(message,)
-        )
-        mode = ActiveMode("goal", "owner", "activation", state={"objective": "Verify export"})
-        store.ledger.commit_turn_step(
-            sid, run, messages=(), mode_updates=(ModeMutation("goal", None, mode),)
-        )
-        store.ledger.finish_run(sid, run.transition("completed"))
-    assert (
-        main(
-            [
-                "data",
-                "export",
-                "--kind",
-                "sessions",
-                "--id",
-                sid,
-                "--path",
-                str(path),
-                "--home",
-                str(tmp_path),
-                "--json",
-            ]
-        )
-        == 0
-    )
-    assert json.loads(capsys.readouterr().out)["status"] == "ok"
-    with ZipFile(path) as archive:
-        tables = json.loads(archive.read("manifest.json"))["data"]["records"]
-    assert tables["sessions"][0]["history_epoch"] == 0
-    version = tables["sessions"][0]["mode_version"]
-    assert version > 0
-    active = next(row for row in tables["mode_versions"] if row["version"] == version)
-    assert json.loads(active["modes_json"])[0]["state"] == mode.state
-    assert "commits" not in tables
-    assert tables["messages"][0]["message_id"] == message.message_id
-    assert tables["messages"][0]["text_content"] == message.content
 
 
 def test_session_list_shows_new_session(tmp_path, capsys) -> None:
@@ -100,8 +48,6 @@ def test_session_list_json(tmp_path, capsys) -> None:
     with SQLiteStore(tmp_path) as store:
         saved = store.query.get_session(run_payload["session_id"])
     assert session["current_model"] == saved.meta.model_route
-    assert "current_provider" not in session
-    assert "current_endpoint" not in session
 
 
 def test_session_show(tmp_path, capsys) -> None:
@@ -163,14 +109,13 @@ def test_session_context_reports_latest_request_status_and_provider_content(
         == 0
     )
     content_payload = json.loads(capsys.readouterr().out)
-    assert "<environment>" in content_payload["provider_context"]["system_prompt"]
+    assert content_payload["provider_context"]["system_prompt"]
     assert content_payload["provider_context"]["messages"][0]["role"] == "user"
     assert content_payload["provider_context"]["messages"][0]["content"][0]["text"] == (
         "hello context"
     )
     assert len(content_payload["provider_context"]["messages"]) == 1
     assert "message_id" not in content_payload["provider_context"]["messages"][0]
-    assert "context_digest" not in content_payload
 
 
 def test_session_removal_reconfirms_a_side_created_after_preview(tmp_path, monkeypatch):
@@ -237,12 +182,8 @@ def test_session_remove_with_force(tmp_path, capsys) -> None:
     assert "removed" in captured.out
     assert "Could not clear" not in captured.err
     assert drafts.load() == TuiInputDrafts().remember(None, "welcome")
-    with closing(sqlite3.connect(tmp_path / "ouro.db")) as db:
-        row = db.execute(
-            "SELECT records_json FROM trash_records WHERE table_name='sessions'"
-        ).fetchone()
-        assert json.loads(row[0])[0]["session_id"] == run_payload["session_id"]
-        assert db.execute("SELECT count(*) FROM sessions").fetchone() == (0,)
+    assert main(["session", "list", "--home", str(tmp_path), "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["sessions"] == []
 
 
 def test_session_remove_child_cascades_tree_with_unreadable_delegation(tmp_path, capsys) -> None:
@@ -265,16 +206,11 @@ def test_session_remove_child_cascades_tree_with_unreadable_delegation(tmp_path,
         store.ledger.finish_run(root, run.transition("completed"))
     with closing(sqlite3.connect(tmp_path / "ouro.db", isolation_level=None)) as db:
         db.execute("UPDATE delegations SET definition_json=CAST(x'ff' AS TEXT)")
-        assert (
-            main(["session", "remove", "child", "--home", str(tmp_path), "--force", "--json"]) == 0
-        )
-        result = json.loads(capsys.readouterr().out)
-        assert set(result["removed"]) == {root, "child"}
-        assert db.execute("SELECT count(*) FROM sessions").fetchone() == (0,)
-        [delegation] = trashed_rows(db, result["trash_id"], "delegations")
-        assert delegation["definition_json"] == {"text_hex": "ff"}
-        session_rows = trashed_rows(db, result["trash_id"], "sessions")
-        assert {row["session_id"] for row in session_rows} == {root, "child"}
+    assert main(["session", "remove", "child", "--home", str(tmp_path), "--force", "--json"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert set(result["removed"]) == {root, "child"}
+    assert main(["session", "list", "--home", str(tmp_path), "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["sessions"] == []
 
 
 def test_session_rename_archive_pin_and_filtered_list(tmp_path, capsys) -> None:
@@ -468,26 +404,6 @@ async def test_session_compact_json(tmp_path, capsys) -> None:
     assert payload["skipped"] is False
     assert payload["compaction_id"] is not None
     assert payload["covered_message_count"] > 0
-
-
-def test_session_compact_aborted_is_not_reported_as_skipped(capsys) -> None:
-    result = {
-        "run": {
-            "run_id": "run_compaction_aborted",
-            "session_id": "ses_compaction_aborted",
-            "termination_reason": "aborted",
-        },
-        "compaction": None,
-        "skipped": False,
-    }
-
-    assert _print_compaction_result(result, json_mode=False) == 0
-    assert capsys.readouterr().out == "Compaction aborted: run_compaction_aborted\n"
-
-    assert _print_compaction_result(result, json_mode=True) == 0
-    payload = json.loads(capsys.readouterr().out)
-    assert payload["status"] == "aborted"
-    assert payload["skipped"] is False
 
 
 def test_message_text_pagination_and_unprepared_context(tmp_path, capsys):

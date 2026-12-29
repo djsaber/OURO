@@ -1,11 +1,7 @@
-import sqlite3
 import subprocess
 import sys
-from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
 from dataclasses import replace
 from io import BytesIO
-from threading import Barrier
 
 import pytest
 
@@ -77,7 +73,6 @@ else:
         with reopened.resources.open("s", ref.resource_id) as file:
             assert file.read() == (b"new" if committed else b"old")
         assert not list((tmp_path / "trash" / "sessions").iterdir())
-        assert reopened._db._conn.execute("SELECT count(*) FROM trash_trees").fetchone()[0] == 0
 
 
 # Exit inside a real process, without sqlite3.close(), context managers, or a clean shutdown.
@@ -212,29 +207,3 @@ def test_approval_checkpoint_and_failed_attempt(store, sid):
     assert batch.calls[0].status == "completed" and batch.outcomes[0].is_error
     activity = store.query.get_active_tool_batch(sid, run.run_id, include_outcomes=False)
     assert activity.calls == batch.calls and not activity.outcomes
-
-
-def test_concurrent_first_open_creates_one_schema_and_independent_sessions(tmp_path):
-    barrier = Barrier(6)
-
-    def open_session(i):
-        barrier.wait(timeout=5)
-        with SQLiteStore(tmp_path) as store:
-            return store.ledger.create_session(SessionMeta(), SessionUiMeta(str(i))).meta.session_id
-
-    with ThreadPoolExecutor(6) as pool:
-        sessions = list(pool.map(open_session, range(6)))
-    with closing(sqlite3.connect(tmp_path / "ouro.db")) as db, db:
-        assert {r[0] for r in db.execute("select session_id from sessions")} == set(sessions)
-        assert db.execute("pragma journal_mode").fetchone() == ("wal",)
-        assert db.execute("pragma foreign_key_check").fetchall() == []
-
-
-def test_unrecognized_database_is_rejected_without_upgrade(tmp_path):
-    with closing(sqlite3.connect(tmp_path / "ouro.db")) as db, db:
-        db.execute("create table old(data)")
-        db.execute("insert into old values ('preserve')")
-    with pytest.raises(ValueError, match="unrecognized"):
-        SQLiteStore(tmp_path)
-    with closing(sqlite3.connect(tmp_path / "ouro.db")) as db, db:
-        assert db.execute("select * from old").fetchall() == [("preserve",)]

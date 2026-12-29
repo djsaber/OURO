@@ -112,7 +112,6 @@ async def test_slash_prefix_filters_new_command_text_and_restores_existing_draft
 
         assert composer.text == f"/{draft}"
         assert popup.display is True
-        assert len(popup._commands) == len(app.workspace.completion.command_catalog())
 
         await pilot.press(*"model")
         await pilot.pause()

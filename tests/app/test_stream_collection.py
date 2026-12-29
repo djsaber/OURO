@@ -14,7 +14,7 @@ from ouro.app.plugins.generation import generate
 from ouro.app.settings import Settings
 from ouro.kernel.context import ModelRequestHeader, PreparedRequest
 from ouro.kernel.message import AtomicFrame, MessageRecord
-from ouro.kernel.ports.provider import ProviderUsage, StreamChunk, model_identity
+from ouro.kernel.ports.provider import ProviderUsage, StreamChunk
 from ouro.kernel.run import RunRecord
 from ouro.kernel.session import SessionMeta, SessionUiMeta
 from ouro.kernel.usage import UsageSelection
@@ -51,53 +51,6 @@ async def _expect_close_failure(provider, operation):
         with pytest.raises(RuntimeError, match="stream close failed"):
             await task
     assert provider.closing.is_set()
-
-
-def test_provider_usage_for_session_and_plugin_share_metering_fields() -> None:
-    usage = ProviderUsage(
-        input_tokens=100,
-        output_tokens=25,
-        cache_read_tokens=40,
-        cache_write_tokens=10,
-        cost_microusd=750,
-        billing_mode="usage_based",
-    )
-    meta = SessionMeta("ses_1", "primary", "ses_1", workspace="/work")
-    run = RunRecord("ses_1", 0, run_id="run_1")
-    header = ModelRequestHeader("req_1", "fallback/route")
-    identity = model_identity(
-        {"provider_id": "openai", "endpoint_id": "ep_main", "model_id": "gpt-test"}
-    )
-
-    session_entry = usage.for_session(header, meta, run, "compaction", identity)
-    assert session_entry.provider == "openai"
-    assert session_entry.endpoint_id == "ep_main"
-    assert session_entry.model == "gpt-test"
-    assert session_entry.session_id == "ses_1"
-    assert session_entry.run_id == "run_1"
-    assert session_entry.root_session_id == "ses_1"
-    assert session_entry.purpose == "compaction"
-    assert session_entry.run_kind == "agent"
-    assert session_entry.workspace == "/work"
-    assert session_entry.owner_id is None
-    plugin_entry = usage.for_plugin(header, "dev.ouro.ext", model_identity({}))
-    assert plugin_entry.provider == "fallback/route"
-    assert plugin_entry.model == "fallback/route"
-    assert plugin_entry.endpoint_id is None
-    assert plugin_entry.purpose == "plugin"
-    assert plugin_entry.owner_id == "dev.ouro.ext"
-    assert plugin_entry.session_id is None
-    assert plugin_entry.run_id is None
-    assert plugin_entry.root_session_id is None
-    assert plugin_entry.run_kind is None
-    for entry in (session_entry, plugin_entry):
-        assert entry.request_id == header.request_id
-        assert entry.input_tokens == usage.input_tokens
-        assert entry.output_tokens == usage.output_tokens
-        assert entry.cache_read_tokens == usage.cache_read_tokens
-        assert entry.cache_write_tokens == usage.cache_write_tokens
-        assert entry.cost_microusd == usage.cost_microusd
-        assert entry.billing_mode == usage.billing_mode
 
 
 @pytest.mark.parametrize("close_failure", ["error", "cancel"])

@@ -6,10 +6,7 @@ import pytest
 from textual.app import App, ComposeResult
 from textual.widgets import Static
 
-import ouro.tui.workspace.completion as completion
-from ouro.config.models import AvailableModel, ModelReasoningState
 from ouro.kernel.context import ContextBudget
-from ouro.kernel.reasoning import ReasoningCapability, ReasoningRequest
 from ouro.tui.app import OuroTuiApp
 from ouro.tui.runtime.models import (
     ContextMetrics,
@@ -50,8 +47,9 @@ async def test_system_and_activity_status_preserve_actionable_labels_on_refresh(
         welcome = app.query_one(WelcomeSystem)
         indicator = app.query_one(ActivityIndicator)
         indicator.set_approval_mode("auto")
-        assert "failed" in welcome._mcp.content.plain
-        assert "need attention" in welcome._plugins.content.plain
+        welcome_text = "\n".join(visible_label(s) for s in welcome.query(".welcome-value"))
+        assert "failed" in welcome_text
+        assert "need attention" in welcome_text
         for activity, label in (
             ("idle", "Ready"),
             ("completed", "Ready"),
@@ -196,82 +194,3 @@ async def test_live_context_usage_reaches_status_without_reloading(window_client
         )
         assert len(script.requests) == 1
         assert app.state.session.projection.activity.context_status is not None
-
-
-@pytest.mark.parametrize(
-    ("capability", "effective", "expected"),
-    [
-        (ReasoningCapability(), ReasoningRequest(), ()),
-        (
-            ReasoningCapability(
-                activation="toggle",
-                default=ReasoningRequest(mode="enabled"),
-            ),
-            ReasoningRequest(mode="enabled"),
-            ("enabled", "disabled"),
-        ),
-        (
-            ReasoningCapability(
-                activation="toggle",
-                supported_efforts=("low", "high"),
-                default=ReasoningRequest(mode="enabled", effort="low"),
-            ),
-            ReasoningRequest(mode="enabled", effort="low"),
-            ("disabled", "low", "high"),
-        ),
-        (
-            ReasoningCapability(
-                activation="always_on",
-                supported_efforts=("low", "high"),
-                default=ReasoningRequest(mode="enabled", effort="low"),
-            ),
-            ReasoningRequest(mode="enabled", effort="low"),
-            ("low", "high"),
-        ),
-        (
-            ReasoningCapability(
-                activation="always_on",
-                default=ReasoningRequest(mode="enabled"),
-            ),
-            ReasoningRequest(mode="enabled"),
-            (),
-        ),
-    ],
-)
-def test_thinking_choices_expose_only_distinct_user_configurable_effects(
-    capability: ReasoningCapability,
-    effective: ReasoningRequest,
-    expected: tuple[str, ...],
-) -> None:
-    state = ModelReasoningState(
-        model=AvailableModel(
-            key="test/model",
-            provider_id="test",
-            endpoint_id="model",
-            model_id="model",
-            reasoning=capability,
-        ),
-        capability=capability,
-        requested=ReasoningRequest(),
-        effective=effective,
-    )
-
-    arguments = completion._reasoning_arguments(state)
-
-    assert tuple(argument.value for argument in arguments) == expected
-    labels = {"enabled": "On", "disabled": "Off", "low": "Low", "high": "High"}
-    assert tuple(argument.display_label for argument in arguments) == tuple(
-        labels[value] for value in expected
-    )
-
-
-@pytest.mark.asyncio
-async def test_status_line_hides_thinking_level_when_reasoning_unsupported(
-    window_client, tmp_path: Path
-) -> None:
-    app = OuroTuiApp(client=await window_client(tmp_path))
-
-    async with run_ready_app(app, size=(100, 32)) as pilot:
-        await pilot.pause()
-        indicator = app.query_one(ActivityIndicator)
-        assert indicator._reasoning is None

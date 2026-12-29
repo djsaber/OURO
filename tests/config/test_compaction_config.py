@@ -90,7 +90,7 @@ def test_compaction_manager_rejects_unknown_policy_fields(tmp_path) -> None:
             {
                 "compaction": {
                     "policy": {
-                        "summary_output_tokens": 4096,
+                        "unknown_field": 4096,
                     }
                 }
             }
@@ -98,9 +98,7 @@ def test_compaction_manager_rejects_unknown_policy_fields(tmp_path) -> None:
         encoding="utf-8",
     )
 
-    with pytest.raises(
-        ConfigError, match=r"policy\.summary_output_tokens\s+Unexpected keyword argument"
-    ):
+    with pytest.raises(ConfigError, match="unknown_field"):
         CompactionConfigManager(tmp_path).snapshot()
 
 

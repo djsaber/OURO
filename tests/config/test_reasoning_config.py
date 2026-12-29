@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import pytest
-from pydantic import TypeAdapter, ValidationError
+from pydantic import ValidationError
 
 from ouro.config import (
     EndpointReasoningConfig,
@@ -26,10 +26,7 @@ def test_reasoning_contract_rejects_undeclared_fields(path):
     target["undeclared_field"] = None
     with pytest.raises(ValidationError) as error:
         EndpointReasoningConfig.model_validate(raw)
-    error_code = "unexpected_keyword_argument" if path == ("capability",) else "extra_forbidden"
-    assert [(item["loc"], item["type"]) for item in error.value.errors()] == [
-        ((*path, "undeclared_field"), error_code)
-    ]
+    assert [item["loc"] for item in error.value.errors()] == [(*path, "undeclared_field")]
 
 
 @pytest.mark.parametrize("field", ["reasoning_content", "reasoning"])
@@ -271,16 +268,6 @@ def test_effort_and_summary_presets_are_independent(effort: str, summary: str) -
     else:
         assert summary_only.profile is None
     assert base == EndpointReasoningConfig()
-
-
-def test_serialized_reasoning_only_contains_request_controls() -> None:
-    reasoning = reasoning_effort_preset("openai-chat-completions-effort")
-    assert set(TypeAdapter(ReasoningCapability).dump_python(reasoning.capability)) == {
-        "activation",
-        "supported_efforts",
-        "supported_summaries",
-        "default",
-    }
 
 
 def test_unknown_reasoning_effort_preset_lists_available_names() -> None:

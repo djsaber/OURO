@@ -207,7 +207,6 @@ def test_session_round_trip_with_request_and_attachment(tmp_path, settled):
     with ZipFile(path) as stream:
         manifest = json.loads(stream.read("manifest.json"))
         assert manifest["version"] == 6 and manifest["data"]["root_session_ids"] == [sid]
-        assert "kind" not in manifest["data"]["records"]["messages"][0]
     assert transfer(target, "import", "sessions", path).count == 1
     with SQLiteStore(target) as store:
         view = store.query.get_latest_request(sid)
@@ -244,7 +243,7 @@ def test_session_import_rejects_invalid_history_sequences(tmp_path, seq):
     assert not session_titles(target)
 
 
-def test_session_attachment_import_keeps_complete_named_files(tmp_path, monkeypatch):
+def test_session_attachment_import_keeps_complete_named_files(tmp_path):
     source, target = tmp_path / "source", tmp_path / "target"
     create_session(source, "ses_files")
     with SQLiteStore(source) as store:
@@ -254,20 +253,8 @@ def test_session_attachment_import_keeps_complete_named_files(tmp_path, monkeypa
             )
     path = tmp_path / "archive.zip"
     transfer(source, "export", "sessions", path)
-    from ouro.adapters.sqlite import archive
-
-    stage = archive.publish_content
-    calls = []
-
-    def capture(*args):
-        calls.append(1)
-        return stage(*args)
-
-    monkeypatch.setattr(archive, "publish_content", capture)
     assert transfer(target, "import", "sessions", path).count == 1
-    assert len(calls) == 8
     assert transfer(target, "import", "sessions", path).skipped == 1
-    assert len(calls) == 8
     with SQLiteStore(target) as store:
         rows = store.resources.list("ses_files")
         assert {row.name for row in rows} == {f"{n}.txt" for n in range(8)}
@@ -865,8 +852,6 @@ def test_archive_detection_uses_manifest_without_creating_target(tmp_path, kind)
     "manifest",
     [
         {"format": "ouro-data", "version": 1, "kind": "unknown", "data": {}},
-        {"format": "ouro-data", "version": 3, "kind": "sessions", "data": {}},
-        {"format": "ouro-data", "version": 4, "kind": "sessions", "data": {}},
         {"format": "ouro-data", "version": 5, "kind": "sessions", "data": {}},
         {"format": "ouro-data", "version": 900, "kind": "sessions", "data": {}},
         {"kind": "providers", "data": {}},

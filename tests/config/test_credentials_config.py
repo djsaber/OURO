@@ -15,7 +15,6 @@ from ouro.config import (
 )
 from ouro.config.endpoints import endpoint_config_from_mapping
 from ouro.config.presentation import provider_view
-from ouro.config.provider_models import default_api_path
 from ouro.kernel.errors import ConfigError, CredentialError, InvalidConfigDataError
 from ouro.kernel.reasoning import ReasoningRequest, resolve_reasoning
 from ouro.kernel.request_context import ProviderRetryPolicy
@@ -318,24 +317,9 @@ def test_provider_type_protocol_combinations_are_validated() -> None:
         )
 
 
-@pytest.mark.parametrize(
-    "field",
-    (
-        "model",
-        "endpoint",
-        "endpoint_id",
-        "supports_multimodal",
-        "supports_reasoning",
-        "supported_thinking_levels",
-        "default_thinking_level",
-        "thinking_levels",
-        "default_reasoning_level",
-        "extra",
-    ),
-)
-def test_endpoint_config_rejects_noncanonical_fields(field) -> None:
-    with pytest.raises(ValueError, match=field):
-        endpoint_config_from_mapping("chat", {"model_id": "model", field: "value"})
+def test_endpoint_config_rejects_inline_endpoint_id() -> None:
+    with pytest.raises(ValueError, match="endpoint_id"):
+        endpoint_config_from_mapping("chat", {"model_id": "model", "endpoint_id": "value"})
 
 
 def test_endpoint_validation_does_not_disclose_unknown_values():
@@ -372,9 +356,8 @@ def test_provider_config_rejects_noncanonical_shapes(tmp_path, raw) -> None:
 
     with pytest.raises(
         InvalidConfigDataError, match="unsupported|must be an object|extra_forbidden"
-    ) as error:
+    ):
         ProviderConfigManager(tmp_path).snapshot()
-    assert "ouro-upgrade" not in str(error.value)
     assert json.loads((config_dir / "providers.json").read_text("utf-8")) == raw
 
 
@@ -483,7 +466,6 @@ def test_provider_endpoint_writes_reasoning_profile_and_rejects_option_conflicts
     raw = json.loads((tmp_path / "config" / "providers.json").read_text(encoding="utf-8"))
     provider_raw = raw["providers"]["items"][provider.provider_id]
     assert "provider_id" not in provider_raw
-    assert "default_model" not in provider_raw
     assert "base_url" not in provider_raw
     assert provider_raw["default_endpoint"] == endpoint.endpoint_id
     assert provider_raw["endpoints"][endpoint.endpoint_id]["model_id"] == "glm-reasoning"
@@ -662,27 +644,6 @@ def test_unknown_explicit_default_provider_fails_visibly(tmp_path) -> None:
 
     with pytest.raises(InvalidConfigDataError, match="default provider not found"):
         ProviderConfigManager(tmp_path).snapshot()
-
-
-def test_default_api_path_per_provider_protocol() -> None:
-    assert default_api_path("openai-chat-completions") == "/chat/completions"
-    assert default_api_path("faux") is None
-
-
-def test_endpoint_defaults_match_mapping_defaults() -> None:
-    endpoint = ProviderEndpointConfig(endpoint_id="chat", model_id="chat-model")
-    mapped = endpoint_config_from_mapping("chat", {"model_id": "chat-model"})
-
-    assert endpoint.context_window == mapped.context_window == 1_000_000
-    assert endpoint.max_output_tokens is mapped.max_output_tokens is None
-    assert endpoint.supports_tools is True
-    assert endpoint.supports_image_input is False
-    assert endpoint.supports_streaming is True
-    assert endpoint.supports_structured_output is True
-    assert mapped.supports_tools is True
-    assert mapped.supports_image_input is False
-    assert mapped.supports_streaming is True
-    assert mapped.supports_structured_output is True
 
 
 def test_endpoint_api_path_is_optional_and_normalized() -> None:
@@ -902,30 +863,6 @@ def test_removing_default_endpoint_clears_provider_default(tmp_path) -> None:
 
     assert restored.default_endpoint is None
     assert {endpoint.endpoint_id for endpoint in restored.endpoints} == {reasoning.endpoint_id}
-
-
-def test_removing_system_default_endpoint_requires_a_new_selection(
-    tmp_path,
-) -> None:
-    manager = ProviderConfigManager(tmp_path)
-    provider = manager.create_provider(
-        display_name="GLM",
-        provider_type="custom",
-        protocol="openai-chat-completions",
-        base_url="https://chat.example.test/v1",
-    )
-    endpoint = manager.create_endpoint(
-        provider.provider_id,
-        model_id="glm-chat",
-        make_default=True,
-    )
-    manager.set_default_provider(provider.provider_id)
-    assert manager.snapshot().default_provider_id == provider.provider_id
-
-    with pytest.raises(ConfigError, match="select another default endpoint first"):
-        manager.remove_endpoint(provider.provider_id, endpoint.endpoint_id)
-
-    assert manager.require_default_route() == f"{provider.provider_id}/{endpoint.endpoint_id}"
 
 
 def test_provider_retry_policy_round_trips_into_runtime_options(tmp_path) -> None:

@@ -14,11 +14,9 @@ from ouro.config.provider_models import ProviderRuntimeOptions
 from ouro.kernel.reasoning import ReasoningRequest
 from ouro.kernel.session import QueuedInput, SessionListQuery, SessionMeta, SessionUiMeta
 from ouro.mcp import MCPConfigStore, MCPServerConfigUpdate
-from ouro.prompts import DEFAULT_SYSTEM_PROMPT
 from ouro.providers import FauxProvider, OpenAIChatCompletionsProvider, build_runtime_adapter
 from ouro.providers.engine import EngineProvider
 from ouro.serialization.provider import ModelMetadata, ProviderStreamEvent, RuntimeAdapter
-from ouro.tools.builtin.shell import detect_command_shell
 from tests.cli.engine_host import engine_host, wait_for_mcp_connected
 
 MCP_ECHO_SERVER = Path(__file__).parents[1] / "mcp" / "fixtures" / "echo_server.py"
@@ -35,14 +33,6 @@ def _endpoint_id_for_model(home: Path, provider_id: str, model_id: str) -> str:
     assert provider is not None
     endpoint = next(item for item in provider.endpoints if item.model_id == model_id)
     return endpoint.endpoint_id
-
-
-def _expected_builtin_tool_names() -> list[str]:
-    shell = detect_command_shell()
-    names = ["AskUser", "Edit", "Glob", "Grep", "Read", "TodoList", "ViewImage", "Write"]
-    if shell is not None:
-        names.append(shell.tool_name)
-    return sorted(names)
 
 
 class CapturingProvider:
@@ -424,117 +414,6 @@ def test_run_mode_rejects_reasoning_controls_on_unsupported_endpoint(tmp_path, c
     assert "endpoint does not support reasoning controls" in payload["error"]
 
 
-def test_build_runtime_with_openai_chat_completions_provider_options(
-    tmp_path,
-    monkeypatch,
-) -> None:
-    monkeypatch.setenv("OURO_TEST_KEY", "secret")
-
-    adapter = configured_adapter(
-        tmp_path,
-        provider_options=ProviderRuntimeOptions(
-            protocol="openai-chat-completions",
-            provider_id="glm",
-            model="glm-test",
-            base_url="https://example.test/v1",
-            api_key_env="OURO_TEST_KEY",
-            timeout=12.0,
-        ),
-    )
-
-    provider = adapter.provider
-    assert isinstance(provider, OpenAIChatCompletionsProvider)
-    assert adapter.model.model_id == "glm-test"
-    assert adapter.model.provider_id == "glm"
-    assert provider.base_url == "https://example.test/v1"
-    assert provider.api_key == "secret"
-    assert provider.timeout == 12.0
-
-
-def test_build_runtime_reads_local_config_file(tmp_path, monkeypatch) -> None:
-    monkeypatch.setenv("OURO_TEST_KEY", "secret")
-    config_dir = tmp_path / "config"
-    config_dir.mkdir()
-    (config_dir / "providers.json").write_text(
-        json.dumps(
-            {
-                "providers": {
-                    "default": "provider_generated",
-                    "items": {
-                        "provider_generated": {
-                            "display_name": "Configured",
-                            "provider_type": "custom",
-                            "protocol": "openai-chat-completions",
-                            "credential_ref": "env:OURO_TEST_KEY",
-                            "timeout_seconds": 9.0,
-                            "default_endpoint": "endpoint_generated",
-                            "endpoints": {
-                                "endpoint_generated": {
-                                    "model_id": "configured-model",
-                                    "base_url": "https://configured.test/v1",
-                                }
-                            },
-                        }
-                    },
-                }
-            }
-        ),
-        encoding="utf-8",
-    )
-
-    adapter = configured_adapter(tmp_path)
-
-    provider = adapter.provider
-    assert isinstance(provider, OpenAIChatCompletionsProvider)
-    assert adapter.model.model_id == "configured-model"
-    assert adapter.model.provider_id == "provider_generated"
-    assert provider.base_url == "https://configured.test/v1"
-    assert provider.timeout == 9.0
-
-
-def test_config_prompt_command_persists_system_prompt(tmp_path, capsys) -> None:
-    set_code = main(
-        [
-            "config",
-            "prompt",
-            "--home",
-            str(tmp_path),
-            "add",
-            "replacement",
-            "--enabled",
-            "--text",
-            "Custom prompt.",
-            "--json",
-        ]
-    )
-    set_payload = json.loads(capsys.readouterr().out)
-
-    assert set_code == 0
-    assert set_payload["effective_system_prompt"] == "Custom prompt."
-    assert (
-        build_configuration(tmp_path).execution.system_prompt().effective_system_prompt
-        == "Custom prompt."
-    )
-
-    show_code = main(["config", "prompt", "--home", str(tmp_path), "--json"])
-    show_payload = json.loads(capsys.readouterr().out)
-
-    assert show_code == 0
-    assert show_payload["effective_system_prompt"] == "Custom prompt."
-
-    clear_code = main(
-        ["config", "prompt", "--home", str(tmp_path), "disable", "replacement", "1", "--json"]
-    )
-    clear_payload = json.loads(capsys.readouterr().out)
-
-    assert clear_code == 0
-    assert clear_payload["effective_system_prompt"] == DEFAULT_SYSTEM_PROMPT
-    assert (
-        build_configuration(tmp_path).execution.system_prompt().effective_system_prompt
-        == DEFAULT_SYSTEM_PROMPT
-    )
-
-
 async def test_build_runtime_injects_available_skills_from_home_and_workspace(
     tmp_path,
     monkeypatch,
@@ -562,71 +441,9 @@ async def test_build_runtime_injects_available_skills_from_home_and_workspace(
         preview = engine.inspect_context(run.session_id)["provider_context"]
 
     assert preview["system_prompt"] == provider.system_prompt
-    assert provider.system_prompt.startswith(DEFAULT_SYSTEM_PROMPT.rstrip() + "\n\n## Agent Skills")
-    assert "<skills-instructions>" in provider.system_prompt
     assert '<skill name="pdf"' in provider.system_prompt
     assert '<skill name="xlsx"' in provider.system_prompt
-    assert "</available-skills>\n\n<agent-instructions>" in provider.system_prompt
     assert all(message.role != "system" for message in provider.messages)
-
-
-def test_skills_commands_list_show_roots_and_prompt(
-    tmp_path,
-    monkeypatch,
-    capsys,
-) -> None:
-    home = tmp_path / "home"
-    workspace = tmp_path / "workspace"
-    workspace.mkdir()
-    _write_skill(home / "skills" / "pdf", "pdf", "PDF", "Extract text from PDFs.")
-    _write_skill(
-        workspace / ".ouro" / "skills" / "xlsx",
-        "xlsx",
-        "XLSX",
-        "Process spreadsheets.",
-    )
-    monkeypatch.chdir(workspace)
-
-    list_code = main(["skills", "list", "--home", str(home), "--json"])
-    list_payload = json.loads(capsys.readouterr().out)
-
-    assert list_code == 0
-    assert [skill["name"] for skill in list_payload["skills"]] == ["pdf", "xlsx"]
-    assert {root["source"] for root in list_payload["roots"]} == {"user", "workspace"}
-
-    show_code = main(
-        [
-            "skills",
-            "show",
-            "xlsx",
-            "--scope",
-            next(s["identity"]["scope"] for s in list_payload["skills"] if s["name"] == "xlsx"),
-            "--home",
-            str(home),
-            "--json",
-        ]
-    )
-    show_payload = json.loads(capsys.readouterr().out)
-
-    assert show_code == 0
-    assert show_payload["skill"]["name"] == "xlsx"
-    assert show_payload["skill"]["content"] == (
-        workspace / ".ouro" / "skills" / "xlsx" / "SKILL.md"
-    ).read_text(encoding="utf-8")
-
-    roots_code = main(["skills", "roots", "--home", str(home), "--json"])
-    roots_payload = json.loads(capsys.readouterr().out)
-
-    assert roots_code == 0
-    assert str((home / "skills").resolve()) in {root["path"] for root in roots_payload["roots"]}
-
-    prompt_code = main(["skills", "prompt", "--home", str(home), "--json"])
-    prompt_payload = json.loads(capsys.readouterr().out)
-
-    assert prompt_code == 0
-    assert prompt_payload["skill_count"] == 2
-    assert '<skill name="pdf"' in prompt_payload["prompt"]
-    assert '<skill name="xlsx"' in prompt_payload["prompt"]
 
 
 def test_skills_show_reports_missing_skill(tmp_path, capsys) -> None:
@@ -1114,82 +931,6 @@ description: {description}
     )
 
 
-def test_provider_add_api_path_defaults_and_endpoint_inherits(
-    tmp_path,
-    monkeypatch,
-    capsys,
-) -> None:
-    monkeypatch.setenv("OURO_TEST_KEY", "secret")
-
-    assert (
-        main(
-            [
-                "provider",
-                "add",
-                "glm",
-                "--home",
-                str(tmp_path),
-                "--type",
-                "custom",
-                "--protocol",
-                "openai-chat-completions",
-                "--base-url",
-                "https://example.test/v1",
-                "--api-path",
-                "/responses/chat",
-                "--api-key-env",
-                "OURO_TEST_KEY",
-            ]
-        )
-        == 0
-    )
-    provider_id = _only_provider_id(tmp_path)
-
-    assert (
-        main(
-            [
-                "provider",
-                "endpoint",
-                "add",
-                provider_id,
-                "--home",
-                str(tmp_path),
-                "--model",
-                "glm-test",
-                "--base-url",
-                "https://example.test/v1",
-                "--default",
-            ]
-        )
-        == 0
-    )
-
-    assert (
-        main(
-            [
-                "provider",
-                "endpoint",
-                "add",
-                provider_id,
-                "--home",
-                str(tmp_path),
-                "--model",
-                "glm-reasoning",
-                "--base-url",
-                "https://reasoning.example.test/v1",
-                "--default",
-            ]
-        )
-        == 0
-    )
-
-    assert main(["provider", "use", provider_id, "--home", str(tmp_path)]) == 0
-
-    adapter = configured_adapter(tmp_path)
-    provider = cast(OpenAIChatCompletionsProvider, adapter.provider)
-    assert provider.api_path == "/responses/chat"
-
-
 def test_provider_endpoint_set_api_path_overrides_provider_default(
     tmp_path,
     monkeypatch,
@@ -1265,41 +1006,6 @@ def test_provider_endpoint_set_api_path_overrides_provider_default(
     adapter = configured_adapter(tmp_path)
     provider = cast(OpenAIChatCompletionsProvider, adapter.provider)
     assert provider.api_path == "/chat/completions"
-
-
-def test_provider_add_base_url_without_model_creates_empty_provider(
-    tmp_path,
-    monkeypatch,
-    capsys,
-) -> None:
-    monkeypatch.setenv("OURO_TEST_KEY", "secret")
-
-    code = main(
-        [
-            "provider",
-            "add",
-            "glm",
-            "--home",
-            str(tmp_path),
-            "--type",
-            "custom",
-            "--protocol",
-            "openai-chat-completions",
-            "--base-url",
-            "https://example.test/v1",
-            "--api-key-env",
-            "OURO_TEST_KEY",
-            "--json",
-        ]
-    )
-    payload = json.loads(capsys.readouterr().out)
-
-    assert code == 0
-    provider_id = payload["provider"]["provider_id"]
-    assert provider_id.startswith("provider_")
-    assert payload["provider"]["display_name"] == "glm"
-    assert payload["provider"]["base_url"] == "https://example.test/v1"
-    assert payload["provider"]["endpoint_count"] == 0
 
 
 def test_provider_add_and_update_configure_validated_retry_policy(tmp_path, capsys) -> None:

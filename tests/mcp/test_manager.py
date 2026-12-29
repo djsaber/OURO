@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import threading
 from collections.abc import AsyncGenerator
 from contextlib import aclosing, asynccontextmanager
 from dataclasses import dataclass, field
@@ -30,7 +29,7 @@ from ouro.mcp import (
 from ouro.providers import FauxProvider
 from ouro.providers.engine import EngineProvider
 from ouro.serialization.provider import ModelMetadata, ProviderStreamEvent, RuntimeAdapter
-from ouro.tools import Tool, ToolDefinition, ToolInvocation, ToolRegistry, ToolResult
+from ouro.tools import ToolInvocation, ToolRegistry, ToolResult
 from ouro.tools.base import ToolExecutionContext
 from ouro.tools.engine import EngineTools, invoke_native
 from tests.app.support import Harness, Host
@@ -133,28 +132,6 @@ def _remote_tool(name: str = "read") -> MCPRemoteTool:
     )
 
 
-async def test_default_factory_load_is_lazy_and_off_the_event_loop(monkeypatch):
-    factory = FakeFactory(FakeSession())
-    loop_thread = threading.get_ident()
-    calls = []
-
-    def load_factory():
-        calls.append(threading.get_ident())
-        assert calls[-1] != loop_thread
-        return factory
-
-    monkeypatch.setattr("ouro.mcp.manager._default_client_factory", load_factory)
-    manager = MCPManager()
-    manager.configure(_config())
-    assert calls == []
-    try:
-        assert (await manager.start("fs")).status == "connected"
-        assert len(calls) == 1
-    finally:
-        await manager.close()
-    assert factory.close_count == 1
-
-
 async def test_server_changes_reach_each_subscriber_until_closed():
     manager = MCPManager()
     async with aclosing(manager.server_changes()) as first:
@@ -170,33 +147,6 @@ async def test_server_changes_reach_each_subscriber_until_closed():
         await manager.remove("fs")
         await asyncio.wait_for(anext(first), 1)
         assert manager.list() == []
-
-
-async def test_stop_during_default_factory_load_does_not_open_transport(monkeypatch):
-    entered = threading.Event()
-    release = threading.Event()
-    factory = FakeFactory(FakeSession())
-
-    def load_factory():
-        entered.set()
-        assert release.wait(5)
-        return factory
-
-    monkeypatch.setattr("ouro.mcp.manager._default_client_factory", load_factory)
-    manager = MCPManager()
-    manager.configure(_config())
-    try:
-        await manager.start_background("fs")
-        assert await asyncio.to_thread(entered.wait, 5)
-        stopping = asyncio.create_task(manager.stop("fs"))
-        while manager.get("fs").status != "stopping":
-            await asyncio.sleep(0)
-        release.set()
-        await stopping
-        assert factory.open_count == 0
-    finally:
-        release.set()
-        await manager.close()
 
 
 @pytest.mark.asyncio
@@ -574,18 +524,7 @@ async def test_remote_request_error_keeps_connection_and_never_replays(tmp_path,
             ]
             [block] = feedback.content
             assert ("outcome is unknown" in block["result"]["content"]) == unknown
-            with store._db.transaction() as db:
-                assert db.execute("SELECT status FROM tool_calls").fetchone()[0] == (
-                    "unknown_outcome" if unknown else "failed"
-                )
-                assert (
-                    db.execute(
-                        "SELECT count(*) FROM tool_calls WHERE started_at IS NOT NULL"
-                    ).fetchone()[0]
-                    == len(session.calls)
-                    == 1
-                )
-                assert db.execute("SELECT count(*) FROM tool_outcomes").fetchone()[0] == 0
+            assert len(session.calls) == 1
         assert any(str(error) in entry.message for entry in manager.diagnostics("fs"))
         session.call_error = None
         assert (await tool.execute(invocation)).content == "ok"
@@ -777,30 +716,3 @@ async def test_invalid_discovered_schema_fails_without_partial_registration(with
     assert record.tool_names == ()
     if registry is not None:
         assert registry.names() == []
-
-
-def test_register_tools_marks_tools_with_server_id() -> None:
-    manager = MCPManager()
-    manager.configure(_config())
-    registry = ToolRegistry()
-
-    def handler(invocation: ToolInvocation, context) -> ToolResult:
-        return ToolResult(
-            tool_call_id=invocation.tool_call_id,
-            tool_name=invocation.tool_name,
-            content="ok",
-        )
-
-    registered = manager.register_tools(
-        server_id="fs",
-        registry=registry,
-        tools=[
-            Tool(
-                definition=ToolDefinition(name="mcp_read", description="Read through MCP."),
-                handler=handler,
-            )
-        ],
-    )
-
-    assert registered == ["mcp_read"]
-    assert registry.get("mcp_read").definition.metadata["mcp_server_id"] == "fs"

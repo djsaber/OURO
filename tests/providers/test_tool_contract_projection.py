@@ -81,24 +81,24 @@ async def test_protocols_send_and_persist_the_same_host_tool_contract(tmp_path, 
             run = await harness.engine.serve_one()
             assert run.status == "completed"
             saved = store.query.get_latest_request(sid)
-            assert saved == store.query.get_latest_request(sid)
 
     assert len(requests) == 1
     wire_tools = requests[0]["tools"]
     if protocol == "chat_completions":
         wire_tools = [tool["function"] for tool in wire_tools]
     schema_key = "input_schema" if protocol == "messages" else "parameters"
-    description = (
-        "Original description.\n\nCall this tool alone. If combined with other calls, none execute."
-    )
     assert [tool["name"] for tool in wire_tools] == [tool["name"] for tool in originals]
-    assert all(tool["description"] == description for tool in wire_tools)
+    wire_descriptions = [tool["description"] for tool in wire_tools]
+    assert all(
+        desc.startswith("Original description.") and desc != "Original description."
+        for desc in wire_descriptions
+    )
     assert all(tool[schema_key] == originals[0]["parameters_schema"] for tool in wire_tools)
     assert [asdict(tool) for tool in definitions.values()] == originals
     assert saved is not None
-    assert all(
-        tool["description"] == description for tool in saved.header.context["manifest"]["tools"]
-    )
+    assert [
+        tool["description"] for tool in saved.header.context["manifest"]["tools"]
+    ] == wire_descriptions
 
 
 @pytest.mark.parametrize("protocol", ["responses", "chat_completions", "messages"])
@@ -225,7 +225,7 @@ async def test_program_only_delivers_the_result_or_diagnostic_to_wire_compaction
             assert (await h.engine.serve_one()).status == "completed"
             [summary] = host.compactions
             assert expected in str(summary)
-            assert not summary.tools and "<programmatic-tools>" not in summary.system_prompt
+            assert not summary.tools and "lookup-1" not in summary.system_prompt
             data = manifest(store, sid)
             records = data["data"]["records"]
             assert marked in str(records["tool_outcomes"])

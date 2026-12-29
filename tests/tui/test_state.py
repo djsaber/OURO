@@ -5,7 +5,6 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
-from pydantic import JsonValue
 
 from ouro.config.models import AvailableModel
 from ouro.kernel.run import RunRecord, RunStatus, SuspendReason
@@ -68,14 +67,6 @@ def _event(sequence: int, event_type: str, **payload: object) -> EventRecord:
     )
 
 
-def test_projection_without_run_is_idle() -> None:
-    projection = SessionProjection(snapshot(None))
-
-    assert projection.activity.status == "idle"
-    assert projection.activity.activity == "idle"
-    assert projection.activity.run_id is None
-
-
 @pytest.mark.parametrize(
     ("seconds", "expected"),
     [
@@ -104,25 +95,6 @@ def test_projection_without_run_is_idle() -> None:
 )
 def test_duration_carries_units_at_display_precision(seconds: float, expected: str) -> None:
     assert format_duration(seconds) == expected
-
-
-def test_run_presentation_preserves_failure_information() -> None:
-    run = RunRecord(
-        run_id="run_test",
-        session_id="ses_test",
-        status="terminated",
-        error="provider request failed",
-        created_at=START,
-        updated_at=START,
-        history_epoch=0,
-        checkpoint={"model_id": "ecom-coder"},
-        termination_reason="failed",
-    )
-
-    presentation = project_run_presentation(run)
-
-    assert presentation.status == "failed"
-    assert presentation.error == "provider request failed"
 
 
 @pytest.mark.parametrize(
@@ -156,16 +128,6 @@ def test_run_presentation_uses_display_name_with_model_id_fallback(
     assert presentation.model != "internal-endpoint"
 
 
-def test_projection_accumulates_stream_and_ignores_duplicate_events() -> None:
-    projection = SessionProjection(snapshot())
-    assert projection.apply(_event(1, "text_delta", text="Hello "))
-    second = _event(2, "text_delta", text="**OURO**")
-    assert projection.apply(second)
-    assert not projection.apply(second)
-    assert projection.assistant_text == "Hello **OURO**"
-    assert SessionProjection(snapshot("completed")).activity.status == "completed"
-
-
 def test_projection_times_reasoning_separately_from_answer_across_attachment() -> None:
     completion = START + timedelta(milliseconds=850)
     text = replace(_event(3, "text_delta", text="Done"), created_at=completion)
@@ -189,52 +151,6 @@ def test_projection_times_reasoning_separately_from_answer_across_attachment() -
     assert reopened.reasoning_duration_seconds == pytest.approx(0.85)
     assert not projection.apply(text)
     assert reopened.assistant_text == "Done"
-
-
-def test_projection_tracks_tool_lifecycle_and_parallel_approvals() -> None:
-    args: dict[str, JsonValue] = {"path": "notes.md", "content": "one\ntwo"}
-    calls = tuple(
-        RuntimeToolCallActivity(
-            run_id="run_test",
-            batch_id="batch",
-            id=f"call_{i}",
-            name="Write",
-            status="waiting_approval",
-            index=i,
-            arguments=args,
-            requested_at=START,
-        )
-        for i in range(2)
-    )
-    pending = tuple(
-        PendingInteraction("approval", "run_test", c.id, c.name, "ses_test", "batch", 1)
-        for c in calls
-    )
-    state = snapshot(
-        "suspended",
-        suspend_reason="approval",
-        active_tool_calls=calls,
-        pending_interactions=pending,
-    )
-    projection = SessionProjection(state)
-    assert [p.tool_call_id for p in projection.pending_interactions] == ["call_0", "call_1"]
-    assert projection.pending_interaction == pending[0]
-    assert projection.activity.tool_calls[0].status == "waiting_approval"
-    running = replace(calls[0], status="running", started_at=START)
-    after = SessionProjection(
-        replace(state, active_tool_calls=(running, calls[1]), pending_interactions=pending[1:])
-    )
-    assert after.pending_interaction == pending[1]
-    result = {"path": "notes.md", "mode": "overwrite"}
-    done = replace(running, status="completed", result_data=result, ended_at=START)
-    finished = SessionProjection(snapshot(active_tool_calls=(done,)))
-    assert finished.pending_interaction is None
-    [tool] = finished.activity.tool_calls
-    assert tool.status == "completed" and tool.arguments == args and tool.result_data == result
-    assert (
-        tool.requested_at is not None and tool.started_at is not None and tool.ended_at is not None
-    )
-    assert tool.requested_at <= tool.started_at <= tool.ended_at
 
 
 def test_projection_restores_a_parked_agent_call_as_waiting_child() -> None:

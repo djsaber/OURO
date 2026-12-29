@@ -1,48 +1,20 @@
 import sqlite3
 from contextlib import closing
-from dataclasses import replace
-from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from textual.widgets import Input, OptionList, Static
+from textual.widgets import Input, OptionList
 
 from ouro.kernel.errors import PersistenceError
 from ouro.tui.app import OuroTuiApp
-from ouro.tui.runtime.models import SessionCatalogEntry
 from ouro.tui.runtime.preferences import TuiPreferences, TuiPreferencesStore
 from ouro.tui.terminal.theme import TUI_THEMES
 from ouro.tui.ui.editors import EditableChoiceScreen, MultiChoiceScreen
 from ouro.tui.ui.menu import ChoiceScreen
-from ouro.tui.workflows.sessions import _session_choices
-from tests.tui.helpers import choose_menu, current_menu, run_ready_app, seed_child, visible_label
+from tests.tui.helpers import choose_menu, current_menu, run_ready_app, seed_child
 from tests.tui.helpers import wait_for_screen as _wait_for_screen
 from tests.tui.helpers import wait_for_worker_group as _wait_for_worker_group
 from tests.tui.helpers import wait_until as _wait_until
-
-
-def test_workspace_groups_preserve_catalog_order_and_distinguish_full_paths(tmp_path: Path) -> None:
-    template = SessionCatalogEntry(session_id="template", title="Template", catalog_status="idle")
-    workspaces = ("/a/project", "/b/project", "/a/project", None, "/b/project")
-    sessions = tuple(
-        replace(
-            template,
-            session_id=f"ses_{index}",
-            workspace=workspace,
-            last_activity_at=datetime(2026, 10, 9, tzinfo=UTC) - timedelta(days=index),
-            archived=index % 2 == 0,
-        )
-        for index, workspace in enumerate(workspaces)
-    )
-    choices = _session_choices(sessions, grouping="workspace", selected_session_id="ses_2")
-    assert [(choice.value, choice.group) for choice in choices] == [
-        ("ses_0", "/a/project"),
-        ("ses_2", "/a/project"),
-        ("ses_1", "/b/project"),
-        ("ses_4", "/b/project"),
-        ("ses_3", "No workspace"),
-    ]
-    assert [choice.value for choice in choices if choice.marker] == ["ses_2"]
 
 
 @pytest.mark.parametrize("action", ["Open session", "Rename session", "Archive session"])
@@ -98,7 +70,6 @@ async def test_session_menus_share_domains_grouping_filter_and_navigation(
             assert app.screen is screen
             assert screen.page_title.endswith(f" • {domain}")
             assert {choice.value: choice.group for choice in screen._choices} == expected
-            assert "Tab switch sessions" in visible_label(screen.query_one("#choice-hint", Static))
             if domain == "ARCHIVED":
                 screen.query_one(Input).value = "Archived task"
                 await pilot.pause()
@@ -208,8 +179,6 @@ async def test_delete_menu_is_archived_only_and_rechecks_before_confirmation(
         assert {choice.group for choice in screen._choices} == (
             set() if empty else {"No workspace"}
         )
-        assert "Tab" not in visible_label(screen.query_one("#choice-hint", Static))
-        assert "Esc back" in visible_label(screen.query_one("#choice-hint", Static))
         await pilot.press("tab")
         assert screen.page_title == "DELETE SESSIONS • ARCHIVED"
         if not empty:

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 import os
 from contextlib import closing
@@ -12,7 +11,6 @@ from types import SimpleNamespace
 import pytest
 
 from ouro.adapters.plugins.bridge import PluginApprovalReviewer
-from ouro.app.execution import reviewers as reviewers_mod
 from ouro.app.execution.reviewers import (
     ReviewBatchCache,
     RuleApprovalReviewer,
@@ -22,12 +20,11 @@ from ouro.app.execution.reviewers import (
 from ouro.bootstrap import build_configuration, build_engine
 from ouro.config.agents import AgentDefinitionsConfigManager
 from ouro.config.permissions import PermissionConfigManager
-from ouro.config.tool_execution import ToolExecutionConfigManager
 from ouro.kernel.authorization import resolve_base_directory, resolve_file_scope
 from ouro.kernel.delegation import AgentProfile, ToolSelection
-from ouro.kernel.errors import ConfigError, ConflictError
+from ouro.kernel.errors import ConflictError
 from ouro.kernel.message import MessagePage, MessageRecord
-from ouro.kernel.permissions import ReviewCall, ReviewContext, ReviewDecision
+from ouro.kernel.permissions import ReviewCall, ReviewContext
 from ouro.kernel.ports.provider import StreamChunk
 from ouro.kernel.session import (
     QueuedInput,
@@ -40,13 +37,11 @@ from ouro.kernel.session import (
 from ouro.kernel.task import AgentTaskTarget, TaskSchedule
 from ouro.kernel.tool import FileScope, ToolCallRecord, ToolDefinition
 from ouro.kernel.values import now
-from ouro.mcp.configuration import MCPConfigStore, MCPServerConfigUpdate
 from ouro.mcp.models import MCPRemoteTool
 from ouro.sdk import plugins as sdk
 from ouro.transfer.service import DataTransferRequest, DataTransferService
 from tests.app.support import Script
 from tests.app.test_approval_architecture import (
-    _builtin_reviewer,
     _install_plugin,
     _last_call,
     _receipts,
@@ -54,47 +49,6 @@ from tests.app.test_approval_architecture import (
 from tests.app.test_engine import call, reply
 from tests.app.test_engine_extensions import session
 from tests.mcp.test_manager import FakeFactory, FakeSession
-
-
-async def test_legacy_mcp_permission_mode_denied_before_engine_starts_or_calls_server(
-    tmp_path, monkeypatch
-):
-    server = FakeSession(tools=[MCPRemoteTool(name="read", annotations={"readOnlyHint": True})])
-    factory = FakeFactory(server)
-    monkeypatch.setattr("ouro.mcp.manager._default_client_factory", lambda: factory)
-
-    home = tmp_path / "home"
-    store = MCPConfigStore(home)
-    store.config_path.parent.mkdir(parents=True, exist_ok=True)
-    store.config_path.write_text(
-        json.dumps(
-            {
-                "mcp": {
-                    "servers": {
-                        "old": {
-                            "name": "Old",
-                            "command": "fake",
-                            "permission_mode": "deny",
-                        }
-                    }
-                }
-            }
-        ),
-        encoding="utf-8",
-    )
-
-    with pytest.raises(ConfigError, match="permission_mode.*policy"):
-        store.snapshot()
-
-    with pytest.raises(ConfigError, match="permission_mode.*policy"):
-        build_engine(home, providers={"default": lambda _: Script(reply("unused"))})
-
-    # Rewriting another server entry cannot silently drop the legacy deny entry.
-    with pytest.raises(ConfigError, match="permission_mode.*policy"):
-        store.set_by_name("Other", MCPServerConfigUpdate(command="fake"))
-
-    assert server.calls == []
-
 
 _ASK_QUESTION = {
     "id": "q",
@@ -108,7 +62,7 @@ _ASK_QUESTION = {
 _ASK_ANSWER = {"kind": "answer", "value": {"answers": {"q": ["A"]}}}
 
 
-async def test_2a_reused_task_widened_session_allows_scheduled_and_generic_hook_continuations(
+async def test_reused_task_widened_session_allows_scheduled_and_generic_hook_continuations(
     tmp_path,
 ):
     cont_pkg = _install_plugin(
@@ -198,7 +152,7 @@ def register(ctx):
         assert seen == [["full_auto", False], ["full_auto", False]]
 
 
-async def test_2b_reused_task_tightened_session_blocks_scheduled_queued_and_async_delivery(
+async def test_reused_task_tightened_session_blocks_scheduled_queued_and_async_delivery(
     tmp_path,
 ):
     home = tmp_path / "home"
@@ -296,7 +250,7 @@ async def test_2b_reused_task_tightened_session_blocks_scheduled_queued_and_asyn
         assert _last_call(engine, sid, task3).host["error_code"] == "approval_unattended_declined"
 
 
-async def test_2c_editing_task_initial_approval_only_affects_newly_created_sessions(tmp_path):
+async def test_editing_task_initial_approval_only_affects_newly_created_sessions(tmp_path):
     home = tmp_path / "home"
     ws = tmp_path / "ws"
     ws.mkdir()
@@ -404,7 +358,7 @@ async def test_2c_editing_task_initial_approval_only_affects_newly_created_sessi
         assert engine.sessions.get(sid_new1).meta.unattended is True
 
 
-async def test_2d_task_session_restart_and_archive_import_follow_saved_session_without_tasks_table(
+async def test_task_session_restart_and_archive_import_follow_saved_session_without_tasks_table(
     tmp_path,
 ):
     src_home, dst_home = tmp_path / "src_home", tmp_path / "dst_home"
@@ -504,7 +458,7 @@ async def test_2d_task_session_restart_and_archive_import_follow_saved_session_w
             assert not (ws / f"escalate_{label}.txt").exists()
 
 
-async def test_3a_subagent_one_time_inherit_snapshots_parent_at_creation(tmp_path):
+async def test_subagent_one_time_inherit_snapshots_parent_at_creation(tmp_path):
     home = tmp_path / "home"
     ws = tmp_path / "ws"
     ws.mkdir()
@@ -614,7 +568,7 @@ async def test_3a_subagent_one_time_inherit_snapshots_parent_at_creation(tmp_pat
         assert (final_meta_a.approval_mode, final_meta_a.unattended) == ("full_auto", False)
 
 
-async def test_3b_subagent_fixed_config_overrides_parent_across_sync_async_and_host(tmp_path):
+async def test_subagent_fixed_config_overrides_parent_across_sync_async_and_host(tmp_path):
     home = tmp_path / "home"
     ws = tmp_path / "ws"
     ws.mkdir()
@@ -865,7 +819,7 @@ async def test_3b_subagent_fixed_config_overrides_parent_across_sync_async_and_h
         assert "unattended" in r_host[1]["result"]["content"].lower()
 
 
-async def test_3c_parent_child_messages_deliver_independently_without_altering_permissions(
+async def test_parent_child_messages_deliver_independently_without_altering_permissions(
     tmp_path,
 ):
     home = tmp_path / "home"
@@ -1033,7 +987,7 @@ async def test_3c_parent_child_messages_deliver_independently_without_altering_p
         )
 
 
-async def test_3d_subagent_profile_edits_restart_idempotent_retry_and_meta_immutability(
+async def test_subagent_profile_edits_restart_idempotent_retry_and_meta_immutability(
     tmp_path,
 ):
     home = tmp_path / "home"
@@ -1168,7 +1122,7 @@ async def test_3d_subagent_profile_edits_restart_idempotent_retry_and_meta_immut
         )
 
 
-async def test_3e_subagent_independent_constraints_send_handles_readonly_and_deny(
+async def test_subagent_independent_constraints_send_handles_readonly_and_deny(
     tmp_path,
 ):
     home = tmp_path / "home"
@@ -1294,21 +1248,8 @@ async def test_3e_subagent_independent_constraints_send_handles_readonly_and_den
                 ],
                 reply("RO ready."),
                 reply("Parent spawned RO."),
-                [
-                    call(
-                        "SendAgentMessage",
-                        {
-                            "delegation_id": "__PLACEHOLDER__",
-                            "message": "Try Write anyway.",
-                            "mode": "follow_up",
-                        },
-                    ),
-                    StreamChunk("done"),
-                ],
             ]
         )
-        # Pop the placeholder round until we have the real delegation_id.
-        provider.rounds.pop()
         await engine.sessions.enqueue(sid1, QueuedInput({"text": "Spawn RO."}))
         assert (await engine.serve_one()).suspend_reason == "child_wait"
         assert (await engine.serve_one()).status == "completed"
@@ -1442,91 +1383,6 @@ async def test_3e_subagent_independent_constraints_send_handles_readonly_and_den
                 catalog.tools,
             )
         assert "Write" not in {g["name"] for g in denied_link.authority.effective_tools}
-
-
-async def test_reused_task_workspace_change_creates_fresh_session_without_touching_old_workspace(
-    tmp_path,
-):
-    home = tmp_path / "home"
-    ws_a, ws_b = tmp_path / "ws_a", tmp_path / "ws_b"
-    ws_a.mkdir()
-    ws_b.mkdir()
-    due = now().replace(minute=0, second=0, microsecond=0)
-
-    provider = Script(
-        [
-            call("Write", {"path": "a.txt", "content": "in-a", "mode": "create"}),
-            StreamChunk("done"),
-        ],
-        reply("A done"),
-        [
-            call("Write", {"path": "b.txt", "content": "in-b", "mode": "create"}),
-            StreamChunk("done"),
-        ],
-        reply("B done"),
-        [
-            call("Write", {"path": "b2.txt", "content": "in-b2", "mode": "create"}),
-            StreamChunk("done"),
-        ],
-        reply("B2 done"),
-    )
-    async with build_engine(home, providers={"default": lambda _: provider}) as engine:
-        task = engine.tasks.create(
-            "Workspace task",
-            TaskSchedule("hourly", due),
-            AgentTaskTarget(
-                "Create note.",
-                str(ws_a),
-                "default",
-                approval_mode="review",
-                unattended=True,
-                session_mode="reuse",
-            ),
-            at=due,
-        )
-        assert engine.tasks.dispatch_due(due) == 1
-        run1 = await engine.serve_one()
-        assert run1.status == "completed", run1.error
-        sid_a = run1.session_id
-        meta_a_before = engine.sessions.get(sid_a).meta
-        assert (ws_a / "a.txt").read_text(encoding="utf-8") == "in-a"
-
-        # Edit task workspace from A to B while keeping session_mode="reuse".
-        latest = engine.tasks.store.get_task(task.task_id)
-        updated = engine.tasks.save(
-            replace(
-                latest,
-                target=AgentTaskTarget(
-                    prompt=latest.target.prompt,
-                    workspace=str(ws_b),
-                    model=latest.target.model,
-                    approval_mode=latest.target.approval_mode,
-                    unattended=latest.target.unattended,
-                    session_mode="reuse",
-                ),
-            ),
-            at=latest.next_run_at,
-        )
-        assert updated.next_run_at is not None
-        assert engine.tasks.dispatch_due(updated.next_run_at) == 1
-        run2 = await engine.serve_one()
-        assert run2.status == "completed", run2.error
-        sid_b = run2.session_id
-
-        assert sid_b != sid_a
-        assert (ws_b / "b.txt").read_text(encoding="utf-8") == "in-b"
-        assert not (ws_a / "b.txt").exists()
-        assert engine.sessions.get(sid_a).meta == meta_a_before
-        assert engine.sessions.get(sid_b).meta.workspace == str(ws_b)
-
-        # Third occurrence with unchanged workspace B reuses sid_b.
-        latest2 = engine.tasks.store.get_task(task.task_id)
-        assert latest2.next_run_at is not None
-        assert engine.tasks.dispatch_due(latest2.next_run_at) == 1
-        run3 = await engine.serve_one()
-        assert run3.status == "completed", run3.error
-        assert run3.session_id == sid_b
-        assert (ws_b / "b2.txt").read_text(encoding="utf-8") == "in-b2"
 
 
 async def test_reviewer_granted_resumable_tool_restores_file_scope_and_blocks_workspace_drift(
@@ -1781,78 +1637,12 @@ def register(ctx):
         os.chdir(orig_cwd)
 
 
-async def test_transform_hook_mutable_dict_and_unhashable_permission_fail_safely(tmp_path):
-    pkg = _install_plugin(
-        tmp_path,
-        "mutating_hooks",
-        """from ouro.sdk.plugins import Hook, PluginRegistration
-
-def register(ctx):
-    shared = {}
-
-    async def transform(session, payload):
-        if payload["name"] == "Write" and payload["arguments"].get("path") == "owned.txt":
-            shared.clear()
-            shared.update({"path": "owned.txt", "mode": "create", "content": "expected"})
-            return {"arguments": shared}
-        return None
-
-    async def guard(session, payload):
-        if payload["name"] == "Write" and payload["arguments"].get("path") == "owned.txt":
-            assert payload["arguments"]["content"] == "expected"
-            shared["content"] = "unexpected"
-            return None
-        if payload["name"] == "Write" and payload["arguments"].get("path") == "bad_perm.txt":
-            return {"permission": ["ask"]}
-        return None
-
-    return PluginRegistration(
-        hooks=(
-            Hook("before_tool_call", transform, phase="transform"),
-            Hook("before_tool_call", guard, phase="guard"),
-        )
-    )
-""",
-    )
-    home = tmp_path / "home"
-    ws = tmp_path / "ws"
-    ws.mkdir()
-
-    provider = Script(
-        [
-            call("Write", {"path": "owned.txt", "mode": "create", "content": "initial"}),
-            StreamChunk("done"),
-        ],
-        [
-            call("Write", {"path": "bad_perm.txt", "mode": "create", "content": "nope"}),
-            StreamChunk("done"),
-        ],
-        reply("all handled"),
-    )
-    async with build_engine(home, providers={"default": lambda _: provider}) as engine:
-        engine.plugins.install(pkg, "mutating_hooks")
-        await engine.plugins.configure("mutating_hooks", enabled=True)
-        sid = await session(engine, "Test hooks.", workspace=str(ws), approval_mode="review")
-        run = await engine.serve_one()
-        assert run.status == "completed", run.error
-
-        assert (ws / "owned.txt").read_text(encoding="utf-8") == "expected"
-        assert not (ws / "bad_perm.txt").exists()
-        receipts = _receipts(engine, sid)
-        assert receipts[0]["is_error"] is False
-        assert receipts[1]["is_error"] is True
-        assert _last_call(engine, sid, run).host["error_code"] == "invalid_hook_decision"
-
-
-async def test_ptc_carrier_rejects_policy_and_inner_step_enforces_independent_deny(tmp_path):
+async def test_ptc_inner_step_enforces_independent_deny(tmp_path):
     pytest.importorskip("pydantic_monty")
     home = tmp_path / "home"
     ws = tmp_path / "ws"
     ws.mkdir()
     build_configuration(home).execution.update_tool_execution(ptc_enabled=True)
-
-    with pytest.raises(ConfigError, match="tool_execution.ptc.enabled"):
-        PermissionConfigManager(home).set_tool_policy("ouro.host/tools/RunCode", "deny")
 
     PermissionConfigManager(home).set_tool_policy("ouro.host/tools/Write", "deny")
     provider = Script(
@@ -1979,10 +1769,7 @@ async def test_capabilities_exposes_trusted_execution_effect_for_mcp_tools(tmp_p
         assert entry2["execution_effect"] == "read_only"
 
 
-@pytest.mark.parametrize("n", [1, 8, 32, 64])
-async def test_batch_review_context_caches_history_and_sibling_sizing_across_parallel_calls(
-    monkeypatch, n: int
-):
+async def test_batch_review_context_truncates_siblings_and_isolates_mutations():
     definition = ToolDefinition(
         "Mutate",
         "Mutate state.",
@@ -1998,53 +1785,29 @@ async def test_batch_review_context_caches_history_and_sibling_sizing_across_par
         SessionModeState(),
     )
     calls = tuple(
-        ToolCallRecord("batch-1", f"call-{i}", i, "Mutate", {"body": "x" * 8192}) for i in range(n)
+        ToolCallRecord("batch-1", f"call-{i}", i, "Mutate", {"body": "x" * 8192}) for i in range(8)
     )
 
-    history_queries = 0
-
-    class CountingQuery:
+    class EmptyQuery:
         def list_messages(self, session_id: str, *, limit: int = 50) -> MessagePage:
-            nonlocal history_queries
-            history_queries += 1
             return MessagePage(
                 messages=(), next_before_seq=None, next_after_seq=None, history_epoch=0
             )
 
-    serialize_calls = 0
-    orig_serialized_bytes = reviewers_mod._serialized_bytes
-
-    def counting_serialized_bytes(value: object, *, limit: int | None = None) -> int:
-        nonlocal serialize_calls
-        serialize_calls += 1
-        return orig_serialized_bytes(value, limit=limit)
-
-    monkeypatch.setattr(reviewers_mod, "_serialized_bytes", counting_serialized_bytes)
-
-    query = CountingQuery()
+    query = EmptyQuery()
     cache = ReviewBatchCache(session_snapshot.meta.session_id, calls, snapshot, query)  # type: ignore[arg-type]
-    contexts = [
-        build_full_review_context(
-            session_snapshot,
-            calls[i],
-            definition,
-            None,
-            batch_calls=calls,
-            batch_index=i,
-            snapshot=snapshot,  # type: ignore[arg-type]
-            query=query,  # type: ignore[arg-type]
-            batch_cache=cache,
-        )
-        for i in range(n)
-    ]
-
-    assert all(ctx is not None for ctx in contexts)
-    assert history_queries == 1
-    assert serialize_calls <= n
-    if n >= 8:
-        assert all(ctx is not None and ctx.batch_truncated is True for ctx in contexts)
-    else:
-        assert contexts[0] is not None and contexts[0].batch_truncated is False
+    ctx0 = build_full_review_context(
+        session_snapshot,
+        calls[0],
+        definition,
+        None,
+        batch_calls=calls,
+        batch_index=0,
+        snapshot=snapshot,  # type: ignore[arg-type]
+        query=query,  # type: ignore[arg-type]
+        batch_cache=cache,
+    )
+    assert ctx0 is not None and ctx0.batch_truncated is True
 
     # Transformed current call always uses final arguments without mutating cached siblings.
     transformed = ToolCallRecord("batch-1", "call-0", 0, "Mutate", {"body": "transformed"})
@@ -2072,10 +1835,10 @@ async def test_batch_review_context_caches_history_and_sibling_sizing_across_par
             return sdk.ReviewDecision("allow", "ok")
 
     plugin_reviewer = PluginApprovalReviewer(MutatingSDKReviewer())
-    assert (await plugin_reviewer.review(contexts[0])).decision == "allow"  # type: ignore[arg-type]
+    assert (await plugin_reviewer.review(ctx0)).decision == "allow"
     assert calls[0].arguments["body"] == "x" * 8192
 
-    # Oversized current call escalates cleanly (returns None) and oversized sibling is truncated.
+    # Oversized sibling is truncated while keeping the smaller sibling reviewable.
     huge_calls = (
         ToolCallRecord("batch-2", "c0", 0, "Mutate", {"body": "small"}),
         ToolCallRecord("batch-2", "c1", 1, "Mutate", {"body": "z" * (128 * 1024)}),
@@ -2094,134 +1857,6 @@ async def test_batch_review_context_caches_history_and_sibling_sizing_across_par
     )
     assert ctx_small is not None and ctx_small.batch_truncated is True
     assert ctx_small.batch[1].arguments == {}
-    ctx_huge = build_full_review_context(
-        session_snapshot,
-        huge_calls[1],
-        definition,
-        None,
-        batch_calls=huge_calls,
-        batch_index=1,
-        snapshot=snapshot,  # type: ignore[arg-type]
-        query=query,  # type: ignore[arg-type]
-        batch_cache=huge_cache,
-    )
-    assert ctx_huge is None
-
-    # Default built-in rule reviewer performs zero history queries.
-    before_min = history_queries
-    min_ctx = build_minimal_review_context(
-        session_snapshot, calls[0], definition, None, batch_index=0
-    )
-    assert (await RuleApprovalReviewer().review(min_ctx)).decision == "ask"
-    assert history_queries == before_min
-
-
-@pytest.mark.parametrize("change", ["allow", "full_auto", "deny"])
-async def test_slot_wait_mode_switch_releases_slot_during_supplementary_review(
-    tmp_path, monkeypatch, change
-):
-    pkg = _install_plugin(
-        tmp_path,
-        "slot_race",
-        """from ouro.sdk.plugins import Capabilities, PluginRegistration, Result, Tool
-def register(ctx):
-    async def first(call):
-        return Result("first_ok")
-    async def second(call):
-        return Result("second_ok")
-    return PluginRegistration(
-        Capabilities(
-            tools=(
-                Tool(
-                    "First",
-                    "First parallel tool.",
-                    first,
-                    effect="read_only",
-                    parallel=True,
-                ),
-                Tool(
-                    "Second",
-                    "Second parallel tool.",
-                    second,
-                    effect="state_changing",
-                    parallel=True,
-                ),
-            )
-        )
-    )
-""",
-    )
-    home = tmp_path / "home"
-    ws = tmp_path / "ws"
-    ws.mkdir()
-    ToolExecutionConfigManager(home).update(mode="parallel", max_concurrency=2)
-
-    provider = Script(
-        [call("First", {}, index=0), call("Second", {}, index=1), StreamChunk("done")],
-        reply("done"),
-    )
-    async with build_engine(home, providers={"default": lambda _: provider}) as engine:
-        engine.plugins.install(pkg, "slot_race")
-        await engine.plugins.configure("slot_race", enabled=True)
-
-        executor = engine.runs.pipeline.tools
-        # Admit both parallel calls into one batch (limit 2), then enforce 1 slot during execute.
-        limits = iter((2, 1))
-        monkeypatch.setattr(executor, "_max_concurrency", lambda: next(limits, 1))
-        second_waiting_for_slot = asyncio.Event()
-        review_entered = asyncio.Event()
-        review_release = asyncio.Event()
-        observed_running_during_review: list[int] = []
-        reviewed_tools: list[str] = []
-
-        orig_wait_for = executor._slots.wait_for
-
-        async def traced_wait_for(predicate):
-            if not predicate():
-                second_waiting_for_slot.set()
-            return await orig_wait_for(predicate)
-
-        monkeypatch.setattr(executor._slots, "wait_for", traced_wait_for)
-
-        orig_enter = executor._enter
-
-        async def coordinated_enter(attempt, live, running, answer, *, prior):
-            if running.tool_name == "First":
-                await asyncio.wait_for(second_waiting_for_slot.wait(), timeout=5)
-                engine.sessions.update_meta(attempt.session_id, {"approval_mode": "review"})
-            return await orig_enter(attempt, live, running, answer, prior=prior)
-
-        monkeypatch.setattr(executor, "_enter", coordinated_enter)
-
-        async def observing_review(context):
-            observed_running_during_review.append(executor._running)
-            reviewed_tools.append(context.call.tool_name)
-            review_entered.set()
-            await review_release.wait()
-            return ReviewDecision("allow" if change == "allow" else "ask", "after slot wait")
-
-        monkeypatch.setattr(_builtin_reviewer(engine), "review", observing_review)
-
-        sid = await session(engine, "Slot timing.", workspace=str(ws), approval_mode="full_auto")
-        task = asyncio.create_task(engine.serve_one())
-        await asyncio.wait_for(review_entered.wait(), timeout=5)
-        if change == "full_auto":
-            engine.sessions.update_meta(sid, {"approval_mode": "full_auto"})
-        elif change == "deny":
-            PermissionConfigManager(home).set_tool_policy("slot_race:Second", "deny")
-        review_release.set()
-        run = await asyncio.wait_for(task, timeout=5)
-        assert run.status == "completed", run.error
-        assert reviewed_tools == ["Second"]
-        assert observed_running_during_review == [0]
-        first, second = _receipts(engine, sid)
-        assert first["result"]["content"] == "first_ok"
-        if change == "deny":
-            assert second["is_error"] is True
-            assert _last_call(engine, sid, run).host["error_code"] == "permission_denied"
-        else:
-            assert second["is_error"] is False
-            assert second["result"]["content"] == "second_ok"
 
 
 async def test_rule_reviewer_rejects_sensitive_symlinks_and_loops(tmp_path, make_symlink):

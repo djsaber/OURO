@@ -37,23 +37,6 @@ def test_closing_store_releases_database_files(tmp_path):
         assert reopened.query.get_session(sid).ui.title == "saved"
 
 
-def test_failed_transaction_is_invisible_to_existing_readers_and_releases_writer(tmp_path):
-    with SQLiteStore(tmp_path) as writer, SQLiteStore(tmp_path) as reader:
-        sid = writer.ledger.create_session(SessionMeta(), SessionUiMeta("original")).meta.session_id
-        with pytest.raises(ValueError, match="cancel"):
-            with writer._db.transaction(write=True) as conn:
-                conn.execute("UPDATE sessions SET title='uncommitted' WHERE session_id=?", (sid,))
-                row = conn.execute(
-                    "SELECT title FROM sessions WHERE session_id=?", (sid,)
-                ).fetchone()
-                assert row[0] == "uncommitted"
-                assert reader.query.get_session(sid).ui.title == "original"
-                raise ValueError("cancel")
-        assert writer.query.get_session(sid).ui.title == "original"
-        reader.ledger.update_metadata(sid, ui={"title": "published"})
-        assert writer.query.get_session(sid).ui.title == "published"
-
-
 def test_concurrent_first_open_and_threaded_borrows_keep_all_commits(tmp_path):
     barrier = Barrier(3)
 

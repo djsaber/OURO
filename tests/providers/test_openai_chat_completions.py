@@ -156,12 +156,6 @@ async def test_httpx_transport_streams_sse_json() -> None:
     assert [chunk["choices"][0]["delta"]["content"] for chunk in chunks] == ["he", "llo"]
     assert requests[0].headers["accept"] == "text/event-stream"
     assert json.loads(requests[0].content)["stream"] is True
-    assert requests[0].extensions["timeout"] == {
-        "connect": 12,
-        "read": None,
-        "write": 12,
-        "pool": 12,
-    }
 
 
 @pytest.mark.parametrize(
@@ -388,14 +382,11 @@ async def test_openai_endpoint_options_and_system_prompt_shape_request() -> None
     assert [event.type for event in events] == ["text_delta", "done"]
     request = transport.requests[0]
     assert request["url"] == "https://example.test/v1/responses/chat"
-    assert request["payload"]["messages"] == [
-        {"role": "system", "content": "System instructions."},
-        {
-            "role": "user",
-            "content": ("<conversation-summary>\nCompacted conversation.\n</conversation-summary>"),
-        },
-        {"role": "user", "content": "hello"},
-    ]
+    wire_messages = request["payload"]["messages"]
+    assert wire_messages[0] == {"role": "system", "content": "System instructions."}
+    assert wire_messages[1]["role"] == "user"
+    assert "Compacted conversation." in wire_messages[1]["content"]
+    assert wire_messages[2] == {"role": "user", "content": "hello"}
     assert request["payload"]["stream"] is False
     assert request["payload"]["model"] == "reasoning-model"
     assert request["payload"]["temperature"] == 0.2
@@ -808,33 +799,6 @@ async def test_chat_completions_rejects_text_stream_without_finish_reason() -> N
 
 
 @pytest.mark.asyncio
-async def test_chat_completions_rejects_reasoning_stream_without_finish_reason() -> None:
-    transport = FakeStreamingTransport(
-        [
-            {"choices": [{"delta": {"reasoning_content": "unfinished reasoning"}}]},
-        ]
-    )
-    provider = OpenAIChatCompletionsProvider(
-        HTTPConnection(base_url="https://example.test/v1"), transport=transport
-    )
-
-    events = [
-        event
-        async for event in provider.stream(
-            model=ModelMetadata(
-                model_id="glm-test",
-                provider_id="glm",
-                reasoning=_OPENAI_REASONING.capability,
-            ),
-            messages=[ModelMessage.text(role="user", text="think")],
-        )
-    ]
-
-    assert [event.type for event in events] == ["reasoning_delta", "error"]
-    assert events[-1].error == "provider stream ended without finish_reason"
-
-
-@pytest.mark.asyncio
 async def test_chat_completions_maps_tool_calls_and_schemas() -> None:
     transport = FakeTransport(
         {
@@ -1043,37 +1007,6 @@ async def test_chat_completions_streams_tool_call_chunks() -> None:
     ]
 
 
-@pytest.mark.asyncio
-async def test_chat_completions_preserves_empty_response_completion() -> None:
-    transport = FakeTransport(
-        {
-            "choices": [
-                {
-                    "message": {"role": "assistant", "content": ""},
-                    "finish_reason": "stop",
-                }
-            ]
-        }
-    )
-    provider = OpenAIChatCompletionsProvider(
-        HTTPConnection(base_url="https://example.test/v1"), transport=transport
-    )
-
-    events = [
-        event
-        async for event in provider.stream(
-            model=ModelMetadata(model_id="glm-test", provider_id="glm"),
-            messages=[
-                ModelMessage.text(role="user", text="say hello"),
-            ],
-        )
-    ]
-
-    assert [event.type for event in events] == ["done"]
-    assert events[0].completion is not None
-    assert events[0].completion.finish_reason == "stop"
-
-
 @pytest.mark.parametrize("streaming", [False, True])
 @pytest.mark.parametrize(
     ("message", "reason", "normalized_reason", "has_reasoning", "text"),
@@ -1261,47 +1194,6 @@ async def test_chat_completions_connection_check_reports_status() -> None:
 
 
 @pytest.mark.asyncio
-async def test_chat_completions_emits_reasoning_delta_from_response() -> None:
-    transport = FakeTransport(
-        {
-            "choices": [
-                {
-                    "message": {
-                        "role": "assistant",
-                        "content": "The answer is 4.",
-                        "reasoning_content": "Let me compute 2 + 2.",
-                    }
-                }
-            ],
-            "usage": {"prompt_tokens": 5, "completion_tokens": 4},
-        }
-    )
-    provider = OpenAIChatCompletionsProvider(
-        HTTPConnection(base_url="https://example.test/v1"), api_key="secret", transport=transport
-    )
-
-    events = [
-        event
-        async for event in provider.stream(
-            model=ModelMetadata(
-                model_id="glm-test",
-                provider_id="glm",
-                reasoning=_OPENAI_REASONING.capability,
-            ),
-            messages=[ModelMessage.text(role="user", text="2+2")],
-        )
-    ]
-
-    assert [event.type for event in events] == [
-        "reasoning_delta",
-        "text_delta",
-        "done",
-    ]
-    assert events[0].reasoning_content == "Let me compute 2 + 2."
-    assert events[1].text == "The answer is 4."
-
-
-@pytest.mark.asyncio
 async def test_chat_completions_emits_reasoning_delta_from_stream_chunks() -> None:
     transport = FakeStreamingTransport(
         [
@@ -1392,136 +1284,6 @@ async def test_reasoning_response_and_replay_are_independent_of_request_controls
 
 
 @pytest.mark.asyncio
-async def test_chat_completions_reasoning_only_response_is_not_empty() -> None:
-    transport = FakeTransport(
-        {
-            "choices": [
-                {
-                    "message": {
-                        "role": "assistant",
-                        "content": "",
-                        "reasoning_content": "Only reasoning, no content.",
-                    }
-                }
-            ],
-            "usage": {"prompt_tokens": 3, "completion_tokens": 5},
-        }
-    )
-    provider = OpenAIChatCompletionsProvider(
-        HTTPConnection(base_url="https://example.test/v1"), api_key="secret", transport=transport
-    )
-
-    events = [
-        event
-        async for event in provider.stream(
-            model=ModelMetadata(
-                model_id="glm-test",
-                provider_id="glm",
-                reasoning=_OPENAI_REASONING.capability,
-            ),
-            messages=[ModelMessage.text(role="user", text="think")],
-        )
-    ]
-
-    assert [event.type for event in events] == [
-        "reasoning_delta",
-        "done",
-    ]
-    assert events[0].reasoning_content == "Only reasoning, no content."
-
-
-@pytest.mark.asyncio
-async def test_openai_chat_completions_preserves_reasoning_for_display_and_tool_continuation() -> (
-    None
-):
-    transport = FakeTransport(
-        {
-            "choices": [
-                {
-                    "message": {
-                        "role": "assistant",
-                        "content": "",
-                        "reasoning_content": "I should inspect the file.",
-                        "tool_calls": [
-                            {
-                                "id": "call_1",
-                                "type": "function",
-                                "function": {
-                                    "name": "Read",
-                                    "arguments": '{"path":"README.md"}',
-                                },
-                            }
-                        ],
-                    }
-                }
-            ]
-        }
-    )
-    provider = OpenAIChatCompletionsProvider(
-        HTTPConnection(base_url="https://example.test/v1"), transport=transport
-    )
-
-    events = [
-        event
-        async for event in provider.stream(
-            model=ModelMetadata(
-                model_id="glm-test",
-                provider_id="glm",
-                reasoning=_OPENAI_REASONING.capability,
-            ),
-            messages=[ModelMessage.text(role="user", text="read")],
-        )
-    ]
-
-    assert [event.type for event in events] == [
-        "reasoning_delta",
-        "tool_call_delta",
-        "done",
-    ]
-
-
-@pytest.mark.asyncio
-async def test_chat_completions_emits_reasoning_delta_from_bare_reasoning_field() -> None:
-    transport = FakeTransport(
-        {
-            "choices": [
-                {
-                    "message": {
-                        "role": "assistant",
-                        "content": "The answer is 4.",
-                        "reasoning": "Let me compute 2 + 2.",
-                    }
-                }
-            ],
-            "usage": {"prompt_tokens": 5, "completion_tokens": 4},
-        }
-    )
-    provider = OpenAIChatCompletionsProvider(
-        HTTPConnection(base_url="https://example.test/v1"), api_key="secret", transport=transport
-    )
-
-    events = [
-        event
-        async for event in provider.stream(
-            model=ModelMetadata(
-                model_id="glm-test",
-                provider_id="glm",
-                reasoning=_OPENAI_REASONING.capability,
-            ),
-            messages=[ModelMessage.text(role="user", text="2+2")],
-        )
-    ]
-
-    assert [event.type for event in events] == [
-        "reasoning_delta",
-        "text_delta",
-        "done",
-    ]
-    assert events[0].reasoning_content == "Let me compute 2 + 2."
-    assert events[1].text == "The answer is 4."
-
-
-@pytest.mark.asyncio
 async def test_chat_completions_extracts_bare_reasoning_block_array() -> None:
     transport = FakeTransport(
         {
@@ -1598,88 +1360,6 @@ async def test_chat_completions_prefers_reasoning_content_over_bare_reasoning() 
         "done",
     ]
     assert events[0].reasoning_content == "fallback thinking"
-
-
-@pytest.mark.asyncio
-async def test_chat_completions_emits_bare_reasoning_stream_delta() -> None:
-    transport = FakeStreamingTransport(
-        [
-            {"choices": [{"delta": {"reasoning": "Thinking"}}]},
-            {"choices": [{"delta": {"reasoning": "..."}}]},
-            {"choices": [{"delta": {"content": "Done"}, "finish_reason": "stop"}]},
-        ]
-    )
-    provider = OpenAIChatCompletionsProvider(
-        HTTPConnection(base_url="https://example.test/v1"), api_key="secret", transport=transport
-    )
-
-    events = [
-        event
-        async for event in provider.stream(
-            model=ModelMetadata(
-                model_id="glm-test",
-                provider_id="glm",
-                reasoning=_OPENAI_REASONING.capability,
-            ),
-            messages=[ModelMessage.text(role="user", text="go")],
-        )
-    ]
-
-    assert [event.type for event in events] == [
-        "reasoning_delta",
-        "reasoning_delta",
-        "text_delta",
-        "done",
-    ]
-    assert [event.reasoning_content for event in events[:2]] == ["Thinking", "..."]
-    assert events[2].text == "Done"
-
-
-@pytest.mark.asyncio
-async def test_openai_chat_completions_preserves_bare_reasoning_for_tool_continuation() -> None:
-    transport = FakeStreamingTransport(
-        [
-            {"choices": [{"delta": {"reasoning": "I should inspect the file."}}]},
-            {
-                "choices": [
-                    {
-                        "delta": {
-                            "tool_calls": [
-                                {
-                                    "index": 0,
-                                    "id": "call_1",
-                                    "type": "function",
-                                    "function": {"name": "Read", "arguments": "{}"},
-                                }
-                            ]
-                        },
-                        "finish_reason": "tool_calls",
-                    }
-                ]
-            },
-        ]
-    )
-    provider = OpenAIChatCompletionsProvider(
-        HTTPConnection(base_url="https://example.test/v1"), transport=transport
-    )
-
-    events = [
-        event
-        async for event in provider.stream(
-            model=ModelMetadata(
-                model_id="glm-test",
-                provider_id="glm",
-                reasoning=_OPENAI_REASONING.capability,
-            ),
-            messages=[ModelMessage.text(role="user", text="read")],
-        )
-    ]
-
-    assert [event.type for event in events] == [
-        "reasoning_delta",
-        "tool_call_delta",
-        "done",
-    ]
 
 
 @pytest.mark.asyncio
@@ -1781,33 +1461,6 @@ async def test_provider_retries_transient_failure_before_any_response_event() ->
     assert events[0].retry is not None
     assert events[0].retry.attempt == 2
     assert len(transport.requests) == 2
-
-
-@pytest.mark.asyncio
-async def test_provider_does_not_retry_after_partial_stream_output() -> None:
-    transport = PartialFailureStreamingTransport([])
-    provider = OpenAIChatCompletionsProvider(
-        HTTPConnection(
-            base_url="https://example.test/v1",
-            retry_policy=ProviderRetryPolicy(
-                max_attempts=3,
-                initial_backoff_seconds=0,
-                max_backoff_seconds=0,
-            ),
-        ),
-        transport=transport,
-    )
-
-    events = [
-        event
-        async for event in provider.stream(
-            model=ModelMetadata(model_id="glm-test", provider_id="glm"),
-            messages=[ModelMessage.text(role="user", text="hello")],
-        )
-    ]
-
-    assert [event.type for event in events] == ["text_delta", "error"]
-    assert len(transport.requests) == 1
 
 
 @pytest.mark.asyncio

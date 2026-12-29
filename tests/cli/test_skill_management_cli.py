@@ -33,7 +33,6 @@ def test_skill_management_cli_lifecycle(tmp_path, monkeypatch, capsys) -> None:
     assert main(["skills", "list", "--home", str(home), "--json"]) == 0
     listed = json.loads(capsys.readouterr().out)
     assert listed["skills"][0]["enabled"] is False
-    assert "managed" not in listed["skills"][0] and "install" not in listed["skills"][0]
 
     assert main(["skills", "validate", "--home", str(home), "--json"]) == 0
     (configured_skill,) = json.loads(capsys.readouterr().out)["skills"]

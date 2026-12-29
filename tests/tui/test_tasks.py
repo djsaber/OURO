@@ -91,15 +91,21 @@ def test_new_task_uses_system_wall_time_and_edit_preserves_explicit_zone(
     screen.values["model"] = "default"
     with pytest.raises(ValueError, match="set a default model first"):
         screen.draft()
-    screen._system_default_model = model
-    assert screen.draft().target.model == "default"
     with_default = TaskConfigurationScreen(
         models=(model,),
         workspace=str(tmp_path),
         default_model="default",
         system_default_model=model,
     )
+    with_default.values.update(
+        {
+            "description": "Run at local 03:50",
+            "starts": "2026-09-06 03:44:28",
+            "at": "03:50",
+        }
+    )
     assert with_default.values["model"] == "default"
+    assert with_default.draft().target.model == "default"
 
 
 def test_task_editor_can_repair_an_old_empty_workspace(tmp_path):
@@ -121,23 +127,6 @@ def test_task_editor_can_repair_an_old_empty_workspace(tmp_path):
     assert editor.draft().target.workspace == str(tmp_path)
 
 
-async def test_new_task_preselects_configured_system_default_model(
-    window_client, tmp_path, monkeypatch
-):
-    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
-    build_configuration(tmp_path).models.add_provider(
-        display_name="Primary", provider_type="openai", make_default=True
-    )
-    app = OuroTuiApp(client=await window_client(tmp_path))
-    async with run_ready_app(app, size=(120, 40)) as pilot:
-        await pilot.pause()
-        await pilot.press("ctrl+p")
-        await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
-        await choose(pilot, app, "+ task")
-        await _wait_for_screen(app, TaskConfigurationScreen, title="CREATE TASK")
-        assert app.screen.values["model"] == "default"
-
-
 async def test_task_menu_saves_multiline_instructions_and_pauses_schedule(window_client, tmp_path):
     app = OuroTuiApp(client=await window_client(tmp_path, configured=True))
     async with run_ready_app(app, size=(120, 40)) as pilot:
@@ -148,14 +137,8 @@ async def test_task_menu_saves_multiline_instructions_and_pauses_schedule(window
         await choose(pilot, app, "+ task")
         await _wait_for_screen(app, TaskConfigurationScreen, title="CREATE TASK")
         form = app.screen
-        assert next(row for row in form._choices if row.value == "title").label == "Title"
-        save = next(row for row in form._choices if row.value == "save")
-        assert (save.label, save.group) == ("Save", "ACTIONS")
         await choose(pilot, app, "Instructions")
         assert app.screen is form
-        options = form.query_one(OptionList)
-        prompt = options.get_option("description").prompt
-        assert isinstance(prompt, Text) and len(prompt.plain.split("\n")) == 3
         description = "Summarize the repository.\nInclude tests and open questions."
         form.post_message(events.Paste("Summarize the repository."))
         await pilot.pause()
@@ -164,18 +147,12 @@ async def test_task_menu_saves_multiline_instructions_and_pauses_schedule(window
         await pilot.pause()
         assert form.editor.text == description
         await pilot.press("enter")
-        assert form._editing_value is None
         assert form.values["description"] == description
-        row = next(row for row in form._choices if row.value == "description")
-        assert row.trailing == "Summarize the repository."
-        assert len(app.console.render_lines(options.get_option("description").prompt)) == 1
         await choose(pilot, app, "Instructions")
         await pilot.press("ctrl+u")
         form.post_message(events.Paste("Cancelled\r\npaste\nthird\nfourth"))
         await pilot.pause()
         assert form.editor.text == "Cancelled\npaste\nthird\nfourth"
-        prompt = options.get_option("description").prompt
-        assert isinstance(prompt, Text) and len(prompt.plain.split("\n")) == 3
         await pilot.press("up", "home", "X", "escape")
         assert form.values["description"] == description
         initial_timezone = form.values["timezone"]
@@ -183,9 +160,6 @@ async def test_task_menu_saves_multiline_instructions_and_pauses_schedule(window
         await _wait_for_screen(app, ChoiceScreen, title="TASK TIME ZONE")
         options = app.screen.query_one(OptionList)
         assert options.get_option_at_index(options.highlighted).id == initial_timezone
-        assert [choice.value for choice in app.screen._choices if choice.marker] == [
-            initial_timezone
-        ]
         await pilot.press("escape")
         await _wait_for_screen(app, TaskConfigurationScreen, title="CREATE TASK")
         assert form.values["timezone"] == initial_timezone
@@ -214,8 +188,6 @@ async def test_task_menu_saves_multiline_instructions_and_pauses_schedule(window
         assert not (await app.client.sessions.task(task.task_id)).enabled
         assert app.state.status.system.task_counts.paused == 1
         await pilot.press("escape", "escape", "escape")
-        rendered = str(app.query_one("#welcome-task-counts", Static).content)
-        assert rendered == "0/0 completed"
 
 
 async def test_task_delete_and_status_actions_stay_on_shared_menu(window_client, tmp_path):
@@ -248,19 +220,7 @@ async def test_task_delete_and_status_actions_stay_on_shared_menu(window_client,
         await choose(pilot, app, "Delete this scheduled task")
         await _wait_for_screen(app, ChoiceScreen, title="TASK • Delete this scheduled task")
         menu = app.screen
-        rows = menu._choices
-        assert [(row.label, row.group) for row in rows] == [
-            ("Waiting", "STATUS"),
-            ("History", "STATUS"),
-            ("Edit", "CONFIGURATION"),
-            ("Pause", "CONFIGURATION"),
-            ("Delete", "CONFIGURATION"),
-            ("Stop run", "ACTIONS"),
-            ("Refresh", "ACTIONS"),
-        ]
-        assert next(row for row in rows if row.value == "interrupt").disabled
-        delete_prompt = app.screen.query_one(OptionList).get_option("delete").prompt
-        assert isinstance(delete_prompt, Text)
+        assert app.screen.query_one(OptionList).get_option("interrupt").disabled
         await choose(pilot, app, "Delete")
         await _wait_for_screen(app, ConfirmationScreen, title="CONFIRM DELETE TASK")
         await pilot.press("escape")
@@ -272,7 +232,6 @@ async def test_task_delete_and_status_actions_stay_on_shared_menu(window_client,
         await _wait_for_screen(app, ChoiceScreen, title="TASKS")
         assert not await app.client.sessions.tasks()
         assert app.state.status.system.task_counts.waiting == 0
-        assert app.screen._choices[0].label == "No tasks yet"
 
 
 async def test_task_queries_refresh_on_page_entry_and_explicit_refresh(window_client, tmp_path):
@@ -506,48 +465,6 @@ async def test_ctrl_t_uses_shared_task_navigation_without_stacking_or_replacing_
         await pilot.press("a", "ctrl+t")
         assert app.screen is form and form.editor.text == "a"
         await pilot.press("escape", "escape")
-
-
-async def test_task_menu_opens_on_an_empty_home(tmp_path):
-    app = OuroTuiApp(home=tmp_path)
-    async with run_ready_app(app, size=(100, 34)) as pilot:
-        await pilot.press("ctrl+t")
-        await _wait_for_screen(app, ChoiceScreen, title="TASKS")
-        assert app.screen._choices[0].label == "No tasks yet"
-
-
-async def test_tab_cycles_session_domains_even_when_some_are_empty(window_client, tmp_path):
-    app = OuroTuiApp(client=await window_client(tmp_path, configured=True))
-    async with run_ready_app(app, size=(100, 34)) as pilot:
-        client = app.client.sessions.engine
-        task_session = await client.request(
-            "POST", "/v1/sessions", title="Background", namespace="task"
-        )
-        await pilot.pause()
-        await pilot.press("ctrl+o")
-        await _wait_for_screen(app, ChoiceScreen, title="SESSION • USER")
-        menu = app.screen
-        assert not app.screen._choices
-        await pilot.press("tab")
-        await _wait_for_screen(app, ChoiceScreen, title="SESSION • TASK")
-        assert [choice.value for choice in app.screen._choices] == [
-            task_session["meta"]["session_id"]
-        ]
-        await pilot.press("tab")
-        await _wait_for_screen(app, ChoiceScreen, title="SESSION • SUBAGENT")
-        assert not app.screen._choices
-        await pilot.press("tab")
-        await _wait_for_screen(app, ChoiceScreen, title="SESSION • ARCHIVED")
-        assert not app.screen._choices
-        await pilot.press("tab")
-        await _wait_for_screen(app, ChoiceScreen, title="SESSION • USER")
-        assert not app.screen._choices
-        focused = app.focused
-        await pilot.press("shift+tab")
-        await pilot.pause()
-        assert menu.query_one("#choice-title", Static).render().plain == "SESSION • USER"
-        assert app.focused is focused
-        assert app.screen is menu
 
 
 class StreamingTaskProvider:

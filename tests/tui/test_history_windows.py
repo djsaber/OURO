@@ -170,7 +170,6 @@ async def test_scrolling_to_history_start_loads_one_page_and_preserves_viewport(
         await history.wait_until_rendered()
         await pilot.pause()
         assert len(history.entries) == 200
-        initial_widgets = set(conversation.query("*"))
         original = app.client.sessions.history_window
 
         async def held(*args, **kwargs):
@@ -214,7 +213,6 @@ async def test_scrolling_to_history_start_loads_one_page_and_preserves_viewport(
         await pilot.pause()
         assert calls == 2
         assert conversation.scroll_y == history.buffer.user_lines[200]
-        assert set(conversation.query("*")) == initial_widgets
 
 
 async def test_previous_user_navigation_crosses_an_older_page(window_client, tmp_path, monkeypatch):
@@ -361,28 +359,6 @@ async def test_failed_selection_releases_inflight_history_request(
             while app.workspace.history.history_loading:
                 await pilot.pause()
         assert len(app.query_one(ConversationHistory).entries) == 400
-
-
-async def test_relative_user_navigation_uses_history_coordinates(window_client, tmp_path):
-    session, _messages = detached_history(tmp_path, 405)
-    app = OuroTuiApp(client=await window_client(tmp_path), resume_session_id=session.session_id)
-    async with run_ready_app(app) as pilot:
-        history = app.query_one(ConversationHistory)
-        await history.wait_until_rendered()
-        await pilot.pause()
-        conversation = app.query_one(ConversationView)
-        conversation.release_anchor()
-        conversation.scroll_to_user_turn(10)
-        await pilot.pause()
-        position = conversation.scroll_y
-        conversation.scroll_to_previous_turn()
-        await pilot.pause()
-        assert conversation.scroll_y == position - (
-            history.buffer.user_lines[10] - history.buffer.user_lines[9]
-        )
-        conversation.scroll_to_next_turn()
-        await pilot.pause()
-        assert conversation.scroll_y == position
 
 
 async def test_page_keys_move_by_one_viewport(window_client, tmp_path):

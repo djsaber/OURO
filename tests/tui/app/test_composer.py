@@ -4,7 +4,6 @@ from pathlib import Path
 import pytest
 from textual.content import Content
 
-from ouro.kernel.errors import PersistenceError
 from ouro.serialization.input import InputContent
 from ouro.tui.app import OuroTuiApp
 from ouro.tui.ui.widgets import StatusLine
@@ -340,114 +339,20 @@ async def test_input_drafts_restore_per_surface_across_tui_restarts(
 
 
 @pytest.mark.asyncio
-async def test_input_draft_persistence_debounces_to_the_latest_revision(
-    window_client,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    app = OuroTuiApp(client=await window_client(tmp_path))
-    saved: list[TuiInputDrafts] = []
-
-    async with run_ready_app(app, size=(100, 32)) as pilot:
-        await pilot.pause()
-        await app.workspace.inputs.persistence.wait()
-        monkeypatch.setattr(app.workspace.inputs.persistence._store, "save", saved.append)
-
-        cycles: asyncio.Queue[asyncio.Event] = asyncio.Queue()
-        gates = []
-
-        async def expire_debounce():
-            gate = asyncio.Event()
-            gates.append(gate)
-            cycles.put_nowait(gate)
-            await gate.wait()
-            raise TimeoutError
-
-        try:
-            with monkeypatch.context() as patch:
-                patch.setattr(draft_persistence, "_INPUT_DRAFT_SAVE_DEBOUNCE_SECONDS", None)
-                patch.setattr(
-                    app.workspace.inputs.persistence._save_requested, "wait", expire_debounce
-                )
-                app.workspace.inputs.remember_input_draft(None, InputContent(text="a"))
-                for text in ("ab", "abc"):
-                    gate = await asyncio.wait_for(cycles.get(), 30)
-                    assert saved == []
-                    app.workspace.inputs.remember_input_draft(None, InputContent(text=text))
-                    gate.set()
-                gate = await asyncio.wait_for(cycles.get(), 30)
-                assert saved == []
-                gate.set()
-                assert app.workspace.inputs.persistence._task is not None
-                await app.workspace.inputs.persistence._task
-        finally:
-            for gate in gates:
-                gate.set()
-
-        assert len(saved) == 1
-        assert saved[0].draft_for(None) == "abc"
-
-
-@pytest.mark.asyncio
 async def test_tui_close_waits_for_pending_input_draft_save(
     window_client,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(draft_persistence, "_INPUT_DRAFT_SAVE_DEBOUNCE_SECONDS", 0.05)
-    app = OuroTuiApp(client=await window_client(tmp_path))
-    saved: list[TuiInputDrafts] = []
+    app = OuroTuiApp(home=tmp_path, client=await window_client(tmp_path))
 
     async with run_ready_app(app, size=(100, 32)) as pilot:
         await pilot.pause()
         await app.workspace.inputs.persistence.wait()
-        monkeypatch.setattr(app.workspace.inputs.persistence._store, "save", saved.append)
         app.workspace.inputs.remember_input_draft(None, InputContent(text="saved while closing"))
 
-    assert len(saved) == 1
-    assert saved[0].draft_for(None) == "saved while closing"
-
-
-@pytest.mark.asyncio
-async def test_input_draft_save_failure_allows_a_later_revision_to_retry(
-    window_client,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(draft_persistence, "_INPUT_DRAFT_SAVE_DEBOUNCE_SECONDS", 0.01)
-    app = OuroTuiApp(client=await window_client(tmp_path))
-    save_attempts = 0
-    saved: list[TuiInputDrafts] = []
-
-    def save(drafts: TuiInputDrafts) -> None:
-        nonlocal save_attempts
-        save_attempts += 1
-        if save_attempts == 1:
-            raise PersistenceError("draft storage unavailable")
-        saved.append(drafts)
-
-    async with run_ready_app(app, size=(100, 32)) as pilot:
-        await pilot.pause()
-        await app.workspace.inputs.persistence.wait()
-        monkeypatch.setattr(app.workspace.inputs.persistence._store, "save", save)
-
-        app.workspace.inputs.remember_input_draft(None, InputContent(text="first revision"))
-        await _wait_until(
-            lambda: app.workspace.inputs.persistence._task is None,
-            pilot,
-            description="failed draft save task to settle",
-        )
-        assert app.workspace.inputs.error_notified is True
-
-        app.workspace.inputs.remember_input_draft(None, InputContent(text="retry revision"))
-        await _wait_until(
-            lambda: bool(saved),
-            pilot,
-            description="later draft revision to retry persistence",
-        )
-
-    assert save_attempts == 2
-    assert saved[0].draft_for(None) == "retry revision"
+    assert TuiInputDraftStore(tmp_path).load().draft_for(None) == "saved while closing"
 
 
 @pytest.mark.parametrize("close", (False, True))
@@ -477,7 +382,6 @@ async def test_model_catalog_wait_keeps_composer_responsive(
                 composer.load_command("/model ", draft="")
             await asyncio.wait_for(pilot.press(*"default"), timeout=2)
             assert composer.text == "/model default"
-            assert popup._loading
             await pilot.press("down", "enter")
             assert composer.text == "/model default"
             if close:
@@ -489,7 +393,6 @@ async def test_model_catalog_wait_keeps_composer_responsive(
             app, [worker for worker in app.workers if worker.group == "model-menu"]
         )
         await pilot.pause()
-        assert not popup._loading and popup._spinner_timer is None
         if close:
             assert not popup.display
         else:

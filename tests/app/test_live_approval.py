@@ -118,36 +118,6 @@ async def test_question_uses_presence_when_returned(tmp_path, gate, case):
             assert _receipts(engine, sid)[0]["result"]["content"] == "answered"
 
 
-async def test_ask_user_fixed_reply_uses_live_presence(tmp_path, gate, monkeypatch):
-    question = {
-        "id": "q",
-        "header": "Q",
-        "question": "Pick one?",
-        "options": [{"label": key, "description": key} for key in ("A", "B")],
-    }
-    provider = Script(
-        [call("AskUser", {"questions": [question]}), StreamChunk("done")], reply("done")
-    )
-    async with build_engine(tmp_path, providers={"default": lambda _: provider}) as engine:
-        executor = engine.runs.pipeline.tools
-        enter = executor._enter
-
-        async def delayed(*args, **kwargs):
-            gate.calls += 1
-            gate.entered.set()
-            await gate.release.wait()
-            return await enter(*args, **kwargs)
-
-        monkeypatch.setattr(executor, "_enter", delayed)
-        sid = await session(engine, "Ask.", approval_mode="review", unattended=False)
-        task = await _pending_run(engine, gate)
-        engine.sessions.update_meta(sid, {"unattended": True})
-        gate.release.set()
-        run = await asyncio.wait_for(task, timeout=5)
-        assert run.status == "completed" and gate.calls == 1
-        assert "unattended" in _receipts(engine, sid)[0]["result"]["content"].lower()
-
-
 _REVIEW_PLUGIN = """import _approval_gate as gate
 from ouro.sdk.plugins import EngineExtensions, PluginRegistration, ReviewDecision
 
@@ -181,6 +151,7 @@ def register(ctx):
         ("ask", "review", True, "approval_unattended_declined"),
         ("ask", "ask", True, "approval_unattended_declined"),
         ("allow", "ask", True, "approval_unattended_declined"),
+        ("allow", "workspace", False, "workspace_changed"),
         ("ask", "workspace", False, "workspace_changed"),
         ("timeout", "full_auto", False, "write"),
         ("error", "deny", True, "permission_denied"),

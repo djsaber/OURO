@@ -151,8 +151,7 @@ async def test_invalid_json_and_numbers_disable_save_until_corrected():
         assert "Count must be an integer" in form.rows()[-1].trailing
         await pilot.press("down", "enter", "ctrl+u", "2", "enter")
         await wait_for_menu_action(pilot, form)
-        assert items.get_option("save") is save
-        assert not save.disabled
+        assert not items.get_option("save").disabled
 
 
 async def test_masked_edits_are_local_and_escape_cancels_before_dismissal():
@@ -167,7 +166,6 @@ async def test_masked_edits_are_local_and_escape_cancels_before_dismissal():
     async with app.run_test() as pilot:
         await app.push_screen(form, callback=result.append)
         items = form.query_one(OptionList)
-        other = items.get_option("other")
         console = Console(width=80)
         for keys in ((), ("enter", "ctrl+u", *"secret"), ("escape",)):
             if keys:
@@ -176,7 +174,6 @@ async def test_masked_edits_are_local_and_escape_cancels_before_dismissal():
                 segment.text for segment in console.render(items.get_option("secret").prompt)
             )
             assert "private" not in rendered and "secret" not in rendered
-            assert items.get_option("other") is other
         assert app.screen is form and form.values == values
         await pilot.press("down", "enter", "x", "enter", "escape")
         await pilot.pause()
