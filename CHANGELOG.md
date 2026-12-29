@@ -2,6 +2,14 @@
 
 Releases appear newest first. Commands, storage formats, and compatibility notes apply to the version shown.
 
+## 0.5.2 — 2026-12-29
+
+- Choose how OURO handles tool requests in each conversation. It can ask you, consult a reviewer, or proceed automatically. You can still allow, block, or require confirmation for individual tools and groups.
+- Turn on unattended operation without changing your approval rules. OURO declines new requests that need your confirmation and leaves pending requests for you to answer later.
+- File approvals now apply only to the file you reviewed. If the destination changes while OURO waits, the original approval no longer applies.
+- Scheduled tasks start a new conversation when you change their working folder, keeping each project's history separate.
+- **Before upgrading**, keep your existing OURO home and use a new folder for 0.5.2. Earlier conversations and session exports cannot be opened in this version. Use the previous version to access them.
+
 ## 0.5.1 — 2026-12-21
 
 - Added GPT-6.3 Astra to the OpenAI and Codex model presets.
