@@ -210,11 +210,7 @@ class OuroEngine:
             _, policy = self.agents.config.profiles()
             return {
                 "tools": [
-                    asdict(tool)
-                    | {
-                        "execution_effect": tool.execution_effect,
-                        "approval_exempt": tool.approval_exempt,
-                    }
+                    asdict(tool) | {"approval_exempt": tool.approval_exempt}
                     for tool in capabilities.tools.values()
                 ],
                 "compaction_strategies": [
@@ -223,7 +219,9 @@ class OuroEngine:
                 ],
                 "approval_reviewers": list(capabilities.approval_reviewers),
                 "spawn_policy": policy,
-                "builtin_packages": [p["name"] for p in self.plugins.installed() if p["builtin"]],
+                "tool_policies": [
+                    asdict(item) for item in self.settings.tool_policies(capabilities.tools)
+                ],
             }
 
     def run_result(self, sid: str, rid: str) -> dict[str, Any]:
@@ -267,6 +265,8 @@ class OuroEngine:
         payload: dict[str, Any] = dict(event.payload)
         if view == "agents" and event.kind == "snapshot":
             payload = self.agents.tree_snapshot(sid)
+        elif event.kind == "metadata":
+            payload["session"] = self.sessions.get(sid)
         elif event.kind == "snapshot":
             sessions = self.sessions
             session = sessions.get(sid)
@@ -317,7 +317,13 @@ class OuroEngine:
                     "removed",
                 }:
                     continue
-                refresh = view == "conversation" and event.kind in {"state", "input", "modes"}
+                refresh = view == "conversation" and event.kind in {
+                    "state",
+                    "input",
+                    "modes",
+                    "settings",
+                    "resources",
+                }
                 if refresh or (view == "agents" and event.kind in {"state", "agents"}):
                     event = sub.current_snapshot()
                 try:

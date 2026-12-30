@@ -228,6 +228,23 @@ class SessionFlow:
             async for batch in subscription:
                 if self.win.state.closing or session.observation is not subscription:
                     return
+                if (metadata := batch.metadata) is not None:
+                    async with session.surface_lock:
+                        if self.win.state.closing or session.observation is not subscription:
+                            return
+                        if (
+                            session.projection
+                            and session.projection.history_epoch == batch.history_epoch
+                        ):
+                            session.projection.apply_metadata(metadata)
+                            if not session.read_only:
+                                self.win.client.selection.archived = metadata.archived
+                                session.title = metadata.title
+                                self.win.set_title(metadata.title)
+                                self.win.apply_approval_status(
+                                    metadata.approval_mode, unattended=metadata.unattended
+                                )
+                    continue
                 if (snapshot := batch.snapshot) is not None:
                     revision = session.revision
                     if session.projection and session.projection.is_queue_update(snapshot):
@@ -384,6 +401,8 @@ class SessionFlow:
                     self.win.client.activate_observation(selection)
                     if warning:
                         self.win.app.notify(warning, severity="warning", markup=False)
+                if self.win.client.selection.session_id == session.session_id:
+                    self.win.client.selection.archived = session.archived
                 session_state.side_sessions = sides
                 await self.replace_agent_tree(
                     tree_root, prepared=prepared_tree, main_status=main_status
@@ -590,16 +609,6 @@ class SessionFlow:
             conversation = self.win.app.query_one(ConversationView)
             previous_activity = projection.activity.activity
             for event in batch.events:
-                if event.kind == "session_title":
-                    if (
-                        session_state.agent is None
-                        and event.payload["title"] != session_state.title
-                    ):
-                        session_state.title = event.payload["title"]
-                        self.win.app.query_one(BrandHeader).set_context(
-                            session_title=session_state.title
-                        )
-                    continue
                 if not projection.apply(event):
                     continue
                 if event.kind == "text_delta":

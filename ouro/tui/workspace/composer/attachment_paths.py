@@ -8,6 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
+from ouro.kernel.session import INPUT_REFERENCE_LIMIT
 from ouro.kernel.values import new_id
 
 PASTED_TEXT_ATTACHMENT_THRESHOLD = 4000
@@ -55,7 +56,7 @@ def pasted_files(value: str) -> tuple[Path, ...]:
     else:
         tokens = value.split()
     groups = [[value]]
-    if 1 < len(tokens) <= 16:
+    if 1 < len(tokens) <= INPUT_REFERENCE_LIMIT:
         groups.append(tokens)
     for group in groups:
         paths: list[Path] = []

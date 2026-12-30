@@ -46,6 +46,8 @@ def _dependencies(source: list[str], target: str, graph: dict[str, set[str]]) ->
             return f"{root} imports external package {target}"
         return None
     dest = parts[1] if len(parts) > 1 else ""
+    if root == "cli" and dest == "tui":
+        return f"cli imports {target}"
     if root == "sdk" and dest != "sdk":
         return f"sdk imports {target}"
     if root == "kernel" and dest != "kernel":

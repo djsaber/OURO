@@ -11,7 +11,7 @@ from textual.worker import Worker
 
 from ouro.kernel.cancellation import run_blocking
 from ouro.kernel.errors import ConfigError, OuroError
-from ouro.kernel.session import SessionInputMode
+from ouro.kernel.session import INPUT_REFERENCE_LIMIT, SessionInputMode
 from ouro.kernel.values import new_id
 from ouro.serialization.input import InputContent
 from ouro.tui.runtime.client import HostClient, NoInputModels
@@ -622,9 +622,10 @@ class InputFlow:
                 paths = paste
             if revision != self.win.client.selection.revision:
                 return
-            if len(original.attachments) + len(paths) > 16:
+            if len(original.attachments) + len(paths) > INPUT_REFERENCE_LIMIT:
                 self.win.app.notify(
-                    "A message can contain at most 16 attachments", severity="warning"
+                    f"A message can contain at most {INPUT_REFERENCE_LIMIT} attachments",
+                    severity="warning",
                 )
                 return
             identity = original_session or self.drafts.welcome_resource_id or new_id("ses")

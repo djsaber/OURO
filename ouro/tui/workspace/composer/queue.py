@@ -63,20 +63,11 @@ class QueuedInputPanel(VerticalScroll):
                         row, badge, self.scrollable_content_region.width, theme.accent
                     )
                 content.append_text(row)
-                elements = sorted(
-                    (
-                        *item.payload.get("attachments", ()),
-                        *item.payload.get("skills", ()),
-                        *item.payload.get("sessions", ()),
-                    ),
-                    key=lambda element: (element.get("text_offset", 0), element.get("order", 0)),
-                )
+                elements = item.draft().elements
                 if elements:
                     content.append("\n")
                     content.append(
-                        reference_labels(
-                            element.get("title") or element["name"] for element in elements
-                        ),
+                        reference_labels(element.name for element in elements),
                         theme.accent,
                     )
                 if index < len(inputs):

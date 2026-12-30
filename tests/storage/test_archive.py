@@ -26,7 +26,9 @@ from ouro.kernel.tool import ToolCallRecord, ToolOutcomeRecord
 from ouro.kernel.usage import UsageEntry
 
 
-@pytest.mark.parametrize("field", ["session_receipt_for", "attachment_receipt_for"])
+@pytest.mark.parametrize(
+    "field", ["input_receipt_for", "session_receipt_for", "attachment_receipt_for"]
+)
 def test_archived_receipt_keeps_authored_input_independent_of_generated_body(store, sid, field):
     item = QueuedInput({"text": "original" * 100})
     store.ledger.enqueue_input(sid, item)
@@ -412,3 +414,28 @@ def test_failed_archive_replacement_restores_edited_file_and_metadata(tmp_path, 
             assert store.import_sessions(bundle, (), replace=True).counts == (1, 0, 1)
             assert path.read_bytes() == b"first"
             assert store.query.get_session(sid).ui.title == "original"
+
+
+@pytest.mark.parametrize("field", ["attachment_receipt_for", "session_receipt_for"])
+def test_old_receipt_forks_with_remapped_identity_and_truncates_with_input(store, sid, field):
+    from ouro.kernel.session import SessionFork
+
+    item = QueuedInput({"text": "original"})
+    store.ledger.enqueue_input(sid, item)
+    notice = MessageRecord("harness", "preview", meta={field: item.input_id})
+    body = input_message(item)
+    run = store.ledger.start_run(
+        sid, RunRecord(sid, 0), consumed_input_ids=(item.input_id,), messages=(notice, body)
+    )
+    store.ledger.finish_run(sid, run.transition("completed"))
+    branch = store.ledger.create_session(
+        SessionMeta(), SessionUiMeta(), fork=SessionFork(sid, None)
+    ).meta.session_id
+    copied, owner = store.query.list_messages(branch).messages
+    assert copied.meta["input_receipt_for"] == owner.input_id != item.input_id
+    assert field not in copied.meta
+    for target, head in ((sid, body), (branch, owner)):
+        store.ledger.truncate_history(
+            target, before_message_id=head.message_id, expected_last_id=head.message_id
+        )
+        assert not store.query.list_messages(target).messages

@@ -156,8 +156,12 @@ async def test_directory_navigation_keeps_visible_listing_until_read_completes(
                     await pilot.press("enter")
                 else:
                     app.window.start(
-                        partial(app.workspace.completion.load_attachment_directory, destination),
-                        group="attachment-directory",
+                        partial(
+                            app.workspace.completion.load_options,
+                            app.window.reference_picker,
+                            destination,
+                        ),
+                        group="reference-options",
                         exclusive=True,
                     )
                 await wait_for_events(
@@ -174,9 +178,9 @@ async def test_directory_navigation_keeps_visible_listing_until_read_completes(
                     assert previous_label in command_popup_text(popup).plain
             finally:
                 release.set()
-                await wait_for_worker_group(app, pilot, group="attachment-directory")
+                await wait_for_worker_group(app, pilot, group="reference-options")
             await app.screen.wait_for_refresh()
-            picker = app.window.attachment_picker
+            picker = app.window.reference_picker
             assert picker.directory == destination
             assert composer.text == ("@file file-3", "@file nested-3", "@file ")[index]
             assert popup.region.bottom <= composer.region.y
@@ -200,8 +204,8 @@ async def test_unreadable_directory_retains_listing_filter_and_selection(
     async with run_ready_app(app) as pilot:
         app.state.status.workspace = str(tmp_path)
         await pilot.press("@", *"file", "enter")
-        await wait_for_workers(app, [w for w in app.workers if w.group == "attachment-directory"])
-        picker = app.window.attachment_picker
+        await wait_for_workers(app, [w for w in app.workers if w.group == "reference-options"])
+        picker = app.window.reference_picker
         picker.toggle(str(path))
         composer = app.query_one(Composer)
         composer.set_attachment_query("child")
@@ -215,7 +219,7 @@ async def test_unreadable_directory_retains_listing_filter_and_selection(
 
         monkeypatch.setattr(picker, "read_directory", unreadable)
         monkeypatch.setattr(app, "notify", lambda message, **_kwargs: errors.append(message))
-        await app.workspace.completion.load_attachment_directory(child)
+        await app.workspace.completion.load_options(picker, child)
         await pilot.pause()
         assert errors == ["Directory access denied"]
         assert command_popup_text(popup) == visible and composer.text == "@file child"
@@ -237,7 +241,7 @@ async def test_picker_retains_multiselection_across_directories_and_confirms_dir
         screen = app.screen
         composer = app.query_one(Composer)
         await pilot.press("@", *"file", "enter")
-        await wait_for_workers(app, [w for w in app.workers if w.group == "attachment-directory"])
+        await wait_for_workers(app, [w for w in app.workers if w.group == "reference-options"])
         await pilot.pause()
         popup = app.query_one(CommandPopup)
         assert app.screen is screen and app.focused is composer
@@ -246,14 +250,14 @@ async def test_picker_retains_multiselection_across_directories_and_confirms_dir
         composer.set_attachment_query("one.txt")
         await pilot.pause()
         await pilot.press("space")
-        picker = app.window.attachment_picker
+        picker = app.window.reference_picker
         assert picker.selected == [one]
         composer.set_attachment_query("child")
         await pilot.pause()
         await pilot.press("space")
         assert picker.selected == [one]
         await pilot.press("enter")
-        await wait_for_workers(app, [w for w in app.workers if w.group == "attachment-directory"])
+        await wait_for_workers(app, [w for w in app.workers if w.group == "reference-options"])
         assert picker.directory == child
         composer.set_attachment_query("two.txt")
         await pilot.pause()
@@ -262,7 +266,7 @@ async def test_picker_retains_multiselection_across_directories_and_confirms_dir
         composer.set_attachment_query("")
         await pilot.pause()
         await pilot.press("up", "enter")
-        await wait_for_workers(app, [w for w in app.workers if w.group == "attachment-directory"])
+        await wait_for_workers(app, [w for w in app.workers if w.group == "reference-options"])
         assert picker.directory == tmp_path and picker.selected == [one, two]
         composer.set_attachment_query("one.txt")
         await pilot.pause()
@@ -372,9 +376,7 @@ async def test_composer_at_and_plain_paste_do_not_confuse_attachment_identity(
             composer.load_input(content)
             composer.move_cursor((0, position))
             await pilot.press("@", *"file", "enter")
-            await wait_for_workers(
-                app, [w for w in app.workers if w.group == "attachment-directory"]
-            )
+            await wait_for_workers(app, [w for w in app.workers if w.group == "reference-options"])
             await pilot.press(*"missing text")
             await pilot.pause()
             assert app.query_one(CommandPopup).display
@@ -390,7 +392,7 @@ async def test_composer_at_and_plain_paste_do_not_confuse_attachment_identity(
                 for item in content.attachments
             )
             assert composer.input_content.is_empty
-            assert not composer.attachment_menu_open and app.window.attachment_picker is None
+            assert not composer.attachment_menu_open and app.window.reference_picker is None
 
 
 async def test_transient_commands_preserve_attachment_spans():

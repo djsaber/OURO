@@ -52,6 +52,13 @@ them exactly; unsupported requests fail before an HTTP request is sent.""",
         help="Attach an imported Session resource to this input (repeatable)",
     )
     run_parser.add_argument(
+        "--skill",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="Activate a skill by name (repeatable)",
+    )
+    run_parser.add_argument(
         "--session-ref",
         action="append",
         default=[],
@@ -93,7 +100,7 @@ them exactly; unsupported requests fail before an HTTP request is sent.""",
         "prompt",
         nargs="*",
         metavar="PROMPT",
-        help="Prompt text, optional with a resource or session reference",
+        help="Prompt text, optional with a resource, skill or session reference",
     )
 
 
@@ -114,6 +121,7 @@ async def run_prompt(
     approval_mode: ApprovalMode | None = None,
     unattended: bool | None = None,
     resource_refs: list[str] | None = None,
+    skills: list[str] | None = None,
     session_refs: list[str] | None = None,
 ) -> int:
     from ouro.server.client import EngineClient
@@ -121,6 +129,8 @@ async def run_prompt(
     printer = None if json_mode else _RunPrinter()
     input_id = new_id()
     payload: dict[str, Any] = {"text": prompt, "resource_ids": resource_refs or []}
+    if skills:
+        payload["skills"] = [{"name": name, "text_offset": len(prompt)} for name in skills]
     if session_refs:
         payload["sessions"] = [
             {"session_id": target, "text_offset": len(prompt)} for target in session_refs

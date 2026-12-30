@@ -7,6 +7,8 @@ from pathlib import Path
 from ouro.tui.terminal.theme import TuiTheme
 from ouro.tui.workspace.composer.catalog import TuiCommandArgument
 
+from .reference_picker import ReferencePicker
+
 
 @dataclass(frozen=True, slots=True)
 class AttachmentEntry:
@@ -14,14 +16,15 @@ class AttachmentEntry:
     is_directory: bool
 
 
-class AttachmentPicker:
-    def __init__(self, directory: Path, *, limit: int = 16) -> None:
+class AttachmentPicker(ReferencePicker[Path]):
+    command = "@file"
+    title = "files"
+
+    def __init__(self, directory: Path, existing: int = 0) -> None:
+        super().__init__(existing)
         self.directory = directory.absolute()
+        self.heading = str(self.directory)
         self.entries: tuple[AttachmentEntry, ...] = ()
-        self.selected: list[Path] = []
-        self.limit = limit
-        self.loading = False
-        self.loaded = False
 
     @staticmethod
     def read_directory(directory: Path) -> tuple[AttachmentEntry, ...]:
@@ -50,33 +53,14 @@ class AttachmentPicker:
             None,
         )
 
-    def toggle(self, value: str) -> None:
-        path = next(
+    def key(self, value: str) -> Path | None:
+        return next(
             (
                 entry.path
                 for entry in self.entries
                 if not entry.is_directory and str(entry.path) == value
             ),
             None,
-        )
-        if path is None:
-            return
-        if path in self.selected:
-            self.selected.remove(path)
-        elif len(self.selected) >= self.limit:
-            raise ValueError(f"You can add at most {self.limit} more attachments")
-        else:
-            self.selected.append(path)
-
-    def files_for(self, value: str) -> tuple[Path, ...]:
-        if self.directory_for(value) is not None:
-            return ()
-        if self.selected:
-            return tuple(self.selected)
-        return tuple(
-            entry.path
-            for entry in self.entries
-            if not entry.is_directory and str(entry.path) == value
         )
 
     def arguments(self, query: str, theme: TuiTheme) -> tuple[TuiCommandArgument, ...]:

@@ -251,7 +251,8 @@ async def test_check_provider_preserves_completion_rules_and_hides_error_detail(
             store=None,  # type: ignore[arg-type]
             query=None,  # type: ignore[arg-type]
             host=host,  # type: ignore[arg-type]
-            workspace_skills=lambda _workspace, skills: skills,
+            tool_policies=lambda tools: (),
+            skill_control=None,  # type: ignore[arg-type]
             invocation_route=lambda route, _options, _prompt: route,
             mcp=None,  # type: ignore[arg-type]
         )

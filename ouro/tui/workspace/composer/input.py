@@ -15,7 +15,7 @@ from textual.style import Style
 from textual.widgets import TextArea
 from textual.widgets.text_area import TextAreaTheme
 
-from ouro.kernel.session import SessionInputMode
+from ouro.kernel.session import INPUT_REFERENCE_LIMIT, SessionInputMode
 from ouro.serialization.input import InputContent, InputFile, InputSkillReference
 from ouro.tui.terminal.driver import ClipboardReadError, read_system_clipboard
 from ouro.tui.terminal.presentation import ContextElement
@@ -498,8 +498,8 @@ class Composer(ElementTextArea):
     def insert_attachments(self, attachments: tuple[InputFile, ...]) -> None:
         if not attachments or self.read_only:
             return
-        if len(self.input_content.attachments) + len(attachments) > 16:
-            raise ValueError("A message can contain at most 16 attachments")
+        if len(self.input_content.attachments) + len(attachments) > INPUT_REFERENCE_LIMIT:
+            raise ValueError(f"A message can contain at most {INPUT_REFERENCE_LIMIT} attachments")
         self.insert_elements(attachments)
 
     def insert_skills(self, skills: tuple[InputSkillReference, ...]) -> None:

@@ -29,7 +29,7 @@ async def test_large_file_menu_drains_arrow_bursts_then_filters_and_selects(
         composer = app.query_one(Composer)
         await pilot.press("@", *"file", "enter")
         await wait_for_workers(
-            app, [worker for worker in app.workers if worker.group == "attachment-directory"]
+            app, [worker for worker in app.workers if worker.group == "reference-options"]
         )
         await pilot.pause()
         popup = app.query_one(CommandPopup)
@@ -40,7 +40,7 @@ async def test_large_file_menu_drains_arrow_bursts_then_filters_and_selects(
         assert entries[79].path.name in screen_text(app)
         assert app.focused is composer and composer.text == "@file "
         await pilot.press("space")
-        assert app.window.attachment_picker.selected == [entries[79].path]
+        assert app.window.reference_picker.selected == [entries[79].path]
         composer.set_attachment_query("file-00079")
         await wait_until(
             lambda: popup.scroll_y == 0 and entries[79].path.name in screen_text(app),
@@ -161,7 +161,58 @@ async def test_stale_session_picker_failure_is_silent(window_client, tmp_path, m
         monkeypatch.setattr(app.client.sessions, "list_sessions", stale)
         monkeypatch.setattr(app.window, "notify_error", lambda title, exc: errors.append(title))
         await pilot.press("@", *"session", "enter")
-        await wait_for_worker_group(app, pilot, group="session-options")
+        await wait_for_worker_group(app, pilot, group="reference-options")
         assert app.client.selection.revision > revision
         assert not app.query_one(CommandPopup).display
         assert errors == []
+
+
+async def test_session_loading_blocks_navigation_and_selection(
+    window_client, tmp_path, monkeypatch
+):
+    import asyncio
+
+    from tests.tui.helpers import run_conversation, wait_for_worker_group
+
+    client = await window_client(tmp_path, configured=True)
+    sid = await run_conversation(client, "question")
+    app = OuroTuiApp(client=client, resume_session_id=sid)
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def delayed(**kwargs):
+        started.set()
+        await asyncio.wait_for(release.wait(), 10)
+        return ()
+
+    async with run_ready_app(app) as pilot:
+        monkeypatch.setattr(app.client.sessions, "list_sessions", delayed)
+        try:
+            await pilot.press("@", *"session", "enter")
+            await asyncio.wait_for(started.wait(), 5)
+            moves = []
+            monkeypatch.setattr(app.query_one(CommandPopup), "navigate", moves.append)
+            await pilot.press("down", "enter")
+            assert not moves and app.window.reference_picker.loading
+        finally:
+            release.set()
+            await wait_for_worker_group(app, pilot, group="reference-options")
+
+
+def test_picker_limit_applies_to_direct_confirmation_and_multiselect(tmp_path):
+    from ouro.tui.workspace.composer.catalog import TuiCommandArgument
+    from ouro.tui.workspace.composer.session_picker import SessionPicker
+    from ouro.tui.workspace.composer.skill_picker import SkillPicker
+
+    file = AttachmentPicker(tmp_path, existing=16)
+    path = tmp_path / "example"
+    file.entries = (AttachmentEntry(path, False),)
+    skill = SkillPicker(existing=16)
+    session = SessionPicker(existing=16)
+    skill.options["skill"] = object()
+    session.options["sid"] = object()
+    for picker, key in ((file, str(path)), (skill, "skill"), (session, "sid")):
+        with pytest.raises(ValueError, match="at most"):
+            picker.toggle(key)
+        with pytest.raises(ValueError, match="at most"):
+            picker.chosen(TuiCommandArgument(key, ""))
+        assert not picker.selected

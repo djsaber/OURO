@@ -1,19 +1,15 @@
 from __future__ import annotations
 
 import argparse
-import mimetypes
-import re
-from dataclasses import asdict
 from pathlib import Path
-from shutil import copyfileobj
 from typing import Any
+from urllib.parse import quote
 
-from ouro.adapters.sqlite import SQLiteStore
 from ouro.cli.arguments import add_command_options
 from ouro.cli.io import print_json
-from ouro.kernel.errors import MissingRecordError, OuroError, ResourceError
-from ouro.kernel.message import ResourceRef
+from ouro.kernel.errors import MissingRecordError, OuroError
 from ouro.local import is_managed_data_path, resolve_home
+from ouro.server.client import EngineClient
 from ouro.transfer.archive import archive_output
 
 
@@ -53,14 +49,14 @@ def add_resource_parser(subparsers: argparse._SubParsersAction) -> None:
     add_command_options(remove_parser)
 
 
-def resource_info(resource: ResourceRef) -> dict[str, Any]:
-    return asdict(resource) | {
-        "filename": resource.name,
-        "source": {"kind": "import", "name": resource.name},
+def resource_info(resource: dict[str, Any]) -> dict[str, Any]:
+    return resource | {
+        "filename": resource["name"],
+        "source": {"kind": "import", "name": resource["name"]},
     }
 
 
-def manage_resource(
+async def manage_resource(
     action: str,
     sid: str,
     *,
@@ -73,23 +69,22 @@ def manage_resource(
 ) -> int:
     output: dict[str, Any] = {"status": "ok"}
     line = ""
-    with SQLiteStore(resolve_home(home)) as store:
+    base = "/v1/sessions/" + quote(sid, safe="") + "/resources"
+    async with await EngineClient.connect(resolve_home(home)) as client:
         if action == "import" and path:
             source = Path(path).expanduser().resolve(strict=True)
-            if not source.is_file() or source.stat().st_size > 100 * 1024 * 1024:
-                raise ResourceError("resource must be a regular file within the 100 MiB limit")
-            mime = media_type or mimetypes.guess_file_type(source)[0] or "application/octet-stream"
-            if not re.fullmatch(r"[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+-]+", mime):
-                raise ResourceError("invalid media type")
-            with source.open("rb") as stream:
-                ref = store.resources.put(sid, stream, name=source.name, media_type=mime)
+            ref = await client.request(
+                "POST", base + "/import", path=str(source), media_type=media_type
+            )
             output.update(created=True, resource=resource_info(ref), diagnostics=[])
-            line = f"Imported resource: {ref.resource_id}"
+            line = f"Imported resource: {ref['resource_id']}"
         elif action == "list":
-            refs = store.resources.list(sid)
+            refs = await client.request("GET", base)
             output.update(session_id=sid, resources=[resource_info(r) for r in refs])
             line = (
-                "\n".join(f"{r.resource_id}\t{r.media_type}\t{r.size}\t{r.name}" for r in refs)
+                "\n".join(
+                    f"{r['resource_id']}\t{r['media_type']}\t{r['size']}\t{r['name']}" for r in refs
+                )
                 or "No resources."
             )
         elif action == "remove" and resource_id:
@@ -99,37 +94,33 @@ def manage_resource(
                 output["status"] = "cancelled"
                 line = "Cancelled."
             else:
-                collected = store.remove_resource(sid, resource_id)
+                result = await client.request("DELETE", base + "/" + quote(resource_id, safe=""))
                 output.update(
                     session_id=sid,
                     resource_id=resource_id,
-                    content_collected=collected,
+                    content_collected=result["content_collected"],
                     diagnostics=[],
                 )
                 line = f"Removed resource reference: {resource_id}"
-        elif action == "show" and resource_id:
-            with store.resources.open(sid, resource_id):
-                selected = store.resources.list(sid, ids=(resource_id,))
-                if not selected:
-                    raise MissingRecordError(resource_id)
-                [ref] = selected
+        elif action in {"show", "export"} and resource_id:
+            selected = await client.request("GET", base + "?ids=" + quote(resource_id, safe=""))
+            if not selected:
+                raise MissingRecordError(resource_id)
+            [ref] = selected
+            if action == "show":
                 output.update(resource=resource_info(ref))
                 line = (
-                    f"Resource: {resource_id}\nMedia type: {ref.media_type}\n"
-                    f"Size: {ref.size}\nSource: {ref.name}\nCreated: {ref.created_at.isoformat()}"
+                    f"Resource: {resource_id}\nMedia type: {ref['media_type']}\n"
+                    f"Size: {ref['size']}\nSource: {ref['name']}\nCreated: {ref['created_at']}"
                 )
-        elif action == "export" and resource_id and path:
-            destination = Path(path).expanduser().resolve()
-            if is_managed_data_path(home, destination):
-                raise OuroError("export destination must be outside OURO's managed data paths")
-            with (
-                store.resources.open(sid, resource_id) as stream,
-                archive_output(destination, replace=force) as temp,
-                temp.open("wb") as target,
-            ):
-                copyfileobj(stream, target)
-            output.update(resource_id=resource_id, path=str(destination))
-            line = f"Exported resource to: {destination}"
+            elif path:
+                destination = Path(path).expanduser().resolve()
+                if is_managed_data_path(home, destination):
+                    raise OuroError("export destination must be outside OURO's managed data paths")
+                with archive_output(destination, replace=force) as temp, temp.open("wb") as target:
+                    await client.download_resource(sid, resource_id, target, size=ref["size"])
+                output.update(resource_id=resource_id, path=str(destination))
+                line = f"Exported resource to: {destination}"
         else:
             raise ValueError("invalid resource operation")
     if json_mode:

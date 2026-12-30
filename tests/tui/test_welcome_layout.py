@@ -26,7 +26,7 @@ async def test_welcome_file_picker_filters_and_attaches_after_terminal_shrinks(
         app.state.status.workspace = str(tmp_path)
         composer = app.query_one(Composer)
         await pilot.press("@", *"file", "enter")
-        await wait_for_worker_group(app, pilot, group="attachment-directory")
+        await wait_for_worker_group(app, pilot, group="reference-options")
         await resize_terminal(pilot, 40, 16)
         await pilot.press(*"notes")
         popup = app.query_one(CommandPopup)

@@ -6,22 +6,25 @@ from collections.abc import Sequence
 from dataclasses import asdict
 from pathlib import Path
 
+from ouro.config.views import SkillView
 from ouro.serialization.input import InputSkillReference
-from ouro.skills import SkillMetadata
 from ouro.tui.terminal.theme import TuiTheme
 from ouro.tui.workspace.composer.catalog import TuiCommandArgument
 
+from .reference_picker import ReferencePicker
 
-class SkillPicker:
-    def __init__(self) -> None:
-        self.options: dict[str, SkillMetadata] = {}
-        self.selected: dict[str, None] = {}
-        self.loading = True
+
+class SkillPicker(ReferencePicker[str]):
+    command = "@skill"
+    title = "skills"
+    heading = "Skills"
+
+    def __init__(self, existing: int = 0) -> None:
+        super().__init__(existing)
+        self.options: dict[str, SkillView] = {}
         self._duplicate_names: set[str] = set()
 
-    def load(
-        self, skills: Sequence[SkillMetadata], existing: Sequence[InputSkillReference]
-    ) -> None:
+    def load(self, skills: Sequence[SkillView], existing: Sequence[InputSkillReference]) -> None:
         selected = {ref.identity for ref in existing}
         names = Counter(skill.name for skill in skills)
         paths = Counter(Path(skill.location) for skill in skills)
@@ -33,16 +36,12 @@ class SkillPicker:
             and not (names[skill.name] == 1 and skill.name in selected)
             and not (paths[Path(skill.location)] == 1 and Path(skill.location) in selected)
         }
-        self.loading = False
 
-    def toggle(self, item: TuiCommandArgument) -> None:
-        if item.value in self.selected:
-            del self.selected[item.value]
-        else:
-            self.selected[item.value] = None
+    def key(self, value: str) -> str | None:
+        return value if value in self.options else None
 
-    def skills_for(self, current: TuiCommandArgument | None) -> tuple[InputSkillReference, ...]:
-        keys = tuple(self.selected) or ((current.value,) if current else ())
+    def references(self, current: TuiCommandArgument | None) -> tuple[InputSkillReference, ...]:
+        keys = self.chosen(current)
         chosen = (self.options[key] for key in keys)
         return tuple(
             InputSkillReference(name=skill.name, package=skill.identity) for skill in chosen

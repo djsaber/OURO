@@ -1,10 +1,14 @@
 from __future__ import annotations
 
 from collections.abc import Set
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from ouro.kernel.errors import SkillActivationError
+from ouro.kernel.ports.extensions import SkillPackage
+from ouro.kernel.session import INPUT_REFERENCE_LIMIT, QueuedInput
+from ouro.kernel.values import Json, JsonObject
 from ouro.serialization.input import InputContent, InputSkillReference
 from ouro.skills import SkillCatalog, SkillDirectory, SkillMetadata, read_skill_activation
 
@@ -67,13 +71,11 @@ def _selected_skill(
     return metadata
 
 
-def resolve_draft_skills(
-    directory: SkillDirectory, workspace: str | None, draft: InputContent
-) -> tuple[InputContent, list[str]]:
-    _, catalog = directory.inspect(workspace, include_disabled=True)
-    references = []
-    problems = []
-    for ref in draft.skills:
+def resolve_draft_skills(catalog: SkillCatalog, skills: list[Json]) -> JsonObject:
+    references: list[Json] = []
+    problems: list[Json] = []
+    for item in skills:
+        ref = InputSkillReference.model_validate(item)
         if ref.package is None:
             try:
                 entry = _selected_skill(catalog, ref)
@@ -81,8 +83,8 @@ def resolve_draft_skills(
                 problems.append(str(exc))
             else:
                 ref = ref.model_copy(update={"package": entry.identity, "location": None})
-        references.append(ref)
-    return draft.model_copy(update={"skills": tuple(references)}), problems
+        references.append(ref.model_dump(mode="json"))
+    return {"skills": references, "problems": problems}
 
 
 def resolve_user_activation(
@@ -110,3 +112,40 @@ def resolve_user_activation(
             request.name,
             f"Could not load skill {metadata.identity.scope}/{metadata.identity.folder}: {exc}",
         ) from exc
+
+
+def activate_skills(
+    directory: SkillDirectory,
+    workspace: str | None,
+    declared: tuple[SkillPackage, ...],
+    item: QueuedInput,
+) -> QueuedInput:
+    """Resolve once at admission. Later runs replay the exact accepted instructions."""
+    raw = item.payload["skills"]
+    if item.source != "user" or not isinstance(raw, list) or len(raw) > INPUT_REFERENCE_LIMIT:
+        raise ValueError(f"skills must be a list of up to {INPUT_REFERENCE_LIMIT} user references")
+    if "content" in item.payload:
+        raise ValueError("submit text and skill references without expanded content")
+    if any(
+        not isinstance(ref, dict)
+        or ref.keys() - InputSkillReference.model_fields.keys()
+        or not isinstance(ref.get("name"), str)
+        or not str(ref["name"]).strip()
+        or any(type(ref.get(k, 0)) is not int for k in ("order", "text_offset"))
+        for ref in raw
+    ):
+        raise ValueError("invalid skill reference")
+    draft = InputContent.model_validate({"text": item.payload.get("text", ""), "skills": raw})
+    roots, catalog = directory.with_declarations(declared).inspect(workspace, include_disabled=True)
+    disabled = {root.scope for root in roots if not root.enabled}
+    content: list[Json] = [{"type": "text", "text": draft.text}] if draft.text else []
+    refs: list[Json] = []
+    seen = set()
+    for ref in draft.skills:
+        block = resolve_user_activation(catalog, ref, disabled_scopes=disabled)
+        if block.package in seen:
+            continue
+        seen.add(block.package)
+        refs.append(block.reference().model_dump(mode="json"))
+        content.append(block.model_dump(mode="json"))
+    return replace(item, payload=item.payload | {"skills": refs, "content": content})

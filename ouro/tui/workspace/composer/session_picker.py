@@ -5,13 +5,17 @@ from ouro.tui.runtime.models import SessionCatalogEntry
 from ouro.tui.terminal.theme import TuiTheme
 
 from .catalog import TuiCommandArgument
+from .reference_picker import ReferencePicker
 
 
-class SessionPicker:
-    def __init__(self) -> None:
+class SessionPicker(ReferencePicker[str]):
+    command = "@session"
+    title = "related sessions"
+    heading = "Related sessions"
+
+    def __init__(self, existing: int = 0) -> None:
+        super().__init__(existing)
         self.options: dict[str, SessionCatalogEntry] = {}
-        self.selected: dict[str, None] = {}
-        self.loading = True
 
     def load(
         self, rows: tuple[SessionCatalogEntry, ...], existing: tuple[InputSessionReference, ...]
@@ -22,16 +26,12 @@ class SessionPicker:
             for row in sorted(rows, key=lambda item: item.side_source_id is not None)
             if row.session_id not in attached and not row.catalog_error
         }
-        self.loading = False
 
-    def toggle(self, item: TuiCommandArgument) -> None:
-        if item.value in self.selected:
-            del self.selected[item.value]
-        else:
-            self.selected[item.value] = None
+    def key(self, value: str) -> str | None:
+        return value if value in self.options else None
 
     def references(self, current: TuiCommandArgument | None) -> tuple[InputSessionReference, ...]:
-        keys = tuple(self.selected) or ((current.value,) if current else ())
+        keys = self.chosen(current)
         return tuple(
             InputSessionReference(session_id=key, title=self.options[key].title) for key in keys
         )

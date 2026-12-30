@@ -9,6 +9,7 @@ from typing import Any
 from ouro.bootstrap import LocalSettings
 from ouro.config.models import AvailableModel, ModelReasoningState
 from ouro.config.plugin_settings import InstalledPlugin
+from ouro.config.views import SkillView
 from ouro.kernel.errors import ConfigError, MissingRecordError, PersistenceError
 from ouro.kernel.permissions import SESSION_APPROVAL_MODES
 from ouro.kernel.reasoning import ReasoningRequest, resolve_reasoning
@@ -24,7 +25,6 @@ from ouro.serialization.input import (
     UserMessageEdit,
 )
 from ouro.server.client import EngineClient
-from ouro.skills import SkillMetadata
 from ouro.tui.runtime import decoders as decode
 from ouro.tui.runtime import models as m
 from ouro.tui.runtime.config_gateway import ConfigGateway
@@ -75,7 +75,7 @@ class HostClient:
             self.home,
             configuration,
             self.sessions.capabilities,
-            self.sessions.declarations,
+            lambda: self.stream.engine,
             lambda: self.selection.workspace,
             self.changed,
         )
@@ -150,9 +150,6 @@ class HostClient:
             raise NoInputModels("add a provider and endpoint before sending a message")
         source = await self._current()
         selected = await self.config.resolve_model(source.model_route)
-        activations = (
-            await self.config.activation_blocks(skill_invocations) if skill_invocations else []
-        )
         if (
             not self.started
             or revision != self.selection.revision
@@ -172,7 +169,7 @@ class HostClient:
         iid = input_id or new_id("queued")
         try:
             body = decode.input_payload(
-                prompt, resource_refs, attachments, skill_invocations, activations, session_refs
+                prompt, resource_refs, attachments, skill_invocations, session_refs
             )
             submit_options: dict[str, Any] = {"mode": queue_mode}
             if self._system_prompt is not None:
@@ -296,7 +293,7 @@ class HostClient:
             reviewers=tuple(sorted({str(item) for item in reviewers})),
             plugins=plugins,
             mcp_servers=servers,
-            tools=decode.tool_options(catalog, permissions, servers),
+            tools=decode.tool_options(catalog),
         )
 
     async def session_status(
@@ -523,7 +520,7 @@ def controls(modes: tuple[str, ...]) -> tuple[TuiSessionControlStatus, ...]:
 def project_system_status(
     workspace: str | None,
     models: tuple[AvailableModel, ...],
-    skills: tuple[SkillMetadata, ...],
+    skills: tuple[SkillView, ...],
     counts: TaskCounts,
     error: str | None,
     usage: UsageReport,

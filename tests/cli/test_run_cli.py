@@ -1298,3 +1298,23 @@ async def test_tool_exit_code_requires_a_direct_execution_failure(
     assert result["status"] == "failed" and result["had_tool_error"]
     assert (result["error_code"] == "tool_execution_failed") is pipeline_failure
     assert code == (6 if pipeline_failure else 1)
+
+
+def test_run_activates_named_skills_without_a_prompt_and_reports_unknown(tmp_path, capsys):
+    from ouro.adapters.sqlite import SQLiteStore
+
+    for name in ("first", "second"):
+        doc = tmp_path / "skills" / name / "SKILL.md"
+        doc.parent.mkdir(parents=True)
+        doc.write_text(
+            f"---\nname: {name}\ndescription: Use {name}.\n---\nInstructions for {name}.\n",
+            encoding="utf-8",
+        )
+    args = ["run", "--home", str(tmp_path), "--json", "--skill"]
+    assert main([*args, "first", "--skill", "second"]) == 0
+    sid = json.loads(capsys.readouterr().out)["session_id"]
+    with SQLiteStore(tmp_path) as store:
+        user = store.query.list_messages(sid).messages[0]
+        assert [b["name"] for b in user.content] == ["first", "second"]
+    assert main([*args, "nonexistent-example"]) == 1
+    assert json.loads(capsys.readouterr().out)["error_code"] == "unknown_skill"

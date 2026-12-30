@@ -221,18 +221,15 @@ def _public(config: MCPServerConfig) -> dict[str, Any]:
 def _edit(home: Path, name: str, update: MCPServerConfigUpdate | None) -> dict[str, Any]:
     from ouro.mcp import MCPConfigStore
     from ouro.server.client import EngineClient
-    from ouro.server.discovery import try_lock
 
-    with try_lock(home / "engine.lock", shared=True) as offline:
-        if offline:
-            store = MCPConfigStore(home)
-            if update is None:
-                store.remove(name, by_name=True)
-                return {}
-            return _public(store.set_by_name(name, update))
-
-    async def live() -> dict[str, Any]:
-        async with await EngineClient.connect(home) as client:
+    async def apply() -> dict[str, Any]:
+        async with EngineClient.when_running(home) as client:
+            if client is None:
+                store = MCPConfigStore(home)
+                if update is None:
+                    store.remove(name, by_name=True)
+                    return {}
+                return _public(store.set_by_name(name, update))
             path = "/v1/mcp/by-name/" + quote(name, safe="")
             if update is None:
                 return await client.request("DELETE", path)
@@ -240,7 +237,7 @@ def _edit(home: Path, name: str, update: MCPServerConfigUpdate | None) -> dict[s
                 "POST", path, update=update.model_dump(mode="json", exclude_unset=True)
             )
 
-    return asyncio.run(live())
+    return asyncio.run(apply())
 
 
 def list_mcp_configs(

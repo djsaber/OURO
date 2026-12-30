@@ -11,7 +11,7 @@ import pytest
 
 from ouro.bootstrap import build_engine
 from ouro.cli.main import main
-from ouro.kernel.errors import ConfigError, ConflictError
+from ouro.kernel.errors import ConfigError, ConflictError, MissingRecordError
 from ouro.kernel.message import MessageRecord
 from ouro.kernel.ports.provider import StreamChunk
 from ouro.kernel.run import RunRecord
@@ -367,6 +367,36 @@ async def test_large_resource_selection_skips_unrelated_files(tmp_path):
         }
 
 
+@pytest.mark.parametrize("at_open", [False, True])
+async def test_missing_resource_returns_not_found_before_download(tmp_path, monkeypatch, at_open):
+    from io import BytesIO
+    from threading import get_ident
+
+    async with windows(tmp_path, PausedProvider()) as (engine, _, client, _):
+        sid = (await client.request("POST", "/v1/sessions"))["meta"]["session_id"]
+        resources = engine.sessions.resources
+        ref = resources.put(sid, BytesIO(b"data"), name="file", media_type="text/plain")
+        path = tmp_path / "resources" / sid / ref.resource_id / ref.name
+        if at_open:
+            original = resources.open
+            loop_thread = get_ident()
+
+            def disappear(*args):
+                assert get_ident() != loop_thread
+                path.unlink()
+                return original(*args)
+
+            monkeypatch.setattr(resources, "open", disappear)
+        else:
+            path.unlink()
+        target = BytesIO()
+        with pytest.raises(MissingRecordError, match=ref.resource_id):
+            await client.download_resource(sid, ref.resource_id, target, size=ref.size)
+        assert not target.getvalue()
+        with pytest.raises(MissingRecordError, match=ref.resource_id):
+            await client.resource_names(sid, (ref.resource_id,))
+
+
 async def test_welcome_upload_is_admitted_with_the_first_input(tmp_path):
     from io import BytesIO
 
@@ -526,7 +556,8 @@ async def test_mcp_status_and_edits_are_shared_across_windows(tmp_path):
 
 async def test_cli_mcp_edits_reach_attached_windows(tmp_path, capsys):
     common = ["--home", str(tmp_path), "--json"]
-    assert main(["mcp", "set", "team", "--command", "example", "--no-auto-start", *common]) == 0
+    create = ["mcp", "set", "team", "--command", "example", "--no-auto-start", *common]
+    assert await asyncio.to_thread(main, create) == 0
     assert not (tmp_path / "engine.json").exists()
     capsys.readouterr()
     async with await EngineClient.connect(tmp_path, idle_timeout=0.3) as client:
@@ -548,6 +579,29 @@ async def test_cli_mcp_edits_reach_attached_windows(tmp_path, capsys):
     async with asyncio.timeout(5):
         while (tmp_path / "engine.json").exists():
             await asyncio.sleep(0.05)
+
+
+async def test_skill_catalog_reads_query_and_patch_reads_json(tmp_path):
+    from urllib.parse import urlencode
+
+    workspace = tmp_path / "work + & 中文"
+    doc = workspace / ".agents/skills/demo/SKILL.md"
+    doc.parent.mkdir(parents=True)
+    doc.write_text("---\nname: demo\ndescription: Example.\n---\n", encoding="utf-8")
+    async with windows(tmp_path, PausedProvider()) as (_, _, client, _):
+        query = {"workspace": str(workspace)}
+        url = "/v1/skills?"
+        catalog = await client.request("GET", url + urlencode(query))
+        [skill] = [s for s in catalog["skills"] if s["name"] == "demo"]
+        identity = skill["identity"]
+        await client.request("PATCH", "/v1/skills", **query, identity=identity, enabled=False)
+        query["scope"] = identity["scope"]
+        scoped = url + urlencode(query)
+        assert not (await client.request("GET", scoped))["skills"]
+        assert not (await client.request("GET", scoped + "&include_disabled=false"))["skills"]
+        catalog = await client.request("GET", scoped + "&include_disabled=true")
+        assert [s["scope"] for s in catalog["roots"]] == [identity["scope"]]
+        assert catalog["skills"] == [skill | {"enabled": False}]
 
 
 async def test_skill_preference_applies_to_attached_windows_and_model_context(tmp_path):
@@ -752,3 +806,15 @@ async def test_related_picker_and_reference_during_parallel_stream(tmp_path):
         engine.sessions.ledger.finish_run(
             root, run.transition("terminated", termination_reason="paused")
         )
+
+
+async def test_optional_client_distinguishes_stale_and_live_endpoints(tmp_path):
+    path = tmp_path / "engine.json"
+    path.write_text("{}", encoding="utf-8")
+    async with EngineClient.when_running(tmp_path) as offline:
+        assert offline is None
+    async with windows(tmp_path, PausedProvider()) as (_, server, _, _):
+        publish(path, Endpoint(os.getpid(), "127.0.0.1", server.port, server.token, ""))
+        async with EngineClient.when_running(tmp_path) as client:
+            assert client is not None
+            assert (await client.request("GET", "/health"))["ok"]

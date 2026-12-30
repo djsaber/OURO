@@ -19,19 +19,6 @@ MCPToolInvoker = Callable[[str, str, ToolInvocation, ToolExecutionContext], Awai
 _MCP_TOOL_NAME = re.compile(r"^[A-Za-z0-9_-]+$")
 
 
-class _MCPToolDefinition(ToolDefinition):
-    @property
-    def execution_effect(self) -> ToolEffect:
-        # A server can advertise a read, but only local trust or override can rule out writes.
-        if (
-            self.effect == "read_only"
-            and self.metadata.get("effect_source") == "mcp_annotation"
-            and not self.metadata.get("trust_annotations", False)
-        ):
-            return "unknown"
-        return self.effect
-
-
 def adapt_mcp_tool(
     config: MCPServerConfig,
     remote: MCPRemoteTool,
@@ -50,7 +37,7 @@ def mcp_tool_for_registration(
 ) -> Tool:
     name = exposed_tool_name(config.server_id, remote.name)
     effect, effect_source = _resolve_effect(config, remote)
-    definition = _MCPToolDefinition(
+    definition = ToolDefinition(
         name=name,
         display_name=f"{config.name}: {remote.title or remote.name}",
         description=remote.description or f"MCP tool {remote.name}",
@@ -95,10 +82,15 @@ def _resolve_effect(
     return "unknown", "default"
 
 
+def configured_tool_name(server_id: str, remote_name: str) -> str:
+    """A saved override may refer to a name that is no longer registrable."""
+    return f"{server_id}__{remote_name}"
+
+
 def exposed_tool_name(server_id: str, remote_name: str) -> str:
     if not remote_name or not _MCP_TOOL_NAME.fullmatch(remote_name):
         raise ValueError(f"invalid MCP tool name: {remote_name!r}")
-    name = f"{server_id}__{remote_name}"
+    name = configured_tool_name(server_id, remote_name)
     if len(name) > 128:
         raise ValueError(f"MCP tool name is too long: {remote_name!r}")
     return name

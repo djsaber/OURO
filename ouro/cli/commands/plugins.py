@@ -178,13 +178,6 @@ async def _execute(args: Namespace) -> Any:
 
     command = args.plugin_command
     home = resolve_home(args.home)
-    if command in {"list", "show"} and not (home / "engine.json").exists():
-        from ouro.bootstrap import plugin_store
-
-        store = plugin_store(home)
-        if command == "list":
-            return [store.describe(package) for package in store.list()]
-        return store.describe(store.get(args.plugin_id))
     if command == "validate":
         from ouro.adapters.plugins.sources import PluginSourceMaterializer, source_provider
         from ouro.adapters.plugins.store import check_package
@@ -232,7 +225,19 @@ async def _execute(args: Namespace) -> Any:
         return await _configuration(args, home)
     if command in {"maintain", "purge-data", "gc", "import-report"}:
         return await _maintenance(args, home)
-    async with await EngineClient.connect(home) as client:
+    access = (
+        EngineClient.when_running(home)
+        if command in {"list", "show"}
+        else await EngineClient.connect(home)
+    )
+    async with access as client:
+        if client is None:
+            from ouro.bootstrap import plugin_store
+
+            store = plugin_store(home)
+            if command == "list":
+                return [store.describe(package) for package in store.list()]
+            return store.describe(store.get(args.plugin_id))
         if command in {"install", "update", "reload"}:
             return await client.publish_plugin(
                 args.source,

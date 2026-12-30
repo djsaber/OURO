@@ -113,13 +113,16 @@ def test_input_metadata_round_trips_caller_keys_and_content_only_blocks(tmp_path
 
 def test_input_metadata_round_trips_plain_and_single_block_bodies_losslessly(tmp_path):
     from ouro.app.sessions.inputs import input_message
-    from ouro.tui.runtime.decoders import input_payload
+
+    # Historical TUI payloads duplicated the prompt as a text block.
+    def legacy_payload(text):
+        return {"text": text, "content": [{"type": "text", "text": text}]}
 
     long_text = "explain architecture " * 400
     plain_item = QueuedInput({"text": long_text})
-    tui_item = QueuedInput(input_payload(long_text, (), (), (), []))
+    tui_item = QueuedInput(legacy_payload(long_text))
     rewritten_item = QueuedInput({"text": "original prompt"})
-    short_item = QueuedInput(input_payload("short", (), (), (), []))
+    short_item = QueuedInput(legacy_payload("short"))
     plain_msg = input_message(plain_item)
     tui_msg = input_message(tui_item)
     rewritten_msg = replace(input_message(rewritten_item), content=long_text)

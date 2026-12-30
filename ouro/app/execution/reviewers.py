@@ -97,11 +97,6 @@ def _serialized_bytes(value: object, *, limit: int | None = None) -> int:
         return (limit if limit is not None else CURRENT_CALL_MAX_BYTES) + 1
 
 
-def _definition_metadata(definition: ToolDefinition) -> JsonObject:
-    raw = getattr(definition, "metadata", None)
-    return raw if isinstance(raw, dict) else {}
-
-
 def _header_bytes(call: ReviewCall) -> int:
     total = (
         len(call.tool_call_id.encode("utf-8"))
@@ -176,7 +171,7 @@ class ReviewBatchCache:
         )
         source = definition.source if definition is not None else "unknown"
         effect: ToolEffect = definition.execution_effect if definition is not None else "unknown"
-        metadata = _definition_metadata(definition) if definition is not None else {}
+        metadata = definition.metadata if definition is not None else {}
         header = ReviewCall(
             tool_call_id=raw.tool_call_id,
             tool_name=raw.tool_name,
@@ -271,7 +266,7 @@ def build_full_review_context(
     history and unmodified sibling measurements across calls in the same batch.
     """
 
-    metadata = _definition_metadata(definition)
+    metadata = definition.metadata
     current_header = ReviewCall(
         tool_call_id=call.tool_call_id,
         tool_name=call.tool_name,

@@ -3,7 +3,7 @@ from typing import Literal, cast, get_args
 
 from .redaction import redact_text
 from .session import ApprovalMode, SessionKind
-from .tool import FileScope, ToolEffect
+from .tool import FileScope, ToolEffect, ToolSource
 from .values import JsonObject
 
 type ToolPolicyOverride = Literal["allow", "ask", "deny"]
@@ -49,6 +49,52 @@ def resolve_policy_override(
     if tool_override == "deny" or group_override == "deny":
         return "deny"
     return tool_override if tool_override is not None else group_override
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ToolPolicyEntry:
+    """One tool and the overrides selected for its registered identity."""
+
+    identity: str
+    name: str
+    display_name: str
+    source: ToolSource | Literal["unavailable"]
+    effect: ToolEffect
+    owner_id: str | None = None
+    policy_override: ToolPolicyOverride | None = None
+    inherited_policy: ToolPolicyOverride | None = None
+    approval_exempt: bool = False
+    ptc_by_default: bool = True
+    mcp_server_id: str | None = None
+    mcp_tool_name: str | None = None
+
+    @property
+    def available(self) -> bool:
+        return self.source != "unavailable"
+
+    @property
+    def is_user_mcp(self) -> bool:
+        return self.owner_id is None and (self.source == "mcp" or self.mcp_server_id is not None)
+
+    @property
+    def inherited_source(self) -> Literal["plugin", "mcp"] | None:
+        if self.inherited_policy is None:
+            return None
+        return "mcp" if self.is_user_mcp else "plugin"
+
+    @property
+    def effective_policy(self) -> ToolPolicyOverride | None:
+        return resolve_policy_override(self.policy_override, self.inherited_policy)
+
+    def requirement(self, mode: ApprovalMode) -> AuthorizationRequirement:
+        if self.approval_exempt:
+            return "allow"
+        return resolve_tool_requirement(
+            self.effect,
+            mode,
+            tool_override=self.policy_override,
+            group_override=self.inherited_policy,
+        )
 
 
 def resolve_tool_requirement(

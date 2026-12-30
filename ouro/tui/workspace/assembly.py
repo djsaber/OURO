@@ -148,6 +148,16 @@ class Workspace:
         if not self.win.surface_available():
             return
         try:
+            # Check owners before a missing input receipt can restore a deleted session's text.
+            if (
+                self.inputs.error is not None
+                or self.inputs.drafts.sessions
+                or self.inputs.drafts.pending
+            ):
+                self.inputs.drafts = await self.inputs.store.recover_stale_sessions(
+                    self.win.client.sessions.session_view
+                )
+                self.inputs.error = None
             drafts, recovered_session = await recover_input_drafts(
                 self.win.client, self.inputs.drafts
             )

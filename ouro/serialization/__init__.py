@@ -17,7 +17,6 @@ from pydantic import (
 from ouro.kernel.content import ContentPart
 from ouro.kernel.values import now as utc_now
 
-ToolSource = Literal["builtin", "builtin_plugin", "user_plugin", "mcp"]
 WireToolContent = str | list[Annotated[ContentPart, Field(discriminator="type")]]
 
 

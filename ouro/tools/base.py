@@ -13,8 +13,7 @@ from pydantic import Field, JsonValue
 from ouro.kernel.cancellation import invoke_owned_callback
 from ouro.kernel.content import ContentPart, content_parts, content_text
 from ouro.kernel.errors import UnknownToolOutcome
-from ouro.kernel.tool import FileScope, ToolBatchBehavior, ToolEffect
-from ouro.kernel.tool import ToolDefinition as CapabilityDefinition
+from ouro.kernel.tool import FileScope, ToolBatchBehavior, ToolDefinition, ToolEffect, ToolSource
 from ouro.kernel.values import JsonObject, new_id
 from ouro.local.processes.commands import (
     DEFAULT_PROCESS_OUTPUT_LIMIT,
@@ -22,7 +21,7 @@ from ouro.local.processes.commands import (
     ProcessResult,
     run_process,
 )
-from ouro.serialization import OuroModel, ToolSource, WireToolContent
+from ouro.serialization import OuroModel, WireToolContent
 from ouro.serialization.interactions import ToolInputResolution
 
 __all__ = [
@@ -40,21 +39,6 @@ __all__ = [
     "ToolResult",
     "ToolSource",
 ]
-
-
-@dataclass(frozen=True, slots=True)
-class ToolDefinition(CapabilityDefinition):
-    """Native discovery attributes used by the tool and MCP adapters."""
-
-    metadata: dict[str, Any] = field(default_factory=dict)
-    execution_variant: str | None = None
-
-    @property
-    def binding(self) -> JsonObject:
-        binding = super(ToolDefinition, self).binding
-        if self.execution_variant is not None:
-            binding["execution_variant"] = self.execution_variant
-        return binding
 
 
 class ToolInvocation(OuroModel):

@@ -446,7 +446,7 @@ async def test_standalone_sibling_reference_owns_input_even_with_main_notice(tmp
         assert "main update" not in notice.text
         assert receipt.meta["semantic_tag"] == "session-reference"
         assert receipt.input_id == item.input_id and "sibling update" in receipt.text
-        assert notice.meta["session_receipt_for"] == receipt.input_id
+        assert notice.meta["input_receipt_for"] == receipt.input_id
         draft, _ = engine.sessions.fork(
             SessionFork(side, receipt.message_id, "branch", before_input=True)
         )
@@ -528,3 +528,39 @@ async def test_read_range_keeps_complete_tool_pairs_and_does_not_skip_unread(tmp
         with query.session_window(root, side, start_seq=1) as window:
             data, mark = page(window, {"start_seq": 1, "limit": 2})
             assert data["next_seq"] == 5 and mark["through_seq"] == 4
+
+
+async def test_skills_are_resolved_at_admission_and_rechecked_before_history_edits(tmp_path):
+    from ouro.kernel.errors import SkillActivationError
+    from ouro.kernel.session import SessionMeta, SessionUiMeta
+
+    doc = tmp_path / "skills" / "review" / "SKILL.md"
+    doc.parent.mkdir(parents=True)
+    original = "---\nname: review\ndescription: Review code.\n---\nReview original.\n"
+    doc.write_text(original, encoding="utf-8")
+    script = Script(reply("done"), reply("revised"))
+    async with build_engine(tmp_path, providers={"default": lambda _: script}) as engine:
+        sid = engine.sessions.create(SessionMeta(), SessionUiMeta()).meta.session_id
+        payload = {"text": "run", "skills": [{"name": "review", "text_offset": 3}]}
+        await engine.sessions.enqueue(sid, QueuedInput(payload))
+        doc.unlink()
+        assert (await engine.serve_one()).status == "completed"
+        user, answer = history(engine, sid)
+        assert user.content[-1]["instructions"] == original
+        authored = user.meta["input"]
+        assert authored["skills"][0]["package"]["folder"] == "review"
+        assert "content" not in authored
+        branch = fork(engine, sid, "branch")
+        assert history(engine, branch)[0].content == user.content
+        edit = HistoryEdit(user.message_id, 0, 2)
+        with pytest.raises(SkillActivationError) as failure:
+            await engine.sessions.enqueue(sid, QueuedInput(authored), edit=edit)
+        assert failure.value.code == "unknown_skill"
+        assert history(engine, sid) == (user, answer)
+        with pytest.raises(ValueError, match="skill_activation"):
+            await engine.sessions.enqueue(sid, QueuedInput({"content": user.content}))
+        doc.write_text(original.replace("original", "new"), encoding="utf-8")
+        await engine.sessions.enqueue(sid, QueuedInput(authored), edit=edit)
+        assert (await engine.serve_one()).status == "completed"
+        assert "Review new" in history(engine, sid)[0].content[-1]["instructions"]
+        assert history(engine, branch)[0].content == user.content

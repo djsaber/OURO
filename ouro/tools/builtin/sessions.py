@@ -1,7 +1,7 @@
 """Static read-only session capabilities. Availability is independent of lineage."""
 
 from ouro.kernel.exchange import SESSION_PAGE_SIZE
-from ouro.kernel.host_tools import LIST_SESSIONS, READ_SESSION
+from ouro.kernel.host_tools import LIST_SESSIONS, READ_SESSION, host_tool_identity
 from ouro.kernel.tool import ToolDefinition
 from ouro.kernel.values import JsonObject
 
@@ -18,7 +18,7 @@ def builtin_session_tools() -> dict[str, ToolDefinition]:
                 "additionalProperties": False,
             },
             effect="read_only",
-            identity=f"ouro.host/tools/{name}",
+            identity=host_tool_identity(name),
         )
 
     limit: JsonObject = {

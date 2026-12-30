@@ -19,8 +19,11 @@ from ouro.config.views import (
     SkillValidationView,
 )
 from ouro.kernel.errors import SkillManagementError
+from ouro.kernel.ports.extensions import SkillPackage
 from ouro.kernel.skill import SkillPackageId, render_agent_skills_prompt
-from ouro.skills import SkillDirectory, SkillMetadata, load_skill_from_metadata
+from ouro.kernel.values import Json, JsonObject
+from ouro.skills import SkillDirectory, SkillMetadata, available_skills, load_skill_from_metadata
+from ouro.skills.activation import resolve_draft_skills
 from ouro.skills.context import catalog_from_sources
 from ouro.skills.views import (
     skill_catalog_view,
@@ -133,3 +136,48 @@ class SkillManagement:
         roots = self.directory.sources(self.workspace, policy)
         issues = catalog_from_sources(roots, policy, True).diagnostics if diagnostics else []
         return skill_policy_view(policy, self.config.config_path, roots, issues, change=change)
+
+
+@dataclass(frozen=True, slots=True)
+class WorkspaceSkills:
+    """Bind each catalog operation to the active plugin declarations."""
+
+    directory: SkillDirectory
+
+    def available(
+        self, workspace: str | None, declared: tuple[SkillPackage, ...]
+    ) -> tuple[SkillPackage, ...]:
+        _, catalog = self.directory.with_declarations(declared).inspect(
+            workspace, include_disabled=False
+        )
+        return available_skills(catalog) + tuple(s for s in declared if not s.owner_id)
+
+    def catalog(
+        self,
+        workspace: str | None,
+        declared: tuple[SkillPackage, ...],
+        scope: str | None,
+        include_disabled: bool,
+    ) -> JsonObject:
+        management = SkillManagement(self.directory.with_declarations(declared), workspace)
+        return management.catalog(scope=scope, include_disabled=include_disabled).model_dump(
+            mode="json"
+        )
+
+    def set_enabled(
+        self,
+        workspace: str | None,
+        declared: tuple[SkillPackage, ...],
+        identity: SkillPackageId,
+        enabled: bool,
+    ) -> JsonObject:
+        management = SkillManagement(self.directory.with_declarations(declared), workspace)
+        return management.set_enabled(identity, enabled=enabled).model_dump(mode="json")
+
+    def resolve(
+        self, workspace: str | None, declared: tuple[SkillPackage, ...], skills: list[Json]
+    ) -> JsonObject:
+        _, catalog = self.directory.with_declarations(declared).inspect(
+            workspace, include_disabled=True
+        )
+        return resolve_draft_skills(catalog, skills)

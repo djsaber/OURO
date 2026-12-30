@@ -6,10 +6,11 @@ from math import isfinite
 from typing import Any, Literal
 
 from .errors import ConflictError
-from .host_tools import APPROVAL_EXEMPT_IDENTITIES
+from .host_tools import APPROVAL_EXEMPT_IDENTITIES, host_tool_identity
 from .run import SuspendReason
 from .values import Json, JsonObject, new_id, now
 
+ToolSource = Literal["builtin", "builtin_plugin", "user_plugin", "mcp"]
 ToolExecutionMode = Literal["sequential", "parallel"]
 
 ToolBatchBehavior = Literal["serial", "parallel", "exclusive"]
@@ -284,31 +285,39 @@ class ToolDefinition:
     resumable: bool = False
     identity: str | None = None
     supports_unattended: bool = False
-    source: str = "builtin"
+    source: ToolSource = "builtin"
     owner_id: str | None = None
     display_name: str | None = None
     ptc_by_default: bool = field(default=True, kw_only=True)
+    metadata: JsonObject = field(default_factory=dict, kw_only=True)
+    execution_variant: str | None = field(default=None, kw_only=True)
+    execution_effect: ToolEffect = field(init=False)
 
     def __post_init__(self) -> None:
+        if self.source not in {"builtin", "builtin_plugin", "user_plugin", "mcp"}:
+            raise ValueError("invalid tool source")
         if self.effect not in {"control", "read_only", "state_changing", "unknown"}:
             raise ValueError("invalid tool effect")
         if self.source == "mcp" and self.effect == "control":
             raise ValueError("MCP tools cannot declare the control effect")
         if self.batch_behavior not in {"serial", "parallel", "exclusive"}:
             raise ValueError("invalid tool batch behavior")
+        # Remote discovery hints do not confer read-only authorization.
+        untrusted_read = (
+            self.source == "mcp"
+            and self.effect == "read_only"
+            and self.metadata.get("effect_source") == "mcp_annotation"
+            and self.metadata.get("trust_annotations") is not True
+        )
+        object.__setattr__(self, "execution_effect", "unknown" if untrusted_read else self.effect)
 
     @property
     def approval_exempt(self) -> bool:
         return (
             self.source == "builtin"
             and self.identity in APPROVAL_EXEMPT_IDENTITIES
-            and self.identity == f"ouro.host/tools/{self.name}"
+            and self.identity == host_tool_identity(self.name)
         )
-
-    @property
-    def execution_effect(self) -> ToolEffect:
-        """Effect trusted for authorization and recovery. Discovery may show a weaker hint."""
-        return self.effect
 
     @property
     def binding(self) -> JsonObject:
@@ -316,6 +325,11 @@ class ToolDefinition:
             "identity": self.identity or self.name,
             "effect": self.execution_effect,
             "source": self.source,
+            **(
+                {"execution_variant": self.execution_variant}
+                if self.execution_variant is not None
+                else {}
+            ),
             **({"resumable": True} if self.resumable else {}),
         }
 

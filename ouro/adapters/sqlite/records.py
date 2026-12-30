@@ -5,7 +5,7 @@ from datetime import datetime
 
 from ouro.kernel.context import CompactionRecord
 from ouro.kernel.errors import ConflictError
-from ouro.kernel.message import ContentBlock, MessageRecord
+from ouro.kernel.message import ContentBlock, MessageRecord, input_receipt_for, normalize_receipt
 from ouro.kernel.run import RunBudget, RunRecord
 from ouro.kernel.session import (
     ActiveMode,
@@ -228,11 +228,7 @@ def encode_message_meta(content: str | list[ContentBlock], meta: JsonObject) -> 
         # Escape caller data even when its value looks like a storage marker.
         return encode({**meta, _INPUT_ELIDED: {"value": meta[_INPUT_ELIDED]}})
     body = meta.get("input")
-    if (
-        not isinstance(body, dict)
-        or "attachment_receipt_for" in meta
-        or "session_receipt_for" in meta
-    ):
+    if not isinstance(body, dict) or input_receipt_for(meta) is not None:
         return encode(meta)
     if isinstance(content, str):
         if len(content) < _MIN_ELIDED_CHARS or "content" in body or body.get("text") != content:
@@ -253,6 +249,7 @@ def encode_message_meta(content: str | list[ContentBlock], meta: JsonObject) -> 
 
 def decode_message_meta(content: object, meta: JsonObject) -> JsonObject:
     """Restore the input in a freshly decoded metadata object."""
+    normalize_receipt(meta)
     if _INPUT_ELIDED not in meta:
         return meta
     marker = meta.pop(_INPUT_ELIDED)

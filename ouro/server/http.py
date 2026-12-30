@@ -7,24 +7,26 @@ import logging
 import secrets
 import socket
 from collections.abc import AsyncGenerator, AsyncIterator
-from contextlib import aclosing, suppress
+from contextlib import ExitStack, aclosing, suppress
 from http import HTTPStatus
 from time import monotonic
-from typing import Any, Self
+from typing import Any, BinaryIO, Self
 from urllib.parse import parse_qsl, unquote, urlsplit
 
 from pydantic import TypeAdapter
 
 from ouro.app.engine import OuroEngine
+from ouro.kernel.cancellation import run_blocking
 from ouro.kernel.errors import (
     ConfigError,
     ConflictError,
     MissingRecordError,
     OuroError,
+    SkillActivationError,
     TreeMembershipChanged,
 )
 
-from .routes import dispatch
+from .routes import dispatch, visible_resources
 
 encode = TypeAdapter[object](object).dump_json
 
@@ -142,6 +144,15 @@ class EngineServer:
                         raise ValueError("request requires an object")
                 parsed = urlsplit(target)
                 path = [unquote(p) for p in parsed.path.strip("/").split("/")]
+                if (
+                    method == "GET"
+                    and len(path) == 6
+                    and path[:2] == ["v1", "sessions"]
+                    and path[3] == "resources"
+                    and path[5] == "content"
+                ):
+                    await self._resource(conn, path[2], path[4])
+                    return
                 if method == "GET" and path == ["v1", "mcp", "stream"]:
                     async with aclosing(self._mcp_frames()) as frames:
                         await self._send_stream(conn, frames)
@@ -172,6 +183,10 @@ class EngineServer:
                 await self._reply(conn, 408, {"error": "request timed out"})
             except ConfigError as exc:
                 await self._reply(conn, 400, {"error": str(exc), "code": "configuration"})
+            except SkillActivationError as exc:
+                await self._reply(
+                    conn, 400, {"error": str(exc), "code": exc.code, "skill_name": exc.skill_name}
+                )
             except ConflictError as exc:
                 await self._reply(conn, 409, {"error": str(exc)})
             except (OuroError, ValueError, KeyError, TypeError, asyncio.LimitOverrunError) as exc:
@@ -196,6 +211,34 @@ class EngineServer:
             f"Content-Length: {len(payload)}\r\nConnection: close\r\n\r\n".encode()
             + payload,
         )
+
+    async def _resource(self, conn: socket.socket, sid: str, rid: str) -> None:
+        resources = self.engine.sessions.resources
+
+        def prepare(stack: ExitStack) -> tuple[int, BinaryIO]:
+            refs = visible_resources(resources, sid, (rid,))
+            if not refs:
+                raise MissingRecordError(rid)
+            try:
+                return refs[0].size, stack.enter_context(resources.open(sid, rid))
+            except FileNotFoundError as exc:
+                raise MissingRecordError(f"Resource file missing for {rid}") from exc
+
+        loop = asyncio.get_running_loop()
+        with ExitStack() as stack:
+            size, source = await run_blocking(prepare, stack)
+            await loop.sock_sendall(
+                conn,
+                (
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n"
+                    f"Content-Length: {size}\r\nConnection: close\r\n\r\n"
+                ).encode(),
+            )
+            try:
+                while chunk := await run_blocking(source.read, 256 * 1024):
+                    await loop.sock_sendall(conn, chunk)
+            except OSError as exc:
+                raise ConnectionError("Resource transfer interrupted") from exc
 
     async def _stream(
         self, sid: str, conn: socket.socket, *, view: str | None, reuse_history: bool

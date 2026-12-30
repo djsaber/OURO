@@ -43,7 +43,7 @@ Commands use the folder name and default to the OURO user directory. For another
 
 Press `Ctrl+S` to manage packages. Open Skill sources from Actions to control OURO, Agents, Codex, and Claude discovery at user or project scope. `ouro config skills --json` shows the current roots. Disabling a plugin skill leaves its tools available.
 
-Type `@skill` followed by a space at the start of the composer. Use the arrow keys to move, `Space` to select several items, `Enter` to add them, or `Esc` to cancel. Verify the source when names repeat.
+Type `@skill` followed by a space at the start of the composer. Use the arrow keys to move, `Space` to select several items, `Enter` to add them, or `Esc` to cancel. Verify the source when names repeat. From the CLI, use `ouro run --skill review "Check the patch"`. Repeat `--skill` to activate more than one skill.
 
 The next model request sees the current catalog. Explicit selections load the instructions at submission. An unavailable package leaves the draft editable. Accepted input retains its instructions across queuing and retries. Editing and resubmitting reads the current files.
 

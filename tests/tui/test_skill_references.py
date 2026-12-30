@@ -57,7 +57,7 @@ async def test_skill_multiselect_is_inline_atomic_and_preserves_the_draft(window
         popup = app.query_one(CommandPopup)
         assert [item.name for item in popup._commands] == ["@file", "@skill", "@session"]
         await pilot.press(*"skill", "enter")
-        await wait_for_worker_group(app, pilot, group="skill-options")
+        await wait_for_worker_group(app, pilot, group="reference-options")
         assert app.focused is composer and app.screen is screen
         for item, path in zip(popup._arguments, paths, strict=True):
             assert item.description.startswith(path.parent.name)
@@ -83,8 +83,8 @@ async def test_skill_multiselect_is_inline_atomic_and_preserves_the_draft(window
         composer.undo()
         composer.move_cursor((0, 0))
         await pilot.press("@", *"skill", "enter")
-        await wait_for_worker_group(app, pilot, group="skill-options")
-        assert not app.window.skill_picker.options
+        await wait_for_worker_group(app, pilot, group="reference-options")
+        assert not app.window.reference_picker.options
         await pilot.press("escape")
         assert composer.input_content == content
 
@@ -104,10 +104,10 @@ async def test_skill_menu_finds_an_external_install_and_submits_current_instruct
         )
         composer = app.query_one(Composer)
         await pilot.press("@", *"skill", "enter")
-        workers = [worker for worker in app.workers if worker.group == "skill-options"]
+        workers = [worker for worker in app.workers if worker.group == "reference-options"]
         await wait_for_workers(app, workers)
         await pilot.pause()
-        assert [skill.location for skill in app.window.skill_picker.options.values()] == [
+        assert [skill.location for skill in app.window.reference_picker.options.values()] == [
             str(installed)
         ]
         await pilot.press(*"rev", "backspace", "space")
@@ -149,7 +149,12 @@ async def test_skill_menu_loading_keeps_composer_responsive_and_discards_stale_r
             await pilot.press("@", *"skill", "enter")
             assert await asyncio.to_thread(started.wait, 3)
             await pilot.press(*"rev", "enter")
-            assert app.window.skill_picker.loading
+            assert app.window.reference_picker.loading
+            popup = app.query_one(CommandPopup)
+            moves = []
+            monkeypatch.setattr(popup, "navigate", moves.append)
+            await pilot.press("down")
+            assert not moves
             assert app.client.selection.session_id is None
             if discard == "switch_workspace":
                 project = tmp_path / "other-project"
@@ -161,9 +166,9 @@ async def test_skill_menu_loading_keeps_composer_responsive_and_discards_stale_r
                 assert not app.query_one(CommandPopup).display
         finally:
             release.set()
-            workers = [worker for worker in app.workers if worker.group == "skill-options"]
+            workers = [worker for worker in app.workers if worker.group == "reference-options"]
             await wait_for_workers(app, workers)
-        assert app.window.skill_picker is None
+        assert app.window.reference_picker is None
         assert composer.text == "draft"
         assert not app.query_one(CommandPopup).display
 
@@ -456,6 +461,8 @@ async def test_unqueue_restores_multiple_skills_and_files_after_an_existing_draf
         )
         composer.load_text("draft")
         await pilot.pause()
+        [option] = app.workspace.completion.queued_input_arguments()
+        assert all(label in option.label for label in ("@reviewer", "@writer", "@a.txt", "task"))
         await app.workspace.commands.unqueue_message(queued["input_id"])
         assert composer.input_content == InputContent(text="draft").followed_by(original)
         assert not await client.request("GET", f"/v1/sessions/{sid}/inputs")

@@ -135,7 +135,7 @@ def context_records(
     for target, notice in requests:
         meta: JsonObject = {
             "session_input_batch_id": batch,
-            "session_receipt_for": message.input_id,
+            "input_receipt_for": message.input_id,
             "semantic_tag": "session-update" if notice else "session-reference",
         }
         try:

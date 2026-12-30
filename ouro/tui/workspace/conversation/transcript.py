@@ -74,14 +74,26 @@ def _tool_activities_from_messages(
     return activities
 
 
-def sessions_for(message: MessageRecord) -> list[dict[str, Any]]:
+def _references(message: MessageRecord, key: str) -> list[dict[str, Any]]:
     body = message.meta.get("input")
-    return cast(list[dict[str, Any]], body.get("sessions", [])) if isinstance(body, dict) else []
+    return cast(list[dict[str, Any]], body.get(key, [])) if isinstance(body, dict) else []
 
 
 def attachments_for(message: MessageRecord) -> list[dict[str, Any]]:
-    body = message.meta.get("input")
-    return cast(list[dict[str, Any]], body.get("attachments", [])) if isinstance(body, dict) else []
+    return _references(message, "attachments")
+
+
+def skills_for(message: MessageRecord) -> list[dict[str, Any]]:
+    from ouro.serialization.messages import SkillActivationContent
+
+    refs = _references(message, "skills")
+    if refs and all(ref.get("package") for ref in refs):
+        return refs
+    # Older clients only persisted the resolved identity on the activation block.
+    return [
+        SkillActivationContent(**block).reference().model_dump(mode="json")
+        for block in blocks(message, "skill_activation")
+    ] or refs
 
 
 def _compaction_presentation(
@@ -118,7 +130,6 @@ def editable_input_content(
     message: MessageRecord, attachments: tuple[InputFile, ...] | list[dict[str, Any]]
 ) -> InputContent:
     """Restore editor elements without turning display labels or harness notices into user text."""
-    from ouro.serialization.messages import SkillActivationContent
 
     body = message.meta.get("input")
     text = message.text
@@ -128,11 +139,8 @@ def editable_input_content(
     return InputContent(
         text=text,
         attachments=cast(Any, attachments),
-        sessions=cast(Any, sessions_for(message)),
-        skills=tuple(
-            SkillActivationContent(**block).reference()
-            for block in blocks(message, "skill_activation")
-        ),
+        sessions=cast(Any, _references(message, "sessions")),
+        skills=cast(Any, skills_for(message)),
     )
 
 
@@ -324,11 +332,12 @@ def _user_message_presentation(
         text = "".join(
             b["text"] for b in provider_message(message)["content"] if b["type"] == "text"
         )
-    sessions = sessions_for(message)
-    if not attachments and not sessions and isinstance(message.content, str):
+    sessions = _references(message, "sessions")
+    skills = skills_for(message)
+    if not attachments and not sessions and not skills and isinstance(message.content, str):
         return text, None
     elements = sorted(
-        (*attachments, *blocks(message, "skill_activation"), *sessions),
+        (*attachments, *skills, *sessions),
         key=lambda item: (item.get("text_offset", 0), item.get("order", 0)),
     )
     if message.role == "harness" and not include_harness_content:

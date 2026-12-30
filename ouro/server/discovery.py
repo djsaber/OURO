@@ -21,7 +21,7 @@ from ouro.local.permissions import restrict_to_user
 
 from .transport import send_request
 
-ENGINE_PROTOCOL = 2
+ENGINE_PROTOCOL = 3
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,7 +93,7 @@ def _consume_startup_error(home: Path) -> Exception:
     return RuntimeError(message)
 
 
-async def _probe(home: Path) -> Endpoint | None:
+async def probe(home: Path) -> Endpoint | None:
     try:
         endpoint = Endpoint(**json.loads((home / "engine.json").read_text("utf8")))
         if (
@@ -131,11 +131,11 @@ async def discover(home: Path, *, idle_timeout: float | None = 30) -> Endpoint:
     home = home.expanduser().resolve()
     deadline = monotonic() + 20
     while monotonic() < deadline:
-        if endpoint := await _probe(home):
+        if endpoint := await probe(home):
             return endpoint
         with try_lock(home / "engine.start.lock") as owner:
             if owner:
-                if endpoint := await _probe(home):
+                if endpoint := await probe(home):
                     return endpoint
                 with try_lock(home / "engine.lock") as available:
                     launch = available
@@ -162,7 +162,7 @@ async def discover(home: Path, *, idle_timeout: float | None = 30) -> Endpoint:
                 )
                 threading.Thread(target=child.wait, daemon=True).start()
                 while monotonic() < deadline:
-                    if endpoint := await _probe(home):
+                    if endpoint := await probe(home):
                         return endpoint
                     if child.poll() is not None:
                         break

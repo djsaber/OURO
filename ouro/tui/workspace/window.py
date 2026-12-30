@@ -97,9 +97,9 @@ class Window:
     packages: tuple[ThemePackage, ...]
     package_error: str | None
     preferences_error: str | None = field(default=None, init=False)
-    attachment_picker: AttachmentPicker | None = field(default=None, init=False)
-    session_picker: SessionPicker | None = field(default=None, init=False)
-    skill_picker: SkillPicker | None = field(default=None, init=False)
+    reference_picker: AttachmentPicker | SkillPicker | SessionPicker | None = field(
+        default=None, init=False
+    )
     styles: Mapping[str, WelcomeStyle] = field(init=False)
     requirements: WelcomeRequirements = field(default_factory=WelcomeRequirements, init=False)
     full_refresh: bool = field(default=False, init=False)
@@ -166,9 +166,7 @@ class Window:
         )
 
     def close_attachment_menu(self) -> None:
-        self.attachment_picker = None
-        self.skill_picker = None
-        self.session_picker = None
+        self.reference_picker = None
         composer = self.app.query_one(Composer)
         if composer.attachment_menu_open:
             composer.finish_attachment_menu()

@@ -12,7 +12,6 @@ from rich.text import Text
 from ouro.config import plugin_settings as plugins_api
 from ouro.kernel.errors import ConflictError, MissingRecordError, PersistenceError
 from ouro.kernel.message import MessageRecord
-from ouro.kernel.ports.extensions import SkillPackage
 from ouro.kernel.run import RunRecord
 from ouro.kernel.task import TaskExecution, TaskRecord
 from ouro.kernel.usage import UsageReport
@@ -50,9 +49,6 @@ class SessionGateway:
 
     async def capabilities(self) -> dict[str, Any]:
         return await self.engine.request("GET", "/v1/capabilities")
-
-    async def declarations(self) -> tuple[SkillPackage, ...]:
-        return await self.engine.declared_skills()
 
     async def session_view(self, session_id: str) -> m.SessionView:
         return decode.read_session(await self.engine.request("GET", session(session_id)))

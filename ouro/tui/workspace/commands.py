@@ -348,16 +348,10 @@ class Commands:
                 markup=False,
             )
             return
-        body = cancelled.payload
-        attachments = body.get("attachments") or await self.win.client.sessions.input_attachments(
-            session_id or "", tuple(body.get("resource_ids", ()))
-        )
-        content = InputContent(
-            text=body.get("text", ""),
-            attachments=attachments,
-            skills=body.get("skills", ()),
-            sessions=body.get("sessions", ()),
-        )
+        content = cancelled.draft()
+        if not content.attachments and (ids := cancelled.payload.get("resource_ids")):
+            files = await self.win.client.sessions.input_attachments(session_id or "", tuple(ids))
+            content = InputContent.model_validate(content.model_dump() | {"attachments": files})
         try:
             await self.inputs.sync_queued_inputs()
         except Exception as exc:  # noqa: BLE001 - cancellation already committed.

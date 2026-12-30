@@ -53,6 +53,7 @@ type SessionBundle = BinaryIO
 
 
 class ResourceStorePort(Protocol):
+    def remove(self, session_id: str, resource_id: str) -> bool: ...
     def put(
         self,
         session_id: str,

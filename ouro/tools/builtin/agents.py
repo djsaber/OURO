@@ -7,7 +7,12 @@ from ouro.kernel.delegation import (
     AgentDefinition,
     SpawnPolicy,
 )
-from ouro.kernel.host_tools import INTERRUPT_AGENT, SEND_AGENT_MESSAGE, SPAWN_AGENT
+from ouro.kernel.host_tools import (
+    INTERRUPT_AGENT,
+    SEND_AGENT_MESSAGE,
+    SPAWN_AGENT,
+    host_tool_identity,
+)
 from ouro.kernel.tool import ToolDefinition
 from ouro.kernel.values import Json, JsonObject
 
@@ -35,7 +40,7 @@ def builtin_agent_tool_definitions(
                 "additionalProperties": False,
             },
             effect="control",
-            identity=f"ouro.host/tools/{name}",
+            identity=host_tool_identity(name),
             ptc_by_default=ptc_by_default,
         )
 

@@ -70,6 +70,8 @@ Each policy-controlled tool has a single-tool policy and at most one owning grou
 | Plugin-bundled MCP | `permissions.tools["<owner>:<exposed_name>"]` | `permissions.plugins[owner]` |
 | User-configured MCP | `tool_policy_overrides[remote_name]` on the server | Server `policy` |
 
+The engine publishes `tools` and `tool_policies` through `GET /v1/capabilities`. Tool definitions identify the source as `builtin`, `builtin_plugin`, `user_plugin` or `mcp`. Each definition records the advertised effect and the trusted execution effect. Authorization and recovery use the latter. The policy directory uses the same identity and group selection as execution. It includes unavailable tools with saved overrides so users can clear them. Plugin-owned MCP tools inherit the owning plugin's policy. Independently configured MCP tools inherit the server policy.
+
 The `permissions` section lives in `config/config.json`. User-configured MCP policies live in `config/mcp.json`. See [MCP names and identities](extensions.md#calls-and-diagnostics). The `RunCode` carrier and the [two reserved session readers](#reading-other-sessions) have no tool policy.
 
 1. `deny` at any applicable level blocks the call across all approval modes, including `full_auto`, unattended execution, and `control` tools.

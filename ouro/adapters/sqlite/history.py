@@ -4,7 +4,7 @@ from collections import defaultdict
 
 from ouro.kernel.context import CompactionRecord
 from ouro.kernel.errors import ConflictError, MissingRecordError
-from ouro.kernel.message import ExchangeKey, MessageRecord, pending_requests
+from ouro.kernel.message import ExchangeKey, MessageRecord, input_receipt_for, pending_requests
 from ouro.kernel.session import (
     ModeMutation,
     SessionModeState,
@@ -175,14 +175,13 @@ def truncate(db: sqlite3.Connection, sid: str, before: str, expected: str) -> Tr
     cut, version, input_id = target
     while input_id and cut > 1:
         receipt = db.execute(
-            "SELECT seq,before_mode_version,message_id FROM messages WHERE session_id=? AND seq=? "
-            "AND COALESCE(json_extract(meta_json,'$.attachment_receipt_for'),"
-            "json_extract(meta_json,'$.session_receipt_for'))=?",
-            (sid, cut - 1, input_id),
+            "SELECT seq,before_mode_version,message_id,meta_json FROM messages "
+            "WHERE session_id=? AND seq=?",
+            (sid, cut - 1),
         ).fetchone()
-        if not receipt:
+        if not receipt or input_receipt_for(json.loads(receipt[3] or "{}")) != input_id:
             break
-        cut, version, before = receipt
+        cut, version, before = receipt[:3]
     if pending_exchanges(db, sid, through=cut - 1):
         raise ConflictError("Incomplete tool exchange. Undo the whole exchange instead.")
     removed = db.execute("DELETE FROM messages WHERE session_id=? AND seq>=?", (sid, cut)).rowcount

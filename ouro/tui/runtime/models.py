@@ -12,17 +12,17 @@ from ouro.config.views import MCPServerConfigView, MCPTransportInput, Permission
 from ouro.kernel.context import ContextBudget
 from ouro.kernel.delegation import ExecutionMode
 from ouro.kernel.message import MessageRecord
-from ouro.kernel.permissions import ToolPolicyOverride, resolve_policy_override
+from ouro.kernel.permissions import ToolPolicyEntry, ToolPolicyOverride
 from ouro.kernel.reasoning import ReasoningRequest
 from ouro.kernel.run import RunBudget, RunRecord
 from ouro.kernel.schedule import TaskSchedule
 from ouro.kernel.session import ApprovalMode as SessionApprovalMode
 from ouro.kernel.session import SessionInputMode, SessionLineage, SessionStatus
 from ouro.kernel.task import AgentTaskTarget
-from ouro.kernel.tool import CallStatus, ExternalToolEffect, ToolEffect, ToolExecutionMode
+from ouro.kernel.tool import CallStatus, ExternalToolEffect, ToolExecutionMode
 from ouro.kernel.usage import UsageSummary
 from ouro.kernel.values import now
-from ouro.serialization import ToolSource
+from ouro.serialization.input import InputContent
 from ouro.tui.runtime.status import RuntimeActivity, SupervisorRunStatus
 
 type RuntimeToolCallStatus = CallStatus | Literal["streaming", "cancelling"]
@@ -214,6 +214,7 @@ class SessionHeader:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class SessionView(SessionHeader):
+    tags: tuple[str, ...] = ()
     reasoning: ReasoningRequest = field(default_factory=ReasoningRequest)
     approval_mode: SessionApprovalMode = "ask"
     unattended: bool = False
@@ -276,6 +277,11 @@ class QueuedInput:
     mode: SessionInputMode
     created_at: datetime
 
+    def draft(self) -> InputContent:
+        return InputContent.model_validate(
+            {key: self.payload[key] for key in InputContent.model_fields if key in self.payload}
+        )
+
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class RunResult:
@@ -311,6 +317,7 @@ class SessionObservationBatch:
     session_id: str
     history_epoch: int
     snapshot: SessionObservationSnapshot | None = None
+    metadata: SessionView | None = None
     events: tuple[EventRecord, ...] = ()
 
 
@@ -433,55 +440,12 @@ class TuiEndpointConfiguration:
 
 
 @dataclass(frozen=True, slots=True)
-class TuiToolConfiguration:
-    name: str
-    display_name: str
-    source: ToolSource | Literal["unavailable"]
-    effect: ToolEffect
-    plugin_id: str | None
-    plugin_name: str | None
-    plugin_policy_override: ToolPolicyOverride | None
-    policy_override: ToolPolicyOverride | None
-    available: bool = True
-    identity: str | None = None
-    ptc_by_default: bool = True
-    approval_exempt: bool = False
-    mcp_server_id: str | None = None
-    mcp_tool_name: str | None = None
-    mcp_server_policy_override: ToolPolicyOverride | None = None
-
-    @property
-    def canonical_identity(self) -> str:
-        return self.identity or self.name
-
-    @property
-    def is_user_mcp(self) -> bool:
-        return self.plugin_id is None and (self.source == "mcp" or self.mcp_server_id is not None)
-
-    @property
-    def inherited_policy(self) -> ToolPolicyOverride | None:
-        return self.plugin_policy_override if self.plugin_id else self.mcp_server_policy_override
-
-    @property
-    def inherited_source(self) -> Literal["plugin", "mcp"] | None:
-        if self.plugin_id and self.plugin_policy_override:
-            return "plugin"
-        if self.mcp_server_id and self.mcp_server_policy_override:
-            return "mcp"
-        return None
-
-    @property
-    def effective_policy(self) -> ToolPolicyOverride | None:
-        return resolve_policy_override(self.policy_override, self.inherited_policy)
-
-
-@dataclass(frozen=True, slots=True)
 class ToolApprovalCatalog:
     permissions: PermissionConfigView
     reviewers: tuple[str, ...]
     plugins: tuple[InstalledPlugin, ...]
     mcp_servers: tuple[MCPServerConfigView, ...]
-    tools: tuple[TuiToolConfiguration, ...]
+    tools: tuple[ToolPolicyEntry, ...]
 
 
 @dataclass(frozen=True, slots=True)

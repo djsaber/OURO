@@ -181,7 +181,20 @@ def test_session_remove_with_force(tmp_path, capsys) -> None:
     assert code == 0
     assert "removed" in captured.out
     assert "Could not clear" not in captured.err
-    assert drafts.load() == TuiInputDrafts().remember(None, "welcome")
+    assert json.loads(drafts.path.read_text(encoding="utf-8")) == raw
+    import asyncio
+
+    from ouro.server.client import EngineClient
+
+    async def recover():
+        async with await EngineClient.connect(tmp_path) as client:
+
+            async def lookup(sid):
+                return await client.request("GET", f"/v1/sessions/{sid}")
+
+            return await drafts.recover_stale_sessions(lookup)
+
+    assert asyncio.run(recover()) == TuiInputDrafts().remember(None, "welcome")
     assert main(["session", "list", "--home", str(tmp_path), "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["sessions"] == []
 
@@ -267,7 +280,7 @@ def test_session_list_maps_shell_friendly_status_and_sort_values() -> None:
     assert args.sort == "created_desc"
 
 
-def test_session_branch_command_uses_application_facade(tmp_path, capsys) -> None:
+def test_session_branch_command_uses_application_facade(tmp_path, capsys, monkeypatch) -> None:
     run_code = main(["run", "--json", "--home", str(tmp_path), "branch me"])
     run_payload = json.loads(capsys.readouterr().out)
     assert run_code == 0
@@ -276,6 +289,10 @@ def test_session_branch_command_uses_application_facade(tmp_path, capsys) -> Non
     with SQLiteStore(tmp_path) as store:
         branch_point = store.query.list_messages(session_id, limit=1).messages[0].message_id
 
+    def no_local_store(*args, **kwargs):
+        raise AssertionError("branch must read its summary from the connected engine")
+
+    monkeypatch.setattr("ouro.cli.commands.sessions.SQLiteStore", no_local_store)
     branch_code = main(
         [
             "session",
@@ -290,6 +307,16 @@ def test_session_branch_command_uses_application_facade(tmp_path, capsys) -> Non
     branch_payload = json.loads(capsys.readouterr().out)
     assert branch_code == 0
     assert branch_payload["session"]["parent_session_id"] == session_id
+
+
+def test_session_update_applies_metadata_and_ui_together(tmp_path, capsys):
+    from ouro.cli.commands.sessions import _update
+
+    with SQLiteStore(tmp_path) as store:
+        sid = store.ledger.create_session(SessionMeta(), SessionUiMeta()).meta.session_id
+    assert _update(tmp_path, sid, True, "", meta={"unattended": True}, ui={"archived": True}) == 0
+    session = json.loads(capsys.readouterr().out)["session"]
+    assert session["unattended"] and session["archived"]
 
 
 def test_session_messages(tmp_path, capsys) -> None:

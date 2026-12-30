@@ -7,13 +7,12 @@ from ouro.config.views import (
     CompactionConfigView,
     ToolExecutionConfigView,
 )
-from ouro.kernel.permissions import ToolPolicyOverride
+from ouro.kernel.permissions import ToolPolicyEntry, ToolPolicyOverride
 from ouro.kernel.reasoning import ReasoningRequest
 from ouro.kernel.session import DEFAULT_MODEL
 from ouro.tui.runtime.models import (
     ToolApprovalCatalog,
     TuiCompactionConfiguration,
-    TuiToolConfiguration,
     TuiToolExecutionConfiguration,
 )
 from ouro.tui.terminal.presentation import (
@@ -311,7 +310,7 @@ class ToolExecutionScreen(ChoiceScreen):
         self,
         config: ToolExecutionConfigView,
         *,
-        tools: tuple[TuiToolConfiguration, ...],
+        tools: tuple[ToolPolicyEntry, ...],
         on_update: Callable[[TuiToolExecutionConfiguration], Awaitable[ToolExecutionConfigView]],
     ) -> None:
         self._save_settings = on_update
@@ -414,7 +413,7 @@ class ToolApprovalScreen(EditableChoiceScreen):
         on_set_reviewer: Callable[[str | None, float | None], Awaitable[object]],
         on_set_plugin: Callable[[str, ToolPolicyOverride | None], Awaitable[object]],
         on_set_mcp_server: Callable[[str, ToolPolicyOverride | None], Awaitable[object]],
-        on_set_tool: Callable[[TuiToolConfiguration, ToolPolicyOverride | None], Awaitable[object]],
+        on_set_tool: Callable[[ToolPolicyEntry, ToolPolicyOverride | None], Awaitable[object]],
         theme: TuiTheme = DEFAULT_TUI_THEME,
     ) -> None:
         self._initial_tui_theme = theme
@@ -616,7 +615,7 @@ def approval_setting_choices(
         ),
     )
     installed = {plugin.name: plugin for plugin in catalog.plugins}
-    tool_owners = {tool.plugin_id for tool in catalog.tools if tool.available and tool.plugin_id}
+    tool_owners = {tool.owner_id for tool in catalog.tools if tool.available and tool.owner_id}
     plugin_ids = (
         tool_owners
         | set(permissions.plugins)
@@ -680,7 +679,7 @@ _TOOL_GROUP_ORDER = {
 }
 
 
-def _tool_group(tool: TuiToolConfiguration) -> str:
+def _tool_group(tool: ToolPolicyEntry) -> str:
     if tool.source == "unavailable":
         return "Unavailable"
     if tool.source == "builtin":
@@ -691,14 +690,13 @@ def _tool_group(tool: TuiToolConfiguration) -> str:
 
 
 def tool_approval_choices(
-    tools: tuple[TuiToolConfiguration, ...], *, theme: TuiTheme = DEFAULT_TUI_THEME
+    tools: tuple[ToolPolicyEntry, ...], *, theme: TuiTheme = DEFAULT_TUI_THEME
 ) -> tuple[Choice, ...]:
     ordered = sorted(
         tools,
         key=lambda tool: (
             _TOOL_GROUP_ORDER[_tool_group(tool)],
-            (tool.plugin_name or tool.plugin_id or "").casefold(),
-            (tool.plugin_id or "").casefold(),
+            (tool.owner_id or "").casefold(),
             tool.display_name.casefold(),
             tool.name.casefold(),
         ),
@@ -708,7 +706,7 @@ def tool_approval_choices(
         if tool.approval_exempt:
             continue
         group = _tool_group(tool)
-        plugin_name = tool.plugin_name or tool.plugin_id
+        plugin_name = tool.owner_id
         label = tool.display_name
         if group == "Plugin Tools" and plugin_name:
             label = f"{plugin_name}: {label}"

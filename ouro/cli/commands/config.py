@@ -12,12 +12,7 @@ from ouro.config.compaction import CompactionRequestChanges
 from ouro.config.skills import SKILL_DOMAINS, SKILL_GRANULARITIES
 from ouro.kernel.delegation import ExecutionMode
 from ouro.kernel.errors import ConfigError
-from ouro.kernel.host_tools import (
-    AGENT_CONTROL_TOOL_NAMES,
-    SESSION_TOOLS,
-)
 from ouro.kernel.permissions import ToolPolicyOverride
-from ouro.kernel.program import RUN_CODE_TOOL_NAME
 from ouro.kernel.reasoning import REASONING_EFFORTS
 from ouro.kernel.tool import ToolExecutionMode
 
@@ -276,22 +271,6 @@ The automatic summary output limit uses the compaction target and summary model 
     compaction_parser.add_argument("--json", action="store_true", help="Print JSON")
 
 
-def _canonical_tool_identity(tool_name: str) -> str:
-    if "/" in tool_name or ":" in tool_name:
-        return tool_name
-    from ouro.tools import ToolRegistry
-
-    builtin_names = (
-        set(ToolRegistry.with_builtins().names())
-        | set(AGENT_CONTROL_TOOL_NAMES)
-        | SESSION_TOOLS
-        | {RUN_CODE_TOOL_NAME}
-    )
-    if tool_name in builtin_names:
-        return f"ouro.host/tools/{tool_name}"
-    return tool_name
-
-
 def show_permissions_config(
     *,
     home: str | Path | None = None,
@@ -323,7 +302,9 @@ def show_permissions_config(
         plugin_update: tuple[str, ToolPolicyOverride | None] | None = None
         if tool_name is not None:
             assert policy is not None
-            identity = _canonical_tool_identity(tool_name)
+            from ouro.tools.policy import canonical_tool_identity
+
+            identity = canonical_tool_identity(tool_name)
             tool_update = (identity, None if policy == "clear" else policy)
         elif plugin_id is not None:
             assert policy is not None

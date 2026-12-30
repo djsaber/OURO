@@ -21,45 +21,25 @@ def _main(argv: Sequence[str] | None = None) -> int:
         from ouro.server.__main__ import main as serve
 
         return serve(arguments[1:])
-    from ouro.tui.terminal.startup import TerminalStartup
+    from ouro.cli.io import report_error
+    from ouro.kernel.errors import OuroError
 
-    with TerminalStartup(enabled=not arguments) as startup:
-        from ouro.cli.io import report_error
-        from ouro.kernel.errors import OuroError
-
-        args = None
-        try:
-            if not arguments:
-                from ouro.tui.entry import run_tui
-
-                return run_tui(startup=startup)
+    args = None
+    try:
+        if arguments:
             from ouro.cli.parser import build_parser
 
             args = build_parser().parse_args(arguments)
             _validate_host_options(args)
-            if args.command is None:
-                from ouro.tui.entry import run_tui
+            if args.command is not None:
+                from ouro.cli.dispatch import dispatch
 
-                startup.start()
-                return run_tui(
-                    home=args.home,
-                    system_prompt=args.system_prompt,
-                    approval_mode=(
-                        "full_auto" if args.tui_afk else (args.tui_approval_mode or "ask")
-                    ),
-                    unattended=True if args.tui_afk else bool(args.tui_unattended),
-                    resume_session_id=args.resume_session_id,
-                    startup=startup,
-                )
-            from ouro.cli.dispatch import dispatch
+                return dispatch(args)
+        from ouro.entry import launch_terminal
 
-            return dispatch(args)
-        except (OuroError, ValueError, KeyError, RuntimeError, OSError) as exc:
-            startup.close()
-            return report_error(
-                exc,
-                json_mode=getattr(args, "json", False),
-            )
+        return launch_terminal(args)
+    except (OuroError, ValueError, KeyError, RuntimeError, OSError) as exc:
+        return report_error(exc, json_mode=getattr(args, "json", False))
 
 
 def _validate_host_options(args: argparse.Namespace) -> None:

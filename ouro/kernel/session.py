@@ -6,6 +6,7 @@ from .errors import ConflictError
 from .message import MessageRecord
 from .values import JsonObject, new_id, now
 
+INPUT_REFERENCE_LIMIT = 16
 DEFAULT_MODEL = "default"
 DEFAULT_SESSION_TITLE = "New conversation"
 

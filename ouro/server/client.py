@@ -7,13 +7,19 @@ from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from itertools import batched
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Self
+from typing import TYPE_CHECKING, Any, BinaryIO, Self
 from urllib.parse import quote, urlencode
 
-from ouro.kernel.errors import ConfigError, ConflictError, MissingRecordError, TreeMembershipChanged
+from ouro.kernel.errors import (
+    ConfigError,
+    ConflictError,
+    MissingRecordError,
+    SkillActivationError,
+    TreeMembershipChanged,
+)
 from ouro.local.home import resolve_home
 
-from .discovery import Endpoint, discover
+from .discovery import Endpoint, discover, probe, try_lock
 from .transport import send_request
 
 if TYPE_CHECKING:
@@ -37,6 +43,22 @@ class EngineClient:
             home=directory,
             idle_timeout=idle_timeout,
         )
+
+    @classmethod
+    @asynccontextmanager
+    async def when_running(cls, home: Path) -> AsyncGenerator[Self | None]:
+        """Reserve offline access or use the live engine. Never fall back after a failed write."""
+        with try_lock(home / "engine.lock", shared=True) as offline:
+            if offline:
+                # Embedded hosts can publish an endpoint without owning the daemon lock.
+                endpoint = await probe(home)
+                if endpoint is None:
+                    yield None
+                    return
+            else:
+                endpoint = None
+        async with cls(endpoint, home=home) if endpoint else await cls.connect(home) as client:
+            yield client
 
     async def __aenter__(self) -> Self:
         return self
@@ -93,6 +115,8 @@ class EngineClient:
         if status == 404:
             raise MissingRecordError(data["error"])
         if status == 400:
+            if "skill_name" in data:
+                raise SkillActivationError(data["code"], data["skill_name"], data["error"])
             if data.get("code") == "configuration":
                 raise ConfigError(data["error"])
             raise ValueError(data["error"])
@@ -132,6 +156,17 @@ class EngineClient:
         return tuple(
             SkillPackage(**item) for item in await self.request("GET", "/v1/skills/packages")
         )
+
+    async def download_resource(self, sid: str, rid: str, target: BinaryIO, *, size: int) -> None:
+        path = f"/v1/sessions/{quote(sid, safe='')}/resources/{quote(rid, safe='')}/content"
+        async with self._exchange("GET", path) as (status, chunks):
+            if status != 200:
+                await self._json(status, chunks)
+            written = 0
+            async for chunk in chunks:
+                written += target.write(chunk)
+            if written != size:
+                raise ConnectionError("Incomplete resource transfer")
 
     async def resource_names(
         self, session_id: str, resource_ids: tuple[str, ...]

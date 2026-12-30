@@ -91,6 +91,13 @@ class CallAuthorization:
     ) -> Self | ToolCallRecord:
         effective_base_dir = resolve_base_directory(workspace) if base_dir is None else base_dir
         binding = call.binding
+        if (
+            binding
+            and binding.get("source") == "extension"
+            and definition.source in {"builtin_plugin", "user_plugin"}
+        ):
+            # v11 approvals stored one source for both plugin kinds. Keep all other checks.
+            binding = binding | {"source": definition.source}
         if binding is not None and binding != definition.binding:
             return call.failure("binding_changed", "pending tool binding changed")
 

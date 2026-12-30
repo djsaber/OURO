@@ -126,7 +126,7 @@ class PluginTool:
             ptc_by_default=tool.ptc_by_default,
             identity=f"{owner}:{tool.name}",
             supports_unattended=tool.supports_unattended,
-            source="extension",
+            source="builtin_plugin" if owner in host.store.builtins else "user_plugin",
             owner_id=owner,
         )
 

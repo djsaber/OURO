@@ -8,7 +8,13 @@ AGENT_CONTROL_TOOL_NAMES = frozenset({SPAWN_AGENT, SEND_AGENT_MESSAGE, INTERRUPT
 LIST_SESSIONS = "ListSessions"
 READ_SESSION = "ReadSession"
 SESSION_TOOLS = frozenset({LIST_SESSIONS, READ_SESSION})
-APPROVAL_EXEMPT_IDENTITIES = frozenset(f"ouro.host/tools/{name}" for name in SESSION_TOOLS)
+
+
+def host_tool_identity(name: str) -> str:
+    return f"ouro.host/tools/{name}"
+
+
+APPROVAL_EXEMPT_IDENTITIES = frozenset(host_tool_identity(name) for name in SESSION_TOOLS)
 
 
 def require_unreserved_tool_name(name: str) -> None:

@@ -24,7 +24,7 @@ async def pick(app, pilot, expected, *, main=None):
     composer = app.query_one(Composer)
     composer.move_cursor((0, 0))
     await pilot.press("@", *"session", "enter")
-    await wait_for_worker_group(app, pilot, group="session-options")
+    await wait_for_worker_group(app, pilot, group="reference-options")
     popup = app.query_one(CommandPopup)
     assert {arg.value for arg in popup._arguments} == expected
     assert all(
@@ -171,3 +171,29 @@ async def test_standalone_session_reference_transcript_edit_and_fork(tmp_path, w
         assert len(branch_messages) == 2 and len(edited) == 4
         assert edited[-2].message_id != receipt.message_id
         assert edited[-2].role == "harness"
+
+
+async def test_cli_metadata_changes_reach_an_open_window(window_client, tmp_path):
+    from ouro.cli.main import main
+
+    client = await window_client(tmp_path, configured=True)
+    sid = (await client.request("POST", "/v1/sessions", title="Before"))["meta"]["session_id"]
+    app = OuroTuiApp(client=client, resume_session_id=sid)
+    async with run_ready_app(app) as pilot:
+        for command, values in (("rename", ["After"]), ("archive", []), ("afk", ["on"])):
+            assert (
+                await asyncio.to_thread(
+                    main, ["session", command, sid, *values, "--home", str(tmp_path), "--json"]
+                )
+                == 0
+            )
+        await wait_until(
+            lambda: (
+                app.state.session.title == "After"
+                and app.client.selection.archived
+                and app.state.status.approval_mode == "full_auto"
+                and app.state.status.unattended
+            ),
+            pilot,
+            description="CLI metadata on the live conversation",
+        )

@@ -4,7 +4,7 @@ import json
 import sys
 from dataclasses import asdict
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import quote
 
 from ouro.adapters.sqlite import SQLiteStore
@@ -27,6 +27,9 @@ from ouro.kernel.session import (
     TrashedTree,
 )
 from ouro.local import resolve_home
+
+if TYPE_CHECKING:
+    from ouro.server.client import EngineClient
 
 
 def add_session_parser(subparsers: argparse._SubParsersAction) -> None:
@@ -256,32 +259,53 @@ def list_sessions(
 def _entry(row: CatalogEntry) -> dict[str, Any]:
     if isinstance(row, SessionCatalogIssue):
         return asdict(row) | {"health": "corrupt", "status": "unavailable"}
+    return _summary(asdict(row))
+
+
+def _summary(row: dict[str, Any]) -> dict[str, Any]:
+    meta, ui, lineage = row["meta"], row["ui"], row.get("lineage") or {}
     return (
-        asdict(row.meta)
-        | asdict(row.ui)
+        meta
+        | ui
         | {
-            "session_kind": row.meta.kind,
-            "context_source_session_id": row.lineage.side_owner if row.lineage else None,
-            "parent_session_id": row.lineage.source_id
-            if row.lineage and row.lineage.kind == "branch"
-            else row.meta.parent_session_id,
-            "forked_from_message_id": row.lineage.fork_message_id if row.lineage else None,
-            "forked_from_run_id": row.lineage.fork_run_id if row.lineage else None,
-            "status": row.catalog_status,
-            "active_run_id": row.active_run_id,
-            "current_model": row.meta.model_route,
-            "last_activity_at": row.last_activity_at,
-            "updated_at": row.updated_at,
-            "message_count": row.message_count,
-            "run_count": row.run_count,
-            "resource_count": row.resource_count,
-            "last_message_preview": row.last_message_preview,
+            "session_kind": meta["kind"],
+            "context_source_session_id": lineage["source_id"]
+            if lineage.get("kind") == "side"
+            else None,
+            "parent_session_id": lineage["source_id"]
+            if lineage.get("kind") == "branch"
+            else meta["parent_session_id"],
+            "forked_from_message_id": lineage.get("fork_message_id"),
+            "forked_from_run_id": lineage.get("fork_run_id"),
+            "status": row["catalog_status"],
+            "current_model": meta["model_route"],
+            **{
+                key: row[key]
+                for key in (
+                    "active_run_id",
+                    "last_activity_at",
+                    "updated_at",
+                    "message_count",
+                    "run_count",
+                    "resource_count",
+                    "last_message_preview",
+                )
+            },
             "pending_interaction": {"waiting_approval": "approval", "waiting_user": "user"}.get(
-                row.catalog_status
+                row["catalog_status"]
             ),
             "health": "ok",
         }
     )
+
+
+async def _session_summary(client: EngineClient, sid: str) -> dict[str, Any]:
+    rows = await client.request(
+        "GET", "/v1/sessions?archived=all&session_id=" + quote(sid, safe="")
+    )
+    if not rows:
+        raise SessionNotFoundError(f"session not found: {sid}")
+    return _summary(rows[0])
 
 
 def _update(
@@ -293,13 +317,21 @@ def _update(
     meta: SessionMetaPatch | None = None,
     ui: SessionUiMetaPatch | None = None,
 ) -> int:
-    with SQLiteStore(resolve_home(home)) as store:
-        store.ledger.update_metadata(sid, ui=ui, meta=meta)
-        if json_mode:
-            [row] = store.query.list_sessions(SessionListQuery(session_id=sid, archived=None))
-            print_json({"status": "ok", "session": _entry(row)})
-        else:
-            print(description)
+    from ouro.server.client import EngineClient
+
+    async def apply() -> None:
+        async with await EngineClient.connect(resolve_home(home)) as client:
+            target = "/v1/sessions/" + quote(sid, safe="")
+            if meta is not None:
+                await client.request("PATCH", target + "/meta", **meta)
+            if ui is not None:
+                await client.request("PATCH", target + "/ui", **ui)
+            if json_mode:
+                print_json({"status": "ok", "session": await _session_summary(client, sid)})
+            else:
+                print(description)
+
+    asyncio.run(apply())
     return 0
 
 
@@ -430,17 +462,16 @@ def branch_session(
 
     async def fork() -> dict[str, Any]:
         async with await EngineClient.connect(resolve_home(home)) as client:
-            return await client.request(
+            result = await client.request(
                 "POST", f"/v1/sessions/{quote(session_id, safe='')}/fork", point=message_id
             )
+            sid = result["session"]["meta"]["session_id"]
+            result["session"] = await _session_summary(client, sid)
+            return result
 
     try:
         result = asyncio.run(fork())
-        sid = result["session"]["meta"]["session_id"]
-        with SQLiteStore(resolve_home(home)) as store:
-            result["session"] = _entry(
-                store.query.list_sessions(SessionListQuery(session_id=sid))[0]
-            )
+        sid = result["session"]["session_id"]
     except (OuroError, FileNotFoundError, ValueError) as exc:
         return report_error(exc, json_mode=json_mode)
     if json_mode:
@@ -586,15 +617,6 @@ def remove_session(
             return 0
     except Exception as exc:  # noqa: BLE001
         return report_error(exc, json_mode=json_mode)
-
-    from ouro.tui.workspace.composer.drafts import TuiInputDraftStore
-
-    try:
-        TuiInputDraftStore(home).forget_sessions(result.session_ids)
-    except (OuroError, OSError) as exc:
-        print(
-            f"Session tree moved to trash. Could not clear terminal drafts: {exc}", file=sys.stderr
-        )
 
     if json_mode:
         print_json(

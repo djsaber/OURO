@@ -24,6 +24,12 @@ Imports return to the initiating draft. Draft memory can preserve prepared eleme
 
 A submission accepts up to 16 files and may have an empty body. `Enter` sends a follow-up. `Ctrl+G` steers a running session. A rejection preserves the draft. A failure after acceptance leaves the input in the session. Withdrawing queued input restores the draft by input ID.
 
+## Input references and receipts
+
+Clients submit `text` and structured `attachments`, `skills` and `sessions`. Each selection carries a text offset and an order for references at the same position. The editor allows up to 16 of each kind. A skill reference supplies a name and may identify a specific package by scope and folder. The engine resolves each distinct package once per submission. Only the engine can create `skill_activation` blocks. The queued input freezes the selected instructions before acceptance.
+
+The committed message keeps editable references in `meta.input` and the actual skill instructions in its content. Generated file previews and conversation notices use `meta.input_receipt_for` to associate them with the accepted input. Readers recognize the original attachment and session receipt keys in existing databases and archives. History edits remove the receipts together with their input. Forks assign matching new input IDs.
+
 ## Session references
 
 A user input can carry up to 16 related session references in `sessions`. Each element identifies a session by `session_id`. Its title, text offset and order support editing. Typing a title in ordinary text does not attach the session. The engine validates membership and resolves the title at admission. A main conversation can reference its sides. A side can reference its main conversation and siblings.

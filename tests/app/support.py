@@ -147,6 +147,11 @@ class Harness:
             files,
         )
         self.engine = RunEngine(self.events, host, self.pipeline, self.scheduler)
+        from functools import partial
+
+        from ouro.skills import SkillDirectory
+        from ouro.skills.activation import activate_skills
+
         self.sessions = Sessions(
             store.ledger,
             store.query,
@@ -155,6 +160,7 @@ class Harness:
             self.scheduler.wake,
             files,
             store.resources.release_prepared,
+            partial(activate_skills, SkillDirectory(store._db.home)),
         )
 
     def create(self):

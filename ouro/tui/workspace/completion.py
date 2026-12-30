@@ -247,16 +247,10 @@ class CommandCompletion:
         if composer.attachment_menu_open:
             if not separator:
                 return bool(matching_commands(name, REFERENCE_COMMANDS))
-            if name in {"@skill", "@session"}:
-                choices = self.win.session_picker if name == "@session" else self.win.skill_picker
-                return choices is not None and bool(
-                    choices.loading
-                    or choices.selected
-                    or choices.arguments(argument, self.win.theme)
-                )
-            picker = self.win.attachment_picker
-            return name == "@file" and (
+            picker = self.win.reference_picker
+            return name in {c.name for c in REFERENCE_COMMANDS} and (
                 picker is None
+                or picker.command != name
                 or picker.loading
                 or bool(picker.selected or picker.arguments(argument, self.win.theme))
             )
@@ -277,7 +271,7 @@ class CommandCompletion:
         return command is not None and command.accepts_argument(argument)
 
     def on_composer_command_navigated(self, message: Composer.CommandNavigated) -> None:
-        if self.win.attachment_picker is not None and self.win.attachment_picker.loading:
+        if self.win.reference_picker is not None and self.win.reference_picker.loading:
             return
         composer = self.win.app.query_one(Composer)
         if self.model_arguments_loading(composer):
@@ -483,69 +477,47 @@ class CommandCompletion:
                 group="attachment-import",
             )
 
-    async def load_attachment_directory(self, directory: Path) -> None:
-        picker = self.win.attachment_picker
-        if picker is None:
+    async def load_options(
+        self, picker: AttachmentPicker | SkillPicker | SessionPicker, directory: Path | None = None
+    ) -> None:
+        if picker is not self.win.reference_picker:
             return
-        revision = self.win.client.selection.revision
+        selection = self.win.client.selection
+        revision = selection.revision
         composer = self.win.app.query_one(Composer)
         query = composer.text
+        draft = composer.draft_content
         picker.loading = True
         self.win.app.query_one(CommandPopup).set_loading(True)
+        error = None
         try:
-            entries = await asyncio.to_thread(picker.read_directory, directory)
-        except OSError as exc:
-            if (
-                picker is self.win.attachment_picker
-                and revision == self.win.client.selection.revision
-            ):
-                picker.loading = False
-                self.show_attachment_menu()
-                self.win.notify_error("Could not list files", exc)
+            if isinstance(picker, AttachmentPicker):
+                target = directory or picker.directory
+                entries = await asyncio.to_thread(picker.read_directory, target)
+                picker.directory, picker.entries = target, entries
+                picker.heading = str(target)
+            elif isinstance(picker, SkillPicker):
+                picker.load(await self.win.client.config.skill_invocation_options(), draft.skills)
+            else:
+                sid = selection.session_id
+                rows = await self.win.client.sessions.list_sessions(related_to=sid) if sid else ()
+                picker.load(rows, draft.sessions)
+        except Exception as exc:
+            error = exc
+        if picker is not self.win.reference_picker:
             return
-        if picker is self.win.attachment_picker and revision == self.win.client.selection.revision:
-            with self.win.app.batch_update():
-                if picker.loaded and composer.text == query:
-                    composer.set_attachment_query("")
-                picker.directory, picker.entries = directory, entries
-                picker.loading, picker.loaded = False, True
-                self.show_attachment_menu()
-
-    async def load_skill_options(self, picker: SkillPicker) -> None:
-        revision = self.win.client.selection.revision
-        self.win.app.query_one(CommandPopup).set_loading(True)
-        try:
-            skills = await self.win.client.config.skill_invocation_options()
-        except Exception as exc:  # noqa: BLE001 - report discovery failures at the UI boundary.
-            if picker is self.win.skill_picker:
-                self.win.close_attachment_menu()
-                if revision == self.win.client.selection.revision:
-                    self.win.notify_error("Could not list skills", exc)
-            return
-        if picker is self.win.skill_picker and revision != self.win.client.selection.revision:
+        if revision != selection.revision:
             self.win.close_attachment_menu()
             return
-        if picker is self.win.skill_picker:
-            picker.load(skills, self.win.app.query_one(Composer).draft_content.skills)
-            self.show_attachment_menu()
-
-    async def load_session_options(self, picker: SessionPicker) -> None:
-        sid = self.win.client.selection.session_id
-        revision = self.win.client.selection.revision
-        self.win.app.query_one(CommandPopup).set_loading(True)
-        try:
-            rows = await self.win.client.sessions.list_sessions(related_to=sid) if sid else ()
-        except Exception as exc:
-            if picker is self.win.session_picker:
-                self.win.close_attachment_menu()
-                if revision == self.win.client.selection.revision:
-                    self.win.notify_error("Could not list related sessions", exc)
-            return
-        if picker is self.win.session_picker:
-            if revision != self.win.client.selection.revision:
+        picker.loading = False
+        if error:
+            self.win.notify_error(f"Could not list {picker.title}", error)
+            if not isinstance(picker, AttachmentPicker):
                 self.win.close_attachment_menu()
                 return
-            picker.load(rows, self.win.app.query_one(Composer).draft_content.sessions)
+        with self.win.app.batch_update():
+            if directory is not None and not error and composer.text == query:
+                composer.set_attachment_query("")
             self.show_attachment_menu()
 
     def show_attachment_menu(self) -> None:
@@ -561,90 +533,51 @@ class CommandCompletion:
         name, separator, query = context[0].partition(" ")
         popup = self.win.app.query_one(CommandPopup)
         composer.suggestion = ""
-        if name != "@session" or not separator:
-            self.win.session_picker = None
-        if not separator:
-            self.win.attachment_picker = None
-            self.win.skill_picker = None
-            popup.show_commands(matching_commands(name, REFERENCE_COMMANDS))
-            return
-        if name not in {command.name for command in REFERENCE_COMMANDS}:
-            popup.hide()
+        if not separator or name not in {command.name for command in REFERENCE_COMMANDS}:
+            self.win.reference_picker = None
+            if not separator:
+                popup.show_commands(matching_commands(name, REFERENCE_COMMANDS))
+            else:
+                popup.hide()
             return
         composer.reference_command = name
-        if name == "@session":
-            self.win.attachment_picker = None
-            self.win.skill_picker = None
-            if self.win.session_picker is None:
-                self.win.session_picker = SessionPicker()
-                self.win.start(
-                    partial(self.load_session_options, self.win.session_picker),
-                    exclusive=True,
-                    group="session-options",
-                )
-            if self.win.session_picker.loading:
-                return
-            arguments = self.win.session_picker.arguments(query, self.win.theme)
-            selection_count = len(self.win.session_picker.selected)
-            title, heading = "No matching related sessions", "Related sessions"
-        elif name == "@skill":
-            self.win.attachment_picker = None
-            if self.win.skill_picker is None:
-                self.win.skill_picker = SkillPicker()
-                self.win.start(
-                    partial(self.load_skill_options, self.win.skill_picker),
-                    exclusive=True,
-                    group="skill-options",
-                )
-            if self.win.skill_picker.loading:
-                return
-            arguments = self.win.skill_picker.arguments(query, self.win.theme)
-            selection_count = len(self.win.skill_picker.selected)
-            title, heading = "No matching skills", "Skills"
-        else:
-            self.win.skill_picker = None
-            if self.win.attachment_picker is None:
-                directory = Path(
+        picker = self.win.reference_picker
+        if picker is None or picker.command != name:
+            draft = composer.draft_content
+            popup.set_loading(True)
+            if name == "@file":
+                root = Path(
                     self.win.state.status.workspace
                     or self.win.client.selection.workspace
                     or Path.cwd()
                 )
-                self.win.attachment_picker = AttachmentPicker(
-                    directory, limit=max(0, 16 - len(composer.draft_content.attachments))
+                picker = AttachmentPicker(root, len(draft.attachments))
+            else:
+                picker = (
+                    SkillPicker(len(draft.skills))
+                    if name == "@skill"
+                    else SessionPicker(len(draft.sessions))
                 )
-                self.win.attachment_picker.loading = True
-                self.win.start(
-                    partial(self.load_attachment_directory, directory),
-                    exclusive=True,
-                    group="attachment-directory",
-                )
-            picker = self.win.attachment_picker
-            if picker.loading:
-                return
-            arguments = picker.arguments(query, self.win.theme)
-            title = "No matching files"
-            heading = str(picker.directory)
-            selection_count = len(picker.selected)
+            self.win.reference_picker = picker
+            self.win.start(
+                partial(self.load_options, picker), exclusive=True, group="reference-options"
+            )
+            return
+        if picker.loading:
+            return
         popup.show_arguments(
-            TuiCommand(name, title, "Reference files, skills or sessions"),
-            arguments,
+            TuiCommand(name, f"No matching {picker.title}", "Reference files, skills or sessions"),
+            picker.arguments(query, self.win.theme),
             query=query,
-            heading=heading,
-            selection_count=selection_count,
+            heading=picker.heading,
+            selection_count=len(picker.selected),
             hint=self.win.theme.inline_separator.join(
                 ("↑/↓ move", "Space select", "Enter open / reference", "Esc close")
             ),
         )
 
     def on_composer_attachment_toggled(self, _message: Composer.AttachmentToggled) -> None:
-        choices = self.win.session_picker or self.win.skill_picker
-        if choices is not None:
-            argument = self.win.app.query_one(CommandPopup).selected_argument
-            if argument is not None:
-                choices.toggle(argument)
-                self.show_attachment_menu()
-            return
-        picker = self.win.attachment_picker
+        picker = self.win.reference_picker
         argument = self.win.app.query_one(CommandPopup).selected_argument
         if picker is not None and not picker.loading and argument is not None:
             try:
@@ -654,11 +587,8 @@ class CommandCompletion:
             self.show_attachment_menu()
 
     def choose_attachment(self) -> None:
-        picker = self.win.attachment_picker
+        picker = self.win.reference_picker
         if picker is not None and picker.loading:
-            return
-        choices = self.win.session_picker or self.win.skill_picker
-        if choices and choices.loading:
             return
         popup = self.win.app.query_one(CommandPopup)
         composer = self.win.app.query_one(Composer)
@@ -666,57 +596,37 @@ class CommandCompletion:
             composer.select_reference_command(popup.selected_command.name)
             self.show_attachment_menu()
             return
-        if self.win.session_picker is not None:
-            refs = self.win.session_picker.references(popup.selected_argument)
-            if refs:
-                if len(refs) + len(composer.draft_content.sessions) > 16:
-                    self.win.app.notify("Choose up to 16 sessions", severity="warning")
-                    return
-                self.win.close_attachment_menu()
-                composer.insert_elements(refs)
-            return
-        if self.win.skill_picker is not None:
-            argument = popup.selected_argument
-            skills = self.win.skill_picker.skills_for(argument)
-            if skills:
-                self.win.close_attachment_menu()
-                composer.insert_skills(skills)
-            return
-        argument = self.win.app.query_one(CommandPopup).selected_argument
+        argument = popup.selected_argument
         if picker is None:
             return
-        value = argument.value if argument is not None else ""
-        directory = picker.directory_for(value)
-        if directory is not None:
-            self.win.start(
-                partial(self.load_attachment_directory, directory),
-                exclusive=True,
-                group="attachment-directory",
-            )
-            return
-        paths = picker.files_for(value)
-        if paths:
-            self.win.close_attachment_menu()
-            self.win.app.query_one(Composer).import_pending = True
-            self.win.start(
-                partial(self.inputs.reference_files, paths),
-                exclusive=True,
-                group="attachment-reference",
-            )
-
-
-def _queued_input_draft(item: QueuedInput) -> str:
-    return " ".join(
-        (
-            *["@" + ref["title"] for ref in item.payload.get("sessions", ())],
-            *["@" + skill["name"] for skill in item.payload.get("skills", ())],
-            item.payload.get("text", ""),
-        )
-    ).strip()
+        try:
+            if isinstance(picker, AttachmentPicker):
+                if argument and (directory := picker.directory_for(argument.value)) is not None:
+                    picker.loading = True
+                    self.win.start(
+                        partial(self.load_options, picker, directory),
+                        exclusive=True,
+                        group="reference-options",
+                    )
+                elif paths := picker.chosen(argument):
+                    self.win.close_attachment_menu()
+                    composer.import_pending = True
+                    self.win.start(
+                        partial(self.inputs.reference_files, paths),
+                        exclusive=True,
+                        group="attachment-reference",
+                    )
+            elif refs := picker.references(argument):
+                self.win.close_attachment_menu()
+                composer.insert_elements(refs)
+        except ValueError as exc:
+            self.win.app.notify(str(exc), severity="warning", markup=False)
 
 
 def _queued_input_preview(item: QueuedInput) -> str:
-    return _summarize(_queued_input_draft(item), limit=64) or "(empty message)"
+    draft = item.draft()
+    text = " ".join((*("@" + ref.name for ref in draft.elements), draft.text))
+    return _summarize(text, limit=64) or "(empty message)"
 
 
 def _summarize(text: str, limit: int = 60) -> str:

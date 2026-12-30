@@ -134,12 +134,15 @@ async def test_skill_sources_has_only_loading_switches_and_preserves_package_pre
         assert any(option.disabled for option in current_menu(app).query_one(OptionList).options)
         await pilot.press("escape", "@", *"skill", "enter")
         await _wait_until(
-            lambda: app.window.skill_picker is not None and bool(app.window.skill_picker.options),
+            lambda: (
+                app.window.reference_picker is not None
+                and bool(app.window.reference_picker.options)
+            ),
             pilot,
             description="@skill options",
         )
-        assert app.window.skill_picker is not None
-        assert {s.location for s in app.window.skill_picker.options.values()} == {
+        assert app.window.reference_picker is not None
+        assert {s.location for s in app.window.reference_picker.options.values()} == {
             docs["demo"],
             docs["project"],
         }
@@ -315,12 +318,15 @@ async def test_skill_disable_action_is_owned_by_skill_submenu(
         await _wait_for_screen(app, ChoiceScreen, title="SKILLS")
         await pilot.press("escape", "@", *"skill", "enter")
         await _wait_until(
-            lambda: app.window.skill_picker is not None and bool(app.window.skill_picker.options),
+            lambda: (
+                app.window.reference_picker is not None
+                and bool(app.window.reference_picker.options)
+            ),
             pilot,
             description="@skill options",
         )
-        assert app.window.skill_picker is not None
-        assert [s.location for s in app.window.skill_picker.options.values()] == [
+        assert app.window.reference_picker is not None
+        assert [s.location for s in app.window.reference_picker.options.values()] == [
             str(skill_dir / "SKILL.md")
         ]
 
@@ -353,15 +359,15 @@ Review the requested code carefully.
 
     async with run_ready_app(app, size=(100, 32)) as pilot:
         await pilot.press("@", *"skill", "enter")
-        await _wait_for_worker_group(app, pilot, group="skill-options")
+        await _wait_for_worker_group(app, pilot, group="reference-options")
 
         popup = app.query_one(CommandPopup)
         assert app.query_one(Composer).text == "@skill "
         assert popup.argument_command is not None
         assert popup.argument_command.name == "@skill"
         assert popup.selected_argument is not None
-        assert app.window.skill_picker is not None
-        assert {item.location for item in app.window.skill_picker.options.values()} == {
+        assert app.window.reference_picker is not None
+        assert {item.location for item in app.window.reference_picker.options.values()} == {
             str(skill_root / "SKILL.md"),
             str(model_only),
         }

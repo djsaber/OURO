@@ -553,38 +553,17 @@ async def test_tool_approval_screen_configures_mcp_servers_and_mcp_tools_in_plac
         "Docs",
         MCPServerConfigUpdate(command="python", auto_start=False),
     )
+    from ouro.mcp.models import MCPRemoteTool
+    from tests.mcp.test_manager import FakeFactory, FakeSession
+
+    remote = MCPRemoteTool(name="search", title="Search", annotations={"readOnlyHint": True})
+    factory = FakeFactory(FakeSession(tools=[remote]))
+    monkeypatch.setattr("ouro.mcp.manager._default_client_factory", lambda: factory)
     app = OuroTuiApp(home=tmp_path, client=await window_client(tmp_path))
 
     async with run_ready_app(app, size=(100, 34)) as pilot:
-        await pilot.pause()
-        original_capabilities = app.client.sessions.capabilities
+        await app.client.sessions.mcp_control(saved.server_id, "start")
         mcp_tool_name = f"{saved.server_id}__search"
-
-        async def capabilities_with_mcp_tool():
-            catalog = dict(await original_capabilities())
-            catalog["tools"] = [
-                *catalog["tools"],
-                {
-                    "name": mcp_tool_name,
-                    "display_name": "Docs: Search",
-                    "source": "mcp",
-                    "owner_id": None,
-                    "identity": f"ouro.host/tools/{mcp_tool_name}",
-                    # Untrusted read-only annotation projects as unknown execution_effect.
-                    "effect": "read_only",
-                    "execution_effect": "unknown",
-                    "ptc_by_default": True,
-                    "metadata": {
-                        "mcp_server_id": saved.server_id,
-                        "mcp_tool_name": "search",
-                        "effect_source": "mcp_annotation",
-                        "trust_annotations": False,
-                    },
-                },
-            ]
-            return catalog
-
-        monkeypatch.setattr(app.client.config, "_capabilities", capabilities_with_mcp_tool)
 
         await pilot.press("ctrl+p")
         await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")

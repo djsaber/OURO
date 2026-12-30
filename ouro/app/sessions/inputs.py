@@ -4,7 +4,7 @@ from ouro.kernel.errors import ConflictError
 from ouro.kernel.exchange import related
 from ouro.kernel.message import MessageRecord, MessageRole
 from ouro.kernel.ports.storage import SessionReadPort
-from ouro.kernel.session import QueuedInput, SessionSnapshot
+from ouro.kernel.session import INPUT_REFERENCE_LIMIT, QueuedInput, SessionSnapshot
 from ouro.kernel.values import Json, JsonObject
 
 
@@ -41,6 +41,9 @@ def input_message(item: QueuedInput) -> MessageRecord:
                 role = "harness"
             case _:
                 raise ValueError("Unsupported input role")
+    authored = item.payload.copy()
+    if authored.get("skills"):
+        authored.pop("content", None)
     return MessageRecord(
         role,
         content,
@@ -48,7 +51,7 @@ def input_message(item: QueuedInput) -> MessageRecord:
         resource_ids=tuple(r for r in resources if isinstance(r, str)),
         meta={
             **attribution,
-            "input": item.payload,
+            "input": authored,
             "session_input_source": item.source,
             "session_input_batch_id": item.payload.get("session_input_batch_id"),
             "semantic_tag": item.payload.get("semantic_tag"),
@@ -61,8 +64,8 @@ def admit_references(
     query: SessionReadPort, reader: SessionSnapshot, item: QueuedInput
 ) -> QueuedInput:
     refs = item.payload.get("sessions", [])
-    if not isinstance(refs, list) or len(refs) > 16:
-        raise ValueError("sessions must be a list of up to 16 references")
+    if not isinstance(refs, list) or len(refs) > INPUT_REFERENCE_LIMIT:
+        raise ValueError(f"sessions must be a list of up to {INPUT_REFERENCE_LIMIT} references")
     if not refs:
         return item
     if item.source != "user":

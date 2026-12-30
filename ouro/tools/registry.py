@@ -5,7 +5,7 @@ from copy import deepcopy
 from dataclasses import replace
 from typing import Self
 
-from ouro.kernel.host_tools import require_unreserved_tool_name
+from ouro.kernel.host_tools import host_tool_identity, require_unreserved_tool_name
 from ouro.tools.base import Tool, ToolDefinition
 from ouro.tools.schema import validate_tool_definition
 
@@ -53,7 +53,7 @@ class ToolRegistry:
                 identity = definition.identity or f"{self._owner_id}:{name}"
                 owner_id = self._owner_id
             else:
-                identity = definition.identity or f"ouro.host/tools/{name}"
+                identity = definition.identity or host_tool_identity(name)
                 owner_id = definition.owner_id
             registered = replace(deepcopy(definition), identity=identity, owner_id=owner_id)
             updated[name] = replace(tool, definition=registered)

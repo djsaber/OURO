@@ -17,6 +17,9 @@ def test_session_tools_are_static_read_only_and_exempt_from_approval(name):
     for requirement in ("allow", "ask", "review"):
         assert auth.evaluate(requirement) == "allow"
     assert auth.evaluate("deny") == "deny"
-    assert not replace(definition, source="plugin").approval_exempt
+    for source in ("builtin_plugin", "user_plugin"):
+        assert not replace(definition, source=source).approval_exempt
+    with pytest.raises(ValueError, match="invalid tool source"):
+        replace(definition, source="extension")
     assert not replace(definition, identity="other").approval_exempt
     assert auth.apply_guard_hook({"permission": "deny"}).status == "failed"

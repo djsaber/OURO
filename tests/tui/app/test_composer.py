@@ -227,6 +227,45 @@ async def test_growing_composer_rebounds_adjacent_panels_and_conversation(
         assert bounds() == (popup_before, interaction_before, conversation_before)
 
 
+async def test_startup_discards_deleted_session_drafts_before_pending_recovery(
+    window_client, tmp_path
+):
+    from ouro.cli.main import main
+
+    client = await window_client(tmp_path, configured=True)
+    live = (await client.request("POST", "/v1/sessions"))["meta"]["session_id"]
+    removed = (await client.request("POST", "/v1/sessions"))["meta"]["session_id"]
+    drafts, _ = TuiInputDrafts().begin_submission(
+        InputContent(text="pending only"), session_id="ses_missing", workspace=None
+    )
+    drafts, _ = drafts.begin_submission(
+        InputContent(text="deleted submission"), session_id=removed, workspace=None
+    )
+    drafts, _ = drafts.begin_submission(InputContent(text="retry"), session_id=live, workspace=None)
+    drafts, _ = drafts.begin_submission(
+        InputContent(text="first prompt"), session_id=None, workspace=None
+    )
+    store = TuiInputDraftStore(tmp_path)
+    store.save(drafts.remember(removed, "deleted draft").remember("ses_gone", "draft only"))
+    assert (
+        await asyncio.to_thread(
+            main, ["session", "remove", removed, "--home", str(tmp_path), "--force"]
+        )
+        == 0
+    )
+
+    app = OuroTuiApp(client=client)
+    async with run_ready_app(app):
+        assert app.query_one(Composer).text == "first prompt"
+        assert not app.workspace.inputs.drafts.pending
+        assert [(d.session_id, d.text) for d in app.workspace.inputs.drafts.sessions] == [
+            (live, "retry")
+        ]
+    saved = store.load()
+    assert not saved.pending and saved.draft_for(None) == "first prompt"
+    assert [(d.session_id, d.text) for d in saved.sessions] == [(live, "retry")]
+
+
 @pytest.mark.asyncio
 async def test_input_drafts_restore_per_surface_across_tui_restarts(
     window_client, tmp_path: Path

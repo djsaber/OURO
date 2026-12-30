@@ -14,7 +14,7 @@ from ouro.kernel.attachment_projection import decode_slice, file_media_type, tex
 from ouro.kernel.errors import ConflictError
 from ouro.kernel.message import MessageRecord
 from ouro.kernel.ports.storage import ResourceStorePort
-from ouro.kernel.session import QueuedInput
+from ouro.kernel.session import INPUT_REFERENCE_LIMIT, QueuedInput
 from ouro.kernel.values import JsonObject
 
 from .inputs import input_message
@@ -157,6 +157,8 @@ class InputFiles:
         attachments = item.payload.get("attachments", [])
         if not isinstance(attachments, list):
             raise ValueError("attachments must be a list")
+        if len(attachments) > INPUT_REFERENCE_LIMIT:
+            raise ValueError(f"A message can contain at most {INPUT_REFERENCE_LIMIT} attachments")
         for file in attachments:
             if not isinstance(file, dict):
                 raise ValueError("invalid file item")
@@ -259,7 +261,7 @@ class InputFiles:
             | {
                 **({"upload_blocks": uploads, "upload_budget": left} if uploads else {}),
                 "semantic_tag": "attachments",
-                "attachment_receipt_for": item.input_id,
+                "input_receipt_for": item.input_id,
             },
         )
         if not has_body:

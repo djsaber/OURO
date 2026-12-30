@@ -1,6 +1,6 @@
 """Engine settings, session archives and available capabilities."""
 
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator, Callable, Mapping
 from contextlib import closing
 from typing import Protocol
 
@@ -8,11 +8,14 @@ from ouro.kernel.context import ModelRequestHeader, PreparedRequest
 from ouro.kernel.errors import ConfigError
 from ouro.kernel.message import AtomicFrame, MessageRecord
 from ouro.kernel.model_completion import model_completion_failure
+from ouro.kernel.permissions import ToolPolicyEntry
 from ouro.kernel.ports.extensions import ExtensionHostPort, SkillPackage
 from ouro.kernel.ports.provider import collect_stream
 from ouro.kernel.ports.storage import SessionBundle, SessionQueryPort
 from ouro.kernel.session import SessionMeta
-from ouro.kernel.values import JsonObject, new_id
+from ouro.kernel.skill import SkillPackageId
+from ouro.kernel.tool import ToolDefinition
+from ouro.kernel.values import Json, JsonObject, new_id
 
 
 class SettingsStore(Protocol):
@@ -30,23 +33,46 @@ class MCPControl(Protocol):
     async def control(self, server_id: str, action: str) -> JsonObject: ...
 
 
+class SkillControl(Protocol):
+    def available(
+        self, workspace: str | None, declared: tuple[SkillPackage, ...]
+    ) -> tuple[SkillPackage, ...]: ...
+    def catalog(
+        self,
+        workspace: str | None,
+        declared: tuple[SkillPackage, ...],
+        scope: str | None,
+        include_disabled: bool,
+    ) -> JsonObject: ...
+    def set_enabled(
+        self,
+        workspace: str | None,
+        declared: tuple[SkillPackage, ...],
+        identity: SkillPackageId,
+        enabled: bool,
+    ) -> JsonObject: ...
+    def resolve(
+        self, workspace: str | None, declared: tuple[SkillPackage, ...], skills: list[Json]
+    ) -> JsonObject: ...
+
+
 class Settings:
     def __init__(
         self,
         store: SettingsStore,
         query: SessionQueryPort,
         host: ExtensionHostPort,
-        workspace_skills: Callable[
-            [str | None, tuple[SkillPackage, ...]], tuple[SkillPackage, ...]
-        ],
         invocation_route: Callable[[str, JsonObject, str | None], str],
         mcp: MCPControl,
+        tool_policies: Callable[[Mapping[str, ToolDefinition]], tuple[ToolPolicyEntry, ...]],
+        skill_control: SkillControl,
     ) -> None:
         self.mcp = mcp
+        self.tool_policies = tool_policies
+        self.skill_control = skill_control
         self.store = store
         self.query = query
         self.host = host
-        self.workspace_skills = workspace_skills
         self.select_invocation = invocation_route
 
     def invocation_route(self, route: str, options: JsonObject, prompt: str | None) -> str:
@@ -97,7 +123,7 @@ class Settings:
 
     def skills(self, workspace: str | None = None) -> tuple[SkillPackage, ...]:
         with closing(self.host.snapshot()) as snapshot:
-            return self.workspace_skills(workspace, snapshot.skills)
+            return self.skill_control.available(workspace, snapshot.skills)
 
     def export(self, session_id: str) -> SessionBundle:
         return self.query.export_session_bundle(session_id)

@@ -8,7 +8,7 @@ Top-level `--approval-mode` (`ask`, `review`, `full_auto`), `--unattended`/`--no
 
 With `ouro run`, put these options after `run`. The command saves explicitly selected settings on the new session or updates the `run --session <id>` target before submitting input. Omitted settings on an existing session stay unchanged. In both forms, the [AFK preset](automation.md#unattended-execution) selects `full_auto` and enables unattended operation. It cannot be combined with either individual setting.
 
-The selected home identifies a shared local engine. The launcher clears stale `engine.error` files before startup and consumes the diagnostic on failure. Runtime validation errors omit input values. The host redacts common credential assignments before writing the diagnostic. A configuration error during engine startup returns exit code 2. Short storage operations can run locally. The terminal uses `ConfigGateway` for static configuration, account management, and offline transfer. `SessionGateway` connects to the engine for sessions, plugins, tasks, MCP, and usage.
+The selected home identifies a shared local engine. Protocol v3 carries structured skill references, tool policies and session metadata updates. If an older engine is still running, close its windows and let it stop before reconnecting. The launcher clears stale `engine.error` files before startup and consumes the diagnostic on failure. Runtime validation errors omit input values. The host redacts common credential assignments before writing the diagnostic. A configuration error during engine startup returns exit code 2. Short storage operations can run locally. The terminal uses `ConfigGateway` for static configuration, account management, and offline transfer. `SessionGateway` connects to the engine for sessions, plugins, tasks, MCP, and usage.
 
 - `run`, `approve`, `reject`, and `abort` control work.
 - `session`, `resource`, and `agent` manage conversations, files, and delegation.
@@ -16,7 +16,11 @@ The selected home identifies a shared local engine. The launcher clears stale `e
 - `plugin` and `mcp` manage extensions and tool servers.
 - `usage` queries the ledger. `data` imports and exports archives.
 
-With `run --session <id>`, repeat `--session-ref <related_id>` to attach several [session references](model-input.md#session-references). In a side conversation, `--session-ref main` selects the owning main conversation. Both follow-ups and `--queue-mode steer` keep references separate from the prompt. You can omit the prompt when supplying `--session-ref` or `--resource`.
+With `run --session <id>`, repeat `--session-ref <related_id>` to attach several [session references](model-input.md#session-references). In a side conversation, `--session-ref main` selects the owning main conversation. Both follow-ups and `--queue-mode steer` keep references separate from the prompt. You can omit the prompt when supplying `--session-ref`, `--resource` or `--skill`.
+
+Use `ouro run --skill review --skill style "Check the patch"` to activate multiple [skills](extensions.md#explicit-references). Each name must identify one enabled package in the target workspace. An unknown, disabled or ambiguous selection fails before the input enters the queue.
+
+The CLI sends session metadata changes, imports and resource removals to the local engine. Open conversation windows receive updated snapshots. Plugin inventory and MCP configuration edits can use local files while the engine is offline. A shared lease prevents startup during those operations.
 
 ## Results
 

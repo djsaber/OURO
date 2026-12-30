@@ -175,3 +175,15 @@ def test_resource_export_rejects_managed_data_paths_and_honors_root_home(
     )
     assert "managed data paths" in capsys.readouterr().out
     assert agents_file.read_bytes() == before
+
+
+def test_resource_import_media_override_is_checked_by_engine(tmp_path, capsys):
+    with SQLiteStore(tmp_path) as store:
+        sid = store.ledger.create_session(SessionMeta(), SessionUiMeta()).meta.session_id
+    path = tmp_path / "unknown.data"
+    path.write_bytes(b"resource")
+    args = ["resource", "import", sid, str(path), "--home", str(tmp_path), "--json", "--media-type"]
+    assert main([*args, "invalid"]) == 1
+    assert "invalid media type" in json.loads(capsys.readouterr().out)["error"]
+    assert main([*args, "text/plain"]) == 0
+    assert json.loads(capsys.readouterr().out)["resource"]["media_type"] == "text/plain"

@@ -175,7 +175,7 @@ Discovery runs when a caller queries the directory, submits explicit references,
 
 At the start of the composer, `@skill` opens a searchable list. `Space` selects multiple packages, `Enter` accepts them, and `Esc` restores the draft. Filtering uses the open list. A late directory read cannot update a closed menu or another session.
 
-Each draft reference retains scope, folder, and order. Submission resolves the selected files and records their instructions, absolute document paths, and resource directories in the user message. Missing or disabled selections produce an editable error. Input hooks may reject the whole submission.
+Each draft reference retains scope, folder, and order. The CLI accepts repeatable `--skill NAME` arguments. Both clients submit references to the engine. After input hooks accept the submission, the engine resolves the packages for the session workspace and active plugins. It records the instructions, absolute document paths, and resource directories in the user message. Missing or disabled selections produce an editable error.
 
 A single input can combine skills, file references, and text. Accepted input retains its instructions across queuing, retry, and restart. A full fork keeps those instructions. Editing and resubmitting resolves the packages again. Compaction represents covered messages through the summary.
 

@@ -2,10 +2,9 @@ from dataclasses import dataclass
 from typing import cast
 
 from ouro.config import QueuedInputConsumptionMode
-from ouro.kernel.permissions import ToolPolicyOverride
+from ouro.kernel.permissions import ToolPolicyEntry, ToolPolicyOverride
 from ouro.tui.runtime.models import (
     ToolApprovalCatalog,
-    TuiToolConfiguration,
     TuiToolExecutionConfiguration,
 )
 from ouro.tui.ui.menu import ChoiceScreen
@@ -176,9 +175,7 @@ class ConfigurationWorkflows:
         async def set_mcp_server_policy(server_id: str, policy: ToolPolicyOverride | None) -> None:
             await sessions.save_mcp(server_id, policy=policy)
 
-        async def set_tool_policy(
-            tool: TuiToolConfiguration, policy: ToolPolicyOverride | None
-        ) -> None:
+        async def set_tool_policy(tool: ToolPolicyEntry, policy: ToolPolicyOverride | None) -> None:
             if tool.mcp_server_id and tool.mcp_tool_name:
                 await sessions.save_mcp(
                     tool.mcp_server_id,

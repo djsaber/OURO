@@ -8,6 +8,7 @@ from dataclasses import asdict, fields, replace
 from functools import cached_property
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlencode
 
 from ouro.auth.operations import ProviderAuthService
 from ouro.bootstrap import LocalSettings, build_configuration, open_provider_auth
@@ -20,11 +21,9 @@ from ouro.config.agent_profiles import (
 )
 from ouro.config.models import AvailableModel, ModelCatalog, ModelReasoningState
 from ouro.config.prompts import PromptDraft, PromptKind
-from ouro.kernel.cancellation import run_blocking
 from ouro.kernel.delegation import AgentProfileContent
 from ouro.kernel.errors import ConfigError
-from ouro.kernel.permissions import ToolPolicyOverride
-from ouro.kernel.ports.extensions import SkillPackage
+from ouro.kernel.permissions import ToolPolicyEntry, ToolPolicyOverride
 from ouro.kernel.reasoning import ReasoningRequest
 from ouro.kernel.session import DEFAULT_MODEL
 from ouro.kernel.skill import SkillPackageId
@@ -32,11 +31,8 @@ from ouro.serialization.input import (
     InputContent,
     InputFile,
     InputFileReference,
-    InputSkillReference,
 )
-from ouro.skills import SkillDirectory, SkillMetadata
-from ouro.skills.activation import resolve_draft_skills, resolve_user_activation
-from ouro.skills.management import SkillManagement
+from ouro.server.client import EngineClient
 from ouro.transfer.service import (
     DataKind,
     DataTransferItem,
@@ -56,7 +52,7 @@ class ConfigGateway:
         home: Path,
         settings: LocalSettings | None,
         capabilities: Callable[[], Awaitable[dict[str, Any]]],
-        declarations: Callable[[], Awaitable[tuple[SkillPackage, ...]]],
+        engine: Callable[[], EngineClient],
         workspace: Callable[[], str | None],
         changed: Callable[[], None],
     ):
@@ -64,7 +60,7 @@ class ConfigGateway:
         self._settings = settings
         self._get_workspace = workspace
         self._capabilities = capabilities
-        self._declarations = declarations
+        self._engine = engine
         self.changed = changed
         self._auth: ProviderAuthService | None = None
         self._resources = AsyncExitStack()
@@ -107,14 +103,8 @@ class ConfigGateway:
     async def reasoning(self, route: str | None, request: ReasoningRequest) -> ModelReasoningState:
         return await to_thread(self._models.model_reasoning, route, request)
 
-    async def _skill_directory(self) -> SkillDirectory:
-        return SkillDirectory(self._home).with_declarations(await self._declarations())
-
-    async def skill_invocation_options(self) -> tuple[SkillMetadata, ...]:
-        directory = await self._skill_directory()
-        _, catalog = await to_thread(
-            directory.inspect, self._get_workspace(), include_disabled=False
-        )
+    async def skill_invocation_options(self) -> tuple[views.SkillView, ...]:
+        catalog = await self.skill_catalog(include_disabled=False)
         return tuple(catalog.skills)
 
     async def reference_files(self, paths: tuple[Path, ...]) -> tuple[InputFile, ...]:
@@ -141,9 +131,15 @@ class ConfigGateway:
         return await to_thread(capture)
 
     async def resolve_draft_skills(self, draft: InputContent) -> tuple[InputContent, list[str]]:
-        workspace = self._get_workspace()
-        directory = await self._skill_directory()
-        return await run_blocking(resolve_draft_skills, directory, workspace, draft)
+        result = await self._engine().request(
+            "POST",
+            "/v1/skills/resolve",
+            workspace=self._get_workspace(),
+            skills=draft.model_dump(mode="json", include={"skills"})["skills"],
+        )
+        return InputContent.model_validate(
+            draft.model_dump() | {"skills": result["skills"]}
+        ), result["problems"]
 
     async def models(self) -> tuple[AvailableModel, ...]:
         return await to_thread(self._models.available_models)
@@ -266,20 +262,20 @@ class ConfigGateway:
         )
         return catalog, permissions, servers
 
-    async def tool_configurations(self) -> tuple[m.TuiToolConfiguration, ...]:
-        return decode.tool_options(*await self.tool_settings())
+    async def tool_configurations(self) -> tuple[ToolPolicyEntry, ...]:
+        return decode.tool_options(await self._capabilities())
 
     async def set_tool_permission(
-        self, tool_name: str | m.TuiToolConfiguration, policy: ToolPolicyOverride | None
-    ) -> m.TuiToolConfiguration | None:
-        if isinstance(tool_name, m.TuiToolConfiguration):
+        self, tool_name: str | ToolPolicyEntry, policy: ToolPolicyOverride | None
+    ) -> ToolPolicyEntry | None:
+        if isinstance(tool_name, ToolPolicyEntry):
             current = tool_name
         else:
             matched = next(
                 (
                     t
                     for t in await self.tool_configurations()
-                    if t.name == tool_name or t.canonical_identity == tool_name
+                    if t.name == tool_name or t.identity == tool_name
                 ),
                 None,
             )
@@ -288,7 +284,7 @@ class ConfigGateway:
             current = matched
         if current.is_user_mcp:
             raise ConfigError("MCP tool policies must be saved on the owning MCP server.")
-        identity = current.canonical_identity
+        identity = current.identity
         if policy is None:
             await self._write(self._local.execution.clear_tool_permission, identity)
         else:
@@ -402,9 +398,16 @@ class ConfigGateway:
     ) -> tuple[DataTransferItem, ...]:
         return await to_thread(self._transfer.selection_items, request)
 
-    async def skill_catalog(self, scope: str | None = None) -> views.SkillCatalogView:
-        management = SkillManagement(await self._skill_directory(), self._get_workspace())
-        return await to_thread(management.catalog, scope=scope, include_disabled=True)
+    async def skill_catalog(
+        self, scope: str | None = None, *, include_disabled: bool = True
+    ) -> views.SkillCatalogView:
+        query = {"include_disabled": "true" if include_disabled else "false"}
+        if (workspace := self._get_workspace()) is not None:
+            query["workspace"] = workspace
+        if scope is not None:
+            query["scope"] = scope
+        data = await self._engine().request("GET", "/v1/skills?" + urlencode(query))
+        return views.SkillCatalogView.model_validate(data)
 
     async def skill_policy(self) -> views.SkillLoadingView:
         return await to_thread(self._local.skills.loading)
@@ -422,8 +425,15 @@ class ConfigGateway:
     async def set_skill_enabled(
         self, selector: SkillPackageId, *, enabled: bool
     ) -> views.SkillToggleView:
-        management = SkillManagement(await self._skill_directory(), self._get_workspace())
-        return await self._write(management.set_enabled, selector, enabled=enabled)
+        data = await self._engine().request(
+            "PATCH",
+            "/v1/skills",
+            workspace=self._get_workspace(),
+            identity=asdict(selector),
+            enabled=enabled,
+        )
+        self.changed()
+        return views.SkillToggleView.model_validate(data)
 
     async def compaction_configuration(self) -> views.CompactionConfigView:
         return await to_thread(self._local.execution.compaction_config)
@@ -460,17 +470,3 @@ class ConfigGateway:
                 **{f.name: getattr(draft, f.name) for f in fields(draft) if f.name != "model_key"},
             ),
         )
-
-    async def activation_blocks(
-        self, skills: tuple[InputSkillReference, ...]
-    ) -> list[dict[str, Any]]:
-        directory = await self._skill_directory()
-        workspace = self._get_workspace()
-
-        def activate() -> list[dict[str, Any]]:
-            _, catalog = directory.inspect(workspace, include_disabled=True)
-            return [
-                resolve_user_activation(catalog, skill).model_dump(mode="json") for skill in skills
-            ]
-
-        return await to_thread(activate)

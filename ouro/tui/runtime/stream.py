@@ -355,7 +355,14 @@ class WindowObservation(WindowStream, AsyncIterator[SessionObservationBatch]):
                     history_epoch=self._previous.session.history_epoch,
                     snapshot=self._previous,
                 )
-            if kind in {"text_delta", "reasoning_delta", "tool_call_delta", "session_title"}:
+            if kind == "metadata":
+                session = read_session(event["payload"]["session"])
+                return SessionObservationBatch(
+                    session_id=self.session_id,
+                    history_epoch=session.history_epoch,
+                    metadata=session,
+                )
+            if kind in {"text_delta", "reasoning_delta", "tool_call_delta"}:
                 self.sequence += 1
                 delta = EventRecord(
                     session_id=self.session_id,
@@ -457,6 +464,9 @@ class SessionProjection:
     @property
     def reasoning_text(self) -> str:
         return self._reasoning.getvalue()
+
+    def apply_metadata(self, session: SessionView) -> None:
+        self._snapshot = replace(self._snapshot, session=session)
 
     def is_queue_update(self, current: SessionObservationSnapshot) -> bool:
         """Keep the live turn only if the snapshot includes exactly the deltas already seen."""

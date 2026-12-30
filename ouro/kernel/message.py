@@ -64,12 +64,28 @@ class MessageRecord:
         )
 
 
+_LEGACY_RECEIPTS = ("attachment_receipt_for", "session_receipt_for")
+
+
+def normalize_receipt(meta: JsonObject) -> None:
+    if (receipt := input_receipt_for(meta)) is not None:
+        meta["input_receipt_for"] = receipt
+        for key in _LEGACY_RECEIPTS:
+            meta.pop(key, None)
+
+
+def input_receipt_for(meta: JsonObject) -> str | None:
+    """Read both historical receipt kinds from v11 stores and archives."""
+    for key in ("input_receipt_for", *_LEGACY_RECEIPTS):
+        if isinstance(value := meta.get(key), str):
+            return value
+    return None
+
+
 def is_user_input(role: MessageRole, input_id: str | None, meta: JsonObject) -> bool:
     """A standalone receipt owns the input when there is no separate user body."""
     return role == "user" or (
-        role == "harness"
-        and input_id is not None
-        and input_id in (meta.get("attachment_receipt_for"), meta.get("session_receipt_for"))
+        role == "harness" and input_id is not None and input_id == input_receipt_for(meta)
     )
 
 
@@ -114,11 +130,7 @@ def context_frames(messages: tuple[MessageRecord, ...]) -> tuple[AtomicFrame, ..
         user_boundary = (
             msg.role == "user"
             or msg.role == "harness"
-            and (
-                msg.input_id is not None
-                or "attachment_receipt_for" in msg.meta
-                or "session_receipt_for" in msg.meta
-            )
+            and (msg.input_id is not None or input_receipt_for(msg.meta) is not None)
         ) and (
             not batch or previous is None or batch != previous.meta.get("session_input_batch_id")
         )

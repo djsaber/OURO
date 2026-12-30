@@ -13,31 +13,22 @@ from ouro.auth.credentials import CredentialService
 from ouro.auth.driver_contracts import AuthDriver
 from ouro.auth.operations import ProviderAuthService
 from ouro.auth.store import FileCredentialStore
-from ouro.config.agents import GENERAL_AGENT_DEFINITION, AgentDefinitionsConfigManager
+from ouro.config.agents import AgentDefinitionsConfigManager
 from ouro.config.execution_settings import ExecutionSettings
 from ouro.config.prompts import PromptConfigManager
 from ouro.config.provider_models import ProviderRuntimeOptions
 from ouro.config.provider_settings import ProviderSettings
 from ouro.config.providers.manager import ProviderConfigManager
-from ouro.config.runtime import RuntimeSettings, RuntimeSettingsResolver
+from ouro.config.runtime import RuntimeSettingsResolver
 from ouro.config.views import ConfigurationOverview
-from ouro.kernel.context import compose_system_prompt
-from ouro.kernel.delegation import AgentDefinition, SpawnPolicy
+from ouro.kernel.delegation import AgentDefinition
 from ouro.kernel.host_tools import AGENT_CONTROL_TOOL_NAMES
-from ouro.kernel.permissions import (
-    AuthorizationRequirement,
-    ToolPolicyOverride,
-    resolve_tool_requirement,
-)
-from ouro.kernel.ports.extensions import SkillPackage
 from ouro.kernel.ports.provider import ModelProviderFactory
 from ouro.kernel.ports.tools import ToolRuntimePort
 from ouro.kernel.redaction import redact_text
 from ouro.kernel.request_context import ProviderRequestContext
-from ouro.kernel.run import RunBudget
-from ouro.kernel.session import SessionSnapshot
 from ouro.kernel.tool import ToolDefinition
-from ouro.kernel.values import JsonObject, new_id
+from ouro.kernel.values import new_id
 from ouro.local import resolve_home
 from ouro.local.locks import FileAccessLock
 from ouro.local.processes.commands import run_process
@@ -49,28 +40,14 @@ from ouro.provider_routing import (
     local_auth_drivers,
     provider_bindings,
 )
-from ouro.skills import available_skills
+from ouro.skills.activation import activate_skills
 from ouro.skills.context import SkillDirectory
-from ouro.skills.management import SkillManagement
+from ouro.skills.management import SkillManagement, WorkspaceSkills
 
 if TYPE_CHECKING:
     from ouro.adapters.plugins.store import PluginStore
     from ouro.app.engine import OuroEngine
     from ouro.serialization.provider import ProviderCheckResult
-
-
-class EngineSettings:
-    def __init__(self, resolver: RuntimeSettingsResolver) -> None:
-        self.resolver = resolver
-
-    def read(self) -> JsonObject:
-        return self.resolver.file.read()
-
-    def update(self, values: JsonObject) -> JsonObject:
-        with self.resolver.file.edit() as settings:
-            settings.update(values)
-            RuntimeSettings.model_validate(settings)
-        return settings
 
 
 def build_engine(
@@ -87,8 +64,6 @@ def build_engine(
     from ouro.app.agents.recovery import Recovery
     from ouro.app.context import ContextBuilder
     from ouro.app.context.media import MediaProjection
-    from ouro.app.context.programmatic import ProgramDirectory
-    from ouro.app.context.summary import CompactionSettings
     from ouro.app.engine import OuroEngine
     from ouro.app.events import EventBus
     from ouro.app.execution.engine import RunEngine, SessionScheduler
@@ -103,14 +78,15 @@ def build_engine(
     from ouro.app.sessions.reading import SessionTools
     from ouro.app.settings import Settings
     from ouro.app.tasks import Tasks
+    from ouro.engine_settings import EngineSettings, SessionPolicy, agent_profiles
     from ouro.mcp.manager import MCPManager
     from ouro.mcp.models import MCPServerConfig
     from ouro.mcp.runtime import MCPRuntimeResource
     from ouro.sdk.plugins import MCP
-    from ouro.tools.base import ToolExecutionContext
     from ouro.tools.builtin import builtin_agent_tool_definitions, builtin_run_code_definition
     from ouro.tools.builtin.sessions import builtin_session_tools
     from ouro.tools.engine import EngineTools
+    from ouro.tools.policy import ToolPolicies
     from ouro.tools.registry import ToolRegistry
     from ouro.tools.schema import tool_argument_error
 
@@ -124,7 +100,7 @@ def build_engine(
         store = local.enter_context(SQLiteStore(root))
         settings = EngineSettings(RuntimeSettingsResolver(root))
         prompts = PromptConfigManager(root)
-        skill_directory = SkillDirectory(root)
+        skills = WorkspaceSkills(SkillDirectory(root))
         credentials = CredentialService(FileCredentialStore(root))
         stack.push_async_callback(credentials.close)
         routes = ConfiguredProviders(
@@ -137,17 +113,7 @@ def build_engine(
         model_routes = NativeModels(providers or {}, routes.resolve)
         profiles = AgentDefinitionsConfigManager(root)
 
-        def agent_profiles() -> tuple[Mapping[str, AgentDefinition], SpawnPolicy]:
-            current = profiles.snapshot()
-            if agents is not None:
-                return agents, current.runtime.spawn_policy
-            definitions = {
-                d.agent_id: d.snapshot()
-                for d in (GENERAL_AGENT_DEFINITION, *current.definitions)
-                if d.agent_id not in current.disabled_agent_ids
-            }
-            return definitions, current.runtime.spawn_policy
-
+        current_profiles = partial(agent_profiles, profiles, agents)
         events = EventBus()
         scheduler = SessionScheduler()
 
@@ -156,39 +122,7 @@ def build_engine(
         mcp = MCPRuntimeResource.from_config(root, registry)
         stack.push_async_callback(mcp.close)
 
-        def configured_requirement(
-            session: SessionSnapshot, definition: ToolDefinition
-        ) -> AuthorizationRequirement:
-            if definition.approval_exempt:
-                return "allow"
-            permissions = settings.resolver.snapshot().permissions
-            tool_override: ToolPolicyOverride | None = None
-            group_override: ToolPolicyOverride | None = None
-            if definition.source == "mcp" and definition.owner_id is None:
-                metadata = getattr(definition, "metadata", {})
-                server_id = metadata.get("mcp_server_id") if isinstance(metadata, dict) else None
-                remote_name = metadata.get("mcp_tool_name") if isinstance(metadata, dict) else None
-                server_config = None
-                if isinstance(server_id, str):
-                    try:
-                        server_config = mcp.manager.get(server_id).config
-                    except KeyError:
-                        server_config = mcp.config.get(server_id) if mcp.config else None
-                if server_config is not None:
-                    group_override = server_config.policy
-                    if isinstance(remote_name, str):
-                        tool_override = server_config.tool_policy_overrides.get(remote_name)
-            else:
-                identity = definition.identity or definition.name
-                tool_override = permissions.tools.get(identity)
-                if definition.owner_id is not None:
-                    group_override = permissions.plugins.get(definition.owner_id)
-            return resolve_tool_requirement(
-                definition.execution_effect,
-                session.meta.approval_mode,
-                tool_override=tool_override,
-                group_override=group_override,
-            )
+        policies = ToolPolicies(settings.resolver, mcp)
 
         delegation = Agents(
             store.delegations,
@@ -198,28 +132,22 @@ def build_engine(
             scheduler,
             events,
             AgentConfiguration(
-                agent_profiles,
-                configured_requirement,
+                current_profiles,
+                policies.requirement,
                 redact_text,
             ),
             store.resources,
         )
 
-        def tool_context(session: SessionSnapshot) -> ToolExecutionContext:
-            return ToolExecutionContext(
-                workspace=session.meta.workspace,
-                max_output_chars=settings.resolver.snapshot().tool_execution.max_output_chars,
-            )
-
         runtime = EngineTools(
-            registry, delegation.requirement, tool_context, validate_arguments=False
+            registry, delegation.requirement, settings.tool_context, validate_arguments=False
         )
 
         session_tools = builtin_session_tools()
         reader = SessionTools(store.query, delegation.requirement)
 
         def tools() -> dict[str, ToolDefinition]:
-            controls = builtin_agent_tool_definitions(*agent_profiles())
+            controls = builtin_agent_tool_definitions(*current_profiles())
             return runtime.definitions() | controls | session_tools
 
         def runtimes(catalog: Mapping[str, ToolDefinition]) -> Mapping[str, ToolRuntimePort]:
@@ -248,20 +176,13 @@ def build_engine(
             return EngineTools(
                 remote_registry,
                 delegation.requirement,
-                tool_context,
+                settings.tool_context,
                 validate_arguments=False,
             )
 
         instructions = AgentInstructionLoader(ouro_home=root)
 
         packages = plugin_store(root)
-
-        def skills(
-            workspace: str | None, declared: tuple[SkillPackage, ...]
-        ) -> tuple[SkillPackage, ...]:
-            directory = skill_directory.with_declarations(declared)
-            _, catalog = directory.inspect(workspace, include_disabled=False)
-            return available_skills(catalog) + tuple(s for s in declared if not s.owner_id)
 
         native = NativeCatalog(
             NativeTools(
@@ -280,71 +201,25 @@ def build_engine(
         )
         host = ExtensionHost(packages, native)
 
-        def tool_concurrency() -> int:
-            config = settings.resolver.snapshot().tool_execution
-            return config.max_concurrency if config.mode == "parallel" else 1
-
-        def program_directory() -> ProgramDirectory | None:
-            ptc = settings.resolver.snapshot().tool_execution.ptc
-            if not ptc.enabled:
-                return None
-            require_runtime()
-            return ProgramDirectory(run_code, ptc.tools)
-
-        def system_prompt(session: SessionSnapshot) -> str:
-            link = delegation.authority(session)
-            prompt = prompts.snapshot().config
-            return compose_system_prompt(
-                prompt.resolve_system_prompt(routes.prompt_override(session.meta.model_route)),
-                prompt.additional_system_prompt,
-                link.definition.get("system_prompt", "") if link else "",
-            )
-
-        def budget(session: SessionSnapshot) -> RunBudget | None:
-            link = delegation.authority(session)
-            return link.budget if link else settings.resolver.snapshot().run_budget
-
-        def compaction_settings() -> CompactionSettings:
-            config = settings.resolver.snapshot().compaction
-            selection = config.model
-            route = (
-                f"{selection.provider_id}/{selection.endpoint_id}"
-                if selection.has_dedicated_endpoint
-                else "default"
-                if selection.use_default_model
-                else None
-            )
-            options = selection.model_dump(
-                mode="json",
-                include={"temperature", "max_output_tokens", "reasoning"},
-                exclude_none=True,
-            )
-            return CompactionSettings(
-                config.strategy_id, config.fallback_strategy_id, config.policy, route, options
-            )
-
+        session_policy = SessionPolicy(delegation, prompts, routes, settings)
         context = ContextBuilder(
             store.ledger,
             store.context_query,
-            system_prompt,
+            session_policy.system_prompt,
             MediaProjection(store.resources),
-            compaction=compaction_settings,
+            compaction=settings.compaction_settings,
             available=delegation.available,
-            workspace_skills=skills,
+            workspace_skills=skills.available,
         )
-
-        def reviewer_settings() -> tuple[str, float]:
-            permissions = settings.resolver.snapshot().permissions
-            return permissions.reviewer_id, permissions.reviewer_timeout_seconds
 
         executor = ToolBatchExecutor(
             store.ledger,
             store.query,
             runtime,
             store.tool_history,
-            max_concurrency=tool_concurrency,
+            max_concurrency=settings.tool_concurrency,
             argument_error=tool_argument_error,
-            reviewer_settings=reviewer_settings,
+            reviewer_settings=settings.reviewer_settings,
         )
         files = InputFiles(store.resources, lambda path: path.open("rb"))
         pipeline = TurnPipeline(
@@ -354,15 +229,15 @@ def build_engine(
             context,
             executor,
             files,
-            lambda: settings.resolver.snapshot().queued_inputs.consumption_mode == "all_at_once",
+            settings.consume_batch,
             Programs(
                 lambda: MontyRuntime(
                     max_output_chars=settings.resolver.snapshot().tool_execution.max_output_chars
                 ),
-                program_directory,
+                partial(settings.program_directory, run_code),
             ),
         )
-        runs = RunEngine(events, host, pipeline, scheduler, budget)
+        runs = RunEngine(events, host, pipeline, scheduler, session_policy.budget)
         sessions = Sessions(
             store.ledger,
             store.query,
@@ -371,6 +246,7 @@ def build_engine(
             scheduler.wake,
             files,
             store.resources.release_prepared,
+            partial(activate_skills, skills.directory),
         )
         plugins = Plugins(host, store.ledger, store.query, runs, events, store.usage)
         return OuroEngine(
@@ -379,7 +255,15 @@ def build_engine(
             plugins,
             Recovery(delegation, runs),
             Tasks(store.tasks, store.ledger, store.query, runs),
-            Settings(settings, store.query, host, skills, routes.invocation, mcp),
+            Settings(
+                settings,
+                store.query,
+                host,
+                routes.invocation,
+                mcp,
+                policies.catalog,
+                skills,
+            ),
             stack.aclose,
             mcp.start,
         )

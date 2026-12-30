@@ -2,6 +2,7 @@
 
 import asyncio
 import mimetypes
+import re
 from contextlib import closing
 from dataclasses import asdict, replace
 from datetime import datetime, time
@@ -9,7 +10,10 @@ from pathlib import Path
 from typing import Any, cast
 
 from ouro.app.engine import OuroEngine
+from ouro.kernel.cancellation import run_blocking
 from ouro.kernel.errors import MissingRecordError
+from ouro.kernel.message import ResourceRef
+from ouro.kernel.ports.storage import ResourceStorePort
 from ouro.kernel.schedule import TaskSchedule
 from ouro.kernel.session import (
     HistoryEdit,
@@ -21,11 +25,22 @@ from ouro.kernel.session import (
     SessionUiMeta,
     SessionUiMetaPatch,
 )
+from ouro.kernel.skill import SkillPackageId
 from ouro.kernel.task import AgentTaskTarget
 from ouro.kernel.tool import ToolCallRecord
 from ouro.kernel.values import new_id
 
 from .discovery import ENGINE_PROTOCOL
+
+
+def visible_resources(
+    resources: ResourceStorePort, sid: str, ids: tuple[str, ...] | None
+) -> list[ResourceRef]:
+    try:
+        return [ref for ref in resources.list(sid, ids=ids) if not ref.internal]
+    except FileNotFoundError as exc:
+        target = ids[0] if ids and len(ids) == 1 else f"session {sid}"
+        raise MissingRecordError(f"Resource file missing for {target}") from exc
 
 
 def _visible_call(call: ToolCallRecord) -> dict[str, Any]:
@@ -86,6 +101,34 @@ async def dispatch(
         case "GET", ["v1", "usage", "daily"]:
             report = engine.daily_usage()
             return {"totals": report.totals, "days": report.by_day}
+        case (("GET" | "PATCH"), ["v1", "skills"]):
+            skills = engine.settings.skill_control
+            with closing(engine.plugins.host.snapshot()) as catalog:
+                if method == "GET":
+                    return await run_blocking(
+                        skills.catalog,
+                        query.get("workspace"),
+                        catalog.skills,
+                        query.get("scope"),
+                        query.get("include_disabled") == "true",
+                    )
+                if type(body.get("enabled")) is not bool:
+                    raise ValueError("enabled must be a boolean")
+                return await run_blocking(
+                    skills.set_enabled,
+                    body.get("workspace"),
+                    catalog.skills,
+                    SkillPackageId(**body["identity"]),
+                    body["enabled"],
+                )
+        case "POST", ["v1", "skills", "resolve"]:
+            with closing(engine.plugins.host.snapshot()) as catalog:
+                return await run_blocking(
+                    engine.settings.skill_control.resolve,
+                    body.get("workspace"),
+                    catalog.skills,
+                    body["skills"],
+                )
         case "GET", ["v1", "skills", "packages"]:
             with closing(engine.plugins.host.snapshot()) as catalog:
                 return catalog.skills
@@ -168,7 +211,11 @@ async def dispatch(
             return {"cancelled": sessions.cancel_input(sid, iid)}
         case "GET", ["v1", "sessions", sid, "resources"]:
             ids = tuple(query["ids"].split(",")) if "ids" in query else None
-            return [ref for ref in sessions.resources.list(sid, ids=ids) if not ref.internal]
+            return await run_blocking(visible_resources, sessions.resources, sid, ids)
+        case "DELETE", ["v1", "sessions", sid, "resources", rid]:
+            collected = await asyncio.to_thread(sessions.resources.remove, sid, rid)
+            sessions.resources_changed(sid)
+            return {"content_collected": collected}
         case "POST", ["v1", "sessions", sid, "resources", "release"]:
             await asyncio.to_thread(sessions.release_prepared, sid, tuple(body["retain"]))
             return {}
@@ -178,7 +225,13 @@ async def dispatch(
                 path = Path(body["path"])
                 if not path.is_file() or path.stat().st_size > 100 * 1024 * 1024:
                     raise ValueError("resource must be a regular file within the 100 MiB limit")
-                mime = mimetypes.guess_file_type(path)[0] or "application/octet-stream"
+                mime = (
+                    body.get("media_type")
+                    or mimetypes.guess_file_type(path)[0]
+                    or "application/octet-stream"
+                )
+                if not re.fullmatch(r"[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+-]+", mime):
+                    raise ValueError("invalid media type")
                 with path.open("rb") as source:
                     return sessions.resources.put(
                         sid,
@@ -189,7 +242,10 @@ async def dispatch(
                         history_epoch=body.get("history_epoch"),
                     )
 
-            return await asyncio.to_thread(acquire)
+            ref = await asyncio.to_thread(acquire)
+            if not body.get("prepared"):
+                sessions.resources_changed(sid)
+            return ref
         case "GET", ["v1", "sessions", sid, "tree-members"]:
             catalog_scope = query.get("from_catalog") == "true"
             root, members = sessions.tree_scope(sid, from_catalog=catalog_scope)

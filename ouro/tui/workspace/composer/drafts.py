@@ -1,13 +1,14 @@
 """Durable input drafts owned exclusively by the TUI."""
 
 import json
-from collections.abc import Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from pydantic import Field, ValidationError, field_validator
 
-from ouro.kernel.errors import ConfigError
+from ouro.kernel.errors import ConfigError, MissingRecordError
 from ouro.kernel.values import new_id
 from ouro.local.home import resolve_home
 from ouro.local.io import read_text_atomic, write_json_atomic, write_model_atomic
@@ -19,6 +20,10 @@ from ouro.tui.terminal.presentation import ContextElement
 MAX_SESSION_DRAFTS = 20
 
 
+def _authored(content: InputContent) -> dict[str, Any]:
+    return content.model_dump(include=set(InputContent.model_fields))
+
+
 class TuiEditDraft(InputContent):
     target: UserMessageEdit
 
@@ -28,13 +33,7 @@ class TuiSessionDraft(InputContent):
     edit: TuiEditDraft | None = None
 
     def with_edit(self, target: UserMessageEdit, content: InputContent) -> TuiSessionDraft:
-        edit = TuiEditDraft(
-            target=target,
-            text=content.text,
-            attachments=content.attachments,
-            skills=content.skills,
-            sessions=content.sessions,
-        )
+        edit = TuiEditDraft(target=target, **_authored(content))
         return self.model_copy(update={"edit": edit})
 
     @field_validator("session_id")
@@ -81,10 +80,7 @@ class TuiInputDrafts(OuroModel):
         session_ids = tuple(draft.session_id for draft in value)
         if len(set(session_ids)) != len(session_ids):
             raise ValueError("sessions must contain unique session IDs")
-        if any(
-            not (draft.text or draft.attachments or draft.skills or draft.sessions or draft.edit)
-            for draft in value
-        ):
+        if any(not (draft.text or draft.elements or draft.edit) for draft in value):
             raise ValueError("session drafts must not be empty")
         return value
 
@@ -101,12 +97,7 @@ class TuiInputDrafts(OuroModel):
         if draft is None:
             return InputContent()
         content = draft.edit or draft
-        return InputContent(
-            text=content.text,
-            attachments=content.attachments,
-            skills=content.skills,
-            sessions=content.sessions,
-        )
+        return InputContent(**_authored(content))
 
     def _session_draft(self, session_id: str | None) -> TuiSessionDraft | None:
         return next((draft for draft in self.sessions if draft.session_id == session_id), None)
@@ -129,13 +120,7 @@ class TuiInputDrafts(OuroModel):
         if isinstance(context, MessageEditContext):
             draft = context.previous_draft.with_edit(context.target, content)
         else:
-            draft = TuiSessionDraft(
-                session_id=session_id,
-                text=content.text,
-                attachments=content.attachments,
-                skills=content.skills,
-                sessions=content.sessions,
-            )
+            draft = TuiSessionDraft(session_id=session_id, **_authored(content))
         return self._save_session(draft)
 
     def edit_message(
@@ -165,7 +150,7 @@ class TuiInputDrafts(OuroModel):
         remaining = tuple(item for item in self.sessions if item.session_id != draft.session_id)
         sessions = (
             (draft, *remaining)[:MAX_SESSION_DRAFTS]
-            if draft.text or draft.attachments or draft.skills or draft.sessions or draft.edit
+            if draft.text or draft.elements or draft.edit
             else remaining
         )
         return self.model_copy(update={"sessions": sessions})
@@ -195,10 +180,7 @@ class TuiInputDrafts(OuroModel):
             session_id=identity,
             origin_session_id=session_id,
             edit=context.target if context else None,
-            text=content.text,
-            attachments=content.attachments,
-            skills=content.skills,
-            sessions=content.sessions,
+            **_authored(content),
         )
         if session_id is None:
             drafts = self.model_copy(
@@ -254,12 +236,7 @@ class TuiInputDrafts(OuroModel):
             drafts = drafts._without_pending(content.input_id)
             if content.edit is not None:
                 return drafts.edit_message(content.session_id, content.edit, content)
-            content = InputContent(
-                text=content.text,
-                attachments=content.attachments,
-                skills=content.skills,
-                sessions=content.sessions,
-            )
+            content = InputContent(**_authored(content))
         if current is None:
             current = drafts.content_for(session_id)
         return drafts.remember(session_id, current.followed_by(content))
@@ -289,6 +266,32 @@ class TuiInputDraftStore:
             return TuiInputDrafts.model_validate(self._read())
         except ValidationError as exc:
             raise ConfigError(f"invalid TUI input drafts {self.path}: {exc}") from exc
+
+    async def recover_stale_sessions(
+        self, lookup: Callable[[str], Awaitable[object]]
+    ) -> TuiInputDrafts:
+        """Discard drafts and pending submissions only for confirmed missing sessions."""
+        raw = self._read()
+        owners: set[str] = set()
+        for key in ("sessions", "pending"):
+            items = raw.get(key)
+            if isinstance(items, list):
+                owners.update(
+                    sid
+                    for item in items
+                    if isinstance(item, dict)
+                    and isinstance(sid := item.get("session_id"), str)
+                    and (key == "sessions" or item.get("origin_session_id") == sid)
+                )
+        missing = set()
+        for sid in owners:
+            try:
+                await lookup(sid)
+            except MissingRecordError:
+                missing.add(sid)
+        if missing:
+            self.forget_sessions(missing)
+        return self.load()
 
     def save(self, drafts: TuiInputDrafts) -> None:
         write_model_atomic(self.path, drafts)
