@@ -5,7 +5,7 @@ import pytest
 
 import ouro.tui.workspace.conversation.reasoning as tui_reasoning
 import ouro.tui.workspace.conversation.tools as tui_widgets_tools
-from ouro.kernel.ports.provider import StreamChunk
+from ouro.kernel.ports.provider import ProviderStreamEvent, ToolCallDelta
 from ouro.tui.app import OuroTuiApp
 from ouro.tui.ui.widgets import ActivityIndicator
 from ouro.tui.workspace.conversation.history import ConversationHistory
@@ -83,14 +83,11 @@ async def test_tool_call_with_null_argument_delta_keeps_reply_and_status_live(
     async with run_ready_app(app) as pilot:
         indicator = app.query_one(ActivityIndicator)
         chunks.put_nowait(
-            StreamChunk(
+            ProviderStreamEvent(
                 "tool_call_delta",
-                detail={
-                    "index": 0,
-                    "id_delta": "read",
-                    "name_delta": "Read",
-                    "arguments_delta": None,
-                },
+                tool_call_delta=ToolCallDelta(
+                    index=0, id_delta="read", name_delta="Read", arguments_delta=None
+                ),
             )
         )
         await _wait_until(
@@ -99,13 +96,14 @@ async def test_tool_call_with_null_argument_delta_keeps_reply_and_status_live(
             description="tool name received before its arguments",
         )
         chunks.put_nowait(
-            StreamChunk(
-                "tool_call_delta", detail={"index": 0, "arguments_delta": '{"path":"note.txt"}'}
+            ProviderStreamEvent(
+                "tool_call_delta",
+                tool_call_delta=ToolCallDelta(index=0, arguments_delta='{"path":"note.txt"}'),
             )
         )
-        chunks.put_nowait(StreamChunk("done"))
-        chunks.put_nowait(StreamChunk("text_delta", "The note says hello."))
-        chunks.put_nowait(StreamChunk("done"))
+        chunks.put_nowait(ProviderStreamEvent("done"))
+        chunks.put_nowait(ProviderStreamEvent("text_delta", text="The note says hello."))
+        chunks.put_nowait(ProviderStreamEvent("done"))
 
         await wait_for_observed_status(pilot, status="completed")
         await wait_for_history_render(pilot)
@@ -124,7 +122,7 @@ async def test_reasoning_stream_renders_markup_syntax_as_plain_text(
         await app.query_one(ConversationView).set_reasoning_expanded(True)
         fragments = (" [", "data", '-theme="')
         for fragment in fragments:
-            chunks.put_nowait(StreamChunk("reasoning_delta", fragment))
+            chunks.put_nowait(ProviderStreamEvent("reasoning_delta", reasoning_content=fragment))
         await _wait_until(
             lambda: app.state.session.projection.reasoning_text == "".join(fragments),
             pilot,
@@ -156,7 +154,7 @@ async def test_reasoning_stream_lines_match_whole_block_rendering(
         fragments = tuple(text[index : index + 7] for index in range(0, len(text), 7))
 
         for fragment in fragments:
-            chunks.put_nowait(StreamChunk("reasoning_delta", fragment))
+            chunks.put_nowait(ProviderStreamEvent("reasoning_delta", reasoning_content=fragment))
         await _wait_until(
             lambda: app.state.session.projection.reasoning_text == "".join(fragments),
             pilot,
@@ -232,7 +230,9 @@ async def test_streaming_tool_preview_becomes_a_single_approval_with_complete_ar
     async with run_ready_app(app, size=(100, 32)) as pilot:
         conversation = app.query_one(ConversationView)
         chunks.put_nowait(
-            StreamChunk("tool_call_delta", detail={"index": 0, "name_delta": "Write"})
+            ProviderStreamEvent(
+                "tool_call_delta", tool_call_delta=ToolCallDelta(index=0, name_delta="Write")
+            )
         )
         await _wait_until(
             lambda: len(conversation.query(".tool-row")) == 1,
@@ -245,7 +245,10 @@ async def test_streaming_tool_preview_becomes_a_single_approval_with_complete_ar
         assert "Write" in str(row.render())
 
         chunks.put_nowait(
-            StreamChunk("tool_call_delta", detail={"index": 0, "arguments_delta": '{"path":"out'})
+            ProviderStreamEvent(
+                "tool_call_delta",
+                tool_call_delta=ToolCallDelta(index=0, arguments_delta='{"path":"out'),
+            )
         )
         await _wait_until(
             lambda: (
@@ -261,16 +264,16 @@ async def test_streaming_tool_preview_becomes_a_single_approval_with_complete_ar
         assert '{"path":"out' in str(row.render())
 
         chunks.put_nowait(
-            StreamChunk(
+            ProviderStreamEvent(
                 "tool_call_delta",
-                detail={
-                    "index": 0,
-                    "id_delta": "call_streaming_tool",
-                    "arguments_delta": '.txt","content":"hello"}',
-                },
+                tool_call_delta=ToolCallDelta(
+                    index=0,
+                    id_delta="call_streaming_tool",
+                    arguments_delta='.txt","content":"hello"}',
+                ),
             )
         )
-        chunks.put_nowait(StreamChunk("done"))
+        chunks.put_nowait(ProviderStreamEvent("done"))
         await _wait_until(
             lambda: bool(app.state.session.projection.pending_interactions),
             pilot,

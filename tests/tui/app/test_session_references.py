@@ -72,10 +72,7 @@ async def test_session_chips_restore_after_switch_restart_and_edit(tmp_path, win
         with SQLiteStore(tmp_path) as store:
             messages = store.query.list_messages(root).messages
             side_messages = store.query.list_messages(side).messages
-        assert (
-            len([m for m in side_messages if m.meta.get("semantic_tag") == "session-reference"])
-            == 2
-        )
+        assert len([m for m in side_messages if m.meta.semantic_tag == "session-reference"]) == 2
         assert [m.text for m in messages if m.role == "user"] == [
             "initial",
             "bring back",

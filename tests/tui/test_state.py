@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 
 from ouro.config.models import AvailableModel
-from ouro.kernel.run import RunRecord, RunStatus, SuspendReason
+from ouro.kernel.run import RunCheckpoint, RunRecord, RunStatus, SuspendReason
 from ouro.tui.runtime.models import (
     EventRecord,
     PendingInteraction,
@@ -112,7 +112,9 @@ def test_run_presentation_uses_display_name_with_model_id_fallback(
         created_at=START,
         updated_at=START,
         history_epoch=0,
-        checkpoint={"model_id": "provider-model", "endpoint_id": "internal-endpoint"},
+        checkpoint=RunCheckpoint(
+            **{"model_id": "provider-model", "endpoint_id": "internal-endpoint"}
+        ),
     )
     model = AvailableModel(
         key="provider/internal-endpoint",

@@ -10,7 +10,7 @@ import pytest
 
 from ouro.bootstrap import build_engine
 from ouro.cli.commands.approvals import control_run
-from ouro.kernel.ports.provider import StreamChunk
+from ouro.kernel.ports.provider import ProviderStreamEvent
 from ouro.mcp import MCPConfigStore, MCPServerConfigUpdate
 from ouro.server.discovery import Endpoint, publish
 from ouro.server.http import EngineServer
@@ -45,7 +45,7 @@ async def wait_for_approval(engine, sid):
 async def test_control_pending_write(tmp_path, capsys, action):
     target = tmp_path / "result.txt"
     arguments = {"path": str(target), "content": "approved"}
-    script = Script([call("Write", arguments), StreamChunk("done")], reply("Done."))
+    script = Script([call("Write", arguments), ProviderStreamEvent("done")], reply("Done."))
     async with host(tmp_path, script) as engine:
         sid = await session(engine, "Write the file.", approval_mode="ask", workspace=str(tmp_path))
         rid = await wait_for_approval(engine, sid)
@@ -102,7 +102,8 @@ async def test_approve_while_mcp_reconnects_in_background(tmp_path, monkeypatch)
     )
     name = config.server_id + "__echo"
     script = Script(
-        [call(name, {"value": "approved MCP"}), StreamChunk("done")], reply("MCP approval resumed.")
+        [call(name, {"value": "approved MCP"}), ProviderStreamEvent("done")],
+        reply("MCP approval resumed."),
     )
     async with host(tmp_path, script) as engine:
         await wait_for_mcp_connected(engine, config.server_id)

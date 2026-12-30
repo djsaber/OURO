@@ -13,7 +13,7 @@ from ouro.kernel.message import MessageRecord
 from ouro.kernel.ports.extensions import HookRegistration, SessionModeSpec
 from ouro.kernel.ports.tools import ProgramCompleted, ToolRequest, ToolWait
 from ouro.kernel.program import program_checkpoint
-from ouro.kernel.run import RunRecord
+from ouro.kernel.run import RunCheckpoint, RunRecord
 from ouro.kernel.submission import Submission, model_calls
 from ouro.kernel.tool import ToolDefinition, ToolOutcomeRecord
 from ouro.tools.builtin import builtin_run_code_definition
@@ -84,7 +84,9 @@ def seed(ledger, sid, tools, activations=(), native=None):
         "mode_activations": list(activations),
         "tool_count": 0,
     }
-    ledger.commit_turn_step(sid, replace(run, checkpoint=facts), messages=(message,))
+    ledger.commit_turn_step(
+        sid, replace(run, checkpoint=RunCheckpoint(**facts)), messages=(message,)
+    )
     return sid, run.run_id
 
 
@@ -127,7 +129,7 @@ async def test_program_is_timed_but_only_dispatched_steps_count(home, steps):
         ids = admit(h, program)
         end = await h.engine.resume(*ids)
         assert end.status == "completed", end.error
-        assert end.checkpoint["tool_count"] == steps
+        assert end.checkpoint.tool_count == steps
         block, history = receipt(h, ids)
         assert block["started_at"] and block["result"]["ended_at"]
         assert not block["is_error"] and json.loads(block["result"]["content"]) == {"done": True}
@@ -181,13 +183,13 @@ async def test_rebuild_uses_original_request_and_resumes_the_edited_attempt_once
             if index == 0:
                 ids = admit(h, program)
                 run = await h.engine.resume(*ids)
-                program_start = run.checkpoint["program"]["started_at"]
+                program_start = run.checkpoint.program["started_at"]
             else:
                 run = await answer(h, ids, pending, **event)
             if index < 3:
                 assert run.status == "suspended", run.error
-                assert run.checkpoint["program"]["settled_step"] == 1
-                assert run.checkpoint["tool_count"] == 1
+                assert run.checkpoint.program["settled_step"] == 1
+                assert run.checkpoint.tool_count == 1
                 assert not [
                     m
                     for m in h.store.query.list_messages(ids[0]).messages
@@ -203,15 +205,13 @@ async def test_rebuild_uses_original_request_and_resumes_the_edited_attempt_once
                 pending = waiting
             else:
                 assert run.status == "completed", run.error
-                assert run.checkpoint["tool_count"] == 3
+                assert run.checkpoint.tool_count == 3
                 parent, _ = receipt(h, ids)
                 assert not parent["is_error"]
                 assert parent["started_at"] == program_start
                 assert h.store.query.run_result(*ids).had_tool_error
                 [mode] = h.store.query.get_session(ids[0]).modes.modes
-                assert runtime.invocations[-1][0].interaction["mode_activations"] == [
-                    mode.activation_id
-                ]
+                assert runtime.invocations[-1][0].mode_activations == (mode.activation_id,)
             assert program.inputs[0] == {
                 "is_error": True,
                 "structured": {"ok": 1},
@@ -312,7 +312,7 @@ async def test_host_failure_is_never_injected_into_program(home, fault):
         assert ("unknown" in parent["result"]["content"]) == unknown
         assert "private detail" not in str(parent)
         assert (
-            end.checkpoint["tool_count"]
+            end.checkpoint.tool_count
             == len(runtime.invocations)
             == int(fault not in ("deny", "hook", "bad_argument"))
         )
@@ -362,7 +362,7 @@ async def test_cancellation_closes_only_the_parent_and_releases_scope(home, at):
         if at == "computing":
             assert parent["started_at"] == live["started_at"]
         assert history.started_count == int(at in ("running", "suspended"))
-        assert end.checkpoint["tool_count"] == history.started_count
+        assert end.checkpoint.tool_count == history.started_count
         assert program.starts == program.closes
         assert (await h.engine.abort(*ids)) == end
         assert receipt(h, ids)[0]["result"].get("ended_at") == parent["result"].get("ended_at")
@@ -402,7 +402,7 @@ async def test_large_structured_results_reach_the_program_without_entering_the_p
         end = await h.engine.resume(*ids)
         parent, history = receipt(h, ids)
         assert not parent["is_error"]
-        assert history.started_count == end.checkpoint["tool_count"] == 9
+        assert history.started_count == end.checkpoint.tool_count == 9
         assert [len(row["structured"]["data"]) for row in program.inputs] == [300000] * 9
         assert "x" * 100 not in str(h.host.provider.requests)
 
@@ -479,7 +479,7 @@ async def test_foreign_resource_is_a_tool_contract_failure_in_both_channels(home
         messages = h.store.query.list_messages(ids[0]).messages
         [block] = [m.content[0] for m in messages if m.role == "tool_result"]
         assert block["is_error"] and block["result"]["structured"]["error_code"] == "invalid_result"
-        assert not program.inputs and result.checkpoint["tool_count"] == 1
+        assert not program.inputs and result.checkpoint.tool_count == 1
         history = h.store.tool_history.list_calls(*ids, messages[0].message_id)
         assert not history.outcomes and history.started_count == 1
 
@@ -517,7 +517,7 @@ async def test_only_the_current_wait_can_continue_and_reapproval_keeps_the_answe
             end = await answer(h, ids, next_wait, approved=True)
             assert runtime.invocations == [None]
             assert program.inputs[0]["structured"] == {"answer": value}
-        assert end.status == "completed" and end.checkpoint["tool_count"] == 1
+        assert end.status == "completed" and end.checkpoint.tool_count == 1
         assert not receipt(h, ids)[0]["is_error"]
 
 
@@ -666,7 +666,7 @@ async def test_program_aggregates_only_explicit_business_data(home):
     with home(Script(reply()), Query()) as h:
         ids = admit(h, Aggregate(READ))
         result = await h.engine.resume(*ids)
-        assert result.status == "completed" and result.checkpoint["tool_count"] == 3
+        assert result.status == "completed" and result.checkpoint.tool_count == 3
         parent, history = receipt(h, ids)
         assert not parent["is_error"] and json.loads(parent["result"]["content"]) == [1, 3]
         assert sum(o.is_error for o in history.outcomes) == 1

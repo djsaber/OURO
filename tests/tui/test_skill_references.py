@@ -240,8 +240,8 @@ async def test_mixed_references_survive_restart_and_form_one_complete_attachment
         await pilot.pause()
         assert not errors
         history = await messages(client, restarted.client.selection.session_id)
-        [receipt] = [item for item in history if item.meta.get("semantic_tag") == "attachments"]
-        assert receipt.role == "harness" and len(attachments_for(receipt)) == 2
+        [receipt] = [item for item in history if item.meta.semantic_tag == "attachments"]
+        assert receipt.role == "harness" and receipt.meta.input_receipt_for
         for directory in ("one", "two"):
             assert f"Contents from {directory}." in receipt.text
         [body] = [item for item in history if item.role == "user"]

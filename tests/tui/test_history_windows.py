@@ -6,6 +6,7 @@ from textual import events
 
 import ouro.tui.workspace.conversation.layout as history_module
 from ouro.kernel.errors import MissingRecordError
+from ouro.kernel.message import MessageMeta
 from ouro.tui.app import OuroTuiApp
 from ouro.tui.workspace.composer.input import Composer
 from ouro.tui.workspace.conversation.history import ConversationHistory
@@ -22,7 +23,7 @@ def detached_history(home, count, *, answer=None):
     with SQLiteStore(home) as store:
         source = store.ledger.create_session(SessionMeta(), SessionUiMeta()).meta.session_id
         messages = [
-            Message("user", f"message {i}", meta={"session_input_source": "user"})
+            Message("user", f"message {i}", meta=MessageMeta(session_input_source="user"))
             for i in range(count)
         ]
         if answer:

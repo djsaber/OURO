@@ -1,4 +1,5 @@
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import httpx
@@ -6,14 +7,13 @@ import pytest
 
 from ouro.bootstrap import build_engine
 from ouro.config.reasoning import reasoning_effort_preset
+from ouro.kernel.ports.provider import ModelEndpoint, ModelMetadata
 from ouro.kernel.reasoning import ReasoningRequest
 from ouro.kernel.session import QueuedInput, SessionMeta, SessionUiMeta
 from ouro.providers import OpenAIChatCompletionsProvider
-from ouro.providers.engine import EngineProvider
 from ouro.providers.http_provider import HTTPConnection
 from ouro.providers.http_transport import HttpxProviderHTTPTransport
 from ouro.providers.reasoning import ReasoningPayloadEncoder
-from ouro.serialization.provider import ModelMetadata, RuntimeAdapter
 from ouro.tui.workspace.conversation.transcript import project_transcript_entries
 
 
@@ -61,7 +61,7 @@ async def test_max_effort_response_reaches_persisted_conversation_history(
             transport=HttpxProviderHTTPTransport(client=client),
             reasoning_encoder=ReasoningPayloadEncoder(reasoning.profile),
         )
-        adapter = RuntimeAdapter(
+        adapter = ModelEndpoint(
             provider,
             ModelMetadata(
                 model_id="test-model",
@@ -72,8 +72,12 @@ async def test_max_effort_response_reaches_persisted_conversation_history(
         )
 
         def configured(options):
-            return EngineProvider(
-                adapter.with_reasoning(ReasoningRequest(**(options.get("reasoning") or {})))
+            return replace(
+                adapter,
+                model=replace(
+                    adapter.model,
+                    reasoning_request=ReasoningRequest(**options.get("reasoning") or {}),
+                ),
             )
 
         async with build_engine(tmp_path, providers={"default": configured}) as engine:

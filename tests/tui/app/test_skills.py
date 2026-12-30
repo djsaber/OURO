@@ -79,11 +79,11 @@ async def test_skill_sources_has_only_loading_switches_and_preserves_package_pre
 
     class Model:
         async def stream(self, request):
-            from ouro.kernel.ports.provider import StreamChunk
+            from ouro.kernel.ports.provider import ProviderStreamEvent
 
             prompts.append(request.system_prompt)
-            yield StreamChunk("text_delta", "Done.")
-            yield StreamChunk("done")
+            yield ProviderStreamEvent("text_delta", text="Done.")
+            yield ProviderStreamEvent("done")
 
     monkeypatch.chdir(tmp_path)
     app = OuroTuiApp(

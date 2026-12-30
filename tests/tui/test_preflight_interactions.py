@@ -5,7 +5,7 @@ import asyncio
 import pytest
 
 from ouro.config.runtime import RuntimeSettingsResolver
-from ouro.kernel.ports.provider import StreamChunk
+from ouro.kernel.ports.provider import ProviderStreamEvent
 from ouro.tui.runtime.client import HostClient
 from tests.app.support import Script, reply
 from tests.app.test_engine import call
@@ -23,7 +23,7 @@ async def test_preflight_interaction_appears_with_its_durable_checkpoint(
         [
             call("Write", {"path": str(target), "content": "written"}),
             call("Read", {"path": str(source)}, index=1),
-            StreamChunk("done"),
+            ProviderStreamEvent("done"),
         ],
         reply("Finished."),
     )

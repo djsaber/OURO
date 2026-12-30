@@ -19,7 +19,10 @@ from typing import cast
 from ouro.adapters.plugins.host import ExtensionHost
 from ouro.bootstrap import build_engine
 from ouro.kernel.message import MessageRecord
-from ouro.kernel.ports.provider import StreamChunk
+from ouro.kernel.ports.provider import (
+    ProviderStreamEvent,
+    ToolCallDelta,
+)
 from ouro.kernel.run import RunRecord
 from ouro.kernel.session import QueuedInput, SessionMeta, SessionUiMeta
 
@@ -50,18 +53,18 @@ class TenRounds:
         index = self.calls
         self.calls += 1
         if index < 10:
-            yield StreamChunk(
+            yield ProviderStreamEvent(
                 "tool_call_delta",
-                detail={
-                    "index": 0,
-                    "id_delta": f"probe_{index}",
-                    "name_delta": "StageZeroProbe",
-                    "arguments_delta": json.dumps({"index": index}),
-                },
+                tool_call_delta=ToolCallDelta(
+                    index=0,
+                    id_delta=f"probe_{index}",
+                    name_delta="StageZeroProbe",
+                    arguments_delta=json.dumps({"index": index}),
+                ),
             )
         else:
-            yield StreamChunk("text_delta", "finished")
-        yield StreamChunk("done")
+            yield ProviderStreamEvent("text_delta", text="finished")
+        yield ProviderStreamEvent("done")
 
 
 async def sample(home: Path) -> dict[str, int]:

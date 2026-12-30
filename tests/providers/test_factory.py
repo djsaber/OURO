@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
+from dataclasses import replace
 from typing import Any, cast
 
 import httpx
@@ -14,22 +15,21 @@ from ouro.config import (
     reasoning_effort_preset,
 )
 from ouro.kernel.errors import ConfigError
+from ouro.kernel.provider_input import ModelMessage
 from ouro.kernel.reasoning import ReasoningRequest
 from ouro.providers import (
     AnthropicMessagesProvider,
     OpenAIChatCompletionsProvider,
-    build_runtime_adapter,
+    build_model_endpoint,
 )
 from ouro.providers.authentication import ProviderRequestPolicy
 from ouro.providers.http_transport import HttpxProviderHTTPTransport
-from ouro.serialization.messages import ModelMessage
-from ouro.serialization.provider import ProviderContext
 from tests.providers.responses_fixtures import message, terminal
 
 
 def test_factory_rejects_unknown_protocol_before_looking_up_media_encodings():
     with pytest.raises(ConfigError, match="unsupported provider protocol: unknown"):
-        build_runtime_adapter(ProviderRuntimeOptions(protocol="unknown"))
+        build_model_endpoint(ProviderRuntimeOptions(protocol="unknown"))
 
 
 @pytest.mark.parametrize("protocol", ["openai-chat-completions", "anthropic-messages"])
@@ -37,7 +37,7 @@ def test_non_responses_protocols_reject_a_developer_prompt_role(protocol):
     with pytest.raises(
         ConfigError, match="system_prompt_message_role requires the Responses protocol"
     ):
-        build_runtime_adapter(
+        build_model_endpoint(
             ProviderRuntimeOptions(
                 protocol=protocol,
                 model="fixture",
@@ -54,7 +54,7 @@ def test_non_responses_protocols_reject_a_developer_prompt_role(protocol):
 @pytest.mark.parametrize("timeout", [0, -1, float("nan"), float("inf")])
 def test_all_protocols_reject_invalid_timeout_before_building_adapter(protocol, timeout):
     with pytest.raises(ConfigError, match="positive and finite"):
-        build_runtime_adapter(
+        build_model_endpoint(
             ProviderRuntimeOptions(
                 protocol=protocol,
                 model="fixture",
@@ -93,7 +93,7 @@ async def test_output_limit_follows_service_capability_not_billing_or_auth(
             "ouro.providers.http_provider.HttpxProviderHTTPTransport",
             lambda: HttpxProviderHTTPTransport(client),
         )
-        adapter = build_runtime_adapter(
+        adapter = build_model_endpoint(
             ProviderRuntimeOptions(
                 protocol=protocol,
                 model="fixture",
@@ -110,10 +110,10 @@ async def test_output_limit_follows_service_capability_not_billing_or_auth(
             for override in (None, 512):
                 events = [
                     event
-                    async for event in adapter.with_output_limit(override).stream(
-                        ProviderContext(
-                            tools=[], messages=[ModelMessage.text(role="user", text="hello")]
-                        ),
+                    async for event in adapter.provider.stream(
+                        model=replace(adapter.model, max_output_tokens=override),
+                        tools=[],
+                        messages=[ModelMessage.text(role="user", text="hello")],
                     )
                 ]
                 assert events[-1].type == "done"
@@ -129,7 +129,7 @@ async def test_output_limit_follows_service_capability_not_billing_or_auth(
 
 def test_messages_rejects_service_without_its_required_output_limit():
     with pytest.raises(ValueError, match="Messages protocol requires a request output limit"):
-        build_runtime_adapter(
+        build_model_endpoint(
             ProviderRuntimeOptions(
                 protocol="anthropic-messages",
                 model="fixture",
@@ -150,8 +150,8 @@ async def test_billing_mode_comes_from_service_declaration_not_static_key(protoc
         base_url="https://fixture.invalid",
         api_key="fixture-key",
     )
-    unknown = build_runtime_adapter(options)
-    declared = build_runtime_adapter(
+    unknown = build_model_endpoint(options)
+    declared = build_model_endpoint(
         options, request_policy=ProviderRequestPolicy(billing_mode="usage_based")
     )
     try:
@@ -192,7 +192,7 @@ class AnthropicCapturingTransport(CapturingTransport):
 
 
 def test_factory_uses_ad_hoc_provider_identity_and_preserves_zero_temperature() -> None:
-    adapter = build_runtime_adapter(
+    adapter = build_model_endpoint(
         ProviderRuntimeOptions(
             protocol="openai-chat-completions",
             model="test-model",
@@ -207,7 +207,7 @@ def test_factory_uses_ad_hoc_provider_identity_and_preserves_zero_temperature() 
 
 def test_factory_rejects_zero_context_window_instead_of_replacing_it_with_a_default() -> None:
     with pytest.raises(ConfigError, match="context_window"):
-        build_runtime_adapter(ProviderRuntimeOptions(context_window=0))
+        build_model_endpoint(ProviderRuntimeOptions(context_window=0))
 
 
 @pytest.mark.asyncio
@@ -230,15 +230,15 @@ async def test_runtime_credential_override_wins_over_configured_reference(
     options = manager.resolve_runtime_options(
         ProviderRuntimeOptions(provider_id=provider.provider_id, api_key_env="RUNTIME_KEY")
     )
-    adapter = build_runtime_adapter(options)
+    adapter = build_model_endpoint(options)
     transport = CapturingTransport()
     assert isinstance(adapter.provider, OpenAIChatCompletionsProvider)
     adapter.provider.transport = transport
 
     _ = [
         event
-        async for event in adapter.stream(
-            ProviderContext(messages=[ModelMessage.text(role="user", text="hi")])
+        async for event in adapter.provider.stream(
+            model=adapter.model, messages=[ModelMessage.text(role="user", text="hi")]
         )
     ]
     assert transport.requests[0]["headers"]["authorization"] == "Bearer runtime"
@@ -261,7 +261,7 @@ def test_factory_rejects_unfulfillable_reasoning_requests(
     options: ProviderRuntimeOptions,
 ) -> None:
     with pytest.raises(ConfigError):
-        build_runtime_adapter(options)
+        build_model_endpoint(options)
 
 
 @pytest.mark.asyncio
@@ -298,19 +298,18 @@ async def test_configured_endpoint_drives_model_metadata_and_provider_request(tm
             endpoint_id=endpoint.endpoint_id,
         )
     )
-    adapter = build_runtime_adapter(options)
+    adapter = build_model_endpoint(options)
     provider = cast(OpenAIChatCompletionsProvider, adapter.provider)
     transport = CapturingTransport()
     provider.transport = transport
 
     events = [
         event
-        async for event in adapter.stream(
-            ProviderContext(
-                tools=[],
-                system_prompt="System instructions.",
-                messages=[ModelMessage.text(role="user", text="hello")],
-            )
+        async for event in adapter.provider.stream(
+            model=adapter.model,
+            tools=[],
+            system_prompt="System instructions.",
+            messages=[ModelMessage.text(role="user", text="hello")],
         )
     ]
 
@@ -337,7 +336,7 @@ async def test_configured_endpoint_drives_model_metadata_and_provider_request(tm
 
 def test_factory_rejects_request_fields_owned_by_protocol_adapter() -> None:
     with pytest.raises(ConfigError, match="protocol-owned fields: messages, model"):
-        build_runtime_adapter(
+        build_model_endpoint(
             ProviderRuntimeOptions(
                 protocol="openai-chat-completions",
                 model="test-model",
@@ -374,7 +373,7 @@ async def test_custom_compatible_endpoint_encodes_declared_reasoning_profile(
     intent,
     expected,
 ) -> None:
-    adapter = build_runtime_adapter(
+    adapter = build_model_endpoint(
         ProviderRuntimeOptions(
             protocol=protocol,
             provider_id="custom",
@@ -397,8 +396,8 @@ async def test_custom_compatible_endpoint_encodes_declared_reasoning_profile(
 
     events = [
         event
-        async for event in adapter.stream(
-            ProviderContext(tools=[], messages=[ModelMessage.text(role="user", text="hello")])
+        async for event in adapter.provider.stream(
+            model=adapter.model, tools=[], messages=[ModelMessage.text(role="user", text="hello")]
         )
     ]
 

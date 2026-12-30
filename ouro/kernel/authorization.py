@@ -90,14 +90,8 @@ class CallAuthorization:
         base_dir: str | None = None,
     ) -> Self | ToolCallRecord:
         effective_base_dir = resolve_base_directory(workspace) if base_dir is None else base_dir
-        binding = call.binding
-        if (
-            binding
-            and binding.get("source") == "extension"
-            and definition.source in {"builtin_plugin", "user_plugin"}
-        ):
-            # v11 approvals stored one source for both plugin kinds. Keep all other checks.
-            binding = binding | {"source": definition.source}
+        authority = call.authority
+        binding = authority.binding
         if binding is not None and binding != definition.binding:
             return call.failure("binding_changed", "pending tool binding changed")
 
@@ -125,8 +119,7 @@ class CallAuthorization:
             has_bound_file_scope = True
             bound_file_scope = decoded_scope
 
-        interaction = call.interaction or {}
-        stored_grant = interaction.get("granted")
+        stored_grant = authority.granted
         granted: AuthorizationGrant = "none"
         reviewer_id: str | None = None
         reviewer_reason = ""
@@ -135,7 +128,7 @@ class CallAuthorization:
                 granted = "user"
             else:
                 granted = "reviewer"
-                approval_meta = interaction.get("approval")
+                approval_meta = authority.approval
                 if isinstance(approval_meta, dict):
                     if isinstance(resolver := approval_meta.get("resolver_id"), str):
                         reviewer_id = resolver
@@ -143,7 +136,7 @@ class CallAuthorization:
                         reviewer_reason = reason_val
 
         if binding is None:
-            call = replace(call, interaction=interaction | {"binding": definition.binding})
+            call = replace(call, authority=replace(authority, binding=definition.binding))
         if call.status == "waiting_approval":
             if answer is None or answer.get("approved") is not True:
                 return call.failure(
@@ -171,8 +164,7 @@ class CallAuthorization:
                 return call.failure(
                     "binding_changed", "pending approval is missing file scope binding"
                 )
-            pending = interaction.get("pending_answer")
-            answer = pending if isinstance(pending, dict) else None
+            answer = authority.pending_answer
 
         action = call.host.get("action")
         if not isinstance(action, str):
@@ -260,9 +252,13 @@ class CallAuthorization:
                 self.reviewer_id = None
                 self.reviewer_reason = ""
                 if self.call.interaction and "review" in self.call.interaction:
-                    cleaned = self.call.interaction.copy()
-                    cleaned.pop("review", None)
-                    self.call = replace(self.call, interaction=cleaned)
+                    self.call = replace(
+                        self.call,
+                        interaction={
+                            k: v for k, v in self.call.interaction.items() if k != "review"
+                        }
+                        or None,
+                    )
                 self.call = self.call.edited(cloned)
         return None
 
@@ -311,34 +307,30 @@ class CallAuthorization:
             message = UNATTENDED_APPROVAL_DECLINED_PROMPT
             if self.granted == "none" and self.reviewer_reason:
                 message = f"{message} Reviewer reason: {self.reviewer_reason}"
-            interaction = (self.call.interaction or {}).copy()
-            interaction["approval"] = {
-                "resolved_by": "unattended",
-                "resolver_id": "ouro.unattended",
-            }
-            interaction.pop("pending_answer", None)
-            call = replace(self.call, interaction=interaction)
-            return call.failure("approval_unattended_declined", message)
+            authority = replace(
+                self.call.authority,
+                approval={"resolved_by": "unattended", "resolver_id": "ouro.unattended"},
+                pending_answer=None,
+            )
+            return replace(self.call, authority=authority).failure(
+                "approval_unattended_declined", message
+            )
         call = self.call.with_host(**self._target_facts())
-        return call.wait("waiting_approval", self.action, {"pending_answer": self.answer})
+        call = replace(call, authority=replace(call.authority, pending_answer=self.answer))
+        return call.wait("waiting_approval", self.action, call.interaction or {})
 
     def authorize(self) -> AuthorizedCall:
-        interaction = (self.call.interaction or {}).copy()
+        approval = self.call.authority.approval
         if self.granted == "user":
-            interaction["granted"] = "user"
-            interaction["approval"] = {"resolved_by": "user"}
-        elif self.granted == "reviewer":
-            interaction["granted"] = "reviewer"
-            if self.reviewer_id is not None or not isinstance(interaction.get("approval"), dict):
-                approval: JsonObject = {
-                    "resolved_by": "reviewer",
-                    "resolver_id": self.reviewer_id or "",
-                }
-                if self.reviewer_reason:
-                    approval["reason"] = self.reviewer_reason
-                interaction["approval"] = approval
-        interaction.pop("pending_answer", None)
-        call = replace(self.call, interaction=interaction).with_host(**self._target_facts())
-        if call.wait_id:
-            call = call.with_host(wait_id=None)
+            approval = {"resolved_by": "user"}
+        elif self.granted == "reviewer" and (self.reviewer_id is not None or approval is None):
+            approval = {"resolved_by": "reviewer", "resolver_id": self.reviewer_id or ""}
+            if self.reviewer_reason:
+                approval["reason"] = self.reviewer_reason
+        authority = replace(
+            self.call.authority, granted=self.granted, approval=approval, pending_answer=None
+        )
+        call = replace(self.call, authority=authority).with_host(
+            **self._target_facts(), wait_id=None
+        )
         return AuthorizedCall(call, self.action, self.answer)

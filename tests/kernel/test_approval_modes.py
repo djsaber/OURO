@@ -19,6 +19,7 @@ from ouro.kernel.program import ProgramError, ProgramProgress
 from ouro.kernel.session import ApprovalMode
 from ouro.kernel.tool import (
     FileScope,
+    ToolAuthority,
     ToolCallRecord,
     ToolDefinition,
     ToolEffect,
@@ -153,7 +154,7 @@ def test_post_approval_transform_rewrite_clears_stale_review_metadata() -> None:
     auth.apply_review("builtin.rules", ReviewDecision("ask", "old reason"))
     waiting = auth.settle_ask(unattended=False)
     assert isinstance(waiting, ToolCallRecord)
-    assert waiting.public_interaction == {
+    assert waiting.interaction == {
         "review": {"reviewer_id": "builtin.rules", "reason": "old reason"}
     }
 
@@ -164,7 +165,7 @@ def test_post_approval_transform_rewrite_clears_stale_review_metadata() -> None:
     assert resumed.apply_transform_hook({"arguments": {"value": 2}}) is None
     rewait = resumed.settle_ask(unattended=False)
     assert isinstance(rewait, ToolCallRecord)
-    assert rewait.public_interaction is None
+    assert rewait.interaction is None
 
 
 def test_user_edited_approval_remains_valid_without_transform_rewrite() -> None:
@@ -189,8 +190,8 @@ def test_user_edited_approval_remains_valid_without_transform_rewrite() -> None:
     authorized = resumed.authorize()
     assert isinstance(authorized, AuthorizedCall)
     assert authorized.call.arguments == {"value": 1}
-    assert authorized.call.interaction is not None
-    assert authorized.call.interaction["granted"] == "user"
+    assert authorized.call.interaction is None
+    assert authorized.call.authority.granted == "user"
 
 
 def test_workspace_change_before_resume_or_dispatch_fails_closed() -> None:
@@ -262,7 +263,7 @@ def test_missing_target_evidence_cannot_reuse_stored_grant_or_approval() -> None
         "Write",
         {"path": "a.txt"},
         status="waiting_user",
-        interaction={"binding": definition.binding, "granted": "reviewer"},
+        authority=ToolAuthority(binding=definition.binding, granted="reviewer"),
     ).start()
     resumed = CallAuthorization.begin(
         stale_wait, definition, {"kind": "answer", "value": "ok"}, workspace="/ws", base_dir="/ws"
@@ -355,8 +356,8 @@ def test_unattended_auto_declines_with_sanitized_reviewer_reason_and_preserves_i
     assert declined.host["error_code"] == "approval_unattended_declined"
     assert "secret123" not in str(declined.host["diagnostic"])
     assert "token=***" in str(declined.host["diagnostic"])
-    assert declined.interaction is not None
-    assert declined.interaction["approval"] == {
+    assert declined.authority.approval is not None
+    assert declined.authority.approval == {
         "resolved_by": "unattended",
         "resolver_id": "ouro.unattended",
     }
@@ -367,7 +368,9 @@ def test_unattended_auto_declines_with_sanitized_reviewer_reason_and_preserves_i
         0,
         "RunCode",
         {"code": "pass"},
-        interaction={"binding": {"identity": "RunCode", "effect": "control", "source": "builtin"}},
+        authority=ToolAuthority(
+            binding={"identity": "RunCode", "effect": "control", "source": "builtin"}
+        ),
     ).with_host(program_parent=True)
     progress = ProgramProgress(parent, {"Bash": definition.binding}, ())
     step_call = declined.with_host(step=1, parent_call_id="pcall", exclusive=False)
@@ -396,7 +399,7 @@ def test_crash_recovery_preserves_unknown_outcome_for_control_state_changing_and
     for effect in ("control", "state_changing", "unknown"):
         definition = ToolDefinition("Tool", "Tool", effect=effect)
         call = ToolCallRecord(
-            "batch", "call", 0, "Tool", interaction={"binding": definition.binding}
+            "batch", "call", 0, "Tool", authority=ToolAuthority(binding=definition.binding)
         ).with_host()
         started = call.start()
         failed = started.failure("interrupted", "boom", uncertain=True)
@@ -404,7 +407,7 @@ def test_crash_recovery_preserves_unknown_outcome_for_control_state_changing_and
 
     ro_def = ToolDefinition("Read", "Read", effect="read_only")
     ro_call = ToolCallRecord(
-        "batch", "call", 0, "Read", interaction={"binding": ro_def.binding}
+        "batch", "call", 0, "Read", authority=ToolAuthority(binding=ro_def.binding)
     ).with_host()
     assert ro_call.start().failure("interrupted", "boom", uncertain=True).status == "failed"
 

@@ -100,16 +100,19 @@ def input_modalities(
     return frozenset(kind for kind, supported in capabilities if supported)
 
 
-def media_format_omission(content_type: MediaModality, media_type: str) -> str | None:
-    formats = {
-        "image": ("image/png", "image/jpeg", "image/gif", "image/webp"),
-        "audio": ("audio/wav", "audio/mpeg"),
-        "video": ("video/mp4",),
-    }
-    if media_type not in formats[content_type]:
+MAX_MEDIA_BYTES = 20 * 1024 * 1024
+MEDIA_FORMATS = {
+    "image": ("image/png", "image/jpeg", "image/gif", "image/webp"),
+    "audio": ("audio/wav", "audio/mpeg"),
+    "video": ("video/mp4",),
+}
+
+
+def media_format_omission(content_type: str, media_type: str) -> str | None:
+    if media_type not in MEDIA_FORMATS[content_type]:
         return (
             f"The {content_type} format {media_type!r} cannot be sent. "
-            f"Supported formats: {', '.join(formats[content_type])}."
+            f"Supported formats: {', '.join(MEDIA_FORMATS[content_type])}."
         )
     return None
 

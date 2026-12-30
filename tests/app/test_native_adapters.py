@@ -4,6 +4,7 @@ import httpx
 import pytest
 
 from ouro.kernel.driver import DriverFinished
+from ouro.kernel.ports.provider import ModelEndpoint, ModelMetadata
 from ouro.kernel.session import QueuedInput
 from ouro.kernel.tool import ToolCallRecord, ToolDefinition
 from ouro.providers import (
@@ -11,10 +12,8 @@ from ouro.providers import (
     OpenAIChatCompletionsProvider,
     OpenAIResponsesProvider,
 )
-from ouro.providers.engine import EngineProvider
 from ouro.providers.http_provider import HTTPConnection
 from ouro.providers.http_transport import HttpxProviderHTTPTransport
-from ouro.serialization.provider import ModelMetadata, RuntimeAdapter
 from tests.providers.responses_fixtures import message, terminal
 
 
@@ -57,7 +56,7 @@ async def test_configured_provider_encodes_request_and_applies_auth(home, wire):
             api_key="fixture-key",
             transport=HttpxProviderHTTPTransport(client),
         )
-        adapter = RuntimeAdapter(
+        adapter = ModelEndpoint(
             native,
             ModelMetadata(
                 model_id="model",
@@ -68,7 +67,7 @@ async def test_configured_provider_encodes_request_and_applies_auth(home, wire):
             ),
         )
         with home(None) as h:
-            h.host.provider = EngineProvider(adapter)
+            h.host.provider = adapter
             sid = h.create()
             await h.sessions.enqueue(sid, QueuedInput({"text": "input"}))
 

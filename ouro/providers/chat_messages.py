@@ -5,12 +5,13 @@ from __future__ import annotations
 from abc import abstractmethod
 from collections.abc import AsyncGenerator, AsyncIterator, Mapping
 from contextlib import aclosing
+from dataclasses import replace
 from typing import Any
 
+from ouro.kernel.ports.provider import ModelMetadata, ProviderStreamEvent
+from ouro.kernel.provider_input import ModelMessage
 from ouro.providers.authentication import request_authentication, safe_response_event
 from ouro.providers.http_provider import HTTPModelProvider
-from ouro.serialization.messages import ModelMessage
-from ouro.serialization.provider import ModelMetadata, ProviderStreamEvent
 
 
 class ChatMessageProvider(HTTPModelProvider):
@@ -107,6 +108,6 @@ class ChatMessageProvider(HTTPModelProvider):
 
     def _connection_check_request(self, model: ModelMetadata) -> tuple[ModelMetadata, str]:
         return (
-            model.model_copy(update={"supports_streaming": False, "max_output_tokens": 1}),
+            replace(model, supports_streaming=False, max_output_tokens=1),
             "ping",
         )

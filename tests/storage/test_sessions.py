@@ -7,7 +7,7 @@ import pytest
 from ouro.adapters.sqlite import SQLiteStore
 from ouro.kernel.context import CompactionRecord, ModelRequestHeader
 from ouro.kernel.errors import ConflictError, MissingRecordError
-from ouro.kernel.message import MessageRecord
+from ouro.kernel.message import MessageMeta, MessageRecord
 from ouro.kernel.ports.storage import message_text
 from ouro.kernel.run import RunRecord
 from ouro.kernel.session import (
@@ -34,7 +34,7 @@ def test_run_result_references_final_assistant_frame_and_published_resources(sto
             {"type": "text", "text": "answer  "},
         ],
     )
-    partial = MessageRecord("assistant", "partial", meta={"incomplete": True})
+    partial = MessageRecord("assistant", "partial", meta=MessageMeta(incomplete=True))
     run = store.ledger.start_run(sid, RunRecord(sid, 0), consumed_input_ids=(), messages=(first,))
     supplied_resource = store.resources.put(
         sid, io.BytesIO(b"example"), name="example", media_type="text/plain"

@@ -15,8 +15,8 @@ from ouro.bootstrap import build_configuration
 from ouro.kernel.context import CompactionRecord, ModelRequestHeader
 from ouro.kernel.errors import ConflictError
 from ouro.kernel.message import MessageRecord
-from ouro.kernel.ports.provider import StreamChunk
-from ouro.kernel.run import RunRecord
+from ouro.kernel.ports.provider import ProviderStreamEvent
+from ouro.kernel.run import RunCheckpoint, RunRecord
 from ouro.kernel.session import (
     SessionMeta,
     SessionModeState,
@@ -69,7 +69,11 @@ def test_status_preserves_suspension_reason_and_pairs_tool_results():
 
 
 async def test_reader_keeps_delta_payloads_and_bounds_argument_memory():
-    run = wire(RunRecord("s", 2, run_id="r", status="running", checkpoint={"model_id": "model"}))
+    run = wire(
+        RunRecord(
+            "s", 2, run_id="r", status="running", checkpoint=RunCheckpoint(**{"model_id": "model"})
+        )
+    )
     payload = {
         "session": detail(),
         "summary": {"message_count": 0, "recent_run_id": "r", "last_activity_at": None},
@@ -119,7 +123,7 @@ async def test_reader_keeps_delta_payloads_and_bounds_argument_memory():
     streams = WindowStreams(engine)
     try:
         reader = await streams.observe("s")
-        assert reader.initial_snapshot.runs[0].checkpoint == run["checkpoint"]
+        assert wire(reader.initial_snapshot.runs[0].checkpoint) == run["checkpoint"]
         projection = SessionProjection(reader.initial_snapshot)
         (first,) = (await asyncio.wait_for(anext(reader), 5)).events
         resume.set()
@@ -158,7 +162,7 @@ async def test_history_rejects_stale_pages_and_accepts_the_current_epoch(tmp_pat
     window = await host.sessions.history_window("s", before=8, history_epoch=2)
     assert window.next_before_seq == 4 and len(window.runs) == 1
     assert window.messages[0].content == msg["content"]
-    assert window.messages[0].meta == msg["meta"]
+    assert wire(window.messages[0].meta) == msg["meta"]
 
 
 @pytest.mark.parametrize("uses_summary", [False, True])
@@ -212,11 +216,11 @@ async def test_live_queue_refresh_keeps_stream_and_replaces_history_on_commit(
 
     class Provider:
         async def stream(self, request):
-            yield StreamChunk("text_delta", "part")
+            yield ProviderStreamEvent("text_delta", text="part")
             started.set()
             await finish.wait()
-            yield StreamChunk("text_delta", " two")
-            yield StreamChunk("done")
+            yield ProviderStreamEvent("text_delta", text=" two")
+            yield ProviderStreamEvent("done")
 
     engine = await window_client(tmp_path, Provider())
     host = HostClient(home=tmp_path, client=engine)

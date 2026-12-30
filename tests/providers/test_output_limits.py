@@ -5,11 +5,11 @@ import json
 import httpx
 import pytest
 
+from ouro.kernel.ports.provider import ModelMetadata
 from ouro.providers.http_provider import HTTPConnection
 from ouro.providers.http_transport import HttpxProviderHTTPTransport
 from ouro.providers.openai_chat_completions.adapter import OpenAIChatCompletionsProvider
 from ouro.providers.openai_responses.adapter import OpenAIResponsesProvider
-from ouro.serialization.provider import ModelMetadata
 from tests.providers.test_request_authentication import response
 
 

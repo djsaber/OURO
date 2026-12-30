@@ -9,7 +9,7 @@ import pytest
 
 from ouro.adapters.sqlite import SQLiteStore
 from ouro.kernel.ports.extensions import HookRegistration
-from ouro.kernel.ports.provider import StreamChunk
+from ouro.kernel.ports.provider import ProviderStreamEvent
 from ouro.kernel.ports.tools import ToolWait
 from ouro.kernel.session import QueuedInput
 from ouro.kernel.tool import ToolDefinition, ToolOutcomeRecord
@@ -42,7 +42,7 @@ def crash_at(home, sid, boundary, question, known):
         if boundary == "between_groups":
             calls.append("Later")
         chunks = [tool_call(name, name, index) for index, name in enumerate(calls)]
-        host = Host(Script([*chunks, StreamChunk("done")]))
+        host = Host(Script([*chunks, ProviderStreamEvent("done")]))
         host.tools = {name: ToolDefinition(name, name, batch_behavior="parallel") for name in calls}
         if boundary == "after_hook":
 
@@ -178,14 +178,14 @@ async def test_cold_recovery_after_first_commit_before_next_batch(home, tmp_path
     await crash_process(tmp_path, sid, "between_groups")
     with home(Script(reply())) as h:
         run = h.store.query.get_run(sid)
-        assert run.checkpoint["next_index"] == 1
+        assert run.checkpoint.next_index == 1
         assert h.store.query.get_active_tool_batch(sid, run.run_id) is None
         first = h.store.query.list_messages(sid).messages[-1]
         assert first.content[0]["name"] == "External"
         h.host.tools["Later"] = ToolDefinition("Later", "later")
         done = await h.engine.resume(sid, run.run_id)
         assert done.status == "completed", done.error
-        assert done.checkpoint["tool_count"] == 2
+        assert done.checkpoint.tool_count == 2
         assert [c.tool_name for c, _ in h.runtime.invocations] == ["Later"]
         results = [m for m in h.store.query.list_messages(sid).messages if m.role == "tool_result"]
         assert results[0] == first and results[1].turn_id == first.turn_id and len(results) == 2
@@ -203,9 +203,9 @@ async def test_callback_process_exit_keeps_confirmed_outcome_without_replaying_h
 
         h.host.hooks = [HookRegistration("after_tool_call", "test", unexpected)]
         run = h.store.query.get_run(sid)
-        assert run.checkpoint["settling_batch_id"]
+        assert run.checkpoint.settling_batch_id
         done = await h.engine.resume(sid, run.run_id)
-        assert done.status == "completed" and done.checkpoint["tool_count"] == 1
+        assert done.status == "completed" and done.checkpoint.tool_count == 1
         messages = h.store.query.list_messages(sid).messages
         [result] = [m.content[0] for m in messages if m.role == "tool_result"]
         assert result["result"]["content"] == "confirmed effect" and not result["is_error"]

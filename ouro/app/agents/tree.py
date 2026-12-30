@@ -34,7 +34,7 @@ def current_result(link: DelegationRecord, run: RunRecord | None) -> JsonObject:
     result = link.result or {}
     if run is None or run.status not in {"completed", "terminated"}:
         return {}
-    delivery_id = run.checkpoint_state.delivery_id
+    delivery_id = run.checkpoint.delivery_id
     if result.get("run_id") != run.run_id or result.get("delivery_id") != delivery_id:
         return {}
     return result

@@ -12,12 +12,13 @@ from ouro.kernel import program as ptc
 from ouro.kernel.driver import DriverToolResult
 from ouro.kernel.errors import ConfigError
 from ouro.kernel.exchange import read_observation
+from ouro.kernel.message import MessageMeta
 from ouro.kernel.ports.storage import SessionQueryPort, ToolHistoryPort
 from ouro.kernel.ports.tools import ProgramCompleted, ProgramRuntime, ToolRequest
 from ouro.kernel.program import ProgramError
 from ouro.kernel.submission import Submission, interrupted_call, tool_receipt
 from ouro.kernel.tool import ToolBatchView, ToolCallRecord, ToolOutcomeRecord
-from ouro.kernel.values import Json, JsonObject, now
+from ouro.kernel.values import JsonObject, now
 
 from .attempt import RunAttempt
 from .limits import BudgetExhausted, RunLimits
@@ -51,8 +52,8 @@ class ProgramExecution:
         self.programs = programs
         self.query = query
         self.history = history
-        self.progress = ptc.ProgramProgress.restore(plan, attempt.run.checkpoint or {})
-        self.observations: list[Json] = []
+        self.progress = ptc.ProgramProgress.restore(plan, attempt.run.checkpoint)
+        self.observations: list[JsonObject] = []
         self.delivered: dict[str, ptc.DeliveredResource] = {}
 
     def start(self) -> JsonObject:
@@ -71,7 +72,7 @@ class ProgramExecution:
             if active:
                 # No replay is necessary to park a wait or close a known interruption.
                 event = (answers or {}).get(current.tool_call_id)
-                settling = (self.attempt.run.checkpoint or {}).get("settling_batch_id")
+                settling = self.attempt.run.checkpoint.settling_batch_id
                 if settling or not ptc.needs_replay(current, event):
                     await self._step(current, active, answers)
                     return DriverToolResult(True)
@@ -210,7 +211,7 @@ class ProgramExecution:
                 value = self._project(actual, outcome)
             except ProgramError as exc:
                 progress = replace(progress, stop=exc)
-            facts = (self.attempt.run.checkpoint or {}) | {"program": progress.checkpoint()}
+            facts = replace(self.attempt.run.checkpoint, program=progress.checkpoint())
             return Publication(facts, (), settlement.changes[0], settlement.results)
 
         result = await self.tools.execute(
@@ -230,9 +231,9 @@ class ProgramExecution:
 
     def _abandon_step(self, active: ToolBatchView, error: ProgramError) -> None:
         (call,) = active.latest
-        facts = (self.attempt.run.checkpoint or {}) | {
-            "program": replace(self.progress, stop=error).checkpoint()
-        }
+        facts = replace(
+            self.attempt.run.checkpoint, program=replace(self.progress, stop=error).checkpoint()
+        )
         self.tools.commit_group(
             self.attempt,
             ToolBatchView((interrupted_call(call),), ()),
@@ -249,8 +250,8 @@ class ProgramExecution:
         results = batch.results()
         receipt = tool_receipt(parent, results[0], self.plan.turn_id)
         if result is not None and self.observations:
-            receipt = replace(receipt, meta={"session_observations": self.observations})
-        facts = self.plan.advance(self.attempt.run.checkpoint or {}, len(self.plan.calls))
+            receipt = replace(receipt, meta=MessageMeta(session_observations=self.observations))
+        facts = self.plan.advance(self.attempt.run.checkpoint, len(self.plan.calls))
         return self.tools.commit_group(
             self.attempt, batch, Publication(facts, (receipt,), (), results), record=True
         )

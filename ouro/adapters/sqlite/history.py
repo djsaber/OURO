@@ -1,10 +1,11 @@
 import json
 import sqlite3
 from collections import defaultdict
+from dataclasses import asdict
 
 from ouro.kernel.context import CompactionRecord
 from ouro.kernel.errors import ConflictError, MissingRecordError
-from ouro.kernel.message import ExchangeKey, MessageRecord, input_receipt_for, pending_requests
+from ouro.kernel.message import ExchangeKey, MessageRecord, pending_requests
 from ouro.kernel.session import (
     ModeMutation,
     SessionModeState,
@@ -62,9 +63,7 @@ def append_step(
     for mutation in changes:
         by_message[mutation.after_message_id].append(mutation)
     if messages:
-        user_inputs = [
-            m for m in messages if m.input_id and m.meta.get("session_input_source") == "user"
-        ]
+        user_inputs = [m for m in messages if m.input_id and m.meta.session_input_source == "user"]
         seq, version, title, title_source, side = db.execute(
             "SELECT (SELECT COALESCE(MAX(seq),0) FROM messages WHERE session_id=?),"
             "mode_version,title,title_source,CASE WHEN ? THEN EXISTS("
@@ -110,7 +109,7 @@ def append_step(
                     None if text else encode(msg.content),
                     msg.reasoning_text,
                     encode(msg.continuation) if msg.continuation is not None else None,
-                    records.encode_message_meta(msg.content, msg.meta),
+                    records.encode_message_meta(msg.meta),
                     msg.input_id,
                     version,
                     stamp(msg.created_at),
@@ -179,7 +178,7 @@ def truncate(db: sqlite3.Connection, sid: str, before: str, expected: str) -> Tr
             "WHERE session_id=? AND seq=?",
             (sid, cut - 1),
         ).fetchone()
-        if not receipt or input_receipt_for(json.loads(receipt[3] or "{}")) != input_id:
+        if not receipt or json.loads(receipt[3] or "{}").get("input_receipt_for") != input_id:
             break
         cut, version, before = receipt[:3]
     if pending_exchanges(db, sid, through=cut - 1):
@@ -208,7 +207,7 @@ def truncate(db: sqlite3.Connection, sid: str, before: str, expected: str) -> Tr
         discarded = discard_progress(db, records.run_record(row))
         db.execute(
             "UPDATE runs SET checkpoint_json=? WHERE run_id=?",
-            (encode(discarded.checkpoint) if discarded.checkpoint else None, discarded.run_id),
+            (encode(asdict(discarded.checkpoint)), discarded.run_id),
         )
     db.execute(
         "UPDATE runs SET status='terminated',termination_reason='aborted',"

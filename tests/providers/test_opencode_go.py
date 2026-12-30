@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 
 import httpx
 import pytest
@@ -12,10 +13,10 @@ from ouro.config.provider_templates import ProviderTemplate, get_provider_templa
 from ouro.config.providers.manager import ProviderConfigManager
 from ouro.config.providers.runtime import runtime_options_from_config
 from ouro.config.providers.template_store import ProviderTemplateStore
+from ouro.kernel.provider_input import ModelMessage
 from ouro.kernel.request_context import ProviderRequestContext
-from ouro.providers.factory import build_runtime_adapter
+from ouro.providers.factory import build_model_endpoint
 from ouro.providers.http_transport import HttpxProviderHTTPTransport
-from ouro.serialization.messages import ModelMessage
 from tests.providers.test_request_authentication import response
 
 GO_ROUTES = (
@@ -36,7 +37,7 @@ async def test_go_template_reaches_its_protocol_with_session_headers(
     saved = ProviderConfigManager(tmp_path).get_provider(created.provider_id)
     assert saved.protocol == protocol
     options = runtime_options_from_config(saved, endpoint_id=None)
-    adapter = build_runtime_adapter(options.model_copy(update={"supports_streaming": streaming}))
+    adapter = build_model_endpoint(options.model_copy(update={"supports_streaming": streaming}))
     received = []
 
     def respond(request):
@@ -45,8 +46,9 @@ async def test_go_template_reaches_its_protocol_with_session_headers(
 
     messages = [
         ModelMessage.text(role="user", text="Review this code."),
-        ModelMessage.text(role="assistant", text="The tests cover the normal path.").model_copy(
-            update={"reasoning_content": "Check the existing tests first."}
+        replace(
+            ModelMessage.text(role="assistant", text="The tests cover the normal path."),
+            reasoning_content="Check the existing tests first.",
         ),
         ModelMessage.text(role="user", text="Anything missing?"),
         ModelMessage.text(role="assistant", text="I will look at error handling."),

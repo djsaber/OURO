@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import json
+from dataclasses import asdict, replace
 
 import httpx
 import pytest
@@ -8,13 +10,13 @@ import pytest
 from ouro.config.provider_headers import parse_provider_headers
 from ouro.config.provider_models import ProviderRuntimeOptions
 from ouro.kernel.errors import ConfigError
+from ouro.kernel.ports.provider import ModelMetadata
+from ouro.kernel.provider_input import ModelMessage
 from ouro.kernel.request_context import ProviderRequestContext, ProviderRetryPolicy
-from ouro.providers.factory import build_runtime_adapter
+from ouro.providers.factory import build_model_endpoint
 from ouro.providers.headers import ProviderHeaderResolver
 from ouro.providers.http_provider import HTTPConnection
 from ouro.providers.http_transport import HttpxProviderHTTPTransport
-from ouro.serialization.messages import ModelMessage
-from ouro.serialization.provider import ModelMetadata
 from tests.providers.test_request_authentication import PROVIDERS, response
 
 
@@ -96,7 +98,7 @@ async def test_configured_headers_reach_http_without_shared_session_state(monkey
         received.append(request.headers)
         return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
 
-    adapter = build_runtime_adapter(
+    adapter = build_model_endpoint(
         ProviderRuntimeOptions(
             protocol="openai-chat-completions",
             model="test",
@@ -180,7 +182,7 @@ async def test_all_protocols_checks_and_retries_share_resolved_headers(
         assert events[0].type == "retry_scheduled"
         assert "private upstream details" not in events[0].retry.reason
         result = await provider.check_connection(
-            model.model_copy(update={"supports_streaming": False}),
+            replace(model, supports_streaming=False),
             request_context=ProviderRequestContext({"session.id": "probe"}),
         )
         assert result.ok
@@ -300,4 +302,4 @@ async def test_upstream_error_cannot_echo_custom_header_values(provider_class, s
             )
         ]
     assert events[-1].type == "error"
-    assert "header-private-value" not in events[-1].model_dump_json()
+    assert "header-private-value" not in json.dumps(asdict(events[-1]))

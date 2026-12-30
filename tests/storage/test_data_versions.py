@@ -11,8 +11,8 @@ from ouro.adapters.sqlite import SQLiteStore
     [
         (0, 0),
         (10, 1330991695),
-        (12, 1330991695),
-        (11, 42),
+        (11, 1330991695),
+        (12, 42),
     ],
 )
 def test_foreign_or_unrecognized_database_is_preserved_before_publication(

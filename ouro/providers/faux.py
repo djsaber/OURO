@@ -2,15 +2,15 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Iterable, Sequence
 
-from ouro.kernel.request_context import ProviderRequestContext
-from ouro.serialization.messages import ModelMessage
-from ouro.serialization.provider import (
+from ouro.kernel.ports.provider import (
     ModelMetadata,
     ProviderCheckResult,
     ProviderCompletion,
     ProviderStreamEvent,
-    Usage,
+    ProviderUsage,
 )
+from ouro.kernel.provider_input import ModelMessage
+from ouro.kernel.request_context import ProviderRequestContext
 
 
 class FauxProvider:
@@ -33,7 +33,7 @@ class FauxProvider:
                 ProviderStreamEvent(type="text_delta", text="Hello from OURO."),
                 ProviderStreamEvent(
                     type="done",
-                    usage=Usage(input_tokens=1, output_tokens=4),
+                    usage=ProviderUsage(input_tokens=1, output_tokens=4),
                     completion=ProviderCompletion(finish_reason="stop"),
                 ),
             ]

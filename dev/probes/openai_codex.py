@@ -24,7 +24,7 @@ from dev.probes.codex_responses import verify_responses
 from ouro.auth.contracts import AuthError, CredentialGrant
 from ouro.auth.driver_contracts import BrowserAuthorizationChallenge
 from ouro.auth.drivers.openai_tokens import OpenAIOAuthError
-from ouro.serialization.provider import ModelMetadata
+from ouro.kernel.ports.provider import ModelMetadata
 
 
 def parser() -> argparse.ArgumentParser:

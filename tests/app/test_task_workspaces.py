@@ -6,7 +6,7 @@ from dataclasses import replace
 import pytest
 
 from ouro.bootstrap import build_engine
-from ouro.kernel.ports.provider import StreamChunk
+from ouro.kernel.ports.provider import ProviderStreamEvent
 from ouro.kernel.run import RunRecord
 from ouro.kernel.schedule import TaskSchedule
 from ouro.kernel.session import QueuedInput, SessionMeta, SessionUiMeta
@@ -21,7 +21,7 @@ def _writer():
     return Script(
         [
             call("Write", {"path": "record.txt", "mode": "overwrite", "content": "ok"}),
-            StreamChunk("done"),
+            ProviderStreamEvent("done"),
         ],
         reply("done"),
     )

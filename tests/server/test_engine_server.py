@@ -12,8 +12,8 @@ import pytest
 from ouro.bootstrap import build_engine
 from ouro.cli.main import main
 from ouro.kernel.errors import ConfigError, ConflictError, MissingRecordError
-from ouro.kernel.message import MessageRecord
-from ouro.kernel.ports.provider import StreamChunk
+from ouro.kernel.message import MessageMeta, MessageRecord
+from ouro.kernel.ports.provider import ProviderStreamEvent, ToolCallDelta
 from ouro.kernel.run import RunRecord
 from ouro.server.client import EngineClient
 from ouro.server.discovery import (
@@ -38,26 +38,23 @@ class PausedProvider:
         self.requests.append(request)
         self.calls += 1
         if self.calls == 1:
-            yield StreamChunk("reasoning_delta", "Thinking")
-            yield StreamChunk("text_delta", "First")
+            yield ProviderStreamEvent("reasoning_delta", reasoning_content="Thinking")
+            yield ProviderStreamEvent("text_delta", text="First")
             self.started.set()
             await self.advance.wait()
-            yield StreamChunk("text_delta", " second")
+            yield ProviderStreamEvent("text_delta", text=" second")
             await self.finish.wait()
-            yield StreamChunk("text_delta", " third")
+            yield ProviderStreamEvent("text_delta", text=" third")
         elif self.calls == 2:
-            yield StreamChunk(
+            yield ProviderStreamEvent(
                 "tool_call_delta",
-                detail={
-                    "index": 0,
-                    "id_delta": "goal",
-                    "name_delta": "GetGoal",
-                    "arguments_delta": "{}",
-                },
+                tool_call_delta=ToolCallDelta(
+                    index=0, id_delta="goal", name_delta="GetGoal", arguments_delta="{}"
+                ),
             )
         else:
-            yield StreamChunk("text_delta", "Approved")
-        yield StreamChunk("done")
+            yield ProviderStreamEvent("text_delta", text="Approved")
+        yield ProviderStreamEvent("done")
 
 
 @asynccontextmanager
@@ -86,14 +83,20 @@ async def test_conversation_page_matches_message_and_run_responses(tmp_path):
             sid,
             RunRecord(sid, 0),
             consumed_input_ids=(),
-            messages=(MessageRecord("user", "你好", meta={"tag": ["雪", None]}),),
+            messages=(
+                MessageRecord(
+                    "user",
+                    "你好",
+                    meta=MessageMeta(semantic_tag="note", semantic_attributes={"tag": "雪"}),
+                ),
+            ),
         )
         engine.sessions.ledger.finish_run(sid, run.transition("completed"))
         url = f"/v1/sessions/{sid}"
         page = await client.request("GET", url + "/messages?view=conversation")
         assert page["history"] == await client.request("GET", url + "/messages")
         assert page["runs"] == [await client.request("GET", url + "/runs/" + run.run_id)]
-        assert page["history"]["messages"][0]["meta"] == {"tag": ["雪", None]}
+        assert page["history"]["messages"][0]["meta"]["semantic_attributes"] == {"tag": "雪"}
 
 
 async def test_second_window_attaches_to_live_buffer_and_approves(tmp_path):
@@ -268,7 +271,7 @@ async def test_discovery_surfaces_child_engine_startup_error(tmp_path):
     with pytest.raises(
         RuntimeError,
         match=r"local engine exited during startup: unrecognized ouro\.db format "
-        r"\(schema version 10, expected 11",
+        r"\(schema version 10, expected 12",
     ):
         await discover(tmp_path, idle_timeout=1)
     assert database.read_bytes() == before
@@ -644,8 +647,8 @@ async def test_delegation_owner_controls_work_across_windows_and_files_are_priva
             if self.count == 2:
                 self.started.set()
                 await asyncio.Event().wait()
-            yield StreamChunk("text_delta", "Recorded response")
-            yield StreamChunk("done")
+            yield ProviderStreamEvent("text_delta", text="Recorded response")
+            yield ProviderStreamEvent("done")
 
     provider = ChildProvider()
     async with windows(tmp_path, provider) as (_, _, a, b), asyncio.timeout(15):

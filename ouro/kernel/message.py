@@ -1,5 +1,5 @@
 from collections.abc import Iterable
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Literal
 
@@ -23,6 +23,27 @@ def run_message_kind(role: MessageRole, *, supplied: bool) -> RunMessageKind:
     return "input"
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class MessageMeta:
+    semantic_tag: str | None = None
+    semantic_attributes: dict[str, str] = field(default_factory=dict)
+    session_input_source: str | None = None
+    session_input_batch_id: str | None = None
+    input_receipt_for: str | None = None
+    references: JsonObject = field(default_factory=dict)
+    host_source_id: str | None = None
+    delegation_id: str | None = None
+    upload_blocks: JsonObject = field(default_factory=dict)
+    upload_budget: int = 0
+    incomplete: bool = False
+    model_response: JsonObject | None = None
+    mode_context: str | None = None
+    owner_id: str | None = None
+    session_observations: list[JsonObject] = field(default_factory=list)
+    source_message_id: str | None = None
+    origin: dict[str, str] | None = None
+
+
 @dataclass(frozen=True, slots=True)
 class MessageRecord:
     role: MessageRole
@@ -33,7 +54,7 @@ class MessageRecord:
     turn_id: str | None = None
     reasoning_text: str | None = None
     continuation: JsonObject | None = None
-    meta: JsonObject = field(default_factory=dict)
+    meta: MessageMeta = field(default_factory=MessageMeta)
     input_id: str | None = None
     resource_ids: tuple[str, ...] = ()
     created_at: datetime = field(default_factory=now)
@@ -64,28 +85,10 @@ class MessageRecord:
         )
 
 
-_LEGACY_RECEIPTS = ("attachment_receipt_for", "session_receipt_for")
-
-
-def normalize_receipt(meta: JsonObject) -> None:
-    if (receipt := input_receipt_for(meta)) is not None:
-        meta["input_receipt_for"] = receipt
-        for key in _LEGACY_RECEIPTS:
-            meta.pop(key, None)
-
-
-def input_receipt_for(meta: JsonObject) -> str | None:
-    """Read both historical receipt kinds from v11 stores and archives."""
-    for key in ("input_receipt_for", *_LEGACY_RECEIPTS):
-        if isinstance(value := meta.get(key), str):
-            return value
-    return None
-
-
-def is_user_input(role: MessageRole, input_id: str | None, meta: JsonObject) -> bool:
+def is_user_input(role: MessageRole, input_id: str | None, meta: MessageMeta) -> bool:
     """A standalone receipt owns the input when there is no separate user body."""
     return role == "user" or (
-        role == "harness" and input_id is not None and input_id == input_receipt_for(meta)
+        role == "harness" and input_id is not None and input_id == meta.input_receipt_for
     )
 
 
@@ -115,6 +118,12 @@ class ResourceRef:
 
 
 @dataclass(frozen=True, slots=True)
+class ResourceCapture:
+    ref: ResourceRef
+    data: bytes
+
+
+@dataclass(frozen=True, slots=True)
 class AtomicFrame:
     """Messages that must survive context window selection together."""
 
@@ -126,14 +135,12 @@ def context_frames(messages: tuple[MessageRecord, ...]) -> tuple[AtomicFrame, ..
     pending: set[tuple[str | None, str | None, str]] = set()
     for msg in messages:
         previous = frames[-1][-1] if frames else None
-        batch = msg.meta.get("session_input_batch_id")
+        batch = msg.meta.session_input_batch_id
         user_boundary = (
             msg.role == "user"
             or msg.role == "harness"
-            and (msg.input_id is not None or input_receipt_for(msg.meta) is not None)
-        ) and (
-            not batch or previous is None or batch != previous.meta.get("session_input_batch_id")
-        )
+            and (msg.input_id is not None or msg.meta.input_receipt_for is not None)
+        ) and (not batch or previous is None or batch != previous.meta.session_input_batch_id)
         if (
             previous is None
             or not pending
@@ -185,11 +192,3 @@ def pending_requests(messages: Iterable[MessageRecord]) -> dict[ExchangeKey, Mes
             else:
                 pending.pop(key, None)
     return pending
-
-
-def public_message(message: MessageRecord) -> MessageRecord:
-    if not isinstance(message.content, list) or not any("admission" in b for b in message.content):
-        return message
-    return replace(
-        message, content=[{k: v for k, v in b.items() if k != "admission"} for b in message.content]
-    )

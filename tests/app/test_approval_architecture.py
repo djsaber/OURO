@@ -15,7 +15,9 @@ from ouro.config.agents import AgentDefinitionsConfigManager, AgentRuntimeConfig
 from ouro.config.runtime import RuntimeSettingsResolver
 from ouro.kernel.delegation import SpawnPolicy
 from ouro.kernel.permissions import ReviewDecision
-from ouro.kernel.ports.provider import StreamChunk
+from ouro.kernel.ports.provider import (
+    ProviderStreamEvent,
+)
 from ouro.kernel.session import QueuedInput
 from ouro.mcp.models import MCPRemoteTool
 from ouro.sdk.plugins import MCP, Hook
@@ -84,7 +86,7 @@ def register(ctx):
     perms.update_permissions(tool_policy=("notes:SaveNote", "allow"))
 
     provider = Script(
-        [call("SaveNote", {}), StreamChunk("done")],
+        [call("SaveNote", {}), ProviderStreamEvent("done")],
         reply("blocked plugin"),
     )
     async with build_engine(home, providers={"default": lambda _: provider}) as engine:
@@ -110,7 +112,7 @@ def register(ctx):
         assert _last_call(engine, sid, run).host["error_code"] == "permission_denied"
 
         provider.rounds.extend(
-            [[call(f"{sid_mcp}__read", {}), StreamChunk("done")], reply("blocked mcp")]
+            [[call(f"{sid_mcp}__read", {}), ProviderStreamEvent("done")], reply("blocked mcp")]
         )
         await engine.sessions.enqueue(sid, QueuedInput({"text": "Read remote."}))
         run2 = await engine.serve_one()
@@ -169,7 +171,7 @@ def register(ctx):
     canonical_id = f"bundled:{tool_name}"
     RuntimeSettingsResolver(home).update_permissions(tool_policy=(canonical_id, "allow"))
 
-    provider = Script([call(tool_name, {}), StreamChunk("done")], reply("ok"))
+    provider = Script([call(tool_name, {}), ProviderStreamEvent("done")], reply("ok"))
     async with build_engine(home, providers={"default": lambda _: provider}) as engine:
         engine.plugins.install(pkg, "bundled")
         await engine.plugins.configure("bundled", enabled=True)
@@ -182,9 +184,9 @@ def register(ctx):
 
     # Persists across engine restart, and owning plugin deny overrides tool allow.
     provider2 = Script(
-        [call(tool_name, {}), StreamChunk("done")],
+        [call(tool_name, {}), ProviderStreamEvent("done")],
         reply("ok2"),
-        [call(tool_name, {}), StreamChunk("done")],
+        [call(tool_name, {}), ProviderStreamEvent("done")],
         reply("denied"),
     )
     async with build_engine(home, providers={"default": lambda _: provider2}) as engine:
@@ -243,7 +245,7 @@ def register(ctx):
 """,
     )
     home = tmp_path / "home"
-    provider = Script([call("Act", {"target": "safe"}), StreamChunk("done")], reply("done"))
+    provider = Script([call("Act", {"target": "safe"}), ProviderStreamEvent("done")], reply("done"))
     async with build_engine(home, providers={"default": lambda _: provider}) as engine:
         engine.plugins.install(pkg, "rewrite")
         await engine.plugins.configure("rewrite", enabled=True)
@@ -315,9 +317,9 @@ def register(ctx):
     )
     home = tmp_path / "home"
     provider = Script(
-        [call("Act", {"mode": "raw"}), StreamChunk("done")],
+        [call("Act", {"mode": "raw"}), ProviderStreamEvent("done")],
         reply("ok"),
-        [call("Act", {"mode": "mutate"}), StreamChunk("done")],
+        [call("Act", {"mode": "mutate"}), ProviderStreamEvent("done")],
         reply("blocked1"),
     )
     async with build_engine(home, providers={"default": lambda _: provider}) as engine:
@@ -368,7 +370,7 @@ def register(ctx):
     provider = Script(
         [
             call("Write", {"path": "out.txt", "content": "data", "mode": "overwrite"}),
-            StreamChunk("done"),
+            ProviderStreamEvent("done"),
         ],
         reply("done"),
     )
@@ -416,7 +418,7 @@ async def test_resolved_target_drift_blocks_dispatch(tmp_path, monkeypatch):
     provider = Script(
         [
             call("Write", {"path": "~/note.txt", "mode": "create", "content": "sample"}),
-            StreamChunk("done"),
+            ProviderStreamEvent("done"),
         ],
         reply("done"),
     )
@@ -474,7 +476,7 @@ def register(ctx):
     )
     home = tmp_path / "home"
     provider = Script(
-        [call("DriftWrite", {"path": "safe.txt"}), StreamChunk("done")], reply("done")
+        [call("DriftWrite", {"path": "safe.txt"}), ProviderStreamEvent("done")], reply("done")
     )
     async with build_engine(home, providers={"default": lambda _: provider}) as engine:
         engine.plugins.install(pkg, "drifting")
@@ -503,7 +505,7 @@ def register(ctx):
     provider = Script(
         [
             call("Write", {"path": "note.txt", "mode": "create", "content": "ok"}),
-            StreamChunk("done"),
+            ProviderStreamEvent("done"),
         ],
         reply("done"),
     )
@@ -539,7 +541,7 @@ async def test_write_create_atomic_exclusivity_and_builtin_rules_conservatism(
     provider = Script(
         [
             call("Write", {"path": "raced.txt", "content": "new", "mode": "create"}),
-            StreamChunk("done"),
+            ProviderStreamEvent("done"),
         ],
         reply("raced"),
     )
@@ -566,7 +568,7 @@ async def test_write_create_atomic_exclusivity_and_builtin_rules_conservatism(
             ("Edit", {"path": "notes.txt", "old": "alpha", "new": ""}),
             ("Write", {"path": "notes.txt", "content": "overwritten", "mode": "overwrite"}),
         ):
-            provider.rounds.append([call(tool_name, args), StreamChunk("done")])
+            provider.rounds.append([call(tool_name, args), ProviderStreamEvent("done")])
             await session(engine, "Mutate.", workspace=str(ws), approval_mode="review")
             suspended = await engine.serve_one()
             assert suspended.suspend_reason == "approval", tool_name
@@ -611,7 +613,7 @@ def register(ctx):
 
     home = tmp_path / "home"
     provider = Script(
-        [call("Unannotated", {"body": "small"}), StreamChunk("done")],
+        [call("Unannotated", {"body": "small"}), ProviderStreamEvent("done")],
     )
     async with build_engine(home, providers={"default": lambda _: provider}) as engine:
         engine.plugins.install(pkg, "custom_rev")
@@ -624,14 +626,14 @@ def register(ctx):
         await session(engine, "Plugin.", workspace=str(ws), approval_mode="review")
         assert (await engine.serve_one()).suspend_reason == "approval"
 
-        provider.rounds.append([call(f"{sid_mcp}__mutate", {}), StreamChunk("done")])
+        provider.rounds.append([call(f"{sid_mcp}__mutate", {}), ProviderStreamEvent("done")])
         await session(engine, "MCP.", workspace=str(ws), approval_mode="review")
         assert (await engine.serve_one()).suspend_reason == "approval"
 
         # Oversized payload (> 32 KiB) under needs_context=True reviewer bypasses reviewer -> ask.
         RuntimeSettingsResolver(home).update_permissions(reviewer_id="custom.allow")
         provider.rounds.append(
-            [call("Unannotated", {"body": "y" * (40 * 1024)}), StreamChunk("done")]
+            [call("Unannotated", {"body": "y" * (40 * 1024)}), ProviderStreamEvent("done")]
         )
         await session(engine, "Oversized.", workspace=str(ws), approval_mode="review")
         oversized_run = await engine.serve_one()
@@ -672,7 +674,7 @@ def register(ctx):
     provider = Script(
         [
             call("Write", {"path": "x.txt", "content": "hi", "mode": "overwrite"}),
-            StreamChunk("done"),
+            ProviderStreamEvent("done"),
         ],
         reply("handled"),
     )
@@ -697,7 +699,7 @@ def register(ctx):
         build_configuration(home).execution.update_tool_execution(ptc_enabled=True)
         code = 'return call("Write", {"path": "y.txt", "content": "hi", "mode": "overwrite"})'
         provider.rounds.extend(
-            [[call("RunCode", {"code": code}), StreamChunk("done")], reply("ptc")]
+            [[call("RunCode", {"code": code}), ProviderStreamEvent("done")], reply("ptc")]
         )
         sid2 = await session(
             engine, "Write ptc.", workspace=str(ws), approval_mode="review", unattended=True
@@ -726,7 +728,7 @@ async def test_ask_user_answer_preserves_pending_answer_across_reapproval_withou
         ],
     }
     provider = Script(
-        [call("AskUser", {"questions": [question]}), StreamChunk("done")], reply("done")
+        [call("AskUser", {"questions": [question]}), ProviderStreamEvent("done")], reply("done")
     )
     async with build_engine(home, providers={"default": lambda _: provider}) as engine:
         sid = await session(engine, "Ask.", approval_mode="ask")
@@ -749,7 +751,7 @@ async def test_ask_user_answer_preserves_pending_answer_across_reapproval_withou
         )
         assert reapproval.suspend_reason == "approval"
         [pending_a] = engine.sessions.query.get_active_tool_batch(sid, waiting.run_id).calls
-        assert pending_a.interaction["pending_answer"] == {"kind": "answer", "value": answer_value}
+        assert pending_a.authority.pending_answer == {"kind": "answer", "value": answer_value}
 
         finished = await engine.answer_call(
             sid,
@@ -789,7 +791,7 @@ def register(ctx):
     pkg_b = _install_plugin(tmp_path, "b", code)
     home = tmp_path / "home"
     RuntimeSettingsResolver(home).update_permissions(tool_policy=("plugin_a:Save", "allow"))
-    provider = Script([call("Save", {}), StreamChunk("done")], reply("ok"))
+    provider = Script([call("Save", {}), ProviderStreamEvent("done")], reply("ok"))
     async with build_engine(home, providers={"default": lambda _: provider}) as engine:
         engine.plugins.install(pkg_a, "plugin_a")
         await engine.plugins.configure("plugin_a", enabled=True)
@@ -801,7 +803,7 @@ def register(ctx):
         engine.plugins.install(pkg_b, "plugin_b")
         await engine.plugins.configure("plugin_b", enabled=True)
 
-        provider.rounds.append([call("Save", {}), StreamChunk("done")])
+        provider.rounds.append([call("Save", {}), ProviderStreamEvent("done")])
         await session(engine, "Save B.", approval_mode="ask")
         assert (await engine.serve_one()).suspend_reason == "approval"
 
@@ -817,7 +819,7 @@ async def test_read_only_subagent_retains_control_tools_and_excludes_writes(tmp_
                 "SpawnAgent",
                 {"agent_id": "general", "execution_mode": "sync", "task": "Inspect."},
             ),
-            StreamChunk("done"),
+            ProviderStreamEvent("done"),
         ],
         reply("child done"),
         reply("parent done"),
@@ -853,9 +855,9 @@ async def test_slow_async_reviewer_does_not_block_other_session_slots(tmp_path, 
     provider = Script(
         [
             call("Write", {"path": "slow.txt", "content": "slow", "mode": "create"}),
-            StreamChunk("done"),
+            ProviderStreamEvent("done"),
         ],
-        [call("Read", {"path": "fast.txt"}), StreamChunk("done")],
+        [call("Read", {"path": "fast.txt"}), ProviderStreamEvent("done")],
         reply("fast done"),
         reply("slow done"),
     )
@@ -895,11 +897,11 @@ async def test_plan_review_escalation_plan_blocks_spawn_and_native_works_with_wo
                         "SpawnAgent",
                         {"agent_id": "general", "execution_mode": "async", "task": "Blocked"},
                     ),
-                    StreamChunk("done"),
+                    ProviderStreamEvent("done"),
                 ],
                 [
                     call("Write", {"path": str(plan_path), "content": "My plan"}),
-                    StreamChunk("done"),
+                    ProviderStreamEvent("done"),
                 ],
                 reply("planned"),
             ]
@@ -932,12 +934,12 @@ async def test_plan_review_escalation_plan_blocks_spawn_and_native_works_with_wo
             [
                 [
                     call("Write", {"path": "created.txt", "content": "ok", "mode": "create"}),
-                    StreamChunk("done"),
+                    ProviderStreamEvent("done"),
                 ],
                 reply("created"),
                 [
                     call("Write", {"path": "created.txt", "content": "mod", "mode": "overwrite"}),
-                    StreamChunk("done"),
+                    ProviderStreamEvent("done"),
                 ],
             ]
         )
@@ -1025,7 +1027,7 @@ def register(ctx):
             [
                 [
                     call("CustomPlanWrite", {"target": str(plan_path), "body": "via plugin"}),
-                    StreamChunk("done"),
+                    ProviderStreamEvent("done"),
                 ],
                 [
                     call(
@@ -1036,11 +1038,11 @@ def register(ctx):
                             "extra_paths": [str(ws / "other.txt")],
                         },
                     ),
-                    StreamChunk("done"),
+                    ProviderStreamEvent("done"),
                 ],
                 [
                     call("DriftingPlanWrite", {"target": str(plan_path), "body": "drift"}),
-                    StreamChunk("done"),
+                    ProviderStreamEvent("done"),
                 ],
                 reply("done"),
             ]

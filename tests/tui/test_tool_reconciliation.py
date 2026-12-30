@@ -4,10 +4,10 @@ from dataclasses import replace
 import pytest
 
 from ouro.adapters.sqlite.ledger import SessionLedger
+from ouro.kernel.ports.provider import ProviderStreamEvent
+from ouro.kernel.provider_input import ToolCallRequest
 from ouro.providers import FauxProvider
 from ouro.serialization.input import InputContent
-from ouro.serialization.messages import ToolCallRequest
-from ouro.serialization.provider import ProviderStreamEvent
 from ouro.tui.app import OuroTuiApp
 from ouro.tui.runtime.models import RuntimeToolCallActivity
 from ouro.tui.workspace.conversation.history import ConversationHistory

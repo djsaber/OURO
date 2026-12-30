@@ -1,7 +1,6 @@
 """Publish uploaded files and workspace references as one canonical input frame."""
 
 import asyncio
-import base64
 import json
 import mimetypes
 from collections.abc import Callable
@@ -11,11 +10,12 @@ from pathlib import Path
 from typing import BinaryIO
 
 from ouro.kernel.attachment_projection import decode_slice, file_media_type, text_encoding
+from ouro.kernel.content import MAX_MEDIA_BYTES
 from ouro.kernel.errors import ConflictError
-from ouro.kernel.message import MessageRecord
+from ouro.kernel.message import MessageRecord, ResourceCapture, ResourceRef
 from ouro.kernel.ports.storage import ResourceStorePort
 from ouro.kernel.session import INPUT_REFERENCE_LIMIT, QueuedInput
-from ouro.kernel.values import JsonObject
+from ouro.kernel.values import JsonObject, new_id
 
 from .inputs import input_message
 
@@ -29,6 +29,7 @@ def describe(
     budget: int,
     *,
     resource_id: str | None = None,
+    captures: list[ResourceCapture] | None = None,
 ) -> tuple[list[JsonObject], int]:
     head = stream.read(min(size, max(512, budget)))
     media = file_media_type(head)
@@ -41,12 +42,12 @@ def describe(
         block: JsonObject = {"type": media.partition("/")[0], "media_type": media}
         if resource_id:
             block["resource_id"] = resource_id
-        elif size <= 20 * 1024 * 1024:
+        elif size <= MAX_MEDIA_BYTES and captures is not None:
             stream.seek(0)
-            block["capture_name"] = name
-            block["uri"] = f"data:{media};base64," + base64.b64encode(stream.read(size)).decode(
-                "ascii"
-            )
+            data = stream.read(size)
+            ref = ResourceRef(new_id("res"), len(data), name, media, internal=True)
+            captures.append(ResourceCapture(ref, data))
+            block["resource_id"] = ref.resource_id
         else:
             return [
                 {
@@ -103,10 +104,10 @@ def project_uploads(
     resources: ResourceStorePort, sid: str, message: MessageRecord
 ) -> MessageRecord:
     """Resolve upload previews and local paths for the session making the request."""
-    uploads = message.meta.get("upload_blocks")
-    if not isinstance(uploads, dict) or not isinstance(message.content, list):
+    uploads = message.meta.upload_blocks
+    if not uploads or not isinstance(message.content, list):
         return message
-    remaining = int(str(message.meta["upload_budget"]))
+    remaining = message.meta.upload_budget
     blocks: list[JsonObject] = []
     for index, block in enumerate(message.content):
         entry = uploads.get(str(index))
@@ -173,26 +174,32 @@ class InputFiles:
             ):
                 raise ValueError("upload requires an attached resource identity")
 
-    async def messages(self, sid: str, entries: list[QueuedInput]) -> tuple[MessageRecord, ...]:
+    async def messages(
+        self, sid: str, entries: list[QueuedInput]
+    ) -> tuple[tuple[MessageRecord, ...], tuple[ResourceCapture, ...]]:
+        captures: list[ResourceCapture] = []
         result: list[MessageRecord] = []
         for item in entries:
             body = input_message(item)
             if body.resource_ids or item.payload.get("attachments"):
-                result.extend(await asyncio.to_thread(self._frame, sid, item, body))
+                result.extend(await asyncio.to_thread(self._frame, sid, item, body, captures))
             else:
                 result.append(body)
-        return tuple(result)
+        return tuple(result), tuple(captures)
 
-    def _frame(self, sid: str, item: QueuedInput, body: MessageRecord) -> tuple[MessageRecord, ...]:
+    def _frame(
+        self, sid: str, item: QueuedInput, body: MessageRecord, captures: list[ResourceCapture]
+    ) -> tuple[MessageRecord, ...]:
+        start = len(captures)
         attachments = item.payload.get("attachments", [])
         files = (
             [f for f in attachments if isinstance(f, dict)] if isinstance(attachments, list) else []
         )
         represented = (
             {
-                b.get("resource_id", b.get("ref"))
+                b.get("resource_id")
                 for b in body.content
-                if isinstance(b, dict) and isinstance(b.get("resource_id", b.get("ref")), str)
+                if isinstance(b, dict) and isinstance(b.get("resource_id"), str)
             }
             if isinstance(body.content, list)
             else set()
@@ -228,6 +235,7 @@ class InputFiles:
                             mimetypes.guess_file_type(path)[0] or "application/octet-stream",
                             location,
                             left,
+                            captures=captures,
                         )
                 except OSError as exc:
                     parts, used = [{"type": "text", "text": f"{location}\nRead failed: {exc}"}], 0
@@ -249,20 +257,23 @@ class InputFiles:
             receipt.extend(parts)
             left -= used
 
-        batch = item.payload.get("session_input_batch_id") or item.input_id
-        meta = body.meta | {"session_input_batch_id": batch}
+        meta = replace(
+            body.meta, session_input_batch_id=body.meta.session_input_batch_id or item.input_id
+        )
         has_body = body.has_body
         frame = MessageRecord(
             "harness",
             receipt,
             input_id=None if has_body else item.input_id,
-            resource_ids=body.resource_ids,
-            meta=meta
-            | {
-                **({"upload_blocks": uploads, "upload_budget": left} if uploads else {}),
-                "semantic_tag": "attachments",
-                "input_receipt_for": item.input_id,
-            },
+            resource_ids=body.resource_ids + tuple(c.ref.resource_id for c in captures[start:]),
+            meta=replace(
+                meta,
+                upload_blocks=uploads,
+                upload_budget=left if uploads else 0,
+                semantic_tag="attachments",
+                input_receipt_for=item.input_id,
+                references={} if has_body else meta.references,
+            ),
         )
         if not has_body:
             return (frame,)

@@ -6,6 +6,14 @@ from typing import Any
 
 from ouro.auth.request_auth import RequestAuthenticator
 from ouro.config.provider_models import ANTHROPIC_MESSAGES_API_PATH
+from ouro.kernel.ports.provider import (
+    ModelMetadata,
+    ProviderCompletion,
+    ProviderFinishReason,
+    ProviderStreamEvent,
+    ToolCallDelta,
+)
+from ouro.kernel.provider_input import ModelMessage, ProviderContinuationArtifact
 from ouro.kernel.tool import parse_tool_arguments
 from ouro.providers.anthropic_messages.codec import (
     content_blocks_from_response,
@@ -22,14 +30,6 @@ from ouro.providers.chat_messages import ChatMessageProvider
 from ouro.providers.http_provider import HTTPConnection
 from ouro.providers.http_transport import ProviderHTTPTransport
 from ouro.providers.reasoning import ReasoningPayloadEncoder
-from ouro.serialization.messages import ModelMessage, ProviderContinuationArtifact
-from ouro.serialization.provider import (
-    ModelMetadata,
-    ProviderCompletion,
-    ProviderFinishReason,
-    ProviderStreamEvent,
-    ToolCallDelta,
-)
 
 
 class AnthropicMessagesProvider(ChatMessageProvider):
@@ -79,7 +79,6 @@ class AnthropicMessagesProvider(ChatMessageProvider):
             messages,
             system_prompt=system_prompt,
             supports_inline_system_messages=model.supports_inline_system_messages,
-            supports_image_input=model.supports_image_input,
             provider_id=self.provider_id,
             model_id=model.model_id,
         )

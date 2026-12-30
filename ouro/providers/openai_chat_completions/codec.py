@@ -3,22 +3,19 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 from copy import deepcopy
+from dataclasses import asdict
 from typing import Any, Literal
 
 from ouro.kernel.content import (
     AudioContent,
     ImageContent,
     MediaContent,
-    MediaModality,
     TextContent,
     VideoContent,
-    input_modalities,
-    media_format_omission,
 )
-from ouro.providers.tool_content import ToolContentPolicy
-from ouro.providers.tool_results import project_provider_messages
-from ouro.serialization.messages import ModelMessage
-from ouro.serialization.provider import ToolCallDelta, Usage
+from ouro.kernel.dialogue import project_provider_messages
+from ouro.kernel.ports.provider import ProviderUsage, ToolCallDelta
+from ouro.kernel.provider_input import ModelMessage
 
 ChatCompletionsMessageContent = str | list[dict[str, Any]]
 
@@ -28,27 +25,15 @@ def messages_to_chat_completions(
     *,
     system_prompt: str,
     supports_inline_system_messages: bool = False,
-    supports_image_input: bool,
-    supports_audio_input: bool = False,
-    supports_video_input: bool = False,
     provider_id: str,
     model_id: str,
     reasoning_text_field: Literal["reasoning_content", "reasoning"] | None = None,
 ) -> list[dict[str, Any]]:
     """Encode the fixed instructions and ordered Chat Completions dialogue."""
 
-    modalities = input_modalities(
-        supports_image_input=supports_image_input,
-        supports_audio_input=supports_audio_input,
-        supports_video_input=supports_video_input,
-    )
-    policy = ToolContentPolicy(
-        native=frozenset({"text"}),
-        contextual=modalities,
-    )
     instructions, dialogue = project_provider_messages(
         messages,
-        policy,
+        contextual_media=True,
         system_prompt=system_prompt,
         supports_inline_system_messages=supports_inline_system_messages,
     )
@@ -58,7 +43,6 @@ def messages_to_chat_completions(
     for message in dialogue:
         converted = _message_to_chat_completions(
             message,
-            modalities=modalities,
             provider_id=provider_id,
             model_id=model_id,
             reasoning_text_field=reasoning_text_field,
@@ -71,7 +55,6 @@ def messages_to_chat_completions(
 def _message_to_chat_completions(
     message: ModelMessage,
     *,
-    modalities: frozenset[MediaModality],
     provider_id: str,
     model_id: str,
     reasoning_text_field: Literal["reasoning_content", "reasoning"] | None,
@@ -79,7 +62,7 @@ def _message_to_chat_completions(
     wire_role = "tool" if message.role == "tool_result" else message.role
     converted: dict[str, Any] = {
         "role": wire_role,
-        "content": _message_content_to_chat_completions(message, modalities=modalities),
+        "content": _message_content_to_chat_completions(message),
     }
     if wire_role == "assistant":
         reasoning: dict[str, Any] = {}
@@ -101,8 +84,7 @@ def _message_to_chat_completions(
         converted.update(reasoning)
         if message.tool_calls:
             converted["tool_calls"] = [
-                _tool_call_message_to_chat_completions(item.model_dump(mode="json"))
-                for item in message.tool_calls
+                _tool_call_message_to_chat_completions(asdict(item)) for item in message.tool_calls
             ]
     if wire_role == "tool":
         if message.tool_result is None:
@@ -113,8 +95,6 @@ def _message_to_chat_completions(
 
 def _message_content_to_chat_completions(
     message: ModelMessage,
-    *,
-    modalities: frozenset[MediaModality],
 ) -> str | list[dict[str, Any]]:
     if not any(isinstance(block, MediaContent) for block in message.content):
         if any(not isinstance(block, TextContent) for block in message.content):
@@ -128,16 +108,11 @@ def _message_content_to_chat_completions(
             continue
         if not isinstance(block, MediaContent):
             raise ValueError("unsupported Chat Completions content type")
-        if block.type not in modalities:
-            raise ValueError(f"model endpoint does not support {block.type} input")
         if message.role != "user":
             raise ValueError(f"{block.type} input requires a user message")
         if isinstance(block, ImageContent):
             content.append({"type": "image_url", "image_url": {"url": block.uri}})
         elif isinstance(block, AudioContent):
-            reason = media_format_omission(block.type, block.media_type)
-            if reason:
-                raise ValueError(reason)
             prefix = f"data:{block.media_type};base64,"
             if not block.uri.startswith(prefix) or len(block.uri) == len(prefix):
                 raise ValueError("audio input requires a base64 data URI matching its media type")
@@ -151,9 +126,6 @@ def _message_content_to_chat_completions(
                 }
             )
         elif isinstance(block, VideoContent):
-            reason = media_format_omission(block.type, block.media_type)
-            if reason:
-                raise ValueError(reason)
             prefix = f"data:{block.media_type};base64,"
             if block.uri == prefix or not block.uri.startswith((prefix, "https://", "http://")):
                 raise ValueError("video input requires an HTTP URL or matching base64 data URI")
@@ -399,7 +371,7 @@ class ChatCompletionUsage:
                 self._compatible[name] = count
         _update_cache_read(self._compatible, *cache_candidates)
 
-    def finish(self) -> Usage | None:
+    def finish(self) -> ProviderUsage | None:
         counts = self._compatible | self._standard
         counts.pop("cache_read_tokens", None)
         input_tokens = counts.get("input_tokens")
@@ -408,4 +380,13 @@ class ChatCompletionUsage:
             if cache_read is not None and (input_tokens is None or cache_read <= input_tokens):
                 counts["cache_read_tokens"] = cache_read
                 break
-        return Usage(**counts) if counts else None
+        return (
+            ProviderUsage(
+                input_tokens=counts.get("input_tokens", 0),
+                output_tokens=counts.get("output_tokens", 0),
+                cache_read_tokens=counts.get("cache_read_tokens", 0),
+                cache_write_tokens=counts.get("cache_write_tokens", 0),
+            )
+            if counts
+            else None
+        )

@@ -5,6 +5,8 @@ from collections import deque
 from collections.abc import Callable, Iterator
 from dataclasses import replace
 
+from ouro.kernel.message import MessageMeta
+
 from .errors import MissingRecordError
 from .exchange import SessionWindow, Watermarks, related, render
 from .host_tools import READ_SESSION
@@ -78,10 +80,7 @@ def preview(window: SessionWindow, budget: int) -> tuple[int, MessageRecord | No
 
 
 def session_targets(message: MessageRecord) -> tuple[str, ...]:
-    body = message.meta.get("input")
-    if not isinstance(body, dict):
-        return ()
-    refs = body.get("sessions")
+    refs = message.meta.references.get("sessions")
     if not isinstance(refs, list):
         return ()
     return tuple(str(ref["session_id"]) for ref in refs if isinstance(ref, dict))
@@ -96,7 +95,7 @@ def consume_inputs(
     inputs = {
         m.input_id: session_targets(m)
         for m in messages
-        if m.input_id and m.meta.get("session_input_source") == "user"
+        if m.input_id and m.meta.session_input_source == "user"
     }
     owner = reader.side_owner
     if owner and any(owner in refs for refs in inputs.values()):
@@ -127,17 +126,17 @@ def context_records(
     observe: Callable[[str, bool], SessionWindow],
 ) -> tuple[MessageRecord, ...]:
     records = []
-    batch = message.meta.get("session_input_batch_id") or message.input_id
+    batch = message.meta.session_input_batch_id or message.input_id
     standalone = bool(targets) and message.role == "user" and not message.has_body
     requests = [(target, False) for target in targets]
     if owner:
         requests.insert(0, (owner, True))
     for target, notice in requests:
-        meta: JsonObject = {
-            "session_input_batch_id": batch,
-            "input_receipt_for": message.input_id,
-            "semantic_tag": "session-update" if notice else "session-reference",
-        }
+        meta = MessageMeta(
+            session_input_batch_id=batch,
+            input_receipt_for=message.input_id,
+            semantic_tag="session-update" if notice else "session-reference",
+        )
         try:
             window = observe(target, notice)
             if not related(reader, window.target):
@@ -162,7 +161,7 @@ def context_records(
             info["start_seq"] = start
             info["end_seq"] = last.seq
         if last or revised:
-            meta["session_observations"] = [window.observation(last, notice=notice)]
+            meta = replace(meta, session_observations=[window.observation(last, notice=notice)])
         text = json.dumps(info, ensure_ascii=False, separators=(",", ":"))
         if not notice:
             text += "\n" + excerpt
@@ -175,6 +174,15 @@ def context_records(
         last = records.pop()
         return (
             *records,
-            replace(message, role="harness", content=last.content, meta=message.meta | last.meta),
+            replace(
+                message,
+                role="harness",
+                content=last.content,
+                meta=replace(
+                    last.meta,
+                    references=message.meta.references,
+                    session_input_source=message.meta.session_input_source,
+                ),
+            ),
         )
-    return (*records, replace(message, meta=message.meta | {"session_input_batch_id": batch}))
+    return (*records, replace(message, meta=replace(message.meta, session_input_batch_id=batch)))

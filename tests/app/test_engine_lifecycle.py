@@ -9,7 +9,7 @@ from ouro.bootstrap import build_engine, plugin_store
 from ouro.config.providers.manager import ProviderConfigManager
 from ouro.kernel.context import ModelRequestHeader, RequestSettlement
 from ouro.kernel.errors import ConflictError
-from ouro.kernel.ports.provider import StreamChunk
+from ouro.kernel.ports.provider import ProviderStreamEvent
 from ouro.kernel.run import RunRecord
 from ouro.kernel.schedule import TaskSchedule
 from ouro.kernel.session import HistoryEdit, QueuedInput, SessionMeta, SessionUiMeta
@@ -174,20 +174,20 @@ async def test_child_interrupt_accepts_concurrent_completion(tmp_path, monkeypat
 async def test_continue_reuses_failed_run_and_budget_after_reopening(tmp_path):
     class Interrupted:
         async def stream(self, request):
-            yield StreamChunk("text_delta", "Part")
+            yield ProviderStreamEvent("text_delta", text="Part")
             raise OSError("transport interrupted")
 
     async with build_engine(tmp_path, providers={"default": lambda _: Interrupted()}) as engine:
         sid = await session(engine, "Original input.")
         first = await engine.serve_one()
         assert first is not None and first.termination_reason == "failed"
-        rounds = first.checkpoint["rounds"]
+        rounds = first.checkpoint.rounds
     provider = Script(reply("Finished."))
     async with build_engine(tmp_path, providers={"default": lambda _: provider}) as engine:
         resumed = await engine.continue_session(sid)
         assert resumed.status == "completed", resumed.error
         assert resumed.run_id == first.run_id and resumed.budget == first.budget
-        assert resumed.checkpoint["rounds"] == rounds + 1
+        assert resumed.checkpoint.rounds == rounds + 1
         assert [(m.role, m.text) for m in engine.sessions.query.list_messages(sid).messages] == [
             ("user", "Original input."),
             ("assistant", "Part"),
@@ -256,7 +256,7 @@ async def test_scheduled_approval_survives_restart_with_one_execution(tmp_path):
     script = Script(
         [
             call("Write", {"path": str(target), "content": "Approved after restart."}),
-            StreamChunk("done"),
+            ProviderStreamEvent("done"),
         ],
         reply("Written."),
     )
@@ -316,8 +316,8 @@ async def test_shared_root_budget_stops_the_second_queued_child_before_its_reque
     from .test_engine_extensions import measured
 
     script = Script(
-        measured(StreamChunk("text_delta", "Parent.")),
-        measured(StreamChunk("text_delta", "First result.")),
+        measured(ProviderStreamEvent("text_delta", text="Parent.")),
+        measured(ProviderStreamEvent("text_delta", text="First result.")),
     )
     async with build_engine(tmp_path, providers={"default": lambda _: script}) as engine:
         engine.settings.update({"run_budget": {"max_input_tokens": 4}})
@@ -364,9 +364,9 @@ async def test_single_worker_advances_sync_child_question_without_unparking_pare
                 {"agent_id": "general", "execution_mode": "sync", "task": "Check scope."},
             ),
             call("Read", {"path": "missing"}, index=1),
-            StreamChunk("done"),
+            ProviderStreamEvent("done"),
         ],
-        [call("AskUser", {"questions": [question]}), StreamChunk("done")],
+        [call("AskUser", {"questions": [question]}), ProviderStreamEvent("done")],
         reply("Local scope."),
         reply("Parent done."),
     )
@@ -381,13 +381,13 @@ async def test_single_worker_advances_sync_child_question_without_unparking_pare
         parent = engine.sessions.query.get_run(sid)
         assert parent.suspend_reason == "child_wait" and interaction.call.status == "waiting_user"
         assert interaction.call.wait_id
-        assert parent.checkpoint["next_index"] == 0
+        assert parent.checkpoint.next_index == 0
         assert len(engine.sessions.query.get_active_tool_batch(sid, parent.run_id).calls) == 1
         if interrupt:
             engine.agents.interrupt(sid, interaction.delegation_id)
             child = engine.sessions.query.get_run(interaction.session_id, interaction.run_id)
             assert child.termination_reason == "aborted"
-            assert child.checkpoint["tool_count"] == 1
+            assert child.checkpoint.tool_count == 1
             messages = engine.sessions.query.list_messages(interaction.session_id).messages
             assert messages[-1].role == "tool_result"
             assert messages[-1].content[0]["status"] == "aborted"

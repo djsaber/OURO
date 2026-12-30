@@ -10,7 +10,7 @@ import pytest
 
 from ouro.bootstrap import build_engine
 from ouro.kernel.errors import ConflictError
-from ouro.kernel.ports.provider import StreamChunk
+from ouro.kernel.ports.provider import ProviderStreamEvent
 from ouro.kernel.session import QueuedInput
 from ouro.server.routes import dispatch
 
@@ -109,7 +109,7 @@ async def test_child_followup_replaces_the_previous_terminal_status(tmp_path, st
                 reply("Sent."),
                 reply("New result.")
                 if status == "completed"
-                else [StreamChunk("error", "Unavailable")],
+                else [ProviderStreamEvent("error", error="Unavailable")],
                 reply("Received."),
             ]
         )
@@ -148,7 +148,9 @@ async def test_continued_child_replaces_failed_result_once_across_restart(tmp_pa
             await engine.serve_one()
             await engine.serve_one()
             engine.agents.send(sid, link.delegation_id, "More.", steer=False, input_id="more")
-        script.rounds.extend([[StreamChunk("error", "Unavailable")], reply("Failure seen.")])
+        script.rounds.extend(
+            [[ProviderStreamEvent("error", error="Unavailable")], reply("Failure seen.")]
+        )
         failed = await engine.serve_one()
         [original] = engine.sessions.query.list_queued_inputs(sid)
         await engine.serve_one()
@@ -176,7 +178,9 @@ async def test_child_compaction_cannot_replace_or_redeliver_a_result(tmp_path):
     script = Script()
     async with build_engine(tmp_path, providers={"default": lambda _: script}) as engine:
         sid, link = await dispatch_child(engine, script)
-        script.rounds.extend([[StreamChunk("error", "Unavailable")], reply("Received.")])
+        script.rounds.extend(
+            [[ProviderStreamEvent("error", error="Unavailable")], reply("Received.")]
+        )
         await engine.serve_one()
         await engine.serve_one()
         before = engine.agents.relations.get_delegation(link.delegation_id)

@@ -7,7 +7,6 @@ from typing import Protocol
 from ouro.kernel.context import ModelRequestHeader, PreparedRequest
 from ouro.kernel.errors import ConfigError
 from ouro.kernel.message import AtomicFrame, MessageRecord
-from ouro.kernel.model_completion import model_completion_failure
 from ouro.kernel.permissions import ToolPolicyEntry
 from ouro.kernel.ports.extensions import ExtensionHostPort, SkillPackage
 from ouro.kernel.ports.provider import collect_stream
@@ -94,25 +93,9 @@ class Settings:
             async with collect_stream(
                 snapshot.get_provider(route)({}).stream(request)
             ) as collected:
-                if collected.error is not None:
-                    return {
-                        "ok": False,
-                        "message": collected.error,
-                        "error_code": collected.error_code,
-                    }
-                if not collected.completed:
-                    return {
-                        "ok": False,
-                        "message": "provider stream ended without a completion event",
-                    }
-                failure = model_completion_failure(
-                    str(collected.detail.get("finish_reason") or "unknown"),
-                    has_text=bool(collected.text.strip()),
-                    has_tool_calls=collected.has_tool_calls,
-                    has_reasoning=collected.has_reasoning,
-                )
-                if failure and failure.code not in {"model_output_limit", "model_reasoning_only"}:
-                    return {"ok": False, "message": failure.message, "error_code": failure.code}
+                error, code = collected.check()
+                if error:
+                    return {"ok": False, "message": error, "error_code": code}
                 return {"ok": True, "message": "ok"}
 
     def read(self) -> JsonObject:

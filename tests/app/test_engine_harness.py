@@ -4,7 +4,7 @@ import pytest
 
 from ouro.bootstrap import build_configuration, build_engine
 from ouro.config.prompts import PromptDraft
-from ouro.kernel.ports.provider import StreamChunk
+from ouro.kernel.ports.provider import ProviderStreamEvent
 from ouro.kernel.session import QueuedInput, SessionMeta, SessionUiMeta
 from ouro.prompts import DEFAULT_SYSTEM_PROMPT, UNATTENDED_QUESTION_PROMPT
 
@@ -124,12 +124,15 @@ async def test_plan_denies_outside_write_and_resolves_unattended_review(tmp_path
         outside = project / "outside.txt"
         provider.rounds.extend(
             [
-                [call("Write", {"path": str(outside), "content": "blocked"}), StreamChunk("done")],
+                [
+                    call("Write", {"path": str(outside), "content": "blocked"}),
+                    ProviderStreamEvent("done"),
+                ],
                 [
                     call("Write", {"path": str(path), "content": "Verify the schedule."}),
-                    StreamChunk("done"),
+                    ProviderStreamEvent("done"),
                 ],
-                [call("ExitPlanMode"), StreamChunk("done")],
+                [call("ExitPlanMode"), ProviderStreamEvent("done")],
                 reply("Ready."),
             ]
         )
@@ -193,7 +196,7 @@ async def test_dynamic_tool_invalidates_next_model_decision_and_passive_observer
         "        hooks=(Hook('on_event',observe),))\n",
         encoding="utf-8",
     )
-    provider = Script([call("Withdraw"), StreamChunk("done")], reply("Done."))
+    provider = Script([call("Withdraw"), ProviderStreamEvent("done")], reply("Done."))
     async with build_engine(tmp_path, providers={"default": lambda _: provider}) as engine:
         engine.plugins.host.install(pkg, "inventory")
         await engine.plugins.host.configure("inventory", enabled=True)
@@ -233,7 +236,7 @@ async def test_async_child_delivers_once_across_restarts(tmp_path):
         await engine.recovery.recover()
         assert not engine.sessions.query.list_queued_inputs(sid)
         rows = engine.sessions.query.list_messages(sid).messages
-        assert [m.content for m in rows if m.meta.get("semantic_tag") == "subagent-result"] == [
+        assert [m.content for m in rows if m.meta.semantic_tag == "subagent-result"] == [
             "Evidence."
         ]
 
@@ -277,7 +280,7 @@ async def test_tool_installed_skill_is_visible_to_the_next_model_decision(tmp_pa
     target.parent.mkdir(parents=True)
     text = "---\nname: reviewer\ndescription: Review a file.\n---\nRead the source carefully."
     provider = Script(
-        [call("Write", {"path": str(target), "content": text}), StreamChunk("done")],
+        [call("Write", {"path": str(target), "content": text}), ProviderStreamEvent("done")],
         reply("Installed reviewer."),
     )
     async with build_engine(tmp_path, providers={"default": lambda _: provider}) as engine:
@@ -308,7 +311,7 @@ async def test_plan_allows_registered_read_only_plugin_tools(tmp_path):
         "        Tool('InspectDocument', 'Inspect a document.', inspect, effect='read_only'),)))\n",
         encoding="utf-8",
     )
-    script = Script([call("InspectDocument"), StreamChunk("done")], reply("Finished."))
+    script = Script([call("InspectDocument"), ProviderStreamEvent("done")], reply("Finished."))
     async with build_engine(tmp_path, providers={"default": lambda _: script}) as engine:
         engine.plugins.install(package, "reader")
         await engine.plugins.configure("reader", enabled=True)

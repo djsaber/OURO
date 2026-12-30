@@ -6,10 +6,10 @@ from typing import Any
 
 from ouro.config import plugin_settings as plugin
 from ouro.kernel.context import ContextBudget
-from ouro.kernel.message import MessageRecord
+from ouro.kernel.message import MessageMeta, MessageRecord
 from ouro.kernel.permissions import ToolPolicyEntry
 from ouro.kernel.reasoning import ReasoningRequest
-from ouro.kernel.run import RunBudget, RunRecord
+from ouro.kernel.run import RunBudget, RunCheckpoint, RunRecord
 from ouro.kernel.schedule import TaskSchedule
 from ouro.kernel.session import SessionLineage
 from ouro.kernel.task import AgentTaskTarget, TaskExecution, TaskRecord
@@ -52,7 +52,7 @@ def read_message(row: dict[str, Any]) -> MessageRecord:
         turn_id=row["turn_id"],
         reasoning_text=row["reasoning_text"],
         continuation=row["continuation"],
-        meta=row["meta"],
+        meta=MessageMeta(**row["meta"]),
         input_id=row["input_id"],
         resource_ids=tuple(row["resource_ids"]),
         created_at=datetime.fromisoformat(row["created_at"]),
@@ -72,7 +72,7 @@ def read_run(row: dict[str, Any]) -> RunRecord:
         termination_reason=row["termination_reason"],
         abort_requested=row["abort_requested"],
         budget=RunBudget(**row["budget"]) if row["budget"] else None,
-        checkpoint=row["checkpoint"],
+        checkpoint=RunCheckpoint(**row["checkpoint"]),
         error=row["error"],
         created_at=datetime.fromisoformat(row["created_at"]),
         updated_at=datetime.fromisoformat(row["updated_at"]),

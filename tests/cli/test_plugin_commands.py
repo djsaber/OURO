@@ -13,9 +13,9 @@ import pytest
 from ouro.bootstrap import build_engine
 from ouro.cli.main import main
 from ouro.config import ProviderConfigManager
+from ouro.kernel.ports.provider import ModelEndpoint, ModelMetadata
 from ouro.kernel.usage import UsageSelection
 from ouro.providers import FauxProvider
-from ouro.serialization.provider import ModelMetadata, RuntimeAdapter
 from ouro.server.discovery import Endpoint, publish
 from ouro.server.http import EngineServer
 
@@ -108,7 +108,7 @@ async def test_model_command_cli_uses_configured_route_and_closes_provider(
     def build(options):
         provider = Provider()
         opened.append(provider)
-        return RuntimeAdapter(
+        return ModelEndpoint(
             provider,
             ModelMetadata(
                 provider_id=options.provider_id,

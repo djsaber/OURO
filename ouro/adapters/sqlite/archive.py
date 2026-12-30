@@ -15,9 +15,10 @@ from zipfile import ZIP_DEFLATED, BadZipFile, ZipFile
 
 from ouro.kernel.content import media_data_uri
 from ouro.kernel.errors import ConflictError, InvalidBundleError
+from ouro.kernel.message import MessageMeta
 from ouro.kernel.ports.storage import SessionBundle
 from ouro.kernel.session import SessionMeta
-from ouro.kernel.tool import validate_call_facts
+from ouro.kernel.tool import ToolAuthority, validate_call_facts
 from ouro.kernel.values import new_id, now
 
 from . import records
@@ -120,7 +121,7 @@ def export_selection(database: Database, ids: tuple[str, ...]) -> tuple[SessionB
                 {
                     "format": "ouro-data",
                     "kind": "sessions",
-                    "version": 6,
+                    "version": 7,
                     "data": {"root_session_ids": roots, "records": tables},
                 }
             ).encode()
@@ -165,7 +166,7 @@ def _manifest(
         or data.get("format") != "ouro-data"
         or data.get("kind") != "sessions"
         or type(data.get("version")) is not int
-        or data["version"] != 6
+        or data["version"] != 7
     ):
         raise InvalidBundleError("unsupported session bundle")
     data = data["data"]
@@ -259,17 +260,17 @@ def _validate_tools(tables: dict[str, list[dict[str, Any]]]) -> None:
         try:
             validate_call_facts(
                 row["status"],
-                interaction,
+                json.loads(row["host_json"]),
                 started=row["started_at"] is not None,
                 observed=key(row) in observed,
             )
         except ConflictError as exc:
             raise InvalidBundleError(str(exc)) from exc
-        if interaction and (row["status"] == "ready" or row["status"].startswith("waiting_")):
-            # Imported observations are historical evidence, never local permission.
-            interaction.pop("granted", None)
-            interaction.pop("approval", None)
-            row["interaction_json"] = encode(interaction)
+        authority = ToolAuthority(**json.loads(row["authority_json"]))
+        if row["status"] == "ready" or row["status"].startswith("waiting_"):
+            row["authority_json"] = encode(
+                {"binding": authority.binding, "pending_answer": authority.pending_answer}
+            )
 
 
 @dataclass(slots=True)
@@ -336,9 +337,7 @@ def _validate_row(
             decoded[name] = payload
 
     if table == "messages" and "meta_json" in decoded:
-        content = decoded.get("content_json", row["text_content"])
-        meta = records.decode_message_meta(content, decoded["meta_json"])
-        item = meta.get("input", {})
+        item = MessageMeta(**decoded["meta_json"]).references
     elif table == "queued_inputs" and row["status"] in ("pending", "held"):
         item = decoded["payload_json"]
     else:

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Mapping
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -8,6 +9,13 @@ import pytest
 from ouro import __version__
 from ouro.config import get_provider_template
 from ouro.kernel.content import ImageContent, TextContent
+from ouro.kernel.ports.provider import ModelMetadata, ProviderUsage
+from ouro.kernel.provider_input import (
+    ModelMessage,
+    ProviderContinuationArtifact,
+    ToolCallRequest,
+    ToolResultReference,
+)
 from ouro.kernel.reasoning import ReasoningCapability, ReasoningRequest
 from ouro.providers import AnthropicMessagesProvider
 from ouro.providers.anthropic_messages.codec import (
@@ -16,13 +24,6 @@ from ouro.providers.anthropic_messages.codec import (
 )
 from ouro.providers.http_provider import HTTPConnection
 from ouro.providers.reasoning import ReasoningPayloadEncoder
-from ouro.serialization.messages import (
-    ModelMessage,
-    ProviderContinuationArtifact,
-    ToolCallRequest,
-    ToolResultReference,
-)
-from ouro.serialization.provider import ModelMetadata, Usage
 
 
 class FakeTransport:
@@ -63,17 +64,19 @@ def test_complete_tool_blocks_distinguish_missing_input_from_json_values():
 
 def test_native_replay_requires_complete_response_content():
     message = ModelMessage.text(role="assistant", text="answer")
-    message.provider_continuation = ProviderContinuationArtifact(
-        provider_id="test",
-        protocol="anthropic-messages",
-        model_id="test",
-        blocks=({"type": "thinking", "thinking": "partial", "signature": "sig"},),
+    message = replace(
+        message,
+        provider_continuation=ProviderContinuationArtifact(
+            provider_id="test",
+            protocol="anthropic-messages",
+            model_id="test",
+            blocks=({"type": "thinking", "thinking": "partial", "signature": "sig"},),
+        ),
     )
     with pytest.raises(ValueError, match="complete response content"):
         messages_to_anthropic_messages(
             [message],
             system_prompt="",
-            supports_image_input=False,
             provider_id="test",
             model_id="test",
         )
@@ -96,7 +99,6 @@ def test_legacy_tool_continuation_replays_committed_arguments_and_signed_content
     _, dialogue = messages_to_anthropic_messages(
         [message],
         system_prompt="",
-        supports_image_input=False,
         provider_id="test",
         model_id="test",
     )
@@ -152,7 +154,7 @@ async def test_messages_tool_support_stays_fixed_while_consuming_a_stream() -> N
     )
     events = provider.stream(model=model, messages=[])
     assert (await anext(events)).text == "hello"
-    model.supports_tools = True
+    model = replace(model, supports_tools=True)
     remaining = [event async for event in events]
     assert [event.type for event in remaining] == ["error"]
     assert "without tool support" in (remaining[0].error or "")
@@ -350,24 +352,13 @@ async def test_anthropic_provider_maps_messages_tools_and_response_blocks() -> N
         transport=transport,
         reasoning_encoder=ReasoningPayloadEncoder(reasoning.profile),
     )
-    assistant = ModelMessage.text(role="assistant", text="I'll inspect it.").model_copy(
-        update={
-            "tool_calls": [
-                ToolCallRequest(
-                    id="call_1",
-                    name="Read",
-                    arguments={"path": "README.md"},
-                )
-            ]
-        }
+    assistant = replace(
+        ModelMessage.text(role="assistant", text="I'll inspect it."),
+        tool_calls=[ToolCallRequest(id="call_1", name="Read", arguments={"path": "README.md"})],
     )
-    tool_result = ModelMessage.text(role="tool_result", text="contents").model_copy(
-        update={
-            "tool_result": ToolResultReference(
-                tool_call_id="call_1",
-                tool_name="Read",
-            )
-        }
+    tool_result = replace(
+        ModelMessage.text(role="tool_result", text="contents"),
+        tool_result=ToolResultReference(tool_call_id="call_1", tool_name="Read"),
     )
     user = ModelMessage(
         role="user",
@@ -575,23 +566,27 @@ async def test_anthropic_provider_streams_text_tool_deltas_and_usage() -> None:
     [
         pytest.param(
             {"cache_read_input_tokens": 4, "output_tokens": 3},
-            Usage(input_tokens=11, output_tokens=3, cache_read_tokens=4, cache_write_tokens=2),
+            ProviderUsage(
+                input_tokens=11, output_tokens=3, cache_read_tokens=4, cache_write_tokens=2
+            ),
             id="late-cache-read",
         ),
         pytest.param(
             {"input_tokens": 0, "output_tokens": 0, "cache_read_input_tokens": 0},
-            Usage(input_tokens=2, cache_write_tokens=2),
+            ProviderUsage(input_tokens=2, cache_write_tokens=2),
             id="explicit-zero-updates-counts",
         ),
         pytest.param(
             {"input_tokens": 8, "output_tokens": 3, "cache_read_input_tokens": None},
-            Usage(input_tokens=13, output_tokens=3, cache_read_tokens=3, cache_write_tokens=2),
+            ProviderUsage(
+                input_tokens=13, output_tokens=3, cache_read_tokens=3, cache_write_tokens=2
+            ),
             id="null-leaves-cache-read-count-in-place",
         ),
     ],
 )
 async def test_anthropic_stream_merges_reported_counters_before_computing_total(
-    delta_usage: dict[str, Any], expected_usage: Usage
+    delta_usage: dict[str, Any], expected_usage: ProviderUsage
 ) -> None:
     transport = FakeStreamingTransport(
         [
@@ -812,24 +807,20 @@ async def test_anthropic_stream_preserves_signed_thinking_for_same_route_only() 
         {"type": "message", "content": [{"type": "text", "text": "ok"}]}
     )
     provider.transport = replay_transport
-    matching = ModelMessage.text(role="assistant", text="checking").model_copy(
-        update={
-            "reasoning_content": "check",
-            "provider_continuation": continuation,
-            "tool_calls": [
-                ToolCallRequest(id="call_1", name="Read", arguments={"path": "README.md"})
-            ],
-        }
+    matching = replace(
+        ModelMessage.text(role="assistant", text="checking"),
+        reasoning_content="check",
+        provider_continuation=continuation,
+        tool_calls=[ToolCallRequest(id="call_1", name="Read", arguments={"path": "README.md"})],
     )
-    mismatched = matching.model_copy(
-        update={
-            "provider_continuation": ProviderContinuationArtifact(
-                provider_id="anthropic",
-                protocol="anthropic-messages",
-                model_id="other-model",
-                blocks=continuation.blocks,
-            )
-        }
+    mismatched = replace(
+        matching,
+        provider_continuation=ProviderContinuationArtifact(
+            provider_id="anthropic",
+            protocol="anthropic-messages",
+            model_id="other-model",
+            blocks=continuation.blocks,
+        ),
     )
 
     async for _ in provider.stream(model=model, messages=[matching]):
@@ -845,32 +836,3 @@ async def test_anthropic_stream_preserves_signed_thinking_for_same_route_only() 
         native_content[3],
     ]
     assert transport.requests[0]["payload"]["stream"] is True
-
-
-@pytest.mark.asyncio
-async def test_anthropic_provider_rejects_unsupported_image_without_request() -> None:
-    transport = FakeTransport({})
-    provider = AnthropicMessagesProvider(
-        HTTPConnection(base_url="https://api.example.test"), transport=transport
-    )
-    message = ModelMessage(
-        role="user",
-        content=[ImageContent(uri="https://example.test/image.png")],
-    )
-
-    events = [
-        event
-        async for event in provider.stream(
-            model=ModelMetadata(
-                max_output_tokens=1024,
-                model_id="claude-test",
-                provider_id="anthropic",
-                supports_image_input=False,
-            ),
-            messages=[message],
-        )
-    ]
-
-    assert [event.type for event in events] == ["error"]
-    assert events[0].error == "model endpoint does not support image input"
-    assert transport.requests == []

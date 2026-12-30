@@ -7,6 +7,7 @@ from textual.app import App, ComposeResult
 from textual.widgets import Static
 
 from ouro.kernel.context import ContextBudget
+from ouro.kernel.ports.provider import ProviderUsage
 from ouro.tui.app import OuroTuiApp
 from ouro.tui.runtime.models import (
     ContextMetrics,
@@ -168,16 +169,18 @@ async def test_status_line_projects_arbitrary_session_control_label_first(
 
 
 async def test_live_context_usage_reaches_status_without_reloading(window_client, tmp_path):
-    from ouro.kernel.ports.provider import StreamChunk
+    from ouro.kernel.ports.provider import ProviderStreamEvent
     from tests.app.support import Script
     from tests.tui.helpers import wait_until
 
     script = Script(
         [
-            StreamChunk("text_delta", "Hello"),
-            StreamChunk(
+            ProviderStreamEvent("text_delta", text="Hello"),
+            ProviderStreamEvent(
                 "done",
-                detail={"usage": {"input_tokens": 30, "cache_read_tokens": 10, "output_tokens": 4}},
+                usage=ProviderUsage(
+                    **{"input_tokens": 30, "cache_read_tokens": 10, "output_tokens": 4}
+                ),
             ),
         ]
     )

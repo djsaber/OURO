@@ -10,13 +10,14 @@ from ouro.kernel.context import (
     RequestSettlement,
 )
 from ouro.kernel.message import AtomicFrame, MessageRecord
-from ouro.kernel.model_completion import model_completion_failure
 from ouro.kernel.ports.extensions import CapabilitySnapshot
 from ouro.kernel.ports.provider import collect_stream, model_identity
 from ouro.kernel.ports.storage import SessionLedgerPort
 from ouro.kernel.run import RunRecord
 from ouro.kernel.session import SessionMeta
 from ouro.kernel.values import JsonObject, new_id
+
+from .inspection import projection_options
 
 
 @dataclass(frozen=True)
@@ -47,6 +48,7 @@ async def summarize(
     provider = snapshot.get_provider(route)(
         {"model_route": route, "purpose": "compaction", **settings.request_options}
     )
+    header = replace(header, context=header.context | projection_options(provider))
     selected = model_identity(getattr(provider, "model_identity", {}))
     instruction = AtomicFrame((MessageRecord("user", SUMMARIZATION_PROMPT),))
     prepared, _, _ = record_input(
@@ -58,28 +60,14 @@ async def summarize(
     usage = None
     try:
         async with collect_stream(provider.stream(prepared)) as collected:
-            if collected.error is not None:
-                raise ValueError(collected.error)
-            if not collected.completed:
-                raise ValueError("summary stream ended before completion")
-            detail = collected.detail
-            identity = model_identity(selected, detail)
+            identity = model_identity(selected, collected.completion)
             usage = (
                 collected.usage.for_session(header, meta, run, "compaction", identity)
                 if collected.usage is not None
                 else None
             )
-            if collected.has_tool_calls:
-                raise ValueError("summary provider attempted to call a tool")
-            failure = model_completion_failure(
-                str(detail.get("finish_reason", "unknown")),
-                has_text=bool(collected.text.strip()),
-                has_tool_calls=False,
-                has_reasoning=collected.has_reasoning,
-            )
-            if failure:
-                raise ValueError(failure.message)
-            match = re.search(r"<summary>(.*?)</summary>", collected.text, re.DOTALL)
+            text = collected.require_text("summary provider attempted to call a tool")
+            match = re.search(r"<summary>(.*?)</summary>", text, re.DOTALL)
             if match is None or not (summary := match.group(1).strip()):
                 raise ValueError("summary response did not contain a non-empty <summary> block")
     finally:

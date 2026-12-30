@@ -11,12 +11,11 @@ from ouro.cli.commands.run import run_prompt
 from ouro.cli.main import main
 from ouro.config import ProviderConfigManager, openai_chat_completions_effort_reasoning
 from ouro.config.provider_models import ProviderRuntimeOptions
+from ouro.kernel.ports.provider import ModelEndpoint, ModelMetadata, ProviderStreamEvent
 from ouro.kernel.reasoning import ReasoningRequest
 from ouro.kernel.session import QueuedInput, SessionListQuery, SessionMeta, SessionUiMeta
 from ouro.mcp import MCPConfigStore, MCPServerConfigUpdate
-from ouro.providers import FauxProvider, OpenAIChatCompletionsProvider, build_runtime_adapter
-from ouro.providers.engine import EngineProvider
-from ouro.serialization.provider import ModelMetadata, ProviderStreamEvent, RuntimeAdapter
+from ouro.providers import FauxProvider, OpenAIChatCompletionsProvider, build_model_endpoint
 from tests.cli.engine_host import engine_host, wait_for_mcp_connected
 
 MCP_ECHO_SERVER = Path(__file__).parents[1] / "mcp" / "fixtures" / "echo_server.py"
@@ -55,11 +54,11 @@ class CapturingProvider:
 
 def configured_adapter(
     home: Path, provider_options: ProviderRuntimeOptions | None = None
-) -> RuntimeAdapter:
+) -> ModelEndpoint:
     options = ProviderConfigManager(home).resolve_runtime_options(
         provider_options or ProviderRuntimeOptions()
     )
-    return build_runtime_adapter(options)
+    return build_model_endpoint(options)
 
 
 def test_run_print_mode_outputs_final_text(tmp_path, capsys) -> None:
@@ -426,9 +425,7 @@ async def test_build_runtime_injects_available_skills_from_home_and_workspace(
     monkeypatch.chdir(workspace)
     provider = CapturingProvider()
 
-    model = EngineProvider(
-        RuntimeAdapter(provider, ModelMetadata(model_id="capture", provider_id="capture"))
-    )
+    model = ModelEndpoint(provider, ModelMetadata(model_id="capture", provider_id="capture"))
     async with build_engine(home, providers={"default": lambda _: model}) as engine:
         await engine.sessions.create_with_input(
             SessionMeta(workspace=str(workspace)),
@@ -1198,22 +1195,18 @@ async def test_runtime_composes_configured_compaction_endpoint(tmp_path) -> None
 
     def summary(options):
         seen.append(options)
-        return EngineProvider(
-            RuntimeAdapter(
-                FauxProvider(
-                    events=[
-                        ProviderStreamEvent(
-                            type="text_delta", text="<summary>Earlier work</summary>"
-                        ),
-                        ProviderStreamEvent(type="done"),
-                    ]
-                ),
-                ModelMetadata(
-                    model_id="summary-model",
-                    provider_id="provider_generated",
-                    endpoint_id="endpoint_generated",
-                ),
-            )
+        return ModelEndpoint(
+            FauxProvider(
+                events=[
+                    ProviderStreamEvent(type="text_delta", text="<summary>Earlier work</summary>"),
+                    ProviderStreamEvent(type="done"),
+                ]
+            ),
+            ModelMetadata(
+                model_id="summary-model",
+                provider_id="provider_generated",
+                endpoint_id="endpoint_generated",
+            ),
         )
 
     async with build_engine(

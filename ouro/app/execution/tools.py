@@ -105,7 +105,7 @@ class ToolBatchExecutor:
         attempt.activity.set_state({"tools": tool_activity(batch, attempt.run.checkpoint)})
 
     def _mark(self, attempt: RunAttempt, batch_id: str) -> None:
-        checkpoint = attempt.run.checkpoint_state
+        checkpoint = attempt.run.checkpoint
         if checkpoint.settling_batch_id is None:
             marked = attempt.run.with_checkpoint(checkpoint.mark_settling(batch_id))
             self.ledger.commit_turn_step(attempt.session_id, marked, messages=())
@@ -143,7 +143,7 @@ class ToolBatchExecutor:
         answers: dict[str, JsonObject] | None = None,
     ) -> DriverToolResult:
         batch_id = calls[0].batch_id
-        checkpoint = attempt.run.checkpoint_state
+        checkpoint = attempt.run.checkpoint
         marker = checkpoint.settling_batch_id
         if marker is not None and (marker != batch_id or active is None):
             raise ConflictError("settlement checkpoint does not match active batch")
@@ -237,10 +237,9 @@ class ToolBatchExecutor:
         record: bool = False,
     ) -> DriverToolResult:
         """Publish a durable batch, optionally recording its final rows in the same commit."""
-        facts = publication.checkpoint.copy()
-        facts.pop("settling_batch_id", None)
-        count = facts.get("tool_count", 0)
-        facts["tool_count"] = (count if isinstance(count, int) else 0) + batch.started_count
+        facts = replace(publication.checkpoint, settling_batch_id=None).add_tool_starts(
+            batch.started_count
+        )
         committed = replace(attempt.run, checkpoint=facts)
         self.ledger.commit_tool_batch(
             attempt.session_id,
@@ -349,7 +348,7 @@ class ToolBatchExecutor:
     ) -> None:
         attempt.check_cancelled()
         definition = attempt.snapshot.tools.get(call.tool_name)
-        if definition is None or (call.interaction or {}).get("unavailable"):
+        if definition is None:
             self.persist(attempt, (call.unavailable(),))
             return
 
@@ -611,14 +610,14 @@ class ToolBatchExecutor:
         prior: bool,
     ) -> ToolWait | ToolOutcomeRecord | None:
         try:
-            facts = attempt.run.checkpoint or {}
-            submission = facts.get("submission")
+            facts = attempt.run.checkpoint
+            submission = facts.submission
             if isinstance(submission, dict):
-                activations = submission.get("mode_activations", facts.get("mode_activations"))
-                if activations and "mode_activations" not in (running.interaction or {}):
+                activations = submission.get("mode_activations", facts.mode_activations)
+                if isinstance(activations, list) and not running.mode_activations:
                     running = replace(
                         running,
-                        interaction=(running.interaction or {}) | {"mode_activations": activations},
+                        mode_activations=tuple(a for a in activations if isinstance(a, str)),
                     )
             result = await live.invoke(running, answer)
             if isinstance(result, ToolWait):

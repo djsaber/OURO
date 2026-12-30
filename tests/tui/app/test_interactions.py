@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 from textual.widgets import Static
 
-from ouro.kernel.ports.provider import StreamChunk
+from ouro.kernel.ports.provider import ProviderStreamEvent
 from ouro.sdk.plugins.interactions import PlanConfirmationRequest
 from ouro.tui.app import OuroTuiApp
 from ouro.tui.workspace.composer.input import Composer
@@ -30,7 +30,7 @@ def writes(*targets):
         )
         for index, path in enumerate(targets)
     ]
-    return Script([*calls, StreamChunk("done")], reply())
+    return Script([*calls, ProviderStreamEvent("done")], reply())
 
 
 @pytest.mark.asyncio

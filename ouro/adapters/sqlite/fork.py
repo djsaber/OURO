@@ -2,6 +2,7 @@
 
 import sqlite3
 from contextlib import ExitStack
+from dataclasses import replace
 from pathlib import Path
 
 from ouro.kernel.branch import branch_modes, select
@@ -59,8 +60,7 @@ def copy_history(
     retained = [
         m
         for m in selected
-        if m.meta.get("semantic_tag") not in reset_tags
-        and not (fork.kind == "side" and m.meta.get("incomplete"))
+        if m.meta.semantic_tag not in reset_tags and not (fork.kind == "side" and m.meta.incomplete)
     ]
     if (
         fork.kind == "branch"
@@ -79,22 +79,13 @@ def copy_history(
         fresh = new_id("msg")
         mapping[msg.message_id] = fresh
         sequences[msg.seq] = seq
-        meta = msg.meta | {"source_message_id": msg.message_id}
-        # Keep the original identity when a copy is itself forked. The immediate
-        # source ID above still maps the selected source to this new history.
-        meta.setdefault(
-            "origin",
-            {"session_id": fork.source_id, "message_id": msg.message_id},
+        receipt = msg.meta.input_receipt_for
+        meta = replace(
+            msg.meta,
+            source_message_id=msg.message_id,
+            origin=msg.meta.origin or {"session_id": fork.source_id, "message_id": msg.message_id},
+            input_receipt_for=inputs.get(receipt, receipt) if receipt else None,
         )
-        if msg.run_id:
-            meta["source_run_id"] = msg.run_id
-        if msg.turn_id:
-            meta["source_turn_id"] = msg.turn_id
-        if isinstance(value := meta.get("attachment_message_id"), str):
-            meta["attachment_message_id"] = mapping[value]
-        receipt = meta.get("input_receipt_for")
-        if isinstance(receipt, str) and receipt in inputs:
-            meta["input_receipt_for"] = inputs[receipt]
         iid = inputs[msg.input_id] if msg.input_id else None
         if iid:
             db.execute(
@@ -113,7 +104,7 @@ def copy_history(
                 sid,
                 seq,
                 fresh,
-                records.encode_message_meta(msg.content, meta),
+                records.encode_message_meta(meta),
                 iid,
                 version_map[before_versions[msg.message_id]],
                 msg.message_id,

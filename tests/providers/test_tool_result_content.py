@@ -1,45 +1,62 @@
 from copy import deepcopy
+from dataclasses import replace
 
 import pytest
 
 from ouro.adapters.sqlite import SQLiteStore
 from ouro.app.context.inspection import inspect_request, record_input
+from ouro.app.context.media import MediaProjection
 from ouro.kernel.content import ImageContent, TextContent
 from ouro.kernel.context import ModelRequestHeader, PreparedRequest
-from ouro.kernel.message import MessageRecord, context_frames
-from ouro.kernel.provider_input import provider_message, provider_order
+from ouro.kernel.message import MessageMeta, MessageRecord, context_frames
+from ouro.kernel.provider_input import (
+    ModelMessage,
+    ToolCallProducer,
+    ToolCallRequest,
+    ToolResultReference,
+    message_fields,
+    model_message,
+    provider_order,
+    visible_messages,
+)
 from ouro.kernel.run import RunRecord
 from ouro.kernel.session import SessionMeta, SessionUiMeta
 from ouro.providers.anthropic_messages.codec import messages_to_anthropic_messages
 from ouro.providers.openai_chat_completions.codec import messages_to_chat_completions
 from ouro.providers.openai_responses.codec import responses_input
-from ouro.serialization.messages import (
-    ModelMessage,
-    ToolCallProducer,
-    ToolCallRequest,
-    ToolResultReference,
-)
-from ouro.serialization.provider import ProviderContext
 
 URI = "data:image/png;base64,aW1hZ2U="
 
 
 def encode(protocol, messages, *, image_input, audio_input=False, video_input=False):
-    kwargs = dict(system_prompt="", provider_id="p", model_id="m", supports_image_input=image_input)
+    allowed = frozenset(
+        k
+        for k, on in zip(
+            ("image", "audio", "video"), (image_input, audio_input, video_input), strict=True
+        )
+        if on
+    )
+    if any(m.role == "tool_result" for m in messages) or protocol == "chat":
+        frames, _ = MediaProjection(None).prepare(
+            "session",
+            allowed,
+            context_frames(tuple(replace(record(m), seq=i + 1) for i, m in enumerate(messages))),
+            0,
+        )
+        messages = [model_message(m) for frame in frames for m in frame.messages]
+    kwargs = dict(system_prompt="", provider_id="p", model_id="m")
     if protocol == "responses":
         return responses_input(messages, scope=("scope",), **kwargs)["input"]
     if protocol == "messages":
         return messages_to_anthropic_messages(messages, **kwargs)[1]
     return messages_to_chat_completions(
         messages,
-        supports_audio_input=audio_input,
-        supports_video_input=video_input,
         **kwargs,
     )
 
 
 def record(message: ModelMessage, *, turn_id: str | None = "turn") -> MessageRecord:
-    fields = message.model_dump(mode="json")
+    fields = message_fields(message)
     content = fields["content"]
     for call in message.tool_calls:
         content.append(
@@ -66,10 +83,9 @@ def record(message: ModelMessage, *, turn_id: str | None = "turn") -> MessageRec
         message.role,
         content,
         turn_id=turn_id,
-        meta={
-            "semantic_tag": message.semantic_tag,
-            "semantic_attributes": dict(message.semantic_attributes),
-        },
+        meta=MessageMeta(
+            semantic_tag=message.semantic_tag, semantic_attributes=dict(message.semantic_attributes)
+        ),
     )
 
 
@@ -82,7 +98,7 @@ def exchange():
                 role="tool_result",
                 content=[
                     TextContent(text="before"),
-                    ImageContent(uri=URI),
+                    ImageContent(uri=URI, media_type="image/png"),
                     TextContent(text="after"),
                 ],
                 tool_result=ToolResultReference(
@@ -101,8 +117,8 @@ def test_route_projection_preserves_canonical_results_and_degrades_without_image
     wire = encode(protocol, messages, image_input=False)
     assert URI not in str(wire)
     expected = (
-        "before\nThis model cannot view images. The image was not sent. "
-        "Trying again or changing its size will not help.\nafter"
+        "beforeThis model cannot view images. The image was not sent. "
+        "Trying again or changing its size will not help.after"
     )
     if protocol == "responses":
         results = [item["output"] for item in wire if item.get("type") == "function_call_output"]
@@ -177,7 +193,7 @@ def test_driver_result_preserves_media_as_input_without_fabricated_model_calls(
             producer=ToolCallProducer(kind="driver", driver_id="example/run_drivers/review"),
         ),
     )
-    messages = [ModelMessage.model_validate(provider_message(record(receipt)))]
+    messages = [model_message(record(receipt))]
     wire = encode(protocol, messages, image_input=image_input)
     assert ("aW1hZ2U=" in str(wire)) == image_input
     if not image_input:
@@ -204,26 +220,22 @@ def test_consecutive_requests_preserve_causal_wire_prefix(protocol, inline):
     def request(count):
         ordered = provider_order(tuple(records[:count]))
         assert len(ordered) == count
-        context = ProviderContext(
-            messages=[ModelMessage.model_validate(provider_message(m)) for m in ordered],
-            system_prompt="Fixed instructions",
-        )
+        messages = [model_message(m) for m in ordered]
         options = dict(
-            system_prompt=context.system_prompt,
+            system_prompt="Fixed instructions",
             provider_id="p",
             model_id="m",
-            supports_image_input=False,
             supports_inline_system_messages=inline,
         )
         if protocol == "responses":
-            payload = responses_input(context.messages, scope=(), **options)
+            payload = responses_input(messages, scope=(), **options)
             assert payload["instructions"] == "Fixed instructions"
             return payload["input"]
         if protocol == "messages":
-            fixed, items = messages_to_anthropic_messages(context.messages, **options)
+            fixed, items = messages_to_anthropic_messages(messages, **options)
             assert fixed == "Fixed instructions"
             return items
-        fixed, *items = messages_to_chat_completions(context.messages, **options)
+        fixed, *items = messages_to_chat_completions(messages, **options)
         assert fixed == {"role": "system", "content": "Fixed instructions"}
         return items
 
@@ -259,7 +271,7 @@ def test_inline_attachment_keeps_envelope_and_native_media_together_in_history(t
     receipt = ModelMessage(
         role="harness",
         semantic_tag="attachments",
-        content=[TextContent(text="Image"), ImageContent(uri=URI)],
+        content=[TextContent(text="Image"), ImageContent(uri=URI, media_type="image/png")],
     )
     history = tuple(record(m) for m in (ModelMessage.text(role="user", text="Inspect"), receipt))
     with SQLiteStore(tmp_path) as store:
@@ -270,7 +282,7 @@ def test_inline_attachment_keeps_envelope_and_native_media_together_in_history(t
         history = store.query.list_messages(sid).messages
         prepared, _, _ = record_input(
             PreparedRequest(
-                ModelRequestHeader("req", "default", {"previous_id": None}),
+                ModelRequestHeader("req", "default", {"previous_id": None, "inline_system": True}),
                 "",
                 context_frames(history),
             ),
@@ -278,17 +290,16 @@ def test_inline_attachment_keeps_envelope_and_native_media_together_in_history(t
         )
         store.ledger.commit_turn_step(sid, run, messages=(), request_header=prepared.header)
         saved = inspect_request(store.query, store.resources, sid, content=True)["provider_context"]
-    messages = [
-        ModelMessage.model_validate(provider_message(m))
-        for f in prepared.frames
-        for m in f.messages
+    messages = [model_message(m) for f in prepared.frames for m in f.messages]
+    assert saved["messages"] == [
+        message_fields(v)
+        for m in messages
+        for v in visible_messages(m, supports_inline_system_messages=True)
     ]
-    assert ProviderContext.model_validate(saved).messages == messages
     options = dict(
         system_prompt="",
         provider_id="p",
         model_id="m",
-        supports_image_input=True,
         supports_inline_system_messages=True,
     )
     if protocol == "responses":

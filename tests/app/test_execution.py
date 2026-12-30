@@ -5,7 +5,7 @@ from contextlib import closing
 import pytest
 
 from ouro.kernel.context import ContextBudget
-from ouro.kernel.ports.provider import ProviderUsage, StreamChunk
+from ouro.kernel.ports.provider import ProviderStreamEvent, ProviderUsage, ToolCallDelta
 from ouro.kernel.ports.tools import ToolWait
 from ouro.kernel.session import QueuedInput
 from ouro.kernel.tool import ToolDefinition, ToolOutcomeRecord
@@ -21,17 +21,17 @@ async def test_two_subscribers_recover_live_text_without_storage_writes(home, tm
 
     class Provider:
         async def stream(self, request):
-            yield StreamChunk("reasoning_delta", "think")
-            yield StreamChunk("text_delta", "part ")
+            yield ProviderStreamEvent("reasoning_delta", reasoning_content="think")
+            yield ProviderStreamEvent("text_delta", text="part ")
             reached.set()
             await release.wait()
             for word in ["one", " two", " three"]:
-                yield StreamChunk("text_delta", word)
+                yield ProviderStreamEvent("text_delta", text=word)
             for _ in range(32):
-                yield StreamChunk("reasoning_delta", ".")
+                yield ProviderStreamEvent("reasoning_delta", reasoning_content=".")
             emitted.set()
             await finish.wait()
-            yield StreamChunk("done", usage=ProviderUsage(4, 3))
+            yield ProviderStreamEvent("done", usage=ProviderUsage(4, 3))
 
     with home(Provider()) as h:
         sid = h.create()
@@ -73,31 +73,31 @@ async def test_interleaved_tool_fragments_survive_snapshot_and_execute_in_index_
     class Provider:
         async def stream(self, request):
             if resume.is_set():
-                yield StreamChunk("text_delta", "done")
+                yield ProviderStreamEvent("text_delta", text="done")
             else:
                 for index in (1, 0):
-                    yield StreamChunk(
+                    yield ProviderStreamEvent(
                         "tool_call_delta",
-                        detail={
-                            "index": index,
-                            "name_delta": "Pro",
-                            "id_delta": "call",
-                            "arguments_delta": '{"value":"',
-                        },
+                        tool_call_delta=ToolCallDelta(
+                            index=index,
+                            name_delta="Pro",
+                            id_delta="call",
+                            arguments_delta='{"value":"',
+                        ),
                     )
                 partial.set()
                 await resume.wait()
                 for index in (0, 1):
-                    yield StreamChunk(
+                    yield ProviderStreamEvent(
                         "tool_call_delta",
-                        detail={
-                            "index": index,
-                            "name_delta": "be",
-                            "id_delta": str(index),
-                            "arguments_delta": str(index) + '"}',
-                        },
+                        tool_call_delta=ToolCallDelta(
+                            index=index,
+                            name_delta="be",
+                            id_delta=str(index),
+                            arguments_delta=str(index) + '"}',
+                        ),
                     )
-            yield StreamChunk("done")
+            yield ProviderStreamEvent("done")
 
     with home(Provider()) as h:
         h.host.tools = {"Probe": ToolDefinition("Probe", "probe")}
@@ -128,7 +128,7 @@ async def test_interruption_commits_partial_once_and_releases_lease(home, cancel
 
     class Provider:
         async def stream(self, request):
-            yield StreamChunk("text_delta", "partial")
+            yield ProviderStreamEvent("text_delta", text="partial")
             partial.set()
             if cancel:
                 await asyncio.Event().wait()
@@ -149,7 +149,7 @@ async def test_interruption_commits_partial_once_and_releases_lease(home, cancel
             run = await task
         assert run.termination_reason == ("aborted" if cancel else "failed")
         msg = h.store.query.list_messages(sid).messages[-1]
-        assert msg.content == "partial" and msg.meta["incomplete"]
+        assert msg.content == "partial" and msg.meta.incomplete
         assert h.store.query.get_latest_request(sid) is not None
         assert h.host.leases == 0
 
@@ -167,7 +167,7 @@ async def test_approval_and_answer_resume_across_independent_engines(home):
     runtime = Ask()
     runtime.policy = "ask"
     definition = ToolDefinition("Ask", "ask", resumable=True)
-    with home(Script([tool_call("Ask"), StreamChunk("done")]), runtime) as h:
+    with home(Script([tool_call("Ask"), ProviderStreamEvent("done")]), runtime) as h:
         sid = h.create()
         h.host.tools["Ask"] = definition
         await h.sessions.enqueue(sid, QueuedInput({"text": "go"}))
@@ -210,7 +210,7 @@ async def test_approval_and_answer_resume_across_independent_engines(home):
 
 
 async def test_permission_revocation_blocks_an_approved_call(home):
-    with home(Script([tool_call("Write"), StreamChunk("done")], reply())) as h:
+    with home(Script([tool_call("Write"), ProviderStreamEvent("done")], reply())) as h:
         h.host.tools["Write"] = ToolDefinition("Write", "write")
         h.runtime.policy = "ask"
         sid = h.create()
@@ -243,7 +243,8 @@ async def test_concurrent_batch_publishes_in_source_order(home, exclusive):
 
     runtime = Concurrent()
     with home(
-        Script([tool_call("A", "a"), tool_call("B", "b", 1), StreamChunk("done")], reply()), runtime
+        Script([tool_call("A", "a"), tool_call("B", "b", 1), ProviderStreamEvent("done")], reply()),
+        runtime,
     ) as h:
         h.host.tools = {
             "A": ToolDefinition(
@@ -270,7 +271,8 @@ async def test_mixed_exclusive_batch_rejects_all_calls_before_start(home, max_co
     from ouro.app.execution.tools import ToolBatchExecutor
 
     script = Script(
-        [tool_call("Enter", "first"), tool_call("Write", "second", 1), StreamChunk("done")], reply()
+        [tool_call("Enter", "first"), tool_call("Write", "second", 1), ProviderStreamEvent("done")],
+        reply(),
     )
     with home(script) as h:
         sid = h.create()
@@ -293,7 +295,7 @@ async def test_mixed_exclusive_batch_rejects_all_calls_before_start(home, max_co
 
 
 async def test_long_tool_run_compacts_between_decisions_and_preserves_history(home):
-    calls = [[tool_call("Read", f"call-{i}"), StreamChunk("done")] for i in range(4)]
+    calls = [[tool_call("Read", f"call-{i}"), ProviderStreamEvent("done")] for i in range(4)]
     script = Script(*calls, reply("Finished."))
     script.context_budget = ContextBudget(100_000)
     with home(script) as h:
@@ -309,7 +311,7 @@ async def test_long_tool_run_compacts_between_decisions_and_preserves_history(ho
         for request in script.requests[2:]:
             summary = request.frames[0].messages[0]
             assert summary.role == "harness"
-            assert summary.meta["semantic_tag"] == "conversation-summary"
+            assert summary.meta.semantic_tag == "conversation-summary"
             assert summary.content == compaction.summary
         before = h.store.query.list_messages(sid).messages
         receipts = [m for m in before if m.role == "tool_result"]

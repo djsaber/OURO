@@ -31,8 +31,7 @@ def read_observation(call: ToolCallRecord, outcome: ToolOutcomeRecord) -> JsonOb
         return None
     if outcome.session_observation is not None:
         return outcome.session_observation
-    # Older suspended programs stored this fact in the step result.
-    observation = call.host.get("session_observation", outcome.result.get("session_observation"))
+    observation = call.host.get("session_observation")
     return observation if isinstance(observation, dict) else None
 
 
@@ -85,9 +84,9 @@ def exchanges(messages: Iterable[MessageRecord]) -> Iterator[tuple[MessageRecord
     pending: set[ExchangeKey] = set()
     group: list[MessageRecord] = []
     for msg in messages:
-        if msg.meta.get("incomplete") or msg.role not in {"user", "assistant", "tool_result"}:
+        if msg.meta.incomplete or msg.role not in {"user", "assistant", "tool_result"}:
             continue
-        if msg.meta.get("session_input_source") in {"plugin", "host"}:
+        if msg.meta.session_input_source in {"plugin", "host"}:
             continue
         if msg.role == "tool_result" and not pending:
             continue
@@ -113,13 +112,16 @@ def render(group: tuple[MessageRecord, ...], *, full: bool = False) -> str:
             continue
         view = provider_message(msg)
         parts = []
-        for block in view["content"]:
+        content = (
+            msg.content if msg.role == "user" and isinstance(msg.content, list) else view["content"]
+        )
+        for block in content:
             if block["type"] == "text":
-                parts.append(block["text"])
+                parts.append(str(block["text"]))
             elif block["type"] == "skill_activation":
-                parts.append("/" + block["name"])
+                parts.append("/" + str(block["name"]))
             else:
-                parts.append("[" + block["type"] + "]")
+                parts.append("[" + str(block["type"]) + "]")
         label = msg.role
         if full:
             parts.extend(

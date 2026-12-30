@@ -6,6 +6,13 @@ from typing import Any, Literal
 
 from ouro.auth.request_auth import RequestAuthenticator
 from ouro.config.provider_models import OPENAI_CHAT_COMPLETIONS_API_PATH
+from ouro.kernel.ports.provider import (
+    ModelMetadata,
+    ProviderCompletion,
+    ProviderFinishReason,
+    ProviderStreamEvent,
+)
+from ouro.kernel.provider_input import ModelMessage, ProviderContinuationArtifact
 from ouro.providers.authentication import ProviderRequestPolicy
 from ouro.providers.chat_messages import ChatMessageProvider
 from ouro.providers.http_provider import HTTPConnection
@@ -23,16 +30,10 @@ from ouro.providers.openai_chat_completions.codec import (
     reasoning_text_from_response,
 )
 from ouro.providers.reasoning import ReasoningPayloadEncoder
-from ouro.serialization.messages import ModelMessage, ProviderContinuationArtifact
-from ouro.serialization.provider import (
-    ModelMetadata,
-    ProviderCompletion,
-    ProviderFinishReason,
-    ProviderStreamEvent,
-)
 
 
 class OpenAIChatCompletionsProvider(ChatMessageProvider):
+    contextual_media = True
     provider_id = "openai-chat-completions"
 
     default_api_path = OPENAI_CHAT_COMPLETIONS_API_PATH
@@ -72,9 +73,6 @@ class OpenAIChatCompletionsProvider(ChatMessageProvider):
             messages,
             system_prompt=system_prompt,
             supports_inline_system_messages=model.supports_inline_system_messages,
-            supports_image_input=model.supports_image_input,
-            supports_audio_input=model.supports_audio_input,
-            supports_video_input=model.supports_video_input,
             provider_id=self.provider_id,
             model_id=model.model_id,
             reasoning_text_field=self.reasoning_text_field,

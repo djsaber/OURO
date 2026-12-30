@@ -4,6 +4,8 @@ from contextlib import AbstractContextManager
 from datetime import datetime
 from typing import BinaryIO, Protocol, overload
 
+from ouro.kernel.message import ResourceCapture
+
 from ..context import CompactionRecord, LatestRequestView, ModelRequestHeader, RequestSettlement
 from ..delegation import DelegationRecord
 from ..errors import MissingRecordError
@@ -110,6 +112,7 @@ class SessionLedgerPort(Protocol):
         *,
         consumed_input_ids: tuple[str, ...],
         messages: tuple[MessageRecord, ...],
+        captures: tuple[ResourceCapture, ...] = (),
         queued: bool = False,
         resume_if_pending: bool = False,
     ) -> RunRecord: ...
@@ -119,6 +122,7 @@ class SessionLedgerPort(Protocol):
         run: RunRecord,
         *,
         messages: tuple[MessageRecord, ...],
+        captures: tuple[ResourceCapture, ...] = (),
         request_header: ModelRequestHeader | RequestSettlement | None = None,
         mode_updates: tuple[ModeMutation, ...] = (),
     ) -> None: ...

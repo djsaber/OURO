@@ -1,10 +1,27 @@
-"""Provider-neutral message and tool fields used for generation and request inspection."""
+"""Model-visible values and the projection from durable history."""
+
+from __future__ import annotations
 
 import json
-from typing import Any
+from dataclasses import asdict, dataclass, field, replace
+from typing import Any, Literal, cast
 
-from .message import MessageRecord
+from .content import (
+    AudioContent,
+    ContentPart,
+    ImageContent,
+    MediaContent,
+    TextContent,
+    VideoContent,
+)
+from .message import MessageRecord, MessageRole
+from .semantics import (
+    MessageSemantics,
+    escape_semantic_envelope_delimiters,
+    render_semantic_envelope,
+)
 from .tool import ToolDefinition
+from .values import Json, new_id
 
 
 def provider_tool(tool: ToolDefinition) -> dict[str, Any]:
@@ -51,63 +68,260 @@ def provider_order(messages: tuple[MessageRecord, ...]) -> tuple[MessageRecord, 
     return tuple((*visible, *deferred))
 
 
-def provider_message(message: MessageRecord) -> dict[str, Any]:
-    content: list[dict[str, Any]] = []
-    calls: list[dict[str, Any]] = []
-    result = None
-    role = message.role
-    semantic_tag = message.meta.get("semantic_tag")
-    attrs = message.meta.get("semantic_attributes")
-    attributes = (
-        {k: v for k, v in attrs.items() if isinstance(v, str)} if isinstance(attrs, dict) else {}
-    )
-    for block in (
-        [{"type": "text", "text": message.content}]
-        if isinstance(message.content, str)
-        else message.content
-    ):
-        kind = block["type"]
-        if kind == "tool_call":
-            calls.append(
-                {
-                    "id": block["tool_call_id"],
-                    "source_index": block.get("index", len(calls)),
-                    "name": block["name"],
-                    "arguments": block["arguments"],
-                }
-            )
-        elif kind == "text":
-            content.append({"type": "text", "text": block["text"]})
-        elif kind == "tool_result":
-            result = {
-                "tool_call_id": block["tool_call_id"],
-                "tool_name": block["name"],
-                "is_error": block.get("is_error", False),
-            }
-            if block.get("producer") == "driver":
-                result["producer"] = {"kind": "driver", "driver_id": block.get("driver_id")}
-            value = block["result"]
-            body = value.get("content", value) if isinstance(value, dict) else value
-            if isinstance(body, list):
-                content.extend(b for b in body if isinstance(b, dict))
-            else:
-                content.append(
-                    {
-                        "type": "text",
-                        "text": body
-                        if isinstance(body, str)
-                        else json.dumps(body, ensure_ascii=False),
-                    }
-                )
-        else:
-            content.append(dict(block))
-    return {
-        "role": role,
-        "semantic_tag": semantic_tag,
-        "semantic_attributes": attributes,
-        "content": content,
-        "tool_calls": calls,
-        "tool_result": result,
-        "reasoning_content": message.reasoning_text or "",
-        "provider_continuation": message.continuation,
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ToolCallRequest:
+    id: str = field(default_factory=lambda: new_id("tool"))
+    name: str
+    arguments: Json = field(default_factory=dict)
+    source_index: int = 0
+
+    @property
+    def named_arguments(self) -> dict[str, Json]:
+        return self.arguments if isinstance(self.arguments, dict) else {}
+
+    @property
+    def tool_call_id(self) -> str:
+        return self.id
+
+    @property
+    def tool_name(self) -> str:
+        return self.name
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ToolCallProducer:
+    kind: Literal["model", "driver"] = "model"
+    driver_id: str | None = None
+
+    def __post_init__(self) -> None:
+        if (self.kind == "driver") != bool(self.driver_id):
+            raise ValueError("only Driver tool calls require a Driver identity")
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ToolResultReference:
+    tool_call_id: str
+    tool_name: str
+    is_error: bool = False
+    producer: ToolCallProducer = field(default_factory=ToolCallProducer)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ProviderContinuationArtifact:
+    """Protocol replay data, separate from canonical conversation facts.
+
+    Core persists opaque blocks; the target codec decides replay compatibility.
+    Incompatible routes continue from canonical content and complete tool frames.
+    Retained response data is independent of its Run's execution authority.
+    """
+
+    provider_id: str
+    protocol: str
+    model_id: str
+    blocks: tuple[dict[str, Any], ...]
+
+    def __post_init__(self) -> None:
+        if not self.provider_id.strip() or not self.protocol.strip() or not self.model_id.strip():
+            raise ValueError("provider continuation identity must not be empty")
+        if not self.blocks:
+            raise ValueError("provider continuation must contain at least one opaque block")
+
+    def matches(self, *, provider_id: str, protocol: str, model_id: str) -> bool:
+        return (
+            self.provider_id == provider_id
+            and self.protocol == protocol
+            and self.model_id == model_id
+        )
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ModelMessage(MessageSemantics):
+    """Provider-neutral message containing only model-visible semantics.
+
+    Canonical ``MessageRecord`` identity, persistence metadata and resource
+    references deliberately stop at the context projection boundary.
+    """
+
+    role: MessageRole
+    content: list[ContentPart] = field(default_factory=list)
+    tool_calls: list[ToolCallRequest] = field(default_factory=list)
+    tool_result: ToolResultReference | None = None
+    reasoning_content: str = ""
+    provider_continuation: ProviderContinuationArtifact | None = None
+
+    def __post_init__(self) -> None:
+        if self.tool_calls and self.role != "assistant":
+            raise ValueError("only assistant model messages may contain tool_calls")
+        if self.tool_result is not None and self.role != "tool_result":
+            raise ValueError("only tool_result model messages may contain tool_result")
+        if (self.reasoning_content or self.provider_continuation is not None) and (
+            self.role != "assistant"
+        ):
+            raise ValueError("only assistant model messages may contain reasoning state")
+        MessageSemantics.__post_init__(self)
+
+    @classmethod
+    def text(
+        cls,
+        *,
+        role: MessageRole,
+        text: str,
+        semantic_tag: str | None = None,
+        semantic_attributes: dict[str, str] | None = None,
+    ) -> ModelMessage:
+        return cls(
+            role=role,
+            content=[TextContent(text=text)],
+            semantic_tag=semantic_tag,
+            semantic_attributes=semantic_attributes or {},
+        )
+
+    @property
+    def text_content(self) -> str:
+        return "".join(block.text for block in self.content if isinstance(block, TextContent))
+
+
+def render_skill(
+    name: str, source: str, location: str, base_directory: str, instructions: str
+) -> str:
+    attributes = {
+        "name": name,
+        "source": source,
+        "location": location,
+        "base-directory": base_directory,
     }
+    rendered = render_semantic_envelope(instructions, "activated-skill", attributes)
+    return (
+        "The user explicitly activated this skill. Follow its instructions for this "
+        f"request.\n\n{rendered}\n\n"
+    )
+
+
+def content_part(block: dict[str, Any]) -> ContentPart:
+    match block["type"]:
+        case "text":
+            return TextContent(text=block["text"])
+        case "skill_activation":
+            return TextContent(
+                text=render_skill(
+                    block["name"],
+                    block["source"],
+                    block["location"],
+                    block["base_directory"],
+                    block["instructions"],
+                )
+            )
+        case "image" | "audio" | "video" as kind:
+            media = {"image": ImageContent, "audio": AudioContent, "video": VideoContent}[kind]
+            return media(
+                uri=block.get("uri", ""),
+                resource_id=block.get("resource_id"),
+                uri_prefix=block.get("uri_prefix"),
+                media_type=block.get("media_type", ""),
+            )
+        case _:
+            raise ValueError(f"invalid content type: {block['type']}")
+
+
+def model_message(message: MessageRecord) -> ModelMessage:
+    parts: list[ContentPart] = []
+    calls: list[ToolCallRequest] = []
+    result = None
+    if isinstance(message.content, str):
+        parts.append(TextContent(text=message.content))
+    else:
+        for item in message.content:
+            block: dict[str, Any] = item
+            match block["type"]:
+                case "tool_call":
+                    calls.append(
+                        ToolCallRequest(
+                            id=block["tool_call_id"],
+                            source_index=block.get("index", len(calls)),
+                            name=block["name"],
+                            arguments=block["arguments"],
+                        )
+                    )
+                case "tool_result":
+                    result = ToolResultReference(
+                        tool_call_id=block["tool_call_id"],
+                        tool_name=block["name"],
+                        is_error=block.get("is_error", False),
+                        producer=ToolCallProducer(
+                            kind=block.get("producer", "model"), driver_id=block.get("driver_id")
+                        ),
+                    )
+                    value = block["result"]
+                    body = value.get("content", value) if isinstance(value, dict) else value
+                    if isinstance(body, list):
+                        parts.extend(content_part(b) for b in body if isinstance(b, dict))
+                    else:
+                        parts.append(
+                            TextContent(
+                                text=body
+                                if isinstance(body, str)
+                                else json.dumps(body, ensure_ascii=False)
+                            )
+                        )
+                case _:
+                    parts.append(content_part(block))
+    replay = message.continuation
+    return ModelMessage(
+        role=message.role,
+        content=parts,
+        tool_calls=calls,
+        tool_result=result,
+        semantic_tag=message.meta.semantic_tag,
+        semantic_attributes=message.meta.semantic_attributes,
+        reasoning_content=message.reasoning_text or "",
+        provider_continuation=ProviderContinuationArtifact(**cast(dict[str, Any], replay))
+        if replay
+        else None,
+    )
+
+
+def visible_messages(
+    message: ModelMessage, *, supports_inline_system_messages: bool = False
+) -> tuple[ModelMessage, ...]:
+    role: MessageRole = message.role
+    if role == "harness":
+        role = "system" if supports_inline_system_messages else "user"
+    content = message.content
+    if tag := message.semantic_tag:
+        content = [
+            TextContent(text=f"{message.opening_tag()}\n"),
+            *(
+                TextContent(text=escape_semantic_envelope_delimiters(b.text, tag))
+                if isinstance(b, TextContent)
+                else b
+                for b in content
+            ),
+            TextContent(text=f"\n</{tag}>"),
+        ]
+    elif role == message.role:
+        return (message,)
+    visible = replace(
+        message, role=role, content=content, semantic_tag=None, semantic_attributes={}
+    )
+    if message.role == "harness" and supports_inline_system_messages:
+        media: list[ContentPart] = [b for b in content if isinstance(b, MediaContent)]
+        if media:
+            attachment = ModelMessage(role="user", content=media)
+            text: list[ContentPart] = [b for b in content if not isinstance(b, MediaContent)]
+            return (attachment, replace(visible, content=text)) if text else (attachment,)
+    return (visible,)
+
+
+def message_fields(message: ModelMessage) -> dict[str, Any]:
+    data = asdict(message)
+    for item in data["content"]:
+        if item.get("uri") == "":
+            del item["uri"]
+        for key in ("resource_id", "uri_prefix"):
+            if item.get(key) is None:
+                item.pop(key, None)
+    return data
+
+
+def provider_message(message: MessageRecord) -> dict[str, Any]:
+    return message_fields(model_message(message))

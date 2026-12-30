@@ -1,22 +1,24 @@
 from __future__ import annotations
 
 import json
+from dataclasses import asdict, replace
 
 import pytest
+from pydantic import TypeAdapter
 
 from ouro.kernel.content import TextContent
-from ouro.providers import OpenAIChatCompletionsProvider
-from ouro.providers.anthropic_messages.codec import messages_to_anthropic_messages
-from ouro.providers.http_provider import HTTPConnection
-from ouro.providers.openai_chat_completions.codec import messages_to_chat_completions
-from ouro.providers.openai_responses.codec import responses_input
-from ouro.serialization.messages import (
+from ouro.kernel.ports.provider import ModelMetadata
+from ouro.kernel.provider_input import (
     ModelMessage,
     ProviderContinuationArtifact,
     ToolCallRequest,
     ToolResultReference,
 )
-from ouro.serialization.provider import ModelMetadata
+from ouro.providers import OpenAIChatCompletionsProvider
+from ouro.providers.anthropic_messages.codec import messages_to_anthropic_messages
+from ouro.providers.http_provider import HTTPConnection
+from ouro.providers.openai_chat_completions.codec import messages_to_chat_completions
+from ouro.providers.openai_responses.codec import responses_input
 from tests.providers.test_openai_chat_completions import FakeStreamingTransport, FakeTransport
 
 
@@ -37,7 +39,6 @@ def test_signed_reasoning_uses_only_the_declared_text_field(native_field, field)
     wire = messages_to_chat_completions(
         [assistant],
         system_prompt="",
-        supports_image_input=False,
         provider_id="p",
         model_id="m",
         reasoning_text_field=field,
@@ -69,14 +70,18 @@ def test_unmapped_reasoning_stays_out_of_answers_without_losing_tool_history(
         if foreign_state
         else None,
     )
-    result = ModelMessage.text(role="tool_result", text="Configuration is valid.").model_copy(
-        update={"tool_result": ToolResultReference(tool_call_id="call_1", tool_name="Read")}
+    result = replace(
+        ModelMessage.text(role="tool_result", text="Configuration is valid."),
+        tool_result=ToolResultReference(tool_call_id="call_1", tool_name="Read"),
     )
-    history = [ModelMessage.model_validate_json(m.model_dump_json()) for m in (assistant, result)]
-    before = [m.model_dump_json() for m in history]
+    history = [
+        TypeAdapter(ModelMessage).validate_json(TypeAdapter(ModelMessage).dump_json(m))
+        for m in (assistant, result)
+    ]
+    before = [json.dumps(asdict(m)) for m in history]
     options = dict(system_prompt="", provider_id="target", model_id="new-model")
     if target == "chat":
-        wire = messages_to_chat_completions(history, supports_image_input=False, **options)
+        wire = messages_to_chat_completions(history, **options)
         assert wire[0]["tool_calls"][0]["id"] == wire[1]["tool_call_id"] == "call_1"
         assert wire[0]["content"] == answer
     elif target == "responses":
@@ -84,14 +89,14 @@ def test_unmapped_reasoning_stays_out_of_answers_without_losing_tool_history(
         assert wire[-2]["call_id"] == wire[-1]["call_id"] == "call_1"
         assert wire[:-2] == ([{"role": "assistant", "content": answer}] if answer else [])
     else:
-        _, wire = messages_to_anthropic_messages(history, supports_image_input=False, **options)
+        _, wire = messages_to_anthropic_messages(history, **options)
         assert wire[0]["content"][-1]["id"] == wire[1]["content"][0]["tool_use_id"] == "call_1"
         assert wire[0]["content"][:-1] == ([{"type": "text", "text": answer}] if answer else [])
     encoded = json.dumps(wire)
     assert assistant.reasoning_content not in encoded
     assert answer in encoded and "Configuration is valid." in encoded
     assert "source-only-state" not in encoded
-    assert [m.model_dump_json() for m in history] == before
+    assert [json.dumps(asdict(m)) for m in history] == before
 
 
 @pytest.mark.parametrize("target", ["chat", "responses", "messages"])
@@ -104,7 +109,7 @@ def test_omitted_reasoning_does_not_leave_an_empty_assistant_message(target, con
     ]
     options = dict(system_prompt="", provider_id="p", model_id="m")
     if target == "chat":
-        wire = messages_to_chat_completions(history, supports_image_input=False, **options)
+        wire = messages_to_chat_completions(history, **options)
         assert wire == [
             {"role": "user", "content": "Question."},
             {"role": "user", "content": "Continue."},
@@ -116,7 +121,7 @@ def test_omitted_reasoning_does_not_leave_an_empty_assistant_message(target, con
             {"role": "user", "content": "Continue."},
         ]
     else:
-        _, wire = messages_to_anthropic_messages(history, supports_image_input=False, **options)
+        _, wire = messages_to_anthropic_messages(history, **options)
         assert wire == [
             {"role": "user", "content": [{"type": "text", "text": "Question."}]},
             {"role": "user", "content": [{"type": "text", "text": "Continue."}]},
@@ -158,15 +163,16 @@ async def test_plain_reasoning_has_one_history_path_independent_of_response_spel
     )
     events = [event async for event in provider.stream(model=model, messages=[])]
     assert not any(event.type == "continuation" for event in events)
-    assistant = ModelMessage.text(role="assistant", text="Answer.").model_copy(
-        update={"reasoning_content": "".join(event.reasoning_content or "" for event in events)}
+    assistant = replace(
+        ModelMessage.text(role="assistant", text="Answer."),
+        reasoning_content="".join(event.reasoning_content or "" for event in events),
     )
     assert assistant.reasoning_content == "Check first."
     for model_id in ("source", "different"):
         _ = [
             event
             async for event in provider.stream(
-                model=model.model_copy(update={"model_id": model_id}), messages=[assistant]
+                model=replace(model, model_id=model_id), messages=[assistant]
             )
         ]
     first, second = [r["payload"]["messages"][0] for r in transport.requests[-2:]]

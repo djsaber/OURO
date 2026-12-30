@@ -10,7 +10,7 @@ from ouro.app.sessions.inputs import input_message
 from ouro.kernel.context import ModelRequestHeader
 from ouro.kernel.delegation import DelegationRecord
 from ouro.kernel.errors import ConflictError, InvalidBundleError, MissingRecordError
-from ouro.kernel.message import MessageRecord
+from ouro.kernel.message import MessageMeta, MessageRecord
 from ouro.kernel.run import RunRecord
 from ouro.kernel.schedule import TaskSchedule
 from ouro.kernel.session import (
@@ -24,27 +24,6 @@ from ouro.kernel.session import (
 from ouro.kernel.task import AgentTaskTarget, TaskRecord
 from ouro.kernel.tool import ToolCallRecord, ToolOutcomeRecord
 from ouro.kernel.usage import UsageEntry
-
-
-@pytest.mark.parametrize(
-    "field", ["input_receipt_for", "session_receipt_for", "attachment_receipt_for"]
-)
-def test_archived_receipt_keeps_authored_input_independent_of_generated_body(store, sid, field):
-    item = QueuedInput({"text": "original" * 100})
-    store.ledger.enqueue_input(sid, item)
-    message = MessageRecord(
-        "harness",
-        item.payload["text"],
-        input_id=item.input_id,
-        meta={field: item.input_id, "input": item.payload},
-    )
-    run = store.ledger.start_run(
-        sid, RunRecord(sid, 0), consumed_input_ids=(item.input_id,), messages=(message,)
-    )
-    store.ledger.finish_run(sid, run.transition("completed"))
-    with store.query.export_session_bundle(sid) as bundle, ZipFile(bundle) as archive:
-        [receipt] = json.loads(archive.read("manifest.json"))["data"]["records"]["messages"]
-        assert json.loads(receipt["meta_json"])["input"] == item.payload
 
 
 @pytest.mark.parametrize("withdraw", [False, True])
@@ -123,7 +102,7 @@ def test_portable_tree_roundtrip_from_child_without_host_or_source_files(tmp_pat
         mode = ActiveMode("custom", "absent-owner", "a", "behavior", {"private": [1, 2]})
         message = MessageRecord(
             "user",
-            [{"type": "image", "ref": resource.resource_id}],
+            [{"type": "image", "resource_id": resource.resource_id}],
             resource_ids=(resource.resource_id,),
         )
         header = ModelRequestHeader("h", "absent-model")
@@ -416,13 +395,12 @@ def test_failed_archive_replacement_restores_edited_file_and_metadata(tmp_path, 
             assert store.query.get_session(sid).ui.title == "original"
 
 
-@pytest.mark.parametrize("field", ["attachment_receipt_for", "session_receipt_for"])
-def test_old_receipt_forks_with_remapped_identity_and_truncates_with_input(store, sid, field):
+def test_receipt_forks_with_remapped_identity_and_truncates_with_input(store, sid):
     from ouro.kernel.session import SessionFork
 
     item = QueuedInput({"text": "original"})
     store.ledger.enqueue_input(sid, item)
-    notice = MessageRecord("harness", "preview", meta={field: item.input_id})
+    notice = MessageRecord("harness", "preview", meta=MessageMeta(input_receipt_for=item.input_id))
     body = input_message(item)
     run = store.ledger.start_run(
         sid, RunRecord(sid, 0), consumed_input_ids=(item.input_id,), messages=(notice, body)
@@ -432,8 +410,7 @@ def test_old_receipt_forks_with_remapped_identity_and_truncates_with_input(store
         SessionMeta(), SessionUiMeta(), fork=SessionFork(sid, None)
     ).meta.session_id
     copied, owner = store.query.list_messages(branch).messages
-    assert copied.meta["input_receipt_for"] == owner.input_id != item.input_id
-    assert field not in copied.meta
+    assert copied.meta.input_receipt_for == owner.input_id != item.input_id
     for target, head in ((sid, body), (branch, owner)):
         store.ledger.truncate_history(
             target, before_message_id=head.message_id, expected_last_id=head.message_id

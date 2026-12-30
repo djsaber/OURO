@@ -6,7 +6,7 @@ import pytest
 from ouro.app.execution.tools import ToolBatchExecutor
 from ouro.kernel.driver import DriverFinished, ModelOutputRejected
 from ouro.kernel.ports.extensions import HookRegistration
-from ouro.kernel.ports.provider import StreamChunk
+from ouro.kernel.ports.provider import ProviderStreamEvent
 from ouro.kernel.run import RunRecord
 from ouro.kernel.session import QueuedInput
 from ouro.kernel.tool import ToolDefinition
@@ -57,10 +57,10 @@ def test_second_observer_gets_authoritative_memory_snapshot(home):
 
 async def test_driver_rejects_entire_out_of_scope_tool_frame(home):
     chunks = [
-        StreamChunk("text_delta", "discard"),
+        ProviderStreamEvent("text_delta", text="discard"),
         tool_call("Read", "r"),
         tool_call("Write", "w", 1),
-        StreamChunk("done"),
+        ProviderStreamEvent("done"),
     ]
 
     async def driver(ctx, resume):
@@ -84,9 +84,9 @@ async def test_driver_rejects_entire_out_of_scope_tool_frame(home):
 
 @pytest.mark.parametrize("output", ["", "reasoning"])
 async def test_failed_request_records_only_observed_output(home, output):
-    chunks = ([StreamChunk("reasoning_delta", output)] if output else []) + [
-        StreamChunk("error", "offline")
-    ]
+    chunks = (
+        [ProviderStreamEvent("reasoning_delta", reasoning_content=output)] if output else []
+    ) + [ProviderStreamEvent("error", error="offline")]
     with home(Script(chunks)) as h:
         sid = h.create()
         await h.sessions.enqueue(sid, QueuedInput({"text": "go"}))
@@ -96,7 +96,7 @@ async def test_failed_request_records_only_observed_output(home, output):
         msgs = h.store.query.list_messages(sid).messages
         assert [m.role for m in msgs] == (["user", "assistant"] if output else ["user"])
         if output:
-            assert msgs[-1].meta["incomplete"] and msgs[-1].reasoning_text == output
+            assert msgs[-1].meta.incomplete and msgs[-1].reasoning_text == output
 
 
 async def test_abort_rereads_after_terminal_commit_wins(home, monkeypatch):
@@ -124,7 +124,9 @@ async def test_serial_siblings_check_permission_after_acquiring_slot(home):
             return await super().invoke(session, call, answer=answer)
 
     with home(
-        Script([tool_call("Op", "a"), tool_call("Op", "b", 1), StreamChunk("done")], reply()),
+        Script(
+            [tool_call("Op", "a"), tool_call("Op", "b", 1), ProviderStreamEvent("done")], reply()
+        ),
         Revoke(),
     ) as h:
         h.pipeline.tools = ToolBatchExecutor(

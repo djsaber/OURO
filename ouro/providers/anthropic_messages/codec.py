@@ -6,10 +6,9 @@ from copy import deepcopy
 from typing import Any
 
 from ouro.kernel.content import ImageContent, TextContent
-from ouro.providers.tool_content import ToolContentPolicy
-from ouro.providers.tool_results import project_provider_messages
-from ouro.serialization.messages import ModelMessage
-from ouro.serialization.provider import ToolCallDelta, Usage
+from ouro.kernel.dialogue import project_provider_messages
+from ouro.kernel.ports.provider import ProviderUsage, ToolCallDelta
+from ouro.kernel.provider_input import ModelMessage
 
 
 def messages_to_anthropic_messages(
@@ -17,7 +16,6 @@ def messages_to_anthropic_messages(
     *,
     system_prompt: str,
     supports_inline_system_messages: bool = False,
-    supports_image_input: bool,
     provider_id: str,
     model_id: str,
 ) -> tuple[str, list[dict[str, Any]]]:
@@ -25,12 +23,8 @@ def messages_to_anthropic_messages(
 
     converted: list[dict[str, Any]] = []
     previous_was_result = False
-    policy = ToolContentPolicy(
-        native=frozenset({"text", "image"} if supports_image_input else {"text"})
-    )
     instructions, dialogue = project_provider_messages(
         messages,
-        policy,
         system_prompt=system_prompt,
         supports_inline_system_messages=supports_inline_system_messages,
     )
@@ -39,7 +33,6 @@ def messages_to_anthropic_messages(
             raise ValueError("unsupported Anthropic Messages content type")
         item = _message_to_anthropic(
             message,
-            supports_image_input=supports_image_input,
             provider_id=provider_id,
             model_id=model_id,
         )
@@ -119,13 +112,13 @@ _USAGE_COUNTS = (
 )
 
 
-def usage_from_anthropic(raw: object) -> Usage | None:
+def usage_from_anthropic(raw: object) -> ProviderUsage | None:
     if not isinstance(raw, Mapping) or all(raw.get(name) is None for name in _USAGE_COUNTS):
         return None
     uncached_input_tokens = int(raw.get("input_tokens") or 0)
     cache_read_tokens = int(raw.get("cache_read_input_tokens") or 0)
     cache_write_tokens = int(raw.get("cache_creation_input_tokens") or 0)
-    return Usage(
+    return ProviderUsage(
         input_tokens=uncached_input_tokens + cache_read_tokens + cache_write_tokens,
         output_tokens=int(raw.get("output_tokens") or 0),
         cache_read_tokens=cache_read_tokens,
@@ -158,7 +151,6 @@ def error_from_anthropic(response: Mapping[str, Any]) -> str:
 def _message_to_anthropic(
     message: ModelMessage,
     *,
-    supports_image_input: bool,
     provider_id: str,
     model_id: str,
 ) -> dict[str, Any]:
@@ -172,7 +164,7 @@ def _message_to_anthropic(
                     "type": "tool_result",
                     "tool_use_id": message.tool_result.tool_call_id,
                     "content": (
-                        _message_content(message, supports_image_input=supports_image_input)
+                        _message_content(message)
                         if any(isinstance(part, ImageContent) for part in message.content)
                         else message.text_content
                     ),
@@ -209,7 +201,7 @@ def _message_to_anthropic(
             if calls != [(call.id, call.name, call.named_arguments) for call in message.tool_calls]:
                 raise ValueError("Anthropic continuation does not match tool calls")
             return {"role": role, "content": deepcopy(content)}
-    content = _message_content(message, supports_image_input=supports_image_input)
+    content = _message_content(message)
     if role == "assistant":
         content.extend(
             {
@@ -225,8 +217,6 @@ def _message_to_anthropic(
 
 def _message_content(
     message: ModelMessage,
-    *,
-    supports_image_input: bool,
 ) -> list[dict[str, Any]]:
     content: list[dict[str, Any]] = []
     for block in message.content:
@@ -234,8 +224,6 @@ def _message_content(
             if block.text:
                 content.append({"type": "text", "text": block.text})
         elif isinstance(block, ImageContent):
-            if not supports_image_input:
-                raise ValueError("model endpoint does not support image input")
             content.append(_image_to_anthropic(block))
         else:
             raise ValueError(f"Anthropic Messages does not support {block.type} input")

@@ -88,7 +88,7 @@ class Sessions:
         page = self.query.list_messages(sid, after_seq=0)
         while True:
             for msg in page.messages:
-                if isinstance(original := msg.meta.get("source_message_id"), str):
+                if isinstance(original := msg.meta.source_message_id, str):
                     mapping[original] = msg.message_id
             if page.next_after_seq is None:
                 return branch, mapping

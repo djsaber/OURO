@@ -4,6 +4,7 @@ import io
 import pytest
 
 from ouro.app.context import CompactionSettings
+from ouro.kernel.content import unsupported_content_text
 from ouro.kernel.errors import ConflictError, MediaCapacityError
 from ouro.kernel.message import MessageRecord, context_frames
 from ouro.kernel.run import RunRecord
@@ -51,7 +52,7 @@ async def test_request_preview_follows_changed_media_capabilities(home, tmp_path
         assert [m["content"][0]["text"] for m in preview] == [
             "user",
             "assistant",
-            "The selected model does not accept image input.",
+            unsupported_content_text("image"),
             "describe",
         ]
 
@@ -80,7 +81,7 @@ async def test_compaction_preview_keeps_the_model_visible_media_omission(home):
             request = (await h.pipeline.prepare_turn(attempt, prompt="driver instructions")).request
         preview = h.context.inspect(sid, content=True)["provider_context"]
         assert preview["messages"][0]["content"] == [
-            {"type": "text", "text": "The selected model does not accept image input."}
+            {"type": "text", "text": unsupported_content_text("image")}
         ]
         assert "driver instructions" not in preview["system_prompt"]
         assert request.system_prompt.endswith("driver instructions")
@@ -182,7 +183,7 @@ async def test_oversized_pending_media_fails_before_opening_resources_or_sending
             sid,
             QueuedInput(
                 {
-                    "content": [{"type": "image", "ref": ref.resource_id}],
+                    "content": [{"type": "image", "resource_id": ref.resource_id}],
                     "resource_ids": [ref.resource_id],
                 }
             ),
@@ -211,7 +212,7 @@ async def test_file_references_observe_consumption_and_commit_one_complete_frame
         run = await h.engine.serve_one()
         assert run.status == "completed"
         receipt, user, assistant = h.store.query.list_messages(sid).messages
-        assert receipt.role == "harness" and receipt.meta["semantic_tag"] == "attachments"
+        assert receipt.role == "harness" and receipt.meta.semantic_tag == "attachments"
         assert "After queuing." in receipt.text and str(path) in receipt.text
         assert user.text == "Read this."
         assert not h.store.resources.list(sid)
@@ -235,9 +236,11 @@ async def test_referenced_media_is_owned_by_the_committed_message_and_keeps_obse
             {"attachments": [{"kind": "reference", "path": str(path), "name": path.name}]}
         )
         await h.sessions.enqueue(sid, item)
-        frames = await h.pipeline.files.messages(sid, [item])
+        frames, captures = await h.pipeline.files.messages(sid, [item])
         with pytest.raises(ConflictError):
-            h.store.ledger.start_run(sid, RunRecord(sid, 0), consumed_input_ids=(), messages=frames)
+            h.store.ledger.start_run(
+                sid, RunRecord(sid, 0), consumed_input_ids=(), messages=frames, captures=captures
+            )
         assert h.store.resources.list(sid) == []
         assert not list((tmp_path / "resources").glob("*"))
         run = await h.engine.serve_one()

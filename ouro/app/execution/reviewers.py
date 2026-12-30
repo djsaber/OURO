@@ -382,7 +382,7 @@ def _recent_history(
     step_bytes = 0
     for message in reversed(page.messages):
         if input_bytes < RECENT_INPUTS_MAX_BYTES:
-            source = message.meta.get("session_input_source")
+            source = message.meta.session_input_source
             if isinstance(source, str) and source in _REVIEW_INPUT_SOURCES:
                 text = " ".join(redact_text(message.text).split())
                 if text:

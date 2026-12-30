@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import json
 import sys
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Literal, Unpack
 
@@ -54,7 +55,7 @@ async def check_provider_connection(
                 **check,
             }
         else:
-            result = (await check_wire_provider(root, options)).model_dump(mode="json")
+            result = asdict(await check_wire_provider(root, options))
     except OuroError as exc:
         return report_error(exc, json_mode=json_mode)
 

@@ -1,6 +1,7 @@
 import pytest
 
 from ouro.bootstrap import build_engine
+from ouro.kernel.content import unsupported_content_text
 from ouro.kernel.provider_input import provider_message
 from ouro.kernel.session import QueuedInput
 from tests.app.support import Script
@@ -48,9 +49,7 @@ async def test_rich_tool_output_survives_storage_and_route_changes(tmp_path, kin
             for m in f.messages
             if m.role == "tool_result"
         ]
-        assert (
-            tools[0]["content"][-1]["text"] == f"The selected model does not accept {kind} input."
-        )
+        assert tools[0]["content"][-1]["text"] == unsupported_content_text(kind)
 
     class MediaProvider(Script):
         input_modalities = frozenset({kind})

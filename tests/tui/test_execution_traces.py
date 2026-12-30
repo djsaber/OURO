@@ -10,11 +10,11 @@ from textual.widgets import Input
 from ouro.adapters.sqlite import SQLiteStore
 from ouro.kernel.delegation import DelegationRecord
 from ouro.kernel.message import MessageRecord as StoredMessage
+from ouro.kernel.ports.provider import ProviderStreamEvent
 from ouro.kernel.run import RunRecord as StoredRun
 from ouro.kernel.session import SessionMeta, SessionUiMeta
 from ouro.providers import FauxProvider
 from ouro.serialization.input import InputContent
-from ouro.serialization.provider import ProviderStreamEvent
 from ouro.tui.app import OuroTuiApp
 from ouro.tui.runtime.models import RuntimeToolCallActivity
 from ouro.tui.runtime.preferences import TuiPreferences, TuiPreferencesStore

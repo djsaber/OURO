@@ -8,7 +8,7 @@ from ouro.app.execution.programmatic import Programs
 from ouro.kernel.context import ContextBudget
 from ouro.kernel.driver import DriverFinished
 from ouro.kernel.errors import ConfigError, ContextBlockedError
-from ouro.kernel.ports.provider import StreamChunk
+from ouro.kernel.ports.provider import ProviderStreamEvent
 from ouro.kernel.ports.tools import ToolRequest
 from ouro.kernel.session import QueuedInput
 from ouro.kernel.tool import ToolCallRecord, ToolDefinition
@@ -92,7 +92,7 @@ async def test_cross_channel_and_mixed_requests_cannot_dispatch(home, kind):
     first = [call("RunCode", {"code": "fixed program"})]
     if kind in ("mixed", "mixed_ptc"):
         first.append(call("Write" if kind == "mixed" else "lookup-1", {}, index=1))
-    with home(Script([*first, StreamChunk("done")], reply())) as h:
+    with home(Script([*first, ProviderStreamEvent("done")], reply())) as h:
         sid = h.create()
         h.host.tools = tools()
         if kind == "registered":
@@ -120,7 +120,7 @@ async def test_cross_channel_and_mixed_requests_cannot_dispatch(home, kind):
         if kind == "disabled":
             assert results[0]["result"]["content"] == "unknown tool: RunCode"
         assert len(h.runtime.invocations) == int(kind == "registered")
-        assert end.checkpoint["tool_count"] == len(h.runtime.invocations)
+        assert end.checkpoint.tool_count == len(h.runtime.invocations)
 
 
 @pytest.mark.parametrize("pause", [False, True])
@@ -130,7 +130,7 @@ async def test_native_rejections_use_the_original_visible_directory(home, pause)
         call("lookup-1", {"-C": 2}, index=1),
         call("hidden", index=2),
         call("missing", index=3),
-        StreamChunk("done"),
+        ProviderStreamEvent("done"),
     ]
     runtime = Runtime()
     provider = Script(first, reply())
@@ -162,7 +162,7 @@ async def test_native_rejections_use_the_original_visible_directory(home, pause)
 
     assert run.status == "completed", run.error
     assert [c.tool_name for c, _ in runtime.invocations] == ["Write"]
-    assert run.checkpoint["tool_count"] == 1
+    assert run.checkpoint.tool_count == 1
     _, retry = provider.requests
     errors = [
         m.content[0]["result"]

@@ -5,6 +5,7 @@ import httpx
 import pytest
 
 from ouro.adapters.sqlite import SQLiteStore
+from ouro.kernel.ports.provider import ModelEndpoint, ModelMetadata
 from ouro.kernel.session import QueuedInput
 from ouro.kernel.tool import ToolDefinition
 from ouro.providers import (
@@ -12,10 +13,8 @@ from ouro.providers import (
     OpenAIChatCompletionsProvider,
     OpenAIResponsesProvider,
 )
-from ouro.providers.engine import EngineProvider
 from ouro.providers.http_provider import HTTPConnection
 from ouro.providers.http_transport import HttpxProviderHTTPTransport
-from ouro.serialization.provider import ModelMetadata, RuntimeAdapter
 from tests.app.support import Harness, Host, Runtime, program_directory
 from tests.providers.responses_fixtures import message, terminal
 
@@ -58,7 +57,7 @@ async def test_protocols_send_and_persist_the_same_host_tool_contract(tmp_path, 
     }[protocol]
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
-        adapter = RuntimeAdapter(
+        adapter = ModelEndpoint(
             provider_type(
                 HTTPConnection(base_url="https://provider.invalid"),
                 transport=HttpxProviderHTTPTransport(client),
@@ -71,7 +70,7 @@ async def test_protocols_send_and_persist_the_same_host_tool_contract(tmp_path, 
             ),
         )
         with SQLiteStore(tmp_path) as store:
-            host = Host(EngineProvider(adapter))
+            host = Host(adapter)
             host.tools = definitions
             harness = Harness(store, host, Runtime())
             sid = harness.create()
@@ -189,7 +188,7 @@ async def test_program_only_delivers_the_result_or_diagnostic_to_wire_compaction
             HTTPConnection(base_url="https://provider.invalid"),
             transport=HttpxProviderHTTPTransport(client),
         )
-        adapter = RuntimeAdapter(
+        adapter = ModelEndpoint(
             provider,
             ModelMetadata(
                 max_output_tokens=8192,
@@ -199,7 +198,7 @@ async def test_program_only_delivers_the_result_or_diagnostic_to_wire_compaction
             ),
         )
         with SQLiteStore(tmp_path / "src") as store:
-            host = Host(EngineProvider(adapter))
+            host = Host(adapter)
             host.tools = {
                 "lookup-1": ToolDefinition(
                     "lookup-1",

@@ -4,16 +4,16 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import AsyncExitStack, closing
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field, replace
-from typing import Protocol
+from typing import Any, Protocol
 
 from ouro.kernel.context import CompactionRecord, PreparedRequest
+from ouro.kernel.dialogue import project_provider_messages
 from ouro.kernel.driver import (
     DriverFinished,
     DriverResume,
     DriverSuspended,
     RunDriverContext,
 )
-from ouro.kernel.message import public_message
 from ouro.kernel.permissions import (
     AuthorizationRequirement,
     ReviewCall,
@@ -21,9 +21,21 @@ from ouro.kernel.permissions import (
     ReviewDecision,
 )
 from ouro.kernel.ports.extensions import ApprovalReviewer, CompactionStrategy, SkillPackage
-from ouro.kernel.ports.provider import ModelProviderFactory, ProviderUsage, StreamChunk
+from ouro.kernel.ports.provider import (
+    ModelProviderFactory,
+    ProviderCompletion,
+    ProviderRetryNotice,
+    ProviderStreamEvent,
+    ProviderUsage,
+    ToolCallDelta,
+)
 from ouro.kernel.ports.tools import ToolRuntimePort
-from ouro.kernel.provider_input import provider_tool
+from ouro.kernel.provider_input import (
+    ProviderContinuationArtifact,
+    message_fields,
+    model_message,
+    provider_tool,
+)
 from ouro.kernel.session import SessionSnapshot
 from ouro.kernel.tool import FileScope, ToolCallRecord, ToolDefinition
 from ouro.kernel.values import Json, JsonObject, new_id
@@ -31,11 +43,15 @@ from ouro.sdk import plugins as sdk
 
 
 def request_view(request: PreparedRequest) -> sdk.ModelRequest:
+    prompt, messages = project_provider_messages(
+        (model_message(m) for frame in request.frames for m in frame.messages),
+        system_prompt=request.system_prompt,
+    )
     return sdk.ModelRequest(
         request.header.request_id,
         request.header.model_route,
-        request.system_prompt,
-        tuple(asdict(public_message(m)) for frame in request.frames for m in frame.messages),
+        prompt,
+        tuple(map(message_fields, messages)),
         tuple(deepcopy(provider_tool(t)) for t in request.tools),
     )
 
@@ -45,24 +61,36 @@ class Provider:
         self.options = options
         self.handler = stream
 
-    async def stream(self, request: PreparedRequest) -> AsyncIterator[StreamChunk]:
+    async def stream(self, request: PreparedRequest) -> AsyncIterator[ProviderStreamEvent]:
         view = request_view(request)
         options = deepcopy(self.options)
         events = self.handler(
             replace(view, model=str(options.get("model") or view.model), options=options)
         )
-        origin: JsonObject = {
+        origin: dict[str, Any] = {
             "model": options.get("model") or view.model,
             "provider": options.get("provider_id") or view.model,
             "endpoint": options.get("endpoint_id"),
         }
         try:
             async for item in events:
-                yield StreamChunk(
+                yield ProviderStreamEvent(
                     item.kind,
-                    item.text,
-                    origin | (item.detail or {}) if item.kind == "done" else item.detail,
-                    ProviderUsage(**item.usage) if item.usage else None,
+                    text=item.text if item.kind == "text_delta" else None,
+                    reasoning_content=item.text if item.kind == "reasoning_delta" else None,
+                    error=item.text if item.kind == "error" else None,
+                    error_code=item.error_code,
+                    completion=ProviderCompletion(**{**origin, **(item.completion or {})})
+                    if item.kind == "done"
+                    else None,
+                    usage=ProviderUsage(**item.usage) if item.usage else None,
+                    tool_call_delta=ToolCallDelta(**item.tool_call_delta)
+                    if item.tool_call_delta
+                    else None,
+                    continuation=ProviderContinuationArtifact(**item.continuation)
+                    if item.continuation
+                    else None,
+                    retry=ProviderRetryNotice(**item.retry) if item.retry else None,
                 )
         finally:
             if close := getattr(events, "aclose", None):

@@ -8,7 +8,7 @@ import pytest
 
 from ouro.bootstrap import build_engine
 from ouro.config.runtime import RuntimeSettingsResolver
-from ouro.kernel.ports.provider import StreamChunk
+from ouro.kernel.ports.provider import ProviderStreamEvent
 from tests.app.support import Script
 from tests.app.test_approval_architecture import _install_plugin, _last_call, _receipts
 from tests.app.test_engine import call, reply
@@ -70,7 +70,7 @@ async def test_question_uses_presence_when_returned(tmp_path, gate, case):
     gate.reask = case == "reask"
     gate.supports_unattended = case != "unsupported"
     pkg = _install_plugin(tmp_path, "delayed", _QUESTION_PLUGIN)
-    provider = Script([call("Delayed"), StreamChunk("done")], reply("done"))
+    provider = Script([call("Delayed"), ProviderStreamEvent("done")], reply("done"))
     async with build_engine(tmp_path / "home", providers={"default": lambda _: provider}) as engine:
         engine.plugins.install(pkg, "delayed")
         await engine.plugins.configure("delayed", enabled=True)
@@ -170,7 +170,7 @@ async def test_review_settles_against_current_requirement(
         reviewer_id="rev.slow", timeout_seconds=0.2 if verdict == "timeout" else 5.0
     )
     provider = Script(
-        [call("Write", {"path": "w", "content": "ok"}), StreamChunk("done")], reply("done")
+        [call("Write", {"path": "w", "content": "ok"}), ProviderStreamEvent("done")], reply("done")
     )
     async with build_engine(home, providers={"default": lambda _: provider}) as engine:
         engine.plugins.install(pkg, "delayed")
@@ -193,7 +193,7 @@ async def test_review_settles_against_current_requirement(
         if expected == "wait":
             assert run.suspend_reason == "approval"
             [pending] = engine.sessions.query.get_active_tool_batch(sid, run.run_id).latest
-            assert pending.public_interaction == {
+            assert pending.interaction == {
                 "review": {"reviewer_id": "rev.slow", "reason": "I need to check."}
             }
             engine.sessions.update_meta(sid, {"approval_mode": "full_auto", "unattended": True})

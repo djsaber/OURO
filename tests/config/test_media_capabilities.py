@@ -5,7 +5,7 @@ from ouro.config.endpoints import ProviderEndpointConfig
 from ouro.config.provider_models import ProviderConfig, ProviderRuntimeOptions
 from ouro.config.providers.runtime import merge_runtime_options, runtime_options_from_config
 from ouro.kernel.errors import ConfigError
-from ouro.providers.factory import build_runtime_adapter
+from ouro.providers.factory import build_model_endpoint
 
 
 @pytest.mark.parametrize(
@@ -33,12 +33,12 @@ def test_protocol_encoding_limits_apply_to_every_declared_input_modality(protoco
     )
     if kind in encodable:
         ProviderConfig(**config)
-        assert build_runtime_adapter(options).model.input_modalities == frozenset({kind})
+        assert build_model_endpoint(options).model.input_modalities == frozenset({kind})
     else:
         with pytest.raises(ValueError, match=f"does not support {kind} input"):
             ProviderConfig(**config)
         with pytest.raises(ConfigError, match=f"does not support {kind} input"):
-            build_runtime_adapter(options)
+            build_model_endpoint(options)
 
 
 @pytest.mark.parametrize("protocol", ["openai-responses", "anthropic-messages"])
@@ -59,7 +59,7 @@ def test_incompatible_media_capability_is_rejected_before_config_write(
         config.models.add_endpoint(provider_id, model="test", **{capability: True})
     assert config.models.provider(provider_id) == before
     with pytest.raises(ConfigError, match="does not support"):
-        build_runtime_adapter(
+        build_model_endpoint(
             ProviderRuntimeOptions(
                 protocol=protocol,
                 model="test",
@@ -100,7 +100,7 @@ def test_media_capabilities_round_trip_through_configuration_and_runtime_overrid
         ProviderRuntimeOptions(supports_video_input=False),
     )
     assert options.supports_audio_input and options.supports_video_input is False
-    adapter = build_runtime_adapter(options)
+    adapter = build_model_endpoint(options)
     assert adapter.model.input_modalities == frozenset({"audio"})
 
 
@@ -121,8 +121,8 @@ def test_inline_system_capability_reaches_the_adapter(protocol):
         ),
     )
     declared = runtime_options_from_config(base, endpoint_id="m")
-    assert build_runtime_adapter(declared).model.supports_inline_system_messages
+    assert build_model_endpoint(declared).model.supports_inline_system_messages
     disabled = merge_runtime_options(
         declared, ProviderRuntimeOptions(supports_inline_system_messages=False)
     )
-    assert not build_runtime_adapter(disabled).model.supports_inline_system_messages
+    assert not build_model_endpoint(disabled).model.supports_inline_system_messages

@@ -8,7 +8,7 @@ from ouro.bootstrap import build_engine
 from ouro.config.agents import AgentDefinitionsConfigManager, AgentRuntimeConfig
 from ouro.config.runtime import RuntimeSettingsResolver
 from ouro.kernel.delegation import SpawnPolicy
-from ouro.kernel.ports.provider import StreamChunk
+from ouro.kernel.ports.provider import ProviderStreamEvent
 from ouro.mcp.models import MCPRemoteTool
 from tests.app.support import Script
 from tests.app.test_engine import call, reply
@@ -41,7 +41,7 @@ async def test_tool_groups_use_live_mode_and_limit_without_restarting(tmp_path, 
             config.update_tool_execution(mode=mode, max_concurrency=limit)
             barriers = {}
             calls = [call("Read", {"path": "input.txt"}, i) for i in range(3)]
-            provider.rounds.extend([[*calls, StreamChunk("done")], reply("Done.")])
+            provider.rounds.extend([[*calls, ProviderStreamEvent("done")], reply("Done.")])
             sid = await session(engine, "Read.", workspace=str(tmp_path), approval_mode="full_auto")
             async with asyncio.timeout(8):
                 run = await engine.serve_one()
@@ -132,8 +132,8 @@ async def test_read_only_restrictions_require_local_mcp_authority(tmp_path, monk
             await engine.plugins.command(sid, "plan", "on")
             provider.rounds.extend(
                 [
-                    [call(hinted), StreamChunk("done")],
-                    [call(trusted), StreamChunk("done")],
+                    [call(hinted), ProviderStreamEvent("done")],
+                    [call(trusted), ProviderStreamEvent("done")],
                     reply("Done."),
                 ]
             )
@@ -144,7 +144,7 @@ async def test_read_only_restrictions_require_local_mcp_authority(tmp_path, monk
             args = {"agent_id": "general", "execution_mode": "sync", "task": "Inspect."}
             provider.rounds.extend(
                 [
-                    [call("SpawnAgent", args), StreamChunk("done")],
+                    [call("SpawnAgent", args), ProviderStreamEvent("done")],
                     reply("Inspected."),
                     reply("Done."),
                 ]
@@ -175,7 +175,7 @@ async def test_mcp_refresh_replaces_model_tools_and_dispatches_calls(tmp_path, m
             await wait_until(lambda: mcp_names(engine) == {search}, description="new MCP catalog")
             assert read in previous.tools and search not in previous.tools
 
-        provider.rounds.extend([[call(search, {}), StreamChunk("done")], reply("Done.")])
+        provider.rounds.extend([[call(search, {}), ProviderStreamEvent("done")], reply("Done.")])
         await session(engine, "Search.", approval_mode="full_auto")
         run = await engine.serve_one()
         assert run.status == "completed", run.error
@@ -256,8 +256,8 @@ async def test_model_decision_keeps_its_handler_while_another_window_refreshes_t
                 yield event
 
     provider = Paused(
-        [call("Search", {"query": "first"}), StreamChunk("done")],
-        [call("Search", {"topic": "second"}), StreamChunk("done")],
+        [call("Search", {"query": "first"}), ProviderStreamEvent("done")],
+        [call("Search", {"topic": "second"}), ProviderStreamEvent("done")],
         reply("Done."),
     )
     async with build_engine(tmp_path, providers={"default": lambda _: provider}) as engine:
@@ -293,7 +293,9 @@ async def test_model_decision_keeps_its_handler_while_another_window_refreshes_t
 async def test_cold_approval_checks_the_actual_arguments_against_the_current_tool(
     tmp_path, changed
 ):
-    provider = Script([call("Search", {"query": "term"}), StreamChunk("done")], reply("Done."))
+    provider = Script(
+        [call("Search", {"query": "term"}), ProviderStreamEvent("done")], reply("Done.")
+    )
     async with build_engine(tmp_path, providers={"default": lambda _: provider}) as engine:
         engine.plugins.install(package(tmp_path, approval=True), "discovery")
         await engine.plugins.configure("discovery", enabled=True)

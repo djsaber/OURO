@@ -22,7 +22,7 @@ from ouro.config.providers.codec import provider_config_from_mapping
 from ouro.config.providers.manager import ProviderConfigManager
 from ouro.kernel.errors import ConfigError, CredentialError
 from ouro.kernel.values import new_id
-from ouro.providers.factory import build_runtime_adapter
+from ouro.providers.factory import build_model_endpoint
 
 
 @pytest.fixture
@@ -286,7 +286,7 @@ def test_factory_rejects_unwired_managed_auth_without_resolving_secrets(tmp_path
             pytest.fail("factory must not resolve managed material as an API Key")
 
     with pytest.raises(ConfigError, match="must be supplied"):
-        build_runtime_adapter(
+        build_model_endpoint(
             manager.resolve_runtime_options(ProviderRuntimeOptions()), credentials=MustNotResolve()
         )
 
@@ -311,7 +311,7 @@ async def test_factory_builds_unlogged_managed_adapter_without_reading_material(
             pytest.fail("managed factory construction must not resolve static material")
 
     auth = UnloggedAuthenticator()
-    adapter = build_runtime_adapter(
+    adapter = build_model_endpoint(
         manager.resolve_runtime_options(ProviderRuntimeOptions()),
         credentials=MustNotResolve(),
         authenticator=auth,

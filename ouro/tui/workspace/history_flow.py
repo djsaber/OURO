@@ -574,7 +574,7 @@ class HistoryFlow:
 def _transcript_before_cursor(
     messages: tuple[MessageRecord, ...], before_cursor: int | None, *, hide_inherited: bool
 ) -> int | None:
-    if hide_inherited and messages and "source_message_id" in messages[0].meta:
+    if hide_inherited and messages and messages[0].meta.source_message_id:
         return None
     return before_cursor
 

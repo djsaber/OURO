@@ -96,6 +96,14 @@ type CallStatus = Literal[
 
 
 @dataclass(frozen=True, slots=True)
+class ToolAuthority:
+    binding: JsonObject | None = None
+    granted: Literal["none", "user", "reviewer"] = "none"
+    approval: JsonObject | None = None
+    pending_answer: JsonObject | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class ToolCallRecord:
     batch_id: str
     tool_call_id: str
@@ -107,18 +115,23 @@ class ToolCallRecord:
     interaction: JsonObject | None = None
     started_at: datetime | None = None
 
-    @property
-    def host(self) -> JsonObject:
-        value = (self.interaction or {}).get("_host")
-        return value if isinstance(value, dict) else {}
+    host: JsonObject = field(default_factory=dict)
+    authority: ToolAuthority = field(default_factory=ToolAuthority)
+    mode_activations: tuple[str, ...] = ()
 
-    @property
-    def public_interaction(self) -> JsonObject | None:
-        return {
-            k: v
-            for k, v in (self.interaction or {}).items()
-            if k in {"request", "question", "delegation_id", "owner_activation_id", "review"}
-        } or None
+    def public(self) -> dict[str, Any]:
+        return dict(
+            batch_id=self.batch_id,
+            tool_call_id=self.tool_call_id,
+            seq=self.seq,
+            tool_name=self.tool_name,
+            arguments=self.arguments,
+            status=self.status,
+            attempt=self.attempt,
+            interaction=self.interaction,
+            started_at=self.started_at,
+            wait_id=self.wait_id,
+        )
 
     @property
     def wait_id(self) -> str | None:
@@ -131,14 +144,7 @@ class ToolCallRecord:
 
     def with_host(self, **facts: Json) -> ToolCallRecord:
         host: JsonObject = {"submission_id": self.batch_id}
-        return replace(
-            self, interaction=(self.interaction or {}) | {"_host": host | self.host | facts}
-        )
-
-    @property
-    def binding(self) -> JsonObject | None:
-        binding = (self.interaction or {}).get("binding")
-        return binding if isinstance(binding, dict) else None
+        return replace(self, host=host | self.host | facts)
 
     def edited(self, arguments: JsonObject) -> ToolCallRecord:
         """Replay compares the original request even after multiple edits."""
@@ -168,17 +174,13 @@ class ToolCallRecord:
     def wait(self, status: CallStatus, action: str, data: JsonObject) -> ToolCallRecord:
         wait_id = None if status == "waiting_child" else new_id("wait")
         call = self.with_host(wait_id=wait_id, action=action)
-        interaction = (call.interaction or {}).copy()
-        if status != "waiting_approval":
-            for key in ("request", "question", "delegation_id", "owner_activation_id", "review"):
-                interaction.pop(key, None)
-        return replace(call, status=status, interaction=interaction | data)
+        return replace(call, status=status, interaction=data or None)
 
     def unavailable(self, hint: str | None = None) -> ToolCallRecord:
         return self.failure("unavailable", hint or f"unknown tool: {self.tool_name}")
 
     def failure(self, code: str, message: str, *, uncertain: bool = False) -> ToolCallRecord:
-        read_only = bool(self.host) and (self.binding or {}).get("effect") == "read_only"
+        read_only = bool(self.host) and (self.authority.binding or {}).get("effect") == "read_only"
         unknown = uncertain and self.started_at is not None and not read_only
         if unknown:
             message = f"Tool outcome is unknown. Verify before repeating. {message}"
@@ -242,7 +244,7 @@ class ToolBatchView:
 
 def diagnostic(call: ToolCallRecord) -> ToolOutcomeRecord:
     """Project a host decision for delivery only. Never persist it as an observation."""
-    text = call.host.get("diagnostic") or (call.interaction or {}).get("error")
+    text = call.host.get("diagnostic")
     if not text:
         text = (
             "Tool outcome is unknown."
@@ -378,11 +380,8 @@ def clone_json_object(value: object) -> JsonObject:
     return cloned
 
 
-def validate_call_facts(
-    status: str, interaction: JsonObject | None, *, started: bool, observed: bool
-) -> None:
-    host = (interaction or {}).get("_host")
-    if host is not None:
+def validate_call_facts(status: str, host: JsonObject, *, started: bool, observed: bool) -> None:
+    if host:
         if (
             not isinstance(host, dict)
             or not isinstance(host.get("submission_id"), str)
@@ -428,7 +427,7 @@ def validate_call_transition(
         raise ConflictError("failed call requires a host diagnostic")
     validate_call_facts(
         call.status,
-        call.interaction,
+        call.host,
         started=bool(call.started_at or (previous and previous.started_at)),
         observed=observed,
     )

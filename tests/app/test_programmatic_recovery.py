@@ -134,7 +134,7 @@ async def test_program_process_restart(tmp_path, home, boundary):
         started_at = (
             receipt(h, ids)[0]["started_at"]
             if boundary == "receipt"
-            else h.store.query.get_run(*ids).checkpoint["program"]["started_at"]
+            else h.store.query.get_run(*ids).checkpoint.program["started_at"]
         )
         if boundary == "approval":
             h.runtime.policy = "ask"
@@ -147,7 +147,7 @@ async def test_program_process_restart(tmp_path, home, boundary):
         assert result.status == "completed", result.error
         parent, history = receipt(h, ids)
         assert parent["started_at"] == started_at
-        assert result.checkpoint["tool_count"] == history.started_count
+        assert result.checkpoint.tool_count == history.started_count
         assert "private document" not in str(parent)
         observed = boundary in {"outcome", "hook", "stopped", "settled", "exclusive", "receipt"}
         assert bool(h.sessions.get(ids[0]).modes.modes) == (
@@ -216,7 +216,7 @@ async def test_failed_run_continues_from_confirmed_commit_only(home, boundary):
         with patch.object(h.store.ledger, "commit_tool_batch", fail):
             failed = await h.engine.resume(*ids)
         assert failed.termination_reason == "failed"
-        assert failed.checkpoint["error_code"] == "tool_execution_failed"
+        assert failed.checkpoint.error_code == "tool_execution_failed"
         assert len(runtime.invocations) == int(boundary != "runtime")
         if boundary == "published":
             receipt(h, ids)
@@ -229,8 +229,8 @@ async def test_failed_run_continues_from_confirmed_commit_only(home, boundary):
         h.host.hooks = [HookRegistration("after_tool_call", "test", after)]
         done = await h.engine.run_next(ids[0], continuation_epoch=0)
         assert done.status == "completed", done.error
-        assert done.run_id == ids[1] and done.checkpoint["tool_count"] == 1
-        assert "error_code" not in done.checkpoint
+        assert done.run_id == ids[1] and done.checkpoint.tool_count == 1
+        assert done.checkpoint.error_code is None
         block, _ = receipt(h, ids)
         assert block["is_error"] == (boundary == "hook")
         assert len(runtime.invocations) == 1
@@ -269,7 +269,7 @@ async def test_abort_cannot_partially_publish_a_parent(home, tmp_path):
 
 async def test_sync_agent_finishes_on_one_worker_and_resumes_same_program_step(tmp_path):
     from ouro.bootstrap import build_engine
-    from ouro.kernel.ports.provider import StreamChunk
+    from ouro.kernel.ports.provider import ProviderStreamEvent
     from ouro.kernel.ports.tools import ToolRequest
     from ouro.kernel.session import SessionMeta, SessionUiMeta
     from tests.app.test_engine import call
@@ -282,7 +282,7 @@ async def test_sync_agent_finishes_on_one_worker_and_resumes_same_program_step(t
         "options": [{"label": v, "description": v} for v in ("Local", "Global")],
     }
     script = Script(
-        [call("AskUser", {"questions": [question]}), StreamChunk("done")],
+        [call("AskUser", {"questions": [question]}), ProviderStreamEvent("done")],
         reply("PRIVATE ANSWER"),
         reply("Done."),
     )
@@ -315,7 +315,7 @@ async def test_sync_agent_finishes_on_one_worker_and_resumes_same_program_step(t
         )
         end = pipeline.query.get_run(sid, rid)
         assert end.status == "completed", end.error
-        assert end.checkpoint["tool_count"] == 1 and program.starts == program.closes == 2
+        assert end.checkpoint.tool_count == 1 and program.starts == program.closes == 2
         [value] = program.inputs
         assert "PRIVATE ANSWER" in value["content"]
         assert value["structured"]["handle"]["delegation_id"] == interaction.delegation_id
@@ -342,7 +342,7 @@ async def test_closing_stopped_parent_preserves_warning(home, reason, takeover):
         if reason == "hook":
             first = await h.engine.resume(*ids)
             assert first.termination_reason == "failed"
-            assert first.checkpoint["settling_batch_id"]
+            assert first.checkpoint.settling_batch_id
 
         commit = h.store.ledger.commit_tool_batch
 
@@ -363,7 +363,7 @@ async def test_closing_stopped_parent_preserves_warning(home, reason, takeover):
             if takeover:
                 stopped = await drive()
                 assert stopped.termination_reason == "failed"
-                assert stopped.checkpoint["program"]["stop"]
+                assert stopped.checkpoint.program["stop"]
             else:
                 with pytest.raises(asyncio.CancelledError):
                     await drive()

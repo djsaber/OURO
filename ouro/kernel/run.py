@@ -1,7 +1,7 @@
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime
-from typing import Literal
+from typing import Literal, cast
 
 from .errors import ConflictError
 from .values import Json, JsonObject, new_id, now
@@ -78,102 +78,80 @@ type RunPhase = Literal[
 class RunCheckpoint:
     """Transitions over the durable run facts, including driver-owned JSON."""
 
-    facts: Mapping[str, Json]
-
-    def to_dict(self) -> JsonObject:
-        return dict(self.facts)
-
-    def _text(self, key: str) -> str | None:
-        value = self.facts.get(key)
-        return value if isinstance(value, str) else None
-
-    @property
-    def phase(self) -> str | None:
-        return self._text("phase")
+    phase: RunPhase | None = None
+    rounds: int = 0
+    driver: Json = None
+    model_route: str | None = None
+    provider_id: str | None = None
+    endpoint_id: str | None = None
+    model_id: str | None = None
+    message_id: str | None = None
+    request_id: str | None = None
+    error_code: str | None = None
+    delivery_id: str | None = None
+    settling_batch_id: str | None = None
+    media_elided_through_seq: int | None = None
+    tool_count: int = 0
+    automatic: bool = False
+    usage_available: bool = False
+    initiator_id: str | None = None
+    parent_run_id: str | None = None
+    mode_activations: Json = None
+    producer: str | None = None
+    submission: JsonObject | None = None
+    program: JsonObject | None = None
+    next_index: int = 0
+    skipped: str | None = None
 
     @property
     def has_active_tools(self) -> bool:
         return self.phase in {"tools", "model_tools"}
 
-    @property
-    def rounds(self) -> int:
-        value = self.facts.get("rounds")
-        return value if type(value) is int else 0
-
-    @property
-    def driver(self) -> Json:
-        return self.facts.get("driver")
-
-    @property
-    def model_route(self) -> str | None:
-        return self._text("model_route")
-
-    @property
-    def endpoint_id(self) -> str | None:
-        return self._text("endpoint_id")
-
-    @property
-    def model_id(self) -> str | None:
-        return self._text("model_id")
-
-    @property
-    def message_id(self) -> str | None:
-        return self._text("message_id")
-
-    @property
-    def error_code(self) -> str | None:
-        return self._text("error_code")
-
-    @property
-    def delivery_id(self) -> str | None:
-        return self._text("delivery_id")
-
-    @property
-    def settling_batch_id(self) -> str | None:
-        return self._text("settling_batch_id")
-
-    @property
-    def media_elided_through_seq(self) -> int | None:
-        seq = self.facts.get("media_elided_through_seq")
-        return seq if type(seq) is int else None
-
     def clear_submission(self) -> RunCheckpoint:
-        """Discard a consumed or abandoned submission, retaining run-wide counters."""
-        transient = {"submission", "program", "next_index", "settling_batch_id", "skipped"}
-        return RunCheckpoint({k: v for k, v in self.facts.items() if k not in transient})
-
-    def next_decision(self) -> RunCheckpoint:
-        facts = self.clear_submission().to_dict()
-        for key in ("producer", "driver", "error_code"):
-            facts.pop(key, None)
-        return RunCheckpoint(facts)
-
-    def with_phase(self, phase: RunPhase) -> RunCheckpoint:
-        return RunCheckpoint({**self.facts, "phase": phase})
-
-    def with_error_code(self, code: str) -> RunCheckpoint:
-        return RunCheckpoint({**self.facts, "error_code": code})
-
-    def with_delivery(self, delivery_id: str) -> RunCheckpoint:
-        return RunCheckpoint({**self.facts, "delivery_id": delivery_id})
-
-    def mark_settling(self, batch_id: str) -> RunCheckpoint:
-        return RunCheckpoint({**self.facts, "settling_batch_id": batch_id})
-
-    def add_tool_starts(self, starts: int) -> RunCheckpoint:
-        if not starts:
-            return self
-        count = self.facts.get("tool_count")
-        return RunCheckpoint(
-            {**self.facts, "tool_count": (count if type(count) is int else 0) + starts}
+        return replace(
+            self,
+            submission=None,
+            program=None,
+            next_index=0,
+            settling_batch_id=None,
+            skipped=None,
+            producer=None,
         )
 
+    def next_decision(self) -> RunCheckpoint:
+        return replace(self.clear_submission(), driver=None, error_code=None)
+
+    def with_phase(self, phase: RunPhase) -> RunCheckpoint:
+        return replace(self, phase=phase)
+
+    def with_error_code(self, code: str) -> RunCheckpoint:
+        return replace(self, error_code=code)
+
+    def with_delivery(self, delivery_id: str) -> RunCheckpoint:
+        return replace(self, delivery_id=delivery_id)
+
+    def mark_settling(self, batch_id: str) -> RunCheckpoint:
+        return replace(self, settling_batch_id=batch_id)
+
+    def add_tool_starts(self, starts: int) -> RunCheckpoint:
+        return replace(self, tool_count=self.tool_count + starts)
+
     def with_model_identity(self, identity: Mapping[str, Json]) -> RunCheckpoint:
-        facts = self.to_dict()
-        for key in ("provider_id", "endpoint_id", "model_id"):
-            if key in identity:
-                facts[key] = identity[key]
-        return RunCheckpoint(facts)
+        return replace(
+            self,
+            provider_id=cast(str | None, identity.get("provider_id", self.provider_id)),
+            endpoint_id=cast(str | None, identity.get("endpoint_id", self.endpoint_id)),
+            model_id=cast(str | None, identity.get("model_id", self.model_id)),
+        )
+
+    def with_submission(self, values: Mapping[str, Json]) -> RunCheckpoint:
+        return replace(
+            self,
+            producer=cast(str | None, values.get("producer")),
+            submission=cast(JsonObject | None, values.get("submission")),
+            program=cast(JsonObject | None, values.get("program")),
+            next_index=0,
+        )
 
     def begin_request(
         self,
@@ -184,15 +162,13 @@ class RunCheckpoint:
         mode_activations: Json,
         media_elided_through_seq: int | None,
     ) -> RunCheckpoint:
-        return RunCheckpoint(
-            {
-                **self.next_decision().with_model_identity(selected).facts,
-                "phase": "request",
-                "rounds": rounds,
-                "request_id": request_id,
-                "mode_activations": mode_activations,
-                "media_elided_through_seq": media_elided_through_seq,
-            }
+        return replace(
+            self.next_decision().with_model_identity(selected),
+            phase="request",
+            rounds=rounds,
+            request_id=request_id,
+            mode_activations=mode_activations,
+            media_elided_through_seq=media_elided_through_seq,
         )
 
     def accept_response(
@@ -204,26 +180,20 @@ class RunCheckpoint:
         usage_available: bool,
         submission: Mapping[str, Json],
     ) -> RunCheckpoint:
-        return RunCheckpoint(
-            {
-                **self.facts,
-                **submission,
-                "phase": "model_tools" if has_calls else "assistant",
-                "usage_available": usage_available,
-                "rounds": rounds,
-                "message_id": message_id,
-            }
+        return replace(
+            self.with_submission(submission),
+            phase="model_tools" if has_calls else "assistant",
+            usage_available=usage_available,
+            rounds=rounds,
+            message_id=message_id,
         )
 
     def begin_tools(self, driver: Json) -> RunCheckpoint:
-        return RunCheckpoint({**self.facts, "phase": "tools", "driver": driver})
+        return replace(self, phase="tools", driver=driver)
 
     def resume_interrupted(self, driver_id: str) -> RunCheckpoint:
-        resumed = self.to_dict()
-        resumed.pop("error_code", None)
-        if self.phase == "request" and driver_id == "default":
-            resumed["phase"] = "ready"
-        return RunCheckpoint(resumed)
+        phase = "ready" if self.phase == "request" and driver_id == "default" else self.phase
+        return replace(self, phase=phase, error_code=None)
 
 
 def require_run_transition(current: RunStatus, target: RunStatus) -> None:
@@ -330,7 +300,7 @@ class RunRecord:
     termination_reason: TerminationReason | None = None
     abort_requested: bool = False
     budget: RunBudget | None = None
-    checkpoint: JsonObject | None = None
+    checkpoint: RunCheckpoint = field(default_factory=RunCheckpoint)
     error: str | None = None
     created_at: datetime = field(default_factory=now)
     updated_at: datetime = field(default_factory=now)
@@ -343,13 +313,8 @@ class RunRecord:
         if (self.status == "terminated") != (self.termination_reason is not None):
             raise ValueError("terminated run requires a termination reason")
 
-    @property
-    def checkpoint_state(self) -> RunCheckpoint:
-        return RunCheckpoint(self.checkpoint or {})
-
-    def with_checkpoint(self, checkpoint: RunCheckpoint | None) -> RunRecord:
-        raw = checkpoint.to_dict() if checkpoint is not None else None
-        return replace(self, checkpoint=raw if raw else None)
+    def with_checkpoint(self, checkpoint: RunCheckpoint) -> RunRecord:
+        return replace(self, checkpoint=checkpoint)
 
     def resume_interrupted(self) -> RunRecord:
         """Resume a failed or paused decision with its original budget and round count."""
@@ -359,11 +324,7 @@ class RunRecord:
             or self.termination_reason not in {"failed", "paused"}
         ):
             raise ConflictError(f"Cannot continue a {self.termination_reason or self.status} run")
-        checkpoint = (
-            self.checkpoint_state.resume_interrupted(self.driver_id).to_dict()
-            if self.checkpoint is not None
-            else None
-        )
+        checkpoint = self.checkpoint.resume_interrupted(self.driver_id)
         return replace(
             self,
             status="running",

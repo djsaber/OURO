@@ -5,8 +5,8 @@ from datetime import datetime
 
 from ouro.kernel.context import CompactionRecord
 from ouro.kernel.errors import ConflictError
-from ouro.kernel.message import ContentBlock, MessageRecord, input_receipt_for, normalize_receipt
-from ouro.kernel.run import RunBudget, RunRecord
+from ouro.kernel.message import MessageMeta, MessageRecord
+from ouro.kernel.run import RunBudget, RunCheckpoint, RunRecord
 from ouro.kernel.session import (
     ActiveMode,
     QueuedInput,
@@ -17,7 +17,6 @@ from ouro.kernel.session import (
     SessionState,
     SessionUiMeta,
 )
-from ouro.kernel.values import JsonObject
 
 from .database import encode, required
 
@@ -169,7 +168,7 @@ def run_record(r: sqlite3.Row) -> RunRecord:
         r["termination_reason"],
         bool(r["abort_requested"]),
         RunBudget(**json.loads(r["budget_json"])) if r["budget_json"] else None,
-        json.loads(r["checkpoint_json"]) if r["checkpoint_json"] else None,
+        RunCheckpoint(**json.loads(r["checkpoint_json"])),
         r["error"],
         datetime.fromisoformat(r["created_at"]),
         datetime.fromisoformat(r["updated_at"]),
@@ -202,72 +201,9 @@ MESSAGE_COLUMNS = """m.role,m.text_content,m.content_json,m.message_id,m.seq,m.r
     m.created_at,m.before_mode_version"""
 
 
-_INPUT_ELIDED = "_input_elided"
-# For short prompts, parsing the duplicate is cheaper than rebuilding the input.
-_MIN_ELIDED_CHARS = 512
-
-
-def _single_text(content: object) -> str | None:
-    """Only a plain text block without extra fields can be reconstructed."""
-    if (
-        isinstance(content, list)
-        and len(content) == 1
-        and isinstance(block := content[0], dict)
-        and len(block) == 2
-        and block.get("type") == "text"
-        and isinstance(text := block.get("text"), str)
-    ):
-        return text
-    return None
-
-
-def encode_message_meta(content: str | list[ContentBlock], meta: JsonObject) -> str | None:
-    if not meta:
-        return None
-    if _INPUT_ELIDED in meta:
-        # Escape caller data even when its value looks like a storage marker.
-        return encode({**meta, _INPUT_ELIDED: {"value": meta[_INPUT_ELIDED]}})
-    body = meta.get("input")
-    if not isinstance(body, dict) or input_receipt_for(meta) is not None:
-        return encode(meta)
-    if isinstance(content, str):
-        if len(content) < _MIN_ELIDED_CHARS or "content" in body or body.get("text") != content:
-            return encode(meta)
-        marker = "text"
-    else:
-        text = _single_text(content)
-        if text is None or len(text) < _MIN_ELIDED_CHARS:
-            return encode(meta)
-        if body.get("content") != content or body.get("text", text) != text:
-            return encode(meta)
-        marker = "text_and_content" if "text" in body else "content"
-    trimmed = body.copy()
-    trimmed.pop("text", None)
-    trimmed.pop("content", None)
-    return encode({**meta, "input": trimmed, _INPUT_ELIDED: marker})
-
-
-def decode_message_meta(content: object, meta: JsonObject) -> JsonObject:
-    """Restore the input in a freshly decoded metadata object."""
-    normalize_receipt(meta)
-    if _INPUT_ELIDED not in meta:
-        return meta
-    marker = meta.pop(_INPUT_ELIDED)
-    if isinstance(marker, dict) and marker.keys() == {"value"}:
-        meta[_INPUT_ELIDED] = marker["value"]
-        return meta
-    body = meta.get("input")
-    if not isinstance(body, dict) or "text" in body or "content" in body:
-        raise ValueError("Invalid elided message input")
-    if marker == "text" and isinstance(content, str):
-        body["text"] = content
-    elif marker in ("content", "text_and_content") and (text := _single_text(content)) is not None:
-        body["content"] = [{"type": "text", "text": text}]
-        if marker == "text_and_content":
-            body["text"] = text
-    else:
-        raise ValueError("Elided input does not match message content")
-    return meta
+def encode_message_meta(meta: MessageMeta) -> str | None:
+    values = {f.name: value for f in fields(meta) if (value := getattr(meta, f.name))}
+    return encode(values) if values else None
 
 
 def message(r: sqlite3.Row) -> MessageRecord:
@@ -297,7 +233,7 @@ def message(r: sqlite3.Row) -> MessageRecord:
         turn,
         reasoning,
         json.loads(continuation) if continuation else None,
-        decode_message_meta(parsed, json.loads(meta_json)) if meta_json else {},
+        MessageMeta(**json.loads(meta_json)) if meta_json else MessageMeta(),
         iid,
         tuple(json.loads(resources)) if resources != "[]" else (),
         datetime.fromisoformat(created),

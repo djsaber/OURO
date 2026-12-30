@@ -11,7 +11,7 @@ from textual.widgets import Input
 
 import ouro.tui.workspace.conversation.layout as conversation_history
 import ouro.tui.workspace.conversation.markdown_stream as conversation_history_markdown_stream
-from ouro.kernel.ports.provider import StreamChunk
+from ouro.kernel.ports.provider import ProviderStreamEvent
 from ouro.tui.app import OuroTuiApp
 from ouro.tui.ui.menu import ChoiceScreen
 from ouro.tui.ui.widgets import StatusLine
@@ -32,11 +32,11 @@ class OpenStream:
         while True:
             chunk = await self.chunks.get()
             yield chunk
-            if chunk.kind == "done":
+            if chunk.type == "done":
                 return
 
     def text(self, text):
-        self.chunks.put_nowait(StreamChunk("text_delta", text))
+        self.chunks.put_nowait(ProviderStreamEvent("text_delta", text=text))
 
 
 async def open_window(window_client, home, title):
@@ -229,7 +229,9 @@ async def test_session_frames_preserve_editor_and_menu_cursor_during_live_update
                 sequence += 1
                 text = f"Evidence {sequence} \u4e2d\u6587 **answer**.\n\n"
                 provider.chunks.put_nowait(
-                    StreamChunk("reasoning_delta" if sequence < 6 else "text_delta", text)
+                    ProviderStreamEvent("reasoning_delta", reasoning_content=text)
+                    if sequence < 6
+                    else ProviderStreamEvent("text_delta", text)
                 )
                 app.query_one(StatusLine).indicator.set_session_controls(
                     ("Plan",) if sequence % 2 else ()

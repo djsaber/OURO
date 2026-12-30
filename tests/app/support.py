@@ -13,7 +13,7 @@ from ouro.app.sessions.attachments import InputFiles
 from ouro.kernel.context import CompactionRecord
 from ouro.kernel.permissions import AuthorizationRequirement
 from ouro.kernel.ports.extensions import SkillPackage
-from ouro.kernel.ports.provider import StreamChunk
+from ouro.kernel.ports.provider import ProviderStreamEvent, ToolCallDelta
 from ouro.kernel.ports.tools import ResolvedToolCall
 from ouro.kernel.session import SessionMeta, SessionUiMeta
 from ouro.kernel.tool import ToolOutcomeRecord
@@ -168,11 +168,13 @@ class Harness:
 
 
 def tool_call(name, identity="call", index=0):
-    return StreamChunk(
+    return ProviderStreamEvent(
         "tool_call_delta",
-        detail={"name_delta": name, "id_delta": identity, "index": index, "arguments_delta": "{}"},
+        tool_call_delta=ToolCallDelta(
+            name_delta=name, id_delta=identity, index=index, arguments_delta="{}"
+        ),
     )
 
 
 def reply(text="done"):
-    return [StreamChunk("text_delta", text), StreamChunk("done")]
+    return [ProviderStreamEvent("text_delta", text=text), ProviderStreamEvent("done")]

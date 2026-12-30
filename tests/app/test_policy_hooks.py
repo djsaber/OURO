@@ -8,7 +8,7 @@ import pytest
 from ouro.app.extensions import HookRunner
 from ouro.kernel.errors import ConflictError
 from ouro.kernel.ports.extensions import HookRegistration
-from ouro.kernel.ports.provider import StreamChunk
+from ouro.kernel.ports.provider import ProviderStreamEvent
 from ouro.kernel.session import QueuedInput
 from ouro.kernel.tool import ToolDefinition
 
@@ -47,7 +47,7 @@ async def test_callback_failure_cannot_admit_input_start_tools_or_finish(home, p
             raise ValueError("token=sample-private")
         return "invalid"
 
-    provider = Script([tool_call("Act"), StreamChunk("done")], reply())
+    provider = Script([tool_call("Act"), ProviderStreamEvent("done")], reply())
     with home(provider) as h:
         sid = h.create()
         h.host.tools["Act"] = ToolDefinition("Act", "Act")
@@ -86,7 +86,7 @@ async def test_each_tool_hook_receives_its_own_arguments_and_deny_wins(home):
 
         return decide
 
-    with home(Script([tool_call("Act"), StreamChunk("done")], reply())) as h:
+    with home(Script([tool_call("Act"), ProviderStreamEvent("done")], reply())) as h:
         sid = h.create()
         h.host.tools["Act"] = ToolDefinition("Act", "Act")
         h.host.hooks = [

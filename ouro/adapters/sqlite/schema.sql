@@ -37,7 +37,7 @@ CREATE TABLE runs (
  status TEXT NOT NULL CHECK(status IN ('queued','running','suspended','completed','terminated')),
  suspend_reason TEXT CHECK(suspend_reason IN ('approval','user_input','child_wait')),
  termination_reason TEXT CHECK(termination_reason IN ('aborted','failed','paused')),
- abort_requested INTEGER NOT NULL, budget_json TEXT, checkpoint_json TEXT, error TEXT,
+ abort_requested INTEGER NOT NULL, budget_json TEXT, checkpoint_json TEXT NOT NULL, error TEXT,
  created_at TEXT NOT NULL, updated_at TEXT NOT NULL, active_batch_id TEXT,
  UNIQUE(session_id,run_id), CHECK((status='suspended')=(suspend_reason IS NOT NULL)),
  CHECK((status='terminated')=(termination_reason IS NOT NULL))
@@ -85,7 +85,7 @@ CREATE TABLE tool_calls (
  attempt INTEGER NOT NULL CHECK(attempt>0), seq INTEGER NOT NULL, tool_name TEXT NOT NULL,
  arguments_json TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN (
  'ready','running','waiting_approval','waiting_child','waiting_user','completed','failed','aborted','unknown_outcome')),
- interaction_json TEXT, started_at TEXT,
+ interaction_json TEXT, started_at TEXT, host_json TEXT NOT NULL, authority_json TEXT NOT NULL,
  PRIMARY KEY(session_id,run_id,batch_id,tool_call_id,attempt),
  UNIQUE(session_id,run_id,batch_id,seq,attempt),
  CHECK(status NOT IN ('running','unknown_outcome') OR started_at IS NOT NULL),

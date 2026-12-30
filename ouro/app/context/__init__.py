@@ -13,7 +13,7 @@ from ouro.kernel.context import (
     compose_system_prompt,
 )
 from ouro.kernel.errors import ConfigError, ContextBlockedError
-from ouro.kernel.message import MessageRecord, context_frames
+from ouro.kernel.message import MessageMeta, MessageRecord, context_frames
 from ouro.kernel.ports.extensions import CapabilitySnapshot, SkillPackage
 from ouro.kernel.ports.provider import ModelProvider
 from ouro.kernel.ports.storage import ContextQueryPort, SessionLedgerPort
@@ -25,7 +25,7 @@ from ouro.kernel.tool import ToolDefinition
 from ouro.kernel.values import JsonObject, new_id
 
 from .history import RunHistory, compaction_message
-from .inspection import inspect_request, record_input
+from .inspection import inspect_request, projection_options, record_input
 from .media import MediaProjection
 from .programmatic import ProgramDirectory
 from .summary import CompactionSettings, summarize
@@ -124,18 +124,18 @@ class ContextBuilder:
                 mode = next(m for m in session.modes.modes if m.mode_id == hook.when_mode)
                 stamp = f"{mode.activation_id}/{mode.revision}"
                 # A mode revision already included in a summary must not be emitted again.
-                if not any(m.meta.get("mode_context") == stamp for m in messages) and not (
+                if not any(m.meta.mode_context == stamp for m in messages) and not (
                     previous and self.query.has_mode_context(session_id, stamp)
                 ):
                     projected.append(
                         MessageRecord(
                             "harness",
                             text,
-                            meta={
-                                "mode_context": stamp,
-                                "owner_id": hook.owner_id,
-                                "semantic_tag": decision.get("semantic_tag"),
-                            },
+                            meta=MessageMeta(
+                                mode_context=stamp,
+                                owner_id=hook.owner_id,
+                                semantic_tag=cast(str | None, decision.get("semantic_tag")),
+                            ),
                         )
                     )
         if projected and session.state.active_run_id and not compact:
@@ -156,7 +156,7 @@ class ContextBuilder:
         offset = len(history.prefix.sizes)
         count = history.prefix.message_count
         pending = messages[count:]
-        if any(m.meta.get("upload_blocks") for m in pending):
+        if any(m.meta.upload_blocks for m in pending):
             pending = tuple(project_uploads(self.media.resources, session_id, m) for m in pending)
             messages = messages[:count] + pending
         structured = any(isinstance(m.content, list) for m in pending)
@@ -176,6 +176,7 @@ class ContextBuilder:
                 "epoch": session.state.history_epoch,
                 "run_id": session.state.active_run_id,
                 "previous_id": previous,
+                **projection_options(provider),
                 "mode_activations": [m.activation_id for m in session.modes.modes],
                 "usage_bindings": [
                     key

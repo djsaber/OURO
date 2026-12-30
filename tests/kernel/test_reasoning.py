@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import cast
 
 import pytest
 from pydantic import TypeAdapter
 
+from ouro.kernel.ports.provider import ModelEndpoint, ModelMetadata, Provider
 from ouro.kernel.reasoning import ReasoningCapability, ReasoningRequest, resolve_reasoning
-from ouro.serialization.provider import ModelMetadata, Provider, RuntimeAdapter
 
 
 class _Provider:
@@ -187,7 +188,7 @@ def test_disabled_reasoning_preserves_but_does_not_apply_effort_preference() -> 
 
 
 def test_runtime_adapter_binds_validated_reasoning_without_mutating_shared_model() -> None:
-    adapter = RuntimeAdapter(
+    adapter = ModelEndpoint(
         cast(Provider, _Provider()),
         ModelMetadata(
             model_id="reasoning-model",
@@ -197,10 +198,15 @@ def test_runtime_adapter_binds_validated_reasoning_without_mutating_shared_model
     )
     request = ReasoningRequest(mode="enabled", effort="high")
 
-    bound = adapter.with_reasoning(request)
+    bound = replace(adapter, model=replace(adapter.model, reasoning_request=request))
 
     assert bound.provider is adapter.provider
     assert bound.model.reasoning_request == request
     assert adapter.model.reasoning_request == ReasoningRequest()
     with pytest.raises(ValueError, match="not supported"):
-        adapter.with_reasoning(ReasoningRequest(mode="enabled", effort="medium"))
+        replace(
+            adapter,
+            model=replace(
+                adapter.model, reasoning_request=ReasoningRequest(mode="enabled", effort="medium")
+            ),
+        )

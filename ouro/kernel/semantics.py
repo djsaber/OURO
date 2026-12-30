@@ -1,12 +1,8 @@
 from __future__ import annotations
 
 import re
-from typing import Annotated, Self
+from dataclasses import dataclass, field
 from xml.sax.saxutils import quoteattr
-
-from pydantic import AfterValidator, Field, model_validator
-
-from ouro.serialization import OuroModel
 
 _RESERVED_SEMANTIC_TAGS = frozenset(
     {
@@ -51,28 +47,18 @@ def _escape_semantic_envelope_delimiters(text: str, tag: str) -> str:
     )
 
 
-SemanticTag = Annotated[
-    str,
-    Field(min_length=1, max_length=64),
-    AfterValidator(validate_semantic_tag),
-]
+@dataclass(frozen=True, slots=True, kw_only=True)
+class MessageSemantics:
+    semantic_tag: str | None = None
+    semantic_attributes: dict[str, str] = field(default_factory=dict)
 
-SemanticAttributes = dict[Annotated[str, Field(pattern=r"^[a-z][a-z0-9_-]*$")], str]
-
-
-class MessageSemantics(OuroModel):
-    """Model-visible envelope fields, independent of the message body and provenance."""
-
-    semantic_tag: SemanticTag | None = None
-    semantic_attributes: SemanticAttributes = Field(
-        default_factory=dict, exclude_if=lambda attributes: not attributes
-    )
-
-    @model_validator(mode="after")
-    def require_tag_for_attributes(self) -> Self:
+    def __post_init__(self) -> None:
+        if self.semantic_tag is not None:
+            validate_semantic_tag(self.semantic_tag)
+        if any(not re.fullmatch(r"[a-z][a-z0-9_-]*", k) for k in self.semantic_attributes):
+            raise ValueError("invalid semantic attribute name")
         if self.semantic_attributes and self.semantic_tag is None:
             raise ValueError("semantic attributes require a semantic tag")
-        return self
 
     def opening_tag(self) -> str:
         assert self.semantic_tag is not None
@@ -83,19 +69,9 @@ class MessageSemantics(OuroModel):
 
 
 def render_semantic_envelope(
-    text: str, semantic_tag: str, attributes: SemanticAttributes | None = None
+    text: str, semantic_tag: str, attributes: dict[str, str] | None = None
 ) -> str:
     """Project raw provider-owned text through one validated semantic envelope."""
     semantics = MessageSemantics(semantic_tag=semantic_tag, semantic_attributes=attributes or {})
     escaped = _escape_semantic_envelope_delimiters(text, semantic_tag)
     return f"{semantics.opening_tag()}\n{escaped}\n</{semantic_tag}>"
-
-
-__all__ = [
-    "MessageSemantics",
-    "SemanticAttributes",
-    "SemanticTag",
-    "escape_semantic_envelope_delimiters",
-    "render_semantic_envelope",
-    "validate_semantic_tag",
-]

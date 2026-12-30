@@ -1,6 +1,6 @@
 import asyncio
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import asdict, replace
 from functools import partial
 from typing import Literal, cast
 
@@ -11,11 +11,11 @@ from ouro.app.sessions.attachments import InputFiles
 from ouro.kernel.context import RequestSettlement
 from ouro.kernel.driver import DriverFinished, DriverResponse, DriverToolResult, ModelOutputRejected
 from ouro.kernel.errors import ConfigError, ConflictError
-from ouro.kernel.message import MessageRecord
+from ouro.kernel.message import MessageMeta, MessageRecord
 from ouro.kernel.model_completion import model_completion_failure
 from ouro.kernel.ports.provider import model_identity
 from ouro.kernel.ports.storage import SessionLedgerPort, SessionQueryPort
-from ouro.kernel.run import TOOL_EXECUTION_FAILED, RunCheckpoint, RunRecord
+from ouro.kernel.run import TOOL_EXECUTION_FAILED, RunRecord
 from ouro.kernel.session import ModeMutation, QueuedInput, select_input_batch
 from ouro.kernel.submission import Submission
 from ouro.kernel.tool import ToolBatchView, ToolCallRecord, ToolOutcomeRecord, parse_tool_arguments
@@ -71,11 +71,13 @@ class TurnPipeline:
                 all_at_once=self.consume_all(),
                 default_driver=attempt.run.driver_id,
             )
-            messages = await self.files.messages(attempt.session_id, items)
-            self.ledger.commit_turn_step(attempt.session_id, attempt.run, messages=messages)
+            messages, captures = await self.files.messages(attempt.session_id, items)
+            self.ledger.commit_turn_step(
+                attempt.session_id, attempt.run, messages=messages, captures=captures
+            )
             attempt.activity.set_state({"last_message_id": messages[-1].message_id})
             session = self.query.get_session(attempt.session_id)
-        route = attempt.run.checkpoint_state.model_route
+        route = attempt.run.checkpoint.model_route
         if isinstance(route, str):
             session = replace(session, meta=replace(session.meta, model_route=route))
         directory = (
@@ -107,7 +109,7 @@ class TurnPipeline:
         done = False
         attempt.rounds += 1
         attempt.run = attempt.run.with_checkpoint(
-            attempt.run.checkpoint_state.begin_request(
+            attempt.run.checkpoint.begin_request(
                 selected,
                 rounds=attempt.rounds,
                 request_id=header.request_id,
@@ -124,41 +126,43 @@ class TurnPipeline:
             try:
                 async for chunk in events:
                     attempt.check_cancelled()
-                    detail = chunk.detail or {}
                     if (
                         stream.reasoning_ended_at is None
                         and stream.reasoning.tell()
-                        and chunk.kind in {"text_delta", "tool_call_delta", "done"}
+                        and chunk.type in {"text_delta", "tool_call_delta", "done"}
                     ):
                         stream.reasoning_ended_at = now()
                         response_meta["reasoning_ended_at"] = stream.reasoning_ended_at.isoformat()
-                    if chunk.kind in {"text_delta", "reasoning_delta"}:
-                        attempt.activity.delta(chunk.kind, chunk.text)
-                    elif chunk.kind == "tool_call_delta":
-                        index = detail.get("index", 0)
-                        if not isinstance(index, int) or index < 0:
-                            raise ModelOutputRejected("invalid tool call index")
-                        stream.append_tool(index, detail)
-                        attempt.activity.publish("tool_call_delta", detail)
-                    elif chunk.kind == "retry_scheduled":
-                        attempt.activity.publish("retry_scheduled", detail)
-                    elif chunk.kind == "continuation":
-                        continuation = chunk.detail
-                    elif chunk.kind == "error":
+                    if chunk.type in {"text_delta", "reasoning_delta"}:
+                        attempt.activity.delta(
+                            chunk.type, chunk.text or chunk.reasoning_content or ""
+                        )
+                    elif chunk.type == "tool_call_delta":
+                        assert chunk.tool_call_delta is not None
+                        stream.append_tool(chunk.tool_call_delta)
+                        attempt.activity.publish("tool_call_delta", asdict(chunk.tool_call_delta))
+                    elif chunk.type == "retry_scheduled":
+                        assert chunk.retry is not None
+                        attempt.activity.publish("retry_scheduled", asdict(chunk.retry))
+                    elif chunk.type == "continuation":
+                        assert chunk.continuation is not None
+                        continuation = asdict(chunk.continuation)
+                    elif chunk.type == "error":
                         if (
-                            isinstance(code := detail.get("error_code"), str)
+                            isinstance(code := chunk.error_code, str)
                             and code
                             and code != TOOL_EXECUTION_FAILED
                         ):
                             attempt.run = attempt.run.with_checkpoint(
-                                attempt.run.checkpoint_state.with_error_code(code)
+                                attempt.run.checkpoint.with_error_code(code)
                             )
-                        raise RuntimeError(chunk.text or "provider stream failed")
-                    elif chunk.kind == "done":
-                        resolved = model_identity(selected, detail)
+                        raise RuntimeError(chunk.error or "provider stream failed")
+                    elif chunk.type == "done":
+                        assert chunk.completion is not None
+                        resolved = model_identity(selected, chunk.completion)
                         response_meta.update(resolved)
                         attempt.run = attempt.run.with_checkpoint(
-                            attempt.run.checkpoint_state.with_model_identity(resolved)
+                            attempt.run.checkpoint.with_model_identity(resolved)
                         )
                         header = replace(
                             header,
@@ -171,16 +175,16 @@ class TurnPipeline:
                             ),
                         )
                         failure = model_completion_failure(
-                            str(detail.get("finish_reason", "unknown")),
+                            chunk.completion.finish_reason,
                             has_text=bool(stream.text.getvalue().strip()),
                             has_tool_calls=stream.has_tool_calls,
                             has_reasoning=bool(
-                                stream.reasoning.tell() or detail.get("has_reasoning")
+                                stream.reasoning.tell() or chunk.completion.has_reasoning
                             ),
                         )
                         if failure:
                             attempt.run = attempt.run.with_checkpoint(
-                                attempt.run.checkpoint_state.with_error_code(failure.code)
+                                attempt.run.checkpoint.with_error_code(failure.code)
                             )
                             raise RuntimeError(failure.message)
                         done = True
@@ -228,7 +232,7 @@ class TurnPipeline:
                         stream.text.getvalue(),
                         turn_id=header.request_id,
                         reasoning_text=stream.reasoning.getvalue(),
-                        meta={"incomplete": True},
+                        meta=MessageMeta(incomplete=True),
                     ),
                 )
             self.ledger.commit_turn_step(
@@ -268,7 +272,7 @@ class TurnPipeline:
             turn_id=header.request_id,
             reasoning_text=stream.reasoning.getvalue(),
             continuation=continuation,
-            meta={"model_response": response_meta},
+            meta=MessageMeta(model_response=response_meta),
         )
         submission: JsonObject = {}
         if calls:
@@ -284,7 +288,7 @@ class TurnPipeline:
             for block, call in zip(blocks[-len(calls) :], calls, strict=True):
                 block["batch_id"] = call.batch_id
         accepted = attempt.run.with_checkpoint(
-            attempt.run.checkpoint_state.accept_response(
+            attempt.run.checkpoint.accept_response(
                 has_calls=bool(calls),
                 rounds=attempt.rounds,
                 message_id=msg.message_id,
@@ -314,7 +318,7 @@ class TurnPipeline:
         return DriverResponse(header.request_id, text, calls)
 
     def response_message(self, attempt: RunAttempt) -> MessageRecord:
-        identity = attempt.run.checkpoint_state.message_id
+        identity = attempt.run.checkpoint.message_id
         if isinstance(identity, str):
             page = self.query.list_messages(attempt.session_id, message_id=identity)
             for message in page.messages:
@@ -348,7 +352,7 @@ class TurnPipeline:
     ) -> DriverToolResult:
         sid, rid = attempt.session_id, attempt.run.run_id
         active = self.query.get_active_tool_batch(sid, rid)
-        facts = attempt.run.checkpoint or {}
+        facts = attempt.run.checkpoint
         message = None
         if source == "driver":
             if not calls:
@@ -359,21 +363,21 @@ class TurnPipeline:
                 attempt.snapshot.tools,
                 self.tools.concurrency,
             )
-            facts = attempt.next_checkpoint() | plan.checkpoint(
-                activations=[m.activation_id for m in session.modes.modes]
+            facts = attempt.next_checkpoint().with_submission(
+                plan.checkpoint(activations=[m.activation_id for m in session.modes.modes])
             )
         else:
-            if active and facts.get("phase") != "tools":
+            if active and facts.phase != "tools":
                 raise ConflictError("unknown outcome without a tool checkpoint")
-            if "submission" not in facts:
+            if facts.submission is None:
                 raise ConflictError("missing tool submission checkpoint")
-            if source == "recovery" or "program" in facts:
-                message = self.response_message(attempt) if facts["producer"] == "model" else None
+            if source == "recovery" or facts.program is not None:
+                message = self.response_message(attempt) if facts.producer == "model" else None
                 plan = Submission.restore(facts, message)
             else:
                 plan = Submission.from_calls(facts, calls)
         program = None
-        if "program" in facts:
+        if facts.program is not None:
             if self.programs is None or attempt.run.driver_id != "default" or message is None:
                 raise ConflictError("program runtime unavailable for this run")
             self.limits.check(attempt, self.query.get_session(sid), model=False)
@@ -387,15 +391,15 @@ class TurnPipeline:
                 self.query,
                 self.tools.history,
             )
-        if facts.get("phase") != "tools" or source == "driver":
+        if facts.phase != "tools" or source == "driver":
             if program is not None:
-                facts = facts | {"program": program.start()}
-            pending = attempt.run.with_checkpoint(RunCheckpoint(facts).begin_tools(driver))
+                facts = replace(facts, program=program.start())
+            pending = attempt.run.with_checkpoint(facts.begin_tools(driver))
             self.ledger.commit_turn_step(sid, pending, messages=())
             attempt.run = pending
         if program is not None:
             return await program.execute(active, answers)
-        start = int(cast(int, facts.get("next_index", 0)))
+        start = facts.next_index
         results: list[ToolOutcomeRecord] = []
         if start:
             results.extend(self.tools.committed(attempt, plan.identity, plan.calls[:start]))
@@ -436,7 +440,7 @@ class TurnPipeline:
                 else "a previous tool outcome is unknown"
             )
             skipped = f"Tool not executed because {reason}."
-        facts = plan.advance(attempt.run.checkpoint or {}, end, skipped=skipped)
+        facts = plan.advance(attempt.run.checkpoint, end, skipped=skipped)
         return publish_receipts(
             settlement,
             plan.turn_id,
@@ -446,14 +450,14 @@ class TurnPipeline:
         )
 
     def committed_results(self, attempt: RunAttempt) -> tuple[ToolOutcomeRecord, ...]:
-        facts = attempt.run.checkpoint or {}
-        if "submission" not in facts:
+        facts = attempt.run.checkpoint
+        if facts.submission is None:
             return ()
-        message = self.response_message(attempt) if facts["producer"] == "model" else None
+        message = self.response_message(attempt) if facts.producer == "model" else None
         plan = Submission.restore(facts, message)
-        end = cast(int, facts["next_index"])
+        end = facts.next_index
         results = self.tools.committed(attempt, plan.identity, plan.calls[:end])
-        if "skipped" in facts:
+        if facts.skipped is not None:
             suffix = plan.skipped_calls(facts)
             results += ToolBatchView(suffix, ()).results()
         if len(results) != len(plan.calls):
@@ -476,9 +480,7 @@ class TurnPipeline:
                     feedback.append(reason)
         if not allowed:
             attempt.check_cancelled()
-            attempt.run = attempt.run.with_checkpoint(
-                attempt.run.checkpoint_state.with_phase("continue")
-            )
+            attempt.run = attempt.run.with_checkpoint(attempt.run.checkpoint.with_phase("continue"))
             messages = (
                 (MessageRecord("harness", "\n\n".join(feedback), turn_id=response_id),)
                 if feedback
@@ -500,8 +502,8 @@ class TurnPipeline:
         session = self.query.get_session(attempt.session_id)
         followup = None
         changes: list[ModeMutation] = []
-        facts = attempt.run.checkpoint or {}
-        count = facts.get("tool_count", 0)
+        facts = attempt.run.checkpoint
+        count = facts.tool_count
         if completed.termination_reason == "aborted":
             active = self.query.get_active_tool_batch(
                 attempt.session_id, completed.run_id, include_outcomes=False
@@ -514,10 +516,10 @@ class TurnPipeline:
             session,
             {
                 "status": completed.status,
-                "automatic": facts.get("automatic", False),
+                "automatic": facts.automatic,
                 "tool_count": count,
-                "usage_available": facts.get("usage_available", False),
-                "mode_activations": facts.get("mode_activations", []),
+                "usage_available": facts.usage_available,
+                "mode_activations": facts.mode_activations,
                 "termination_reason": completed.termination_reason,
                 "run_id": attempt.run.run_id,
             },
@@ -559,8 +561,8 @@ class TurnPipeline:
             messages = (MessageRecord("assistant", final.text),)
         if terminal is None:
             attempt.check_cancelled()
-        if completed.checkpoint and completed.status == "completed":
-            completed = completed.with_checkpoint(completed.checkpoint_state.clear_submission())
+        if completed.status == "completed":
+            completed = completed.with_checkpoint(completed.checkpoint.clear_submission())
         self.ledger.finish_run(
             attempt.session_id,
             completed,
@@ -574,7 +576,7 @@ class TurnPipeline:
                 "run_failed",
                 {
                     "error": completed.error,
-                    "error_code": completed.checkpoint_state.error_code,
+                    "error_code": completed.checkpoint.error_code,
                 },
             )
         attempt.activity.set_state(

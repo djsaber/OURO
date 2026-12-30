@@ -8,7 +8,7 @@ from ouro.kernel.driver import DriverFinished, DriverSuspended
 from ouro.kernel.errors import ConflictError, ToolNotDispatched
 from ouro.kernel.message import MessageRecord, pending_requests
 from ouro.kernel.ports.extensions import HookRegistration, SessionModeSpec
-from ouro.kernel.ports.provider import StreamChunk
+from ouro.kernel.ports.provider import ProviderStreamEvent
 from ouro.kernel.ports.tools import ToolWait
 from ouro.kernel.session import ActiveMode, ModeMutation, QueuedInput, SessionFork
 from ouro.kernel.tool import ToolCallRecord, ToolDefinition, ToolOutcomeRecord
@@ -19,11 +19,11 @@ from .support import Runtime, Script, reply, tool_call
 
 
 def request(*names):
-    return [*(tool_call(n, n, i * 3) for i, n in enumerate(names)), StreamChunk("done")]
+    return [*(tool_call(n, n, i * 3) for i, n in enumerate(names)), ProviderStreamEvent("done")]
 
 
 def history(h, sid, run):
-    return h.store.tool_history.list_calls(sid, run.run_id, run.checkpoint["message_id"])
+    return h.store.tool_history.list_calls(sid, run.run_id, run.checkpoint.message_id)
 
 
 def receipts(h, sid):
@@ -53,7 +53,7 @@ async def test_frozen_group_and_repeated_wait_do_not_redo_siblings(home, paralle
         assert [c.tool_name for c in batch.calls] == (["A", "B"] if parallel else ["B"])
         assert [c.tool_name for c in history(h, sid, run).calls] == ["A", "B"]
         assert len(receipts(h, sid)) == int(not parallel)
-        assert run.checkpoint["next_index"] == int(not parallel)
+        assert run.checkpoint.next_index == int(not parallel)
     with home(Script(reply()), runtime) as h:
         h.host.tools = defs | {"A": replace(defs["A"], batch_behavior="exclusive")}
         with pytest.raises(ConflictError):
@@ -62,10 +62,10 @@ async def test_frozen_group_and_repeated_wait_do_not_redo_siblings(home, paralle
             sid, run.run_id, expected_call=waiting, answers={"B": {"approved": True}}
         )
         assert done.status == "completed", done.error
-        assert done.checkpoint["tool_count"] == 3
+        assert done.checkpoint.tool_count == 3
         assert [c.tool_name for c, _ in runtime.invocations] == list("ABC")
         assert [m.content[0]["tool_call_id"] for m in receipts(h, sid)] == list("ABC")
-        assert {m.turn_id for m in receipts(h, sid)} == {run.checkpoint["request_id"]}
+        assert {m.turn_id for m in receipts(h, sid)} == {run.checkpoint.request_id}
         assert not pending_requests(h.store.query.list_messages(sid).messages)
         assert len(h.host.provider.requests) == 1
 
@@ -76,7 +76,7 @@ async def test_repeated_tool_recovers_original_mode_snapshot_after_release(home)
             return "ask" if call.tool_call_id == "second" else "allow"
 
     runtime = ApproveSecond()
-    steps = [tool_call("T", "first"), tool_call("T", "second", 1), StreamChunk("done")]
+    steps = [tool_call("T", "first"), tool_call("T", "second", 1), ProviderStreamEvent("done")]
     with home(Script(steps, reply()), runtime) as h:
         h.host.tools = {"T": ToolDefinition("T", "test")}
         h.host.modes["m"] = SessionModeSpec("m", "owner")
@@ -94,10 +94,11 @@ async def test_repeated_tool_recovers_original_mode_snapshot_after_release(home)
             sid, run.run_id, expected_call=wait, answers={"second": {"approved": True}}
         )
         assert done.status == "completed", done.error
-        assert [
-            (c.tool_call_id, c.interaction["mode_activations"]) for c, _ in runtime.invocations
-        ] == [("first", ["original"]), ("second", ["original"])]
-        assert all("mode_activations" not in c.interaction for c in history(h, sid, run).calls)
+        assert [(c.tool_call_id, c.mode_activations) for c, _ in runtime.invocations] == [
+            ("first", ("original",)),
+            ("second", ("original",)),
+        ]
+        assert all(not c.mode_activations for c in history(h, sid, run).calls)
 
 
 @pytest.mark.parametrize("resumable", [False, True])
@@ -149,7 +150,7 @@ async def test_wait_identity_survives_reapproval_and_blocks_old_answers(home, re
             assert h.runtime.invocations == [None]
             assert receipts(h, sid)[0].content[0]["result"]["structured"]["answer"] == "yes"
         assert result.status == "completed", result.error
-        assert result.checkpoint["tool_count"] == 1
+        assert result.checkpoint.tool_count == 1
 
 
 @pytest.mark.parametrize("control", [False, True])
@@ -183,14 +184,14 @@ async def test_hook_interruption_preserves_observation_and_stops_unscheduled_suf
         await h.sessions.enqueue(sid, QueuedInput({"text": "go"}))
         run = await h.engine.serve_one()
         assert run.termination_reason == "failed"
-        assert run.checkpoint["error_code"] == "tool_execution_failed"
-        assert run.checkpoint["settling_batch_id"] == history(h, sid, run).calls[0].batch_id
+        assert run.checkpoint.error_code == "tool_execution_failed"
+        assert run.checkpoint.settling_batch_id == history(h, sid, run).calls[0].batch_id
         assert not receipts(h, sid)
     with home(Script(reply()), Observed()) as h:
         h.host.hooks = hooks
         done = await h.engine.run_next(sid, continuation_epoch=0)
         assert done.status == "completed", done.error
-        assert "error_code" not in done.checkpoint and done.checkpoint["tool_count"] == 1
+        assert done.checkpoint.error_code is None and done.checkpoint.tool_count == 1
         assert invoked == ["A", "first", "second"]
         a, b = receipts(h, sid)
         assert not a.content[0]["is_error"] and a.content[0]["result"]["content"] == "real"
@@ -399,7 +400,7 @@ async def test_uncertain_commit_with_unreadable_ledger_never_overwrites_the_curs
             patch.setattr(h.store.ledger, "commit_tool_batch", lose_ack)
             await h.engine.serve_one()
         run = h.store.query.get_run(sid)
-        assert run.status == "running" and run.checkpoint["next_index"] == 1
+        assert run.status == "running" and run.checkpoint.next_index == 1
         assert len(receipts(h, sid)) == 1
         done = await h.engine.resume(sid, run.run_id)
         assert done.status == "completed"
@@ -408,7 +409,7 @@ async def test_uncertain_commit_with_unreadable_ledger_never_overwrites_the_curs
 
 async def test_provider_cannot_supply_a_tool_termination_code(home):
     provider = Script(
-        [StreamChunk("error", "offline", detail={"error_code": "tool_execution_failed"})]
+        [ProviderStreamEvent("error", error="offline", error_code="tool_execution_failed")]
     )
     provider.model_identity = {"error_code": "tool_execution_failed"}
     with home(provider) as h:
@@ -416,7 +417,7 @@ async def test_provider_cannot_supply_a_tool_termination_code(home):
         await h.sessions.enqueue(sid, QueuedInput({"text": "go"}))
         run = await h.engine.serve_one()
         assert run.termination_reason == "failed"
-        assert "error_code" not in run.checkpoint
+        assert run.checkpoint.error_code is None
 
 
 @pytest.mark.parametrize("kind", ["approval", "question"])
@@ -444,7 +445,7 @@ async def test_single_slot_stops_explicit_parallel_followers_on_human_wait(home,
         assert run.suspend_reason == ("approval" if kind == "approval" else "user_input")
         assert not receipts(h, sid) and not h.runtime.invocations
         done = await h.engine.abort(sid, run.run_id)
-        assert done.checkpoint.get("tool_count", 0) == int(kind == "question")
+        assert done.checkpoint.tool_count == int(kind == "question")
         assert len(history(h, sid, run).calls) == 1 and len(receipts(h, sid)) == 2
 
 
@@ -502,7 +503,7 @@ async def test_unencodable_handler_data_rolls_back_the_observation(home, effect,
         await h.sessions.enqueue(sid, QueuedInput({"text": "go"}))
         run = await h.engine.serve_one()
         assert run.status == "completed", run.error
-        assert run.checkpoint["tool_count"] == 1
+        assert run.checkpoint.tool_count == 1
         [receipt] = receipts(h, sid)
         assert receipt.content[0]["status"] == expected
         assert receipt.content[0]["result"]["structured"]["error_code"] == "invalid_result"

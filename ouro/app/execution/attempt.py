@@ -7,8 +7,7 @@ from ouro.app.context.history import RunHistory
 from ouro.app.events import EventBus, SessionActivity
 from ouro.kernel.driver import RunDriver
 from ouro.kernel.ports.extensions import CapabilitySnapshot, ExtensionHostPort
-from ouro.kernel.run import RunRecord
-from ouro.kernel.values import JsonObject
+from ouro.kernel.run import RunCheckpoint, RunRecord
 
 
 class RunAttempt:
@@ -59,9 +58,9 @@ class RunAttempt:
         if self.aborted.is_set():
             raise asyncio.CancelledError
 
-    def next_checkpoint(self) -> JsonObject:
+    def next_checkpoint(self) -> RunCheckpoint:
         """Carry execution facts forward once the driver has consumed the batch."""
-        return self.run.checkpoint_state.next_decision().to_dict()
+        return self.run.checkpoint.next_decision()
 
     def attach(self, run: RunRecord) -> None:
         self.run = run

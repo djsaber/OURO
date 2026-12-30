@@ -8,7 +8,7 @@ import pytest
 
 from ouro.bootstrap import build_engine
 from ouro.kernel.errors import ConflictError
-from ouro.kernel.ports.provider import StreamChunk
+from ouro.kernel.ports.provider import ProviderStreamEvent, ToolCallDelta
 from ouro.kernel.schedule import TaskSchedule
 from ouro.kernel.session import QueuedInput, SessionMeta, SessionUiMeta
 from ouro.kernel.task import AgentTaskTarget
@@ -27,19 +27,19 @@ async def install(engine, name):
 
 
 def call(name, arguments=None, index=0):
-    return StreamChunk(
+    return ProviderStreamEvent(
         "tool_call_delta",
-        detail={
-            "index": index,
-            "id_delta": f"call-{index}",
-            "name_delta": name,
-            "arguments_delta": json.dumps(arguments or {}),
-        },
+        tool_call_delta=ToolCallDelta(
+            index=index,
+            id_delta=f"call-{index}",
+            name_delta=name,
+            arguments_delta=json.dumps(arguments or {}),
+        ),
     )
 
 
 def reply(text):
-    return [StreamChunk("text_delta", text), StreamChunk("done")]
+    return [ProviderStreamEvent("text_delta", text=text), ProviderStreamEvent("done")]
 
 
 @pytest.mark.asyncio
@@ -63,7 +63,7 @@ async def test_goal_command_owns_start_batch_and_measured_budget(tmp_path):
         state = (await command(sid, "goal", "status"))["data"]["goal"]
         assert (state["status"], state["tokens_used"]) == ("budget_exhausted", 5)
         messages = engine.sessions.query.list_messages(sid).messages
-        assert [(m.role, m.meta.get("semantic_tag")) for m in messages[:2]] == [
+        assert [(m.role, m.meta.semantic_tag) for m in messages[:2]] == [
             ("harness", "goal-create"),
             ("user", None),
         ]
@@ -77,7 +77,7 @@ async def test_goal_command_owns_start_batch_and_measured_budget(tmp_path):
 async def test_plan_review_releases_owned_wait_and_goal_conflict_is_atomic(tmp_path, monkeypatch):
     from ouro.adapters.sqlite import history
 
-    provider = Script([call("ExitPlanMode"), StreamChunk("done")])
+    provider = Script([call("ExitPlanMode"), ProviderStreamEvent("done")])
     async with build_engine(tmp_path, providers={"default": lambda _: provider}) as engine:
         session = await engine.sessions.create_with_input(
             SessionMeta(workspace=str(tmp_path)),
@@ -112,7 +112,7 @@ async def test_plan_review_releases_owned_wait_and_goal_conflict_is_atomic(tmp_p
         await engine.plugins.command(sid, "plan", "off")
         ended = engine.sessions.query.get_run(sid, waiting.run_id)
         assert ended.termination_reason == "aborted"
-        assert ended.checkpoint["tool_count"] == 1
+        assert ended.checkpoint.tool_count == 1
         messages = engine.sessions.query.list_messages(sid).messages
         assert messages[-1].role == "tool_result"
         assert messages[-1].content[0]["status"] == "aborted"
@@ -122,7 +122,9 @@ async def test_plan_review_releases_owned_wait_and_goal_conflict_is_atomic(tmp_p
 
 @pytest.mark.asyncio
 async def test_dynamic_catalog_and_session_scoped_records(tmp_path):
-    provider = Script([call("RecordData", {"title": "first"}), StreamChunk("done")], reply("saved"))
+    provider = Script(
+        [call("RecordData", {"title": "first"}), ProviderStreamEvent("done")], reply("saved")
+    )
     async with build_engine(tmp_path, providers={"default": lambda _: provider}) as engine:
         await install(engine, "dynamic-records")
         await install(engine, "inprocess-command")
@@ -155,7 +157,7 @@ async def test_durable_child_resume_and_authority_after_restart(tmp_path):
                 "SpawnAgent",
                 {"agent_id": "general", "execution_mode": "sync", "task": "Find evidence"},
             ),
-            StreamChunk("done"),
+            ProviderStreamEvent("done"),
         ],
         reply("  Evidence found\nwith details.  "),
         reply("Parent final"),
@@ -282,7 +284,10 @@ async def test_mcp_stdio_capability(tmp_path):
             assert matches and all(snapshot.tool_runtime(name) for name in matches)
             [name] = matches
         provider.rounds.extend(
-            [[call(name, {"value": "engine request"}), StreamChunk("done")], reply("Received.")]
+            [
+                [call(name, {"value": "engine request"}), ProviderStreamEvent("done")],
+                reply("Received."),
+            ]
         )
         sid = (
             await engine.sessions.create_with_input(
@@ -312,7 +317,7 @@ async def test_native_business_failures_continue_through_the_same_submission(tmp
     if shell:
         commands.append(call(shell.tool_name, {"command": "exit 7"}, 2))
     commands.append(call("Read", {"path": "file"}, 3))
-    provider = Script([*commands, StreamChunk("done")], reply("done"))
+    provider = Script([*commands, ProviderStreamEvent("done")], reply("done"))
     async with build_engine(tmp_path, providers={"default": lambda _: provider}) as engine:
         sid = (
             await engine.sessions.create_with_input(
@@ -323,7 +328,7 @@ async def test_native_business_failures_continue_through_the_same_submission(tmp
         ).meta.session_id
         done = await engine.serve_one()
         assert done.status == "completed", done.error
-        assert done.checkpoint["tool_count"] == len(commands)
+        assert done.checkpoint.tool_count == len(commands)
         messages = engine.sessions.query.list_messages(sid).messages
         results = [m.content[0] for m in messages if m.role == "tool_result"]
         assert all(r["status"] == "completed" for r in results)
@@ -332,7 +337,7 @@ async def test_native_business_failures_continue_through_the_same_submission(tmp
 
 
 async def test_revised_plan_is_a_completed_observation_and_keeps_the_mode(tmp_path):
-    provider = Script([call("ExitPlanMode"), StreamChunk("done")], reply("revising"))
+    provider = Script([call("ExitPlanMode"), ProviderStreamEvent("done")], reply("revising"))
     async with build_engine(tmp_path, providers={"default": lambda _: provider}) as engine:
         sid = (
             await engine.sessions.create_with_input(
@@ -356,7 +361,7 @@ async def test_revised_plan_is_a_completed_observation_and_keeps_the_mode(tmp_pa
             wait_id=ask.wait_id,
         )
         assert done.status == "completed", done.error
-        assert done.checkpoint["tool_count"] == 1 and engine.sessions.get(sid).modes.modes
+        assert done.checkpoint.tool_count == 1 and engine.sessions.get(sid).modes.modes
         receipt = engine.sessions.query.list_messages(sid).messages[-2].content[0]
         assert receipt["status"] == "completed" and receipt["is_error"]
         assert receipt["result"]["structured"]["feedback"] == "add tests"

@@ -11,27 +11,24 @@ import tracemalloc
 from time import perf_counter
 
 from ouro.kernel.message import MessageRecord
-from ouro.kernel.provider_input import provider_message
+from ouro.kernel.provider_input import model_message
 from ouro.providers.anthropic_messages.codec import messages_to_anthropic_messages
 from ouro.providers.openai_chat_completions.codec import messages_to_chat_completions
 from ouro.providers.openai_responses.codec import responses_input
-from ouro.serialization.messages import ModelMessage
-from ouro.serialization.provider import ProviderContext
 
 
 def encode(context, codec):
     common = {
-        "system_prompt": context.system_prompt,
+        "system_prompt": "",
         "provider_id": "benchmark",
         "model_id": "benchmark",
-        "supports_image_input": True,
     }
     if codec == "chat":
-        value = messages_to_chat_completions(context.messages, **common)
+        value = messages_to_chat_completions(context, **common)
     elif codec == "responses":
-        value = responses_input(context.messages, scope=(), **common)
+        value = responses_input(context, scope=(), **common)
     else:
-        value = messages_to_anthropic_messages(context.messages, **common)
+        value = messages_to_anthropic_messages(context, **common)
     return json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
@@ -51,9 +48,7 @@ def experiment(count, media_bytes, repeat):
         messages.append(MessageRecord("user" if index % 2 == 0 else "assistant", content))
 
     def build():
-        return ProviderContext(
-            messages=[ModelMessage.model_validate(provider_message(m)) for m in messages]
-        )
+        return [model_message(m) for m in messages]
 
     for index in range(repeat):
         gc.collect()

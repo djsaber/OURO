@@ -2,7 +2,7 @@
 
 from typing import TYPE_CHECKING, Any
 
-from ouro.providers.factory import build_runtime_adapter
+from ouro.providers.factory import build_model_endpoint
 from ouro.providers.faux import FauxProvider
 
 if TYPE_CHECKING:
@@ -15,7 +15,7 @@ __all__ = [
     "FauxProvider",
     "OpenAIChatCompletionsProvider",
     "OpenAIResponsesProvider",
-    "build_runtime_adapter",
+    "build_model_endpoint",
 ]
 
 

@@ -4,11 +4,13 @@ A home keeps the facts needed to reconstruct a conversation and resume eligible 
 
 ## Storage and ownership
 
+`MessageRecord.content` holds the body. `MessageMeta.references` holds editor references. A standalone harness receipt uses `input_receipt_for` to identify its input. `RunCheckpoint` records typed decision state alongside the driver and program payloads.
+
 One engine home owns `ouro.db`. SQLite stores sessions, queued inputs and receipts, ordered messages, runs, tool facts, mode activations, delegations, task executions and measured usage. Each operation enters through the corresponding kernel storage port. Callers address records by their domain identities. SQLite foreign keys, uniqueness constraints and write transactions enforce ownership.
 
 Each session owns an ordinary file at `resources/<session_id>/<resource_id>/<filename>` for each upload. A reference records identity, filename, media type, creation time and visibility. Size and content come from the current file. Session ZIP export streams each selected file into its own entry and import validates the archive before publishing the selected trees.
 
-SQLite uses application ID 1330991695 and user version 11. Session transfer exports and imports manifest version 6. OURO rejects earlier formats without converting them.
+SQLite uses application ID 1330991695 and user version 12. Session transfer exports and imports manifest version 7. OURO rejects earlier formats without converting them.
 
 ## Write conflicts
 
@@ -48,7 +50,7 @@ The engine accumulates text, reasoning and tool fragments in its active stream b
 
 ## Tool facts
 
-The attempt key is the session, run, batch, call ID and attempt number. Repeated provider IDs in different decisions remain distinct. The engine creates rows only when it enters the group. The host owns `interaction_json._host`. Each new row carries the submission identity. The host adds original arguments on edit, a wait identity and recovery action on suspension, and a reason code and bounded diagnostic on failure. The call's binding records the effective target and trusted effect for recovery. Tool-supplied data cannot override these fields.
+The attempt key is the session, run, batch, call ID and attempt number. Repeated provider IDs in different decisions remain distinct. The engine creates rows only when it enters the group. `interaction_json` contains the public waiting payload. `authority_json` stores the binding, grant, approval and pending answer. `host_json` holds execution and recovery facts. Mode activations come from the submission or program checkpoint. Each new row carries the submission identity. The host adds original arguments on edit, a wait identity and recovery action on suspension, and a reason code and bounded diagnostic on failure. The call's binding records the effective target and trusted effect for recovery. Tool-supplied data cannot override these fields.
 
 The first dispatch durably records `tool_calls.started_at` before invoking the handler. Resuming the same attempt preserves that timestamp. A valid return commits `tool_calls.status=completed` and its `tool_outcomes` row together, including `is_error=true`. A host failure requires a diagnostic and has no business observation. A late observation can only attach to the dispatched attempt that produced it. It cannot change published feedback. New calls start at attempt one. Neither a failed status nor a business error authorizes another attempt.
 

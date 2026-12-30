@@ -75,8 +75,7 @@ def _tool_activities_from_messages(
 
 
 def _references(message: MessageRecord, key: str) -> list[dict[str, Any]]:
-    body = message.meta.get("input")
-    return cast(list[dict[str, Any]], body.get(key, [])) if isinstance(body, dict) else []
+    return cast(list[dict[str, Any]], message.meta.references.get(key, []))
 
 
 def attachments_for(message: MessageRecord) -> list[dict[str, Any]]:
@@ -84,16 +83,7 @@ def attachments_for(message: MessageRecord) -> list[dict[str, Any]]:
 
 
 def skills_for(message: MessageRecord) -> list[dict[str, Any]]:
-    from ouro.serialization.messages import SkillActivationContent
-
-    refs = _references(message, "skills")
-    if refs and all(ref.get("package") for ref in refs):
-        return refs
-    # Older clients only persisted the resolved identity on the activation block.
-    return [
-        SkillActivationContent(**block).reference().model_dump(mode="json")
-        for block in blocks(message, "skill_activation")
-    ] or refs
+    return _references(message, "skills")
 
 
 def _compaction_presentation(
@@ -122,7 +112,7 @@ def _compaction_presentation(
 def is_direct_user_input(message: MessageRecord) -> bool:
     """Allow /edit for manual input, scheduled prompts and standalone input receipts."""
     return is_user_input(message.role, message.input_id, message.meta) and (
-        message.role == "harness" or message.meta.get("session_input_source") in ("user", "task")
+        message.role == "harness" or message.meta.session_input_source in ("user", "task")
     )
 
 
@@ -131,11 +121,7 @@ def editable_input_content(
 ) -> InputContent:
     """Restore editor elements without turning display labels or harness notices into user text."""
 
-    body = message.meta.get("input")
-    text = message.text
-    if message.role == "harness":
-        authored = body.get("text") if isinstance(body, dict) else None
-        text = authored if isinstance(authored, str) else ""
+    text = "" if message.role == "harness" else message.text
     return InputContent(
         text=text,
         attachments=cast(Any, attachments),
@@ -145,26 +131,26 @@ def editable_input_content(
 
 
 def delegation_input_id(message: MessageRecord) -> str | None:
-    identity = message.meta.get("delegation_id")
+    identity = message.meta.delegation_id
     return (
         identity
-        if message.meta.get("session_input_source") == "delegation" and isinstance(identity, str)
+        if message.meta.session_input_source == "delegation" and isinstance(identity, str)
         else None
     )
 
 
 def _agent_message_source(message: MessageRecord) -> MessageSource | None:
-    if message.meta.get("semantic_tag") == "subagent-task" and delegation_input_id(message):
+    if message.meta.semantic_tag == "subagent-task" and delegation_input_id(message):
         return MessageSource("Main")
-    if message.meta.get("session_input_source") != "host":
+    if message.meta.session_input_source != "host":
         return None
-    host = message.meta.get("host_source_id")
+    host = message.meta.host_source_id
     if not isinstance(host, str) or not host.startswith("ouro.subagents/"):
         return None
-    if message.meta.get("semantic_tag") == "subagent-message":
+    if message.meta.semantic_tag == "subagent-message":
         return MessageSource("Main")
-    if message.meta.get("semantic_tag") == "subagent-result":
-        attributes = message.meta.get("semantic_attributes")
+    if message.meta.semantic_tag == "subagent-result":
+        attributes = message.meta.semantic_attributes
         if not isinstance(attributes, dict):
             return None
         name = attributes.get("nickname") or attributes.get("agent_name")
@@ -233,7 +219,7 @@ def project_transcript_entries(
 
     requests = {request.message_id: request for run in runs for request in run.requests}
     visible_messages = (
-        tuple(message for message in messages if "source_message_id" not in message.meta)
+        tuple(message for message in messages if not message.meta.source_message_id)
         if hide_inherited
         else messages
     )

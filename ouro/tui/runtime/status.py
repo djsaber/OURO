@@ -127,7 +127,7 @@ def project_run_presentation(
     models: Iterable[AvailableModel] = (),
 ) -> RunPresentation:
     available_models = tuple(models)
-    checkpoint = run.checkpoint_state
+    checkpoint = run.checkpoint
     requests = tuple(
         ModelRequestPresentation(
             message_id=message.message_id,
@@ -151,8 +151,7 @@ def project_run_presentation(
         )
         for message in messages
         if message.run_id == run.run_id
-        and (response := cast(dict[str, Any] | None, message.meta.get("model_response")))
-        is not None
+        and (response := cast(dict[str, Any] | None, message.meta.model_response)) is not None
         and response.get("model_id")
         and response.get("provider_id")
     )

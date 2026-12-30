@@ -5,8 +5,8 @@ import pytest
 from ouro.app.context.inspection import record_input
 from ouro.kernel.context import ModelRequestHeader, PreparedRequest
 from ouro.kernel.message import AtomicFrame, MessageRecord
-from ouro.kernel.provider_input import provider_message
-from ouro.serialization.messages import ModelMessage, SkillActivationContent, model_visible_message
+from ouro.kernel.provider_input import model_message, visible_messages
+from ouro.serialization.messages import SkillActivationContent
 
 
 def _activation(*, instructions: str = "Inspect the target carefully.") -> SkillActivationContent:
@@ -20,7 +20,7 @@ def _activation(*, instructions: str = "Inspect the target carefully.") -> Skill
 
 
 def visible(message):
-    return model_visible_message(ModelMessage.model_validate(provider_message(message)))
+    return visible_messages(model_message(message))[0]
 
 
 def estimate(message):

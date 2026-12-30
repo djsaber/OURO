@@ -6,7 +6,7 @@ import pytest
 
 from ouro.adapters.sqlite import SQLiteStore
 from ouro.kernel.delegation import DelegationRecord
-from ouro.kernel.run import RunRecord
+from ouro.kernel.run import RunCheckpoint, RunRecord
 from ouro.kernel.session import SessionMeta, SessionUiMeta
 from ouro.kernel.usage import UsageCorrection
 from tests.storage.test_usage_ledger import ALL, entry
@@ -89,7 +89,10 @@ def test_child_coverage_is_independent_of_parent_reports_and_invoice_edits(tmp_p
     with SQLiteStore(tmp_path) as store:
         sid = store.ledger.create_session(SessionMeta(), SessionUiMeta()).meta.session_id
         parent = store.ledger.start_run(
-            sid, RunRecord(sid, 0, checkpoint={"rounds": 1}), consumed_input_ids=(), messages=()
+            sid,
+            RunRecord(sid, 0, checkpoint=RunCheckpoint(**{"rounds": 1})),
+            consumed_input_ids=(),
+            messages=(),
         )
         link = store.delegations.create_delegation(
             DelegationRecord(
@@ -107,7 +110,7 @@ def test_child_coverage_is_independent_of_parent_reports_and_invoice_edits(tmp_p
         )
         child = store.ledger.start_run(
             "child",
-            RunRecord("child", 0, checkpoint={"rounds": 1}),
+            RunRecord("child", 0, checkpoint=RunCheckpoint(**{"rounds": 1})),
             consumed_input_ids=(),
             messages=(),
         )

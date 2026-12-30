@@ -1,18 +1,29 @@
 """Capture the prepared provider input and resolve its immutable history references on demand."""
 
-import base64
 import json
 from collections.abc import Iterator
 from dataclasses import asdict, replace
 from typing import Any, cast
 
+from ouro.kernel.content import MEDIA_CONTENT_COST
 from ouro.kernel.context import ContextBudget, PreparedRequest
-from ouro.kernel.message import AtomicFrame, MessageRecord
+from ouro.kernel.dialogue import project_provider_messages
+from ouro.kernel.message import AtomicFrame, MessageMeta, MessageRecord
 from ouro.kernel.ports.storage import ContextQueryPort, ResourceStorePort
-from ouro.kernel.provider_input import provider_message, provider_order, provider_tool
+from ouro.kernel.provider_input import (
+    ModelMessage,
+    content_part,
+    message_fields,
+    model_message,
+    provider_message,
+    provider_order,
+    provider_tool,
+    visible_messages,
+)
 from ouro.kernel.values import JsonObject
 
 from .history import HistoryPrefix, RunHistory
+from .media import resource_uri
 
 
 def _tokens(text: str) -> int:
@@ -40,7 +51,7 @@ def _estimate(message: dict[str, Any]) -> int:
             if block["type"] == "text"
             else _tokens(json.dumps(block, ensure_ascii=False))
             if block["type"] == "skill_activation"
-            else 2048
+            else MEDIA_CONTENT_COST
             for block in message["content"]
         )
         + max(
@@ -52,28 +63,53 @@ def _estimate(message: dict[str, Any]) -> int:
     )
 
 
-def _message_tokens(message: MessageRecord) -> int:
-    """Count ordinary text without constructing a provider payload."""
-    content = message.content
-    if isinstance(content, list):
-        if len(content) != 1 or content[0]["type"] != "text":
-            return _estimate(provider_message(message))
-        content = cast(str, content[0]["text"])
-    if message.continuation:
-        return _estimate(provider_message(message))
-    return _TEXT_OVERHEAD[message.role] + _tokens(content) + _tokens(message.reasoning_text or "")
+def projection_options(provider: object) -> JsonObject:
+    return {
+        "inline_system": getattr(
+            getattr(provider, "model", None), "supports_inline_system_messages", False
+        ),
+        "contextual_media": getattr(getattr(provider, "provider", None), "contextual_media", False),
+    }
 
 
-def _skeleton(message: dict[str, Any], source: MessageRecord | None) -> dict[str, Any]:
-    if source is None:
-        return {"literal": message}
+def _visible(message: ModelMessage, options: JsonObject) -> Iterator[dict[str, Any]]:
+    if message.role == "tool_result":
+        _, rows = project_provider_messages(
+            [message],
+            system_prompt="",
+            supports_inline_system_messages=bool(options.get("inline_system")),
+            contextual_media=bool(options.get("contextual_media")),
+        )
+        yield from map(message_fields, rows)
+    else:
+        yield from map(
+            message_fields,
+            visible_messages(
+                message, supports_inline_system_messages=bool(options.get("inline_system"))
+            ),
+        )
+
+
+def _message_tokens(message: MessageRecord, options: JsonObject) -> int:
+    if isinstance(message.content, str) and not (
+        message.continuation or message.role == "harness" or message.meta.semantic_tag
+    ):
+        return (
+            _TEXT_OVERHEAD[message.role]
+            + _tokens(message.content)
+            + _tokens(message.reasoning_text or "")
+        )
+    return sum(_estimate(item) for item in _visible(model_message(message), options))
+
+
+def _skeleton(message: dict[str, Any], source: MessageRecord) -> dict[str, Any]:
     original = provider_message(source)
     blocks: list[int | dict[str, Any]] = []
     for index, (value, before) in enumerate(
         zip(message["content"], original["content"], strict=True)
     ):
-        resource_id = before.get("resource_id") or before.get("ref")
-        if value == before and not source.meta.get("upload_blocks"):
+        resource_id = before.get("resource_id")
+        if value == before and not source.meta.upload_blocks:
             blocks.append(index)
         elif resource_id and value.get("type") in {"image", "audio", "video"}:
             blocks.append(
@@ -102,6 +138,7 @@ def record_input(
     *,
     run_history: RunHistory | None = None,
 ) -> tuple[PreparedRequest, int, tuple[int, ...]]:
+    options = request.header.context
     tools = [provider_tool(t) for t in request.tools]
     fixed = _tokens(request.system_prompt) + sum(
         _tokens(json.dumps(t, ensure_ascii=False, separators=(",", ":"))) for t in tools
@@ -133,7 +170,7 @@ def record_input(
             source = sources.get(message.message_id)
             count += 1
             # Only unchanged, persisted messages can be recovered directly from the ledger.
-            if source is message and not message.meta.get("upload_blocks"):
+            if source is message and not message.meta.upload_blocks:
                 if last_seq and message.seq == last_seq + 1:
                     skeletons[-1]["through_message_id"] = message.message_id
                 else:
@@ -141,12 +178,25 @@ def record_input(
                         {"message_id": message.message_id, "through_message_id": message.message_id}
                     )
                 last_seq = message.seq
-                total += _message_tokens(message)
+                total += _message_tokens(message, options)
             else:
                 last_seq = 0
-                value = provider_message(message)
-                total += _estimate(value)
-                skeletons.append(_skeleton(value, source))
+                model = model_message(message)
+                total += sum(_estimate(v) for v in _visible(model, options))
+                if source is None:
+                    skeletons.append(
+                        {
+                            "literal": {
+                                "role": message.role,
+                                "content": message.content,
+                                "meta": asdict(message.meta),
+                                "reasoning_text": message.reasoning_text,
+                                "continuation": message.continuation,
+                            }
+                        }
+                    )
+                else:
+                    skeletons.append(_skeleton(message_fields(model), source))
         frame_sizes.append(total - start)
     data = request.header.context | {
         "manifest": {"system_prompt": request.system_prompt, "tools": tools, "messages": skeletons},
@@ -168,37 +218,41 @@ def _materialize(
     sources: Iterator[MessageRecord],
     resources: ResourceStorePort,
     session_id: str,
-) -> Iterator[dict[str, Any]]:
+) -> Iterator[ModelMessage]:
     if "literal" in skeleton:
-        yield skeleton["literal"]
+        literal = skeleton["literal"]
+        yield model_message(MessageRecord(**(literal | {"meta": MessageMeta(**literal["meta"])})))
         return
     source = next(sources, None)
     if source is None or source.message_id != skeleton["message_id"]:
         raise ValueError("Missing request message")
     if "through_message_id" in skeleton:
         while source is not None:
-            yield provider_message(source)
+            yield model_message(source)
             if source.message_id == skeleton["through_message_id"]:
                 return
             source = next(sources, None)
         raise ValueError("Incomplete request history")
-    original = provider_message(source)
+    original = model_message(source)
     content = []
     for block in skeleton["content"]:
         if isinstance(block, int):
-            content.append(original["content"][block])
+            content.append(original.content[block])
         elif resource := block.get("resource_id"):
-            with resources.open(session_id, resource) as stream:
-                data = base64.b64encode(stream.read()).decode("ascii")
-            mime = block["media_type"]
-            prefix = block.get("uri_prefix") or f"data:{mime};base64"
-            content.append({"type": block["type"], "media_type": mime, "uri": f"{prefix},{data}"})
+            uri = resource_uri(
+                resources, session_id, resource, block["media_type"], block.get("uri_prefix")
+            )
+            content.append(
+                content_part({"type": block["type"], "media_type": block["media_type"], "uri": uri})
+            )
         else:
-            content.append(block)
-    yield (
-        original
-        | {k: skeleton[k] for k in ("role", "semantic_tag", "semantic_attributes")}
-        | {"content": content}
+            content.append(content_part(block))
+    yield replace(
+        original,
+        content=content,
+        role=skeleton["role"],
+        semantic_tag=skeleton["semantic_tag"],
+        semantic_attributes=skeleton["semantic_attributes"],
     )
 
 
@@ -240,11 +294,18 @@ def inspect_request(
     if content:
         manifest = cast(dict[str, Any], header.context["manifest"])
         sources = iter(latest.messages)
-        output["provider_context"] = manifest | {
-            "messages": [
-                message
+        prompt, dialogue = project_provider_messages(
+            (
+                m
                 for item in manifest["messages"]
-                for message in _materialize(item, sources, resources, session_id)
-            ]
+                for m in _materialize(item, sources, resources, session_id)
+            ),
+            system_prompt=manifest["system_prompt"],
+            supports_inline_system_messages=bool(header.context.get("inline_system")),
+            contextual_media=bool(header.context.get("contextual_media")),
+        )
+        output["provider_context"] = manifest | {
+            "system_prompt": prompt,
+            "messages": [message_fields(m) for m in dialogue],
         }
     return output

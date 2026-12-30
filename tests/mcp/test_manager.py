@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 from ouro.adapters.sqlite import SQLiteStore
+from ouro.kernel.ports.provider import ModelEndpoint, ModelMetadata, ProviderStreamEvent
 from ouro.kernel.session import QueuedInput, SessionMeta, SessionUiMeta
 from ouro.kernel.tool import ToolCallRecord
 from ouro.mcp import (
@@ -27,8 +28,6 @@ from ouro.mcp import (
     MCPToolCallError,
 )
 from ouro.providers import FauxProvider
-from ouro.providers.engine import EngineProvider
-from ouro.serialization.provider import ModelMetadata, ProviderStreamEvent, RuntimeAdapter
 from ouro.tools import ToolInvocation, ToolRegistry, ToolResult
 from ouro.tools.base import ToolExecutionContext
 from ouro.tools.engine import EngineTools, invoke_native
@@ -512,7 +511,7 @@ async def test_remote_request_error_keeps_connection_and_never_replays(tmp_path,
         model = ModelMetadata(model_id="test", provider_id="test")
         with SQLiteStore(tmp_path) as store:
             runtime = EngineTools(registry, lambda session, definition: "allow")
-            host = Host(EngineProvider(RuntimeAdapter(provider, model)))
+            host = Host(ModelEndpoint(provider, model))
             host.tools = runtime.definitions()
             harness = Harness(store, host, runtime)
             sid = harness.create()

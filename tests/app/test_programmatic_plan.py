@@ -47,7 +47,7 @@ async def test_real_plan_confirmation(tmp_path, route, action):
                 attempt, (), None, answers={call.tool_call_id: event}, source="recovery"
             )
             assert not result.suspended
-            assert attempt.run.checkpoint["tool_count"] == 1
+            assert attempt.run.checkpoint.tool_count == 1
             assert bool(query.get_session(sid).modes.modes) == (action != "accept")
             [message] = [m for m in query.list_messages(sid).messages if m.role == "tool_result"]
             [block] = message.content

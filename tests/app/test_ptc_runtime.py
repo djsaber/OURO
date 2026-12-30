@@ -13,7 +13,7 @@ import pytest
 
 from ouro.adapters.monty import MontyRuntime
 from ouro.bootstrap import build_configuration, build_engine
-from ouro.kernel.ports.provider import StreamChunk
+from ouro.kernel.ports.provider import ProviderStreamEvent
 from ouro.kernel.ports.tools import ProgramCompleted, ToolRequest
 from ouro.kernel.program import ProgramError
 from ouro.kernel.session import QueuedInput, SessionMeta, SessionUiMeta
@@ -28,7 +28,7 @@ SUBMITTED = datetime(2026, 12, 1, tzinfo=UTC)
 
 
 def request(code):
-    return [call("RunCode", {"code": code}), StreamChunk("done")]
+    return [call("RunCode", {"code": code}), ProviderStreamEvent("done")]
 
 
 def enable(path, **overrides):
@@ -89,7 +89,7 @@ async def test_rejected_native_read_can_be_corrected_with_run_code(tmp_path):
     enable(tmp_path)
     (tmp_path / "note.txt").write_text("sample text")
     script = Script(
-        [call("Read", {"path": "note.txt"}), StreamChunk("done")],
+        [call("Read", {"path": "note.txt"}), ProviderStreamEvent("done")],
         request('arguments = {"path": "note.txt"}\nreturn call("Read", arguments)["content"]'),
         reply(),
     )
@@ -106,7 +106,7 @@ async def test_rejected_native_read_can_be_corrected_with_run_code(tmp_path):
         assert "note.txt" not in hint
         assert corrected["name"] == "RunCode" and not corrected["is_error"]
         assert "sample text" in corrected["result"]["content"]
-        assert run.checkpoint["tool_count"] == 1
+        assert run.checkpoint.tool_count == 1
 
 
 async def test_glob_and_read_run_through_monty_runtime(tmp_path):
@@ -154,7 +154,7 @@ return {
             "incomplete": [],
             "failed": [],
         }
-        assert end.checkpoint["tool_count"] == 2
+        assert end.checkpoint.tool_count == 2
         assert len(script.requests) == 2
         for msg in script.requests:
             names = [t.name for t in msg.tools]
@@ -267,7 +267,7 @@ async def test_run_deadline_pauses_computation_even_without_a_tool_request(tmp_p
         async with asyncio.timeout(5):
             run = await engine.runs.serve_one()
         assert run.termination_reason == "paused" and run.error == "elapsed_time"
-        assert run.checkpoint["program"]["settled_step"] == 0
+        assert run.checkpoint.program["settled_step"] == 0
         assert not receipts(engine, sid)
 
 
@@ -355,7 +355,7 @@ row["content"]
         sid = await session(engine, "read", workspace=str(tmp_path), approval_mode="full_auto")
         end = await engine.runs.serve_one()
         [parent] = receipts(engine, sid)
-        assert end.checkpoint["tool_count"] == 33
+        assert end.checkpoint.tool_count == 33
         assert not parent["is_error"], parent
         assert json.loads(parent["result"]["content"]) == "1\t" + "x" * 80000
 
@@ -451,7 +451,7 @@ async def test_fresh_hosts_resume_edited_write_then_question_after_disabling(tmp
             answers={question.tool_call_id: {"kind": "answer", "value": value}},
         )
         assert done.status == "completed", done.error
-        assert done.checkpoint["tool_count"] == 5
+        assert done.checkpoint.tool_count == 5
         [parent] = receipts(engine, ids[0])
         assert json.loads(parent["result"]["content"]) == [
             [False, True, False],
@@ -476,7 +476,7 @@ async def test_exit_plan_mode_native_and_real_monty(tmp_path, ptc, violate, larg
             code += 'call("Write", {"path":"forbidden","content":"bad"})\n'
         first = request(code + 'return {"value":row["structured"]["selected_option"]}')
     else:
-        first = [call("ExitPlanMode", args), StreamChunk("done")]
+        first = [call("ExitPlanMode", args), ProviderStreamEvent("done")]
     script = Script(first, reply())
     async with build_engine(tmp_path, providers={"default": lambda _: script}) as engine:
         sid = engine.sessions.create(
@@ -497,7 +497,7 @@ async def test_exit_plan_mode_native_and_real_monty(tmp_path, ptc, violate, larg
         )
         assert done.status == "completed", done.error
         assert not engine.sessions.get(sid).modes.modes
-        assert done.checkpoint["tool_count"] == 1
+        assert done.checkpoint.tool_count == 1
         [result] = receipts(engine, sid)
         assert result["is_error"] == violate
         assert "decision_summary" not in result["result"]
@@ -639,7 +639,7 @@ async def test_failed_worker_start_is_not_model_feedback(tmp_path, monkeypatch):
         assert run.termination_reason == "failed"
         assert "Cannot verify worker ownership" in run.error
         assert len(script.requests) == 1 and not receipts(engine, sid)
-        assert run.checkpoint.get("error_code") != "tool_execution_failed"
+        assert run.checkpoint.error_code != "tool_execution_failed"
 
 
 @pytest.mark.parametrize("tail", ["return {1, 2}", "return 1/0"])
@@ -652,7 +652,7 @@ async def test_goal_decision_survives_non_json_and_runtime_error(tmp_path, tail)
         done = await engine.runs.serve_one()
         assert done.status == "completed", done.error
         [parent] = receipts(engine, sid)
-        assert parent["is_error"] and done.checkpoint["tool_count"] == 1
+        assert parent["is_error"] and done.checkpoint.tool_count == 1
         content = parent["result"]["content"]
         assert "Goal created and active" in content and "committed" in content
         assert "PRIVATE OBJECTIVE" not in content and len(content) <= 1024

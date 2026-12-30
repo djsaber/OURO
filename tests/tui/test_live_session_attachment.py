@@ -5,9 +5,9 @@ from datetime import datetime
 from textual.geometry import Offset
 from textual.selection import Selection
 
+from ouro.kernel.ports.provider import ProviderStreamEvent
 from ouro.kernel.session import SessionMeta, SessionUiMeta
 from ouro.providers import FauxProvider
-from ouro.serialization.provider import ProviderStreamEvent
 from ouro.tui.app import OuroTuiApp
 from ouro.tui.terminal.theme import theme_for
 from ouro.tui.ui.menu import ChoiceScreen

@@ -14,7 +14,7 @@ from ouro.kernel.driver import (
     ModelOutputRejected,
 )
 from ouro.kernel.errors import ConflictError
-from ouro.kernel.message import MessageRecord, context_frames
+from ouro.kernel.message import MessageMeta, MessageRecord, context_frames
 from ouro.kernel.run import TOOL_EXECUTION_FAILED, RunBudget, RunCheckpoint, RunRecord
 from ouro.kernel.schedule import TaskSchedule, next_occurrence
 from ouro.kernel.session import ActiveMode, ModeMutation, SessionMeta, SessionModeState
@@ -109,7 +109,7 @@ def test_resumed_tool_keeps_the_original_start_and_reported_end():
     assert result.result["ended_at"] == end
 
 
-def test_legacy_unavailable_binding_stays_local_to_the_rejected_call():
+def test_unavailable_binding_stays_local_to_the_rejected_call():
     binding = ToolDefinition("Read", "read").binding
     facts = {
         "producer": "driver",
@@ -118,18 +118,18 @@ def test_legacy_unavailable_binding_stays_local_to_the_rejected_call():
         "submission": {
             "id": "s",
             "turn_id": "t",
-            "bindings": {"Missing": None, "Read": binding},
+            "admissions": {"Missing": None, "Read": binding},
             "items": [
                 {"batch": "a", "id": "1", "name": "Missing", "arguments": {}},
                 {"batch": "b", "id": "2", "name": "Read", "arguments": {}},
             ],
         },
     }
-    plan = Submission.restore(facts, None)
+    plan = Submission.restore(RunCheckpoint(**facts), None)
     rejected, admitted = plan.calls
     assert diagnostic(rejected).result["content"] == "unknown tool: Missing"
-    assert admitted.status == "ready" and admitted.binding == binding
-    assert Submission.restore(plan.checkpoint() | {"phase": "tools"}, None) == plan
+    assert admitted.status == "ready" and admitted.authority.binding == binding
+    assert Submission.restore(RunCheckpoint(**plan.checkpoint(), phase="tools"), None) == plan
 
 
 @pytest.mark.parametrize("exclusive", [False, True])
@@ -148,7 +148,7 @@ def test_admission_round_trip_keeps_batch_and_name_decisions_separate(exclusive)
         "Native": tool.binding,
         "Missing": None,
     }
-    restored = Submission.restore(facts, None)
+    restored = Submission.restore(RunCheckpoint(**facts), None)
     assert restored == plan
     if exclusive:
         assert all(c.host["error_code"] == "exclusive_conflict" for c in restored.calls)
@@ -163,7 +163,7 @@ def test_skipped_group_reports_interruption_before_any_admission_error():
         {"Write": ToolDefinition("Write", "write")},
         1,
     )
-    facts = plan.advance(plan.checkpoint(), 1, skipped="Previous outcome unknown.")
+    facts = plan.advance(RunCheckpoint(**plan.checkpoint()), 1, skipped="Previous outcome unknown.")
     [skipped] = plan.skipped_calls(facts)
     result = diagnostic(skipped).result
     assert result["structured"]["error_code"] == "aborted"
@@ -184,7 +184,7 @@ def test_context_budget_keeps_unresolved_tool_frame_and_user_batch_together():
         next_user,
     )
     result = replace(wrong, turn_id="t")
-    partner = replace(next_user, meta={"session_input_batch_id": "batch"})
+    partner = replace(next_user, meta=MessageMeta(session_input_batch_id="batch"))
     bundled = replace(user, meta=partner.meta)
     assert [f.messages for f in context_frames((user, call, result, partner, bundled))] == [
         (user, call, result),
@@ -284,15 +284,13 @@ def test_run_checkpoint_transitions_and_lossless_round_trip():
         "producer": "model",
         "driver": "turn",
         "next_index": 0,
-        "submission": {"id": "msg_1", "turn_id": "req_1", "bindings": {}},
+        "submission": {"id": "msg_1", "turn_id": "req_1", "admissions": {}},
         "settling_batch_id": "batch_1",
         "error_code": TOOL_EXECUTION_FAILED,
         "tool_count": 3,
-        "custom_fact": "kept",
         "media_elided_through_seq": None,
     }
-    checkpoint = RunCheckpoint(raw)
-    assert checkpoint.to_dict() == raw
+    checkpoint = RunCheckpoint(**raw)
     assert checkpoint.has_active_tools and checkpoint.rounds == 2
 
     started = checkpoint.begin_request(
@@ -304,14 +302,16 @@ def test_run_checkpoint_transitions_and_lossless_round_trip():
     )
     assert started.phase == "request"
     assert started.rounds == 3
-    saved = started.to_dict()
-    assert saved["tool_count"] == 3
+    assert started.tool_count == 3
     assert (
-        not {"submission", "settling_batch_id", "producer", "driver", "error_code"} & saved.keys()
+        started.submission
+        is started.settling_batch_id
+        is started.driver
+        is started.error_code
+        is None
     )
-    assert saved["custom_fact"] == "kept"
-    assert started.begin_tools(None).to_dict()["driver"] is None
-    assert checkpoint.to_dict() == raw
+    assert started.begin_tools(None).driver is None
+    assert checkpoint == RunCheckpoint(**raw)
 
     resumed = started.with_error_code("rate_limit").resume_interrupted("default")
     assert resumed.phase == "ready"

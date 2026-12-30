@@ -4,11 +4,11 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 
 from ouro.app.extensions import HookRunner, SessionMode
-from ouro.kernel.message import MessageRecord
+from ouro.kernel.message import MessageMeta, MessageRecord
+from ouro.kernel.run import RunCheckpoint
 from ouro.kernel.session import ModeMutation, SessionSnapshot
 from ouro.kernel.submission import settlement_notes, tool_receipt
 from ouro.kernel.tool import ToolBatchView, ToolCallRecord, ToolOutcomeRecord
-from ouro.kernel.values import JsonObject
 
 from .attempt import RunAttempt
 
@@ -30,7 +30,7 @@ class Settlement:
 
 @dataclass(frozen=True, slots=True)
 class Publication:
-    checkpoint: JsonObject
+    checkpoint: RunCheckpoint
     messages: tuple[MessageRecord, ...]
     changes: tuple[ModeMutation, ...]
     results: tuple[ToolOutcomeRecord, ...]
@@ -98,7 +98,7 @@ def publish_receipts(
     settlement: Settlement,
     turn_id: str,
     driver_id: str | None,
-    checkpoint: JsonObject,
+    checkpoint: RunCheckpoint,
     suffix: ToolBatchView,
 ) -> Publication:
     messages = []
@@ -112,7 +112,7 @@ def publish_receipts(
     ):
         message = tool_receipt(call, result, turn_id, driver_id=driver_id)
         if stamp:
-            message = replace(message, meta={"mode_context": stamp})
+            message = replace(message, meta=MessageMeta(mode_context=stamp))
         changes.extend(replace(m, after_message_id=message.message_id) for m in mutations)
         messages.append(message)
     skipped = suffix.results()

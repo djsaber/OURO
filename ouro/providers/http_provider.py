@@ -6,11 +6,13 @@ from abc import ABC, abstractmethod
 from collections.abc import AsyncGenerator, Mapping
 from contextlib import aclosing
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from ouro.auth.request_auth import RequestAuthenticator, StaticRequestAuthenticator
 from ouro.config.provider_headers import ProviderHeaderValue
+from ouro.kernel.ports.provider import ModelMetadata, ProviderCheckResult, ProviderStreamEvent
+from ouro.kernel.provider_input import ModelMessage
 from ouro.kernel.request_context import ProviderRequestContext, ProviderRetryPolicy
 from ouro.providers.authentication import ProviderRequestPolicy
 from ouro.providers.connection_check import check_connection_events
@@ -19,8 +21,6 @@ from ouro.providers.http_transport import HttpxProviderHTTPTransport, ProviderHT
 from ouro.providers.reasoning import ReasoningPayloadEncoder
 from ouro.providers.request_context import model_request_context
 from ouro.providers.retrying import stream_with_retries
-from ouro.serialization.messages import ModelMessage
-from ouro.serialization.provider import ModelMetadata, ProviderCheckResult, ProviderStreamEvent
 
 
 @dataclass(frozen=True, slots=True)
@@ -121,6 +121,10 @@ class HTTPModelProvider(ABC):
         )
         async with aclosing(attempts):
             async for event in attempts:
+                if event.usage:
+                    event = replace(
+                        event, usage=replace(event.usage, billing_mode=model.billing_mode)
+                    )
                 yield event
 
     def _connection_check_request(self, model: ModelMetadata) -> tuple[ModelMetadata, str]:

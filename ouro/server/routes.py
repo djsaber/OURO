@@ -4,7 +4,7 @@ import asyncio
 import mimetypes
 import re
 from contextlib import closing
-from dataclasses import asdict, replace
+from dataclasses import replace
 from datetime import datetime, time
 from pathlib import Path
 from typing import Any, cast
@@ -44,7 +44,7 @@ def visible_resources(
 
 
 def _visible_call(call: ToolCallRecord) -> dict[str, Any]:
-    return asdict(replace(call, interaction=call.public_interaction)) | {"wait_id": call.wait_id}
+    return call.public()
 
 
 def submission(

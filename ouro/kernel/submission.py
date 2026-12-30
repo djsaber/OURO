@@ -4,6 +4,10 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from typing import cast
 
+from ouro.kernel.message import MessageMeta
+from ouro.kernel.run import RunCheckpoint
+from ouro.kernel.tool import ToolAuthority
+
 from .errors import ConflictError
 from .exchange import read_observation
 from .message import ExchangeKey, MessageRecord
@@ -17,22 +21,11 @@ type _Admission = JsonObject | str | None
 def model_calls(message: MessageRecord) -> tuple[ToolCallRecord, ...]:
     return tuple(
         ToolCallRecord(
-            str(
-                message.turn_id
-                if "admission" in block
-                else block.get("batch_id") or message.turn_id or ""
-            ),
+            str(block.get("batch_id") or message.turn_id or ""),
             str(block["tool_call_id"]),
             index if isinstance(index := block.get("index"), int) else i,
             str(block["name"]),
             args,
-            interaction={
-                k: v
-                for k, v in admission.items()
-                if k in {"mode_activations", "binding", "unavailable"}
-            }
-            if isinstance(admission := block.get("admission"), dict)
-            else None,
         )
         for i, block in enumerate(message.content if isinstance(message.content, list) else ())
         if block.get("type") == "tool_call" and isinstance(args := block.get("arguments"), dict)
@@ -113,11 +106,9 @@ class Submission:
         for call in self.calls:
             decision = self.admissions[call.tool_name]
             if isinstance(decision, dict):
-                call = replace(call, interaction={"binding": decision})
-            else:
-                call = replace(call, interaction=None)
-                if not self.exclusive_conflict:
-                    call = call.unavailable(decision)
+                call = replace(call, authority=ToolAuthority(binding=decision))
+            elif not self.exclusive_conflict:
+                call = call.unavailable(decision)
             if self.exclusive_conflict:
                 call = call.failure(
                     "exclusive_conflict", "exclusive tool requires a single-call batch"
@@ -147,8 +138,10 @@ class Submission:
         return {"producer": self.producer, "next_index": 0, "submission": data}
 
     @classmethod
-    def restore(cls, checkpoint: JsonObject, message: MessageRecord | None) -> Submission:
-        data = cast(JsonObject, checkpoint["submission"])
+    def restore(cls, checkpoint: RunCheckpoint, message: MessageRecord | None) -> Submission:
+        data = checkpoint.submission
+        if not data:
+            raise ConflictError("missing submission")
         if message:
             if message.message_id != data["id"] or message.turn_id != data["turn_id"]:
                 raise ConflictError("tool submission belongs to another response")
@@ -170,54 +163,50 @@ class Submission:
         return plan._bind()
 
     @classmethod
-    def from_calls(cls, checkpoint: JsonObject, calls: tuple[ToolCallRecord, ...]) -> Submission:
+    def from_calls(cls, checkpoint: RunCheckpoint, calls: tuple[ToolCallRecord, ...]) -> Submission:
         """Pair the checkpoint with calls already admitted in this turn."""
-        data = cast(JsonObject, checkpoint["submission"])
-        # Older submissions recorded only bindings, with null for every unavailable name.
-        admissions = data["admissions"] if "admissions" in data else data["bindings"]
+        data = checkpoint.submission
+        if not data:
+            raise ConflictError("missing submission")
+        admissions = data["admissions"]
         return cls(
             str(data["id"]),
             str(data["turn_id"]),
-            str(checkpoint["producer"]),
+            str(checkpoint.producer),
             calls,
             cast(dict[str, _Admission], admissions),
             data.get("exclusive_conflict") is True,
         )
 
-    def _check_position(self, facts: JsonObject) -> None:
-        cursor, phase = facts["next_index"], facts["phase"]
+    def _check_position(self, facts: RunCheckpoint) -> None:
+        cursor, phase = facts.next_index, facts.phase
         if (
             type(cursor) is not int
             or not 0 <= cursor <= len(self.calls)
             or phase not in ("model_tools", "tools", "after_tools")
             or phase == "model_tools"
             and (cursor or self.producer != "model")
-            or (phase == "after_tools") != (cursor == len(self.calls) or "skipped" in facts)
+            or (phase == "after_tools") != (cursor == len(self.calls) or facts.skipped is not None)
         ):
             raise ConflictError("invalid tool progress")
         if cursor < len(self.calls):
             self.group(cursor)
 
     def advance(
-        self, checkpoint: JsonObject, end: int, *, skipped: str | None = None
-    ) -> JsonObject:
-        """Advance after one group, including the single parent of a program."""
-        facts = checkpoint.copy()
-        facts["next_index"] = end
-        if skipped is not None:
-            facts["skipped"] = skipped
+        self, checkpoint: RunCheckpoint, end: int, *, skipped: str | None = None
+    ) -> RunCheckpoint:
+        updated = replace(checkpoint, next_index=end, skipped=skipped)
         if end == len(self.calls) or skipped is not None:
-            facts["phase"] = "after_tools"
-            facts.pop("program", None)
-        return facts
+            updated = replace(updated, phase="after_tools", program=None)
+        return updated
 
-    def skipped_calls(self, facts: JsonObject) -> tuple[ToolCallRecord, ...]:
-        if "skipped" not in facts:
+    def skipped_calls(self, facts: RunCheckpoint) -> tuple[ToolCallRecord, ...]:
+        if facts.skipped is None:
             return ()
-        end = cast(int, facts["next_index"])
+        end = facts.next_index
         return tuple(
             replace(
-                c.with_host(error_code="aborted", diagnostic=str(facts["skipped"])),
+                c.with_host(error_code="aborted", diagnostic=str(facts.skipped)),
                 status="aborted",
             )
             for c in self.calls[end:]
@@ -266,9 +255,9 @@ def tool_receipt(
         ],
         turn_id=turn_id,
         resource_ids=outcome.resource_ids,
-        meta={"session_observations": [observation]}
+        meta=MessageMeta(session_observations=[observation])
         if (observation := read_observation(call, outcome))
-        else {},
+        else MessageMeta(),
     )
 
 

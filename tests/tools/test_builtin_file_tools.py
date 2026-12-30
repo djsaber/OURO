@@ -3,6 +3,7 @@ from typing import Any
 import pytest
 
 from ouro.kernel.errors import ToolNotDispatched
+from ouro.kernel.ports.provider import ToolCallDelta
 from ouro.tools import ToolExecutionContext, ToolInvocation, ToolRegistry, ToolResult, builtin_tools
 from ouro.tools.builtin.search import registration
 from ouro.tools.engine import invoke_native
@@ -265,7 +266,7 @@ async def test_write_rejects_unknown_mode_before_requesting_approval(tmp_path) -
     import json
 
     from ouro.bootstrap import build_engine
-    from ouro.kernel.ports.provider import StreamChunk
+    from ouro.kernel.ports.provider import ProviderStreamEvent
     from ouro.kernel.session import QueuedInput, SessionMeta, SessionUiMeta
     from tests.app.support import Script, reply
 
@@ -281,18 +282,18 @@ async def test_write_rejects_unknown_mode_before_requesting_approval(tmp_path) -
         )
     provider = Script(
         [
-            StreamChunk(
+            ProviderStreamEvent(
                 "tool_call_delta",
-                detail={
-                    "index": 0,
-                    "name_delta": "Write",
-                    "id_delta": "write",
-                    "arguments_delta": json.dumps(
+                tool_call_delta=ToolCallDelta(
+                    index=0,
+                    name_delta="Write",
+                    id_delta="write",
+                    arguments_delta=json.dumps(
                         {"path": str(target), "mode": "merge", "content": "text"}
                     ),
-                },
+                ),
             ),
-            StreamChunk("done"),
+            ProviderStreamEvent("done"),
         ],
         reply(),
     )

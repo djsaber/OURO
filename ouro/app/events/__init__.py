@@ -8,14 +8,16 @@ from copy import deepcopy
 from datetime import datetime
 from io import StringIO
 
+from ouro.kernel.ports.provider import ToolCallDelta
+from ouro.kernel.run import RunCheckpoint
 from ouro.kernel.tool import ToolBatchView
 from ouro.kernel.values import DomainEvent, Json, JsonObject
 
 
-def tool_activity(batch: ToolBatchView | None, checkpoint: JsonObject | None) -> list[Json]:
+def tool_activity(batch: ToolBatchView | None, checkpoint: RunCheckpoint | None) -> list[Json]:
     if batch is None:
         return []
-    submission = (checkpoint or {}).get("submission")
+    submission = checkpoint.submission if checkpoint else None
     turn_id = submission.get("turn_id") if isinstance(submission, dict) else None
     return [
         {
@@ -28,7 +30,7 @@ def tool_activity(batch: ToolBatchView | None, checkpoint: JsonObject | None) ->
             "status": call.status,
             "started_at": call.started_at.isoformat() if call.started_at else None,
             "arguments": call.arguments,
-            "interaction": call.public_interaction,
+            "interaction": call.interaction,
             "wait_id": call.wait_id,
             **{k: call.host[k] for k in ("parent_call_id", "step") if k in call.host},
         }
@@ -69,16 +71,11 @@ class ActiveStreamBuffer:
     def has_tool_calls(self) -> bool:
         return bool(self._tool_parts)
 
-    def append_tool(self, index: int, detail: JsonObject) -> None:
-        identity, name, arguments = self._tool_parts[index]
-        for key, part in (
-            ("id_delta", identity),
-            ("name_delta", name),
-            ("arguments_delta", arguments),
-        ):
-            value = detail.get(key)
-            if isinstance(value, str):
-                part.write(value)
+    def append_tool(self, delta: ToolCallDelta) -> None:
+        identity, name, arguments = self._tool_parts[delta.index]
+        identity.write(delta.id_delta)
+        name.write(delta.name_delta)
+        arguments.write(delta.arguments_delta or "")
 
     def tool_calls(self) -> Iterator[tuple[int, str, str, str]]:
         for index, (identity, name, arguments) in sorted(self._tool_parts.items()):

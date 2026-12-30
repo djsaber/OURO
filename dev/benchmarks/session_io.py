@@ -20,8 +20,10 @@ from unittest.mock import patch
 from ouro.bootstrap import build_engine
 from ouro.kernel.context import CompactionRecord, RequestSettlement
 from ouro.kernel.message import MessageRecord
-from ouro.kernel.ports.provider import StreamChunk
-from ouro.kernel.run import RunRecord
+from ouro.kernel.ports.provider import (
+    ProviderStreamEvent,
+)
+from ouro.kernel.run import RunCheckpoint, RunRecord
 from ouro.kernel.session import QueuedInput, SessionMeta, SessionUiMeta
 from ouro.kernel.values import new_id
 from ouro.server.client import EngineClient
@@ -34,8 +36,8 @@ class Offline:
     input_modalities = frozenset({"image"})
 
     async def stream(self, request):
-        yield StreamChunk("text_delta", "OK")
-        yield StreamChunk("done")
+        yield ProviderStreamEvent("text_delta", text="OK")
+        yield ProviderStreamEvent("done")
 
 
 async def measure(home: Path, count: int, samples: int, *, media: bool = False) -> dict:
@@ -93,7 +95,7 @@ async def measure(home: Path, count: int, samples: int, *, media: bool = False) 
                 request = (await pipeline.prepare_turn(attempt)).request
                 record("prepare_active", start)
                 rid = request.header.request_id
-                checkpoint = replace(run, checkpoint={"phase": "request", "request_id": rid})
+                checkpoint = replace(run, checkpoint=RunCheckpoint(phase="request", request_id=rid))
                 start = perf_counter_ns()
                 ledger.commit_turn_step(sid, checkpoint, messages=(), request_header=request.header)
                 record("write_request", start)

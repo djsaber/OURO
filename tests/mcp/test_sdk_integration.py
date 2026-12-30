@@ -159,7 +159,7 @@ async def test_model_batch_preserves_builtin_plugin_and_stdio_result_ownership(t
     from contextlib import closing
 
     from ouro.bootstrap import build_engine
-    from ouro.kernel.ports.provider import StreamChunk
+    from ouro.kernel.ports.provider import ProviderStreamEvent
     from ouro.kernel.session import QueuedInput, SessionMeta, SessionUiMeta
     from tests.app.support import Script
     from tests.app.test_engine import call, reply
@@ -189,7 +189,7 @@ async def test_model_batch_preserves_builtin_plugin_and_stdio_result_ownership(t
             [
                 [
                     *(call(n, a, i) for i, (n, a) in enumerate(zip(names, arguments, strict=True))),
-                    StreamChunk("done"),
+                    ProviderStreamEvent("done"),
                 ],
                 reply("done"),
             ]
@@ -206,7 +206,7 @@ async def test_model_batch_preserves_builtin_plugin_and_stdio_result_ownership(t
         view = engine.runs.pipeline.tools.history.list_calls(
             session.meta.session_id, run.run_id, frame.message_id
         )
-        assert [c.interaction["binding"] for c in view.calls] == bindings
+        assert [c.authority.binding for c in view.calls] == bindings
         assert all("admission" not in b for b in frame.content)
         assert [c.status for c in view.calls] == ["completed"] * 3
         assert len({b["identity"] for b in bindings}) == 3

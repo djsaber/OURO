@@ -9,7 +9,7 @@ from textual.widgets import Input, OptionList, Static, TextArea
 import ouro.tui.workspace.conversation.markdown_stream as conversation_history_markdown_stream
 from ouro.bootstrap import build_configuration
 from ouro.config.reasoning import openai_chat_completions_effort_reasoning
-from ouro.kernel.ports.provider import StreamChunk
+from ouro.kernel.ports.provider import ProviderStreamEvent
 from ouro.kernel.reasoning import ReasoningRequest
 from ouro.tui.app import OuroTuiApp
 from ouro.tui.ui.menu import ChoiceScreen
@@ -94,10 +94,10 @@ async def test_tool_batch_mounts_once_after_the_complete_streamed_text(window_cl
         async def stream(self, request):
             await release.wait()
             for i in range(129):
-                yield StreamChunk("text_delta", f"[{i}]")
+                yield ProviderStreamEvent("text_delta", text=f"[{i}]")
             for i in range(4):
                 yield call("Read", {"path": str(tmp_path / str(i))}, i)
-            yield StreamChunk("done")
+            yield ProviderStreamEvent("done")
 
     client = await window_client(tmp_path, BatchProvider(), configured=True)
     observer = await window_client(tmp_path)

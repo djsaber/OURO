@@ -219,3 +219,7 @@ MCP tools default to serial scheduling. A valid `isError=true` response complete
 Discovery reports remote annotations. A local effect override takes precedence. Otherwise `destructiveHint=true` or `readOnlyHint=false` yields `state_changing`. An isolated `readOnlyHint=true` yields `read_only` only with `trust_annotations=true`. All remaining cases use `unknown`, including untrusted read-only claims. Plan mode, child grants, the program directory, hooks and recovery use the execution effect. A stored child grant must match that effect.
 
 `ouro mcp check "Display name"` creates a temporary enabled connection, performs one handshake and discovery without reconnection, and closes it. It reports original remote names and leaves saved settings intact. Invalid configuration exits with code 2 and a failed check with code 3.
+
+## Provider streams
+
+A provider receives rendered model messages with semantic envelopes and ordered tool receipts. Each `Chunk` names its event kind. Text and reasoning use `text`. Other events carry `tool_call_delta`, `continuation`, `retry`, `completion`, `usage` or `error_code` as appropriate. The host records completion usage even when the response is unusable.

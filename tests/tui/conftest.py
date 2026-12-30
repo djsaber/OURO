@@ -9,9 +9,12 @@ import pytest
 from ouro.bootstrap import build_engine
 from ouro.config import ProviderConfigManager
 from ouro.config.models import ModelCatalog
-from ouro.kernel.ports.provider import StreamChunk
-from ouro.providers.engine import EngineProvider
-from ouro.serialization.provider import ModelMetadata, RuntimeAdapter
+from ouro.kernel.ports.provider import (
+    ModelEndpoint,
+    ModelMetadata,
+    ProviderCompletion,
+    ProviderStreamEvent,
+)
 from ouro.server.client import EngineClient
 from ouro.server.discovery import Endpoint, publish
 from ouro.server.http import EngineServer
@@ -22,9 +25,12 @@ class Greeting:
         self.models = models
 
     async def stream(self, request):
-        yield StreamChunk("text_delta", "**Hello** from OURO")
-        yield StreamChunk(
-            "done", detail={"model": self.models.get(request.header.model_route, "faux")}
+        yield ProviderStreamEvent("text_delta", text="**Hello** from OURO")
+        yield ProviderStreamEvent(
+            "done",
+            completion=ProviderCompletion(
+                model=self.models.get(request.header.model_route, "faux")
+            ),
         )
 
 
@@ -72,9 +78,7 @@ async def window_client():
                 route_names = [route.key for route in catalog_models]
                 model = provider or Greeting({r.key: r.model_id for r in catalog_models})
                 if wire is not None:
-                    model = EngineProvider(
-                        RuntimeAdapter(wire, ModelMetadata(model_id="faux", provider_id="faux"))
-                    )
+                    model = ModelEndpoint(wire, ModelMetadata(model_id="faux", provider_id="faux"))
                 routes = dict.fromkeys(("default", "faux/faux", *route_names), lambda _: model)
                 engine = await stack.enter_async_context(build_engine(home, providers=routes))
                 server = await stack.enter_async_context(EngineServer(engine))

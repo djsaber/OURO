@@ -4,16 +4,24 @@ import base64
 from collections.abc import Iterator
 from dataclasses import replace
 
+from ouro.kernel.content import (
+    MAX_MEDIA_BYTES,
+    MEDIA_FORMATS,
+    media_format_omission,
+    unsupported_content_text,
+)
 from ouro.kernel.errors import MediaCapacityError
 from ouro.kernel.message import AtomicFrame, MessageRecord, pending_requests
 from ouro.kernel.ports.storage import ResourceStorePort
 from ouro.kernel.values import JsonObject
 
-_FORMATS = {
-    "image": ("image/png", "image/jpeg", "image/gif", "image/webp"),
-    "audio": ("audio/wav", "audio/mpeg"),
-    "video": ("video/mp4",),
-}
+
+def resource_uri(
+    resources: ResourceStorePort, session_id: str, resource_id: str, mime: str, prefix: str | None
+) -> str:
+    with resources.open(session_id, resource_id) as stream:
+        encoded = base64.b64encode(stream.read()).decode("ascii")
+    return f"{prefix or f'data:{mime};base64'},{encoded}"
 
 
 def _blocks(message: MessageRecord) -> Iterator[JsonObject]:
@@ -34,7 +42,7 @@ def _pending_index(frames: tuple[AtomicFrame, ...]) -> int:
     for index in range(len(frames) - 1, -1, -1):
         messages = frames[index].messages
         for message in reversed(messages):
-            if message.role != "assistant" or not message.turn_id or message.meta.get("incomplete"):
+            if message.role != "assistant" or not message.turn_id or message.meta.incomplete:
                 continue
             if message is messages[-1] and not pending_requests(messages):
                 return index + 1
@@ -46,7 +54,7 @@ class MediaProjection:
     def __init__(
         self,
         resources: ResourceStorePort,
-        capacity: int = 20 * 1024 * 1024,
+        capacity: int = MAX_MEDIA_BYTES,
     ) -> None:
         self.resources = resources
         self.capacity = capacity
@@ -66,15 +74,15 @@ class MediaProjection:
             for message in frame.messages:
                 for block in _blocks(message):
                     kind = block.get("oversized_media") or block.get("type")
-                    if not isinstance(kind, str) or kind not in _FORMATS:
+                    if not isinstance(kind, str) or kind not in MEDIA_FORMATS:
                         continue
                     media_frames.setdefault(index, set()).add(message.message_id)
                     if message.seq <= boundary:
                         continue
                     if kind not in allowed:
-                        omissions[id(block)] = f"The selected model does not accept {kind} input."
+                        omissions[id(block)] = unsupported_content_text(kind)
                         continue
-                    ref_id = block.get("resource_id", block.get("ref"))
+                    ref_id = block.get("resource_id")
                     if isinstance(ref_id, str):
                         if ref_id not in message.resource_ids:
                             raise ValueError("media is not attached to the message")
@@ -105,8 +113,8 @@ class MediaProjection:
             else:
                 uri = str(block.get("uri") or "")
                 encoded = len(uri.partition(",")[2] if uri.startswith("data:") else uri)
-            if mime not in _FORMATS[kind]:
-                omissions[id(block)] = f"The selected model does not accept {mime} as {kind} input."
+            if reason := media_format_omission(kind, str(mime)):
+                omissions[id(block)] = reason
             else:
                 sizes[index] += encoded
         remaining = sum(sizes)
@@ -137,7 +145,7 @@ class MediaProjection:
                             ]
                         }
                     }
-            if not isinstance(kind, str) or kind not in _FORMATS:
+            if not isinstance(kind, str) or kind not in MEDIA_FORMATS:
                 return block
             if seq <= boundary:
                 return {
@@ -149,11 +157,15 @@ class MediaProjection:
                 return {"type": "text", "text": reason}
             if id(block) in refs:
                 ref = inventory[refs[id(block)]]
-                with self.resources.open(session_id, ref.resource_id) as stream:
-                    encoded = base64.b64encode(stream.read()).decode("ascii")
-                mime = block.get("media_type") or ref.media_type
-                prefix = block.get("uri_prefix") or f"data:{mime};base64"
-                return {"type": kind, "media_type": mime, "uri": f"{prefix},{encoded}"}
+                mime = str(block.get("media_type") or ref.media_type)
+                uri = resource_uri(
+                    self.resources,
+                    session_id,
+                    ref.resource_id,
+                    mime,
+                    str(block.get("uri_prefix") or ""),
+                )
+                return {"type": kind, "media_type": mime, "uri": uri}
             return block
 
         projected = list(frames)

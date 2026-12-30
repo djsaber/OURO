@@ -20,11 +20,9 @@ def select(
         item = messages[index]
         if not is_user_input(item.role, item.input_id, item.meta):
             raise ConflictError("Select a user input to fork its draft")
-        batch = item.meta.get("session_input_batch_id")
+        batch = item.meta.session_input_batch_id
         end = index + 1
-        while (
-            index > 0 and batch and messages[index - 1].meta.get("session_input_batch_id") == batch
-        ):
+        while index > 0 and batch and messages[index - 1].meta.session_input_batch_id == batch:
             index -= 1
         refs = tuple(dict.fromkeys(rid for msg in messages[index:end] for rid in msg.resource_ids))
         index -= 1
@@ -45,12 +43,8 @@ def select(
     end, previous = 0, -1
     for i, msg in enumerate(messages):
         end = max(end, spans.get(i, i))
-        batch = msg.meta.get("session_input_batch_id")
-        if (
-            batch
-            and i + 1 < len(messages)
-            and batch == messages[i + 1].meta.get("session_input_batch_id")
-        ):
+        batch = msg.meta.session_input_batch_id
+        if batch and i + 1 < len(messages) and batch == messages[i + 1].meta.session_input_batch_id:
             end = max(end, i + 1)
         if i < end:
             continue

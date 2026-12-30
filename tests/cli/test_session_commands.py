@@ -9,6 +9,7 @@ from ouro.cli.main import main
 from ouro.cli.parser import build_parser
 from ouro.kernel.delegation import DelegationRecord
 from ouro.kernel.message import MessageRecord as StoredMessage
+from ouro.kernel.ports.provider import ProviderStreamEvent
 from ouro.kernel.run import RunRecord as StoredRun
 from ouro.kernel.session import (
     SessionFork,
@@ -16,7 +17,6 @@ from ouro.kernel.session import (
     SessionTreeQuery,
     SessionUiMeta,
 )
-from ouro.serialization.provider import ProviderStreamEvent
 from tests.cli.engine_host import engine_host
 
 
@@ -483,7 +483,7 @@ def test_cli_session_reference_is_an_independent_context_message(tmp_path, capsy
     run("--session", root, "--session-ref", side, "exact prose")
     with SQLiteStore(tmp_path) as store:
         messages = store.query.list_messages(root).messages
-        [frame] = [m for m in messages if m.meta.get("semantic_tag") == "session-reference"]
+        [frame] = [m for m in messages if m.meta.semantic_tag == "session-reference"]
         assert "side conclusion" in frame.text and "shared" not in frame.text
         assert [m.text for m in messages if m.role == "user"] == ["shared", "exact prose"]
     run("--session", root, "--session-ref", side)

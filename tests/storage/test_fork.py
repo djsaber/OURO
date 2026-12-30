@@ -5,6 +5,7 @@ import pytest
 from ouro.app.sessions.attachments import InputFiles
 from ouro.kernel.context import CompactionRecord
 from ouro.kernel.errors import ConflictError
+from ouro.kernel.message import MessageMeta
 from ouro.kernel.message import MessageRecord as Message
 from ouro.kernel.run import RunRecord
 from ouro.kernel.session import (
@@ -24,9 +25,13 @@ async def test_editing_forked_input_also_removes_its_attachment_receipt(store, s
     ref = store.resources.put(sid, io.BytesIO(b"x"), name="note", media_type="text/plain")
     item = QueuedInput({"text": text, "resource_ids": [ref.resource_id]})
     store.ledger.enqueue_input(sid, item)
-    frames = await InputFiles(store.resources, open).messages(sid, [item])
+    frames, captures = await InputFiles(store.resources, open).messages(sid, [item])
     run = store.ledger.start_run(
-        sid, RunRecord(sid, 0), consumed_input_ids=(item.input_id,), messages=frames
+        sid,
+        RunRecord(sid, 0),
+        consumed_input_ids=(item.input_id,),
+        messages=frames,
+        captures=captures,
     )
     store.ledger.finish_run(sid, run.transition("completed"))
     branch = store.ledger.create_session(
@@ -84,11 +89,11 @@ def test_tool_boundary_copies_provenance_resources_and_survives_tree_removal(sto
             == created.lineage
         )
     messages = store.query.list_messages(branch.meta.session_id).messages
-    assert [m.meta["source_message_id"] for m in messages] == [
+    assert [m.meta.source_message_id for m in messages] == [
         m.message_id for m in (question, call, note, result)
     ]
     assert all(
-        m.run_id is None and m.turn_id is None and m.message_id != m.meta["source_message_id"]
+        m.run_id is None and m.turn_id is None and m.message_id != m.meta.source_message_id
         for m in messages
     )
     assert (
@@ -112,7 +117,7 @@ def test_mode_branch_policy_applies_to_the_historical_boundary(store, sid, polic
         "m", "owner", "a", state={"value": 1}, branch_policy=policy, projection_tags=("managed",)
     )
     store.ledger.commit_mode_change(sid, (ModeMutation("m", None, mode),), expected_epoch=0)
-    note = Message("harness", "Private", meta={"semantic_tag": "managed"})
+    note = Message("harness", "Private", meta=MessageMeta(semantic_tag="managed"))
     answer = Message("assistant", "Visible")
     run = store.ledger.start_run(
         sid, RunRecord(sid, 0), consumed_input_ids=(), messages=(note, answer)

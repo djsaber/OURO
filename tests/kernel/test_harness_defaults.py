@@ -11,5 +11,5 @@ def test_framework_inputs_have_a_harness_role_and_keep_their_origin(source):
     assert message.role == "harness"
     assert message.text == "Continue"
     assert message.input_id == item.input_id
-    assert message.meta["session_input_source"] == source
-    assert message.meta["semantic_tag"] == "progress"
+    assert message.meta.session_input_source == source
+    assert message.meta.semantic_tag == "progress"

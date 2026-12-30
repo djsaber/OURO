@@ -163,16 +163,13 @@ class PluginTool:
         self, session: SessionSnapshot, call: ToolCallRecord, answer: JsonObject | None
     ) -> ToolOutcomeRecord | ToolWait:
         pending = (call.interaction or {}).get("request")
-        activations = (call.interaction or {}).get("mode_activations")
         result = await self.tool.invoke(
             sdk.ToolCall(
                 self.host.view(session),
                 deepcopy(call.arguments),
                 deepcopy(answer),
                 deepcopy(pending) if isinstance(pending, dict) else None,
-                tuple(a for a in activations if isinstance(a, str))
-                if isinstance(activations, list)
-                else (),
+                call.mode_activations,
             )
         )
         if isinstance(result, sdk.Question):

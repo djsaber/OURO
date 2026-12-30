@@ -7,6 +7,9 @@ from datetime import datetime
 from math import isfinite
 from typing import cast
 
+from ouro.kernel.run import RunCheckpoint
+from ouro.kernel.tool import ToolAuthority
+
 from .errors import ConflictError
 from .message import ResourceRef
 from .ports.tools import ToolRequest
@@ -59,7 +62,7 @@ def _single_parent(plan: Submission) -> ToolCallRecord:
         or len(plan.calls) != 1
         or plan.calls[0].tool_name != RUN_CODE_TOOL_NAME
         or plan.calls[0].status != "ready"
-        or not plan.calls[0].binding
+        or not plan.calls[0].authority.binding
     ):
         raise ConflictError("RunCode requires a single admitted model request")
     return plan.calls[0].with_host(program_parent=True)
@@ -118,9 +121,11 @@ class ProgramProgress:
     stop: ProgramError | None = None
 
     @classmethod
-    def restore(cls, plan: Submission, facts: JsonObject) -> ProgramProgress:
+    def restore(cls, plan: Submission, facts: RunCheckpoint) -> ProgramProgress:
         parent = _single_parent(plan)
-        data = cast(JsonObject, facts["program"])
+        data = facts.program
+        if not data:
+            raise ConflictError("missing program")
         if parent.tool_call_id != data["parent_call_id"]:
             raise ConflictError("program checkpoint belongs to another request")
         if isinstance(started_at := data.get("started_at"), str):
@@ -186,7 +191,7 @@ class ProgramProgress:
             or not isinstance(host.get("original_arguments", call.arguments), dict)
             or not isinstance(call.arguments, dict)
             or call.tool_name not in self.bindings
-            or call.binding != self.bindings[call.tool_name]
+            or call.authority.binding != self.bindings[call.tool_name]
         ):
             raise ValueError("invalid program step")
 
@@ -204,10 +209,8 @@ class ProgramProgress:
             number - 1,
             name,
             request.arguments,
-            interaction={
-                "binding": self.bindings[name],
-                "mode_activations": list(self.activations),
-            },
+            authority=ToolAuthority(binding=cast(JsonObject, self.bindings[name])),
+            mode_activations=tuple(self.activations),
         ).with_host(
             submission_id=self.parent.host["submission_id"],
             parent_call_id=self.parent.tool_call_id,
@@ -420,11 +423,11 @@ def final_result(value: object, delivered: Mapping[str, DeliveredResource]) -> J
 
 
 def abandoned_parent(
-    plan: Submission, facts: JsonObject, active: ToolBatchView | None
+    plan: Submission, facts: RunCheckpoint, active: ToolBatchView | None
 ) -> ToolCallRecord:
     progress = ProgramProgress.restore(plan, facts)
     reason = str(progress.stop) if progress.stop else ""
-    if facts.get("settling_batch_id"):
+    if facts.settling_batch_id:
         reason = "Settlement interrupted. External hook effects unknown."
     if active and interrupted_call(active.latest[0]).status == "unknown_outcome":
         reason = "The active tool outcome is unknown. Verify before repeating."

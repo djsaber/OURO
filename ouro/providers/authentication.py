@@ -2,14 +2,15 @@ from __future__ import annotations
 
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
+from dataclasses import replace
 
 import httpx
 
 from ouro.auth.request_auth import AuthError, RequestAuthenticator, RequestAuthSnapshot
 from ouro.kernel.errors import ConfigError
+from ouro.kernel.ports.provider import ProviderStreamEvent
 from ouro.kernel.request_context import ProviderRequestPolicy as ProviderRequestPolicy
 from ouro.providers.http_transport import ProviderResponseTimeout, ProviderTransportError
-from ouro.serialization.provider import ProviderStreamEvent
 
 _SAFE_NETWORK_ERRORS = (
     (httpx.ConnectTimeout, "connect_timeout", "Model connection timed out (ConnectTimeout)."),
@@ -150,10 +151,9 @@ def safe_response_event(
     event: ProviderStreamEvent, snapshot: RequestAuthSnapshot, *, redact_errors: bool = False
 ) -> ProviderStreamEvent:
     if (snapshot.revision is not None or redact_errors) and event.type == "error":
-        return event.model_copy(
-            update={
-                "error": "Model service returned an invalid or failed response.",
-                "error_code": event.error_code or "provider_response_failed",
-            }
+        return replace(
+            event,
+            error="Model service returned an invalid or failed response.",
+            error_code=event.error_code or "provider_response_failed",
         )
     return event

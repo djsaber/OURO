@@ -3,16 +3,17 @@ from __future__ import annotations
 import asyncio
 import json
 from contextlib import aclosing
+from dataclasses import replace
 
 import httpx
 import pytest
 
+from ouro.kernel.ports.provider import ModelMetadata
 from ouro.kernel.request_context import ProviderRetryPolicy
 from ouro.providers.http_provider import HTTPConnection
 from ouro.providers.http_transport import HttpxProviderHTTPTransport, ProviderResponseTimeout
 from ouro.providers.openai_chat_completions.adapter import OpenAIChatCompletionsProvider
 from ouro.providers.openai_responses.adapter import OpenAIResponsesProvider
-from ouro.serialization.provider import ModelMetadata
 from tests.providers.responses_fixtures import call, delta, item_event, message, reasoning, terminal
 from tests.providers.test_request_authentication import PROVIDERS
 
@@ -269,7 +270,7 @@ async def test_no_response_times_out_and_retries_with_a_fresh_budget(streaming, 
             transport=HttpxProviderHTTPTransport(client),
         )
         events = await asyncio.wait_for(
-            _collect(provider, MODEL.model_copy(update={"supports_streaming": streaming})), 2
+            _collect(provider, replace(MODEL, supports_streaming=streaming)), 2
         )
     assert [event.type for event in events] == ["retry_scheduled", "error"]
     assert events[-1].error_code == "provider_response_timeout"
@@ -354,7 +355,7 @@ async def test_wait_for_response_headers_uses_common_timeout(provider_class, str
             transport=HttpxProviderHTTPTransport(client),
         )
         events = await asyncio.wait_for(
-            _collect(provider, MODEL.model_copy(update={"supports_streaming": streaming})), 2
+            _collect(provider, replace(MODEL, supports_streaming=streaming)), 2
         )
     assert [event.type for event in events] == ["error"]
     assert events[-1].error_code == "provider_response_timeout"

@@ -1,11 +1,11 @@
 import json
 import sqlite3
 from contextlib import ExitStack
-from dataclasses import replace
+from dataclasses import asdict, replace
 
 from ouro.kernel.context import CompactionRecord, ModelRequestHeader, RequestSettlement
 from ouro.kernel.errors import ConflictError
-from ouro.kernel.message import MessageRecord, is_user_input
+from ouro.kernel.message import MessageMeta, MessageRecord, ResourceCapture, is_user_input
 from ouro.kernel.program import abandoned_parent
 from ouro.kernel.run import RunRecord, require_run_transition
 from ouro.kernel.session import (
@@ -108,8 +108,8 @@ def enqueue(
 
 def _abandon(db: sqlite3.Connection, sid: str, run: RunRecord) -> RunRecord:
     pending = history.pending_exchanges(db, sid, run_id=run.run_id)
-    facts = (run.checkpoint or {}).copy()
-    if pending and "program" in facts:
+    facts = run.checkpoint
+    if pending and facts.program is not None:
         (request,) = pending.values()
         plan = Submission.restore(facts, request)
         parent = abandoned_parent(
@@ -124,7 +124,7 @@ def _abandon(db: sqlite3.Connection, sid: str, run: RunRecord) -> RunRecord:
         messages = close_requests(
             pending,
             load_calls(db, sid, run.run_id),
-            hook_interrupted=bool(facts.get("settling_batch_id")),
+            hook_interrupted=bool(facts.settling_batch_id),
         )
         history.append_step(db, sid, run.run_id, messages, ())
     return discard_progress(db, run)
@@ -161,7 +161,7 @@ def _advance(db: sqlite3.Connection, sid: str, run: RunRecord, *, finish: bool =
             run.suspend_reason,
             run.termination_reason,
             run.abort_requested,
-            encode(run.checkpoint) if run.checkpoint is not None else None,
+            encode(asdict(run.checkpoint)),
             run.error,
             at,
             run.run_id,
@@ -350,7 +350,9 @@ class SessionLedger:
                 if (source["history_epoch"], count) != (edit.history_epoch, edit.message_count):
                     raise ConflictError("the conversation changed before the edit was submitted")
                 if not target or not is_user_input(
-                    target["role"], target["input_id"], json.loads(target["meta_json"] or "{}")
+                    target["role"],
+                    target["input_id"],
+                    MessageMeta(**json.loads(target["meta_json"] or "{}")),
                 ):
                     raise ConflictError("the selected message is not a user input")
                 history.truncate(db, session_id, edit.message_id, source["last_message_id"])
@@ -374,10 +376,11 @@ class SessionLedger:
         *,
         consumed_input_ids: tuple[str, ...],
         messages: tuple[MessageRecord, ...],
+        captures: tuple[ResourceCapture, ...] = (),
         queued: bool = False,
         resume_if_pending: bool = False,
     ) -> RunRecord:
-        with input_transaction(self.db, session_id, messages) as (db, messages):
+        with input_transaction(self.db, session_id, captures) as db:
             s = records.session_row(db, session_id)
             if (
                 s["active_run_id"] is not None
@@ -400,12 +403,12 @@ class SessionLedger:
                     if closed != previous:
                         db.execute(
                             "UPDATE runs SET checkpoint_json=? WHERE run_id=?",
-                            (encode(closed.checkpoint), closed.run_id),
+                            (encode(asdict(closed.checkpoint)), closed.run_id),
                         )
                 elif (
                     resume_if_pending
                     and previous.termination_reason in {"failed", "paused"}
-                    and previous.checkpoint_state.has_active_tools
+                    and previous.checkpoint.has_active_tools
                 ) or history.pending_exchanges(db, session_id, run_id=previous.run_id):
                     if not resume_if_pending:
                         raise ConflictError("continue the unfinished tool exchange")
@@ -427,14 +430,12 @@ class SessionLedger:
                         (s["delegation_id"], run.run_id),
                     ).fetchone()
                 ):
-                    run = run.with_checkpoint(
-                        run.checkpoint_state.with_delivery(new_id("delivery"))
-                    )
+                    run = run.with_checkpoint(run.checkpoint.with_delivery(new_id("delivery")))
                 db.execute(
                     "UPDATE runs SET status='running',termination_reason=NULL,error=NULL,"
                     "checkpoint_json=?,updated_at=? WHERE run_id=?",
                     (
-                        encode(run.checkpoint) if run.checkpoint else None,
+                        encode(asdict(run.checkpoint)),
                         stamp(run.updated_at),
                         run.run_id,
                     ),
@@ -456,7 +457,7 @@ class SessionLedger:
                         run.status,
                         run.abort_requested,
                         records.budget_json(run.budget),
-                        encode(run.checkpoint) if run.checkpoint is not None else None,
+                        encode(asdict(run.checkpoint)),
                         stamp(run.created_at),
                         stamp(run.updated_at),
                     ),
@@ -487,10 +488,11 @@ class SessionLedger:
         run: RunRecord,
         *,
         messages: tuple[MessageRecord, ...],
+        captures: tuple[ResourceCapture, ...] = (),
         request_header: ModelRequestHeader | RequestSettlement | None = None,
         mode_updates: tuple[ModeMutation, ...] = (),
     ) -> None:
-        with input_transaction(self.db, session_id, messages) as (db, messages):
+        with input_transaction(self.db, session_id, captures) as db:
             if run.abort_requested and not (messages or request_header or mode_updates):
                 changed = db.execute(
                     "UPDATE runs SET abort_requested=1,error=COALESCE(?,error) "
@@ -502,8 +504,8 @@ class SessionLedger:
                     raise ConflictError("run is no longer active")
                 return
             _advance(db, session_id, run)
-            if run.checkpoint_state.phase == "request":
-                boundary = run.checkpoint_state.media_elided_through_seq
+            if run.checkpoint.phase == "request":
+                boundary = run.checkpoint.media_elided_through_seq
                 if isinstance(boundary, int):
                     db.execute(
                         "UPDATE sessions SET media_elided_through_seq=? WHERE session_id=? "

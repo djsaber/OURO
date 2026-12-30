@@ -70,11 +70,9 @@ def normalize_session_title(value: str) -> str:
 
 def input_title(messages: tuple[MessageRecord, ...]) -> str | None:
     for message in messages:
-        if message.role != "user" or message.meta.get("context_provider_delivery_key") is not None:
+        if message.role != "user" or message.meta.session_input_source in {"host", "plugin"}:
             continue
-        payload = message.meta.get("input")
-        text = payload.get("text", message.text) if isinstance(payload, dict) else message.text
-        if isinstance(text, str) and (title := " ".join(text.split())[:60].rstrip()):
+        if title := " ".join(message.text.split())[:60].rstrip():
             return title
         if isinstance(message.content, list):
             for block in message.content:

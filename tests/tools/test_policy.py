@@ -5,7 +5,7 @@ import pytest
 
 from ouro.config.permissions import PermissionConfig
 from ouro.config.runtime import RuntimeSettingsResolver
-from ouro.kernel.tool import ToolDefinition
+from ouro.kernel.tool import ToolAuthority, ToolDefinition
 from ouro.mcp import MCPManager, MCPRuntimeResource
 from ouro.mcp.models import MCPRemoteTool, MCPServerConfig
 from ouro.mcp.tool_adapter import adapt_mcp_tool
@@ -13,7 +13,7 @@ from ouro.tools.builtin.sessions import builtin_session_tools
 from ouro.tools.policy import ToolPolicies, policy_entry
 
 
-def test_pending_legacy_plugin_binding_still_checks_identity_and_effect():
+def test_pending_plugin_binding_checks_identity_and_effect():
     from ouro.kernel.authorization import CallAuthorization
     from ouro.kernel.tool import ToolCallRecord
 
@@ -25,9 +25,7 @@ def test_pending_legacy_plugin_binding_still_checks_identity_and_effect():
         identity="owner:save",
         effect="state_changing",
     )
-    call = ToolCallRecord(
-        "batch", "call", 0, "save", interaction={"binding": tool.binding | {"source": "extension"}}
-    )
+    call = ToolCallRecord("batch", "call", 0, "save", authority=ToolAuthority(binding=tool.binding))
     assert isinstance(CallAuthorization.begin(call, tool, None), CallAuthorization)
     for changed in (replace(tool, identity="other:save"), replace(tool, effect="read_only")):
         assert CallAuthorization.begin(call, changed, None).status == "failed"

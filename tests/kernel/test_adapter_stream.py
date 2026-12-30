@@ -4,21 +4,18 @@ from contextlib import aclosing
 import pytest
 
 from ouro.kernel.context import ModelRequestHeader, PreparedRequest
-from ouro.providers import FauxProvider
-from ouro.providers.engine import EngineProvider
-from ouro.serialization.provider import (
+from ouro.kernel.ports.provider import (
+    ModelEndpoint,
     ModelMetadata,
     ProviderStreamEvent,
-    RuntimeAdapter,
     ToolCallDelta,
 )
+from ouro.providers import FauxProvider
 
 
 def response(provider):
-    adapter = RuntimeAdapter(provider, ModelMetadata(model_id="test", provider_id="test"))
-    return EngineProvider(adapter).stream(
-        PreparedRequest(ModelRequestHeader("request", "route"), "", ())
-    )
+    adapter = ModelEndpoint(provider, ModelMetadata(model_id="test", provider_id="test"))
+    return adapter.stream(PreparedRequest(ModelRequestHeader("request", "route"), "", ()))
 
 
 async def test_first_plain_delta_is_visible_before_the_next_delta_and_close_releases_source():
@@ -59,10 +56,10 @@ async def test_structural_events_remain_ordered_under_consumer_backpressure():
         await asyncio.sleep(0)
         assert delivered == [0]
         all_chunks = [first, *[chunk async for chunk in stream]]
-    assert [(c.detail["index"], c.detail["arguments_delta"]) for c in all_chunks[:-3]] == [
-        (i, str(i)) for i in range(200)
-    ]
-    assert [(c.kind, c.text) for c in all_chunks[-3:]] == [
+    assert [
+        (c.tool_call_delta.index, c.tool_call_delta.arguments_delta) for c in all_chunks[:-3]
+    ] == [(i, str(i)) for i in range(200)]
+    assert [(c.type, c.text or c.reasoning_content or "") for c in all_chunks[-3:]] == [
         ("reasoning_delta", "think"),
         ("text_delta", "reply"),
         ("done", ""),

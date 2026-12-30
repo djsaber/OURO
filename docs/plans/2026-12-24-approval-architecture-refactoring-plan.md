@@ -1,6 +1,6 @@
 # Tool approval architecture review and refactoring plan
 
-The original review on 2026-12-24 used `ef6c29f` as its baseline. The refactor now uses SQLite schema 11 and session archive version 6. This record describes the implemented decisions and the regression checks that protect them.
+The original review on 2026-12-24 used `ef6c29f` as its baseline. The refactor now uses SQLite schema 12 and session archive version 7. This record describes the implemented decisions and the regression checks that protect them.
 
 For the high-level principles, trade-offs, and conceptual model governing this refactor, see [Tool approval and unattended control](../design/tool-approval.md).
 
@@ -125,7 +125,7 @@ A `config/config.json` file can combine tool and plugin defaults with reviewer s
 
 [PermissionConfigManager.update](../../ouro/config/permissions.py) preserves non-default reviewer settings when clearing the last override. [MCP configuration](../specs/extensions.md#configuration) uses `config/mcp.json`. Single-tool patches preserve unrelated entries. Supplying the full override map replaces it.
 
-[SQLite schema 11](../../ouro/adapters/sqlite/schema.sql) stores `approval_mode` and `unattended` on the session. [Archive version 6](../specs/data-transfer.md) keeps those settings and removes `granted` and `approval` from ready and waiting calls on import. The destination host checks its current policy.
+[SQLite schema 12](../../ouro/adapters/sqlite/schema.sql) stores `approval_mode` and `unattended` on the session. [Archive version 7](../specs/data-transfer.md) keeps those settings and removes `granted` and `approval` from ready and waiting calls on import. The destination host checks its current policy.
 
 [CLI and terminal hosts](../specs/cli-and-hosts.md#command-scope) share the same modes. Top-level flags supply terminal defaults without changing a resumed session. `run --session` saves explicit overrides before submitting input. The terminal groups both settings under `/approval`. Tab toggles unattended operation in that menu. `Alt+A` cycles `ask` and `review`.
 

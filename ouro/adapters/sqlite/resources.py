@@ -16,7 +16,7 @@ from uuid import NAMESPACE_URL, uuid5
 
 from ouro.kernel.content import media_data_uri
 from ouro.kernel.errors import ConflictError, ResourceInUseError
-from ouro.kernel.message import MessageRecord, ResourceRef
+from ouro.kernel.message import MessageRecord, ResourceCapture, ResourceRef
 from ouro.kernel.paths import is_reserved_path
 from ouro.kernel.tool import ToolOutcomeRecord
 from ouro.kernel.values import Json, JsonObject, new_id
@@ -267,27 +267,15 @@ class CapturedMedia:
 
 @contextmanager
 def input_transaction(
-    database: Database, sid: str, messages: tuple[MessageRecord, ...]
-) -> Iterator[tuple[sqlite3.Connection, tuple[MessageRecord, ...]]]:
-    normalized = list(messages)
+    database: Database, sid: str, captures: tuple[ResourceCapture, ...]
+) -> Iterator[sqlite3.Connection]:
     with ExitStack() as staging:
         media = CapturedMedia(database, staging)
-        for index, message in enumerate(messages):
-            if message.meta.get("semantic_tag") != "attachments" or not isinstance(
-                message.content, list
-            ):
-                continue
-            blocks = list(message.content)
-            ids = list(message.resource_ids)
-            for pos, block in enumerate(blocks):
-                if isinstance(name := block.get("capture_name"), str):
-                    blocks[pos] = media.capture(block, name)
-                    identity = blocks[pos].get("resource_id")
-                    if isinstance(identity, str):
-                        ids.append(identity)
-            normalized[index] = replace(message, content=blocks, resource_ids=tuple(ids))
+        for capture in captures:
+            path, _ = staging.enter_context(stage_content(media.directory, BytesIO(capture.data)))
+            media.captures.append((path, capture.ref))
         with media.transaction(sid) as db:
-            yield db, tuple(normalized)
+            yield db
 
 
 class Resources:

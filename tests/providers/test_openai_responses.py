@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import asdict, replace
 
 import httpx
 import pytest
@@ -15,13 +16,13 @@ from ouro.config.reasoning import (
 )
 from ouro.kernel.content import TextContent
 from ouro.kernel.errors import ConfigError
+from ouro.kernel.ports.provider import ModelMetadata
+from ouro.kernel.provider_input import ModelMessage
 from ouro.kernel.reasoning import ReasoningRequest
-from ouro.providers.factory import build_runtime_adapter
+from ouro.providers.factory import build_model_endpoint
 from ouro.providers.http_provider import HTTPConnection
 from ouro.providers.http_transport import HttpxProviderHTTPTransport
 from ouro.providers.openai_responses.adapter import OpenAIResponsesProvider
-from ouro.serialization.messages import ModelMessage
-from ouro.serialization.provider import ModelMetadata, ProviderContext
 from tests.auth.test_request_auth import authenticated
 from tests.providers.responses_fixtures import delta, message, reasoning, terminal
 
@@ -61,7 +62,7 @@ async def test_static_authorization_lifetime_binds_opaque_state_without_key_deri
             role="assistant", content=[TextContent(text="hello")], provider_continuation=artifact
         )
     ]
-    assert "private-test-key" not in artifact.model_dump_json()
+    assert "private-test-key" not in json.dumps(asdict(artifact))
     assert (await collect(provider, history))[-1].type == "done"
     assert transport.requests[-1]["payload"]["input"] == [reasoning(), message()]
     provider.authenticator = StaticRequestAuthenticator({"x-api-key": "private-test-key"})
@@ -83,7 +84,7 @@ async def test_managed_refresh_replays_native_items_and_account_change_uses_cano
             return httpx.Response(401)
         return httpx.Response(200, json=terminal([reasoning(), message()])["response"])
 
-    model = MODEL.model_copy(update={"supports_streaming": False})
+    model = replace(MODEL, supports_streaming=False)
     try:
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
             provider = OpenAIResponsesProvider(
@@ -161,9 +162,7 @@ async def test_in_flight_account_replacement_does_not_relabel_response_scope(tmp
                 authenticator=auth,
                 transport=HttpxProviderHTTPTransport(client),
             )
-            events = await collect(
-                provider, model=MODEL.model_copy(update={"supports_streaming": False})
-            )
+            events = await collect(provider, model=replace(MODEL, supports_streaming=False))
             artifact = next(event.continuation for event in events if event.type == "continuation")
             assert tuple(artifact.blocks[0]["scope"]) == initial.scope
             current = await auth.acquire("https://fixture.invalid/api/responses")
@@ -185,7 +184,7 @@ async def test_in_flight_account_replacement_does_not_relabel_response_scope(tmp
 )
 def test_owned_controls_rejected_before_acquiring_credentials(options):
     with pytest.raises(ConfigError, match="protocol-owned"):
-        build_runtime_adapter(
+        build_model_endpoint(
             ProviderRuntimeOptions(
                 protocol="openai-responses",
                 model="fixture",
@@ -228,18 +227,17 @@ async def test_compatible_config_factory_encodes_native_reasoning_without_produc
     options = manager.resolve_runtime_options(
         ProviderRuntimeOptions(provider_id=provider.provider_id)
     )
-    adapter = build_runtime_adapter(options)
+    adapter = build_model_endpoint(options)
     transport = StreamTransport([terminal([reasoning(), message()])])
     adapter.provider.transport = transport
     try:
         events = [
             event
-            async for event in adapter.stream(
-                ProviderContext(
-                    tools=[],
-                    system_prompt="instructions",
-                    messages=[ModelMessage.text(role="user", text="hello")],
-                )
+            async for event in adapter.provider.stream(
+                model=adapter.model,
+                tools=[],
+                system_prompt="instructions",
+                messages=[ModelMessage.text(role="user", text="hello")],
             )
         ]
         assert [event.type for event in events] == [
@@ -256,14 +254,14 @@ async def test_compatible_config_factory_encodes_native_reasoning_without_produc
         assert payload["include"] == ["reasoning.encrypted_content"]
         assert payload["instructions"] == "instructions"
         assert payload["input"] == [{"role": "user", "content": "hello"}]
-        assert events[-1].usage.estimated_cost is None
+        assert events[-1].usage.cost_microusd is None
     finally:
         await adapter.provider.close()
 
 
 def test_factory_rejects_chat_reasoning_profile_for_responses():
     with pytest.raises(ConfigError, match="reasoning object"):
-        build_runtime_adapter(
+        build_model_endpoint(
             ProviderRuntimeOptions(
                 protocol="openai-responses",
                 model="model",
@@ -324,13 +322,15 @@ async def test_responses_preset_roundtrips_config_and_encodes_requested_effort(
         return httpx.Response(200, json=response["response"])
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-        adapter = build_runtime_adapter(options)
+        adapter = build_model_endpoint(options)
         await adapter.provider.close()
         adapter.provider.transport = HttpxProviderHTTPTransport(client)
         events = [
             event
-            async for event in adapter.stream(
-                ProviderContext(tools=[], messages=[ModelMessage.text(role="user", text="hello")])
+            async for event in adapter.provider.stream(
+                model=adapter.model,
+                tools=[],
+                messages=[ModelMessage.text(role="user", text="hello")],
             )
         ]
     assert events[-1].type == "done"
@@ -391,7 +391,7 @@ async def test_responses_visible_reasoning_reaches_adapter_without_becoming_answ
             "ouro.providers.http_provider.HttpxProviderHTTPTransport",
             lambda: HttpxProviderHTTPTransport(client),
         )
-        adapter = build_runtime_adapter(
+        adapter = build_model_endpoint(
             ProviderConfigManager(tmp_path).resolve_runtime_options(
                 ProviderRuntimeOptions(provider_id=provider.provider_id)
             )
@@ -399,10 +399,10 @@ async def test_responses_visible_reasoning_reaches_adapter_without_becoming_answ
         try:
             events = [
                 event
-                async for event in adapter.stream(
-                    ProviderContext(
-                        tools=[], messages=[ModelMessage.text(role="user", text="hello")]
-                    )
+                async for event in adapter.provider.stream(
+                    model=adapter.model,
+                    tools=[],
+                    messages=[ModelMessage.text(role="user", text="hello")],
                 )
             ]
         finally:
@@ -423,7 +423,7 @@ async def test_responses_visible_reasoning_reaches_adapter_without_becoming_answ
 )
 def test_factory_validates_structured_output_contract(options):
     with pytest.raises(ConfigError, match="text"):
-        build_runtime_adapter(
+        build_model_endpoint(
             ProviderRuntimeOptions(
                 protocol="openai-responses",
                 model="model",

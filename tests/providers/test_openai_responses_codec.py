@@ -1,13 +1,22 @@
 from __future__ import annotations
 
+import json
 from copy import deepcopy
+from dataclasses import asdict, replace
 
 import pytest
+from pydantic import TypeAdapter
 
 from ouro.adapters.sqlite import SQLiteStore
 from ouro.kernel.content import ImageContent, TextContent
 from ouro.kernel.message import MessageRecord
-from ouro.kernel.provider_input import provider_message
+from ouro.kernel.provider_input import (
+    ModelMessage,
+    ProviderContinuationArtifact,
+    ToolCallRequest,
+    ToolResultReference,
+    model_message,
+)
 from ouro.kernel.run import RunRecord
 from ouro.kernel.session import SessionMeta, SessionUiMeta
 from ouro.providers.openai_responses.codec import (
@@ -18,12 +27,6 @@ from ouro.providers.openai_responses.codec import (
 )
 from ouro.providers.openai_responses.errors import OpenAIResponsesError
 from ouro.providers.openai_responses.stream import OpenAIResponsesStreamDecoder
-from ouro.serialization.messages import (
-    ModelMessage,
-    ProviderContinuationArtifact,
-    ToolCallRequest,
-    ToolResultReference,
-)
 from tests.providers.responses_fixtures import SCOPE, call, message, reasoning, terminal
 
 
@@ -44,7 +47,7 @@ def test_user_image_blocks_keep_order_and_native_data_uri():
         role="user",
         content=[TextContent(text="before"), ImageContent(uri=uri), TextContent(text="after")],
     )
-    assert encode([message], supports_image_input=True)["input"] == [
+    assert encode([message])["input"] == [
         {
             "role": "user",
             "content": [
@@ -55,7 +58,7 @@ def test_user_image_blocks_keep_order_and_native_data_uri():
         }
     ]
     with pytest.raises(OpenAIResponsesError):
-        encode([message.model_copy(update={"role": "system"})], supports_image_input=True)
+        encode([replace(message, role="system")])
 
 
 def artifact(items):
@@ -72,7 +75,7 @@ def assistant(items=None):
 
 
 def test_input_preserves_system_order_canonical_calls_and_tool_result_references():
-    canonical = assistant().model_copy(update={"provider_continuation": None})
+    canonical = replace(assistant(), provider_continuation=None)
     result = encode(
         [
             ModelMessage.text(role="system", text="second system"),
@@ -115,19 +118,19 @@ def test_complete_items_survive_persistence_and_replace_canonical_reconstruction
     original = assistant(output)
     record = MessageRecord(
         "assistant",
-        original.model_dump(mode="json")["content"]
+        asdict(original)["content"]
         + [
             {"type": "tool_call", "tool_call_id": c.id, "name": c.name, "arguments": c.arguments}
             for c in original.tool_calls
         ],
-        continuation=original.provider_continuation.model_dump(mode="json"),
+        continuation=asdict(original.provider_continuation),
     )
     with SQLiteStore(tmp_path) as store:
         sid = store.ledger.create_session(SessionMeta(), SessionUiMeta()).meta.session_id
         store.ledger.start_run(sid, RunRecord(sid, 0), consumed_input_ids=(), messages=(record,))
     with SQLiteStore(tmp_path) as store:
         [persisted] = store.query.list_messages(sid).messages
-        restored = ModelMessage.model_validate(provider_message(persisted))
+        restored = model_message(persisted)
     request = encode([restored])
     assert request["input"] == output
     assert "scope" not in request
@@ -182,7 +185,7 @@ def test_function_call_without_optional_item_id_survives_persistence_and_replay(
     item = call()
     del item["id"]
     msg = assistant([item])
-    restored = ModelMessage.model_validate_json(msg.model_dump_json())
+    restored = TypeAdapter(ModelMessage).validate_json(TypeAdapter(ModelMessage).dump_json(msg))
     assert encode([restored])["input"] == [item]
 
 
@@ -210,39 +213,37 @@ def test_incompatible_continuation_uses_canonical_frame_without_mutating_history
     if field == "scope":
         msg.provider_continuation.blocks[0][field] = ["another-service", "another-account"]
     else:
-        msg.provider_continuation = msg.provider_continuation.model_copy(
-            update={field: "different"}
+        msg = replace(
+            msg, provider_continuation=replace(msg.provider_continuation, **{field: "different"})
         )
     result = ModelMessage(
         role="tool_result",
         content=[TextContent(text="result")],
         tool_result=ToolResultReference(tool_call_id="call-1", tool_name="echo"),
     )
-    saved = msg.model_dump_json()
-    assert encode([msg, result]) == encode(
-        [msg.model_copy(update={"provider_continuation": None}), result]
-    )
-    assert msg.model_dump_json() == saved
+    saved = json.dumps(asdict(msg))
+    assert encode([msg, result]) == encode([replace(msg, provider_continuation=None), result])
+    assert json.dumps(asdict(msg)) == saved
 
 
 @pytest.mark.parametrize("protocol", ["openai-chat-completions", "anthropic-messages"])
 def test_foreign_protocol_blocks_are_not_interpreted_as_responses(protocol):
-    msg = assistant().model_copy(
-        update={
-            "provider_continuation": ProviderContinuationArtifact(
-                provider_id="provider",
-                protocol=protocol,
-                model_id="model",
-                blocks=({"private-format": "foreign-state"},),
-            )
-        }
+    msg = replace(
+        assistant(),
+        provider_continuation=ProviderContinuationArtifact(
+            provider_id="provider",
+            protocol=protocol,
+            model_id="model",
+            blocks=({"private-format": "foreign-state"},),
+        ),
     )
-    matching = ModelMessage.text(role="assistant", text="hello").model_copy(
-        update={"provider_continuation": artifact([message()])}
+    matching = replace(
+        ModelMessage.text(role="assistant", text="hello"),
+        provider_continuation=artifact([message()]),
     )
     encoded = encode([msg, matching])["input"]
     assert encoded == [
-        *encode([msg.model_copy(update={"provider_continuation": None})])["input"],
+        *encode([replace(msg, provider_continuation=None)])["input"],
         message(),
     ]
     assert "foreign-state" not in str(encoded)
@@ -258,7 +259,7 @@ def test_foreign_protocol_blocks_are_not_interpreted_as_responses(protocol):
 )
 def test_replay_must_agree_with_canonical_tool_frame(calls):
     with pytest.raises(OpenAIResponsesError) as failure:
-        encode([assistant().model_copy(update={"tool_calls": calls})])
+        encode([replace(assistant(), tool_calls=calls)])
     assert failure.value.code == "continuation_tool_mismatch"
 
 
@@ -292,9 +293,9 @@ def test_developer_prefix_uses_projected_instructions_and_preserves_dialogue(inl
     assert result == {"input": expected}
 
 
-def test_unsupported_images_and_missing_tool_reference_fail_instead_of_disappearing():
+def test_invalid_image_role_and_missing_tool_reference_fail_instead_of_disappearing():
     for msg in [
-        ModelMessage(role="user", content=[ImageContent(uri="https://image.test/a")]),
+        ModelMessage(role="assistant", content=[ImageContent(uri="https://image.test/a")]),
         ModelMessage(role="tool_result", content=[TextContent(text="result")]),
     ]:
         with pytest.raises(OpenAIResponsesError) as failure:
@@ -346,7 +347,7 @@ def test_usage_counts_cached_and_reasoning_as_subsets_and_leaves_cost_unknown(
     )
     assert usage.input_tokens == 20 and usage.output_tokens == 10 and usage.cache_read_tokens == 5
     assert usage.cache_write_tokens == expected_write
-    assert usage.estimated_cost is None and responses_usage(None) is None
+    assert usage.cost_microusd is None and responses_usage(None) is None
 
 
 @pytest.mark.parametrize(

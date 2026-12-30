@@ -6,6 +6,7 @@ import json
 import re
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from contextlib import aclosing
+from dataclasses import asdict, replace
 from typing import Any, cast
 
 import httpx
@@ -17,19 +18,17 @@ from ouro.auth.drivers.openai_codex import OpenAICodexDriver
 from ouro.auth.request_auth import RequestAuthSnapshot
 from ouro.config.provider_templates import get_provider_template
 from ouro.kernel.model_completion import model_completion_failure
+from ouro.kernel.ports.provider import (
+    ModelMetadata,
+    ProviderStreamEvent,
+)
+from ouro.kernel.provider_input import ModelMessage, ToolCallRequest, ToolResultReference
 from ouro.kernel.request_context import ProviderRequestContext, ProviderRetryPolicy
 from ouro.kernel.values import new_id
 from ouro.providers.authentication import ProviderRequestPolicy
 from ouro.providers.http_provider import HTTPConnection
 from ouro.providers.http_transport import HttpxProviderHTTPTransport, ProviderTransportError
 from ouro.providers.openai_responses.adapter import OpenAIResponsesProvider
-from ouro.serialization.messages import ModelMessage, ToolCallRequest, ToolResultReference
-from ouro.serialization.provider import (
-    ModelMetadata,
-    ProviderContext,
-    ProviderStreamEvent,
-    RuntimeAdapter,
-)
 
 CODEX_REQUEST_POLICY = ProviderRequestPolicy(
     billing_mode="subscription",
@@ -214,12 +213,13 @@ async def _request(
             "parallel_tool_calls": False,
         }
 
-    context = ProviderContext(
+    events = provider.stream(
+        model=model,
+        request_context=request_context,
         system_prompt="Follow the user's verification instructions precisely.",
         messages=history,
         tools=tools,
     )
-    events = RuntimeAdapter(provider, model).stream(context, request_context=request_context)
     text_parts: list[str] = []
     reasoning: list[str] = []
     parts: dict[int, list[str]] = {}
@@ -260,7 +260,7 @@ async def _request(
             raise ProbeError("incomplete_response")
     if usage is None:
         raise ProbeError("missing_usage")
-    report["usage"] = usage.model_dump(exclude_none=True)
+    report["usage"] = asdict(usage)
     text = "".join(text_parts)
     items = artifact.blocks[0]["items"] if artifact is not None else []
     report.update(
@@ -291,12 +291,13 @@ async def _request(
         if calls or re.search(r"(?<!\w)" + marker + r"(?!\w)", text) is None:
             raise ProbeError("unexpected_text_result")
     report["validated"] = True
-    return ModelMessage.text(role="assistant", text=text).model_copy(
-        update={
+    return replace(
+        ModelMessage.text(role="assistant", text=text),
+        **{
             "reasoning_content": "".join(reasoning),
             "tool_calls": list(calls),
             "provider_continuation": artifact,
-        }
+        },
     )
 
 
@@ -376,15 +377,15 @@ async def verify_adapter(
             seen_calls.add(call.id)
             history.append(answer)
             history.append(
-                ModelMessage.text(
-                    role="tool_result", text=json.dumps({"round": number, "ok": True})
-                ).model_copy(
-                    update={
+                replace(
+                    ModelMessage.text(
+                        role="tool_result", text=json.dumps({"round": number, "ok": True})
+                    ),
+                    **{
                         "tool_result": ToolResultReference(
-                            tool_call_id=call.id,
-                            tool_name=call.name,
+                            tool_call_id=call.id, tool_name=call.name
                         )
-                    }
+                    },
                 )
             )
         history.append(

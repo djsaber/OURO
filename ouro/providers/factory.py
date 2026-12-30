@@ -16,12 +16,12 @@ from ouro.config.provider_models import (
 from ouro.config.providers.runtime import validate_runtime_options
 from ouro.config.reasoning import EndpointReasoningConfig
 from ouro.kernel.errors import ConfigError
+from ouro.kernel.ports.provider import ModelEndpoint, ModelMetadata, Provider
 from ouro.kernel.reasoning import ReasoningRequest
 from ouro.kernel.request_context import ProviderRequestPolicy
 from ouro.kernel.usage import BillingMode
 from ouro.providers.faux import FauxProvider
 from ouro.providers.reasoning import ReasoningPayloadEncoder
-from ouro.serialization.provider import ModelMetadata, Provider, RuntimeAdapter
 
 if TYPE_CHECKING:
     from ouro.providers.http_provider import HTTPConnection
@@ -39,19 +39,19 @@ class ProviderBuildContext:
     request_policy: ProviderRequestPolicy | None
 
 
-AdapterBuilder = Callable[[ProviderBuildContext], RuntimeAdapter]
+EndpointBuilder = Callable[[ProviderBuildContext], ModelEndpoint]
 
 
-def build_runtime_adapter(
+def build_model_endpoint(
     options: ProviderRuntimeOptions,
     *,
     credentials: CredentialResolver | None = None,
     authenticator: RequestAuthenticator | None = None,
     request_policy: ProviderRequestPolicy | None = None,
     plugin_provider: Callable[[ProviderBuildContext], Provider] | None = None,
-) -> RuntimeAdapter:
+) -> ModelEndpoint:
     validate_runtime_options(options)
-    return build_resolved_adapter(
+    return build_resolved_endpoint(
         options,
         credentials=credentials,
         authenticator=authenticator,
@@ -60,14 +60,14 @@ def build_runtime_adapter(
     )
 
 
-def build_resolved_adapter(
+def build_resolved_endpoint(
     options: ProviderRuntimeOptions,
     *,
     credentials: CredentialResolver | None = None,
     authenticator: RequestAuthenticator | None = None,
     request_policy: ProviderRequestPolicy | None = None,
     plugin_provider: Callable[[ProviderBuildContext], Provider] | None = None,
-) -> RuntimeAdapter:
+) -> ModelEndpoint:
     """Build the provider boundary from fully resolved runtime options."""
 
     protocol = options.protocol or "faux"
@@ -125,15 +125,15 @@ def build_resolved_adapter(
     if is_plugin_protocol(protocol):
         if plugin_provider is None:
             raise ConfigError(f"plugin provider runtime is unavailable: {protocol}")
-        return RuntimeAdapter(plugin_provider(context), context.model)
+        return ModelEndpoint(plugin_provider(context), context.model)
     builder = _ADAPTER_BUILDERS.get(protocol)
     if builder is None:
         raise ConfigError(f"provider protocol adapter is not registered: {protocol}")
     return builder(context)
 
 
-def _build_faux(context: ProviderBuildContext) -> RuntimeAdapter:
-    return RuntimeAdapter(FauxProvider(), context.model)
+def _build_faux(context: ProviderBuildContext) -> ModelEndpoint:
+    return ModelEndpoint(FauxProvider(), context.model)
 
 
 class _HTTPOptions(TypedDict):
@@ -169,34 +169,34 @@ def _http_options(context: ProviderBuildContext) -> _HTTPOptions:
     )
 
 
-def _build_openai_chat_completions(context: ProviderBuildContext) -> RuntimeAdapter:
+def _build_openai_chat_completions(context: ProviderBuildContext) -> ModelEndpoint:
     from ouro.providers.openai_chat_completions.adapter import OpenAIChatCompletionsProvider
 
     provider = OpenAIChatCompletionsProvider(
         reasoning_text_field=context.options.reasoning_text_field,
         **_http_options(context),
     )
-    return RuntimeAdapter(provider, context.model)
+    return ModelEndpoint(provider, context.model)
 
 
-def _build_anthropic_messages(context: ProviderBuildContext) -> RuntimeAdapter:
+def _build_anthropic_messages(context: ProviderBuildContext) -> ModelEndpoint:
     from ouro.providers.anthropic_messages.adapter import AnthropicMessagesProvider
 
     provider = AnthropicMessagesProvider(**_http_options(context))
-    return RuntimeAdapter(provider, context.model)
+    return ModelEndpoint(provider, context.model)
 
 
-def _build_openai_responses(context: ProviderBuildContext) -> RuntimeAdapter:
+def _build_openai_responses(context: ProviderBuildContext) -> ModelEndpoint:
     from ouro.providers.openai_responses.adapter import OpenAIResponsesProvider
 
     provider = OpenAIResponsesProvider(
         system_prompt_message_role=context.options.system_prompt_message_role,
         **_http_options(context),
     )
-    return RuntimeAdapter(provider, context.model)
+    return ModelEndpoint(provider, context.model)
 
 
-_ADAPTER_BUILDERS: dict[ProviderProtocol, AdapterBuilder] = {
+_ADAPTER_BUILDERS: dict[ProviderProtocol, EndpointBuilder] = {
     "faux": _build_faux,
     "openai-chat-completions": _build_openai_chat_completions,
     "openai-responses": _build_openai_responses,

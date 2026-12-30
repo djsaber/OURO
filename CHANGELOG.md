@@ -2,6 +2,10 @@
 
 Releases appear newest first. Commands, storage formats, and compatibility notes apply to the version shown.
 
+## Unreleased
+
+- Start with a fresh engine home. The engine uses SQLite schema 12, session archive format 7 and host protocol 4. Tool approvals stay private to the host. Model input inspection includes rendered skills and semantic envelopes.
+
 ## 0.5.2 — 2026-12-29
 
 - Choose how OURO handles tool requests in each conversation. It can ask you, consult a reviewer, or proceed automatically. You can still allow, block, or require confirmation for individual tools and groups.

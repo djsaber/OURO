@@ -1,5 +1,5 @@
 from ouro.kernel.exchange import Watermarks, exchanges, render, watermarks
-from ouro.kernel.message import MessageRecord
+from ouro.kernel.message import MessageMeta, MessageRecord
 
 
 def test_only_complete_public_groups_are_readable():
@@ -17,7 +17,7 @@ def test_only_complete_public_groups_are_readable():
     }
     messages = [
         MessageRecord("harness", "hidden"),
-        MessageRecord("assistant", "partial", meta={"incomplete": True}),
+        MessageRecord("assistant", "partial", meta=MessageMeta(incomplete=True)),
         MessageRecord("assistant", [request], turn_id="closed", reasoning_text="private"),
         MessageRecord("tool_result", [result], turn_id="closed"),
         MessageRecord("assistant", [request], turn_id="open"),
@@ -73,14 +73,16 @@ def test_batch_materializes_references_and_notices_once_without_storage():
             "user",
             text,
             input_id=text,
-            meta={"session_input_source": "user", "input": {"sessions": [{"session_id": "other"}]}},
+            meta=MessageMeta(
+                session_input_source="user", references={"sessions": [{"session_id": "other"}]}
+            ),
         )
         for text in ("one", "two")
     )
     notice, first, one, second, two = consume_inputs(snapshot("side"), messages, observe)
-    assert notice.meta["semantic_tag"] == "session-update"
+    assert notice.meta.semantic_tag == "session-update"
     assert "finding from main" not in notice.text
     assert "finding from other" in first.text and "history_revised" in first.text
     assert "No new messages" in second.text and "history_revised" not in second.text
-    assert "session_observations" not in second.meta
+    assert not second.meta.session_observations
     assert (one.input_id, two.input_id) == ("one", "two")

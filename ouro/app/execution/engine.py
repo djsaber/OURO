@@ -2,6 +2,7 @@ import asyncio
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import replace
+from typing import cast
 
 from ouro.app.events import EventBus
 from ouro.kernel.context import CompactionRecord
@@ -17,6 +18,7 @@ from ouro.kernel.ports.extensions import ExtensionHostPort
 from ouro.kernel.run import (
     TOOL_EXECUTION_FAILED,
     RunBudget,
+    RunCheckpoint,
     RunRecord,
     TerminationReason,
 )
@@ -93,7 +95,7 @@ class DriverContext:
         return await self.pipeline.execute_tool_batch(self.attempt, calls, checkpoint)
 
     def _require_closed(self) -> None:
-        if self.attempt.run.checkpoint_state.has_active_tools:
+        if self.attempt.run.checkpoint.has_active_tools:
             raise ConflictError("finish the current tool submission first")
 
     async def execute_tools(
@@ -148,7 +150,7 @@ class RunEngine:
                     session.state.history_epoch,
                     origin="plugin",
                     budget=self.default_budget(session),
-                    checkpoint={"phase": "ready"},
+                    checkpoint=RunCheckpoint(phase="ready"),
                 ),
                 consumed_input_ids=(),
                 messages=(),
@@ -262,30 +264,28 @@ class RunEngine:
             )
             item = selected[0]
             producer = next((entry for entry in selected if entry.source != "user"), None)
-            attribution: JsonObject = {}
-            if producer and producer.source == "host":
-                attribution = {
-                    "initiator_id": producer.payload["host_source_id"],
-                    "parent_run_id": producer.payload.get("parent_run_id"),
-                }
+            host = producer.payload if producer and producer.source == "host" else {}
             run = RunRecord(
                 session_id,
                 session.state.history_epoch,
                 run_id=item.input_id if item.source in {"delegation", "task"} else new_id("run"),
                 driver_id=str(item.payload.get("driver_id", driver_id)),
                 budget=budget or self.default_budget(session),
-                checkpoint={
-                    **attribution,
-                    "automatic": item.payload.get("automatic") is True,
-                    "model_route": item.payload.get("model_route"),
-                },
+                checkpoint=RunCheckpoint(
+                    initiator_id=cast(str | None, host.get("host_source_id")),
+                    parent_run_id=cast(str | None, host.get("parent_run_id")),
+                    automatic=item.payload.get("automatic") is True,
+                    model_route=cast(str | None, item.payload.get("model_route")),
+                ),
                 origin=producer.source if producer else "follow_up",
             )
+            messages, captures = await self.pipeline.files.messages(session_id, selected)
             run = self.pipeline.ledger.start_run(
                 session_id,
                 run,
                 consumed_input_ids=tuple(entry.input_id for entry in selected),
-                messages=await self.pipeline.files.messages(session_id, selected),
+                messages=messages,
+                captures=captures,
             )
             attempt.attach(run)
             return await self._drive(attempt, None)
@@ -402,7 +402,7 @@ class RunEngine:
         context = DriverContext(attempt, self.pipeline)
         try:
             resume = None
-            checkpoint = attempt.run.checkpoint_state
+            checkpoint = attempt.run.checkpoint
             attempt.rounds = checkpoint.rounds
             if attempt.run.abort_requested:
                 await self.pipeline.settle_run(
@@ -479,7 +479,7 @@ class RunEngine:
                 if saved.status != "running":
                     raise
                 attempt.run = saved.with_checkpoint(
-                    saved.checkpoint_state.with_error_code(TOOL_EXECUTION_FAILED)
+                    saved.checkpoint.with_error_code(TOOL_EXECUTION_FAILED)
                 )
             ended = replace(
                 attempt.run.transition("terminated", termination_reason=reason),

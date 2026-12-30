@@ -7,14 +7,14 @@ import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from ouro.mcp import MCPRemoteTool, MCPRemoteToolResult, MCPServerCapabilities, MCPServerInfo
-from ouro.serialization.messages import ModelMessage, ToolCallRequest
-from ouro.serialization.provider import (
+from ouro.kernel.ports.provider import (
     ModelMetadata,
     ProviderCheckResult,
     ProviderRetryNotice,
     ProviderStreamEvent,
 )
+from ouro.kernel.provider_input import ModelMessage, ToolCallRequest
+from ouro.mcp import MCPRemoteTool, MCPRemoteToolResult, MCPServerCapabilities, MCPServerInfo
 
 
 class BlockingStreamProvider:

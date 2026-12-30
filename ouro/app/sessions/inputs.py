@@ -2,7 +2,7 @@ from dataclasses import replace
 
 from ouro.kernel.errors import ConflictError
 from ouro.kernel.exchange import related
-from ouro.kernel.message import MessageRecord, MessageRole
+from ouro.kernel.message import MessageMeta, MessageRecord, MessageRole
 from ouro.kernel.ports.storage import SessionReadPort
 from ouro.kernel.session import INPUT_REFERENCE_LIMIT, QueuedInput, SessionSnapshot
 from ouro.kernel.values import Json, JsonObject
@@ -21,12 +21,11 @@ def input_message(item: QueuedInput) -> MessageRecord:
     if not isinstance(resources, list) or not all(isinstance(r, str) for r in resources):
         raise ValueError("resource_ids must be a list of resource identities")
     role: MessageRole = "user" if item.source in {"user", "task"} else "harness"
-    attribution: JsonObject = {}
+    source_id = None
     if item.source == "host":
         source_id = item.payload.get("host_source_id")
         if not isinstance(source_id, str) or not source_id.strip():
             raise ValueError("Host input requires a source identity")
-        attribution["host_source_id"] = source_id
     if item.source in {"plugin", "host"}:
         if resources or item.payload.get("attachments"):
             raise ValueError("Only user and delegated inputs may introduce file references")
@@ -41,22 +40,30 @@ def input_message(item: QueuedInput) -> MessageRecord:
                 role = "harness"
             case _:
                 raise ValueError("Unsupported input role")
-    authored = item.payload.copy()
-    if authored.get("skills"):
-        authored.pop("content", None)
+    attributes = item.payload.get("semantic_attributes") or {}
+    if not isinstance(attributes, dict) or not all(isinstance(v, str) for v in attributes.values()):
+        raise ValueError("semantic attributes must be strings")
+    batch = item.payload.get("session_input_batch_id")
+    tag = item.payload.get("semantic_tag")
+    delegation = item.payload.get("delegation_id")
     return MessageRecord(
         role,
         content,
         input_id=item.input_id,
         resource_ids=tuple(r for r in resources if isinstance(r, str)),
-        meta={
-            **attribution,
-            "input": authored,
-            "session_input_source": item.source,
-            "session_input_batch_id": item.payload.get("session_input_batch_id"),
-            "semantic_tag": item.payload.get("semantic_tag"),
-            "semantic_attributes": item.payload.get("semantic_attributes"),
-        },
+        meta=MessageMeta(
+            host_source_id=source_id if isinstance(source_id, str) else None,
+            delegation_id=delegation if isinstance(delegation, str) else None,
+            references={
+                key: item.payload[key]
+                for key in ("attachments", "skills", "sessions")
+                if item.payload.get(key)
+            },
+            session_input_source=item.source,
+            session_input_batch_id=batch if isinstance(batch, str) else None,
+            semantic_tag=tag if isinstance(tag, str) else None,
+            semantic_attributes={key: v for key, v in attributes.items() if isinstance(v, str)},
+        ),
     )
 
 

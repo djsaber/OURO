@@ -1,6 +1,6 @@
 import json
 import sqlite3
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import datetime
 
 from ouro.kernel.errors import ConflictError, MissingRecordError, ToolResultContractError
@@ -8,6 +8,7 @@ from ouro.kernel.program import RUN_CODE_TOOL_NAME
 from ouro.kernel.run import RunRecord
 from ouro.kernel.submission import interrupted_call
 from ouro.kernel.tool import (
+    ToolAuthority,
     ToolBatchView,
     ToolCallRecord,
     ToolOutcomeRecord,
@@ -29,6 +30,8 @@ def _call(row: sqlite3.Row) -> ToolCallRecord:
         row["attempt"],
         json.loads(row["interaction_json"]) if row["interaction_json"] else None,
         datetime.fromisoformat(row["started_at"]) if row["started_at"] else None,
+        json.loads(row["host_json"]),
+        ToolAuthority(**json.loads(row["authority_json"])),
     )
 
 
@@ -45,7 +48,7 @@ def load_call(
 
 def discard_progress(db: sqlite3.Connection, run: RunRecord) -> RunRecord:
     starts = abort_batch(db, run.session_id, run.run_id)
-    cleared = run.checkpoint_state.clear_submission().add_tool_starts(starts)
+    cleared = run.checkpoint.clear_submission().add_tool_starts(starts)
     return run.with_checkpoint(cleared)
 
 
@@ -57,9 +60,16 @@ def abort_batch(db: sqlite3.Connection, sid: str, run_id: str) -> int:
         closed = interrupted_call(call)
         if closed != call:
             db.execute(
-                "UPDATE tool_calls SET status=?,interaction_json=? WHERE "
+                "UPDATE tool_calls SET status=?,interaction_json=?,host_json=? WHERE "
                 "(session_id,run_id,batch_id,tool_call_id,attempt)=(?,?,?,?,?)",
-                (closed.status, encode(closed.interaction), sid, run_id, *call.key),
+                (
+                    closed.status,
+                    encode(closed.interaction) if closed.interaction is not None else None,
+                    encode(closed.host),
+                    sid,
+                    run_id,
+                    *call.key,
+                ),
             )
     db.execute("UPDATE runs SET active_batch_id=NULL WHERE run_id=?", (run_id,))
     return active.started_count
@@ -168,13 +178,14 @@ def save_calls(
         validate_call_transition(call, previous_call, call.key in observed)
         arguments = encode(call.arguments)
         interaction = _encode_return(call.interaction) if call.interaction is not None else None
+        host, authority = encode(call.host), encode(asdict(call.authority))
         started_at = stamp(call.started_at) if call.started_at is not None else None
         if previous_call:
             db.execute(
                 "UPDATE tool_calls SET status=?,arguments_json=?,interaction_json=?,"
-                "started_at=COALESCE(started_at,?) WHERE "
+                "started_at=COALESCE(started_at,?),host_json=?,authority_json=? WHERE "
                 "(session_id,run_id,batch_id,tool_call_id,attempt)=(?,?,?,?,?)",
-                (call.status, arguments, interaction, started_at, *key),
+                (call.status, arguments, interaction, started_at, host, authority, *key),
             )
         else:
             previous = db.execute(
@@ -184,8 +195,18 @@ def save_calls(
             ).fetchone()[0]
             validate_attempt(call.attempt, previous)
             db.execute(
-                "INSERT INTO tool_calls VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                (*key, call.seq, call.tool_name, arguments, call.status, interaction, started_at),
+                "INSERT INTO tool_calls VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    *key,
+                    call.seq,
+                    call.tool_name,
+                    arguments,
+                    call.status,
+                    interaction,
+                    started_at,
+                    host,
+                    authority,
+                ),
             )
     for outcome in outcomes:
         try:
@@ -241,10 +262,10 @@ def load_calls(
         condition += " AND c.batch_id=?"
         key += (batch_id,)
     if submission_id is not None:
-        condition += " AND json_extract(c.interaction_json,'$._host.submission_id')=?"
+        condition += " AND json_extract(c.host_json,'$.submission_id')=?"
         key += (submission_id,)
     if parent_call_id is not None:
-        condition += " AND json_extract(c.interaction_json,'$._host.parent_call_id')=?"
+        condition += " AND json_extract(c.host_json,'$.parent_call_id')=?"
         key += (parent_call_id,)
     columns = ",o.result_json,o.is_error,o.control_json" if include_outcomes else ""
     join = (
@@ -254,7 +275,7 @@ def load_calls(
     )
     rows = db.execute(
         f"SELECT c.*{columns} FROM tool_calls c{join} WHERE {condition} "
-        "ORDER BY coalesce(json_extract(c.interaction_json,'$._host.step'),c.seq),c.attempt",
+        "ORDER BY coalesce(json_extract(c.host_json,'$.step'),c.seq),c.attempt",
         key,
     ).fetchall()
     calls = tuple(_call(row) for row in rows)

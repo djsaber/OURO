@@ -23,9 +23,11 @@ from ouro.config.runtime import RuntimeSettingsResolver
 from ouro.kernel.authorization import resolve_base_directory, resolve_file_scope
 from ouro.kernel.delegation import AgentProfile, ToolSelection
 from ouro.kernel.errors import ConflictError
-from ouro.kernel.message import MessagePage, MessageRecord
+from ouro.kernel.message import MessageMeta, MessagePage, MessageRecord
 from ouro.kernel.permissions import ReviewCall, ReviewContext
-from ouro.kernel.ports.provider import StreamChunk
+from ouro.kernel.ports.provider import (
+    ProviderStreamEvent,
+)
 from ouro.kernel.session import (
     QueuedInput,
     SessionMeta,
@@ -94,12 +96,12 @@ def register(ctx):
         reply("occurrence 1 done"),
         [
             call("Write", {"path": "task2.txt", "content": "from-task2", "mode": "overwrite"}),
-            StreamChunk("done"),
+            ProviderStreamEvent("done"),
         ],
         reply("occurrence 2 done"),
         [
             call("Write", {"path": "cont.txt", "content": "from-cont", "mode": "overwrite"}),
-            StreamChunk("done"),
+            ProviderStreamEvent("done"),
         ],
         reply("continuation done"),
     )
@@ -163,30 +165,30 @@ async def test_reused_task_tightened_session_blocks_scheduled_queued_and_async_d
     provider = Script(
         [
             call("Write", {"path": "init.txt", "content": "ok", "mode": "overwrite"}),
-            StreamChunk("done"),
+            ProviderStreamEvent("done"),
         ],
         [
             call(
                 "SpawnAgent",
                 {"agent_id": "general", "execution_mode": "async", "task": "Background work."},
             ),
-            StreamChunk("done"),
+            ProviderStreamEvent("done"),
         ],
         reply("occurrence 1 done"),
         reply("async child done"),
         [
             call("Write", {"path": "from_async.txt", "content": "nope", "mode": "overwrite"}),
-            StreamChunk("done"),
+            ProviderStreamEvent("done"),
         ],
         reply("async delivery handled"),
         [
             call("Write", {"path": "from_queued.txt", "content": "nope", "mode": "overwrite"}),
-            StreamChunk("done"),
+            ProviderStreamEvent("done"),
         ],
         reply("queued task handled"),
         [
             call("Write", {"path": "from_next.txt", "content": "nope", "mode": "overwrite"}),
-            StreamChunk("done"),
+            ProviderStreamEvent("done"),
         ],
         reply("next task handled"),
     )
@@ -260,17 +262,17 @@ async def test_editing_task_initial_approval_only_affects_newly_created_sessions
         reply("reuse 1"),
         [
             call("Write", {"path": "reuse_after_edit.txt", "content": "nope", "mode": "overwrite"}),
-            StreamChunk("done"),
+            ProviderStreamEvent("done"),
         ],
         reply("reuse 2"),
         [
             call("Write", {"path": "new1.txt", "content": "nope", "mode": "overwrite"}),
-            StreamChunk("done"),
+            ProviderStreamEvent("done"),
         ],
         reply("new 1"),
         [
             call("Write", {"path": "new2.txt", "content": "allowed", "mode": "overwrite"}),
-            StreamChunk("done"),
+            ProviderStreamEvent("done"),
         ],
         reply("new 2"),
     )
@@ -369,7 +371,7 @@ async def test_task_session_restart_and_archive_import_follow_saved_session_with
     provider_init = Script(
         [
             call("Write", {"path": "wait.txt", "content": "approved", "mode": "overwrite"}),
-            StreamChunk("done"),
+            ProviderStreamEvent("done"),
         ],
     )
     async with build_engine(src_home, providers={"default": lambda _: provider_init}) as engine:
@@ -409,14 +411,14 @@ async def test_task_session_restart_and_archive_import_follow_saved_session_with
                     "Write",
                     {"path": f"additive_{label}.txt", "content": "ok", "mode": "create"},
                 ),
-                StreamChunk("done"),
+                ProviderStreamEvent("done"),
             ],
             [
                 call(
                     "Write",
                     {"path": f"escalate_{label}.txt", "content": "ask", "mode": "overwrite"},
                 ),
-                StreamChunk("done"),
+                ProviderStreamEvent("done"),
             ],
             reply("all done"),
         )
@@ -469,36 +471,36 @@ async def test_subagent_one_time_inherit_snapshots_parent_at_creation(tmp_path):
                 "SpawnAgent",
                 {"agent_id": "general", "execution_mode": "async", "task": "Child A task."},
             ),
-            StreamChunk("done"),
+            ProviderStreamEvent("done"),
         ],
         reply("Spawned A."),
         # Child A runs AFTER parent switched to ask + unattended, yet keeps full_auto + interactive.
         [
             call("Write", {"path": "a.txt", "content": "from-a", "mode": "overwrite"}),
-            StreamChunk("done"),
+            ProviderStreamEvent("done"),
         ],
-        [call("AskUser", {"questions": [_ASK_QUESTION]}), StreamChunk("done")],
+        [call("AskUser", {"questions": [_ASK_QUESTION]}), ProviderStreamEvent("done")],
         # Parent (now ask + unattended) spawns Child B.
         [
             call(
                 "SpawnAgent",
                 {"agent_id": "general", "execution_mode": "async", "task": "Child B task."},
             ),
-            StreamChunk("done"),
+            ProviderStreamEvent("done"),
         ],
         reply("Spawned B."),
         # Child B runs under its creation-time ask + unattended settings.
         [
             call("Write", {"path": "b.txt", "content": "nope", "mode": "overwrite"}),
-            StreamChunk("done"),
+            ProviderStreamEvent("done"),
         ],
-        [call("AskUser", {"questions": [_ASK_QUESTION]}), StreamChunk("done")],
+        [call("AskUser", {"questions": [_ASK_QUESTION]}), ProviderStreamEvent("done")],
         reply("Child B done."),
         reply("Parent handled B."),
         # Resuming Child A after answering AskUser continues under full_auto.
         [
             call("Write", {"path": "a2.txt", "content": "from-a2", "mode": "overwrite"}),
-            StreamChunk("done"),
+            ProviderStreamEvent("done"),
         ],
         reply("Child A done."),
         reply("Parent handled A."),
@@ -603,13 +605,13 @@ async def test_subagent_fixed_config_overrides_parent_across_sync_async_and_host
                 "SpawnAgent",
                 {"agent_id": "auto_interactive", "execution_mode": "sync", "task": "Sync work."},
             ),
-            StreamChunk("done"),
+            ProviderStreamEvent("done"),
         ],
         [
             call("Write", {"path": "d1_sync.txt", "content": "ok", "mode": "overwrite"}),
-            StreamChunk("done"),
+            ProviderStreamEvent("done"),
         ],
-        [call("AskUser", {"questions": [_ASK_QUESTION]}), StreamChunk("done")],
+        [call("AskUser", {"questions": [_ASK_QUESTION]}), ProviderStreamEvent("done")],
         reply("sync child done"),
         reply("parent sync done"),
         # async spawn
@@ -618,22 +620,22 @@ async def test_subagent_fixed_config_overrides_parent_across_sync_async_and_host
                 "SpawnAgent",
                 {"agent_id": "auto_interactive", "execution_mode": "async", "task": "Async work."},
             ),
-            StreamChunk("done"),
+            ProviderStreamEvent("done"),
         ],
         reply("parent async done"),
         [
             call("Write", {"path": "d1_async.txt", "content": "ok", "mode": "overwrite"}),
-            StreamChunk("done"),
+            ProviderStreamEvent("done"),
         ],
-        [call("AskUser", {"questions": [_ASK_QUESTION]}), StreamChunk("done")],
+        [call("AskUser", {"questions": [_ASK_QUESTION]}), ProviderStreamEvent("done")],
         reply("async child done"),
         reply("parent received async"),
         # host spawn
         [
             call("Write", {"path": "d1_host.txt", "content": "ok", "mode": "overwrite"}),
-            StreamChunk("done"),
+            ProviderStreamEvent("done"),
         ],
-        [call("AskUser", {"questions": [_ASK_QUESTION]}), StreamChunk("done")],
+        [call("AskUser", {"questions": [_ASK_QUESTION]}), ProviderStreamEvent("done")],
         reply("host child done"),
         reply("parent received host"),
     )
@@ -729,13 +731,13 @@ async def test_subagent_fixed_config_overrides_parent_across_sync_async_and_host
                 "SpawnAgent",
                 {"agent_id": "ask_unattended", "execution_mode": "sync", "task": "Sync narrow."},
             ),
-            StreamChunk("done"),
+            ProviderStreamEvent("done"),
         ],
         [
             call("Write", {"path": "d2_sync.txt", "content": "nope", "mode": "overwrite"}),
-            StreamChunk("done"),
+            ProviderStreamEvent("done"),
         ],
-        [call("AskUser", {"questions": [_ASK_QUESTION]}), StreamChunk("done")],
+        [call("AskUser", {"questions": [_ASK_QUESTION]}), ProviderStreamEvent("done")],
         reply("sync narrow done"),
         reply("parent sync narrow done"),
         # async spawn
@@ -744,22 +746,22 @@ async def test_subagent_fixed_config_overrides_parent_across_sync_async_and_host
                 "SpawnAgent",
                 {"agent_id": "ask_unattended", "execution_mode": "async", "task": "Async narrow."},
             ),
-            StreamChunk("done"),
+            ProviderStreamEvent("done"),
         ],
         reply("parent async narrow done"),
         [
             call("Write", {"path": "d2_async.txt", "content": "nope", "mode": "overwrite"}),
-            StreamChunk("done"),
+            ProviderStreamEvent("done"),
         ],
-        [call("AskUser", {"questions": [_ASK_QUESTION]}), StreamChunk("done")],
+        [call("AskUser", {"questions": [_ASK_QUESTION]}), ProviderStreamEvent("done")],
         reply("async narrow done"),
         reply("parent recv async narrow"),
         # host spawn
         [
             call("Write", {"path": "d2_host.txt", "content": "nope", "mode": "overwrite"}),
-            StreamChunk("done"),
+            ProviderStreamEvent("done"),
         ],
-        [call("AskUser", {"questions": [_ASK_QUESTION]}), StreamChunk("done")],
+        [call("AskUser", {"questions": [_ASK_QUESTION]}), ProviderStreamEvent("done")],
         reply("host narrow done"),
         reply("parent recv host narrow"),
     )
@@ -842,7 +844,7 @@ async def test_parent_child_messages_deliver_independently_without_altering_perm
                 "SpawnAgent",
                 {"agent_id": "general", "execution_mode": "sync", "task": "Initial."},
             ),
-            StreamChunk("done"),
+            ProviderStreamEvent("done"),
         ],
         reply("Child initial done."),
         reply("Parent initial done."),
@@ -872,7 +874,7 @@ async def test_parent_child_messages_deliver_independently_without_altering_perm
                                 "mode": mode,
                             },
                         ),
-                        StreamChunk("done"),
+                        ProviderStreamEvent("done"),
                     ],
                     reply(f"Sent {mode}."),
                     [
@@ -884,7 +886,7 @@ async def test_parent_child_messages_deliver_independently_without_altering_perm
                                 "mode": "overwrite",
                             },
                         ),
-                        StreamChunk("done"),
+                        ProviderStreamEvent("done"),
                     ],
                     reply(f"Child finished {mode}."),
                     [
@@ -896,7 +898,7 @@ async def test_parent_child_messages_deliver_independently_without_altering_perm
                                 "mode": "overwrite",
                             },
                         ),
-                        StreamChunk("done"),
+                        ProviderStreamEvent("done"),
                     ],
                     reply(f"Parent handled {mode} result."),
                 ]
@@ -935,7 +937,7 @@ async def test_parent_child_messages_deliver_independently_without_altering_perm
                         "SpawnAgent",
                         {"agent_id": "ask_child", "execution_mode": "sync", "task": "Ready."},
                     ),
-                    StreamChunk("done"),
+                    ProviderStreamEvent("done"),
                 ],
                 reply("Ask child ready."),
                 reply("Parent spawned ask child."),
@@ -962,7 +964,7 @@ async def test_parent_child_messages_deliver_independently_without_altering_perm
                             "mode": "follow_up",
                         },
                     ),
-                    StreamChunk("done"),
+                    ProviderStreamEvent("done"),
                 ],
                 reply("Sent to ask child."),
                 [
@@ -970,7 +972,7 @@ async def test_parent_child_messages_deliver_independently_without_altering_perm
                         "Write",
                         {"path": "ask_child_write.txt", "content": "nope", "mode": "overwrite"},
                     ),
-                    StreamChunk("done"),
+                    ProviderStreamEvent("done"),
                 ],
                 reply("Ask child declined."),
                 reply("Parent noted."),
@@ -1009,7 +1011,7 @@ async def test_subagent_profile_edits_restart_idempotent_retry_and_meta_immutabi
         reply("parent ready"),
         [
             call("Write", {"path": "a1.txt", "content": "a1", "mode": "overwrite"}),
-            StreamChunk("done"),
+            ProviderStreamEvent("done"),
         ],
         reply("child A done 1"),
         reply("parent got A1"),
@@ -1050,13 +1052,13 @@ async def test_subagent_profile_edits_restart_idempotent_retry_and_meta_immutabi
     provider2 = Script(
         [
             call("Write", {"path": "a2.txt", "content": "a2", "mode": "overwrite"}),
-            StreamChunk("done"),
+            ProviderStreamEvent("done"),
         ],
         reply("child A done 2"),
         reply("parent got A2"),
         [
             call("Write", {"path": "b1.txt", "content": "nope", "mode": "overwrite"}),
-            StreamChunk("done"),
+            ProviderStreamEvent("done"),
         ],
         reply("child B declined"),
         reply("parent got B1"),
@@ -1157,7 +1159,7 @@ async def test_subagent_independent_constraints_send_handles_readonly_and_deny(
                 "SpawnAgent",
                 {"agent_id": "write_auto", "execution_mode": "sync", "task": "Ready."},
             ),
-            StreamChunk("done"),
+            ProviderStreamEvent("done"),
         ],
         reply("Write child ready."),
         reply("Parent 1 ready."),
@@ -1167,7 +1169,7 @@ async def test_subagent_independent_constraints_send_handles_readonly_and_deny(
                 "SpawnAgent",
                 {"agent_id": "write_auto", "execution_mode": "sync", "task": "Other ready."},
             ),
-            StreamChunk("done"),
+            ProviderStreamEvent("done"),
         ],
         reply("Other child ready."),
         reply("Parent 2 ready."),
@@ -1200,7 +1202,7 @@ async def test_subagent_independent_constraints_send_handles_readonly_and_deny(
                             "mode": "follow_up",
                         },
                     ),
-                    StreamChunk("done"),
+                    ProviderStreamEvent("done"),
                 ],
                 reply("Send denied."),
             ]
@@ -1228,7 +1230,7 @@ async def test_subagent_independent_constraints_send_handles_readonly_and_deny(
                                 "mode": "follow_up",
                             },
                         ),
-                        StreamChunk("done"),
+                        ProviderStreamEvent("done"),
                     ],
                     reply("Bad handle failed."),
                 ]
@@ -1248,7 +1250,7 @@ async def test_subagent_independent_constraints_send_handles_readonly_and_deny(
                         "SpawnAgent",
                         {"agent_id": "ro_auto", "execution_mode": "sync", "task": "Read."},
                     ),
-                    StreamChunk("done"),
+                    ProviderStreamEvent("done"),
                 ],
                 reply("RO ready."),
                 reply("Parent spawned RO."),
@@ -1276,12 +1278,12 @@ async def test_subagent_independent_constraints_send_handles_readonly_and_deny(
                             "mode": "follow_up",
                         },
                     ),
-                    StreamChunk("done"),
+                    ProviderStreamEvent("done"),
                 ],
                 reply("Sent to RO."),
                 [
                     call("Write", {"path": "ro_escape.txt", "content": "nope"}),
-                    StreamChunk("done"),
+                    ProviderStreamEvent("done"),
                 ],
                 reply("RO blocked."),
                 reply("Parent got RO."),
@@ -1305,11 +1307,11 @@ async def test_subagent_independent_constraints_send_handles_readonly_and_deny(
                         "SpawnAgent",
                         {"agent_id": "write_auto", "execution_mode": "sync", "task": "No write."},
                     ),
-                    StreamChunk("done"),
+                    ProviderStreamEvent("done"),
                 ],
                 [
                     call("Write", {"path": "policy_blocked.txt", "content": "nope"}),
-                    StreamChunk("done"),
+                    ProviderStreamEvent("done"),
                 ],
                 reply("Policy blocked."),
                 reply("Parent done policy."),
@@ -1331,7 +1333,7 @@ async def test_subagent_independent_constraints_send_handles_readonly_and_deny(
                         "SpawnAgent",
                         {"agent_id": "write_auto", "execution_mode": "sync", "task": "Init."},
                     ),
-                    StreamChunk("done"),
+                    ProviderStreamEvent("done"),
                 ],
                 reply("Ready before deny."),
                 reply("Parent spawned write_auto."),
@@ -1357,12 +1359,12 @@ async def test_subagent_independent_constraints_send_handles_readonly_and_deny(
                             "mode": "follow_up",
                         },
                     ),
-                    StreamChunk("done"),
+                    ProviderStreamEvent("done"),
                 ],
                 reply("Sent after deny."),
                 [
                     call("Write", {"path": "live_deny.txt", "content": "nope"}),
-                    StreamChunk("done"),
+                    ProviderStreamEvent("done"),
                 ],
                 reply("Live deny blocked."),
                 reply("Parent got live deny."),
@@ -1462,9 +1464,9 @@ def register(ctx):
     ws_b.mkdir()
 
     provider = Script(
-        [call("ScopedAsk", {}), StreamChunk("done")],
+        [call("ScopedAsk", {}), ProviderStreamEvent("done")],
         reply("scoped done"),
-        [call("UnscopedAsk", {}), StreamChunk("done")],
+        [call("UnscopedAsk", {}), ProviderStreamEvent("done")],
         reply("unscoped done"),
     )
     async with build_engine(home, providers={"default": lambda _: provider}) as engine:
@@ -1563,9 +1565,9 @@ def register(ctx):
 
     # Part 1: Scope drifts A -> B during human waiting_approval without argument edits -> rejected.
     provider = Script(
-        [call("DriftHumanWrite", {"target": "a.txt"}), StreamChunk("done")],
+        [call("DriftHumanWrite", {"target": "a.txt"}), ProviderStreamEvent("done")],
         reply("drift handled"),
-        [call("DriftHumanWrite", {"target": "orig.txt"}), StreamChunk("done")],
+        [call("DriftHumanWrite", {"target": "orig.txt"}), ProviderStreamEvent("done")],
         reply("edit handled"),
     )
     async with build_engine(home, providers={"default": lambda _: provider}) as engine:
@@ -1613,7 +1615,7 @@ def register(ctx):
     try:
         os.chdir(ws_a)
         provider_rel1 = Script(
-            [call("Write", {"path": "rel.txt", "content": "from-a"}), StreamChunk("done")],
+            [call("Write", {"path": "rel.txt", "content": "from-a"}), ProviderStreamEvent("done")],
         )
         async with build_engine(home_rel, providers={"default": lambda _: provider_rel1}) as engine:
             sid_rel = await session(engine, "Relative.", workspace=".", approval_mode="ask")
@@ -1652,13 +1654,13 @@ async def test_ptc_inner_step_enforces_independent_deny(tmp_path):
 
     RuntimeSettingsResolver(home).update_permissions(tool_policy=("ouro.host/tools/Write", "deny"))
     provider = Script(
-        [call("RunCode", {"code": "return 2 + 2"}), StreamChunk("done")],
+        [call("RunCode", {"code": "return 2 + 2"}), ProviderStreamEvent("done")],
         [
             call(
                 "RunCode",
                 {"code": 'return call("Write", {"path": "blocked.txt", "content": "x"})'},
             ),
-            StreamChunk("done"),
+            ProviderStreamEvent("done"),
         ],
         reply("done"),
     )
@@ -1698,19 +1700,19 @@ def register(ctx):
     provider = Script(
         [
             call("Write", {"path": "native.txt", "content": "x", "mode": "overwrite"}),
-            StreamChunk("done"),
+            ProviderStreamEvent("done"),
         ],
         reply("native handled"),
         [
             call("Write", {"path": "interactive.txt", "content": "x", "mode": "overwrite"}),
-            StreamChunk("done"),
+            ProviderStreamEvent("done"),
         ],
         [
             call(
                 "RunCode",
                 {"code": 'return call("Write", {"path": "ptc.txt", "content": "x"})'},
             ),
-            StreamChunk("done"),
+            ProviderStreamEvent("done"),
         ],
         reply("ptc handled"),
     )
@@ -1728,17 +1730,17 @@ def register(ctx):
         assert "Approval reviewer failed." in native_text
         assert secret not in native_text
 
-        # Interactive waiting_approval public_interaction
+        # Interactive waiting_approval interaction
         sid3 = await session(
             engine, "Interactive.", workspace=str(ws), approval_mode="review", unattended=False
         )
         run3 = await engine.serve_one()
         assert run3.suspend_reason == "approval"
         [pending] = engine.sessions.query.get_active_tool_batch(sid3, run3.run_id).calls
-        assert pending.public_interaction == {
+        assert pending.interaction == {
             "review": {"reviewer_id": "rev.leaky", "reason": "Approval reviewer failed."}
         }
-        assert secret not in json.dumps(pending.public_interaction)
+        assert secret not in json.dumps(pending.interaction)
 
         # PTC unattended parent receipt
         build_configuration(home).execution.update_tool_execution(ptc_enabled=True)
@@ -1959,14 +1961,10 @@ async def test_rule_reviewer_edge_cases_and_recent_history_bounds(tmp_path, monk
     messages = (
         MessageRecord(
             "user",
-            f"Use Authorization: Bearer {secret} " + ("u" * 5000),
-            meta={"session_input_source": "user"},
+            f"Use Authorization: Bearer {secret} " + "u" * 5000,
+            meta=MessageMeta(session_input_source="user"),
         ),
-        MessageRecord(
-            "user",
-            "Latest task prompt",
-            meta={"session_input_source": "task"},
-        ),
+        MessageRecord("user", "Latest task prompt", meta=MessageMeta(session_input_source="task")),
         MessageRecord(
             "tool_result",
             [

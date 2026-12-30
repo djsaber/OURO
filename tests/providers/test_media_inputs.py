@@ -1,11 +1,13 @@
+from copy import deepcopy
+
 import pytest
 
 from ouro.kernel.content import AudioContent, TextContent, VideoContent
+from ouro.kernel.ports.provider import ModelMetadata
+from ouro.kernel.provider_input import ModelMessage, ToolCallRequest, ToolResultReference
 from ouro.providers.http_provider import HTTPConnection
 from ouro.providers.openai_chat_completions.adapter import OpenAIChatCompletionsProvider
 from ouro.providers.openai_responses.errors import OpenAIResponsesError
-from ouro.serialization.messages import ModelMessage, ToolCallRequest, ToolResultReference
-from ouro.serialization.provider import ModelMetadata
 from tests.providers.test_openai_chat_completions import FakeStreamingTransport, FakeTransport
 from tests.providers.test_tool_result_content import encode
 
@@ -79,8 +81,7 @@ def test_chat_encodes_media_in_order_without_enabling_output_modalities(part, ex
             ],
         }
     ]
-    with pytest.raises(ValueError, match=f"does not support {part.type}"):
-        encode("chat", messages, image_input=True)
+    assert f"The {part.type} was not sent" in str(encode("chat", messages, image_input=True))
 
 
 @pytest.mark.parametrize("part,expected", MEDIA)
@@ -93,7 +94,7 @@ def test_media_tool_results_follow_the_complete_tool_exchange(part, expected):
             tool_result=ToolResultReference(tool_call_id="c", tool_name="Media"),
         ),
     ]
-    before = [message.model_copy(deep=True) for message in messages]
+    before = [deepcopy(message) for message in messages]
     wire = encode("chat", messages, image_input=False, audio_input=True, video_input=True)
     assert [message["role"] for message in wire] == ["assistant", "tool", "user"]
     assert wire[1]["tool_call_id"] == "c"
@@ -153,6 +154,11 @@ def test_protocols_reject_unprojected_media_instead_of_dropping_it(protocol, rol
 )
 def test_chat_rejects_unsupported_media_sources_and_formats(part, reason):
     messages = [ModelMessage(role="user", content=[part])]
+    if "format" in reason:
+        assert reason in str(
+            encode("chat", messages, image_input=True, audio_input=True, video_input=True)
+        )
+        return
     with pytest.raises(ValueError, match=reason):
         encode(
             "chat",

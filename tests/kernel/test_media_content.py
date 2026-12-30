@@ -1,13 +1,14 @@
 from dataclasses import asdict, replace
 
 import pytest
+from pydantic import TypeAdapter
 
 from ouro.app.context.inspection import record_input
 from ouro.kernel.attachment_projection import file_media_type
 from ouro.kernel.content import AudioContent, VideoContent
 from ouro.kernel.context import ModelRequestHeader, PreparedRequest
 from ouro.kernel.message import AtomicFrame, MessageRecord
-from ouro.serialization.messages import ModelMessage
+from ouro.kernel.provider_input import ModelMessage
 
 
 @pytest.mark.parametrize(
@@ -38,7 +39,10 @@ def test_container_identification_distinguishes_media_without_using_file_extensi
 def test_media_round_trip_and_token_estimation_never_treat_binary_data_as_text(content_type, mime):
     part = content_type(uri=f"data:{mime};base64," + "AAAA" * 10000, media_type=mime)
     message = ModelMessage(role="user", content=[part])
-    assert ModelMessage.model_validate_json(message.model_dump_json()) == message
+    assert (
+        TypeAdapter(ModelMessage).validate_json(TypeAdapter(ModelMessage).dump_json(message))
+        == message
+    )
 
     def estimate(uri):
         media = replace(part, uri=uri)

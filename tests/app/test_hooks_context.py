@@ -9,10 +9,10 @@ from ouro.app.context.inspection import inspect_request
 from ouro.app.extensions import SessionMode
 from ouro.kernel.context import CompactionRecord, ContextBudget
 from ouro.kernel.driver import DriverFinished, DriverSuspended
-from ouro.kernel.message import MessageRecord
+from ouro.kernel.message import MessageMeta, MessageRecord
 from ouro.kernel.ports.extensions import HookRegistration, SessionModeSpec
-from ouro.kernel.ports.provider import ProviderUsage, StreamChunk
-from ouro.kernel.provider_input import provider_message
+from ouro.kernel.ports.provider import ProviderCompletion, ProviderStreamEvent, ProviderUsage
+from ouro.kernel.provider_input import message_fields, model_message, visible_messages
 from ouro.kernel.run import RunBudget, RunRecord
 from ouro.kernel.session import QueuedInput
 from ouro.kernel.tool import ToolCallRecord, ToolDefinition
@@ -22,12 +22,14 @@ from .support import Script, reply, tool_call
 
 
 async def test_model_switch_keeps_checkpoint_message_and_usage_consistent(home):
-    first = Script([tool_call("Check"), StreamChunk("done")])
+    first = Script([tool_call("Check"), ProviderStreamEvent("done")])
     first.model_identity = {"provider_id": "old", "endpoint_id": "old-endpoint", "model_id": "a"}
     second = Script(
         [
-            StreamChunk("text_delta", "Complete"),
-            StreamChunk("done", detail={"provider": "new"}, usage=ProviderUsage(4, 2)),
+            ProviderStreamEvent("text_delta", text="Complete"),
+            ProviderStreamEvent(
+                "done", completion=ProviderCompletion(provider="new"), usage=ProviderUsage(4, 2)
+            ),
         ]
     )
     second.model_identity = {"model_id": "b"}
@@ -44,11 +46,13 @@ async def test_model_switch_keeps_checkpoint_message_and_usage_consistent(home):
         assert run.status == "completed", run.error
         messages = [m for m in h.store.query.list_messages(sid).messages if m.role == "assistant"]
         status = h.context.inspect(sid, content=False)["context_status"]
-        for record in (run.checkpoint, messages[-1].meta["model_response"], status):
+        from dataclasses import asdict
+
+        for record in (asdict(run.checkpoint), messages[-1].meta.model_response, status):
             assert record["provider_id"] == "new"
             assert record["model_id"] == "b"
             assert record.get("endpoint_id") is None
-        assert messages[0].meta["model_response"]["endpoint_id"] == "old-endpoint"
+        assert messages[0].meta.model_response["endpoint_id"] == "old-endpoint"
 
 
 async def test_route_change_during_compaction_applies_to_next_request(home):
@@ -110,8 +114,10 @@ async def test_sparse_history_preserves_message_order_in_request_preview(
             status = h.context.inspect(sid, content=False)
             assert status == {"context_status": full["context_status"]}
             preview = full["provider_context"]
-            assert [m["content"][0]["text"] for m in preview["messages"]] == [
-                "earlier" if summarized else "first",
+            assert ["".join(b["text"] for b in m["content"]) for m in preview["messages"]] == [
+                "<conversation-summary>\nearlier\n</conversation-summary>"
+                if summarized
+                else "first",
                 "stable",
                 "after gap",
                 "open",
@@ -145,7 +151,11 @@ async def test_growing_request_matches_fresh_input_through_tools_and_summary(hom
                 fresh = (await h.context.prepare(h.sessions.get(sid), attempt.snapshot)).request
                 assert request.frames == fresh.frames
                 assert request.header.context == fresh.header.context
-            expected = [provider_message(m) for f in request.frames for m in f.messages]
+            expected = [
+                message_fields(visible_messages(model_message(m))[0])
+                for f in request.frames
+                for m in f.messages
+            ]
             assert expected[-1]["content"][0]["text"] == note.content
             h.store.ledger.commit_turn_step(sid, run, messages=(), request_header=request.header)
             h.store.ledger.commit_compaction(
@@ -192,7 +202,9 @@ async def test_mode_context_in_summary_is_not_delivered_again(home):
         messages = h.store.query.list_messages(sid).messages
         assert messages[-2].content == "mode instructions"
         preview = h.context.inspect(sid, content=True)["provider_context"]["messages"]
-        assert preview == [provider_message(m) for m in messages[:-1]]
+        assert preview == [
+            message_fields(visible_messages(model_message(m))[0]) for m in messages[:-1]
+        ]
         h.store.ledger.commit_compaction(
             sid, CompactionRecord(sid, 0, messages[-1].message_id, "summary")
         )
@@ -206,7 +218,7 @@ async def test_compaction_skips_only_the_active_summary_not_a_plugin_with_the_sa
     with home(Script()) as h:
         sid = h.create()
         note = MessageRecord(
-            "harness", "plugin note", meta={"semantic_tag": "conversation-summary"}
+            "harness", "plugin note", meta=MessageMeta(semantic_tag="conversation-summary")
         )
         run = h.store.ledger.start_run(
             sid,
@@ -239,7 +251,7 @@ async def test_modes_hook_order_and_single_prefix_for_model_and_compaction(home)
     async def next_input(session, payload):
         return {"next_input": {"text": "follow up"}}
 
-    with home(Script([tool_call("Check"), StreamChunk("done")], reply(), reply())) as h:
+    with home(Script([tool_call("Check"), ProviderStreamEvent("done")], reply(), reply())) as h:
         h.host.tools["Check"] = ToolDefinition("Check", "check")
         h.host.modes["goal"] = SessionModeSpec("goal", "owner", "primary")
         sid = h.create()
@@ -363,8 +375,8 @@ async def test_session_fifo_is_serial_while_other_sessions_make_progress(home):
             if text == "first":
                 entered.set()
                 await release.wait()
-            yield StreamChunk("text_delta", str(text))
-            yield StreamChunk("done")
+            yield ProviderStreamEvent("text_delta", text=str(text))
+            yield ProviderStreamEvent("done")
 
     with home(Provider()) as h:
         sid, other = h.create(), h.create()

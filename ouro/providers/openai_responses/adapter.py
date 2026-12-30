@@ -12,6 +12,8 @@ from ouro.config.endpoints import SystemPromptMessageRole
 from ouro.config.provider_models import (
     OPENAI_RESPONSES_API_PATH,
 )
+from ouro.kernel.ports.provider import ModelMetadata, ProviderStreamEvent
+from ouro.kernel.provider_input import ModelMessage
 from ouro.providers.authentication import ProviderRequestPolicy, request_authentication
 from ouro.providers.http_provider import HTTPConnection, HTTPModelProvider
 from ouro.providers.http_transport import ProviderHTTPTransport
@@ -19,8 +21,6 @@ from ouro.providers.openai_responses.codec import responses_input, responses_too
 from ouro.providers.openai_responses.errors import OpenAIResponsesError
 from ouro.providers.openai_responses.stream import responses_events
 from ouro.providers.reasoning import ReasoningPayloadEncoder
-from ouro.serialization.messages import ModelMessage
-from ouro.serialization.provider import ModelMetadata, ProviderStreamEvent
 
 
 class OpenAIResponsesProvider(HTTPModelProvider):
@@ -78,7 +78,6 @@ class OpenAIResponsesProvider(HTTPModelProvider):
                         model_id=model.model_id,
                         scope=snapshot.scope,
                         supports_inline_system_messages=model.supports_inline_system_messages,
-                        supports_image_input=model.supports_image_input,
                         system_prompt_message_role=self.system_prompt_message_role,
                     )
                 )

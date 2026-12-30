@@ -7,11 +7,10 @@ import pytest
 
 from ouro.config import ProviderConfigManager, ProviderRuntimeOptions
 from ouro.config.provider_templates import get_provider_template
+from ouro.kernel.provider_input import ModelMessage
 from ouro.kernel.reasoning import ReasoningRequest
-from ouro.providers import build_runtime_adapter
+from ouro.providers import build_model_endpoint
 from ouro.providers.http_transport import HttpxProviderHTTPTransport
-from ouro.serialization.messages import ModelMessage
-from ouro.serialization.provider import ProviderContext
 from tests.providers.responses_fixtures import message, terminal
 
 
@@ -45,7 +44,7 @@ async def test_openai_preset_sends_native_responses_tools_and_reasoning(
             "ouro.providers.http_provider.HttpxProviderHTTPTransport",
             lambda: HttpxProviderHTTPTransport(client),
         )
-        adapter = build_runtime_adapter(
+        adapter = build_model_endpoint(
             manager.resolve_runtime_options(
                 ProviderRuntimeOptions(
                     provider_id=provider.provider_id,
@@ -57,18 +56,17 @@ async def test_openai_preset_sends_native_responses_tools_and_reasoning(
         try:
             events = [
                 event
-                async for event in adapter.stream(
-                    ProviderContext(
-                        system_prompt="Answer briefly.",
-                        messages=[ModelMessage.text(role="user", text="Reply OK.")],
-                        tools=[
-                            dict(
-                                name="echo",
-                                description="Return the given value",
-                                parameters_schema={"type": "object", "properties": {}},
-                            )
-                        ],
-                    )
+                async for event in adapter.provider.stream(
+                    model=adapter.model,
+                    system_prompt="Answer briefly.",
+                    messages=[ModelMessage.text(role="user", text="Reply OK.")],
+                    tools=[
+                        dict(
+                            name="echo",
+                            description="Return the given value",
+                            parameters_schema={"type": "object", "properties": {}},
+                        )
+                    ],
                 )
             ]
         finally:

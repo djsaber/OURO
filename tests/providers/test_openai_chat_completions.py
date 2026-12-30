@@ -2,13 +2,17 @@ from __future__ import annotations
 
 import json
 from collections.abc import AsyncIterator, Mapping
+from dataclasses import asdict, replace
 from typing import Any
 
 import httpx
 import pytest
+from pydantic import TypeAdapter
 
 from ouro.config import EndpointReasoningConfig, openai_chat_completions_effort_reasoning
 from ouro.kernel.content import ImageContent, TextContent
+from ouro.kernel.ports.provider import ModelMetadata, ProviderUsage
+from ouro.kernel.provider_input import ModelMessage, ToolCallRequest, ToolResultReference
 from ouro.kernel.reasoning import ReasoningRequest
 from ouro.kernel.request_context import ProviderRetryPolicy
 from ouro.providers import OpenAIChatCompletionsProvider
@@ -18,8 +22,6 @@ from ouro.providers.http_transport import (
     ProviderTransportError,
 )
 from ouro.providers.reasoning import ReasoningPayloadEncoder
-from ouro.serialization.messages import ModelMessage, ToolCallRequest, ToolResultReference
-from ouro.serialization.provider import ModelMetadata, Usage
 
 _OPENAI_REASONING = openai_chat_completions_effort_reasoning()
 
@@ -439,34 +441,6 @@ async def test_openai_endpoint_capabilities_gate_tools_and_encode_images() -> No
 
 
 @pytest.mark.asyncio
-async def test_openai_endpoint_rejects_images_when_multimodal_is_disabled() -> None:
-    transport = FakeTransport({"choices": [{"message": {"role": "assistant", "content": "ok"}}]})
-    provider = OpenAIChatCompletionsProvider(
-        HTTPConnection(base_url="https://example.test/v1"), transport=transport
-    )
-    message = ModelMessage(
-        role="user",
-        content=[ImageContent(uri="data:image/png;base64,abc", media_type="image/png")],
-    )
-
-    events = [
-        event
-        async for event in provider.stream(
-            model=ModelMetadata(
-                model_id="text-model",
-                provider_id="glm",
-                supports_image_input=False,
-            ),
-            messages=[message],
-        )
-    ]
-
-    assert [event.type for event in events] == ["error"]
-    assert events[0].error == "model endpoint does not support image input"
-    assert transport.requests == []
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("streaming", [False, True], ids=["json", "sse"])
 async def test_tool_support_stays_fixed_while_consuming_a_response(streaming: bool) -> None:
     tool_call = {
@@ -504,7 +478,7 @@ async def test_tool_support_stays_fixed_while_consuming_a_response(streaming: bo
     )
     events = provider.stream(model=model, messages=[ModelMessage.text(role="user", text="hello")])
     assert (await anext(events)).text == "hello"
-    model.supports_tools = True
+    model = replace(model, supports_tools=True)
     remaining = [event async for event in events]
     assert [event.type for event in remaining] == ["error"]
     assert "without tool support" in (remaining[0].error or "")
@@ -589,7 +563,7 @@ async def test_chat_completions_reads_cache_usage_from_json(
     ]
 
     assert events[-1].type == "done"
-    assert events[-1].usage == Usage(
+    assert events[-1].usage == ProviderUsage(
         input_tokens=10, output_tokens=2, cache_read_tokens=expected_cache_read
     )
 
@@ -743,7 +717,7 @@ async def test_chat_completions_collects_cache_usage_across_stream_chunks(
     ]
 
     assert [event.type for event in events] == ["text_delta", "done"]
-    assert events[-1].usage == Usage(
+    assert events[-1].usage == ProviderUsage(
         input_tokens=10, output_tokens=2, cache_read_tokens=expected_cache_read
     )
 
@@ -858,9 +832,7 @@ async def test_chat_completions_maps_tool_calls_and_schemas() -> None:
         "done",
     ]
     assert [
-        event.tool_call_delta.model_dump()
-        for event in events[:-1]
-        if event.tool_call_delta is not None
+        asdict(event.tool_call_delta) for event in events[:-1] if event.tool_call_delta is not None
     ] == [
         {
             "index": 0,
@@ -970,9 +942,7 @@ async def test_chat_completions_streams_tool_call_chunks() -> None:
         "done",
     ]
     assert [
-        event.tool_call_delta.model_dump()
-        for event in events[:-1]
-        if event.tool_call_delta is not None
+        asdict(event.tool_call_delta) for event in events[:-1] if event.tool_call_delta is not None
     ] == [
         {
             "index": 0,
@@ -1091,22 +1061,13 @@ async def test_chat_completions_sends_assistant_tool_call_history() -> None:
     provider = OpenAIChatCompletionsProvider(
         HTTPConnection(base_url="http://localhost:8000/v1"), transport=transport
     )
-    assistant = ModelMessage.text(role="assistant", text="").model_copy(
-        update={
-            "tool_calls": [
-                ToolCallRequest(
-                    id="call_1",
-                    name="Read",
-                    arguments={"path": "README.md"},
-                )
-            ]
-        }
+    assistant = replace(
+        ModelMessage.text(role="assistant", text=""),
+        tool_calls=[ToolCallRequest(id="call_1", name="Read", arguments={"path": "README.md"})],
     )
-    tool_result = ModelMessage.text(
-        role="tool_result",
-        text="contents",
-    ).model_copy(
-        update={"tool_result": ToolResultReference(tool_call_id="call_1", tool_name="Read")}
+    tool_result = replace(
+        ModelMessage.text(role="tool_result", text="contents"),
+        tool_result=ToolResultReference(tool_call_id="call_1", tool_name="Read"),
     )
 
     events = [
@@ -1272,11 +1233,8 @@ async def test_reasoning_response_and_replay_are_independent_of_request_controls
         content=[TextContent(text="4")],
         reasoning_content=response["reasoning_content"],
     )
-    model = model.model_copy(
-        update={
-            "reasoning": EndpointReasoningConfig().capability,
-            "reasoning_request": ReasoningRequest(),
-        }
+    model = replace(
+        model, reasoning=EndpointReasoningConfig().capability, reasoning_request=ReasoningRequest()
     )
     provider.reasoning_encoder = ReasoningPayloadEncoder(None)
     _ = [event async for event in provider.stream(model=model, messages=[assistant])]
@@ -1371,27 +1329,24 @@ async def test_empty_reasoning_tool_history_uses_target_field(field) -> None:
         transport=transport,
         reasoning_text_field=field,
     )
-    assistant = ModelMessage.text(role="assistant", text="").model_copy(
-        update={
-            "tool_calls": [
-                ToolCallRequest(
-                    id="call_1",
-                    name="Read",
-                    arguments={"path": "README.md"},
-                )
-            ],
-        }
+    assistant = replace(
+        ModelMessage.text(role="assistant", text=""),
+        tool_calls=[ToolCallRequest(id="call_1", name="Read", arguments={"path": "README.md"})],
     )
-    result = ModelMessage.text(role="tool_result", text="File contents.").model_copy(
-        update={"tool_result": ToolResultReference(tool_call_id="call_1", tool_name="Read")}
+    result = replace(
+        ModelMessage.text(role="tool_result", text="File contents."),
+        tool_result=ToolResultReference(tool_call_id="call_1", tool_name="Read"),
     )
     history = [
         ModelMessage.text(role="user", text="read"),
         assistant,
         result,
     ]
-    history = [ModelMessage.model_validate_json(m.model_dump_json()) for m in history]
-    before = [m.model_dump_json() for m in history]
+    history = [
+        TypeAdapter(ModelMessage).validate_json(TypeAdapter(ModelMessage).dump_json(m))
+        for m in history
+    ]
+    before = [json.dumps(asdict(m)) for m in history]
 
     events = [
         event
@@ -1420,7 +1375,7 @@ async def test_empty_reasoning_tool_history_uses_target_field(field) -> None:
         },
         {"role": "tool", "tool_call_id": "call_1", "content": "File contents."},
     ]
-    assert [m.model_dump_json() for m in history] == before
+    assert [json.dumps(asdict(m)) for m in history] == before
 
 
 @pytest.mark.asyncio

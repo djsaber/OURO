@@ -1,19 +1,19 @@
 import pytest
 
-from ouro.kernel.request_context import ProviderRetryPolicy
-from ouro.serialization.provider import (
+from ouro.kernel.ports.provider import (
     ProviderCompletion,
     ProviderRetryNotice,
     ProviderStreamEvent,
-    Usage,
+    ProviderUsage,
 )
+from ouro.kernel.request_context import ProviderRetryPolicy
 
 
 def test_provider_error_code_is_optional_and_only_valid_on_error_events():
     event = ProviderStreamEvent(
         type="error", error="Login required", error_code="authentication_required"
     )
-    assert event.model_dump()["error_code"] == "authentication_required"
+    assert event.error_code == "authentication_required"
     assert ProviderStreamEvent(type="error", error="Unknown failure").error_code is None
     with pytest.raises(ValueError, match="only be emitted on an error"):
         ProviderStreamEvent(type="text_delta", text="ok", error_code="authentication_required")
@@ -22,10 +22,10 @@ def test_provider_error_code_is_optional_and_only_valid_on_error_events():
 def test_provider_done_event_is_only_a_completion_boundary() -> None:
     event = ProviderStreamEvent(
         type="done",
-        usage=Usage(input_tokens=1, output_tokens=2),
+        usage=ProviderUsage(input_tokens=1, output_tokens=2),
     )
 
-    assert event.usage == Usage(input_tokens=1, output_tokens=2)
+    assert event.usage == ProviderUsage(input_tokens=1, output_tokens=2)
     assert event.completion == ProviderCompletion(finish_reason="unknown")
     with pytest.raises(ValueError, match="may only contain usage and completion"):
         ProviderStreamEvent(type="done", text="unexpected")
@@ -33,7 +33,7 @@ def test_provider_done_event_is_only_a_completion_boundary() -> None:
 
 def test_provider_usage_is_only_valid_on_done_events() -> None:
     with pytest.raises(ValueError, match="usage may only be emitted"):
-        ProviderStreamEvent(type="text_delta", text="hello", usage=Usage(input_tokens=1))
+        ProviderStreamEvent(type="text_delta", text="hello", usage=ProviderUsage(input_tokens=1))
 
     with pytest.raises(ValueError, match="completion may only be emitted"):
         ProviderStreamEvent(

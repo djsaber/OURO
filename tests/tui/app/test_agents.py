@@ -7,7 +7,7 @@ from textual.widgets import Input, OptionList
 from ouro.config.agent_profiles import AgentToolOptionView
 from ouro.config.agents import AgentRuntimeConfig, AgentRuntimeUpdate
 from ouro.kernel.delegation import SpawnPolicy
-from ouro.kernel.message import MessageRecord
+from ouro.kernel.message import MessageMeta, MessageRecord
 from ouro.kernel.values import now
 from ouro.tui.app import OuroTuiApp
 from ouro.tui.ui.menu import ChoiceScreen
@@ -95,11 +95,11 @@ async def test_child_communication_uses_shared_harness_visibility(
         role="harness",
         content="Inspect the delegated target",
         seq=1,
-        meta={
-            "session_input_source": "delegation",
-            "delegation_id": "dlg_child",
-            "semantic_tag": "subagent-task",
-        },
+        meta=MessageMeta(
+            session_input_source="delegation",
+            delegation_id="dlg_child",
+            semantic_tag="subagent-task",
+        ),
     )
     follow_up = MessageRecord(
         message_id="follow",
@@ -107,11 +107,11 @@ async def test_child_communication_uses_shared_harness_visibility(
         role="harness",
         content="Check one more file",
         seq=2,
-        meta={
-            "session_input_source": "host",
-            "host_source_id": "ouro.subagents/dlg_child/messages/request_follow_up",
-            "semantic_tag": "subagent-message",
-        },
+        meta=MessageMeta(
+            session_input_source="host",
+            host_source_id="ouro.subagents/dlg_child/messages/request_follow_up",
+            semantic_tag="subagent-message",
+        ),
     )
 
     async with run_ready_app(app):

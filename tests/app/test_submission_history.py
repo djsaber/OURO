@@ -39,16 +39,16 @@ async def pause_between_groups(h, *, earlier=False):
     h.pipeline.limits = replace(
         h.pipeline.limits,
         root_limit=lambda session, run, model: (
-            "time" if not model and run.checkpoint["next_index"] == 1 else None
+            "time" if not model and run.checkpoint.next_index == 1 else None
         ),
     )
     run = await h.engine.serve_one()
     assert run.termination_reason == "paused", run.error
     assert h.store.query.get_active_tool_batch(sid, run.run_id) is None
-    assert run.checkpoint["next_index"] == run.checkpoint["tool_count"] == 1
+    assert run.checkpoint.next_index == run.checkpoint.tool_count == 1
     first, assistant, a = h.store.query.list_messages(sid).messages[-3:]
     mode = h.sessions.get(sid).modes.modes[0]
-    assert a.meta["mode_context"] == f"{mode.activation_id}/{mode.revision}"
+    assert a.meta.mode_context == f"{mode.activation_id}/{mode.revision}"
     assert assistant.turn_id == a.turn_id and a.content[0]["name"] == "A"
     return sid, run, first, assistant, a
 
@@ -81,7 +81,7 @@ async def test_continue_between_groups_after_compaction_and_retracting_input(hom
             done = await h.engine.run_next(sid, continuation_epoch=run.history_epoch)
         assert done.status == "completed" and done.run_id == run.run_id, done.error
         assert runtime.invocations == [("A", False), ("B", True), ("C", True)]
-        assert done.checkpoint["tool_count"] == 3
+        assert done.checkpoint.tool_count == 3
         results = receipts(h, sid)
         assert results[0] == a and len(results) == 3
         assert all(m.turn_id == assistant.turn_id for m in results)
@@ -152,13 +152,11 @@ async def test_mode_receipt_cursor_and_count_commit_together(home, monkeypatch, 
             patch.setattr(h.store.ledger, "commit_tool_batch", commit)
             run = await h.engine.serve_one()
         assert run.termination_reason == "failed"
-        assert (
-            run.checkpoint["next_index"] == run.checkpoint.get("tool_count", 0) == int(acknowledged)
-        )
+        assert run.checkpoint.next_index == run.checkpoint.tool_count == int(acknowledged)
         assert bool(receipts(h, sid)) == bool(h.sessions.get(sid).modes.modes) == acknowledged
         assert h.runtime.invocations == [("A", False)]
         run = await h.engine.run_next(sid, continuation_epoch=0)
         assert run.status == "completed", run.error
-        assert run.checkpoint["tool_count"] == 2
+        assert run.checkpoint.tool_count == 2
         assert h.runtime.invocations == [("A", False), ("B", True)]
         assert len(receipts(h, sid)) == 2

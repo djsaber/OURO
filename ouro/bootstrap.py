@@ -45,7 +45,7 @@ from ouro.skills.management import SkillManagement, WorkspaceSkills
 if TYPE_CHECKING:
     from ouro.adapters.plugins.store import PluginStore
     from ouro.app.engine import OuroEngine
-    from ouro.serialization.provider import ProviderCheckResult
+    from ouro.kernel.ports.provider import ProviderCheckResult
 
 
 def build_engine(

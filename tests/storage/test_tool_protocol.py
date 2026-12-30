@@ -10,7 +10,7 @@ import pytest
 
 from ouro.adapters.sqlite import SQLiteStore
 from ouro.kernel.errors import ConflictError, InvalidBundleError
-from ouro.kernel.run import RunRecord
+from ouro.kernel.run import RunCheckpoint, RunRecord
 from ouro.kernel.session import ActiveMode, ModeMutation, QueuedInput
 from ouro.kernel.tool import ToolCallRecord, ToolDefinition, ToolOutcomeRecord
 from ouro.kernel.values import now
@@ -83,7 +83,7 @@ def test_zero_message_completion_checks_batch_and_rolls_back_progress_and_modes(
         submission_id="s", parent_call_id="p", step=1
     )
     store.ledger.commit_tool_batch(sid, run, calls=(call,), outcomes=())
-    done = replace(run, checkpoint={"next_index": 1})
+    done = replace(run, checkpoint=RunCheckpoint(**{"next_index": 1}))
 
     def close(batch_id, expected):
         store.ledger.commit_tool_batch(
@@ -108,7 +108,7 @@ def test_zero_message_completion_checks_batch_and_rolls_back_progress_and_modes(
             close(*args)
         assert store.query.get_active_tool_batch(sid, run.run_id)
         assert not store.query.get_session(sid).modes.modes
-        assert store.query.get_run(sid, run.run_id).checkpoint is None
+        assert store.query.get_run(sid, run.run_id).checkpoint == RunCheckpoint()
     close("batch", None)
     with pytest.raises(ConflictError):
         close("batch", None)
@@ -144,7 +144,7 @@ async def test_suspended_exchange_resumes_after_archive_import(tmp_path):
 async def test_paused_program_can_be_imported_before_source_validation(tmp_path):
     from ouro.app.execution.limits import RunLimits
     from ouro.app.execution.programmatic import Programs
-    from ouro.kernel.ports.provider import StreamChunk
+    from ouro.kernel.ports.provider import ProviderStreamEvent
     from tests.app.support import program_directory
     from tests.app.test_engine import call
 
@@ -152,7 +152,7 @@ async def test_paused_program_can_be_imported_before_source_validation(tmp_path)
         pytest.fail("invalid code must never enter the interpreter")
 
     programs = Programs(unexpected, program_directory)
-    request = [call("RunCode", {"code": ""}), StreamChunk("done")]
+    request = [call("RunCode", {"code": ""}), ProviderStreamEvent("done")]
     with SQLiteStore(tmp_path / "source") as store:
         h = Harness(store, Host(Script(request)), Runtime())
         h.host.tools = {"Read": ToolDefinition("Read", "Read")}
@@ -164,7 +164,7 @@ async def test_paused_program_can_be_imported_before_source_validation(tmp_path)
         await h.sessions.enqueue(sid, QueuedInput({"text": "Inspect."}))
         run = await h.engine.serve_one()
         assert run.termination_reason == "paused"
-        assert "started_at" not in run.checkpoint["program"]
+        assert "started_at" not in run.checkpoint.program
         data = manifest(store, sid)
     with SQLiteStore(tmp_path / "copy") as store:
         store.query.import_session_bundle(bundle(data))
@@ -202,7 +202,7 @@ async def test_program_bundle_rebuilds_pending_steps_on_import(tmp_path, legacy)
         ids = admit(h, program)
         suspended = await h.engine.resume(*ids)
         assert suspended.status == "suspended"
-        started_at = suspended.checkpoint["program"]["started_at"]
+        started_at = suspended.checkpoint.program["started_at"]
         waiting = current(h, ids)
         data = manifest(store, ids[0])
     if legacy:
@@ -221,7 +221,7 @@ async def test_program_bundle_rebuilds_pending_steps_on_import(tmp_path, legacy)
         assert end.status == "completed", end.error
         parent, history = receipt(h, ids)
         assert not parent["is_error"] and parent["started_at"] == started_at
-        assert end.checkpoint["tool_count"] == history.started_count == 2
+        assert end.checkpoint.tool_count == history.started_count == 2
         assert [c.arguments for c, _ in runtime.invocations] == [{}, {"path": "b"}]
         closed = manifest(store, ids[0])
     with SQLiteStore(tmp_path / "closed") as store:
@@ -272,7 +272,7 @@ async def test_imported_approval_cannot_authorize_the_next_resume(tmp_path):
         approved = await answer(h, ids, current(h, ids), approved=True, arguments={"path": "b"})
         assert approved.status == "suspended"
         waiting = current(h, ids)
-        assert waiting.status == "waiting_user" and waiting.interaction["granted"] == "user"
+        assert waiting.status == "waiting_user" and waiting.authority.granted == "user"
         data = manifest(source, ids[0])
 
     with SQLiteStore(tmp_path / "restored") as dest:
@@ -286,7 +286,7 @@ async def test_imported_approval_cannot_authorize_the_next_resume(tmp_path):
         assert local.status == "waiting_approval" and local.arguments == {"path": "b"}
         assert len(runtime.invocations) == 1
         end = await answer(h, ids, local, approved=True)
-        assert end.status == "completed" and end.checkpoint["tool_count"] == 1
+        assert end.status == "completed" and end.checkpoint.tool_count == 1
         assert len(runtime.invocations) == 2
         assert runtime.invocations[-1][1] == {"kind": "answer", "value": "second"}
         assert not receipt(h, ids)[0]["is_error"]

@@ -10,8 +10,8 @@ from ouro.config.endpoints import endpoint_config_from_mapping, endpoint_config_
 from ouro.config.providers.runtime import merge_runtime_options
 from ouro.config.runtime import RuntimeSettingsResolver
 from ouro.kernel.errors import ConfigError
-from ouro.providers import build_runtime_adapter
-from ouro.serialization.provider import ModelMetadata
+from ouro.kernel.ports.provider import ModelMetadata
+from ouro.providers import build_model_endpoint
 
 
 @pytest.mark.parametrize("fields", [{}, {"max_output_tokens": None}])
@@ -41,7 +41,7 @@ def test_runtime_edit_preserves_unsubmitted_limit_and_can_explicitly_clear_it():
 
 
 def test_factory_does_not_invent_an_output_limit():
-    adapter = build_runtime_adapter(ProviderRuntimeOptions(protocol="faux"))
+    adapter = build_model_endpoint(ProviderRuntimeOptions(protocol="faux"))
     assert adapter.model.max_output_tokens is None
 
 

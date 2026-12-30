@@ -9,13 +9,12 @@ from typing import Any, Literal
 from pydantic import JsonValue
 
 from ouro.kernel.content import ImageContent, TextContent
+from ouro.kernel.dialogue import project_provider_messages
+from ouro.kernel.ports.provider import ProviderUsage
+from ouro.kernel.provider_input import ModelMessage, ProviderContinuationArtifact
 from ouro.kernel.tool import parse_tool_arguments
 from ouro.providers.openai_responses.errors import OpenAIResponsesError
 from ouro.providers.openai_responses.items import OpenAIResponsesItemAccumulator
-from ouro.providers.tool_content import ToolContentPolicy
-from ouro.providers.tool_results import project_provider_messages
-from ouro.serialization.messages import ModelMessage, ProviderContinuationArtifact
-from ouro.serialization.provider import Usage
 
 PROTOCOL = "openai-responses"
 
@@ -129,17 +128,12 @@ def responses_input(
     provider_id: str,
     model_id: str,
     scope: tuple[str, ...],
-    supports_image_input: bool = False,
 ) -> dict[str, Any]:
     """Encode only content fields. Service capabilities and model options belong to the adapter."""
     items: list[dict[str, Any]] = []
-    policy = ToolContentPolicy(
-        native=frozenset({"text", "image"} if supports_image_input else {"text"})
-    )
     try:
         instructions, projected = project_provider_messages(
             messages,
-            policy,
             system_prompt=system_prompt,
             supports_inline_system_messages=supports_inline_system_messages,
         )
@@ -156,7 +150,7 @@ def responses_input(
         has_image = any(isinstance(part, ImageContent) for part in message.content)
         if any(not isinstance(part, TextContent | ImageContent) for part in message.content):
             raise OpenAIResponsesError("unsupported_input")
-        if has_image and (not supports_image_input or message.role not in {"user", "tool_result"}):
+        if has_image and message.role not in {"user", "tool_result"}:
             raise OpenAIResponsesError("unsupported_input")
         if message.role == "tool_result":
             if message.tool_result is None or not message.tool_result.tool_call_id:
@@ -241,7 +235,7 @@ def responses_tools(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return result
 
 
-def responses_usage(raw: object) -> Usage | None:
+def responses_usage(raw: object) -> ProviderUsage | None:
     if raw is None:
         return None
     if not isinstance(raw, dict):
@@ -265,7 +259,7 @@ def responses_usage(raw: object) -> Usage | None:
     written = details.get("cache_write_tokens", 0)
     if type(written) is not int or not 0 <= written <= input_tokens:
         raise OpenAIResponsesError("invalid_usage")
-    return Usage(
+    return ProviderUsage(
         input_tokens=input_tokens,
         output_tokens=output_tokens,
         cache_read_tokens=cached,

@@ -5,6 +5,7 @@ import json
 import httpx
 import pytest
 
+from ouro.kernel.ports.provider import ModelMetadata
 from ouro.kernel.request_context import ProviderRetryPolicy
 from ouro.providers.anthropic_messages.adapter import AnthropicMessagesProvider
 from ouro.providers.authentication import ProviderRequestPolicy
@@ -12,7 +13,6 @@ from ouro.providers.http_provider import HTTPConnection
 from ouro.providers.http_transport import HttpxProviderHTTPTransport, ProviderTransportError
 from ouro.providers.openai_chat_completions.adapter import OpenAIChatCompletionsProvider
 from ouro.providers.openai_responses.adapter import OpenAIResponsesProvider
-from ouro.serialization.provider import ModelMetadata
 from tests.auth.driver_fixtures import BrowserFixtureDriver, DeviceFixtureDriver
 from tests.auth.test_request_auth import authenticated
 from tests.providers.responses_fixtures import delta, message, terminal

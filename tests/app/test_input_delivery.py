@@ -8,7 +8,7 @@ import pytest
 from ouro.bootstrap import build_engine
 from ouro.config.runtime import RuntimeSettingsResolver
 from ouro.kernel.context import PreparedRequest
-from ouro.kernel.ports.provider import StreamChunk
+from ouro.kernel.ports.provider import ProviderStreamEvent
 from ouro.kernel.run import RunBudget
 from ouro.kernel.session import QueuedInput
 from ouro.kernel.tool import ToolDefinition
@@ -19,13 +19,13 @@ from .test_engine_extensions import session
 
 
 class GatedModel:
-    def __init__(self, first: list[StreamChunk] | None = None):
+    def __init__(self, first: list[ProviderStreamEvent] | None = None):
         self.started = asyncio.Event()
         self.release = asyncio.Event()
         self.first = first or reply("first")
         self.requests: list[PreparedRequest] = []
 
-    async def stream(self, request: PreparedRequest) -> AsyncIterator[StreamChunk]:
+    async def stream(self, request: PreparedRequest) -> AsyncIterator[ProviderStreamEvent]:
         self.requests.append(request)
         if len(self.requests) == 1:
             self.started.set()
@@ -124,13 +124,13 @@ async def test_command_steers_a_complete_batch_ahead_of_pending_follow_up(tmp_pa
             for m in f.messages
             if m.input_id in result["input_ids"]
         ]
-        assert [(m.role, m.text, m.meta["session_input_source"]) for m in unit] == [
+        assert [(m.role, m.text, m.meta.session_input_source) for m in unit] == [
             ("harness", "Read carefully", "plugin"),
             ("user", "same request", "plugin"),
         ]
         assert all(m.run_id == first.run_id for m in unit)
-        assert unit[0].meta["semantic_tag"] == "guide"
-        assert unit[0].meta["session_input_batch_id"] == unit[1].meta["session_input_batch_id"]
+        assert unit[0].meta.semantic_tag == "guide"
+        assert unit[0].meta.session_input_batch_id == unit[1].meta.session_input_batch_id
         assert model.users() == [
             ["start"],
             ["start", "same request"],
@@ -171,20 +171,20 @@ async def test_host_delivery_preserves_source_and_originating_run(tmp_path, role
             assert (await running).run_id == parent
             follow = await engine.serve_one()
         assert follow.origin == "host"
-        assert follow.checkpoint["initiator_id"] == "runtime/recovery"
-        assert follow.checkpoint["parent_run_id"] == parent
+        assert follow.checkpoint.initiator_id == "runtime/recovery"
+        assert follow.checkpoint.parent_run_id == parent
         [message] = [
             m for f in model.requests[1].frames for m in f.messages if m.input_id == item.input_id
         ]
         assert (message.role, message.text) == (role, "Check the saved result.")
-        assert message.meta["semantic_tag"] == "recovery"
-        assert message.meta["host_source_id"] == "runtime/recovery"
-        assert message.meta["session_input_source"] == "host"
+        assert message.meta.semantic_tag == "recovery"
+        assert message.meta.host_source_id == "runtime/recovery"
+        assert message.meta.session_input_source == "host"
 
 
 @pytest.mark.parametrize("stage", ["model", "tool", "approval"])
 async def test_steering_follows_tool_results_across_execution_and_approval(home, stage):
-    model = GatedModel([tool_call("Echo"), StreamChunk("done")])
+    model = GatedModel([tool_call("Echo"), ProviderStreamEvent("done")])
     with home(model) as h:
         entered, release = asyncio.Event(), asyncio.Event()
         invoke = h.runtime.invoke

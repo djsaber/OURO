@@ -33,7 +33,7 @@ Find the operation you want to change, then follow its entry point to the module
 
 The composition root wires concrete storage, provider, tool and extension implementations. Domain code uses the standard library. Application use cases depend on inner contracts. The SQLite adapter maps those contracts to indexed columns, transactions and resource files.
 
-The normalized database identifies its layout with SQLite application ID and user version 11. Session archive manifests use [version 6](../specs/data-transfer.md). The database adapter opens its own layout and creates a fresh database for a new home.
+The normalized database identifies its layout with SQLite application ID and user version 12. Session archive manifests use [version 7](../specs/data-transfer.md). The database adapter opens its own layout and creates a fresh database for a new home.
 
 ## Terminal host
 

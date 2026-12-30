@@ -31,7 +31,7 @@ class StreamInput:
         while True:
             chunk = await self.chunks.get()
             yield chunk
-            if chunk.kind == "done":
+            if chunk.type == "done":
                 return
 
 
@@ -540,5 +540,5 @@ async def attachment_history(home, prompt, name):
                 "attachments": [{"kind": "upload", "resource_id": ref.resource_id, "name": name}],
             }
         )
-        messages = await InputFiles(store.resources, nullcontext).messages(sid, [item])
+        messages, _ = await InputFiles(store.resources, nullcontext).messages(sid, [item])
     return tuple(messages)

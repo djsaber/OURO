@@ -10,10 +10,10 @@ from textual.widgets import Static
 
 import ouro.tui.workspace.history_flow as history_flow
 from ouro.kernel.context import ContextBudget
-from ouro.kernel.message import MessageRecord, MessageRole
+from ouro.kernel.message import MessageMeta, MessageRecord, MessageRole
 from ouro.kernel.message import MessageRecord as StoredMessage
-from ouro.kernel.ports.provider import StreamChunk
-from ouro.kernel.run import RunRecord
+from ouro.kernel.ports.provider import ProviderStreamEvent
+from ouro.kernel.run import RunCheckpoint, RunRecord
 from ouro.tui.app import OuroTuiApp
 from ouro.tui.runtime.models import CompactionRecord
 from ouro.tui.runtime.preferences import TuiPreferences, TuiPreferencesStore
@@ -106,7 +106,7 @@ async def test_history_restores_each_model_call_timing_with_one_run_summary(
         created_at=started_at,
         updated_at=started_at + timedelta(seconds=3),
         history_epoch=0,
-        checkpoint={"model_id": "provider-model"},
+        checkpoint=RunCheckpoint(**{"model_id": "provider-model"}),
     )
     messages = tuple(
         MessageRecord(
@@ -117,8 +117,8 @@ async def test_history_restores_each_model_call_timing_with_one_run_summary(
             content=f"Answer {index}",
             seq=index + 1,
             reasoning_text=f"Thought {index}",
-            meta={
-                "model_response": {
+            meta=MessageMeta(
+                model_response={
                     "provider_id": "supplier",
                     "endpoint_id": "chat-endpoint",
                     "model_id": "provider-model",
@@ -127,7 +127,7 @@ async def test_history_restores_each_model_call_timing_with_one_run_summary(
                         started_at + timedelta(seconds=index, milliseconds=500)
                     ).isoformat(),
                 }
-            },
+            ),
         )
         for index in (0, 1)
     )
@@ -176,7 +176,7 @@ async def test_history_loads_failed_run_summary_with_failure_semantics(
         created_at=started_at,
         updated_at=started_at + timedelta(seconds=316.4),
         history_epoch=0,
-        checkpoint={"model_id": "deepseek-v4-flash"},
+        checkpoint=RunCheckpoint(**{"model_id": "deepseek-v4-flash"}),
         termination_reason="failed",
     )
     message = MessageRecord(
@@ -410,8 +410,8 @@ async def test_compaction_completion_updates_context_and_transcript_without_next
         context_budget = ContextBudget(100000, 1000)
 
         async def stream(self, request):
-            yield StreamChunk("text_delta", "<summary>The first exchange.</summary>")
-            yield StreamChunk("done")
+            yield ProviderStreamEvent("text_delta", text="<summary>The first exchange.</summary>")
+            yield ProviderStreamEvent("done")
 
     history = tuple(
         StoredMessage(cast(MessageRole, role), text)
@@ -564,8 +564,8 @@ async def test_submitted_response_appears_once_in_the_transcript(
 ) -> None:
     class Answer:
         async def stream(self, request):
-            yield StreamChunk("text_delta", "Observed response")
-            yield StreamChunk("done")
+            yield ProviderStreamEvent("text_delta", text="Observed response")
+            yield ProviderStreamEvent("done")
 
     app = OuroTuiApp(client=await window_client(tmp_path, provider=Answer(), configured=True))
 

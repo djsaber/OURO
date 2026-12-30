@@ -3,10 +3,9 @@ import asyncio
 import pytest
 
 from ouro.config import ProviderConfigManager
+from ouro.kernel.ports.provider import ModelEndpoint, ModelMetadata, ProviderStreamEvent
 from ouro.providers import FauxProvider
-from ouro.providers.engine import EngineProvider
 from ouro.serialization.input import InputContent
-from ouro.serialization.provider import ModelMetadata, ProviderStreamEvent, RuntimeAdapter
 from ouro.tui.app import OuroTuiApp
 from ouro.tui.workspace.conversation.history import ConversationHistory
 from ouro.tui.workspace.conversation.view import ConversationView
@@ -61,7 +60,7 @@ async def test_live_run_summary_matches_reloaded_history(
     model = ModelMetadata(
         model_id="provider-model", provider_id=local.provider_id, endpoint_id=endpoint.endpoint_id
     )
-    owner = await window_client(tmp_path, EngineProvider(RuntimeAdapter(provider, model)))
+    owner = await window_client(tmp_path, ModelEndpoint(provider, model))
     viewer = await window_client(tmp_path)
     sid = (await owner.request("POST", "/v1/sessions", title="Summary parity"))["meta"][
         "session_id"

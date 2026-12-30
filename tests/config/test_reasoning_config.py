@@ -14,9 +14,9 @@ from ouro.config import (
     reasoning_summary_preset,
 )
 from ouro.config.provider_models import validate_reasoning_protocol_compatibility
+from ouro.kernel.ports.provider import ModelMetadata
 from ouro.kernel.reasoning import ReasoningCapability, ReasoningRequest, resolve_reasoning
 from ouro.providers.reasoning import ReasoningPayloadEncoder
-from ouro.serialization.provider import ModelMetadata
 
 
 @pytest.mark.parametrize("path", [(), ("capability",), ("profile",)])
@@ -55,7 +55,7 @@ def test_reasoning_text_field_accepts_only_supported_wire_spellings():
 def test_history_field_roundtrips_and_runtime_override_can_clear_it(tmp_path):
     from ouro.config import ProviderConfigManager, ProviderRuntimeOptions
     from ouro.config.providers.runtime import merge_runtime_options, runtime_options_from_config
-    from ouro.providers.factory import build_runtime_adapter
+    from ouro.providers.factory import build_model_endpoint
 
     manager = ProviderConfigManager(tmp_path)
     provider = manager.create_provider(
@@ -70,7 +70,7 @@ def test_history_field_roundtrips_and_runtime_override_can_clear_it(tmp_path):
     provider = manager.get_provider(provider.provider_id)
     options = runtime_options_from_config(provider, endpoint_id=endpoint.endpoint_id)
     assert options.reasoning_text_field == "reasoning"
-    adapter = build_runtime_adapter(options)
+    adapter = build_model_endpoint(options)
     assert adapter.provider.reasoning_text_field == "reasoning"
     assert (
         merge_runtime_options(options, ProviderRuntimeOptions()).reasoning_text_field == "reasoning"

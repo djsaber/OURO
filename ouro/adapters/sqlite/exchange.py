@@ -73,13 +73,13 @@ def _marks(
     ]
     if program:
         steps = db.execute(
-            "SELECT COALESCE(json_extract(c.interaction_json,'$._host.session_observation'),"
-            "json_extract(o.result_json,'$.session_observation')) FROM tool_calls c "
+            "SELECT json_extract(c.host_json,'$.session_observation') "
+            "FROM tool_calls c "
             "JOIN tool_outcomes o USING(session_id,run_id,batch_id,tool_call_id,attempt) "
             "WHERE c.session_id=? AND c.run_id=? AND c.tool_name=? AND c.status='completed' "
             "AND o.is_error=0 AND json_extract(c.arguments_json,'$.session_id')=? "
-            "AND json_extract(c.interaction_json,'$._host.submission_id')=? "
-            "AND json_extract(c.interaction_json,'$._host.parent_call_id')=? ORDER BY c.seq",
+            "AND json_extract(c.host_json,'$.submission_id')=? "
+            "AND json_extract(c.host_json,'$.parent_call_id')=? ORDER BY c.seq",
             (sid, program[0], READ_SESSION, target, *program[1:]),
         )
         evidence.extend(json.loads(row[0]) for row in steps if row[0])

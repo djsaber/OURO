@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
+from pydantic import TypeAdapter
 
 from ouro.kernel.content import TextContent
+from ouro.kernel.ports.provider import ModelMetadata
+from ouro.kernel.provider_input import ModelMessage, ProviderContinuationArtifact
 from ouro.providers import OpenAIChatCompletionsProvider
 from ouro.providers.http_provider import HTTPConnection
-from ouro.serialization.messages import ModelMessage, ProviderContinuationArtifact
-from ouro.serialization.provider import ModelMetadata
 from tests.providers.test_openai_chat_completions import FakeStreamingTransport, FakeTransport
 
 
@@ -111,9 +114,13 @@ async def test_structured_reasoning_roundtrip_preserves_blocks_and_displays_text
     assert events[-1].type == "done" and events[-1].completion.has_reasoning
     artifact = next(event.continuation for event in events if event.type == "continuation")
     assert artifact.blocks[0]["reasoning_details"] == details
-    artifact = ProviderContinuationArtifact.model_validate_json(artifact.model_dump_json())
-    assistant = ModelMessage.text(role="assistant", text="answer").model_copy(
-        update={"reasoning_content": "checked facts", "provider_continuation": artifact}
+    artifact = TypeAdapter(ProviderContinuationArtifact).validate_json(
+        TypeAdapter(ProviderContinuationArtifact).dump_json(artifact)
+    )
+    assistant = replace(
+        ModelMessage.text(role="assistant", text="answer"),
+        reasoning_content="checked facts",
+        provider_continuation=artifact,
     )
     replay = FakeTransport({"choices": [{"message": {"content": "next"}, "finish_reason": "stop"}]})
     provider.transport = replay
@@ -125,9 +132,7 @@ async def test_structured_reasoning_roundtrip_preserves_blocks_and_displays_text
         "content": "answer",
         "reasoning_details": details,
     }
-    async for _ in provider.stream(
-        model=model.model_copy(update={"model_id": "other"}), messages=[assistant]
-    ):
+    async for _ in provider.stream(model=replace(model, model_id="other"), messages=[assistant]):
         pass
     assert "reasoning_details" not in replay.requests[1]["payload"]["messages"][0]
     if text_field is not None:

@@ -147,7 +147,7 @@ async def test_host_new_session_reuses_previous_session_model(
         assert (
             await host.sessions.session_view(first.run.session_id)
         ).model_route == "local/default"
-        assert (first.run.checkpoint or {}).get("model_id") == "default-model"
+        assert first.run.checkpoint.model_id == "default-model"
 
         await host.select_model("local/recent")
         draft = await host.new_session()
@@ -158,7 +158,7 @@ async def test_host_new_session_reuses_previous_session_model(
         assert (
             await host.sessions.session_view(second.run.session_id)
         ).model_route == "local/recent"
-        assert (second.run.checkpoint or {}).get("model_id") == "recent-model"
+        assert second.run.checkpoint.model_id == "recent-model"
     finally:
         await host.close()
 
@@ -184,7 +184,7 @@ async def test_host_new_session_keeps_welcome_model_selection(
         assert (
             await host.sessions.session_view(result.run.session_id)
         ).model_route == "local/recent"
-        assert (result.run.checkpoint or {}).get("model_id") == "recent-model"
+        assert result.run.checkpoint.model_id == "recent-model"
     finally:
         await host.close()
 

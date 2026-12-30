@@ -10,12 +10,11 @@ from ouro.adapters.plugins.instructions import (
 )
 from ouro.bootstrap import build_engine
 from ouro.builtin_plugins.agent_context.plugin import RuntimeFacts, system_information
-from ouro.kernel.provider_input import provider_message
+from ouro.kernel.provider_input import model_message
 from ouro.kernel.session import QueuedInput
 from ouro.providers.anthropic_messages.codec import messages_to_anthropic_messages
 from ouro.providers.openai_chat_completions.codec import messages_to_chat_completions
 from ouro.providers.openai_responses.codec import responses_input
-from ouro.serialization.messages import ModelMessage
 from tests.app.support import Script
 from tests.app.test_engine import reply
 from tests.app.test_engine_extensions import session
@@ -208,11 +207,7 @@ async def test_agent_instructions_and_runtime_facts_reach_all_three_wire_protoco
         assert (await engine.serve_one()).status == "completed"
         assert "<agent-instructions>" not in provider.requests[1].system_prompt
         assert f"Workspace: {workspace}" in provider.requests[1].system_prompt
-    messages = [
-        ModelMessage.model_validate(provider_message(m))
-        for f in prepared.frames
-        for m in f.messages
-    ]
+    messages = [model_message(m) for f in prepared.frames for m in f.messages]
     dialogue = [{"role": "user", "content": "Inspect the environment"}]
     arguments = {
         "system_prompt": prompt,
@@ -222,9 +217,9 @@ async def test_agent_instructions_and_runtime_facts_reach_all_three_wire_protoco
     responses = responses_input(messages, scope=(), **arguments)
     assert responses["instructions"] == prompt
     assert responses["input"] == dialogue
-    chat = messages_to_chat_completions(messages, supports_image_input=False, **arguments)
+    chat = messages_to_chat_completions(messages, **arguments)
     assert chat == [{"role": "system", "content": prompt}, *dialogue]
-    system, wire = messages_to_anthropic_messages(messages, supports_image_input=False, **arguments)
+    system, wire = messages_to_anthropic_messages(messages, **arguments)
     assert system == prompt
     assert wire == [
         {

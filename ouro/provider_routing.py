@@ -3,10 +3,10 @@ import json
 import secrets
 from collections.abc import Callable, Generator, Mapping
 from contextlib import AsyncExitStack, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from threading import Event
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from ouro.auth.contracts import AuthError, CommitGuard
 from ouro.auth.credentials import CredentialService
@@ -32,9 +32,9 @@ from ouro.kernel.request_context import ProviderRequestPolicy
 from ouro.kernel.values import JsonObject
 
 if TYPE_CHECKING:
-    from ouro.serialization.provider import RuntimeAdapter
+    from ouro.kernel.ports.provider import ModelEndpoint
 
-type AdapterBuilder = Callable[[ProviderRuntimeOptions], RuntimeAdapter]
+type EndpointBuilder = Callable[[ProviderRuntimeOptions], ModelEndpoint]
 
 
 @dataclass(frozen=True)
@@ -68,8 +68,8 @@ def authenticated_adapter_builder(
     drivers: tuple[AuthDriver, ...],
     policies: tuple[ProviderServicePolicy, ...],
     *,
-    static_builder: AdapterBuilder | None = None,
-) -> AdapterBuilder:
+    static_builder: EndpointBuilder | None = None,
+) -> EndpointBuilder:
     driver_by_id = {driver.descriptor.driver_id: driver for driver in drivers}
     policy_by_id = {policy.policy_id: policy for policy in policies}
     if len(driver_by_id) != len(drivers) or len(policy_by_id) != len(policies):
@@ -89,18 +89,18 @@ def authenticated_adapter_builder(
                     f"provider service policy is not registered: {connection.service_policy}"
                 )
 
-    def build(options: ProviderRuntimeOptions) -> RuntimeAdapter:
-        from ouro.providers.factory import build_resolved_adapter
+    def build(options: ProviderRuntimeOptions) -> ModelEndpoint:
+        from ouro.providers.factory import build_resolved_endpoint
 
         policy = policy_by_id.get(options.service_policy or "")
         if options.service_policy is not None and policy is None:
             raise ConfigError("provider service registration is unavailable")
         if options.auth_driver in (None, "static"):
             if policy is not None:
-                return build_resolved_adapter(options, request_policy=policy.requests)
+                return build_resolved_endpoint(options, request_policy=policy.requests)
             if static_builder is not None:
                 return static_builder(options)
-            return build_resolved_adapter(options)
+            return build_resolved_endpoint(options)
         driver = driver_by_id.get(options.auth_driver)
         if driver is None or policy is None:
             raise ConfigError("managed authentication registration is unavailable")
@@ -110,7 +110,7 @@ def authenticated_adapter_builder(
         authenticator = ManagedRequestAuthenticator(
             credentials, ref.name, driver, service_id=policy.policy_id, targets=policy.targets
         )
-        return build_resolved_adapter(
+        return build_resolved_endpoint(
             options, authenticator=authenticator, request_policy=policy.requests
         )
 
@@ -179,11 +179,11 @@ class ConfiguredProviders:
         self,
         home: Path,
         *,
-        build: AdapterBuilder,
+        build: EndpointBuilder,
     ) -> None:
         self.endpoints = ProviderConfigManager(home)
         self.build = build
-        self.adapters: dict[str, RuntimeAdapter] = {}
+        self.adapters: dict[str, ModelEndpoint] = {}
         self.resources = AsyncExitStack()
         self.key = secrets.token_bytes(32)
         self.invocations: dict[str, tuple[ProviderRuntimeOptions, str | None]] = {}
@@ -237,8 +237,6 @@ class ConfiguredProviders:
             if options.credential_ref:
                 config["api_key"] = CredentialResolver().resolve(options.credential_ref)
             return lambda request: factory(config | request)
-        from ouro.providers.engine import EngineProvider
-        from ouro.serialization.provider import ModelMetadata, RuntimeAdapter
 
         key = options.model_dump_json()
         if key not in self.adapters:
@@ -248,22 +246,18 @@ class ConfiguredProviders:
             self.adapters[key] = adapter
         adapter = self.adapters[key]
 
-        def provider(request: JsonObject) -> EngineProvider:
+        def provider(request: JsonObject) -> ModelEndpoint:
             reasoning = request.get("reasoning")
-            current = (
-                adapter.with_reasoning(REASONING_REQUEST.validate_python(reasoning))
-                if reasoning
-                else adapter
-            )
-            overrides = {
+            overrides: dict[str, Any] = {
                 k: request[k] for k in ("temperature", "max_output_tokens") if k in request
             }
-            if overrides:
-                current = RuntimeAdapter(
-                    current.provider,
-                    ModelMetadata.model_validate(current.model.model_dump() | overrides),
-                )
-            return EngineProvider(current)
+            if reasoning:
+                overrides["reasoning_request"] = REASONING_REQUEST.validate_python(reasoning)
+            return (
+                replace(adapter, model=replace(adapter.model, **overrides))
+                if overrides
+                else adapter
+            )
 
         return provider
 

@@ -11,7 +11,7 @@ from typing import Any, Literal
 from pydantic import Field, JsonValue
 
 from ouro.kernel.cancellation import invoke_owned_callback
-from ouro.kernel.content import ContentPart, content_parts, content_text
+from ouro.kernel.content import MAX_MEDIA_BYTES, ContentPart, content_parts, content_text
 from ouro.kernel.errors import UnknownToolOutcome
 from ouro.kernel.tool import FileScope, ToolBatchBehavior, ToolDefinition, ToolEffect, ToolSource
 from ouro.kernel.values import JsonObject, new_id
@@ -91,7 +91,7 @@ class ToolExecutionContext:
     poll_interval: float = 0.05
     workspace: str | Path | None = None
     max_output_chars: int | None = DEFAULT_PROCESS_OUTPUT_LIMIT
-    max_output_media_chars: int = 20 * 1024 * 1024
+    max_output_media_chars: int = MAX_MEDIA_BYTES
     file_scope: FileScope | None = None
 
     @property

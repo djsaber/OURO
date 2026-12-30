@@ -303,7 +303,11 @@ class Chunk:
         "error",
     ]
     text: str = ""
-    detail: Data | None = None
+    tool_call_delta: Data | None = None
+    continuation: Data | None = None
+    retry: Data | None = None
+    completion: Data | None = None
+    error_code: str | None = None
     usage: Data | None = None
 
 

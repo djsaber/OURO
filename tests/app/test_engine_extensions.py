@@ -10,7 +10,7 @@ from ouro.adapters.sqlite import SQLiteStore
 from ouro.bootstrap import build_engine
 from ouro.kernel.delegation import DelegationRecord
 from ouro.kernel.errors import ConfigError, ConflictError, PersistenceError
-from ouro.kernel.ports.provider import ProviderUsage, StreamChunk
+from ouro.kernel.ports.provider import ProviderStreamEvent, ProviderUsage
 from ouro.kernel.run import RunRecord
 from ouro.kernel.session import QueuedInput, SessionMeta, SessionUiMeta
 
@@ -27,7 +27,7 @@ async def session(engine, text, **meta):
 
 
 def measured(*chunks):
-    return [*chunks, StreamChunk("done", usage=ProviderUsage(2, 3))]
+    return [*chunks, ProviderStreamEvent("done", usage=ProviderUsage(2, 3))]
 
 
 async def test_unreadable_delegation_does_not_prevent_other_roots_from_recovering(tmp_path, caplog):
@@ -198,7 +198,7 @@ async def test_release_multiple_activations_targets_only_owned_user_wait(tmp_pat
         "        modes=(SessionMode('alpha'),SessionMode('beta')))\n",
         encoding="utf-8",
     )
-    script = Script([call("AskBeta"), StreamChunk("done")])
+    script = Script([call("AskBeta"), ProviderStreamEvent("done")])
     async with build_engine(tmp_path, providers={"default": lambda _: script}) as engine:
         host = engine.plugins.host
         host.install(plugin, "modes")
@@ -224,14 +224,14 @@ async def test_release_multiple_activations_targets_only_owned_user_wait(tmp_pat
 @pytest.mark.asyncio
 async def test_shared_budget_excludes_other_parent_runs_and_denies_nested_dispatch(tmp_path):
     script = Script(
-        measured(StreamChunk("text_delta", "Previous run.")),
+        measured(ProviderStreamEvent("text_delta", text="Previous run.")),
         measured(
             call(
                 "SpawnAgent",
                 {"agent_id": "general", "execution_mode": "sync", "task": "Read evidence."},
             )
         ),
-        measured(StreamChunk("text_delta", "Done.")),
+        measured(ProviderStreamEvent("text_delta", text="Done.")),
     )
     async with build_engine(tmp_path, providers={"default": lambda _: script}) as engine:
         sid = await session(engine, "Earlier work.")
@@ -263,8 +263,7 @@ async def test_unknown_goal_usage_pauses_without_fabricating_balance(tmp_path):
         assert state["tokens_used"] is None and state["tokens_remaining"] is None
         assert (await engine.plugins.command(sid, "goal", "resume"))["is_error"]
         assert any(
-            m.meta.get("semantic_tag") == "goal-context"
-            for m in script.requests[0].frames[-1].messages
+            m.meta.semantic_tag == "goal-context" for m in script.requests[0].frames[-1].messages
         )
 
 
@@ -325,7 +324,7 @@ async def test_answer_to_a_builtin_question_completes_the_call_after_restart(tmp
         "options": [{"label": name, "description": name} for name in ("Local", "Global")],
     }
     provider = Script(
-        [call("AskUser", {"questions": [question]}), StreamChunk("done")], reply("Local.")
+        [call("AskUser", {"questions": [question]}), ProviderStreamEvent("done")], reply("Local.")
     )
     providers = {"default": lambda _: provider}
     async with build_engine(tmp_path, providers=providers) as engine:

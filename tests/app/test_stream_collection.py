@@ -14,7 +14,11 @@ from ouro.app.plugins.generation import generate
 from ouro.app.settings import Settings
 from ouro.kernel.context import ModelRequestHeader, PreparedRequest
 from ouro.kernel.message import AtomicFrame, MessageRecord
-from ouro.kernel.ports.provider import ProviderUsage, StreamChunk
+from ouro.kernel.ports.provider import (
+    ProviderCompletion,
+    ProviderStreamEvent,
+    ProviderUsage,
+)
 from ouro.kernel.run import RunRecord
 from ouro.kernel.session import SessionMeta, SessionUiMeta
 from ouro.kernel.usage import UsageSelection
@@ -28,7 +32,7 @@ class StreamProvider:
         self.close_failure = close_failure
         self.closing = asyncio.Event()
 
-    async def stream(self, request: PreparedRequest) -> AsyncIterator[StreamChunk]:
+    async def stream(self, request: PreparedRequest) -> AsyncIterator[ProviderStreamEvent]:
         try:
             for chunk in self.chunks:
                 yield chunk
@@ -66,15 +70,12 @@ async def test_compaction_summary_persists_usage_when_stream_close_fails_or_canc
     )
     stream = StreamProvider(
         (
-            StreamChunk("text_delta", "<summary>Kept facts</summary>"),
-            StreamChunk(
+            ProviderStreamEvent("text_delta", text="<summary>Kept facts</summary>"),
+            ProviderStreamEvent(
                 "done",
-                detail={
-                    "finish_reason": "stop",
-                    "provider": "openai",
-                    "endpoint": "ep_main",
-                    "model": "gpt-test",
-                },
+                completion=ProviderCompletion(
+                    finish_reason="stop", provider="openai", endpoint="ep_main", model="gpt-test"
+                ),
                 usage=reported,
             ),
         ),
@@ -131,15 +132,15 @@ async def test_plugin_generation_persists_usage_when_stream_close_fails_or_cance
     )
     stream = StreamProvider(
         (
-            StreamChunk("text_delta", "Generated output"),
-            StreamChunk(
+            ProviderStreamEvent("text_delta", text="Generated output"),
+            ProviderStreamEvent(
                 "done",
-                detail={
-                    "finish_reason": "stop",
-                    "provider": "openai",
-                    "endpoint": "ep_plugin",
-                    "model": "gpt-plugin",
-                },
+                completion=ProviderCompletion(
+                    finish_reason="stop",
+                    provider="openai",
+                    endpoint="ep_plugin",
+                    model="gpt-plugin",
+                ),
                 usage=reported,
             ),
         ),
@@ -181,8 +182,8 @@ async def test_compaction_summary_reports_reasoning_only_and_hides_error_detail(
 
         reasoning_stream = StreamProvider(
             (
-                StreamChunk("reasoning_delta", "internal thought"),
-                StreamChunk("done", detail={"finish_reason": "stop"}),
+                ProviderStreamEvent("reasoning_delta", reasoning_content="internal thought"),
+                ProviderStreamEvent("done", completion=ProviderCompletion(finish_reason="stop")),
             )
         )
         with pytest.raises(ValueError, match="reasoning without a final answer"):
@@ -197,15 +198,7 @@ async def test_compaction_summary_reports_reasoning_only_and_hides_error_detail(
             )
         assert reasoning_stream.closing.is_set()
 
-        error_stream = StreamProvider(
-            (
-                StreamChunk(
-                    "error",
-                    "",
-                    detail={"provider": "internal-secret", "endpoint": "private-ep"},
-                ),
-            )
-        )
+        error_stream = StreamProvider((ProviderStreamEvent("error", error=""),))
         with pytest.raises(ValueError, match="^provider stream failed$") as failure:
             await summarize(
                 Snapshot(Host(error_stream)),
@@ -225,23 +218,17 @@ async def test_check_provider_preserves_completion_rules_and_hides_error_detail(
     for chunks, expected in (
         (
             (
-                StreamChunk("reasoning_delta", "thought"),
-                StreamChunk("done", detail={"finish_reason": "stop"}),
+                ProviderStreamEvent("reasoning_delta", reasoning_content="thought"),
+                ProviderStreamEvent("done", completion=ProviderCompletion(finish_reason="stop")),
             ),
             {"ok": True, "message": "ok"},
         ),
         (
-            (StreamChunk("done", detail={"finish_reason": "length"}),),
+            (ProviderStreamEvent("done", completion=ProviderCompletion(finish_reason="length")),),
             {"ok": True, "message": "ok"},
         ),
         (
-            (
-                StreamChunk(
-                    "error",
-                    "",
-                    detail={"error_code": "rate_limited", "provider": "internal-secret"},
-                ),
-            ),
+            (ProviderStreamEvent("error", error="", error_code="rate_limited"),),
             {"ok": False, "message": "provider stream failed", "error_code": "rate_limited"},
         ),
     ):

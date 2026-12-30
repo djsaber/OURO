@@ -12,12 +12,11 @@ from textual.widgets import Input, OptionList, Static
 
 from ouro.bootstrap import build_configuration
 from ouro.config.models import AvailableModel
+from ouro.kernel.ports.provider import ModelEndpoint, ModelMetadata, ProviderStreamEvent
 from ouro.kernel.reasoning import ReasoningCapability, ReasoningRequest
 from ouro.kernel.schedule import TaskSchedule, next_occurrence
 from ouro.kernel.task import AgentTaskTarget, TaskRecord
 from ouro.kernel.task import AgentTaskTarget as ScheduledTarget
-from ouro.providers.engine import EngineProvider
-from ouro.serialization.provider import ModelMetadata, ProviderStreamEvent, RuntimeAdapter
 from ouro.server.discovery import Endpoint, publish
 from ouro.tui.app import OuroTuiApp
 from ouro.tui.runtime.models import TaskConfiguration, TaskCounts, TuiSystemStatus
@@ -492,9 +491,7 @@ class StreamingTaskProvider:
 
 @asynccontextmanager
 async def task_windows(tmp_path, provider):
-    wire = EngineProvider(
-        RuntimeAdapter(provider, ModelMetadata(model_id="faux", provider_id="faux"))
-    )
+    wire = ModelEndpoint(provider, ModelMetadata(model_id="faux", provider_id="faux"))
     async with windows(tmp_path, wire) as (engine, server, client, _):
         publish(
             tmp_path / "engine.json",
@@ -567,7 +564,7 @@ async def test_edit_scheduled_prompt_only_rewrites_the_open_session(tmp_path):
         messages = engine.sessions.query.list_messages(task.session_id).messages
         [prompt] = [m for m in messages if m.role == "user"]
         assert prompt.text == "News summary today"
-        assert prompt.meta["session_input_source"] == "user"
+        assert prompt.meta.session_input_source == "user"
         assert store.get_task(task.task_id) == original
         assert store.list_executions(task.task_id) == executions
 

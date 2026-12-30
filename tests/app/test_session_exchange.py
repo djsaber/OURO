@@ -10,7 +10,8 @@ from ouro.config.runtime import RuntimeSettingsResolver
 from ouro.kernel.context import CompactionRecord
 from ouro.kernel.errors import ConflictError
 from ouro.kernel.host_tools import AGENT_CONTROL_TOOL_NAMES
-from ouro.kernel.message import MessageRecord
+from ouro.kernel.message import MessageMeta, MessageRecord
+from ouro.kernel.provider_input import model_message
 from ouro.kernel.run import RunRecord
 from ouro.kernel.session import HistoryEdit, QueuedInput, SessionFork
 from ouro.server.routes import dispatch
@@ -134,7 +135,7 @@ def reference(text, *targets, mode="follow_up"):
 
 
 def tagged(engine, sid, tag="session-reference"):
-    return [m for m in history(engine, sid) if m.meta.get("semantic_tag") == tag]
+    return [m for m in history(engine, sid) if m.meta.semantic_tag == tag]
 
 
 @pytest.mark.parametrize("delivery", ["steer", "follow_up"])
@@ -318,12 +319,10 @@ async def test_summary_scope_and_fork_of_side_preserve_only_shared_history(tmp_p
 
 @pytest.mark.parametrize("text", ["", "  "])
 async def test_standalone_session_references_encode_without_empty_user_turns(tmp_path, text):
-    from ouro.kernel.provider_input import provider_message
     from ouro.kernel.session import SessionMeta, SessionUiMeta
     from ouro.providers.anthropic_messages.codec import messages_to_anthropic_messages
     from ouro.providers.openai_chat_completions.codec import messages_to_chat_completions
     from ouro.providers.openai_responses.codec import responses_input
-    from ouro.serialization.messages import ModelMessage
 
     script = Script(reply("answer"), reply("edited"))
     async with build_engine(tmp_path, providers={"default": lambda _: script}) as engine:
@@ -338,14 +337,10 @@ async def test_standalone_session_references_encode_without_empty_user_turns(tmp
         first, last, _ = history(engine, root)
         assert first.role == last.role == "harness"
         assert first.input_id is None and last.input_id == item.input_id
-        assert last.meta["input"]["text"] == text
-        assert first.meta["session_input_batch_id"] == last.meta["session_input_batch_id"]
-        messages = [
-            ModelMessage.model_validate(provider_message(m))
-            for frame in script.requests[0].frames
-            for m in frame.messages
-        ]
-        options = dict(system_prompt="", supports_image_input=False, provider_id="p", model_id="m")
+        assert [r["session_id"] for r in last.meta.references["sessions"]] == sides
+        assert first.meta.session_input_batch_id == last.meta.session_input_batch_id
+        messages = [model_message(m) for frame in script.requests[0].frames for m in frame.messages]
+        options = dict(system_prompt="", provider_id="p", model_id="m")
         for wire in (
             messages_to_anthropic_messages(messages, **options)[1],
             messages_to_chat_completions(messages, **options),
@@ -442,11 +437,11 @@ async def test_standalone_sibling_reference_owns_input_even_with_main_notice(tmp
         run = await engine.serve_one()
         assert run.status == "completed", run.error
         notice, receipt, _ = history(engine, side)[-3:]
-        assert notice.meta["semantic_tag"] == "session-update" and notice.input_id is None
+        assert notice.meta.semantic_tag == "session-update" and notice.input_id is None
         assert "main update" not in notice.text
-        assert receipt.meta["semantic_tag"] == "session-reference"
+        assert receipt.meta.semantic_tag == "session-reference"
         assert receipt.input_id == item.input_id and "sibling update" in receipt.text
-        assert notice.meta["input_receipt_for"] == receipt.input_id
+        assert notice.meta.input_receipt_for == receipt.input_id
         draft, _ = engine.sessions.fork(
             SessionFork(side, receipt.message_id, "branch", before_input=True)
         )
@@ -469,7 +464,7 @@ async def test_discovery_pages_related_public_progress(tmp_path):
             engine,
             side,
             MessageRecord("harness", "hidden"),
-            MessageRecord("assistant", "partial", meta={"incomplete": True}),
+            MessageRecord("assistant", "partial", meta=MessageMeta(incomplete=True)),
         )
         for sid in (side, sibling):
             engine.sessions.ledger.update_metadata(sid, ui={"title": "Straße"})
@@ -547,7 +542,7 @@ async def test_skills_are_resolved_at_admission_and_rechecked_before_history_edi
         assert (await engine.serve_one()).status == "completed"
         user, answer = history(engine, sid)
         assert user.content[-1]["instructions"] == original
-        authored = user.meta["input"]
+        authored = user.meta.references | {"text": user.text}
         assert authored["skills"][0]["package"]["folder"] == "review"
         assert "content" not in authored
         branch = fork(engine, sid, "branch")

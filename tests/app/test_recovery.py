@@ -5,9 +5,9 @@ import pytest
 
 from ouro.kernel.message import MessageRecord
 from ouro.kernel.ports.extensions import HookRegistration
-from ouro.kernel.ports.provider import StreamChunk
+from ouro.kernel.ports.provider import ProviderStreamEvent
 from ouro.kernel.ports.tools import ToolWait
-from ouro.kernel.run import RunRecord
+from ouro.kernel.run import RunCheckpoint, RunRecord
 from ouro.kernel.session import QueuedInput
 from ouro.kernel.tool import ToolDefinition, ToolOutcomeRecord
 
@@ -40,7 +40,9 @@ async def test_reopen_from_durable_response_boundary(home, phase):
             message = MessageRecord("assistant", "saved", turn_id="request")
         run = replace(
             run,
-            checkpoint=submission | {"phase": phase, "rounds": 1, "message_id": message.message_id},
+            checkpoint=RunCheckpoint(
+                **submission, phase=phase, rounds=1, message_id=message.message_id
+            ),
         )
         h.store.ledger.commit_turn_step(sid, run, messages=() if phase == "request" else (message,))
     provider = Script(reply()) if phase == "model_tools" else Script()
@@ -95,7 +97,9 @@ async def test_unattended_approval_and_tool_resolution(home, supports, asks_agai
     # Unattended mode auto-declines required approvals instead of widening permissions.
     declined_runtime = Ask()
     declined_runtime.policy = "ask"
-    with home(Script([tool_call("Ask"), StreamChunk("done")], reply()), declined_runtime) as h:
+    with home(
+        Script([tool_call("Ask"), ProviderStreamEvent("done")], reply()), declined_runtime
+    ) as h:
         sid = h.create()
         h.store.ledger.update_metadata(sid, meta={"unattended": True})
         h.host.tools["Ask"] = ToolDefinition(
@@ -119,7 +123,7 @@ async def test_unattended_approval_and_tool_resolution(home, supports, asks_agai
     # Authorized resumable tools receive unattended resolution when supported.
     runtime = Ask()
     runtime.policy = "allow"
-    with home(Script([tool_call("Ask"), StreamChunk("done")], reply()), runtime) as h:
+    with home(Script([tool_call("Ask"), ProviderStreamEvent("done")], reply()), runtime) as h:
         sid = h.create()
         h.store.ledger.update_metadata(sid, meta={"unattended": True})
         h.host.tools["Ask"] = ToolDefinition(
@@ -139,7 +143,7 @@ async def test_unattended_approval_and_tool_resolution(home, supports, asks_agai
 async def test_cold_abort_settles_suspended_owner_without_invoking_its_tool(home):
     from .support import tool_call
 
-    with home(Script([tool_call("Write"), StreamChunk("done")])) as h:
+    with home(Script([tool_call("Write"), ProviderStreamEvent("done")])) as h:
         h.host.tools["Write"] = ToolDefinition("Write", "change a file")
         h.runtime.policy = "ask"
         sid = h.create()
@@ -189,13 +193,13 @@ async def test_abort_waits_for_a_provider_that_handles_cancellation(home):
 
     class Provider:
         async def stream(self, request):
-            yield StreamChunk("text_delta", "partial")
+            yield ProviderStreamEvent("text_delta", text="partial")
             entered.set()
             try:
                 await asyncio.Event().wait()
             except asyncio.CancelledError:
-                yield StreamChunk("text_delta", "late")
-                yield StreamChunk("done")
+                yield ProviderStreamEvent("text_delta", text="late")
+                yield ProviderStreamEvent("done")
 
     with home(Provider()) as h:
         sid = h.create()
