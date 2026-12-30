@@ -170,7 +170,7 @@ class ConversationView(TranscriptViewport):
         reusable_history: HistoryBuffer | None = None,
         active_tools: tuple[RuntimeToolCallActivity, ...] = (),
     ) -> None:
-        """Commit prepared content without waiting for history layout."""
+        """Commit the transcript, leaving cold layout to the first measured frame."""
         self.set_welcome_mode(False)
         self.hide_inherited = hide_inherited
         self.anchor()
@@ -194,6 +194,10 @@ class ConversationView(TranscriptViewport):
             return
 
         await self._history.load(transcript, reusable_state=reusable_history, wait_for_render=False)
+        # Publish the replacement for live rows in the same batch as their removal.
+        # A restored buffer already has geometry and can render without a resize.
+        if self._history.buffer is reusable_history:
+            await self._history.wait_until_rendered()
         if held_scroll_y is None:
             self.anchor()
         else:

@@ -13,7 +13,9 @@ uv run --frozen --extra themes --extra ptc pytest -q tests/kernel
 
 ## Choose a regression test
 
-Choose the smallest test that can reproduce the failure. Assert a result visible to a caller, such as persisted data after a restart or the selected item after filtering a narrow menu.
+Start with the behavior a caller needs. Run the existing tests that cover it. If a case is missing, extend the smallest relevant test or add one that fails for the expected reason. Make it pass, then refactor with the same tests. Internal changes that preserve covered behavior need no new test.
+
+Assert a result visible to a caller, such as persisted data after a restart or the selected item after filtering a narrow menu.
 
 - Use `tests/kernel/` for state transitions, permissions, and budgets.
 - Use `tests/app/` for cancellation, retries, scheduling, and recovery. Check input identity and the number of external effects.

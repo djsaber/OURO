@@ -1,8 +1,9 @@
 from bisect import bisect_left, bisect_right
+from dataclasses import replace
 
 from textual import events
 from textual.containers import VerticalScroll
-from textual.geometry import Size
+from textual.geometry import Size, Spacing
 from textual.layout import DockArrangeResult
 from textual.message import Message
 
@@ -21,6 +22,8 @@ class TranscriptViewport(RangeSelectionOnly, VerticalScroll):
         self._follow_tail = True
         self._restored_scroll_y: float | None = None
         self._history = history
+        self._layout_context = (history.buffer, Size())
+        self._tail_floor = 0
 
     def on_mouse_scroll_up(self, event: events.MouseScrollUp) -> None:
         if not event.ctrl and not event.shift and self.scroll_y <= 0:
@@ -62,7 +65,24 @@ class TranscriptViewport(RangeSelectionOnly, VerticalScroll):
 
         arrangement = super().arrange(size, optimal)
         if not optimal:
-            max_scroll_y = max(0, arrangement.total_region.bottom - size.height)
+            bottom = arrangement.total_region.bottom
+            max_scroll_y = max(0, bottom - size.height)
+            # When a sibling releases rows, keep the visible lines in place and
+            # let new output fill the space before the tail starts moving again.
+            context = (self._history.buffer, self.app.size)
+            if context != self._layout_context:
+                self._layout_context = context
+                self._tail_floor = 0
+            elif size.height > self.scrollable_content_region.height:
+                self._tail_floor = self.scroll_offset.y
+            if max_scroll_y < self._tail_floor < bottom:
+                space = Spacing(0, 0, self._tail_floor - max_scroll_y, 0)
+                arrangement = replace(
+                    arrangement, scroll_spacing=arrangement.scroll_spacing + space
+                )
+                max_scroll_y = self._tail_floor
+            else:
+                self._tail_floor = 0
             scroll_y: float
             if self._follow_tail:
                 scroll_y = max_scroll_y

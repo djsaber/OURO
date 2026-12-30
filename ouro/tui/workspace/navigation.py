@@ -61,9 +61,13 @@ class SessionNavigationPanel(Static):
         return self._navigation_active
 
     @property
+    def _visible_sides(self) -> tuple[SessionCatalogEntry, ...]:
+        return self._visible_nodes(self._side_sessions, newest_first=True)
+
+    @property
     def visible_related_session_ids(self) -> tuple[str, ...]:
         return (
-            *(side.session_id for side in self._visible_nodes(self._side_sessions)),
+            *(side.session_id for side in self._visible_sides),
             *(agent.session_id for agent in self._visible_nodes(self._subagents)),
         )
 
@@ -221,13 +225,14 @@ class SessionNavigationPanel(Static):
         self._refresh_content()
 
     def _visible_nodes[T: (SessionCatalogEntry, AgentTreeNode)](
-        self, nodes: tuple[T, ...]
+        self, nodes: tuple[T, ...], *, newest_first: bool = False
     ) -> tuple[T, ...]:
+        """Center the selection, or show the newest nodes when another group is active."""
         if len(nodes) <= _MAX_NODES_PER_GROUP:
             return nodes
         index = next(
             (i for i, node in enumerate(nodes) if node.session_id == self._selected_session_id),
-            len(nodes) - 1,
+            0 if newest_first else len(nodes) - 1,
         )
         max_start = len(nodes) - _MAX_NODES_PER_GROUP
         start = min(max(0, index - _MAX_NODES_PER_GROUP // 2), max_start)
@@ -252,7 +257,7 @@ class SessionNavigationPanel(Static):
             )
             nodes.append(mark, style=self._node_style(status, session_id))
 
-        for side in self._visible_nodes(self._side_sessions):
+        for side in self._visible_sides:
             append_node(side.session_id, side.catalog_status)
         if self._side_sessions:
             nodes.append(" | ", style=theme.text_lowlight)

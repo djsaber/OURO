@@ -144,7 +144,7 @@ class _SessionNavigationApp(App[None]):
 
 
 @pytest.mark.asyncio
-async def test_side_session_click_and_keyboard_navigation_reach_neighboring_sessions() -> None:
+async def test_newest_side_is_clickable_from_main_and_keyboard_reaches_all_sessions() -> None:
     agents = tuple(_agent(i, parent_run_id="run_root") for i in range(3))
     sides = tuple(
         SessionCatalogEntry(
@@ -157,7 +157,7 @@ async def test_side_session_click_and_keyboard_navigation_reach_neighboring_sess
             catalog_status="idle",
             lineage=SessionLineage("ses_root", "side", None, None, 0, 0),
         )
-        for i in range(2)
+        for i in range(12)
     )
     app = _SessionNavigationApp(agents)
     async with app.run_test(size=(80, 6)) as pilot:
@@ -165,6 +165,8 @@ async def test_side_session_click_and_keyboard_navigation_reach_neighboring_sess
         panel.set_nodes(
             main_session_id="ses_root", subagents=agents, main_status="running", side_sessions=sides
         )
+        panel.set_current_session(sides[0].session_id)
+        panel.set_current_session("ses_root")
         row = panel.render_content(80).plain
         x = row.index(theme_for(panel).session_node_mark)
         await pilot.hover(panel, offset=(x, 0))
@@ -174,7 +176,8 @@ async def test_side_session_click_and_keyboard_navigation_reach_neighboring_sess
         assert app.navigation == ["ses_side_0"]
         assert panel.selected_session_id == sides[0].session_id
         panel.set_current_session("ses_side_0")
-        assert panel.select_relative(1) == "ses_side_1"
+        for side in sides[1:]:
+            assert panel.select_relative(1) == side.session_id
         assert panel.select_relative(1) == "ses_root"
         assert panel.select_relative(1) == agents[0].session_id
 

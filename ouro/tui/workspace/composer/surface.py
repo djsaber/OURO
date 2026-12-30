@@ -40,11 +40,11 @@ class WelcomePanel(WelcomeHost):
         self._composer = Composer()
         self._composer.display = False
         surface = Vertical(
-            SessionNavigationPanel(),
-            self._command_popup,
             AskUserPanel(),
             PlanConfirmationPanel(),
             self._interaction_bar,
+            SessionNavigationPanel(),
+            self._command_popup,
             self._composer,
             QueuedInputPanel(),
             StatusLine(),
