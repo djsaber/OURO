@@ -1,11 +1,10 @@
 """Decode engine records and assemble request payloads."""
 
-from dataclasses import asdict, fields
+from dataclasses import asdict
 from datetime import datetime, time
 from typing import Any
 
 from ouro.config import plugin_settings as plugin
-from ouro.config.endpoints import EndpointOptions
 from ouro.kernel.context import ContextBudget
 from ouro.kernel.message import MessageRecord
 from ouro.kernel.permissions import ToolPolicyEntry
@@ -35,8 +34,6 @@ from ouro.tui.runtime.models import (
     SessionSummary,
     SessionView,
     TaskConfiguration,
-    TuiEndpointConfiguration,
-    TuiMCPServerConfiguration,
     TuiPluginCommandExecution,
 )
 
@@ -387,41 +384,6 @@ def task_payload(draft: TaskConfiguration) -> dict[str, Any]:
         if schedule[key] is not None:
             schedule[key] = schedule[key].isoformat()
     return {"title": draft.title, "target": asdict(draft.target), "schedule": schedule}
-
-
-def endpoint_options(draft: TuiEndpointConfiguration) -> EndpointOptions:
-    changes: EndpointOptions = {
-        "display_name": draft.display_name,
-        "context_window": draft.context_window,
-        "max_output_tokens": draft.max_output_tokens,
-        "supports_tools": draft.supports_tools,
-        "supports_image_input": draft.supports_image_input,
-        "supports_audio_input": draft.supports_audio_input,
-        "supports_video_input": draft.supports_video_input,
-        "supports_inline_system_messages": draft.supports_inline_system_messages,
-        "supports_streaming": draft.supports_streaming,
-        "supports_structured_output": draft.supports_structured_output,
-        "reasoning_text_field": draft.reasoning_text_field,
-    }
-    if draft.reasoning is not None:
-        changes["reasoning"] = draft.reasoning
-    if draft.request_options is not None:
-        changes["request_options"] = draft.request_options
-    return changes
-
-
-def mcp_options(draft: TuiMCPServerConfiguration) -> dict[str, Any]:
-    from ouro.mcp import MCPServerConfigUpdate
-
-    values: dict[str, Any] = {
-        f.name: getattr(draft, f.name)
-        for f in fields(draft)
-        if f.name not in {"target", "server_id"}
-        and (f.name == "policy" or getattr(draft, f.name) is not None)
-    }
-    if draft.target is not None:
-        values["command" if draft.transport == "stdio" else "url"] = draft.target
-    return MCPServerConfigUpdate(**values).model_dump(mode="json", exclude_unset=True)
 
 
 def interaction_payload(item: PendingInteraction, answer: dict[str, Any]) -> dict[str, Any]:

@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from ouro.bootstrap import build_engine
-from ouro.config.permissions import PermissionConfigManager
+from ouro.config.runtime import RuntimeSettingsResolver
 from ouro.kernel.ports.provider import StreamChunk
 from tests.app.support import Script
 from tests.app.test_approval_architecture import _install_plugin, _last_call, _receipts
@@ -165,8 +165,10 @@ async def test_review_settles_against_current_requirement(
     b.mkdir()
     gate.verdict = verdict
     pkg = _install_plugin(tmp_path, "delayed", _REVIEW_PLUGIN)
-    permissions = PermissionConfigManager(home)
-    permissions.set_reviewer("rev.slow", timeout_seconds=0.2 if verdict == "timeout" else 5.0)
+    permissions = RuntimeSettingsResolver(home)
+    permissions.update_permissions(
+        reviewer_id="rev.slow", timeout_seconds=0.2 if verdict == "timeout" else 5.0
+    )
     provider = Script(
         [call("Write", {"path": "w", "content": "ok"}), StreamChunk("done")], reply("done")
     )
@@ -178,7 +180,7 @@ async def test_review_settles_against_current_requirement(
         )
         task = await _pending_run(engine, gate)
         if change == "deny":
-            permissions.set_tool_policy("ouro.host/tools/Write", "deny")
+            permissions.update_permissions(tool_policy=("ouro.host/tools/Write", "deny"))
         elif change == "workspace":
             engine.sessions.update_meta(sid, {"workspace": str(b)})
         elif change != "review":

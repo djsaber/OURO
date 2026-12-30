@@ -183,20 +183,16 @@ async def test_in_flight_account_replacement_does_not_relabel_response_scope(tmp
         {"truncation": "auto"},
     ],
 )
-async def test_owned_controls_rejected_before_acquiring_credentials(options):
-    class UnusedAuth:
-        async def acquire(self, url):
-            pytest.fail("invalid config must not acquire credentials")
-
-    provider = OpenAIResponsesProvider(
-        HTTPConnection(base_url="https://fixture.invalid"),
-        authenticator=UnusedAuth(),
-        request_options=options,
-        transport=StreamTransport([]),
-    )
-    events = await collect(provider)
-    assert events[-1].type == "error"
-    assert "protocol-owned" in events[-1].error
+def test_owned_controls_rejected_before_acquiring_credentials(options):
+    with pytest.raises(ConfigError, match="protocol-owned"):
+        build_runtime_adapter(
+            ProviderRuntimeOptions(
+                protocol="openai-responses",
+                model="fixture",
+                base_url="https://fixture.invalid",
+                extra=options,
+            )
+        )
 
 
 async def test_compatible_config_factory_encodes_native_reasoning_without_product_coupling(

@@ -57,7 +57,7 @@ async def test_prompt_actions_manage_order_activation_edit_and_delete(window_cli
         ),
         ("addition", PromptEntry(id="last", text="Last", enabled=True)),
     ):
-        facade.execution.save_prompt(
+        facade.prompts.save_entry(
             kind,
             PromptDraft.model_validate(entry.model_dump(exclude={"id"})),
         )
@@ -134,7 +134,7 @@ async def test_prompt_creation_and_editing(window_client, tmp_path):
         await choose("Enabled")
         await choose("Save", title="PROMPTS")
         await wait_for_menu_action(pilot, menu)
-        config = facade.execution.system_prompt().config
+        config = facade.prompts.snapshot().config
         assert len(config.additions) == 1
         entry_id = config.additions[0].id
         assert entry_id.startswith("prompt_")
@@ -145,8 +145,8 @@ async def test_prompt_creation_and_editing(window_client, tmp_path):
         await pilot.press("ctrl+u", "x", "enter")
         await choose("Save", title="PROMPTS")
         await wait_for_menu_action(pilot, menu)
-        assert facade.execution.system_prompt().config.additions[0].text == "x"
+        assert facade.prompts.snapshot().config.additions[0].text == "x"
         await choose("x", title="PROMPT · x")
         await choose("Disable", title="PROMPTS")
-        assert facade.execution.system_prompt().config.additional_system_prompt == ""
+        assert facade.prompts.snapshot().config.additional_system_prompt == ""
         await pilot.press("escape", "escape")

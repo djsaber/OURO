@@ -292,12 +292,12 @@ class ProviderSettings:
         self,
         provider_id: str,
         *,
-        model: str,
+        model_id: str,
         make_default: bool = False,
         **options: Unpack[EndpointOptions],
     ) -> ProviderEndpointView:
         provider, created = self.providers.create_endpoint_with_provider(
-            provider_id, model_id=model, make_default=make_default, **options
+            provider_id, model_id=model_id, make_default=make_default, **options
         )
         return endpoint_view(created, default_endpoint=provider.default_endpoint)
 

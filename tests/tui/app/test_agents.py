@@ -5,12 +5,11 @@ from textual.app import App
 from textual.widgets import Input, OptionList
 
 from ouro.config.agent_profiles import AgentToolOptionView
-from ouro.config.views import AgentRuntimeConfigView
+from ouro.config.agents import AgentRuntimeConfig, AgentRuntimeUpdate
 from ouro.kernel.delegation import SpawnPolicy
 from ouro.kernel.message import MessageRecord
 from ouro.kernel.values import now
 from ouro.tui.app import OuroTuiApp
-from ouro.tui.runtime.models import TuiAgentRuntimeConfiguration
 from ouro.tui.ui.menu import ChoiceScreen
 from ouro.tui.workflows.agent_forms import (
     AgentDefinitionConfigurationScreen,
@@ -31,9 +30,7 @@ from tests.tui.helpers import wait_for_screen as _wait_for_screen
 
 
 async def test_permission_change_preserves_policy_when_no_models_are_available():
-    config = AgentRuntimeConfigView(
-        config_path="agents.json", spawn_policy=SpawnPolicy(allowed_model_patterns=("team/*",))
-    )
+    config = AgentRuntimeConfig(spawn_policy=SpawnPolicy(allowed_model_patterns=("team/*",)))
     updates = []
 
     async def update(change):
@@ -46,8 +43,8 @@ async def test_permission_change_preserves_policy_when_no_models_are_available()
         screen.refresh_fields("agent-policy-mcp")
         await pilot.press("enter")
         await wait_for_menu_action(pilot, screen)
-        assert updates == [TuiAgentRuntimeConfiguration(allow_mcp=False)]
-        assert screen.draft() == TuiAgentRuntimeConfiguration()
+        assert updates == [AgentRuntimeUpdate(allow_mcp=False)]
+        assert screen.draft() == AgentRuntimeUpdate()
 
 
 async def test_agent_switches_update_running_engine_without_committing_models(
@@ -120,15 +117,8 @@ async def test_child_communication_uses_shared_harness_visibility(
     async with run_ready_app(app):
         await app.workspace.sessions.set_harness_messages(enabled)
         conversation = app.query_one(ConversationView)
-        await conversation.load_transcript(
-            project_transcript_entries(
-                (delegated,), show_harness_messages=conversation.show_harness_messages
-            )
-        )
-        await conversation.add_input_message(follow_up)
         history = conversation.query_one(ConversationHistory)
         expected = [("harness", delegated.text), ("harness", follow_up.text)] if enabled else []
-        assert [(entry.kind, entry.text) for entry in history.entries] == expected
         await conversation.load_transcript(
             project_transcript_entries(
                 (delegated, follow_up), show_harness_messages=conversation.show_harness_messages

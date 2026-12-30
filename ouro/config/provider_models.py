@@ -561,23 +561,7 @@ class ProviderConfig(OuroModel):
         validate_credential_binding(self.auth_driver, self.credential_ref)
         validate_request_options(self.protocol, self.extra)
         for endpoint in self.endpoints:
-            validate_system_prompt_message_role(self.protocol, endpoint.system_prompt_message_role)
-            validate_media_protocol_compatibility(
-                self.protocol,
-                supports_image_input=endpoint.supports_image_input,
-                supports_audio_input=endpoint.supports_audio_input,
-                supports_video_input=endpoint.supports_video_input,
-            )
-            validate_reasoning_protocol_compatibility(
-                self.protocol, endpoint.reasoning, endpoint.reasoning_text_field
-            )
-            request_options = {**self.extra, **endpoint.request_options}
-            validate_request_options(
-                self.protocol,
-                request_options,
-                supports_structured_output=endpoint.supports_structured_output,
-            )
-            endpoint.reasoning.validate_request_options(request_options)
+            validate_endpoint(self.protocol, endpoint, self.extra | endpoint.request_options)
         endpoint_ids = [endpoint.endpoint_id for endpoint in self.endpoints]
         if len(set(endpoint_ids)) != len(endpoint_ids):
             raise ValueError("endpoint ids must be unique")
@@ -710,3 +694,23 @@ def builtin_faux_provider() -> ProviderConfig:
         enabled=True,
         timeout_seconds=60.0,
     )
+
+
+def validate_endpoint(
+    protocol: ProviderProtocol,
+    endpoint: ProviderEndpointConfig | ProviderRuntimeOptions,
+    options: dict[str, Any],
+) -> None:
+    validate_system_prompt_message_role(protocol, endpoint.system_prompt_message_role)
+    validate_media_protocol_compatibility(
+        protocol,
+        supports_image_input=bool(endpoint.supports_image_input),
+        supports_audio_input=bool(endpoint.supports_audio_input),
+        supports_video_input=bool(endpoint.supports_video_input),
+    )
+    reasoning = endpoint.reasoning or EndpointReasoningConfig()
+    validate_reasoning_protocol_compatibility(protocol, reasoning, endpoint.reasoning_text_field)
+    validate_request_options(
+        protocol, options, supports_structured_output=bool(endpoint.supports_structured_output)
+    )
+    reasoning.validate_request_options(options)

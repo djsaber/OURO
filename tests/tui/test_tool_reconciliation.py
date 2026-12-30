@@ -4,8 +4,6 @@ from dataclasses import replace
 import pytest
 
 from ouro.adapters.sqlite.ledger import SessionLedger
-from ouro.kernel.message import MessageRecord
-from ouro.kernel.values import now
 from ouro.providers import FauxProvider
 from ouro.serialization.input import InputContent
 from ouro.serialization.messages import ToolCallRequest
@@ -13,6 +11,7 @@ from ouro.serialization.provider import ProviderStreamEvent
 from ouro.tui.app import OuroTuiApp
 from ouro.tui.runtime.models import RuntimeToolCallActivity
 from ouro.tui.workspace.conversation.history import ConversationHistory
+from ouro.tui.workspace.conversation.history_models import TranscriptEntry
 from ouro.tui.workspace.conversation.view import ConversationView
 from tests.tui.helpers import release_on_exit, run_ready_app, wait_for_history_render, wait_until
 
@@ -68,7 +67,9 @@ async def test_tool_snapshot_retires_missing_rows_and_preserves_history(window_c
     async with run_ready_app(app) as pilot:
         conversation = app.query_one(ConversationView)
         conversation.begin_model_request(run_id="run")
-        await conversation.add_user("Inspect two tools")
+        await conversation.load_transcript(
+            (TranscriptEntry(kind="user", text="Inspect two tools"),)
+        )
         await wait_for_history_render(pilot)
         history = app.query_one(ConversationHistory)
         entries = history.entries
@@ -102,35 +103,17 @@ async def test_tool_results_update_one_call_and_preserve_the_live_batch(window_c
         await conversation.sync_tools(calls)
         history = app.query_one(ConversationHistory)
 
-        def result(index):
-            return MessageRecord(
-                message_id=f"result-{index}",
-                created_at=now(),
-                run_id="run",
-                role="tool_result",
-                seq=index + 1,
-                content=[
-                    {
-                        "type": "tool_result",
-                        "tool_call_id": f"call_{index}",
-                        "name": f"Tool{index}",
-                        "is_error": False,
-                        "result": {},
-                    }
-                ],
-            )
-
-        await conversation.apply_tool_result(result(1))
+        completed = tuple(replace(call, status="completed") for call in calls)
+        await conversation.sync_tools((calls[0], completed[1]))
         rows = tuple(conversation.query(".tool-row"))
         assert [row.tool.status for row in rows] == ["running", "completed"]
         assert not history.entries
-        await conversation.apply_tool_result(result(0))
+        await conversation.sync_tools(completed)
         assert not conversation.query(".tool-row")
         assert [entry.tool.id for entry in history.entries] == ["call_0", "call_1"]
 
         conversation.begin_model_request(run_id="next_run")
         await conversation.sync_tools((calls[0],))
-        await conversation.apply_tool_result(result(0))
         row = conversation.query_one(".tool-row")
         assert row.run_id == "next_run" and row.tool.status == "running"
 

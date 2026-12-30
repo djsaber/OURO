@@ -77,7 +77,7 @@ async def test_queued_input_delivery_uses_shared_settings_menu_and_persists_mode
         await wait_for_menu_action(pilot, screen)
 
         assert (
-            build_configuration(tmp_path).execution.queued_input_config().consumption_mode
+            build_configuration(tmp_path).execution.snapshot().queued_inputs.consumption_mode
             == "all_at_once"
         )
         assert app.screen is screen

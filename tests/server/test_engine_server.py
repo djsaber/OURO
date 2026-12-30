@@ -97,9 +97,9 @@ async def test_conversation_page_matches_message_and_run_responses(tmp_path):
 
 
 async def test_second_window_attaches_to_live_buffer_and_approves(tmp_path):
-    from ouro.config.permissions import PermissionConfigManager
+    from ouro.config.runtime import RuntimeSettingsResolver
 
-    PermissionConfigManager(tmp_path).set_tool_policy("goal:GetGoal", "ask")
+    RuntimeSettingsResolver(tmp_path).update_permissions(tool_policy=("goal:GetGoal", "ask"))
     provider = PausedProvider()
     async with windows(tmp_path, provider) as (engine, server, a, b):
         sid = (await a.request("POST", "/v1/sessions", approval_mode="ask"))["meta"]["session_id"]

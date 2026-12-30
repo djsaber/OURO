@@ -4,7 +4,7 @@ from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import asdict, replace
 from pathlib import Path
-from typing import Self
+from typing import Self, TypedDict, Unpack
 
 from pydantic import Field, ValidationError, model_validator
 
@@ -32,6 +32,14 @@ RESERVED_AGENT_IDS = frozenset({"general"})
 
 # A tuple replaces the policy. A mapping changes only the named modes.
 type ExecutionModeUpdate = tuple[ExecutionMode, ...] | Mapping[ExecutionMode, bool]
+
+
+class AgentRuntimeUpdate(TypedDict, total=False):
+    allowed_agent_id_patterns: tuple[str, ...] | None
+    allowed_model_patterns: tuple[str, ...] | None
+    allowed_execution_modes: ExecutionModeUpdate | None
+    allow_write: bool | None
+    allow_mcp: bool | None
 
 
 class AgentRuntimeConfig(OuroModel):
@@ -174,15 +182,10 @@ class AgentDefinitionsConfigManager:
 
     @atomic_config_update
     def update_runtime_policy(
-        self,
-        *,
-        allowed_agent_id_patterns: tuple[str, ...] | None = None,
-        allowed_model_patterns: tuple[str, ...] | None = None,
-        allowed_execution_modes: ExecutionModeUpdate | None = None,
-        allow_write: bool | None = None,
-        allow_mcp: bool | None = None,
+        self, **changes: Unpack[AgentRuntimeUpdate]
     ) -> AgentDefinitionsConfig:
         current = self.snapshot()
+        allowed_execution_modes = changes.get("allowed_execution_modes")
         if isinstance(allowed_execution_modes, Mapping):
             modes: tuple[ExecutionMode, ...] = ("sync", "async")
             allowed = current.runtime.spawn_policy.allowed_execution_modes
@@ -191,17 +194,8 @@ class AgentDefinitionsConfigManager:
             )
             if not allowed_execution_modes:
                 raise ConfigError("At least one execution mode is required")
-        policy_updates = {
-            name: value
-            for name, value in (
-                ("allowed_agent_id_patterns", allowed_agent_id_patterns),
-                ("allowed_model_patterns", allowed_model_patterns),
-                ("allowed_execution_modes", allowed_execution_modes),
-                ("allow_write", allow_write),
-                ("allow_mcp", allow_mcp),
-            )
-            if value is not None
-        }
+            changes["allowed_execution_modes"] = allowed_execution_modes
+        policy_updates = {k: v for k, v in changes.items() if v is not None}
         try:
             runtime = AgentRuntimeConfig.model_validate(
                 {"spawn_policy": asdict(current.runtime.spawn_policy) | policy_updates}

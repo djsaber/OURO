@@ -1,40 +1,26 @@
 from __future__ import annotations
 
-from dataclasses import asdict
-from pathlib import Path
-
 from ouro.config import (
-    CompactionConfig,
     CredentialResolver,
-    PermissionConfigSnapshot,
     ProviderConfig,
     ProviderEndpointConfig,
     ProviderTemplate,
-    QueuedInputConfig,
-    ToolExecutionConfig,
     endpoint_config_to_public_dict,
-    permission_config_to_public_dict,
 )
 from ouro.config.endpoints import redact_sensitive_mapping
 from ouro.config.provider_headers import public_provider_headers
 from ouro.config.provider_models import resolve_provider_connection
 from ouro.config.views import (
-    CompactionConfigView,
     ConfigurationChange,
     ConfigurationEffectiveFrom,
     ConfigurationSection,
     CredentialStatus,
-    PermissionConfigView,
     ProviderEndpointCatalogView,
     ProviderEndpointView,
     ProviderTemplateView,
     ProviderView,
-    QueuedInputConfigView,
-    RunBudgetConfigView,
-    ToolExecutionConfigView,
 )
 from ouro.kernel.errors import CredentialError
-from ouro.kernel.run import RunBudget
 
 
 def configuration_change(
@@ -47,39 +33,6 @@ def configuration_change(
         action=action,
         effective_from=effective_from,
     )
-
-
-def permission_view(
-    snapshot: PermissionConfigSnapshot, change: ConfigurationChange | None
-) -> PermissionConfigView:
-    return PermissionConfigView(**permission_config_to_public_dict(snapshot), change=change)
-
-
-def tool_execution_view(
-    config: ToolExecutionConfig, path: Path, change: ConfigurationChange | None
-) -> ToolExecutionConfigView:
-    return ToolExecutionConfigView(
-        config_path=str(path),
-        mode=config.mode,
-        max_concurrency=config.max_concurrency,
-        max_output_chars=config.max_output_chars,
-        ptc=config.ptc,
-        change=change,
-    )
-
-
-def queued_input_view(
-    config: QueuedInputConfig, path: Path, change: ConfigurationChange | None
-) -> QueuedInputConfigView:
-    return QueuedInputConfigView(
-        config_path=str(path), consumption_mode=config.consumption_mode, change=change
-    )
-
-
-def run_budget_view(
-    policy: RunBudget, path: Path, change: ConfigurationChange | None
-) -> RunBudgetConfigView:
-    return RunBudgetConfigView(config_path=str(path), **asdict(policy), change=change)
 
 
 def provider_view(provider: ProviderConfig, *, is_default: bool) -> ProviderView:
@@ -189,20 +142,4 @@ def credential_status(provider: ProviderConfig) -> CredentialStatus:
         reference=reference,
         state="configured" if available else "missing",
         configured=configured,
-    )
-
-
-def compaction_view(
-    config: CompactionConfig,
-    *,
-    config_path: Path,
-    change: ConfigurationChange | None = None,
-) -> CompactionConfigView:
-    return CompactionConfigView(
-        config_path=str(config_path),
-        strategy_id=config.strategy_id,
-        fallback_strategy_id=config.fallback_strategy_id,
-        policy=asdict(config.policy),
-        model=config.model,
-        change=change,
     )

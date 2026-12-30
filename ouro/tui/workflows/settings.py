@@ -2,10 +2,10 @@ from dataclasses import dataclass
 from typing import cast
 
 from ouro.config import QueuedInputConsumptionMode
+from ouro.config.runtime import ToolExecutionUpdate
 from ouro.kernel.permissions import ToolPolicyEntry, ToolPolicyOverride
 from ouro.tui.runtime.models import (
     ToolApprovalCatalog,
-    TuiToolExecutionConfiguration,
 )
 from ouro.tui.ui.menu import ChoiceScreen
 from ouro.tui.ui.menu_parts import Choice
@@ -69,7 +69,7 @@ class ConfigurationWorkflows:
 
     async def configure_queued_inputs(self, *, menu: ChoiceScreen) -> None:
         try:
-            config = await self._ui.client.config.queued_input_configuration()
+            config = (await self._ui.client.config.runtime()).queued_inputs
         except Exception as exc:  # noqa: BLE001 - configuration errors are user-visible.
             self._ui.notify_error(exc, title="Queued message settings")
             return
@@ -77,7 +77,7 @@ class ConfigurationWorkflows:
         async def select_mode(value: str) -> bool:
             with self._ui.reporting("Queued message settings"):
                 mode = cast(QueuedInputConsumptionMode, value)
-                saved = await self._ui.client.config.update_queued_input_consumption(mode)
+                saved = await self._ui.client.config.update_queued_inputs(consumption_mode=mode)
                 self._ui.notify(
                     "Waiting messages will be processed "
                     f"{_QUEUED_INPUT_CONSUMPTION_LABELS[saved.consumption_mode].lower()}.",
@@ -101,7 +101,7 @@ class ConfigurationWorkflows:
 
         config = self._ui.client.config
         with self._ui.reporting("Conversation compaction settings"):
-            current = await config.compaction_configuration()
+            current = (await config.runtime()).compaction
             models = await config.models()
             screen = CompactionConfigurationScreen(
                 current,
@@ -113,7 +113,7 @@ class ConfigurationWorkflows:
             draft = await menu.open_child(screen)
             if draft is None:
                 return
-            saved = await config.save_compaction_configuration(draft)
+            saved = await config.save_compaction_configuration(draft, preserve_auto=True)
             route = (
                 f"{saved.model.provider_id}/{saved.model.endpoint_id}"
                 if saved.model.has_dedicated_endpoint
@@ -141,7 +141,7 @@ class ConfigurationWorkflows:
                 return
             with self._ui.reporting("Execution"):
                 execution = ToolExecutionScreen(
-                    await config.tool_execution_configuration(),
+                    (await config.runtime()).tool_execution,
                     tools=await config.tool_configurations(),
                     on_update=config.update_tool_execution,
                 )
@@ -149,7 +149,7 @@ class ConfigurationWorkflows:
 
         with self._ui.reporting("Tool settings"):
             screen = ToolConfigurationScreen(
-                await config.tool_execution_configuration(),
+                (await config.runtime()).tool_execution,
                 on_update=config.update_tool_execution,
                 on_open=open_section,
             )
@@ -159,9 +159,7 @@ class ConfigurationWorkflows:
             await config.update_tool_execution(draft)
             self._ui.notify("Tool limits saved.")
 
-    async def _configure_tool_approval(
-        self, parent: ChoiceScreen[TuiToolExecutionConfiguration]
-    ) -> None:
+    async def _configure_tool_approval(self, parent: ChoiceScreen[ToolExecutionUpdate]) -> None:
         from ouro.tui.workflows.settings_forms import ToolApprovalScreen
 
         config = self._ui.client.config
@@ -191,7 +189,7 @@ class ConfigurationWorkflows:
             catalog,
             on_reload=load_catalog,
             on_set_reviewer=lambda reviewer_id, timeout: config.set_approval_reviewer(
-                reviewer_id, timeout_seconds=timeout
+                reviewer_id=reviewer_id, timeout_seconds=timeout
             ),
             on_set_plugin=config.set_plugin_permission,
             on_set_mcp_server=set_mcp_server_policy,

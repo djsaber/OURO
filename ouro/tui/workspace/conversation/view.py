@@ -9,9 +9,7 @@ from textual import work
 from textual.app import ComposeResult
 from textual.containers import Vertical
 
-from ouro.kernel.message import MessageRecord
 from ouro.tui.runtime.models import AgentTreeNode, RuntimeToolCallActivity
-from ouro.tui.runtime.status import RunPresentation
 from ouro.tui.terminal.rendering import RangeSelectionOnly
 from ouro.tui.workspace.conversation.buffer import HistoryBuffer
 from ouro.tui.workspace.conversation.history import ConversationHistory
@@ -21,11 +19,6 @@ from ouro.tui.workspace.conversation.tools import (
     ToolActivityRow,
     _tool_activity_text,
     is_terminal_tool,
-)
-from ouro.tui.workspace.conversation.transcript import (
-    blocks,
-    project_transcript_entries,
-    tool_outcome,
 )
 from ouro.tui.workspace.conversation.turn import AssistantTurn
 from ouro.tui.workspace.conversation.viewport import TranscriptViewport
@@ -242,29 +235,6 @@ class ConversationView(TranscriptViewport):
         if self._showing_welcome:
             self.set_welcome_mode(False)
 
-    async def add_user(self, text: str, *, created_at: datetime | None = None) -> None:
-        await self._dismiss_welcome()
-        await self.finish_assistant()
-        self._history.append(
-            TranscriptEntry(
-                kind="user",
-                text=text,
-                created_at=created_at or datetime.now().astimezone(),
-            )
-        )
-
-    async def add_input_message(self, message: MessageRecord) -> None:
-        """Append a committed input with the same role and layout as restored history."""
-        entries = project_transcript_entries(
-            (message,),
-            show_harness_messages=self.show_harness_messages,
-            hide_inherited=self.hide_inherited,
-        )
-        if entries:
-            await self._dismiss_welcome()
-            await self.finish_assistant()
-            self._history.append_many(entries)
-
     async def append_assistant(self, text: str) -> None:
         await self._dismiss_welcome()
         turn = self._ensure_turn()
@@ -346,16 +316,6 @@ class ConversationView(TranscriptViewport):
     def begin_model_request(self, *, run_id: str | None) -> None:
         self._current_run_id = run_id
 
-    async def sync_run_summary(self, run: RunPresentation) -> None:
-        if run.duration_seconds is None:
-            return
-        if self._assistant is not None and self._assistant.run_id == run.run_id:
-            await self.finish_assistant()
-        if self._history.update_run(run):
-            return
-        await self._dismiss_welcome()
-        self._history.append(TranscriptEntry(kind="run", run_id=run.run_id, run=run))
-
     async def sync_tools(self, tools: tuple[RuntimeToolCallActivity, ...]) -> None:
         """Reconcile the complete current tool batch, including an empty snapshot."""
         tools = tuple(tool for tool in tools if tool.name)
@@ -422,32 +382,6 @@ class ConversationView(TranscriptViewport):
         for row in rows:
             del self._tools[row.tool_call_id]
         await asyncio.shield(self._transcript.remove_children(rows))
-
-    async def apply_tool_result(self, message: MessageRecord) -> None:
-        result = next(blocks(message, "tool_result"), None)
-        if result is None:
-            return
-        batch_id = result.get("batch_id", message.turn_id)
-        row = self._tools.get(result["tool_call_id"])
-        if row is not None and (row.run_id != message.run_id or row.tool.batch_id != batch_id):
-            row = None
-        tool = (
-            row.tool
-            if row is not None
-            else self._history.buffer.tool_activity(
-                message.run_id,
-                batch_id,
-                result["tool_call_id"],
-            )
-        )
-        if tool is not None:
-            updated = tool_outcome(tool, result, message)
-            if row is None:
-                self._history.update_tools((updated,), run_id=message.run_id)
-            else:
-                await self.sync_tools(
-                    tuple(updated if item is row else item.tool for item in self._tools.values())
-                )
 
     def _adopt_streaming_tool_rows(
         self,

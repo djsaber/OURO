@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from ouro.config.compaction import CompactionConfig, CompactionConfigManager
+from ouro.config.compaction import CompactionConfig
 from ouro.config.file import JsonConfigFile
 from ouro.config.runtime import RuntimeSettingsResolver
 from ouro.kernel.context import CompactionPolicy
@@ -12,8 +12,8 @@ from ouro.kernel.errors import ConfigError
 def test_settings_follow_external_updates_and_file_removal(tmp_path):
     resolver = RuntimeSettingsResolver(tmp_path)
     initial = resolver.snapshot()
-    manager = CompactionConfigManager(tmp_path)
-    manager.save(CompactionConfig(policy=CompactionPolicy(trigger_ratio=0.6)))
+    manager = RuntimeSettingsResolver(tmp_path)
+    manager.save_compaction(CompactionConfig(policy=CompactionPolicy(trigger_ratio=0.6)))
     updated = resolver.snapshot()
     assert updated.compaction.policy.trigger_ratio == 0.6
     assert initial.compaction.policy.trigger_ratio == 0.8

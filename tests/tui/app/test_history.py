@@ -23,7 +23,7 @@ from ouro.tui.ui.menu import ChoiceScreen
 from ouro.tui.ui.widgets import ActivityIndicator, StatusLine
 from ouro.tui.workspace.composer.input import Composer
 from ouro.tui.workspace.conversation.history import ConversationHistory
-from ouro.tui.workspace.conversation.history_models import CompactionPresentation
+from ouro.tui.workspace.conversation.history_models import CompactionPresentation, TranscriptEntry
 from ouro.tui.workspace.conversation.transcript import project_transcript_entries
 from ouro.tui.workspace.conversation.turn import AssistantTurn
 from ouro.tui.workspace.conversation.view import ConversationView
@@ -234,7 +234,11 @@ async def test_reloaded_history_renders_identically_to_streamed_output(
     async with run_ready_app(app, size=(100, 40)) as pilot:
         await pilot.pause()
         conversation = app.query_one(ConversationView)
-        await conversation.add_input_message(question)
+        await conversation.load_transcript(
+            project_transcript_entries(
+                (question,), show_harness_messages=conversation.show_harness_messages
+            )
+        )
         for index, fragment in enumerate(fragments):
             separator = "\n\n" if index < len(fragments) - 1 else ""
             await conversation.append_assistant(fragment + separator)
@@ -532,10 +536,16 @@ async def test_completed_live_turns_leave_no_duplicate_or_stale_reply(
     async with run_ready_app(app, size=(100, 32)) as pilot:
         await pilot.pause()
         conversation = app.query_one(ConversationView)
-        for index in range(100):
-            await conversation.add_user(f"Question {index}")
-            await conversation.append_assistant(f"Answer {index}")
-            await conversation.finish_assistant()
+        await conversation.load_transcript(
+            tuple(
+                entry
+                for index in range(100)
+                for entry in (
+                    TranscriptEntry(kind="user", text=f"Question {index}"),
+                    TranscriptEntry(kind="assistant", text=f"Answer {index}"),
+                )
+            )
+        )
         await pilot.pause()
 
         history = conversation.query_one(ConversationHistory)

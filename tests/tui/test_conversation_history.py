@@ -161,7 +161,7 @@ async def test_command_output_preserves_literal_content_when_resized(show_harnes
     async with app.run_test(size=(width, 30)) as pilot:
         conversation = app.query_one(ConversationView)
         conversation.show_harness_messages = show_harnesss
-        await conversation.add_user("Real input")
+        await conversation.load_transcript((TranscriptEntry(kind="user", text="Real input"),))
         await conversation.append_assistant("Answer before command")
         await conversation.add_command_output(source)
         await conversation.add_command_output("Done")

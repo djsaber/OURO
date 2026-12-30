@@ -4,7 +4,7 @@ import json
 
 from ouro.bootstrap import build_configuration
 from ouro.cli.main import main
-from ouro.config import CompactionConfigManager
+from ouro.config.runtime import RuntimeSettingsResolver
 
 
 def test_config_compaction_command_persists_and_displays_model_options(
@@ -31,7 +31,7 @@ def test_config_compaction_command_persists_and_displays_model_options(
         ]
     )
     payload = json.loads(capsys.readouterr().out)
-    restored = CompactionConfigManager(tmp_path).snapshot()
+    restored = RuntimeSettingsResolver(tmp_path).snapshot().compaction
 
     assert code == 0
     assert payload["status"] == "ok"
@@ -78,7 +78,7 @@ def test_config_compaction_runtime_endpoint_preserves_request_settings(
         ]
     )
     payload = json.loads(capsys.readouterr().out)
-    model = CompactionConfigManager(tmp_path).snapshot().model
+    model = RuntimeSettingsResolver(tmp_path).snapshot().compaction.model
 
     assert code == 0
     assert model.provider_id is None
@@ -167,6 +167,6 @@ def test_config_compaction_default_model_requires_a_selected_system_endpoint(
     code = main(["config", "compaction", "--home", str(tmp_path), "--default-model"])
     assert code == 0
     assert "system default endpoint" in capsys.readouterr().out
-    model = CompactionConfigManager(tmp_path).snapshot().model
+    model = RuntimeSettingsResolver(tmp_path).snapshot().compaction.model
     assert model.use_default_model is True
     assert model.has_dedicated_endpoint is False

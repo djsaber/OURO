@@ -1,11 +1,15 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from ouro.cli.arguments import add_command_options
+from ouro.cli.arguments import (
+    add_command_options,
+    output_options,
+)
 from ouro.cli.io import print_json
 from ouro.kernel.errors import MissingRecordError, OuroError
 from ouro.local import is_managed_data_path, resolve_home
@@ -128,3 +132,18 @@ async def manage_resource(
     else:
         print(line)
     return 0
+
+
+def run_resource_command(args: argparse.Namespace) -> int:
+
+    return asyncio.run(
+        manage_resource(
+            args.resource_command,
+            args.session_id,
+            resource_id=getattr(args, "resource_id", None),
+            path=getattr(args, "path", None) or getattr(args, "output", None),
+            force=getattr(args, "force", False),
+            media_type=getattr(args, "media_type", None),
+            **output_options(args),
+        )
+    )

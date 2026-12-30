@@ -16,10 +16,10 @@ from .test_engine_extensions import measured, session
 @pytest.mark.parametrize("replacement", [None, "Review reports."])
 async def test_switching_afk_preserves_the_system_prompt(tmp_path, replacement):
     provider = Script(reply("Ready."), reply("Working."), reply("Ready again."))
-    config = build_configuration(tmp_path).execution
-    config.save_prompt("addition", PromptDraft(text="Use the test data.", enabled=True))
+    config = build_configuration(tmp_path).prompts
+    config.save_entry("addition", PromptDraft(text="Use the test data.", enabled=True))
     if replacement:
-        config.save_prompt("replacement", PromptDraft(text=replacement, enabled=True))
+        config.save_entry("replacement", PromptDraft(text=replacement, enabled=True))
     async with build_engine(tmp_path, providers={"default": lambda _: provider}) as engine:
         sid = await session(engine, "Start.", approval_mode="full_auto")
         assert (await engine.serve_one()).status == "completed"

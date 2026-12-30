@@ -4,7 +4,7 @@ import pytest
 from textual.widgets import Input, OptionList
 
 from ouro.bootstrap import build_configuration
-from ouro.config.tool_execution import ToolExecutionConfigManager
+from ouro.config.runtime import RuntimeSettingsResolver
 from ouro.tui.app import OuroTuiApp
 from ouro.tui.runtime.preferences import TuiPreferencesStore
 from ouro.tui.terminal.theme import TUI_THEMES
@@ -23,9 +23,9 @@ from tests.tui.helpers import wait_for_screen as _wait_for_screen
 async def test_live_tool_switches_survive_escape_without_saving_limits(window_client, tmp_path):
     pytest.importorskip("pydantic_monty")
     script = Script(reply(), reply())
-    settings = ToolExecutionConfigManager(tmp_path)
+    settings = RuntimeSettingsResolver(tmp_path)
     routes = {"ouro.host/tools/Read": True}
-    settings.update(ptc_enabled=True, ptc_tools=routes)
+    settings.update_tool_execution(ptc_enabled=True, ptc_tools=routes)
     app = OuroTuiApp(client=await window_client(tmp_path, script, configured=True))
     async with run_ready_app(app) as pilot:
         await app.client.submit("Before")
@@ -36,7 +36,7 @@ async def test_live_tool_switches_survive_escape_without_saving_limits(window_cl
         parent = current_menu(app)
         await choose_menu(pilot, "Run together")
         await wait_for_menu_action(pilot, parent)
-        assert settings.snapshot().mode == "parallel"
+        assert settings.snapshot().tool_execution.mode == "parallel"
         assert "Unsaved" not in screen_text(app)
         await choose_menu(pilot, "Max at once")
         await pilot.press("ctrl+u", "9", "enter")
@@ -46,8 +46,8 @@ async def test_live_tool_switches_survive_escape_without_saving_limits(window_cl
         assert menu.query_one(OptionList).get_option("ptc:ouro.host/tools/Read") is not None
         await choose_menu(pilot, "ptc", identity="ptc-enabled")
         await wait_for_menu_action(pilot, menu)
-        assert not settings.snapshot().ptc.enabled
-        assert settings.snapshot().ptc.tools == routes
+        assert not settings.snapshot().tool_execution.ptc.enabled
+        assert settings.snapshot().tool_execution.ptc.tools == routes
         assert menu.query_one(OptionList).option_count == 1
         await pilot.press("escape")
         await _wait_for_screen(app, ChoiceScreen, title="TOOL")
@@ -57,7 +57,7 @@ async def test_live_tool_switches_survive_escape_without_saving_limits(window_cl
         await pilot.press("escape")
         await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
         await pilot.press("escape")
-        assert settings.snapshot().max_concurrency == 4
+        assert settings.snapshot().tool_execution.max_concurrency == 4
         await app.client.submit("After")
         names = {tool.name for tool in script.requests[-1].tools}
         assert "RunCode" not in names and "Read" in names
@@ -79,7 +79,7 @@ async def test_failed_ptc_enable_keeps_saved_switch_and_draft(window_client, tmp
         assert current_menu(app) is menu
         assert "PTC ROUTING" not in screen_text(app)
         assert "Unsaved" not in screen_text(app)
-        assert not ToolExecutionConfigManager(tmp_path).snapshot().ptc.enabled
+        assert not RuntimeSettingsResolver(tmp_path).snapshot().tool_execution.ptc.enabled
         assert list(menu.query("Toast"))
 
 
@@ -96,14 +96,14 @@ async def test_compaction_switch_is_independent_of_unsaved_thresholds(window_cli
         await pilot.press("ctrl+u", "0", ".", "6", "enter")
         await choose_menu(pilot, "Auto-compact")
         await wait_for_menu_action(pilot, menu)
-        assert settings.compaction_config().policy["auto_enabled"] is False
-        assert settings.compaction_config().policy["trigger_ratio"] == 0.8
+        assert settings.snapshot().compaction.policy.auto_enabled is False
+        assert settings.snapshot().compaction.policy.trigger_ratio == 0.8
         # A second window can change the live switch while this form stays open.
         settings.set_auto_compaction(True)
         await choose_menu(pilot, "Save", title="ACTIONS")
         await wait_for_menu_action(pilot, parent)
-        assert settings.compaction_config().policy["trigger_ratio"] == 0.6
-        assert settings.compaction_config().policy["auto_enabled"] is True
+        assert settings.snapshot().compaction.policy.trigger_ratio == 0.6
+        assert settings.snapshot().compaction.policy.auto_enabled is True
 
 
 @pytest.mark.asyncio

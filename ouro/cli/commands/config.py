@@ -3,9 +3,17 @@ from __future__ import annotations
 import argparse
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, Unpack
+from typing import Literal, Unpack
 
-from ouro.cli.arguments import add_home_option, canonical_choice, parse_output_limit
+from pydantic import BaseModel, TypeAdapter
+
+from ouro.cli.arguments import (
+    add_home_option,
+    canonical_choice,
+    output_options,
+    parse_output_limit,
+    reasoning_request,
+)
 from ouro.cli.io import print_json
 from ouro.config import QueuedInputConsumptionMode
 from ouro.config.compaction import CompactionRequestChanges
@@ -14,16 +22,8 @@ from ouro.kernel.delegation import ExecutionMode
 from ouro.kernel.errors import ConfigError
 from ouro.kernel.permissions import ToolPolicyOverride
 from ouro.kernel.reasoning import REASONING_EFFORTS
+from ouro.kernel.run import RunBudget
 from ouro.kernel.tool import ToolExecutionMode
-
-if TYPE_CHECKING:
-    from ouro.config.views import (
-        CompactionConfigView,
-        QueuedInputConfigView,
-        RunBudgetConfigView,
-        SkillPolicyView,
-        ToolExecutionConfigView,
-    )
 
 
 def add_config_parser(subparsers: argparse._SubParsersAction) -> None:
@@ -316,13 +316,14 @@ def show_permissions_config(
             timeout_seconds=reviewer_timeout,
         )
     else:
-        config = facade.execution.permission_config()
+        config = facade.execution.snapshot().permissions
 
     if json_mode:
         print_json(
             {
                 "status": "ok",
-                **config.model_dump(exclude={"change"}),
+                "config_path": str(facade.execution.file.path),
+                **config.model_dump(),
             }
         )
         return 0
@@ -373,7 +374,7 @@ def show_skill_discovery_config(
     )
 
     if json_mode:
-        return _print_config_section("skills", config)
+        return _print_config_section("skills", config, config.config_path)
 
     for group, switches in (("Domains", config.domains), ("Granularity", config.granularities)):
         print(f"{group}: " + ", ".join(f"{k}={'on' if v else 'off'}" for k, v in switches.items()))
@@ -421,10 +422,12 @@ def show_compaction_config(
             **request,
         )
     else:
-        config = facade.execution.compaction_config()
+        config = facade.execution.snapshot().compaction
 
     if json_mode:
-        return _print_config_section("compaction", config, exclude_none=True)
+        return _print_config_section(
+            "compaction", config, str(facade.execution.file.path), exclude_none=True
+        )
 
     model = config.model
     route = (
@@ -444,7 +447,7 @@ def show_compaction_config(
                 f"Max output tokens: {model.max_output_tokens or 'auto'}",
                 f"Thinking mode: {thinking_mode}",
                 f"Thinking effort: {thinking_effort or 'Endpoint default'}",
-                f"Config: {config.config_path}",
+                f"Config: {facade.execution.file.path}",
             ]
         )
     )
@@ -484,11 +487,11 @@ def show_tool_execution_config(
         or any(
             value is not None for value in (mode, max_concurrency, max_output_chars, ptc_enabled)
         )
-        else facade.execution.tool_execution_config()
+        else facade.execution.snapshot().tool_execution
     )
 
     if json_mode:
-        return _print_config_section("tool_execution", config)
+        return _print_config_section("tool_execution", config, str(facade.execution.file.path))
     print(
         "\n".join(
             [
@@ -500,7 +503,7 @@ def show_tool_execution_config(
                     f"  {key} = {'ptc' if enabled else 'native'}"
                     for key, enabled in sorted(config.ptc.tools.items())
                 ),
-                f"Config: {config.config_path}",
+                f"Config: {facade.execution.file.path}",
             ]
         )
     )
@@ -519,16 +522,16 @@ def show_queued_input_config(
     config = (
         facade.execution.update_queued_inputs(consumption_mode=consumption_mode)
         if consumption_mode is not None
-        else facade.execution.queued_input_config()
+        else facade.execution.snapshot().queued_inputs
     )
 
     if json_mode:
-        return _print_config_section("queued_inputs", config)
+        return _print_config_section("queued_inputs", config, str(facade.execution.file.path))
     print(
         "\n".join(
             [
                 f"Queued input consumption mode: {config.consumption_mode}",
-                f"Config: {config.config_path}",
+                f"Config: {facade.execution.file.path}",
             ]
         )
     )
@@ -566,11 +569,13 @@ def show_run_budget_config(
             clear=clear,
         )
         if has_update
-        else facade.execution.run_budget_config()
+        else facade.execution.snapshot().run_budget
     )
 
     if json_mode:
-        return _print_config_section("run_budget", policy, exclude_none=True)
+        return _print_config_section(
+            "run_budget", policy, str(facade.execution.file.path), exclude_none=True
+        )
     print(
         "\n".join(
             [
@@ -579,7 +584,7 @@ def show_run_budget_config(
                 f"- max input tokens: {policy.max_input_tokens or 'unlimited'}",
                 f"- max output tokens: {policy.max_output_tokens or 'unlimited'}",
                 f"- max elapsed seconds: {policy.max_elapsed_seconds or 'unlimited'}",
-                f"Config: {policy.config_path}",
+                f"Config: {facade.execution.file.path}",
             ]
         )
     )
@@ -610,7 +615,7 @@ def show_agent_runtime_config(
         )
     )
     config = (
-        facade.execution.update_agent_runtime(
+        facade.agents.update_runtime_policy(
             allowed_agent_id_patterns=(
                 tuple(allowed_agent_id_patterns) if allowed_agent_id_patterns is not None else None
             ),
@@ -622,21 +627,25 @@ def show_agent_runtime_config(
             ),
             allow_write=allow_write,
             allow_mcp=allow_mcp,
-        )
+        ).runtime
         if has_update
-        else facade.execution.agent_runtime_config()
+        else facade.agents.snapshot().runtime
     )
 
     if json_mode:
-        public = config.model_dump(exclude={"config_path", "change"}, exclude_none=True)
+        from ouro.config.presentation import configuration_change
+
+        change = (
+            configuration_change("agents", "runtime_updated", "next_request")
+            if has_update
+            else None
+        )
         print_json(
             {
                 "status": "ok",
-                "config_path": config.config_path,
-                "agents": public,
-                "change": (
-                    config.change.model_dump(mode="json") if config.change is not None else None
-                ),
+                "config_path": str(facade.agents.file.path),
+                "agents": config.model_dump(mode="json"),
+                "change": change.model_dump(mode="json") if change else None,
             }
         )
         return 0
@@ -649,7 +658,7 @@ def show_agent_runtime_config(
                 f"Allow write: {config.spawn_policy.allow_write}",
                 f"Allow MCP: {config.spawn_policy.allow_mcp}",
                 "Root budget: inherited from config run-budget and frozen parent Run.",
-                f"Config: {config.config_path}",
+                f"Config: {facade.agents.file.path}",
             ]
         )
     )
@@ -657,15 +666,92 @@ def show_agent_runtime_config(
 
 
 def _print_config_section(
-    section: str,
-    config: SkillPolicyView
-    | CompactionConfigView
-    | ToolExecutionConfigView
-    | QueuedInputConfigView
-    | RunBudgetConfigView,
-    *,
-    exclude_none: bool = False,
+    section: str, config: BaseModel | RunBudget, path: str, *, exclude_none: bool = False
 ) -> int:
-    values = config.model_dump(exclude={"change", "config_path"}, exclude_none=exclude_none)
-    print_json({"status": "ok", "config_path": config.config_path, section: values})
+    values = TypeAdapter(type(config)).dump_python(
+        config, mode="json", exclude={"change", "config_path"}, exclude_none=exclude_none
+    )
+    print_json({"status": "ok", "config_path": path, section: values})
     return 0
+
+
+def run_config_command(args: argparse.Namespace) -> int:
+    if args.config_command == "prompt":
+        from ouro.cli.commands.prompts import run_prompt_command
+
+        return run_prompt_command(args)
+
+    common = output_options(args)
+    if args.config_command == "permissions":
+        return show_permissions_config(
+            tool_name=args.tool,
+            plugin_id=args.plugin,
+            policy=args.policy,
+            reviewer_id=args.reviewer,
+            reviewer_timeout=args.reviewer_timeout,
+            **common,
+        )
+
+    if args.config_command == "skills":
+        return show_skill_discovery_config(
+            workspace=args.workspace,
+            enable_domains=args.enable_domain,
+            disable_domains=args.disable_domain,
+            enable_granularities=args.enable_granularity,
+            disable_granularities=args.disable_granularity,
+            **common,
+        )
+
+    if args.config_command == "compaction":
+        request = {}
+        if args.temperature is not None:
+            request["temperature"] = args.temperature
+        reasoning = reasoning_request(args)
+        if reasoning is not None:
+            request["reasoning"] = reasoning
+        if hasattr(args, "max_output_tokens"):
+            request["max_output_tokens"] = args.max_output_tokens
+        return show_compaction_config(
+            provider_id=args.provider_id,
+            endpoint_id=args.endpoint_id,
+            runtime_endpoint=args.runtime_endpoint,
+            default_model=args.default_model,
+            clear=args.clear,
+            **common,
+            **request,
+        )
+
+    if args.config_command == "tool-execution":
+        return show_tool_execution_config(
+            mode=args.mode,
+            max_concurrency=args.max_concurrency,
+            max_output_chars=args.max_output_chars,
+            ptc_enabled={"on": True, "off": False}.get(args.ptc),
+            ptc_tools=dict(args.ptc_tool),
+            **common,
+        )
+
+    if args.config_command == "queued-inputs":
+        return show_queued_input_config(consumption_mode=args.consumption_mode, **common)
+
+    if args.config_command == "run-budget":
+        return show_run_budget_config(
+            max_model_rounds=args.max_model_rounds,
+            max_input_tokens=args.max_input_tokens,
+            max_output_tokens=args.max_output_tokens,
+            max_elapsed_seconds=args.max_elapsed_seconds,
+            clear=args.clear,
+            **common,
+        )
+
+    if args.config_command == "agents":
+        return show_agent_runtime_config(
+            allowed_agent_id_patterns=args.allowed_agent_id_patterns,
+            allowed_model_patterns=args.allowed_model_patterns,
+            allowed_execution_modes=args.allowed_execution_modes,
+            allow_write=args.allow_write,
+            allow_mcp=args.allow_mcp,
+            **common,
+        )
+
+    raise AssertionError(f"unknown config command: {args.config_command}")

@@ -9,7 +9,7 @@ from ouro.app.context.programmatic import ProgramDirectory
 from ouro.app.context.summary import CompactionSettings
 from ouro.config.agents import GENERAL_AGENT_DEFINITION, AgentDefinitionsConfigManager
 from ouro.config.prompts import PromptConfigManager
-from ouro.config.runtime import RuntimeSettings, RuntimeSettingsResolver
+from ouro.config.runtime import RuntimeSettingsResolver
 from ouro.kernel.context import compose_system_prompt
 from ouro.kernel.delegation import AgentDefinition, SpawnPolicy
 from ouro.kernel.run import RunBudget
@@ -42,10 +42,7 @@ class EngineSettings:
         return self.resolver.file.read()
 
     def update(self, values: JsonObject) -> JsonObject:
-        with self.resolver.file.edit() as settings:
-            settings.update(values)
-            RuntimeSettings.model_validate(settings)
-        return settings
+        return self.resolver.update(values)
 
     def tool_context(self, session: SessionSnapshot) -> ToolExecutionContext:
         return ToolExecutionContext(

@@ -9,6 +9,8 @@ from ouro.config.provider_models import (
     default_api_path,
     resolve_provider_connection,
     validate_credential_binding,
+    validate_endpoint,
+    validate_provider_protocol,
 )
 from ouro.kernel.errors import ConfigError
 
@@ -90,14 +92,36 @@ def merge_runtime_options(
         extra=_merge_extra(base.extra, override.extra),
     )
     merged = ProviderRuntimeOptions.model_validate(values)
-    validate_runtime_auth(merged)
+    validate_runtime_options(
+        merged,
+        check_endpoint=not base.model
+        or bool(
+            override.model_fields_set
+            & {
+                "protocol",
+                "extra",
+                "supports_structured_output",
+                "supports_image_input",
+                "supports_audio_input",
+                "supports_video_input",
+                "reasoning",
+                "system_prompt_message_role",
+                "reasoning_text_field",
+            }
+        ),
+    )
     return merged
 
 
-def validate_runtime_auth(options: ProviderRuntimeOptions) -> None:
+def validate_runtime_options(
+    options: ProviderRuntimeOptions, *, check_endpoint: bool = True
+) -> None:
     """Validate final authentication options, including direct factory callers."""
     driver = options.auth_driver if options.auth_driver is not None else "static"
     try:
+        if check_endpoint:
+            protocol = validate_provider_protocol(options.protocol or "faux")
+            validate_endpoint(protocol, options, options.extra or {})
         validate_credential_binding(driver, options.credential_ref or CredentialRef())
     except ValueError as exc:
         raise ConfigError(str(exc)) from None

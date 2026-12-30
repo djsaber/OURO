@@ -9,7 +9,10 @@ from pathlib import Path
 from typing import Any, Literal, TypedDict, Unpack
 
 from ouro.adapters.sqlite import SQLiteStore
-from ouro.cli.arguments import add_command_options
+from ouro.cli.arguments import (
+    add_command_options,
+    output_options,
+)
 from ouro.cli.io import print_json, report_error
 from ouro.kernel.errors import OuroError
 from ouro.kernel.usage import (
@@ -519,3 +522,62 @@ def _print_totals(totals: UsageSummary, *, prefix: str = "") -> None:
         )
     else:
         print(f"{prefix}Estimated cost (USD): -")
+
+
+def run_usage_command(args: argparse.Namespace) -> int:
+
+    command = args.usage_command
+    common = output_options(args)
+    if command == "summary":
+        return summarize_usage(
+            **common,
+            **_usage_filters(args),
+            group_by=tuple(args.group_by or ()),
+        )
+    if command == "list":
+        return list_usage(
+            **common,
+            **_usage_filters(args),
+            limit=args.limit,
+            before=args.before,
+        )
+    if command == "show":
+        return show_usage_entry(args.entry_id, **common)
+    if command == "modify":
+        return modify_usage_entry(
+            args.entry_id,
+            **common,
+            input_tokens=args.input_tokens,
+            output_tokens=args.output_tokens,
+            cache_read_tokens=args.cache_read_tokens,
+            cache_write_tokens=args.cache_write_tokens,
+            estimated_cost=args.estimated_cost,
+            clear_estimated_cost=args.clear_estimated_cost,
+            note=args.note,
+        )
+    if command == "reset":
+        return reset_usage(
+            **common,
+            **_usage_filters(args),
+            force=args.force,
+            note=args.note,
+        )
+    if command == "audit":
+        return audit_usage(**common, limit=args.limit, before=args.before)
+    raise AssertionError(f"unknown usage command: {command}")
+
+
+def _usage_filters(args: argparse.Namespace) -> UsageFilterArgs:
+    return {
+        "since": args.since,
+        "until": args.until,
+        "provider_ids": args.provider_ids,
+        "endpoint_ids": args.endpoint_ids,
+        "model_ids": args.model_ids,
+        "session_ids": args.session_ids,
+        "run_ids": args.run_ids,
+        "plugin_ids": args.plugin_ids,
+        "purposes": args.purposes,
+        "workspaces": args.workspaces,
+        "billing_modes": args.billing_modes,
+    }

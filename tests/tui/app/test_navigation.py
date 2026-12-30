@@ -10,6 +10,7 @@ from ouro.tui.ui.menu import ChoiceScreen
 from ouro.tui.workspace.composer.input import Composer
 from ouro.tui.workspace.composer.popup import CommandPopup
 from ouro.tui.workspace.conversation.history import ConversationHistory
+from ouro.tui.workspace.conversation.history_models import TranscriptEntry
 from ouro.tui.workspace.conversation.transcript import project_transcript_entries
 from ouro.tui.workspace.conversation.view import ConversationView
 from tests.tui.helpers import (
@@ -68,7 +69,7 @@ async def test_short_conversation_starts_at_top_while_following_latest_message(
     async with run_ready_app(app, size=(100, 32)) as pilot:
         await pilot.pause()
         conversation = app.query_one(ConversationView)
-        await conversation.add_user("First question")
+        await conversation.load_transcript((TranscriptEntry(kind="user", text="First question"),))
         await conversation.append_assistant("First answer")
         await pilot.pause()
 

@@ -1,7 +1,7 @@
 import json
 
 from ouro.cli.main import main
-from ouro.config.tool_execution import ToolExecutionConfigManager
+from ouro.config.runtime import RuntimeSettingsResolver
 
 
 def test_config_tool_execution_persists_parallel_policy(tmp_path, capsys) -> None:
@@ -26,7 +26,7 @@ def test_config_tool_execution_persists_parallel_policy(tmp_path, capsys) -> Non
         "max_concurrency": 3,
         "max_output_chars": 100_000,
     }
-    snapshot = ToolExecutionConfigManager(tmp_path).snapshot()
+    snapshot = RuntimeSettingsResolver(tmp_path).snapshot().tool_execution
     assert snapshot.mode == "parallel"
 
 
@@ -88,7 +88,7 @@ def test_ptc_cli_offline_identity_and_removal(tmp_path, capsys):
         "tools": {"plan:ExitPlanMode": True, "ouro.host/tools/Read": False},
     }
     assert main([*args, "--ptc-tool", "plan:ExitPlanMode=inherit", "--mode", "parallel"]) == 0
-    assert build_configuration(tmp_path).execution.tool_execution_config().ptc.tools == {
+    assert build_configuration(tmp_path).execution.snapshot().tool_execution.ptc.tools == {
         "ouro.host/tools/Read": False
     }
 
@@ -101,7 +101,7 @@ def test_ptc_cli_fails_atomically_without_a_qualified_worker(tmp_path, capsys, m
     assert main([*args, "--ptc", "on"]) != 0
     error = json.loads(capsys.readouterr().out)
     assert error["status"] == "failed" and "Monty" in str(error)
-    assert not ToolExecutionConfigManager(tmp_path).snapshot().ptc.enabled
+    assert not RuntimeSettingsResolver(tmp_path).snapshot().tool_execution.ptc.enabled
     assert main([*args, "--ptc", "off"]) == 0
 
 
@@ -143,7 +143,7 @@ async def test_runtime_validation_is_lazy_and_strict_when_enabling(tmp_path, mon
     monkeypatch.setattr(monty, "import_module", missing)
     async with build_engine(tmp_path):
         pass
-    config = ToolExecutionConfigManager(tmp_path)
+    config = RuntimeSettingsResolver(tmp_path)
     with config.file.edit() as document:
         document["tool_execution"] = {"ptc": {"enabled": True}}
     script = Script()

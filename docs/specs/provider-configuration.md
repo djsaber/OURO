@@ -22,7 +22,7 @@ Inspect each endpoint's declared image, audio, video, and reasoning controls. Th
 
 ## Local template catalog
 
-Shipped provider definitions live in `ouro/config/provider_templates/` and remain the authoritative default catalog. Each home may optionally keep sparse user overrides or custom templates in `config/provider-templates.json`. Reading the catalog never creates or mutates that file. Template edits affect future creation. They do not verify remote access. An existing provider retains its settings until edited or reset.
+Shipped provider definitions live in the ordered `ouro/config/provider_templates/catalog.json` file and remain the authoritative default catalog. Each home may optionally keep sparse user overrides or custom templates in `config/provider-templates.json`. Reading the catalog never creates or mutates that file. Template edits affect future creation. They do not verify remote access. An existing provider retains its settings until edited or reset.
 
 ### File format
 

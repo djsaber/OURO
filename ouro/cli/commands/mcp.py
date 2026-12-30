@@ -8,11 +8,16 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
-from ouro.cli.arguments import add_command_options, add_home_option
+from ouro.cli.arguments import (
+    add_command_options,
+    add_home_option,
+    output_options,
+)
 from ouro.cli.io import print_json, report_error
 from ouro.kernel.errors import OuroError
 from ouro.kernel.redaction import redact_text
 from ouro.local import resolve_home
+from ouro.mcp import MCPServerConfigUpdate
 
 if TYPE_CHECKING:
     from ouro.mcp import MCPServerConfig, MCPServerConfigUpdate
@@ -376,3 +381,75 @@ async def check_mcp_connection(
     else:
         print(f"MCP check failed: {server_name} - {result['error']}", file=sys.stderr)
     return 0 if result["status"] == "ok" else 3
+
+
+def run_mcp_command(args: argparse.Namespace) -> int:
+
+    common = output_options(args)
+    if args.mcp_command == "list":
+        return list_mcp_configs(**common)
+    if args.mcp_command == "show":
+        return show_mcp_config(args.server_name, **common)
+    if args.mcp_command == "set":
+        return set_mcp_config(args.server_name, _mcp_config_update(args), **common)
+    if args.mcp_command == "remove":
+        return remove_mcp_config(args.server_name, **common)
+    if args.mcp_command == "check":
+        return asyncio.run(check_mcp_connection(args.server_name, **common))
+    raise AssertionError(f"unknown MCP command: {args.mcp_command}")
+
+
+def _mcp_config_update(args: argparse.Namespace) -> MCPServerConfigUpdate:
+    from ouro.mcp import MCPServerConfigUpdate
+
+    values: dict[str, object] = {}
+    for argument, field in (
+        ("name", "name"),
+        ("transport", "transport"),
+        ("mcp_executable", "command"),
+        ("url", "url"),
+        ("enabled", "enabled"),
+        ("auto_start", "auto_start"),
+        ("auto_reconnect", "auto_reconnect"),
+        ("max_reconnect_attempts", "max_reconnect_attempts"),
+        ("reconnect_backoff", "reconnect_backoff_seconds"),
+        ("timeout", "timeout_seconds"),
+        ("health_check_interval", "health_check_interval_seconds"),
+        ("trust_annotations", "trust_annotations"),
+    ):
+        value = getattr(args, argument)
+        if value is not None:
+            values[field] = value
+
+    if args.policy == "clear":
+        values["policy"] = None
+    elif args.policy is not None:
+        values["policy"] = args.policy
+
+    if args.clear_cwd:
+        values["cwd"] = None
+    elif args.cwd is not None:
+        values["cwd"] = args.cwd
+
+    if args.clear_tool_policies:
+        values["tool_policy_overrides"] = {}
+    elif args.tool_policies is not None:
+        values["tool_policy_changes"] = {
+            tool_name: None if policy == "clear" else policy
+            for tool_name, policy in args.tool_policies
+        }
+
+    for argument, field, empty in (
+        ("args", "args", []),
+        ("inherit_env", "inherit_env", []),
+        ("env", "env", {}),
+        ("headers", "headers", {}),
+        ("credentials", "credential_refs", {}),
+        ("tool_effects", "tool_effect_overrides", {}),
+    ):
+        supplied = getattr(args, argument)
+        if getattr(args, f"clear_{argument}"):
+            values[field] = empty
+        elif supplied is not None:
+            values[field] = dict(supplied) if isinstance(empty, dict) else supplied
+    return MCPServerConfigUpdate.model_validate(values)

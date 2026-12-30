@@ -48,6 +48,6 @@ def test_queued_input_config_command_persists_consumption_mode(tmp_path, capsys)
     payload = json.loads(capsys.readouterr().out)
     assert payload["queued_inputs"]["consumption_mode"] == "all_at_once"
     assert (
-        build_configuration(tmp_path).execution.queued_input_config().consumption_mode
+        build_configuration(tmp_path).execution.snapshot().queued_inputs.consumption_mode
         == "all_at_once"
     )

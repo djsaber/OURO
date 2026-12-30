@@ -84,6 +84,12 @@ class MCPConfigStore:
     def get(self, server_id: str) -> MCPServerConfig | None:
         return self.parse_raw(self._file.read()).get(server_id)
 
+    def require(self, server_id: str) -> MCPServerConfig:
+        config = self.get(server_id)
+        if config is None:
+            raise ConfigError("MCP server not found")
+        return config
+
     def find_by_name(self, name: str) -> MCPServerConfig | None:
         return self._find_by_name(self.parse_raw(self._file.read()), name)
 

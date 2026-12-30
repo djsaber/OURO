@@ -5,21 +5,21 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Literal
 
-from ouro.config import EndpointReasoningConfig, ProviderProtocol, ProviderType
 from ouro.config.models import AvailableModel, ModelReasoningState
+from ouro.config.permissions import PermissionConfig
 from ouro.config.plugin_settings import InstalledPlugin
-from ouro.config.views import MCPServerConfigView, MCPTransportInput, PermissionConfigView
+from ouro.config.views import MCPServerConfigView
 from ouro.kernel.context import ContextBudget
 from ouro.kernel.delegation import ExecutionMode
 from ouro.kernel.message import MessageRecord
-from ouro.kernel.permissions import ToolPolicyEntry, ToolPolicyOverride
+from ouro.kernel.permissions import ToolPolicyEntry
 from ouro.kernel.reasoning import ReasoningRequest
 from ouro.kernel.run import RunBudget, RunRecord
 from ouro.kernel.schedule import TaskSchedule
 from ouro.kernel.session import ApprovalMode as SessionApprovalMode
 from ouro.kernel.session import SessionInputMode, SessionLineage, SessionStatus
 from ouro.kernel.task import AgentTaskTarget
-from ouro.kernel.tool import CallStatus, ExternalToolEffect, ToolExecutionMode
+from ouro.kernel.tool import CallStatus
 from ouro.kernel.usage import UsageSummary
 from ouro.kernel.values import now
 from ouro.serialization.input import InputContent
@@ -401,113 +401,12 @@ class TuiSystemStatus:
 
 
 @dataclass(frozen=True, slots=True)
-class TuiProviderConfiguration:
-    """Supplier-level configuration intent collected by the TUI."""
-
-    display_name: str
-    provider_type: ProviderType
-    base_url: str | None
-    api_path: str | None
-    api_key: str | None
-    api_key_env: str | None
-    timeout: float
-    headers: dict[str, object] | None = field(default=None, repr=False)
-    provider_options: dict[str, object] | None = None
-    enabled: bool = True
-    make_default: bool = False
-    auth_driver: str | None = None
-    protocol: ProviderProtocol | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class TuiEndpointConfiguration:
-    """One provider-owned callable endpoint collected by the TUI."""
-
-    display_name: str | None
-    model_id: str
-    context_window: int
-    max_output_tokens: int | None
-    supports_tools: bool = True
-    supports_image_input: bool = False
-    supports_audio_input: bool = False
-    supports_video_input: bool = False
-    supports_inline_system_messages: bool = False
-    supports_streaming: bool = True
-    supports_structured_output: bool = True
-    reasoning_text_field: Literal["reasoning_content", "reasoning"] | None = None
-    reasoning: EndpointReasoningConfig | None = None
-    request_options: dict[str, object] | None = None
-
-
-@dataclass(frozen=True, slots=True)
 class ToolApprovalCatalog:
-    permissions: PermissionConfigView
+    permissions: PermissionConfig
     reviewers: tuple[str, ...]
     plugins: tuple[InstalledPlugin, ...]
     mcp_servers: tuple[MCPServerConfigView, ...]
     tools: tuple[ToolPolicyEntry, ...]
-
-
-@dataclass(frozen=True, slots=True)
-class TuiToolExecutionConfiguration:
-    mode: ToolExecutionMode | None = None
-    max_concurrency: int | None = None
-    max_output_chars: int | None = None
-    ptc_enabled: bool | None = None
-    ptc_tools: dict[str, bool | None] = field(default_factory=dict)
-
-
-@dataclass(frozen=True, slots=True)
-class TuiAgentRuntimeConfiguration:
-    allowed_model_patterns: tuple[str, ...] | None = None
-    allowed_execution_modes: dict[ExecutionMode, bool] | None = None
-    allow_write: bool | None = None
-    allow_mcp: bool | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class TuiMCPServerConfiguration:
-    server_id: str | None
-    name: str
-    transport: MCPTransportInput
-    target: str | None
-    args: list[str] | None
-    env: dict[str, str] | None
-    inherit_env: list[str] | None
-    cwd: str | None
-    headers: dict[str, str] | None
-    credential_refs: dict[str, str] | None
-    enabled: bool
-    auto_start: bool
-    auto_reconnect: bool
-    max_reconnect_attempts: int
-    reconnect_backoff_seconds: float
-    timeout_seconds: float
-    health_check_interval_seconds: float
-    policy: ToolPolicyOverride | None = None
-    tool_policy_overrides: dict[str, ToolPolicyOverride] | None = None
-    trust_annotations: bool = False
-    tool_effect_overrides: dict[str, ExternalToolEffect] | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class TuiPluginInstallConfiguration:
-    source: str
-    ref: str | None = None
-    subdirectory: str | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class TuiCompactionConfiguration:
-    strategy_id: str
-    fallback_strategy_id: str | None
-    trigger_ratio: float
-    target_ratio: float
-    model_key: str | None
-    temperature: float | None
-    max_output_tokens: int | None
-    reasoning: ReasoningRequest | None
-    auto_enabled: bool | None = None
 
 
 @dataclass(frozen=True, slots=True)

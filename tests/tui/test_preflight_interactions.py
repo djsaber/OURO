@@ -4,7 +4,7 @@ import asyncio
 
 import pytest
 
-from ouro.config.permissions import PermissionConfigManager
+from ouro.config.runtime import RuntimeSettingsResolver
 from ouro.kernel.ports.provider import StreamChunk
 from ouro.tui.runtime.client import HostClient
 from tests.app.support import Script, reply
@@ -27,9 +27,9 @@ async def test_preflight_interaction_appears_with_its_durable_checkpoint(
         ],
         reply("Finished."),
     )
-    settings = PermissionConfigManager(tmp_path)
-    settings.set_tool_policy("ouro.host/tools/Write", "ask")
-    settings.set_tool_policy("ouro.host/tools/Read", "allow")
+    settings = RuntimeSettingsResolver(tmp_path)
+    settings.update_permissions(tool_policy=("ouro.host/tools/Write", "ask"))
+    settings.update_permissions(tool_policy=("ouro.host/tools/Read", "allow"))
     entered, release = asyncio.Event(), asyncio.Event()
     async with windows(tmp_path, model) as (engine, _, client, other):
         runtime = engine.runs.pipeline.tools.runtime

@@ -5,7 +5,7 @@ import json
 import pytest
 
 from ouro.cli.main import main
-from ouro.config.permissions import PermissionConfigManager
+from ouro.config.runtime import RuntimeSettingsResolver
 from ouro.kernel.errors import ConfigError
 
 
@@ -40,8 +40,8 @@ def test_config_permissions_set_tool(tmp_path, capsys) -> None:
     assert payload["status"] == "ok"
     assert payload["tools"] == {"ouro.host/tools/Write": "ask"}
 
-    manager = PermissionConfigManager(tmp_path)
-    snapshot = manager.snapshot()
+    manager = RuntimeSettingsResolver(tmp_path)
+    snapshot = manager.snapshot().permissions
     assert snapshot.tools == {"ouro.host/tools/Write": "ask"}
 
 
@@ -130,7 +130,7 @@ def test_config_permissions_human_readable(tmp_path, capsys) -> None:
 
 
 def test_config_permissions_human_readable_includes_plugin_defaults(tmp_path, capsys) -> None:
-    PermissionConfigManager(tmp_path).set_plugin_policy("dev.ouro.deploy", "deny")
+    RuntimeSettingsResolver(tmp_path).update_permissions(plugin_policy=("dev.ouro.deploy", "deny"))
 
     code = main(["config", "permissions", "--home", str(tmp_path)])
     captured = capsys.readouterr()
@@ -183,15 +183,13 @@ def test_permission_config_rejects_invalid_persisted_shape(tmp_path, permissions
         encoding="utf-8",
     )
 
-    with pytest.raises(
-        ConfigError, match="permissions config|invalid permissions config|canonical"
-    ):
-        PermissionConfigManager(tmp_path).snapshot()
+    with pytest.raises(ConfigError, match="permissions"):
+        RuntimeSettingsResolver(tmp_path).snapshot()
 
 
 def test_config_permissions_combined_update_is_atomic_on_error(tmp_path, capsys) -> None:
-    manager = PermissionConfigManager(tmp_path)
-    before = manager.snapshot()
+    manager = RuntimeSettingsResolver(tmp_path)
+    before = manager.snapshot().permissions
 
     code = main(
         [
@@ -211,7 +209,7 @@ def test_config_permissions_combined_update_is_atomic_on_error(tmp_path, capsys)
     assert code == 2
     assert json.loads(capsys.readouterr().out)["error_type"] == "ConfigError"
 
-    after = manager.snapshot()
+    after = manager.snapshot().permissions
     assert after.tools == before.tools == {}
     assert after.plugins == before.plugins == {}
     assert after.reviewer_id == before.reviewer_id
@@ -219,31 +217,18 @@ def test_config_permissions_combined_update_is_atomic_on_error(tmp_path, capsys)
 
 
 @pytest.mark.parametrize("name", ["ListSessions", "ReadSession"])
-def test_exempt_policy_rejected_but_legacy_entry_can_be_cleared(tmp_path, name):
-    manager = PermissionConfigManager(tmp_path)
+def test_exempt_policy_rejected(tmp_path, name):
+    manager = RuntimeSettingsResolver(tmp_path)
     key = f"ouro.host/tools/{name}"
     with pytest.raises(ConfigError, match="exempt"):
-        manager.set_tool_policy(key, "deny")
-    manager.config_path.parent.mkdir(exist_ok=True)
-    other = "ouro.host/tools/" + ("ListSessions" if name == "ReadSession" else "ReadSession")
-    policies = {"ouro.host/tools/Write": "deny", other: "ask"}
-    manager.config_path.write_text(json.dumps({"permissions": {"tools": policies | {key: "ask"}}}))
-    with pytest.raises(ConfigError, match="exempt"):
-        manager.snapshot()
-    assert (
-        main(
-            ["config", "permissions", "--tool", name, "--policy", "clear", "--home", str(tmp_path)]
-        )
-        == 0
-    )
-    assert manager.load_raw()["permissions"]["tools"] == policies
-    manager.clear_tool_policy(other)
-    assert manager.snapshot().tools == {"ouro.host/tools/Write": "deny"}
+        manager.update_permissions(tool_policy=(key, "deny"))
 
 
 def test_permissions_reject_run_code_carrier_key(tmp_path, capsys) -> None:
     with pytest.raises(ConfigError, match="tool_execution.ptc.enabled"):
-        PermissionConfigManager(tmp_path).set_tool_policy("ouro.host/tools/RunCode", "deny")
+        RuntimeSettingsResolver(tmp_path).update_permissions(
+            tool_policy=("ouro.host/tools/RunCode", "deny")
+        )
 
     code = main(
         [

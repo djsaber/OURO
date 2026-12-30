@@ -3,7 +3,7 @@ from functools import partial
 
 from ouro.config.agent_profiles import AgentDefinitionCatalogView, AgentDefinitionView
 from ouro.config.views import MCPServerConfigView
-from ouro.tui.runtime.decoders import mcp_options
+from ouro.kernel.redaction import redact_text
 from ouro.tui.runtime.models import McpServerStatus
 from ouro.tui.terminal.theme import DEFAULT_TUI_THEME, TuiTheme
 from ouro.tui.ui.editors import ConfirmationScreen
@@ -317,7 +317,8 @@ class MCPWorkflows:
             return None
         with self._ui.reporting("Could not save MCP settings"):
             identity = await self._ui.client.sessions.save_mcp(
-                draft.server_id, **mcp_options(draft)
+                existing.server_id if existing else None,
+                **draft.model_dump(mode="json", exclude_unset=True),
             )
             saved = await self._ui.client.config.mcp_configuration(identity)
             self._sync_mcp_status()
@@ -332,16 +333,16 @@ class MCPWorkflows:
     async def _check_mcp(self, server_id: str) -> None:
         with self._ui.reporting("Could not check the MCP connection"):
             with self._ui.loading("check"):
-                result = await self._ui.client.config.check_mcp_server(server_id)
+                name, result = await self._ui.client.config.check_mcp_server(server_id)
             if result.ok:
                 self._ui.notify(
-                    f"Connected to {result.server.name}. Tools found: {len(result.tool_names)}.",
+                    f"Connected to {name}. Tools found: {len(result.tool_names)}.",
                     markup=False,
                 )
             else:
                 self._ui.notify_error(
-                    f"Could not verify the connection to {result.server.name}: "
-                    f"{result.error or result.status}"
+                    f"Could not verify the connection to {name}: "
+                    f"{redact_text(result.error) if result.error else result.status}"
                 )
 
     async def _run_mcp_action(self, server_id: str, action: str) -> McpServerStatus | None:

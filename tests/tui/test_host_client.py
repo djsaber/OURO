@@ -1,20 +1,20 @@
 import json
-from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from ouro.bootstrap import build_configuration
 from ouro.config import reasoning_effort_preset
+from ouro.config.compaction import CompactionConfig, CompactionModelConfig
+from ouro.config.endpoints import EndpointChanges
+from ouro.config.plugin_settings import PluginInstallOptions
+from ouro.config.views import ProviderDefinitionOptions
+from ouro.kernel.context import CompactionPolicy
 from ouro.kernel.errors import ConfigError
 from ouro.kernel.reasoning import ReasoningRequest
 from ouro.kernel.usage import UsageReport, UsageSummary
 from ouro.tui.runtime.client import HostClient, project_usage_system_status
 from ouro.tui.runtime.models import (
-    TuiCompactionConfiguration,
-    TuiEndpointConfiguration,
-    TuiPluginInstallConfiguration,
-    TuiProviderConfiguration,
     TuiSystemStatus,
 )
 
@@ -284,7 +284,7 @@ async def test_host_configures_provider_endpoint_through_application_facade(
         configuration=configuration,
     )
     await host.start()
-    draft = TuiEndpointConfiguration(
+    draft = EndpointChanges(
         display_name="New",
         model_id="new-model",
         context_window=200_000,
@@ -316,7 +316,7 @@ async def test_host_configures_provider_endpoint_through_application_facade(
         changed = await host.config.update_endpoint(
             provider_id,
             endpoint.endpoint_id,
-            replace(
+            dict(
                 draft,
                 model_id="new-model-v2",
                 supports_structured_output=True,
@@ -363,7 +363,7 @@ async def test_first_tui_endpoint_does_not_choose_default_provider(
         assert (await host.config.provider_catalog()).default_provider_id is None
         first = await host.config.add_endpoint(
             provider_id,
-            TuiEndpointConfiguration(
+            EndpointChanges(
                 display_name="First",
                 model_id="first-model",
                 context_window=128_000,
@@ -376,7 +376,7 @@ async def test_first_tui_endpoint_does_not_choose_default_provider(
 
         await host.config.add_endpoint(
             provider_id,
-            TuiEndpointConfiguration(
+            EndpointChanges(
                 display_name="Second",
                 model_id="second-model",
                 context_window=128_000,
@@ -408,7 +408,7 @@ async def test_host_configures_preset_and_custom_providers(
         openai_template = next(item for item in templates if item.template_id == "openai")
 
         preset = await host.config.add_provider(
-            TuiProviderConfiguration(
+            ProviderDefinitionOptions(
                 display_name="Primary",
                 provider_type="openai",
                 base_url=None,
@@ -435,7 +435,7 @@ async def test_host_configures_preset_and_custom_providers(
         overridden = await host.config.update_endpoint(
             primary_id,
             target.endpoint_id,
-            TuiEndpointConfiguration(
+            EndpointChanges(
                 display_name=target.display_name,
                 model_id=target.model_id,
                 context_window=target.context_window,
@@ -457,7 +457,7 @@ async def test_host_configures_preset_and_custom_providers(
         )
 
         custom = await host.config.add_provider(
-            TuiProviderConfiguration(
+            ProviderDefinitionOptions(
                 display_name="Gateway",
                 provider_type="custom",
                 protocol="anthropic-messages",
@@ -506,12 +506,12 @@ async def test_host_allows_user_policy_overrides_on_control_plugin_tools(tmp_pat
         updated = await host.config.set_tool_permission("controlled:controlled__run", "deny")
         assert updated is not None and updated.effective_policy == "deny"
         assert (
-            configuration.execution.permission_config().tools["controlled:controlled__run"]
+            configuration.execution.snapshot().permissions.tools["controlled:controlled__run"]
             == "deny"
         )
         cleared = await host.config.set_tool_permission("controlled:controlled__run", None)
         assert cleared is not None and cleared.policy_override is None
-        assert configuration.execution.permission_config().tools == {}
+        assert configuration.execution.snapshot().permissions.tools == {}
     finally:
         await host.close()
 
@@ -546,9 +546,7 @@ async def test_host_installs_and_configures_user_plugin(window_client, tmp_path:
     await host.start()
 
     try:
-        installed = await host.sessions.install_plugin(
-            TuiPluginInstallConfiguration(source=str(source))
-        )
+        installed = await host.sessions.install_plugin(PluginInstallOptions(source=str(source)))
         assert installed.plugin_id == "dev.ouro.tui_config"
         installed_detail = await host.sessions.plugin(installed.plugin_id)
         assert installed_detail.configuration_supported is True
@@ -587,9 +585,7 @@ async def test_host_skill_catalog_tracks_live_plugin_skills(window_client, tmp_p
     await host.start()
 
     try:
-        installed = await host.sessions.install_plugin(
-            TuiPluginInstallConfiguration(source=str(source))
-        )
+        installed = await host.sessions.install_plugin(PluginInstallOptions(source=str(source)))
         assert installed.plugin_id == "dev.ouro.tui_skill"
         assert "calendar" not in {
             skill.name for skill in (await host.config.skill_catalog()).skills
@@ -649,29 +645,36 @@ async def test_host_persists_complete_compaction_options_and_requires_session(
 
     try:
         model = (await host.config.models())[0]
-        draft = TuiCompactionConfiguration(
+        draft = CompactionConfig(
             strategy_id="builtin.llm_summary",
             fallback_strategy_id=None,
-            auto_enabled=False,
-            trigger_ratio=0.7,
-            target_ratio=0.2,
-            model_key=model.key,
-            temperature=0.1,
-            max_output_tokens=1024,
-            reasoning=ReasoningRequest(mode="disabled"),
+            policy=CompactionPolicy(auto_enabled=False, trigger_ratio=0.7, target_ratio=0.2),
+            model=CompactionModelConfig(
+                provider_id=model.provider_id,
+                endpoint_id=model.endpoint_id,
+                temperature=0.1,
+                max_output_tokens=1024,
+                reasoning=ReasoningRequest(mode="disabled"),
+            ),
         )
         saved = await host.config.save_compaction_configuration(draft)
 
-        assert saved.policy["auto_enabled"] is False
+        assert saved.policy.auto_enabled is False
         assert saved.model.provider_id == model.provider_id
         assert saved.model.endpoint_id == model.endpoint_id
         assert saved.model.reasoning == ReasoningRequest(mode="disabled")
-        before = configuration.execution.compaction_config()
+        before = configuration.execution.snapshot().compaction
         with pytest.raises(ConfigError, match="invalid compaction reasoning override"):
             await host.config.save_compaction_configuration(
-                replace(draft, reasoning=ReasoningRequest(mode="enabled", effort="medium"))
+                draft.model_copy(
+                    update={
+                        "model": draft.model.model_copy(
+                            update={"reasoning": ReasoningRequest(mode="enabled", effort="medium")}
+                        )
+                    }
+                )
             )
-        assert configuration.execution.compaction_config() == before
+        assert configuration.execution.snapshot().compaction == before
         with pytest.raises(RuntimeError, match="no active session"):
             await host.sessions.compact()
     finally:

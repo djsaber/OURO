@@ -7,9 +7,10 @@ from textual.widgets import Input, OptionList, Static
 
 from ouro.bootstrap import build_configuration
 from ouro.config import reasoning_effort_preset
+from ouro.config.endpoints import EndpointChanges
 from ouro.config.models import AvailableModel
+from ouro.config.views import ProviderDefinitionOptions
 from ouro.tui.app import OuroTuiApp
-from ouro.tui.runtime.models import TuiEndpointConfiguration, TuiProviderConfiguration
 from ouro.tui.ui.editors import ConfirmationScreen
 from ouro.tui.ui.menu import ChoiceScreen
 from ouro.tui.ui.widgets import ActivityIndicator
@@ -578,7 +579,7 @@ async def test_model_command_refreshes_endpoints_configured_after_tui_start(
     async with run_ready_app(app, size=(100, 32)) as pilot:
         await pilot.pause()
         provider = await app.client.config.add_provider(
-            TuiProviderConfiguration(
+            ProviderDefinitionOptions(
                 display_name="Hot Provider",
                 provider_type="custom",
                 protocol="openai-chat-completions",
@@ -591,7 +592,7 @@ async def test_model_command_refreshes_endpoints_configured_after_tui_start(
         )
         endpoint = await app.client.config.add_endpoint(
             provider.provider_id,
-            TuiEndpointConfiguration(
+            EndpointChanges(
                 display_name="Hot Model",
                 model_id="provider-model-id",
                 context_window=128_000,

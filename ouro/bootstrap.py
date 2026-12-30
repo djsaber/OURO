@@ -14,13 +14,11 @@ from ouro.auth.driver_contracts import AuthDriver
 from ouro.auth.operations import ProviderAuthService
 from ouro.auth.store import FileCredentialStore
 from ouro.config.agents import AgentDefinitionsConfigManager
-from ouro.config.execution_settings import ExecutionSettings
 from ouro.config.prompts import PromptConfigManager
 from ouro.config.provider_models import ProviderRuntimeOptions
 from ouro.config.provider_settings import ProviderSettings
 from ouro.config.providers.manager import ProviderConfigManager
 from ouro.config.runtime import RuntimeSettingsResolver
-from ouro.config.views import ConfigurationOverview
 from ouro.kernel.delegation import AgentDefinition
 from ouro.kernel.host_tools import AGENT_CONTROL_TOOL_NAMES
 from ouro.kernel.ports.provider import ModelProviderFactory
@@ -32,7 +30,7 @@ from ouro.kernel.values import new_id
 from ouro.local import resolve_home
 from ouro.local.locks import FileAccessLock
 from ouro.local.processes.commands import run_process
-from ouro.mcp.settings import MCPSettings
+from ouro.mcp.configuration import MCPConfigStore
 from ouro.provider_routing import (
     BUILTIN_SERVICE_POLICIES,
     ConfiguredProviders,
@@ -351,58 +349,27 @@ async def maintain_plugin_data(
 @dataclass(frozen=True)
 class LocalSettings:
     models: ProviderSettings
-    execution: ExecutionSettings
-    mcp: MCPSettings
+    execution: RuntimeSettingsResolver
+    prompts: PromptConfigManager
+    agents: AgentDefinitionsConfigManager
+    mcp: MCPConfigStore
     skills: SkillManagement
-
-    def overview(self) -> ConfigurationOverview:
-        return ConfigurationOverview(
-            config_path=str(self.models.providers.root / "config" / "config.json"),
-            providers=self.models.provider_catalog(),
-            prompt=self.execution.system_prompt(),
-            permissions=self.execution.permission_config(),
-            tool_execution=self.execution.tool_execution_config(),
-            queued_inputs=self.execution.queued_input_config(),
-            run_budget=self.execution.run_budget_config(),
-            agents=self.execution.agent_runtime_config(),
-            compaction=self.execution.compaction_config(),
-            skills=self.skills.policy(diagnostics=False),
-            mcp=self.mcp.mcp_catalog(),
-        )
 
 
 def build_configuration(
     root: str | Path | None = None, *, workspace: str | Path | None = "."
 ) -> LocalSettings:
     """Assemble local configuration use cases without starting an execution runtime."""
-    from ouro.config import (
-        AgentDefinitionsConfigManager,
-        CompactionConfigManager,
-        PermissionConfigManager,
-        PromptConfigManager,
-        ProviderConfigManager,
-        ProviderTemplateStore,
-        QueuedInputConfigManager,
-        RunBudgetConfigManager,
-        ToolExecutionConfigManager,
-    )
+    from ouro.config import ProviderTemplateStore
     from ouro.config.skills import SkillConfigManager
-    from ouro.mcp import MCPConfigStore
 
     providers = ProviderConfigManager(root)
     return LocalSettings(
         models=ProviderSettings(ProviderTemplateStore(root), providers),
-        execution=ExecutionSettings(
-            providers=providers,
-            prompts=PromptConfigManager(root),
-            permissions=PermissionConfigManager(root),
-            tool_execution=ToolExecutionConfigManager(root, check_ptc=require_runtime),
-            queued_inputs=QueuedInputConfigManager(root),
-            run_budget=RunBudgetConfigManager(root),
-            agents=AgentDefinitionsConfigManager(root),
-            compaction=CompactionConfigManager(root),
-        ),
-        mcp=MCPSettings(MCPConfigStore(root)),
+        execution=RuntimeSettingsResolver(root, check_ptc=require_runtime),
+        prompts=PromptConfigManager(root),
+        agents=AgentDefinitionsConfigManager(root),
+        mcp=MCPConfigStore(root),
         skills=SkillManagement(
             SkillDirectory(SkillConfigManager(root).root.resolve()),
             Path(workspace).expanduser().resolve() if workspace is not None else None,

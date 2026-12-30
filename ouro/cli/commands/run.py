@@ -1,15 +1,20 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import sys
 from pathlib import Path
 from typing import Any, Literal
 
-from ouro.cli.arguments import add_home_option, canonical_choice
+from ouro.cli.arguments import (
+    add_home_option,
+    canonical_choice,
+    runtime_options,
+)
 from ouro.cli.commands.provider_parser import add_provider_args
 from ouro.cli.io import print_json, report_error
 from ouro.config.provider_models import ProviderRuntimeOptions
-from ouro.kernel.errors import MissingRecordError, OuroError
+from ouro.kernel.errors import ConfigError, MissingRecordError, OuroError
 from ouro.kernel.permissions import SESSION_APPROVAL_MODES
 from ouro.kernel.run import TOOL_EXECUTION_FAILED, public_run_status
 from ouro.kernel.session import ApprovalMode
@@ -292,3 +297,36 @@ class _RunPrinter:
         sys.stdout.write(final_text[self.text_length :])
         sys.stdout.write("\n")
         sys.stdout.flush()
+
+
+def run_run_command(args: argparse.Namespace) -> int:
+
+    prompt = " ".join(args.prompt)
+    if not (prompt.strip() or args.skill or args.session_ref or args.resource_ids):
+        raise ConfigError("Provide a prompt, --resource, --skill or --session-ref")
+    home = args.home
+    provider_options = runtime_options(args)
+    system_prompt = (
+        args.run_system_prompt if args.run_system_prompt is not None else args.system_prompt
+    )
+    if args.afk and (args.approval_mode is not None or args.unattended is not None):
+        raise ConfigError(
+            "--afk cannot be combined with --approval-mode or --unattended/--no-unattended"
+        )
+    return asyncio.run(
+        run_prompt(
+            prompt,
+            json_mode=args.json,
+            home=home,
+            session_id=args.session_id,
+            title=args.title,
+            provider_options=provider_options,
+            system_prompt=system_prompt,
+            queue_mode=args.queue_mode,
+            approval_mode="full_auto" if args.afk else args.approval_mode,
+            unattended=True if args.afk else args.unattended,
+            resource_refs=args.resource_ids,
+            skills=args.skill,
+            session_refs=args.session_ref,
+        )
+    )

@@ -4,9 +4,9 @@ import pytest
 
 from ouro.auth.managed_requests import RequestTarget
 from ouro.config import provider_models
-from ouro.config.compaction import CompactionConfigManager
 from ouro.config.provider_models import ProviderConnectionSpec, ProviderTypeSpec
 from ouro.config.providers.manager import ProviderConfigManager
+from ouro.config.runtime import RuntimeSettingsResolver
 from ouro.provider_routing import ProviderServicePolicy
 from tests.auth import driver_fixtures as fixtures
 
@@ -45,7 +45,7 @@ def managed_runtime(tmp_path, monkeypatch):
         )
         endpoint_ids[endpoint] = configured.endpoint_id
     configs.set_default_route(provider.provider_id, endpoint_ids["chat"])
-    CompactionConfigManager(tmp_path).update_model(
+    RuntimeSettingsResolver(tmp_path).update_compaction_model(
         provider_id=provider.provider_id, endpoint_id=endpoint_ids["summary"]
     )
     requests = []

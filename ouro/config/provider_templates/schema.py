@@ -18,9 +18,7 @@ from ouro.config.provider_models import (
     ProviderTemplateOrigin,
     ProviderType,
     resolve_provider_connection,
-    validate_media_protocol_compatibility,
-    validate_reasoning_protocol_compatibility,
-    validate_system_prompt_message_role,
+    validate_endpoint,
 )
 from ouro.kernel.errors import ConfigError
 from ouro.kernel.request_context import ProviderRetryPolicy
@@ -80,16 +78,7 @@ class ProviderTemplate(OuroModel):
         if self.default_endpoint not in endpoint_ids:
             raise ValueError(f"default endpoint not found: {self.default_endpoint}")
         for endpoint in self.endpoints:
-            validate_system_prompt_message_role(self.protocol, endpoint.system_prompt_message_role)
-            validate_reasoning_protocol_compatibility(
-                self.protocol, endpoint.reasoning, endpoint.reasoning_text_field
-            )
-            validate_media_protocol_compatibility(
-                self.protocol,
-                supports_image_input=endpoint.supports_image_input,
-                supports_audio_input=endpoint.supports_audio_input,
-                supports_video_input=endpoint.supports_video_input,
-            )
+            validate_endpoint(self.protocol, endpoint, endpoint.request_options)
         return self
 
     def endpoint(self, endpoint_id: str | None = None) -> ProviderEndpointConfig:

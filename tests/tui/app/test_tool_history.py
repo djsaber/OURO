@@ -8,6 +8,7 @@ from ouro.kernel.message import MessageRecord
 from ouro.tui.app import OuroTuiApp
 from ouro.tui.runtime.models import RuntimeToolCallActivity
 from ouro.tui.workspace.conversation.history import ConversationHistory
+from ouro.tui.workspace.conversation.history_models import TranscriptEntry
 from ouro.tui.workspace.conversation.tools import ToolActivityRow
 from ouro.tui.workspace.conversation.transcript import project_transcript_entries
 from ouro.tui.workspace.conversation.view import ConversationView
@@ -23,7 +24,7 @@ async def test_completed_tool_batch_archives_in_source_order(window_client, tmp_
     async with run_ready_app(app, size=(100, 32)) as pilot:
         await pilot.pause()
         conversation = app.query_one(ConversationView)
-        await conversation.add_user("Run both tools")
+        await conversation.load_transcript((TranscriptEntry(kind="user", text="Run both tools"),))
         await conversation.append_assistant("Preparing both tools.")
         await pilot.pause()
         history = conversation.query_one(ConversationHistory)

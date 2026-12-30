@@ -11,7 +11,7 @@ from ouro.kernel.errors import ConfigError
 from ouro.mcp import MCPServerConfigUpdate
 from ouro.tools import Tool, ToolDefinition, ToolResult
 from ouro.tui.app import OuroTuiApp
-from ouro.tui.runtime.models import McpServerStatus, TuiMCPServerConfiguration
+from ouro.tui.runtime.models import McpServerStatus
 from ouro.tui.terminal.startup import startup_screen_class
 from ouro.tui.ui.editors import ConfirmationScreen
 from ouro.tui.ui.menu import ChoiceScreen
@@ -48,7 +48,7 @@ async def test_mcp_connection_progress_updates_without_page_refresh(
         health_check_interval_seconds=60,
     )
     if configured_at_start:
-        server_id = build_configuration(tmp_path).mcp.save_mcp_server(None, update).server_id
+        server_id = build_configuration(tmp_path).mcp.update(None, update).server_id
     client = await window_client(tmp_path)
     observer = await window_client(tmp_path)
     app = OuroTuiApp(home=tmp_path, client=client)
@@ -156,7 +156,7 @@ async def test_mcp_catalog_can_create_edit_and_delete_its_last_entry(
         await _wait_for_screen(app, ChoiceScreen, title="MCP SERVERS")
         await wait_for_menu_action(pilot, menu)
         assert app.screen is menu
-        server_id = build_configuration(tmp_path).mcp.mcp_server_by_name("Local").server_id
+        server_id = build_configuration(tmp_path).mcp.require_name("Local").server_id
         options = menu.query_one(OptionList)
         options.highlighted = options.get_option_index(server_id)
         options.focus()
@@ -188,7 +188,7 @@ async def test_mcp_catalog_can_create_edit_and_delete_its_last_entry(
         await pilot.press("escape")
         await _wait_for_screen(app, ChoiceScreen, title="MCP • Renamed")
         await wait_for_menu_action(pilot, menu)
-        assert build_configuration(tmp_path).mcp.mcp_server(server_id).name == "Renamed"
+        assert build_configuration(tmp_path).mcp.require(server_id).name == "Renamed"
         await pilot.press("enter")
         await _wait_for_screen(app, ConfirmationScreen, title="CONFIRM DELETE MCP SERVER")
         await pilot.press("down", "enter")
@@ -196,7 +196,7 @@ async def test_mcp_catalog_can_create_edit_and_delete_its_last_entry(
         await wait_for_menu_action(pilot, menu)
         assert app.screen is menu
         with pytest.raises(ConfigError):
-            build_configuration(tmp_path).mcp.mcp_server(server_id)
+            build_configuration(tmp_path).mcp.require(server_id)
         await pilot.press("escape")
         await _wait_for_screen(app, ChoiceScreen, title="ACTIONS")
         assert menu.query_one(Input).value == "Manage MCPs"
@@ -208,7 +208,7 @@ async def test_mcp_connect_runs_in_background_and_contains_failures(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    saved = build_configuration(tmp_path).mcp.set_mcp_server_by_name(
+    saved = build_configuration(tmp_path).mcp.set_by_name(
         "local",
         MCPServerConfigUpdate(command="unused-in-test", auto_start=False),
     )
@@ -275,7 +275,7 @@ async def test_mcp_disconnect_then_connect_survives_closed_action_menus(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    saved = build_configuration(tmp_path).mcp.set_mcp_server_by_name(
+    saved = build_configuration(tmp_path).mcp.set_by_name(
         "local",
         MCPServerConfigUpdate(command="unused-in-test", auto_start=False),
     )
@@ -419,9 +419,9 @@ def test_mcp_form_rejects_blank_tool_names(field, value):
 @pytest.mark.asyncio
 async def test_offline_tool_policies_keep_their_owner_and_saved_value(tmp_path, window_client):
     cfg = build_configuration(tmp_path)
-    cfg.execution.set_tool_permission("offline:Save", "allow")
-    cfg.execution.set_plugin_permission("offline", "deny")
-    saved = cfg.mcp.set_mcp_server_by_name(
+    cfg.execution.update_permissions(tool_policy=("offline:Save", "allow"))
+    cfg.execution.update_permissions(plugin_policy=("offline", "deny"))
+    saved = cfg.mcp.set_by_name(
         "Docs",
         MCPServerConfigUpdate(
             command="python", enabled=False, policy="deny", tool_policy_overrides={"search": "ask"}
@@ -450,8 +450,8 @@ async def test_offline_tool_policies_keep_their_owner_and_saved_value(tmp_path, 
             else:
                 await pilot.press("escape")
             await _wait_for_screen(app, ChoiceScreen, title="APPROVAL")
-        assert cfg.mcp.mcp_server(saved.server_id).tool_policy_overrides == {}
-        assert cfg.execution.permission_config().tools == {"offline:Save": "allow"}
+        assert cfg.mcp.require(saved.server_id).tool_policy_overrides == {}
+        assert cfg.execution.snapshot().permissions.tools == {"offline:Save": "allow"}
 
 
 @pytest.mark.asyncio
@@ -485,7 +485,7 @@ async def test_tool_approval_screen_configures_reviewer_timeout_and_plugin_defau
         await pilot.press("enter")
         await _wait_for_screen(app, ChoiceScreen, title="APPROVAL")
         assert (
-            build_configuration(tmp_path).execution.permission_config().reviewer_id
+            build_configuration(tmp_path).execution.snapshot().permissions.reviewer_id
             == "custom.reviewer"
         )
 
@@ -502,13 +502,15 @@ async def test_tool_approval_screen_configures_reviewer_timeout_and_plugin_defau
             description="invalid reviewer timeout error toast",
         )
         assert (
-            build_configuration(tmp_path).execution.permission_config().reviewer_timeout_seconds
+            build_configuration(tmp_path).execution.snapshot().permissions.reviewer_timeout_seconds
             == 10.0
         )
         await pilot.press("ctrl+u", *"25", "enter")
         await _wait_until(
             lambda: (
-                build_configuration(tmp_path).execution.permission_config().reviewer_timeout_seconds
+                build_configuration(tmp_path)
+                .execution.snapshot()
+                .permissions.reviewer_timeout_seconds
                 == 25.0
             ),
             pilot,
@@ -526,7 +528,7 @@ async def test_tool_approval_screen_configures_reviewer_timeout_and_plugin_defau
         await pilot.press("enter")
         await _wait_for_screen(app, ChoiceScreen, title="APPROVAL")
         assert (
-            build_configuration(tmp_path).execution.permission_config().plugins["dev.ouro.user"]
+            build_configuration(tmp_path).execution.snapshot().permissions.plugins["dev.ouro.user"]
             == "allow"
         )
 
@@ -541,7 +543,7 @@ async def test_tool_approval_screen_configures_reviewer_timeout_and_plugin_defau
         await _wait_for_screen(app, ChoiceScreen, title="APPROVAL")
         assert (
             "dev.ouro.user"
-            not in build_configuration(tmp_path).execution.permission_config().plugins
+            not in build_configuration(tmp_path).execution.snapshot().permissions.plugins
         )
 
 
@@ -549,7 +551,7 @@ async def test_tool_approval_screen_configures_reviewer_timeout_and_plugin_defau
 async def test_tool_approval_screen_configures_mcp_servers_and_mcp_tools_in_place(
     tmp_path: Path, window_client, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    saved = build_configuration(tmp_path).mcp.set_mcp_server_by_name(
+    saved = build_configuration(tmp_path).mcp.set_by_name(
         "Docs",
         MCPServerConfigUpdate(command="python", auto_start=False),
     )
@@ -590,7 +592,7 @@ async def test_tool_approval_screen_configures_mcp_servers_and_mcp_tools_in_plac
         await pilot.pause()
         await pilot.press("enter")
         await _wait_for_screen(app, ChoiceScreen, title="APPROVAL")
-        assert build_configuration(tmp_path).mcp.mcp_server(saved.server_id).policy == "allow"
+        assert build_configuration(tmp_path).mcp.require(saved.server_id).policy == "allow"
 
         # 2. Save MCP tool-level override.
         options = menu.query_one(OptionList)
@@ -603,9 +605,9 @@ async def test_tool_approval_screen_configures_mcp_servers_and_mcp_tools_in_plac
         await pilot.pause()
         await pilot.press("enter")
         await _wait_for_screen(app, ChoiceScreen, title="APPROVAL")
-        assert build_configuration(tmp_path).mcp.mcp_server(
-            saved.server_id
-        ).tool_policy_overrides == {"search": "deny"}
+        assert build_configuration(tmp_path).mcp.require(saved.server_id).tool_policy_overrides == {
+            "search": "deny"
+        }
 
         # 3. Reset MCP tool and MCP server policies back to default.
         options = menu.query_one(OptionList)
@@ -619,8 +621,7 @@ async def test_tool_approval_screen_configures_mcp_servers_and_mcp_tools_in_plac
         await pilot.press("enter")
         await _wait_for_screen(app, ChoiceScreen, title="APPROVAL")
         assert (
-            build_configuration(tmp_path).mcp.mcp_server(saved.server_id).tool_policy_overrides
-            == {}
+            build_configuration(tmp_path).mcp.require(saved.server_id).tool_policy_overrides == {}
         )
 
         options = menu.query_one(OptionList)
@@ -633,14 +634,14 @@ async def test_tool_approval_screen_configures_mcp_servers_and_mcp_tools_in_plac
         await pilot.pause()
         await pilot.press("enter")
         await _wait_for_screen(app, ChoiceScreen, title="APPROVAL")
-        assert build_configuration(tmp_path).mcp.mcp_server(saved.server_id).policy is None
+        assert build_configuration(tmp_path).mcp.require(saved.server_id).policy is None
 
 
 @pytest.mark.asyncio
 async def test_mcp_configuration_screen_saves_approval_policy_and_trust_settings(
     window_client, tmp_path: Path
 ) -> None:
-    saved = build_configuration(tmp_path).mcp.set_mcp_server_by_name(
+    saved = build_configuration(tmp_path).mcp.set_by_name(
         "local",
         MCPServerConfigUpdate(command="python", auto_start=False),
     )
@@ -682,7 +683,7 @@ async def test_mcp_configuration_screen_saves_approval_policy_and_trust_settings
         await pilot.press("enter")
         await _wait_for_screen(app, ChoiceScreen, title="MCP • local")
 
-        reloaded = build_configuration(tmp_path).mcp.mcp_server(saved.server_id)
+        reloaded = build_configuration(tmp_path).mcp.require(saved.server_id)
         assert reloaded.policy == "ask"
         assert reloaded.trust_annotations is True
         assert reloaded.tool_policy_overrides == {"search": "allow"}
@@ -717,8 +718,8 @@ async def test_tool_permission_selection_returns_to_refreshed_approval_menu(
         assert not list(app.screen.query("Toast"))
         assert (
             build_configuration(tmp_path)
-            .execution.permission_config()
-            .tools["ouro.host/tools/BuiltinTest"]
+            .execution.snapshot()
+            .permissions.tools["ouro.host/tools/BuiltinTest"]
             == "allow"
         )
 
@@ -735,7 +736,7 @@ async def test_tool_permission_selection_returns_to_refreshed_approval_menu(
         assert not list(app.screen.query("Toast"))
         assert (
             "ouro.host/tools/BuiltinTest"
-            not in build_configuration(tmp_path).execution.permission_config().tools
+            not in build_configuration(tmp_path).execution.snapshot().permissions.tools
         )
 
         await pilot.press("enter")
@@ -747,7 +748,7 @@ async def test_tool_permission_selection_returns_to_refreshed_approval_menu(
         await choose_menu(pilot, "Run together")
         await choose_menu(pilot, "Save", title="ACTIONS")
         await wait_for_menu_action(pilot, actions)
-        assert build_configuration(tmp_path).execution.tool_execution_config().mode == "parallel"
+        assert build_configuration(tmp_path).execution.snapshot().tool_execution.mode == "parallel"
 
 
 @pytest.mark.asyncio
@@ -757,7 +758,7 @@ async def test_mcp_runtime_actions_refresh_availability_without_rebuilding_menu(
     monkeypatch,
 ) -> None:
     configuration = build_configuration(tmp_path)
-    saved = configuration.mcp.set_mcp_server_by_name(
+    saved = configuration.mcp.set_by_name(
         "local",
         MCPServerConfigUpdate(
             command="unused-in-test",
@@ -909,10 +910,9 @@ async def test_mcp_configuration_screen_validates_json_and_returns_typed_draft(
 
         assert len(results) == 1
         draft = results[0]
-        assert isinstance(draft, TuiMCPServerConfiguration)
-        assert draft.server_id is None
+        assert isinstance(draft, MCPServerConfigUpdate)
         assert draft.name == "Local server"
         assert draft.transport == "stdio"
-        assert draft.target == "python"
+        assert draft.command == "python"
         assert draft.args == ["-m", "server"]
         assert draft.tool_effect_overrides == {"read": "read_only"}

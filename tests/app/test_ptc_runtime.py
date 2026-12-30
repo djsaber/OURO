@@ -416,7 +416,9 @@ async def approve(path):
 
 async def test_fresh_hosts_resume_edited_write_then_question_after_disabling(tmp_path):
     enable(tmp_path, **{"ouro.host/tools/AskUser": True})
-    build_configuration(tmp_path).execution.set_tool_permission("ouro.host/tools/Write", "ask")
+    build_configuration(tmp_path).execution.update_permissions(
+        tool_policy=("ouro.host/tools/Write", "ask")
+    )
     (tmp_path / "input.txt").write_text("PRIVATE DATA")
     (tmp_path / "last.txt").write_text("LAST")
     for seed, entry in enumerate(("launch", "approve")):

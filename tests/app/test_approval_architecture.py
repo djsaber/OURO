@@ -12,8 +12,7 @@ import pytest
 
 from ouro.bootstrap import build_configuration, build_engine
 from ouro.config.agents import AgentDefinitionsConfigManager, AgentRuntimeConfig
-from ouro.config.permissions import PermissionConfigManager
-from ouro.config.tool_execution import ToolExecutionConfigManager
+from ouro.config.runtime import RuntimeSettingsResolver
 from ouro.kernel.delegation import SpawnPolicy
 from ouro.kernel.permissions import ReviewDecision
 from ouro.kernel.ports.provider import StreamChunk
@@ -80,9 +79,9 @@ def register(ctx):
     monkeypatch.setattr("ouro.mcp.manager._default_client_factory", lambda: factory)
 
     home = tmp_path / "home"
-    perms = PermissionConfigManager(home)
-    perms.set_plugin_policy("notes", "deny")
-    perms.set_tool_policy("notes:SaveNote", "allow")
+    perms = RuntimeSettingsResolver(home)
+    perms.update_permissions(plugin_policy=("notes", "deny"))
+    perms.update_permissions(tool_policy=("notes:SaveNote", "allow"))
 
     provider = Script(
         [call("SaveNote", {}), StreamChunk("done")],
@@ -168,7 +167,7 @@ def register(ctx):
     home = tmp_path / "home"
     tool_name = "bundled-svc__echo"
     canonical_id = f"bundled:{tool_name}"
-    PermissionConfigManager(home).set_tool_policy(canonical_id, "allow")
+    RuntimeSettingsResolver(home).update_permissions(tool_policy=(canonical_id, "allow"))
 
     provider = Script([call(tool_name, {}), StreamChunk("done")], reply("ok"))
     async with build_engine(home, providers={"default": lambda _: provider}) as engine:
@@ -193,7 +192,7 @@ def register(ctx):
         assert (await engine.serve_one()).status == "completed"
         assert len(server.calls) == 2
 
-        PermissionConfigManager(home).set_plugin_policy("bundled", "deny")
+        RuntimeSettingsResolver(home).update_permissions(plugin_policy=("bundled", "deny"))
         await engine.sessions.enqueue(sid2, QueuedInput({"text": "Denied now."}))
         run_denied = await engine.serve_one()
         assert run_denied.status == "completed"
@@ -630,7 +629,7 @@ def register(ctx):
         assert (await engine.serve_one()).suspend_reason == "approval"
 
         # Oversized payload (> 32 KiB) under needs_context=True reviewer bypasses reviewer -> ask.
-        PermissionConfigManager(home).set_reviewer("custom.allow")
+        RuntimeSettingsResolver(home).update_permissions(reviewer_id="custom.allow")
         provider.rounds.append(
             [call("Unannotated", {"body": "y" * (40 * 1024)}), StreamChunk("done")]
         )
@@ -667,7 +666,7 @@ def register(ctx):
     home = tmp_path / "home"
     ws = tmp_path / "ws"
     ws.mkdir()
-    PermissionConfigManager(home).set_reviewer("rev.fail", timeout_seconds=0.05)
+    RuntimeSettingsResolver(home).update_permissions(reviewer_id="rev.fail", timeout_seconds=0.05)
 
     # Native call under review + unattended=True
     provider = Script(
@@ -735,7 +734,9 @@ async def test_ask_user_answer_preserves_pending_answer_across_reapproval_withou
         assert waiting.suspend_reason == "user_input"
         [pending_q] = engine.sessions.query.get_active_tool_batch(sid, waiting.run_id).calls
 
-        PermissionConfigManager(home).set_tool_policy("ouro.host/tools/AskUser", "ask")
+        RuntimeSettingsResolver(home).update_permissions(
+            tool_policy=("ouro.host/tools/AskUser", "ask")
+        )
         answer_value = {"answers": {"q": ["A"]}}
         reapproval = await engine.answer_call(
             sid,
@@ -765,11 +766,11 @@ async def test_ask_user_answer_preserves_pending_answer_across_reapproval_withou
 
 def test_clearing_last_permission_override_preserves_reviewer_settings(tmp_path):
     clean = tmp_path / "clean"
-    mgr = PermissionConfigManager(clean)
-    mgr.set_reviewer("custom.reviewer", timeout_seconds=25.0)
-    mgr.set_tool_policy("ouro.host/tools/Write", "allow")
-    mgr.clear_tool_policy("ouro.host/tools/Write")
-    snap = mgr.snapshot()
+    mgr = RuntimeSettingsResolver(clean)
+    mgr.update_permissions(reviewer_id="custom.reviewer", timeout_seconds=25.0)
+    mgr.update_permissions(tool_policy=("ouro.host/tools/Write", "allow"))
+    mgr.update_permissions(tool_policy=("ouro.host/tools/Write", None))
+    snap = mgr.snapshot().permissions
     assert snap.tools == {}
     assert snap.reviewer_id == "custom.reviewer"
     assert snap.reviewer_timeout_seconds == 25.0
@@ -787,7 +788,7 @@ def register(ctx):
     pkg_a = _install_plugin(tmp_path, "a", code)
     pkg_b = _install_plugin(tmp_path, "b", code)
     home = tmp_path / "home"
-    PermissionConfigManager(home).set_tool_policy("plugin_a:Save", "allow")
+    RuntimeSettingsResolver(home).update_permissions(tool_policy=("plugin_a:Save", "allow"))
     provider = Script([call("Save", {}), StreamChunk("done")], reply("ok"))
     async with build_engine(home, providers={"default": lambda _: provider}) as engine:
         engine.plugins.install(pkg_a, "plugin_a")
@@ -839,7 +840,7 @@ async def test_slow_async_reviewer_does_not_block_other_session_slots(tmp_path, 
     ws = tmp_path / "ws"
     ws.mkdir()
     (ws / "fast.txt").write_text("fast", encoding="utf-8")
-    ToolExecutionConfigManager(home).update(mode="parallel", max_concurrency=1)
+    RuntimeSettingsResolver(home).update_tool_execution(mode="parallel", max_concurrency=1)
 
     review_entered = asyncio.Event()
     release_review = asyncio.Event()

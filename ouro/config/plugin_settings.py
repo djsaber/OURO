@@ -1,6 +1,6 @@
 """Editable package settings and the results displayed by local hosts."""
 
-from typing import Any, Literal
+from typing import Any, Literal, Required, TypedDict
 
 from pydantic import ConfigDict, Field, JsonValue
 
@@ -92,3 +92,9 @@ class PluginCommandView(OuroModel):
     usage: str = ""
     argument_options: tuple[PluginCommandArgumentView, ...] = ()
     requires_session: bool = False
+
+
+class PluginInstallOptions(TypedDict, total=False):
+    source: Required[str]
+    ref: str | None
+    subdirectory: str | None

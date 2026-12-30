@@ -8,11 +8,11 @@ from textual.app import App
 from textual.widgets import Input, OptionList, Static
 
 from ouro.bootstrap import build_configuration
+from ouro.config.compaction import CompactionConfig
 from ouro.kernel.errors import PersistenceError
 from ouro.kernel.reasoning import ReasoningCapability, ReasoningRequest
 from ouro.mcp import MCPServerConfigUpdate
 from ouro.tui.app import OuroTuiApp
-from ouro.tui.runtime.models import TuiCompactionConfiguration
 from ouro.tui.runtime.preferences import TuiPreferencesStore
 from ouro.tui.terminal.theme import TUI_THEMES
 from ouro.tui.ui.editors import EditableChoiceScreen
@@ -495,7 +495,7 @@ async def test_configuration_choice_submenus_reuse_action_menu_without_flash(
     window_client,
     tmp_path: Path,
 ) -> None:
-    saved = build_configuration(tmp_path).mcp.set_mcp_server_by_name(
+    saved = build_configuration(tmp_path).mcp.set_by_name(
         "local",
         MCPServerConfigUpdate(command="python", auto_start=False),
     )
@@ -522,7 +522,7 @@ async def test_configuration_choice_submenus_reuse_action_menu_without_flash(
         options.focus()
         await pilot.press("enter")
         await wait_for_menu_action(pilot, action_screen)
-        assert build_configuration(tmp_path).mcp.mcp_server(saved.server_id).enabled is False
+        assert build_configuration(tmp_path).mcp.require(saved.server_id).enabled is False
         assert options.get_option("start").disabled is True
         assert all(options.get_option(action).disabled for action in ("refresh", "restart", "stop"))
 
@@ -533,7 +533,7 @@ async def test_configuration_choice_submenus_reuse_action_menu_without_flash(
         options = app.screen.query_one("#choice-list", OptionList)
         await pilot.click(options, offset=(4, 1))
         await wait_for_menu_action(pilot, action_screen)
-        assert build_configuration(tmp_path).mcp.mcp_server(saved.server_id).enabled is True
+        assert build_configuration(tmp_path).mcp.require(saved.server_id).enabled is True
         assert options.get_option("start").disabled is False
 
         await pilot.press("escape")
@@ -611,7 +611,7 @@ async def test_compaction_uses_shared_grouped_inline_menu_and_returns_typed_draf
         )
         models = (unsupported_model, capable_model)
         screen = CompactionConfigurationScreen(
-            await app.client.config.compaction_configuration(),
+            (await app.client.config.runtime()).compaction,
             models=models,
             on_auto=app.client.config.set_auto_compaction,
         )
@@ -627,7 +627,7 @@ async def test_compaction_uses_shared_grouped_inline_menu_and_returns_typed_draf
 
         screen.refresh_fields("compaction-max-output")
         await pilot.press("enter", "5", "1", "2", "enter")
-        assert screen.draft().max_output_tokens == 512
+        assert screen.draft().model.max_output_tokens == 512
         await pilot.press("enter", "ctrl+u", "enter")
 
         screen.refresh_fields("compaction-model")
@@ -652,11 +652,11 @@ async def test_compaction_uses_shared_grouped_inline_menu_and_returns_typed_draf
         await pilot.press("enter")
         await pilot.pause()
         assert len(results) == 1
-        assert isinstance(results[0], TuiCompactionConfiguration)
-        assert results[0].trigger_ratio == 0.4
-        assert results[0].target_ratio == 0.2
-        assert results[0].max_output_tokens is None
-        assert results[0].model_key == capable_model.key
+        assert isinstance(results[0], CompactionConfig)
+        assert results[0].policy.trigger_ratio == 0.4
+        assert results[0].policy.target_ratio == 0.2
+        assert results[0].model.max_output_tokens is None
+        assert results[0].model.endpoint_id == capable_model.endpoint_id
 
 
 def _option_text(prompt: object) -> str:
@@ -674,7 +674,7 @@ async def test_ptc_menu_edits_stable_identity_and_restores_inheritance(window_cl
         tools = await config.tool_configurations()
 
         for iteration in range(2):
-            current = await config.tool_execution_configuration()
+            current = (await config.runtime()).tool_execution
             screen = ToolExecutionScreen(
                 current, tools=tools, on_update=config.update_tool_execution
             )
@@ -698,7 +698,7 @@ async def test_ptc_menu_edits_stable_identity_and_restores_inheritance(window_cl
                 await wait_for_menu_action(pilot, screen)
             await pilot.press("escape")
             await pilot.pause()
-            saved = await config.tool_execution_configuration()
+            saved = (await config.runtime()).tool_execution
             assert saved.ptc.enabled
             assert saved.ptc.tools == (
                 {} if iteration else {"ouro.host/tools/Read": False, "plan:ExitPlanMode": True}

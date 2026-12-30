@@ -7,8 +7,7 @@ import pytest
 
 import ouro.local.locks as local_locks
 from ouro.config.file import DOMAIN_CONFIG_FILES, JsonConfigFile
-from ouro.config.permissions import PermissionConfigManager
-from ouro.config.queued_inputs import QueuedInputConfigManager
+from ouro.config.runtime import RuntimeSettingsResolver
 from ouro.kernel.errors import ConfigError
 
 
@@ -79,8 +78,8 @@ def test_config_serialization_failure_preserves_existing_file(tmp_path):
 
 
 def test_config_commands_preserve_concurrent_section_updates(tmp_path, monkeypatch) -> None:
-    queued_inputs = QueuedInputConfigManager(tmp_path)
-    permissions = PermissionConfigManager(tmp_path)
+    queued_inputs = RuntimeSettingsResolver(tmp_path)
+    permissions = RuntimeSettingsResolver(tmp_path)
     first_read_entered = threading.Event()
     release_first_update = threading.Event()
     second_update_finished = threading.Event()
@@ -110,12 +109,12 @@ def test_config_commands_preserve_concurrent_section_updates(tmp_path, monkeypat
     queued_inputs.file.read = blocking_read  # type: ignore[method-assign]
 
     def update_permission() -> None:
-        permissions.set_tool_policy("ouro.host/tools/Read", "allow")
+        permissions.update_permissions(tool_policy=("ouro.host/tools/Read", "allow"))
         second_update_finished.set()
 
     with ThreadPoolExecutor(max_workers=2) as executor:
         first = executor.submit(
-            queued_inputs.update,
+            queued_inputs.update_queued_inputs,
             consumption_mode="all_at_once",
         )
         try:
@@ -130,23 +129,23 @@ def test_config_commands_preserve_concurrent_section_updates(tmp_path, monkeypat
 
     raw = JsonConfigFile(tmp_path).read()
     assert raw["queued_inputs"] == {"consumption_mode": "all_at_once"}
-    assert permissions.snapshot().tools == {"ouro.host/tools/Read": "allow"}
+    assert permissions.snapshot().permissions.tools == {"ouro.host/tools/Read": "allow"}
 
 
 def test_permission_config_preserves_tool_and_plugin_overrides_independently(tmp_path) -> None:
-    permissions = PermissionConfigManager(tmp_path)
+    permissions = RuntimeSettingsResolver(tmp_path)
 
-    permissions.set_plugin_policy("dev.ouro.deploy", "ask")
-    permissions.set_tool_policy("dev.ouro.deploy:preview", "allow")
-    permissions.clear_plugin_policy("dev.ouro.deploy")
+    permissions.update_permissions(plugin_policy=("dev.ouro.deploy", "ask"))
+    permissions.update_permissions(tool_policy=("dev.ouro.deploy:preview", "allow"))
+    permissions.update_permissions(plugin_policy=("dev.ouro.deploy", None))
 
-    snapshot = permissions.snapshot()
+    snapshot = permissions.snapshot().permissions
     assert snapshot.plugins == {}
     assert snapshot.tools == {"dev.ouro.deploy:preview": "allow"}
 
-    permissions.set_plugin_policy("dev.ouro.deploy", "deny")
-    permissions.clear_tool_policy("dev.ouro.deploy:preview")
-    snapshot = permissions.snapshot()
+    permissions.update_permissions(plugin_policy=("dev.ouro.deploy", "deny"))
+    permissions.update_permissions(tool_policy=("dev.ouro.deploy:preview", None))
+    snapshot = permissions.snapshot().permissions
     assert snapshot.plugins == {"dev.ouro.deploy": "deny"}
     assert snapshot.tools == {}
 

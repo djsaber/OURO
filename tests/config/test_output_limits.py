@@ -5,9 +5,10 @@ import pytest
 from ouro.bootstrap import build_configuration
 from ouro.cli.main import main
 from ouro.config import ProviderRuntimeOptions
-from ouro.config.compaction import CompactionConfigManager, CompactionModelConfig
+from ouro.config.compaction import CompactionModelConfig
 from ouro.config.endpoints import endpoint_config_from_mapping, endpoint_config_to_raw
 from ouro.config.providers.runtime import merge_runtime_options
+from ouro.config.runtime import RuntimeSettingsResolver
 from ouro.kernel.errors import ConfigError
 from ouro.providers import build_runtime_adapter
 from ouro.serialization.provider import ModelMetadata
@@ -99,10 +100,10 @@ def test_endpoint_limit_can_be_cleared_without_affecting_unedited_fields(tmp_pat
 
 
 def test_summary_route_selection_preserves_its_independent_limit_until_reset_to_auto(tmp_path):
-    config = CompactionConfigManager(tmp_path)
-    config.update_model(max_output_tokens=100)
-    config.update_model(use_runtime_endpoint=True)
-    assert config.snapshot().model.max_output_tokens == 100
+    config = RuntimeSettingsResolver(tmp_path)
+    config.update_compaction_model(max_output_tokens=100)
+    config.update_compaction_model(use_runtime_endpoint=True)
+    assert config.snapshot().compaction.model.max_output_tokens == 100
     assert (
         main(
             [
@@ -117,4 +118,4 @@ def test_summary_route_selection_preserves_its_independent_limit_until_reset_to_
         )
         == 0
     )
-    assert config.snapshot().model.max_output_tokens is None
+    assert config.snapshot().compaction.model.max_output_tokens is None

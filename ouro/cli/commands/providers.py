@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import argparse
+import asyncio
 import json
 import sys
 from pathlib import Path
 from typing import Any, Literal, Unpack
 
 from ouro.bootstrap import build_configuration
+from ouro.cli.arguments import output_options, runtime_options
 from ouro.cli.io import print_json, report_error
 from ouro.config import ProviderProtocol, ProviderType
 from ouro.config.endpoints import EndpointChanges, EndpointOptions
@@ -413,7 +416,7 @@ def create_provider_endpoint(
     **options: Unpack[EndpointOptions],
 ) -> int:
     endpoint = build_configuration(home).models.create_endpoint(
-        provider_id, model=model, make_default=make_default, **options
+        provider_id, model_id=model, make_default=make_default, **options
     )
 
     public = _endpoint_to_public(endpoint)
@@ -565,3 +568,109 @@ def _checked_target_label(
     if model_id and model_id != endpoint_id:
         parts.append(model_id)
     return "/".join(parts)
+
+
+def run_provider_command(args: argparse.Namespace) -> int:
+    if args.provider_command == "auth":
+        from ouro.cli.commands.provider_auth import run_provider_auth_command
+
+        return asyncio.run(run_provider_auth_command(args))
+    if args.provider_command == "endpoint":
+        return _provider_endpoint_command(args)
+
+    common = output_options(args)
+    if args.provider_command == "list":
+        return list_provider_configs(**common)
+    if args.provider_command == "show":
+        return show_provider_config(args.provider_id, **common)
+    if args.provider_command == "templates":
+        return list_provider_templates(args.template_id, **common)
+    if args.provider_command == "reset":
+        return mutate_provider_config("reset", args.provider_id, **common)
+    if args.provider_command == "restore-template":
+        return restore_provider_template(args.template_id, **common)
+    if args.provider_command in {"add", "update", "replace"}:
+        return mutate_provider_config(
+            args.provider_command,
+            getattr(args, "provider_id", None),
+            display_name=getattr(args, "display_name", None),
+            provider_type=getattr(args, "provider_type", None),
+            protocol=getattr(args, "protocol", None),
+            model=args.model,
+            base_url=args.base_url,
+            api_path=args.api_path,
+            api_key=args.api_key,
+            api_key_env=args.api_key_env,
+            timeout=args.timeout,
+            headers=args.headers,
+            provider_options=args.provider_options,
+            retry_max_attempts=args.retry_attempts,
+            retry_initial_backoff_seconds=args.retry_initial_backoff,
+            retry_max_backoff_seconds=args.retry_max_backoff,
+            retry_backoff_multiplier=args.retry_backoff_multiplier,
+            enabled=args.enabled,
+            make_default=args.default,
+            **common,
+        )
+    if args.provider_command == "use":
+        return use_provider_config(args.provider_id, **common)
+    if args.provider_command == "remove":
+        return remove_provider_config(args.provider_id, **common)
+    if args.provider_command == "check":
+        return asyncio.run(
+            check_provider_connection(provider_options=runtime_options(args), **common)
+        )
+    raise AssertionError(f"unknown provider command: {args.provider_command}")
+
+
+def _provider_endpoint_command(args: argparse.Namespace) -> int:
+
+    common = output_options(args)
+    if args.endpoint_command == "list":
+        return list_provider_endpoints(args.provider_id, **common)
+    if args.endpoint_command == "show":
+        return show_provider_endpoint(args.provider_id, args.endpoint_id, **common)
+    if args.endpoint_command in {"add", "update"}:
+        from ouro.cli.commands.provider_parser import ENDPOINT_CAPABILITY_FLAGS
+
+        fields = (
+            "display_name",
+            "base_url",
+            "api_path",
+            "temperature",
+            "context_window",
+            *ENDPOINT_CAPABILITY_FLAGS,
+            "request_options",
+        )
+        changes = {name: getattr(args, name) for name in fields if getattr(args, name) is not None}
+        reasoning = args.reasoning_config or args.reasoning_effort_preset
+        if reasoning is not None:
+            changes["reasoning"] = reasoning
+        if hasattr(args, "max_output_tokens"):
+            changes["max_output_tokens"] = args.max_output_tokens
+        if hasattr(args, "reasoning_text_field"):
+            changes["reasoning_text_field"] = (
+                None if args.reasoning_text_field == "none" else args.reasoning_text_field
+            )
+        if args.endpoint_command == "add":
+            return create_provider_endpoint(
+                args.provider_id,
+                model=args.model,
+                make_default=args.default,
+                **common,
+                **changes,
+            )
+        if args.model is not None:
+            changes["model_id"] = args.model
+        return update_provider_endpoint(
+            args.provider_id,
+            args.endpoint_id,
+            make_default=args.default,
+            **common,
+            **changes,
+        )
+    if args.endpoint_command == "use":
+        return use_provider_endpoint(args.provider_id, args.endpoint_id, **common)
+    if args.endpoint_command == "remove":
+        return remove_provider_endpoint(args.provider_id, args.endpoint_id, **common)
+    raise AssertionError(f"unknown provider endpoint command: {args.endpoint_command}")

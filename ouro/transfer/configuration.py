@@ -6,11 +6,11 @@ from typing import Any
 from pydantic import ValidationError
 
 from ouro.config.agents import AgentDefinitionsConfigManager
-from ouro.config.compaction import CompactionConfigManager
 from ouro.config.file import JsonConfigFile
 from ouro.config.prompts import PromptConfigManager
 from ouro.config.providers.manager import ProviderConfigManager
 from ouro.config.providers.template_store import ProviderTemplateEntry
+from ouro.config.runtime import RuntimeSettingsResolver
 from ouro.kernel.errors import ConfigError
 from ouro.mcp.configuration import MCPConfigStore
 from ouro.transfer.archive import ArchiveManifest, DataArchive, DataKind, DataTransferError
@@ -76,7 +76,7 @@ def _validate_templates(raw: dict[str, Any]) -> None:
 
 
 def _validate_compaction_reference(home: Path, raw: dict[str, Any]) -> None:
-    model = CompactionConfigManager(home).snapshot().model
+    model = RuntimeSettingsResolver(home).snapshot().compaction.model
     if not model.has_configured_route:
         return
     snapshot = ProviderConfigManager.parse_raw(raw, include_builtin=True)

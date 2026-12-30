@@ -6,7 +6,7 @@ import json
 import pytest
 
 from ouro.bootstrap import build_configuration, build_engine
-from ouro.config.queued_inputs import QueuedInputConfigManager
+from ouro.config.runtime import RuntimeSettingsResolver
 from ouro.kernel.context import CompactionRecord
 from ouro.kernel.errors import ConflictError
 from ouro.kernel.host_tools import AGENT_CONTROL_TOOL_NAMES
@@ -140,7 +140,7 @@ def tagged(engine, sid, tag="session-reference"):
 @pytest.mark.parametrize("delivery", ["steer", "follow_up"])
 @pytest.mark.parametrize("batch", ["all_at_once", "one_by_one"])
 async def test_queued_references_observe_at_consumption_once(tmp_path, delivery, batch):
-    QueuedInputConfigManager(tmp_path).update(consumption_mode=batch)
+    RuntimeSettingsResolver(tmp_path).update_queued_inputs(consumption_mode=batch)
     model = GatedModel()
     async with build_engine(tmp_path, providers={"default": lambda _: model}) as engine:
         root = await session(engine, "start")

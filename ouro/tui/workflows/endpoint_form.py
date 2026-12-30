@@ -8,6 +8,7 @@ from ouro.config import (
     reasoning_effort_preset,
     reasoning_summary_preset,
 )
+from ouro.config.endpoints import EndpointChanges, ProviderEndpointConfig
 from ouro.config.provider_models import (
     validate_media_protocol_compatibility,
     validate_reasoning_protocol_compatibility,
@@ -16,7 +17,6 @@ from ouro.config.provider_models import (
 from ouro.config.views import ProviderEndpointView, ProviderView
 from ouro.kernel.context import ContextBudget
 from ouro.kernel.errors import ConfigError
-from ouro.tui.runtime.models import TuiEndpointConfiguration
 from ouro.tui.terminal.theme import DEFAULT_TUI_THEME, TuiTheme, theme_for
 from ouro.tui.ui.form import (
     FieldSpec,
@@ -49,7 +49,7 @@ _REASONING_SUMMARY_PRESET_LABELS = {
 }
 
 
-class EndpointConfigurationScreen(FormScreen[TuiEndpointConfiguration]):
+class EndpointConfigurationScreen(FormScreen[EndpointChanges]):
     """Edit an endpoint through the shared grouped inline-edit menu."""
 
     # Stable menu ids and labels for the boolean fields of an endpoint draft.
@@ -95,15 +95,12 @@ class EndpointConfigurationScreen(FormScreen[TuiEndpointConfiguration]):
             "endpoint-reasoning-field": existing.reasoning_text_field or "" if existing else "",
             "endpoint-request-options": request_options,
         }
-        source = (
-            existing
-            if existing is not None
-            else TuiEndpointConfiguration(
-                display_name=None, model_id="", context_window=1_000_000, max_output_tokens=None
-            )
-        )
         toggles = {
-            choice_id: bool(getattr(source, field))
+            choice_id: bool(
+                getattr(existing, field)
+                if existing
+                else ProviderEndpointConfig.model_fields[field].default
+            )
             for choice_id, (field, _) in self._CAPABILITIES.items()
         }
 
@@ -237,7 +234,7 @@ class EndpointConfigurationScreen(FormScreen[TuiEndpointConfiguration]):
             )
         return tuple(choices)
 
-    def draft(self) -> TuiEndpointConfiguration:
+    def draft(self) -> EndpointChanges:
         display_name = self.values["endpoint-display-name"]
         model_id = self.values["endpoint-model-id"]
         if not model_id:
@@ -264,27 +261,24 @@ class EndpointConfigurationScreen(FormScreen[TuiEndpointConfiguration]):
             supports_audio_input=self.toggles["endpoint-audio-input"],
             supports_video_input=self.toggles["endpoint-video-input"],
         )
-        return TuiEndpointConfiguration(
+        changes = EndpointChanges(
             display_name=display_name or None,
             model_id=model_id,
             context_window=context_window,
             max_output_tokens=max_output_tokens,
             reasoning_text_field=cast(Literal["reasoning_content", "reasoning"] | None, field),
-            reasoning=(
-                None
-                if self._existing is not None and reasoning == self._existing.reasoning
-                else reasoning
-            ),
-            request_options=(
-                None
-                if self._existing is not None and request_options == self._existing.request_options
-                else request_options
-            ),
-            **{
-                field: self.toggles[choice_id]
-                for choice_id, (field, _) in self._CAPABILITIES.items()
-            },
         )
+        changes.update(
+            cast(
+                EndpointChanges,
+                {name: self.toggles[key] for key, (name, _) in self._CAPABILITIES.items()},
+            )
+        )
+        if self._existing is None or reasoning != self._existing.reasoning:
+            changes["reasoning"] = reasoning
+        if self._existing is None or request_options != self._existing.request_options:
+            changes["request_options"] = request_options
+        return changes
 
     def fields(self) -> Iterable[FieldSpec | Choice]:
         yield from _service_notice_choices(self._provider.notice)

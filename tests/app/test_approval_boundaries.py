@@ -19,7 +19,7 @@ from ouro.app.execution.reviewers import (
 )
 from ouro.bootstrap import build_configuration, build_engine
 from ouro.config.agents import AgentDefinitionsConfigManager
-from ouro.config.permissions import PermissionConfigManager
+from ouro.config.runtime import RuntimeSettingsResolver
 from ouro.kernel.authorization import resolve_base_directory, resolve_file_scope
 from ouro.kernel.delegation import AgentProfile, ToolSelection
 from ouro.kernel.errors import ConflictError
@@ -1186,7 +1186,9 @@ async def test_subagent_independent_constraints_send_handles_readonly_and_deny(
         assert link2.child_session_id is not None
 
         # 1) Explicit deny on SendAgentMessage blocks delivery.
-        PermissionConfigManager(home).set_tool_policy("ouro.host/tools/SendAgentMessage", "deny")
+        RuntimeSettingsResolver(home).update_permissions(
+            tool_policy=("ouro.host/tools/SendAgentMessage", "deny")
+        )
         provider.rounds.extend(
             [
                 [
@@ -1208,7 +1210,9 @@ async def test_subagent_independent_constraints_send_handles_readonly_and_deny(
         assert deny_send_run.status == "completed", deny_send_run.error
         assert _last_call(engine, sid1, deny_send_run).host["error_code"] == "permission_denied"
         assert not engine.sessions.query.list_queued_inputs(link1.child_session_id)
-        PermissionConfigManager(home).clear_tool_policy("ouro.host/tools/SendAgentMessage")
+        RuntimeSettingsResolver(home).update_permissions(
+            tool_policy=("ouro.host/tools/SendAgentMessage", None)
+        )
 
         # 2) Unknown, unowned, and closed handles do not deliver.
         engine.agents.close(sid1, link1.delegation_id)
@@ -1339,7 +1343,9 @@ async def test_subagent_independent_constraints_send_handles_readonly_and_deny(
         live_link = engine.agents.relations.list_delegations(sid1)[-1]
         assert live_link.child_session_id is not None
 
-        PermissionConfigManager(home).set_tool_policy("ouro.host/tools/Write", "deny")
+        RuntimeSettingsResolver(home).update_permissions(
+            tool_policy=("ouro.host/tools/Write", "deny")
+        )
         provider.rounds.extend(
             [
                 [
@@ -1485,7 +1491,7 @@ def register(ctx):
         assert receipt1["result"]["content"] == f"resumed:{ws_a}:2"
 
         # Case 2: Custom reviewer allows unscoped tool in A -> Question -> workspace switches to B.
-        PermissionConfigManager(home).set_reviewer("custom.allow_all")
+        RuntimeSettingsResolver(home).update_permissions(reviewer_id="custom.allow_all")
         sid2 = await session(engine, "Run unscoped.", workspace=str(ws_a), approval_mode="review")
         waiting2 = await engine.serve_one()
         assert waiting2.suspend_reason == "user_input"
@@ -1644,7 +1650,7 @@ async def test_ptc_inner_step_enforces_independent_deny(tmp_path):
     ws.mkdir()
     build_configuration(home).execution.update_tool_execution(ptc_enabled=True)
 
-    PermissionConfigManager(home).set_tool_policy("ouro.host/tools/Write", "deny")
+    RuntimeSettingsResolver(home).update_permissions(tool_policy=("ouro.host/tools/Write", "deny"))
     provider = Script(
         [call("RunCode", {"code": "return 2 + 2"}), StreamChunk("done")],
         [
@@ -1687,7 +1693,7 @@ def register(ctx):
     home = tmp_path / "home"
     ws = tmp_path / "ws"
     ws.mkdir()
-    PermissionConfigManager(home).set_reviewer("rev.leaky")
+    RuntimeSettingsResolver(home).update_permissions(reviewer_id="rev.leaky")
 
     provider = Script(
         [

@@ -2,7 +2,7 @@
 
 import asyncio
 from collections.abc import Callable
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import quote, urlencode
@@ -352,10 +352,10 @@ class SessionGateway:
         return plugins_api.InstalledPlugin(**row)
 
     async def install_plugin(
-        self, draft: m.TuiPluginInstallConfiguration, *, owner: str | None = None
+        self, draft: plugins_api.PluginInstallOptions, *, owner: str | None = None
     ) -> plugins_api.PluginActionResult:
         update = owner is not None
-        row = await self.engine.publish_plugin(owner=owner, update=update, **asdict(draft))
+        row = await self.engine.publish_plugin(owner=owner, update=update, **draft)
         await self.refresh_commands()
         return plugins_api.PluginActionResult(plugin_id=row["name"], status=row["status"])
 

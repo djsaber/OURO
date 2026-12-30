@@ -8,7 +8,12 @@ from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import quote
 
 from ouro.adapters.sqlite import SQLiteStore
-from ouro.cli.arguments import add_command_options, add_home_option, canonical_choice
+from ouro.cli.arguments import (
+    add_command_options,
+    add_home_option,
+    canonical_choice,
+    output_options,
+)
 from ouro.cli.io import print_json, report_error
 from ouro.kernel.errors import (
     MissingRecordError,
@@ -712,3 +717,52 @@ def _print_compaction_result(result: dict[str, Any], *, json_mode: bool) -> int:
             f"({record['covered_message_count']} messages covered)."
         )
     return 1 if status == "failed" else 0
+
+
+def run_session_command(args: argparse.Namespace) -> int:
+
+    command = args.session_command
+    common = output_options(args)
+    if command == "list":
+        return list_sessions(
+            **common,
+            search=args.search,
+            statuses=args.statuses,
+            archived=args.archived,
+            pinned=args.pinned,
+            workspace=args.workspace,
+            model=args.model,
+            tags=args.tags,
+            sort=args.sort,
+        )
+    if command == "show":
+        return show_session(args.session_id, **common)
+    if command == "summary":
+        return show_session_summaries(args.session_id, **common)
+    if command == "context":
+        return show_session_context(args.session_id, include_content=args.content, **common)
+    if command == "rename":
+        return rename_session(args.session_id, args.title, **common)
+    if command == "tags":
+        return set_session_tags(args.session_id, args.tags, **common)
+    if command == "approval-mode":
+        return set_session_approval_mode(args.session_id, args.mode, **common)
+    if command == "unattended":
+        return set_session_unattended(args.session_id, enabled=args.state == "on", **common)
+    if command == "afk":
+        return set_session_afk_mode(args.session_id, enabled=args.state == "on", **common)
+    if command in {"archive", "unarchive"}:
+        return archive_session(args.session_id, archived=command == "archive", **common)
+    if command in {"pin", "unpin"}:
+        return pin_session(args.session_id, pinned=command == "pin", **common)
+    if command == "branch":
+        return branch_session(args.session_id, args.message_id, **common)
+    if command == "remove":
+        return remove_session(args.session_id, force=args.force, **common)
+    if command == "messages":
+        return list_session_messages(
+            args.session_id, cursor=args.cursor, limit=args.limit, **common
+        )
+    if command == "compact":
+        return asyncio.run(compact_session(args.session_id, **common))
+    raise AssertionError(f"unknown session command: {command}")

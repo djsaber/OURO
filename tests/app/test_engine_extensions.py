@@ -298,9 +298,9 @@ async def test_owned_interaction_routes_exact_call_and_resource(tmp_path):
         assert parent.suspend_reason == "child_wait"
         link = engine.agents.relations.list_delegations(sid)[0]
         assert engine.agents.resources.list(link.child_session_id) == [ref]
-        from ouro.config.permissions import PermissionConfigManager
+        from ouro.config.runtime import RuntimeSettingsResolver
 
-        PermissionConfigManager(tmp_path).set_tool_policy("goal:GetGoal", "ask")
+        RuntimeSettingsResolver(tmp_path).update_permissions(tool_policy=("goal:GetGoal", "ask"))
         child = await engine.serve_one()
         assert child.suspend_reason == "approval", child
         [pending] = engine.agents.interactions(sid)

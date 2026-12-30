@@ -1,11 +1,16 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import sys
 from pathlib import Path
 from urllib.parse import quote
 
-from ouro.cli.arguments import add_command_options, parse_json_object
+from ouro.cli.arguments import (
+    add_command_options,
+    output_options,
+    parse_json_object,
+)
 from ouro.cli.commands.run import run_status
 from ouro.cli.io import print_json, report_error
 from ouro.kernel.errors import ConflictError, MissingRecordError, OuroError
@@ -119,3 +124,17 @@ async def control_run(
     else:
         print(f"Run status: {status}", file=sys.stderr)
     return 0 if status in {"completed", "aborted"} else 1
+
+
+def run_approval_command(args: argparse.Namespace) -> int:
+
+    return asyncio.run(
+        control_run(
+            args.command,
+            args.session_id,
+            run_id=args.run_id,
+            reason=getattr(args, "reason", None),
+            arguments=getattr(args, "modify", None),
+            **output_options(args),
+        )
+    )

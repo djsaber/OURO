@@ -2,9 +2,8 @@ import asyncio
 from contextlib import nullcontext
 from functools import partial
 
-from ouro.config.plugin_settings import InstalledPlugin
+from ouro.config.plugin_settings import InstalledPlugin, PluginInstallOptions
 from ouro.kernel.permissions import ToolPolicyOverride
-from ouro.tui.runtime.models import TuiPluginInstallConfiguration
 from ouro.tui.terminal.presentation import PERMISSION_LABELS
 from ouro.tui.terminal.theme import DEFAULT_TUI_THEME, TuiTheme
 from ouro.tui.ui.editors import ConfirmationScreen
@@ -15,7 +14,7 @@ from ouro.tui.workflows.context import WorkflowContext
 from ouro.tui.workflows.settings_forms import TOOL_PERMISSION_CHOICES, tool_permission_choices
 
 
-class PluginInstallScreen(FormScreen[TuiPluginInstallConfiguration]):
+class PluginInstallScreen(FormScreen[PluginInstallOptions]):
     def __init__(self, *, update: bool = False) -> None:
         self.action = "Update" if update else "Install"
         super().__init__(
@@ -46,11 +45,11 @@ class PluginInstallScreen(FormScreen[TuiPluginInstallConfiguration]):
             ),
         )
 
-    def draft(self) -> TuiPluginInstallConfiguration:
+    def draft(self) -> PluginInstallOptions:
         source = self.values.get("plugin-source")
         if not source:
             raise ValueError("Source is required")
-        return TuiPluginInstallConfiguration(
+        return PluginInstallOptions(
             source=source,
             ref=self.values.get("plugin-ref") or None,
             subdirectory=self.values.get("plugin-subdirectory") or None,

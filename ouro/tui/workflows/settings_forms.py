@@ -1,19 +1,17 @@
 from collections.abc import Awaitable, Callable, Iterable
 from typing import Literal
 
+from ouro.config.compaction import CompactionConfig, CompactionModelConfig
 from ouro.config.models import AvailableModel
 from ouro.config.permissions import DEFAULT_REVIEWER_ID
-from ouro.config.views import (
-    CompactionConfigView,
-    ToolExecutionConfigView,
-)
+from ouro.config.runtime import ToolExecutionUpdate
+from ouro.config.tool_execution import ToolExecutionConfig
+from ouro.kernel.context import CompactionPolicy
 from ouro.kernel.permissions import ToolPolicyEntry, ToolPolicyOverride
 from ouro.kernel.reasoning import ReasoningRequest
 from ouro.kernel.session import DEFAULT_MODEL
 from ouro.tui.runtime.models import (
     ToolApprovalCatalog,
-    TuiCompactionConfiguration,
-    TuiToolExecutionConfiguration,
 )
 from ouro.tui.terminal.presentation import (
     PERMISSION_LABELS,
@@ -35,12 +33,12 @@ from ouro.tui.workflows.model_choices import (
 )
 
 
-class CompactionConfigurationScreen(FormScreen[TuiCompactionConfiguration]):
+class CompactionConfigurationScreen(FormScreen[CompactionConfig]):
     """Edit compaction policy through the shared grouped inline menu."""
 
     def __init__(
         self,
-        config: CompactionConfigView,
+        config: CompactionConfig,
         *,
         models: tuple[AvailableModel, ...],
         on_auto: Callable[[bool], Awaitable[None]],
@@ -71,8 +69,8 @@ class CompactionConfigurationScreen(FormScreen[TuiCompactionConfiguration]):
         values = {
             "compaction-strategy": config.strategy_id,
             "compaction-fallback": config.fallback_strategy_id or _NO_FALLBACK,
-            "compaction-trigger": str(policy["trigger_ratio"]),
-            "compaction-target": str(policy["target_ratio"]),
+            "compaction-trigger": str(policy.trigger_ratio),
+            "compaction-target": str(policy.target_ratio),
             "compaction-model": configured_model,
             "compaction-temperature": _optional_text(config.model.temperature),
             "compaction-max-output": _optional_text(config.model.max_output_tokens),
@@ -82,7 +80,7 @@ class CompactionConfigurationScreen(FormScreen[TuiCompactionConfiguration]):
         super().__init__(
             title="CONTEXT COMPACTION",
             values=values,
-            toggles={"compaction-auto": bool(policy["auto_enabled"])},
+            toggles={"compaction-auto": bool(policy.auto_enabled)},
             save=SaveAction("compaction-save"),
         )
 
@@ -112,7 +110,7 @@ class CompactionConfigurationScreen(FormScreen[TuiCompactionConfiguration]):
             theme=theme_for(self),
         )
 
-    def draft(self) -> TuiCompactionConfiguration:
+    def draft(self) -> CompactionConfig:
         strategy = self.values["compaction-strategy"]
         fallback = self.values["compaction-fallback"]
         model = self.values["compaction-model"]
@@ -127,19 +125,32 @@ class CompactionConfigurationScreen(FormScreen[TuiCompactionConfiguration]):
         max_output_tokens = _optional_positive_int(
             self.values["compaction-max-output"], "Max output tokens"
         )
-        return TuiCompactionConfiguration(
+        provider, _, endpoint = (
+            model.partition("/") if model not in (DEFAULT_MODEL, _RUNTIME_MODEL) else ("", "", "")
+        )
+        return CompactionConfig(
             strategy_id=strategy,
             fallback_strategy_id=None if fallback == _NO_FALLBACK else fallback,
-            trigger_ratio=trigger,
-            target_ratio=target,
-            model_key=None if model == _RUNTIME_MODEL else model,
-            temperature=(
-                _optional_bounded_float(
-                    self.values["compaction-temperature"], "Temperature", minimum=0.0, maximum=2.0
-                )
+            policy=CompactionPolicy(
+                auto_enabled=self.toggles["compaction-auto"],
+                trigger_ratio=trigger,
+                target_ratio=target,
             ),
-            max_output_tokens=max_output_tokens,
-            reasoning=_reasoning_request(self.values["compaction-reasoning"]),
+            model=CompactionModelConfig(
+                provider_id=provider or None,
+                endpoint_id=endpoint or None,
+                use_default_model=model == DEFAULT_MODEL,
+                temperature=(
+                    _optional_bounded_float(
+                        self.values["compaction-temperature"],
+                        "Temperature",
+                        minimum=0.0,
+                        maximum=2.0,
+                    )
+                ),
+                max_output_tokens=max_output_tokens,
+                reasoning=_reasoning_request(self.values["compaction-reasoning"]),
+            ),
         )
 
     def fields(self) -> Iterable[FieldSpec | Choice]:
@@ -236,14 +247,14 @@ def _compaction_reasoning_options(model: AvailableModel | None) -> tuple[str, ..
     return tuple(values)
 
 
-class ToolConfigurationScreen(FormScreen[TuiToolExecutionConfiguration]):
+class ToolConfigurationScreen(FormScreen[ToolExecutionUpdate]):
     """Edit shared limits and open the execution and approval menus."""
 
     def __init__(
         self,
-        config: ToolExecutionConfigView,
+        config: ToolExecutionConfig,
         *,
-        on_update: Callable[[TuiToolExecutionConfiguration], Awaitable[ToolExecutionConfigView]],
+        on_update: Callable[[ToolExecutionUpdate], Awaitable[ToolExecutionConfig]],
         on_open: Callable[[str], Awaitable[None]],
     ) -> None:
         self._save_settings = on_update
@@ -261,8 +272,8 @@ class ToolConfigurationScreen(FormScreen[TuiToolExecutionConfiguration]):
     async def activate(self, key: str) -> None:
         await self._on_open(key)
 
-    def draft(self) -> TuiToolExecutionConfiguration:
-        return TuiToolExecutionConfiguration(
+    def draft(self) -> ToolExecutionUpdate:
+        return ToolExecutionUpdate(
             max_concurrency=positive_int(self.values["tool-max-concurrency"], "Max at once"),
             max_output_chars=positive_int(self.values["tool-max-output"], "Output limit"),
         )
@@ -274,7 +285,7 @@ class ToolConfigurationScreen(FormScreen[TuiToolExecutionConfiguration]):
             "GENERAL",
             "toggle",
             on_toggle=lambda parallel: self._save_settings(
-                TuiToolExecutionConfiguration(mode="parallel" if parallel else "sequential")
+                ToolExecutionUpdate(mode="parallel" if parallel else "sequential")
             ),
         )
         for key, label, unit in (
@@ -308,10 +319,10 @@ class ToolExecutionScreen(ChoiceScreen):
 
     def __init__(
         self,
-        config: ToolExecutionConfigView,
+        config: ToolExecutionConfig,
         *,
         tools: tuple[ToolPolicyEntry, ...],
-        on_update: Callable[[TuiToolExecutionConfiguration], Awaitable[ToolExecutionConfigView]],
+        on_update: Callable[[ToolExecutionUpdate], Awaitable[ToolExecutionConfig]],
     ) -> None:
         self._save_settings = on_update
         self._tools = {t.identity or t.name: t for t in tools if t.available}
@@ -351,7 +362,7 @@ class ToolExecutionScreen(ChoiceScreen):
                 )
         return tuple(choices)
 
-    async def _save_mode(self, update: TuiToolExecutionConfiguration) -> bool:
+    async def _save_mode(self, update: ToolExecutionUpdate) -> bool:
         try:
             self._ptc = (await self._save_settings(update)).ptc
         except Exception as exc:
@@ -361,7 +372,7 @@ class ToolExecutionScreen(ChoiceScreen):
 
     async def _select_mode(self, key: str) -> None:
         if key == "ptc-enabled":
-            await self._save_mode(TuiToolExecutionConfiguration(ptc_enabled=not self._ptc.enabled))
+            await self._save_mode(ToolExecutionUpdate(ptc_enabled=not self._ptc.enabled))
             return
 
         identity = key.removeprefix("ptc:")
@@ -372,7 +383,7 @@ class ToolExecutionScreen(ChoiceScreen):
 
         async def save_route(value: str) -> bool:
             return await self._save_mode(
-                TuiToolExecutionConfiguration(ptc_tools={identity: _PTC_MODES[value]})
+                ToolExecutionUpdate(ptc_tools={identity: _PTC_MODES[value]})
             )
 
         self.push_picker(

@@ -4,23 +4,17 @@ from typing import Any, Literal, Required
 
 from pydantic import Field, computed_field
 
-from ouro.config.compaction import CompactionModelConfig
-from ouro.config.endpoints import SystemPromptMessageRole
-from ouro.config.prompts import PromptConfig
+from ouro.config.endpoints import ProviderEndpointConfig
 from ouro.config.provider_models import (
     ProviderConnectionOptions,
     ProviderProtocol,
     ProviderTemplateOrigin,
     ProviderType,
 )
-from ouro.config.reasoning import EndpointReasoningConfig
-from ouro.config.tool_execution import PtcConfig
-from ouro.kernel.delegation import SpawnPolicy
 from ouro.kernel.permissions import ToolPolicyOverride
-from ouro.kernel.reasoning import ReasoningRequest
 from ouro.kernel.request_context import ProviderRetryPolicy
 from ouro.kernel.skill import SkillPackageId
-from ouro.kernel.tool import ExternalToolEffect, ToolExecutionMode
+from ouro.kernel.tool import ExternalToolEffect
 from ouro.serialization import ApplicationDTO, Diagnostic
 
 ConfigurationSection = Literal[
@@ -89,27 +83,7 @@ class CredentialStatus(ApplicationDTO):
         return self.state in {"not_required", "configured"}
 
 
-class ProviderEndpointView(ApplicationDTO):
-    endpoint_id: str
-    display_name: str | None = None
-    model_id: str
-    base_url: str | None = None
-    api_path: str | None = None
-    temperature: float | None = None
-    context_window: int
-    max_output_tokens: int | None = None
-    supports_tools: bool
-    supports_image_input: bool
-    supports_audio_input: bool
-    supports_video_input: bool
-    supports_inline_system_messages: bool
-    system_prompt_message_role: SystemPromptMessageRole | None = None
-    supports_streaming: bool
-    supports_structured_output: bool
-    reasoning_text_field: Literal["reasoning_content", "reasoning"] | None = None
-    reasoning: EndpointReasoningConfig = Field(default_factory=EndpointReasoningConfig)
-    request_options: dict[str, Any] = Field(default_factory=dict)
-    metadata: dict[str, Any] = Field(default_factory=dict)
+class ProviderEndpointView(ProviderEndpointConfig):
     default: bool = False
 
 
@@ -183,77 +157,6 @@ class ProviderTemplateCatalogView(ApplicationDTO):
     notices: list[str] = Field(default_factory=list)
 
 
-class SystemPromptConfigView(ApplicationDTO):
-    config_path: str
-    config: PromptConfig
-    effective_system_prompt: str
-    change: ConfigurationChange | None = None
-
-
-class PermissionConfigView(ApplicationDTO):
-    config_path: str
-    tools: dict[str, ToolPolicyOverride] = Field(default_factory=dict)
-    plugins: dict[str, ToolPolicyOverride] = Field(default_factory=dict)
-    reviewer_id: str = "builtin.rules"
-    reviewer_timeout_seconds: float = 10.0
-    change: ConfigurationChange | None = None
-
-
-class ToolExecutionConfigView(ApplicationDTO):
-    config_path: str
-    mode: ToolExecutionMode
-    max_concurrency: int
-    max_output_chars: int
-    ptc: PtcConfig = Field(default_factory=PtcConfig, exclude_if=PtcConfig.empty)
-    change: ConfigurationChange | None = None
-
-
-class QueuedInputConfigView(ApplicationDTO):
-    config_path: str
-    consumption_mode: Literal["one_by_one", "all_at_once"]
-    change: ConfigurationChange | None = None
-
-
-class RunBudgetConfigView(ApplicationDTO):
-    config_path: str
-    max_model_rounds: int | None = None
-    max_input_tokens: int | None = None
-    max_output_tokens: int | None = None
-    max_elapsed_seconds: float | None = None
-    change: ConfigurationChange | None = None
-
-
-class AgentRuntimeConfigView(ApplicationDTO):
-    config_path: str
-    spawn_policy: SpawnPolicy
-    change: ConfigurationChange | None = None
-
-
-class CompactionConfigView(ApplicationDTO):
-    config_path: str
-    strategy_id: str
-    fallback_strategy_id: str | None = None
-    policy: dict[str, Any] = Field(default_factory=dict)
-    model: CompactionModelConfig
-    change: ConfigurationChange | None = None
-
-
-class CompactionConfigInput(ApplicationDTO):
-    """Compaction options. Omit the auto switch with None to keep its saved value."""
-
-    strategy_id: str
-    fallback_strategy_id: str | None = None
-    auto_enabled: bool | None = True
-    trigger_ratio: float
-    target_ratio: float
-    provider_id: str | None = None
-    endpoint_id: str | None = None
-    use_default_model: bool = False
-    temperature: float | None = None
-    max_output_tokens: int | None = Field(default=None, ge=1, strict=True)
-    reasoning: ReasoningRequest | None = None
-
-
 class MCPServerConfigView(ApplicationDTO):
     server_id: str = Field(exclude=True)
     name: str
@@ -277,22 +180,6 @@ class MCPServerConfigView(ApplicationDTO):
     tool_policy_overrides: dict[str, ToolPolicyOverride] = Field(default_factory=dict)
     trust_annotations: bool = False
     tool_effect_overrides: dict[str, ExternalToolEffect] = Field(default_factory=dict)
-
-
-class MCPConfigCatalogView(ApplicationDTO):
-    config_path: str
-    servers: list[MCPServerConfigView] = Field(default_factory=list)
-    change: ConfigurationChange | None = None
-
-
-class MCPConnectionCheckView(ApplicationDTO):
-    ok: bool
-    status: MCPConnectionStatus
-    server: MCPServerConfigView
-    server_info: dict[str, Any] | None = None
-    tool_names: tuple[str, ...] = ()
-    error: str | None = None
-    diagnostics: tuple[Diagnostic, ...] = ()
 
 
 class SkillRootView(ApplicationDTO):
@@ -365,17 +252,3 @@ class SkillToggleView(ApplicationDTO):
 class SkillsPromptView(ApplicationDTO):
     skill_count: int
     prompt: str
-
-
-class ConfigurationOverview(ApplicationDTO):
-    config_path: str
-    providers: ProviderCatalogView
-    prompt: SystemPromptConfigView
-    permissions: PermissionConfigView
-    tool_execution: ToolExecutionConfigView
-    queued_inputs: QueuedInputConfigView
-    run_budget: RunBudgetConfigView
-    agents: AgentRuntimeConfigView
-    compaction: CompactionConfigView
-    skills: SkillPolicyView
-    mcp: MCPConfigCatalogView

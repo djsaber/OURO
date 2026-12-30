@@ -59,7 +59,7 @@ async def test_endpoint_media_toggles_use_shared_configuration_validation(window
             and not saved.supports_image_input
         )
         editor = EndpointConfigurationScreen(facade.models.provider(provider_id), saved)
-        assert editor.draft().supports_audio_input and editor.draft().supports_video_input
+        assert editor.draft()["supports_audio_input"] and editor.draft()["supports_video_input"]
 
         responses_id = facade.models.add_provider(
             display_name="Images",
@@ -95,8 +95,8 @@ async def test_header_editor_preserves_secrets_and_explicitly_replaces_or_clears
         app.push_screen(screen)
         await pilot.pause()
         assert screen.values["provider-headers"] == ""
-        assert screen.draft().headers is None
-        await app.client.config.update_provider(provider_id, replace(screen.draft(), timeout=17))
+        assert screen.draft()["headers"] is None
+        await app.client.config.update_provider(provider_id, dict(screen.draft(), timeout=17))
         from ouro.config import ProviderConfigManager
 
         configs = ProviderConfigManager(tmp_path)
@@ -177,8 +177,8 @@ async def test_endpoint_reasoning_presets_sync_settings_and_can_be_saved(
         assert options.get_option(f"preset:{incompatible}").disabled
         await select_choice(app, pilot, f"preset:{summary_preset}")
         await wait_for_menu_action(pilot, screen)
-        assert screen.draft().reasoning.capability.supported_summaries == summaries
-        assert screen.draft().reasoning.capability.default.summary == summaries[0]
+        assert screen.draft()["reasoning"].capability.supported_summaries == summaries
+        assert screen.draft()["reasoning"].capability.default.summary == summaries[0]
         await select_choice(app, pilot, "endpoint-reasoning-effort", title="EFFORT")
         options = app.screen.query_one("#choice-list", OptionList)
         assert not options.get_option(preset).disabled
@@ -187,17 +187,17 @@ async def test_endpoint_reasoning_presets_sync_settings_and_can_be_saved(
         await select_choice(app, pilot, preset)
         await wait_for_menu_action(pilot, screen)
         assert app.screen is screen
-        assert screen.draft().reasoning.capability.supported_summaries == summaries
+        assert screen.draft()["reasoning"].capability.supported_summaries == summaries
         await select_choice(app, pilot, "endpoint-reasoning-summary", title="SUMMARY")
         await select_choice(app, pilot, f"preset:{summary_preset}")
         await wait_for_menu_action(pilot, screen)
-        assert screen.draft().reasoning.capability.default.summary == summaries[0]
+        assert screen.draft()["reasoning"].capability.default.summary == summaries[0]
         await screen._save_field("endpoint-display-name", "Main")
         expected = reasoning_effort_preset(preset)
         expected.capability.supported_summaries = summaries
         expected.capability.default.summary = summaries[0]
         expected.profile.summary = reasoning_summary_preset(summary_preset).profile.summary
-        assert screen.draft().reasoning == expected
+        assert screen.draft()["reasoning"] == expected
         await select_choice(app, pilot, "endpoint-reasoning-config")
         assert json.loads(screen.editor.text) == expected.model_dump(mode="json", exclude_none=True)
         await pilot.press("escape")
@@ -205,7 +205,7 @@ async def test_endpoint_reasoning_presets_sync_settings_and_can_be_saved(
         await select_choice(app, pilot, "endpoint-reasoning-summary", title="SUMMARY")
         await select_choice(app, pilot, "preset:none")
         await wait_for_menu_action(pilot, screen)
-        cleared = screen.draft().reasoning
+        cleared = screen.draft()["reasoning"]
         assert cleared.capability.supported_summaries == ()
         assert cleared.capability.default.summary is None
         assert cleared.capability.default.effort == expected.capability.default.effort
@@ -223,11 +223,11 @@ async def test_endpoint_reasoning_presets_sync_settings_and_can_be_saved(
         await select_choice(app, pilot, "endpoint-reasoning-summary", title="SUMMARY")
         await select_choice(app, pilot, f"preset:{summary_preset}")
         await wait_for_menu_action(pilot, screen)
-        assert screen.draft().reasoning.capability.default.summary == summaries[-1]
+        assert screen.draft()["reasoning"].capability.default.summary == summaries[-1]
         saved = await app.client.config.add_endpoint(provider_id, screen.draft())
         assert saved.reasoning == expected
         editor = EndpointConfigurationScreen(facade.models.provider(provider_id), saved)
-        assert editor.draft().reasoning is None
+        assert "reasoning" not in editor.draft()
 
 
 @pytest.mark.parametrize(
@@ -288,7 +288,7 @@ async def test_create_custom_provider_through_protocol_entry_and_preserve_on_edi
         protocol_choice = next(c for c in editor._choices if c.value == "provider-protocol")
         assert protocol_choice.disabled
         assert protocol_choice.trailing == label
-        draft = replace(editor.draft(), timeout=15)
+        draft = dict(editor.draft(), timeout=15)
         updated = await app.client.config.update_provider(provider_id, draft)
         assert updated.protocol == protocol
         assert updated.api_path == api_path
@@ -297,7 +297,7 @@ async def test_create_custom_provider_through_protocol_entry_and_preserve_on_edi
         with pytest.raises(ConfigError, match="protocol cannot be changed"):
             await app.client.config.update_provider(
                 provider_id,
-                replace(
+                dict(
                     draft,
                     protocol=(
                         "anthropic-messages"
@@ -327,8 +327,8 @@ async def test_custom_provider_path_edit_keeps_the_chosen_protocol(
         await select_choice(app, pilot, "provider-api-path")
         await pilot.press("ctrl+u", *"/gateway/chat", "enter")
         await pilot.pause()
-        assert screen.draft().protocol == profile.protocol
-        assert screen.draft().api_path == "/gateway/chat"
+        assert screen.draft()["protocol"] == profile.protocol
+        assert screen.draft()["api_path"] == "/gateway/chat"
 
 
 @pytest.mark.parametrize("provider_type", ["openai", "openai-codex", "anthropic"])
@@ -337,9 +337,9 @@ def test_template_protocol_is_visible_and_fixed(tmp_path, provider_type):
     screen = ProviderConfigurationScreen(ProviderSetupProfile.from_template(template))
     choice = next(c for c in screen._choices if c.value == "provider-protocol")
     assert choice.disabled
-    assert screen.draft().protocol == template.protocol
-    assert screen.draft().auth_driver == template.auth_driver
-    assert screen.draft().api_key_env is None
+    assert screen.draft()["protocol"] == template.protocol
+    assert screen.draft()["auth_driver"] == template.auth_driver
+    assert screen.draft()["api_key_env"] is None
 
 
 def test_static_preset_credentials_remain_unbound_until_explicitly_configured(tmp_path):
@@ -349,9 +349,9 @@ def test_static_preset_credentials_remain_unbound_until_explicitly_configured(tm
     screen = ProviderConfigurationScreen(profile)
     credential = next(choice for choice in screen._choices if choice.value == "provider-credential")
     assert credential.trailing == ""
-    assert screen.draft().api_key is None and screen.draft().api_key_env is None
+    assert screen.draft()["api_key"] is None and screen.draft()["api_key_env"] is None
     created = facade.models.add_provider(display_name="DeepSeek", provider_type="deepseek")
     provider = facade.models.provider(created.changed_provider_id)
     assert provider.credential.reference == "none"
     reopened = ProviderConfigurationScreen(profile, provider)
-    assert reopened.draft().api_key_env is None
+    assert reopened.draft()["api_key_env"] is None

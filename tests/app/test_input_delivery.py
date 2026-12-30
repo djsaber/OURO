@@ -6,7 +6,7 @@ from collections.abc import AsyncIterator
 import pytest
 
 from ouro.bootstrap import build_engine
-from ouro.config.queued_inputs import QueuedInputConfigManager
+from ouro.config.runtime import RuntimeSettingsResolver
 from ouro.kernel.context import PreparedRequest
 from ouro.kernel.ports.provider import StreamChunk
 from ouro.kernel.run import RunBudget
@@ -55,8 +55,8 @@ class GatedModel:
 async def test_eligible_inputs_reach_their_request_or_run_in_order(
     tmp_path, consumption_mode, delivery, distinct_runs, contexts
 ):
-    settings = QueuedInputConfigManager(tmp_path)
-    settings.update(
+    settings = RuntimeSettingsResolver(tmp_path)
+    settings.update_queued_inputs(
         consumption_mode="one_by_one" if consumption_mode == "all_at_once" else "all_at_once"
     )
     model = GatedModel()
@@ -67,7 +67,7 @@ async def test_eligible_inputs_reach_their_request_or_run_in_order(
             await model.started.wait()
             for text in ("a", "b"):
                 await engine.sessions.enqueue(sid, QueuedInput({"text": text}, mode=delivery))
-            settings.update(consumption_mode=consumption_mode)
+            settings.update_queued_inputs(consumption_mode=consumption_mode)
             model.release.set()
             assert (await running).status == "completed"
             for _ in range(distinct_runs - 1):

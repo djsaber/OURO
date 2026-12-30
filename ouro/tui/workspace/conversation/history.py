@@ -1,7 +1,6 @@
 """Display virtual transcript rows and coordinate selection and disclosure."""
 
 from collections.abc import Iterable
-from dataclasses import replace
 
 from textual import events
 from textual.events import Resize
@@ -12,7 +11,6 @@ from textual.selection import Selection
 from textual.strip import Strip
 
 from ouro.tui.runtime.models import AgentTreeNode, RuntimeToolCallActivity
-from ouro.tui.runtime.status import RunPresentation
 from ouro.tui.terminal.rendering import MessageCopyRequested, RangeSelectionOnly
 from ouro.tui.terminal.theme import theme_for
 from ouro.tui.workspace.conversation import renderer
@@ -349,18 +347,6 @@ class ConversationHistory(RangeSelectionOnly, ScrollView, can_focus=False):
                 break
             await self.wait_for_refresh()
         raise RuntimeError("Session history layout did not complete")
-
-    def update_run(self, run: RunPresentation) -> bool:
-        """Reconcile an existing summary without changing its history boundary."""
-        index = self.buffer.run_entry_indexes.get(run.run_id)
-        if index is None:
-            return False
-        entry = self.buffer.items[index]
-        if entry.run != run:
-            self.buffer.items[index] = replace(entry, run=run)
-            if not self.renderer.rerender_entry(index):
-                self.renderer.render_entries()
-        return True
 
     def update_tools(
         self,

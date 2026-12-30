@@ -7,7 +7,6 @@ from ouro.bootstrap import build_configuration
 from ouro.config import reasoning_effort_preset
 from ouro.config.provider_templates import get_provider_template
 from ouro.tui.app import OuroTuiApp
-from ouro.tui.runtime.models import TuiEndpointConfiguration, TuiProviderConfiguration
 from ouro.tui.ui.menu import ChoiceScreen
 from ouro.tui.ui.widgets import ActivityIndicator
 from ouro.tui.workflows.endpoint_form import EndpointConfigurationScreen
@@ -36,9 +35,9 @@ def test_endpoint_history_field_is_independent_of_generation_editor(tmp_path):
     screen.values["endpoint-reasoning-config"] = reasoning_effort_preset(
         "thinking-toggle"
     ).model_dump_json()
-    assert screen.draft().reasoning_text_field == "reasoning"
+    assert screen.draft()["reasoning_text_field"] == "reasoning"
     screen.values["endpoint-reasoning-field"] = ""
-    assert screen.draft().reasoning_text_field is None
+    assert screen.draft()["reasoning_text_field"] is None
     field_choice = next(c for c in screen.rows() if c.value == "endpoint-reasoning-field")
     assert field_choice.trailing == "None"
     screen.values["endpoint-reasoning-field"] = "unknown"
@@ -111,7 +110,7 @@ async def test_endpoint_configuration_screen_is_provider_scoped_and_validates_dr
         options.highlighted = options.get_option_index("endpoint-inline-system-messages")
         await pilot.press("enter")
         await pilot.pause()
-        assert screen.draft().supports_inline_system_messages is True
+        assert screen.draft()["supports_inline_system_messages"] is True
         assert screen.toggles["endpoint-streaming"] is True
 
         for invalid in ("[]", '{"capability":{"undeclared_field":null}}'):
@@ -129,7 +128,7 @@ async def test_endpoint_configuration_screen_is_provider_scoped_and_validates_dr
         preset_options.focus()
         await pilot.press("enter")
         await _wait_for_screen(app, EndpointConfigurationScreen, title="ADD ENDPOINT")
-        assert screen.draft().reasoning == reasoning_effort_preset("thinking-toggle")
+        assert screen.draft()["reasoning"] == reasoning_effort_preset("thinking-toggle")
         assert options.get_option("endpoint-save").disabled is False
 
         screen.values["endpoint-reasoning-config"] = (
@@ -158,21 +157,20 @@ async def test_endpoint_configuration_screen_is_provider_scoped_and_validates_dr
 
         assert len(results) == 1
         draft = results[0]
-        assert isinstance(draft, TuiEndpointConfiguration)
-        assert draft.display_name == "New endpoint"
-        assert draft.model_id == "provider-model"
-        assert draft.context_window == 100
-        assert draft.max_output_tokens == 50
-        assert draft.supports_tools is True
-        assert draft.supports_image_input is True
-        assert draft.supports_audio_input is False
-        assert draft.supports_video_input is False
-        assert draft.supports_streaming is True
-        assert draft.supports_structured_output is True
-        assert draft.reasoning is not None
-        assert draft.reasoning.profile is not None
-        assert draft.reasoning.profile.name == "vendor-thinking"
-        assert draft.request_options == {"seed": 7}
+        assert draft["display_name"] == "New endpoint"
+        assert draft["model_id"] == "provider-model"
+        assert draft["context_window"] == 100
+        assert draft["max_output_tokens"] == 50
+        assert draft["supports_tools"] is True
+        assert draft["supports_image_input"] is True
+        assert draft["supports_audio_input"] is False
+        assert draft["supports_video_input"] is False
+        assert draft["supports_streaming"] is True
+        assert draft["supports_structured_output"] is True
+        assert draft["reasoning"] is not None
+        assert draft["reasoning"].profile is not None
+        assert draft["reasoning"].profile.name == "vendor-thinking"
+        assert draft["request_options"] == {"seed": 7}
 
         saved = await app.client.config.add_endpoint(provider_id, draft)
         edit = EndpointConfigurationScreen(provider, saved)
@@ -377,11 +375,10 @@ async def test_provider_configuration_uses_shared_grouped_inline_menu(
 
         assert len(results) == 1
         draft = results[0]
-        assert isinstance(draft, TuiProviderConfiguration)
-        assert draft.api_key == "prpasted on two linese"
-        assert draft.api_key_env is None
-        assert draft.enabled is True
-        assert draft.provider_options == {"tool_choice": "none", "top_p": 0.8}
+        assert draft["api_key"] == "prpasted on two linese"
+        assert draft["api_key_env"] is None
+        assert draft["enabled"] is True
+        assert draft["provider_options"] == {"tool_choice": "none", "top_p": 0.8}
 
 
 def test_provider_editors_preserve_redacted_request_options_when_unchanged(
@@ -424,9 +421,9 @@ def test_provider_editors_preserve_redacted_request_options_when_unchanged(
 
     assert provider.provider_options == {"api_key": "***", "top_p": 0.8}
     assert endpoint.request_options == {"nested": {"password": "***"}, "seed": 7}
-    assert provider_draft.provider_options is None
-    assert endpoint_draft.reasoning is None
-    assert endpoint_draft.request_options is None
+    assert provider_draft["provider_options"] is None
+    assert "reasoning" not in endpoint_draft
+    assert "request_options" not in endpoint_draft
 
 
 @pytest.mark.asyncio
@@ -484,5 +481,4 @@ async def test_provider_configuration_preserves_existing_enabled_state(
 
         assert len(results) == 1
         draft = results[0]
-        assert isinstance(draft, TuiProviderConfiguration)
-        assert draft.enabled is False
+        assert draft["enabled"] is False

@@ -288,12 +288,12 @@ async def test_failed_queue_setting_update_preserves_the_saved_value(tmp_path: P
     changed = Mock()
     remote = AsyncMock()
     config = ConfigGateway(tmp_path, settings, remote, remote, lambda: None, changed)
-    await config.update_queued_input_consumption("all_at_once")
-    assert (await config.queued_input_configuration()).consumption_mode == "all_at_once"
+    await config.update_queued_inputs(consumption_mode="all_at_once")
+    assert ((await config.runtime()).queued_inputs).consumption_mode == "all_at_once"
     monkeypatch.setattr(
-        type(settings.execution), "update_queued_inputs", Mock(side_effect=OSError("read-only"))
+        type(settings.execution.file), "edit", Mock(side_effect=OSError("read-only"))
     )
     with pytest.raises(OSError, match="read-only"):
-        await config.update_queued_input_consumption("one_by_one")
-    assert (await config.queued_input_configuration()).consumption_mode == "all_at_once"
+        await config.update_queued_inputs(consumption_mode="one_by_one")
+    assert ((await config.runtime()).queued_inputs).consumption_mode == "all_at_once"
     await config.close()

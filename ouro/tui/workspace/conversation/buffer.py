@@ -155,15 +155,6 @@ class HistoryBuffer:
             self.reasoning_expanded_by_entry[entry_index] = reasoning_expanded
         return entry_index
 
-    def tool_activity(
-        self,
-        run_id: str | None,
-        batch_id: str | None,
-        tool_call_id: str,
-    ) -> RuntimeToolCallActivity | None:
-        index = self.tool_entry_indexes.get((run_id, batch_id, tool_call_id))
-        return self.items[index].tool if index is not None else None
-
     @property
     def presented_run_ids(self) -> frozenset[str]:
         return frozenset(self.run_entry_indexes)

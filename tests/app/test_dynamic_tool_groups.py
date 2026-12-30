@@ -6,7 +6,7 @@ import pytest
 
 from ouro.bootstrap import build_engine
 from ouro.config.agents import AgentDefinitionsConfigManager, AgentRuntimeConfig
-from ouro.config.tool_execution import ToolExecutionConfigManager
+from ouro.config.runtime import RuntimeSettingsResolver
 from ouro.kernel.delegation import SpawnPolicy
 from ouro.kernel.ports.provider import StreamChunk
 from ouro.mcp.models import MCPRemoteTool
@@ -18,7 +18,7 @@ from tests.mcp.test_manager import FakeFactory, FakeSession
 
 
 async def test_tool_groups_use_live_mode_and_limit_without_restarting(tmp_path, monkeypatch):
-    config = ToolExecutionConfigManager(tmp_path)
+    config = RuntimeSettingsResolver(tmp_path)
     provider = Script()
     (tmp_path / "input.txt").write_text("data")
     async with build_engine(tmp_path, providers={"default": lambda _: provider}) as engine:
@@ -38,7 +38,7 @@ async def test_tool_groups_use_live_mode_and_limit_without_restarting(tmp_path, 
             ("parallel", 3, [3]),
             ("sequential", 3, [1, 1, 1]),
         ):
-            config.update(mode=mode, max_concurrency=limit)
+            config.update_tool_execution(mode=mode, max_concurrency=limit)
             barriers = {}
             calls = [call("Read", {"path": "input.txt"}, i) for i in range(3)]
             provider.rounds.extend([[*calls, StreamChunk("done")], reply("Done.")])

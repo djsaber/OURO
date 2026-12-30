@@ -4,8 +4,7 @@ from dataclasses import dataclass
 from ouro.config import ProviderProtocol, ProviderType
 from ouro.config.provider_headers import parse_provider_headers
 from ouro.config.provider_models import default_api_path, resolve_provider_connection
-from ouro.config.views import ProviderTemplateView, ProviderView
-from ouro.tui.runtime.models import TuiProviderConfiguration
+from ouro.config.views import ProviderDefinitionOptions, ProviderTemplateView, ProviderView
 from ouro.tui.terminal.theme import DEFAULT_TUI_THEME, TuiTheme, theme_for
 from ouro.tui.ui.form import (
     FieldSpec,
@@ -76,7 +75,7 @@ CUSTOM_PROVIDER_PROFILES = tuple(
 )
 
 
-class ProviderConfigurationScreen(FormScreen[TuiProviderConfiguration]):
+class ProviderConfigurationScreen(FormScreen[ProviderDefinitionOptions]):
     """Edit provider settings through the shared grouped inline-edit menu."""
 
     def __init__(
@@ -150,7 +149,7 @@ class ProviderConfigurationScreen(FormScreen[TuiProviderConfiguration]):
             "inline:"
         )
 
-    def draft(self) -> TuiProviderConfiguration:
+    def draft(self) -> ProviderDefinitionOptions:
         display_name = self.values["provider-display-name"]
         base_url = self.values["provider-base-url"]
         api_path = self.values["provider-api-path"]
@@ -168,7 +167,7 @@ class ProviderConfigurationScreen(FormScreen[TuiProviderConfiguration]):
         headers = json_object(headers_text, "Request headers") if headers_text else None
         if headers is not None:
             parse_provider_headers(headers)
-        return TuiProviderConfiguration(
+        return ProviderDefinitionOptions(
             display_name=display_name,
             provider_type=self._profile.provider_type,
             protocol=self._protocol,

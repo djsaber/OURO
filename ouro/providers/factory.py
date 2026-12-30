@@ -12,13 +12,8 @@ from ouro.config.provider_models import (
     ProviderRuntimeOptions,
     is_plugin_protocol,
     provider_protocol_spec,
-    validate_media_protocol_compatibility,
-    validate_provider_protocol,
-    validate_reasoning_protocol_compatibility,
-    validate_request_options,
-    validate_system_prompt_message_role,
 )
-from ouro.config.providers.runtime import validate_runtime_auth
+from ouro.config.providers.runtime import validate_runtime_options
 from ouro.config.reasoning import EndpointReasoningConfig
 from ouro.kernel.errors import ConfigError
 from ouro.kernel.reasoning import ReasoningRequest
@@ -55,26 +50,29 @@ def build_runtime_adapter(
     request_policy: ProviderRequestPolicy | None = None,
     plugin_provider: Callable[[ProviderBuildContext], Provider] | None = None,
 ) -> RuntimeAdapter:
+    validate_runtime_options(options)
+    return build_resolved_adapter(
+        options,
+        credentials=credentials,
+        authenticator=authenticator,
+        request_policy=request_policy,
+        plugin_provider=plugin_provider,
+    )
+
+
+def build_resolved_adapter(
+    options: ProviderRuntimeOptions,
+    *,
+    credentials: CredentialResolver | None = None,
+    authenticator: RequestAuthenticator | None = None,
+    request_policy: ProviderRequestPolicy | None = None,
+    plugin_provider: Callable[[ProviderBuildContext], Provider] | None = None,
+) -> RuntimeAdapter:
     """Build the provider boundary from fully resolved runtime options."""
 
-    validate_runtime_auth(options)
     protocol = options.protocol or "faux"
-    try:
-        validate_provider_protocol(protocol)
-    except ValueError as exc:
-        raise ConfigError(str(exc)) from exc
     if is_plugin_protocol(protocol) and (authenticator is not None or request_policy is not None):
         raise ConfigError("plugin providers require static authentication")
-    try:
-        validate_system_prompt_message_role(protocol, options.system_prompt_message_role)
-        validate_media_protocol_compatibility(
-            protocol,
-            supports_image_input=bool(options.supports_image_input),
-            supports_audio_input=bool(options.supports_audio_input),
-            supports_video_input=bool(options.supports_video_input),
-        )
-    except ValueError as exc:
-        raise ConfigError(str(exc)) from exc
     if options.auth_driver not in (None, "static") and authenticator is None:
         raise ConfigError("managed request authenticator must be supplied by composition")
     if protocol == "faux" and options.headers:
@@ -220,17 +218,6 @@ def _model_metadata(
 
     supports_structured_output = bool(options.supports_structured_output)
     reasoning = options.reasoning or EndpointReasoningConfig()
-    try:
-        validate_request_options(
-            protocol,
-            options.extra or {},
-            supports_structured_output=supports_structured_output,
-        )
-        reasoning.validate_request_options(options.extra or {})
-        validate_reasoning_protocol_compatibility(protocol, reasoning, options.reasoning_text_field)
-    except ValueError as exc:
-        raise ConfigError(f"invalid endpoint reasoning config: {exc}") from exc
-
     try:
         return ModelMetadata(
             model_id=model_id,

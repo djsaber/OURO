@@ -7,16 +7,14 @@ from ouro.config.agent_profiles import (
     AgentDefinitionView,
     AgentToolOptionView,
 )
+from ouro.config.agents import AgentRuntimeConfig, AgentRuntimeUpdate
 from ouro.config.models import AvailableModel
-from ouro.config.views import AgentRuntimeConfigView, MCPServerConfigView, MCPTransportInput
+from ouro.config.views import MCPServerConfigView, MCPTransportInput
 from ouro.kernel.delegation import AgentProfileContent, ToolSelection
 from ouro.kernel.permissions import SESSION_APPROVAL_MODES, ToolPolicyOverride
 from ouro.kernel.session import DEFAULT_MODEL, ApprovalMode
 from ouro.kernel.tool import ExternalToolEffect
-from ouro.tui.runtime.models import (
-    TuiAgentRuntimeConfiguration,
-    TuiMCPServerConfiguration,
-)
+from ouro.mcp import MCPServerConfigUpdate
 from ouro.tui.terminal.presentation import APPROVAL_MODE_LABELS, TOOL_APPROVAL_LABEL
 from ouro.tui.terminal.theme import DEFAULT_TUI_THEME, TuiTheme, theme_for
 from ouro.tui.ui.form import FieldSpec, FormScreen, SaveAction, integer, json_value, positive_float
@@ -40,15 +38,15 @@ def agent_definition_status(definition: AgentDefinitionView, *, theme: TuiTheme)
     return theme.inline_separator.join(labels)
 
 
-class AgentDispatchPolicyScreen(FormScreen[TuiAgentRuntimeConfiguration]):
+class AgentDispatchPolicyScreen(FormScreen[AgentRuntimeUpdate]):
     """Edit the global subagent dispatch ceiling through shared choice pages."""
 
     def __init__(
         self,
-        config: AgentRuntimeConfigView,
+        config: AgentRuntimeConfig,
         *,
         models: tuple[AvailableModel, ...],
-        on_update: Callable[[TuiAgentRuntimeConfiguration], Awaitable[AgentRuntimeConfigView]],
+        on_update: Callable[[AgentRuntimeUpdate], Awaitable[AgentRuntimeConfig]],
         theme: TuiTheme = DEFAULT_TUI_THEME,
     ) -> None:
         self._initial_tui_theme = theme
@@ -88,14 +86,14 @@ class AgentDispatchPolicyScreen(FormScreen[TuiAgentRuntimeConfiguration]):
             )
         )
 
-    def draft(self) -> TuiAgentRuntimeConfiguration:
+    def draft(self) -> AgentRuntimeUpdate:
         models_changed = self.has_unsaved_changes()
         if models_changed and not self._allowed_model_keys:
             raise ValueError("At least one allowed model is required")
-        return TuiAgentRuntimeConfiguration(
-            allowed_model_patterns=tuple(sorted(self._allowed_model_keys))
+        return (
+            AgentRuntimeUpdate(allowed_model_patterns=tuple(sorted(self._allowed_model_keys)))
             if models_changed
-            else None
+            else AgentRuntimeUpdate()
         )
 
     def _model_choices(self) -> tuple[Choice, ...]:
@@ -124,7 +122,7 @@ class AgentDispatchPolicyScreen(FormScreen[TuiAgentRuntimeConfiguration]):
             "EXECUTION",
             "toggle",
             on_toggle=lambda enabled: self._save_settings(
-                TuiAgentRuntimeConfiguration(allowed_execution_modes={"sync": enabled})
+                AgentRuntimeUpdate(allowed_execution_modes={"sync": enabled})
             ),
         )
         yield FieldSpec(
@@ -133,7 +131,7 @@ class AgentDispatchPolicyScreen(FormScreen[TuiAgentRuntimeConfiguration]):
             "EXECUTION",
             "toggle",
             on_toggle=lambda enabled: self._save_settings(
-                TuiAgentRuntimeConfiguration(allowed_execution_modes={"async": enabled})
+                AgentRuntimeUpdate(allowed_execution_modes={"async": enabled})
             ),
         )
         yield Choice(
@@ -151,18 +149,14 @@ class AgentDispatchPolicyScreen(FormScreen[TuiAgentRuntimeConfiguration]):
             "Allow writes",
             "CAPABILITIES",
             "toggle",
-            on_toggle=lambda enabled: self._save_settings(
-                TuiAgentRuntimeConfiguration(allow_write=enabled)
-            ),
+            on_toggle=lambda enabled: self._save_settings(AgentRuntimeUpdate(allow_write=enabled)),
         )
         yield FieldSpec(
             "agent-policy-mcp",
             "Allow MCP tools",
             "CAPABILITIES",
             "toggle",
-            on_toggle=lambda enabled: self._save_settings(
-                TuiAgentRuntimeConfiguration(allow_mcp=enabled)
-            ),
+            on_toggle=lambda enabled: self._save_settings(AgentRuntimeUpdate(allow_mcp=enabled)),
         )
 
 
@@ -383,7 +377,7 @@ class AgentDefinitionConfigurationScreen(FormScreen[AgentProfileContent]):
         )
 
 
-class MCPConfigurationScreen(FormScreen[TuiMCPServerConfiguration]):
+class MCPConfigurationScreen(FormScreen[MCPServerConfigUpdate]):
     """Edit MCP settings through the shared grouped inline-edit menu."""
 
     def __init__(
@@ -438,7 +432,7 @@ class MCPConfigurationScreen(FormScreen[TuiMCPServerConfiguration]):
             save=SaveAction("mcp-save"),
         )
 
-    def draft(self) -> TuiMCPServerConfiguration:
+    def draft(self) -> MCPServerConfigUpdate:
         name = self.values["mcp-name"]
         if not name:
             raise ValueError("Display name is required")
@@ -468,11 +462,11 @@ class MCPConfigurationScreen(FormScreen[TuiMCPServerConfiguration]):
         policy: ToolPolicyOverride | None = (
             None if raw_policy == "default" else cast(ToolPolicyOverride, raw_policy)
         )
-        return TuiMCPServerConfiguration(
-            server_id=self._existing.server_id if self._existing is not None else None,
+        options = dict(
             name=name,
             transport=transport,
-            target=target,
+            command=target if transport == "stdio" else None,
+            url=target if transport != "stdio" else None,
             args=_optional_json_string_list(self.values["mcp-args"], "Arguments"),
             env=_optional_json_mapping(self.values["mcp-env"], "Environment"),
             inherit_env=_optional_json_string_list(
@@ -506,6 +500,10 @@ class MCPConfigurationScreen(FormScreen[TuiMCPServerConfiguration]):
             tool_effect_overrides=(
                 cast(dict[str, ExternalToolEffect], effects) if effects is not None else None
             ),
+        )
+
+        return MCPServerConfigUpdate.model_validate(
+            {k: v for k, v in options.items() if k == "policy" or v is not None}
         )
 
     def fields(self) -> Iterable[FieldSpec | Choice]:

@@ -322,7 +322,13 @@ async def test_conversation_chained_clicks_never_select_complete_messages(clicks
 
     async with app.run_test(size=(50, 10)) as pilot:
         conversation = app.query_one(ConversationView)
-        await conversation.add_user("historical message must remain range-selectable only")
+        await conversation.load_transcript(
+            (
+                TranscriptEntry(
+                    kind="user", text="historical message must remain range-selectable only"
+                ),
+            )
+        )
         history = app.query_one(ConversationHistory)
 
         await pilot.click(history, offset=(4, 0), times=clicks)

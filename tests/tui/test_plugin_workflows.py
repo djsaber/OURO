@@ -52,7 +52,7 @@ async def test_plugin_management_updates_plugin_default_tool_policy(tmp_path, mo
         await _wait_for_screen(app, ChoiceScreen, title="PLUGIN • Example")
         assert next(c for c in menu._choices if c.value == "tool_policy").trailing == "deny"
         assert (
-            build_configuration(tmp_path).execution.permission_config().plugins[detail.name]
+            build_configuration(tmp_path).execution.snapshot().permissions.plugins[detail.name]
             == "deny"
         )
 
@@ -64,7 +64,8 @@ async def test_plugin_management_updates_plugin_default_tool_policy(tmp_path, mo
         await _wait_for_screen(app, ChoiceScreen, title="PLUGIN • Example")
         assert next(c for c in menu._choices if c.value == "tool_policy").trailing == "default"
         assert (
-            detail.name not in build_configuration(tmp_path).execution.permission_config().plugins
+            detail.name
+            not in build_configuration(tmp_path).execution.snapshot().permissions.plugins
         )
 
         async def failed_read():
@@ -152,7 +153,7 @@ async def test_plugin_update_reports_its_result_in_the_menu(tmp_path, monkeypatc
         return detail
 
     async def update(draft, *, owner):
-        updates.append((owner, draft.source))
+        updates.append((owner, draft["source"]))
         if not compatible:
             raise ValueError("Incompatible plugin [v2]")
         detail.version = "2.0.0"

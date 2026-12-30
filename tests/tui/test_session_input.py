@@ -17,6 +17,7 @@ from ouro.tui.ui.menu import ChoiceScreen
 from ouro.tui.ui.widgets import StatusLine
 from ouro.tui.workspace.composer.input import Composer
 from ouro.tui.workspace.conversation.history import ConversationHistory
+from ouro.tui.workspace.conversation.history_models import TranscriptEntry
 from ouro.tui.workspace.conversation.view import ConversationView
 from tests.tui.helpers import run_ready_app, wait_until
 
@@ -97,7 +98,9 @@ async def test_session_dispatches_input_while_stream_rendering_is_pending(
 ):
     app, provider = await open_window(window_client, tmp_path, "Typing while streaming")
     async with run_ready_app(app, size=(120, 40)) as pilot:
-        await app.query_one(ConversationView).add_user("Existing conversation")
+        await app.query_one(ConversationView).load_transcript(
+            (TranscriptEntry(kind="user", text="Existing conversation"),)
+        )
         await pilot.pause()
         composer = app.query_one(Composer)
         composer.focus()
@@ -150,7 +153,9 @@ async def test_session_status_query_does_not_block_input_dispatch(
 ):
     app, provider = await open_window(window_client, tmp_path, "Status refresh")
     async with run_ready_app(app, size=(100, 30)) as pilot:
-        await app.query_one(ConversationView).add_user("Existing conversation")
+        await app.query_one(ConversationView).load_transcript(
+            (TranscriptEntry(kind="user", text="Existing conversation"),)
+        )
         await pilot.pause()
         entered, release = asyncio.Event(), asyncio.Event()
 
@@ -206,7 +211,9 @@ async def test_session_frames_preserve_editor_and_menu_cursor_during_live_update
     monkeypatch.setattr(app, "get_driver_class", lambda: terminal_driver(WindowsDriver))
     async with run_ready_app(app, headless=False, size=(120, 40)) as pilot:
         conversation = app.query_one(ConversationView)
-        await conversation.add_user("Existing conversation")
+        await conversation.load_transcript(
+            (TranscriptEntry(kind="user", text="Existing conversation"),)
+        )
         for index in range(45):
             await conversation.add_command_output(f"History {index}")
         await pilot.pause()

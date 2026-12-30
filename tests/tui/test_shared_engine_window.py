@@ -53,10 +53,10 @@ async def test_windows_render_the_same_live_turn_and_detach_independently(tmp_pa
 
 
 async def test_windows_observe_abort_and_approval_from_the_second_window(tmp_path):
-    from ouro.config.permissions import PermissionConfigManager
+    from ouro.config.runtime import RuntimeSettingsResolver
     from ouro.tui.workspace.conversation.history import ConversationHistory
 
-    PermissionConfigManager(tmp_path).set_tool_policy("goal:GetGoal", "ask")
+    RuntimeSettingsResolver(tmp_path).update_permissions(tool_policy=("goal:GetGoal", "ask"))
     provider = PausedProvider()
     async with windows(tmp_path, provider) as (_, server, client, _):
         publish(

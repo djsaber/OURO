@@ -9,9 +9,9 @@ from textual.widgets import Input, OptionList, Static
 
 from ouro.bootstrap import build_configuration
 from ouro.cli.main import main
+from ouro.config.plugin_settings import PluginInstallOptions
 from ouro.config.views import SkillCatalogView
 from ouro.tui.app import OuroTuiApp
-from ouro.tui.runtime.models import TuiPluginInstallConfiguration
 from ouro.tui.ui.menu import ChoiceScreen
 from ouro.tui.workspace.composer.input import Composer
 from ouro.tui.workspace.composer.popup import CommandPopup
@@ -159,7 +159,7 @@ async def test_skill_menu_toggles_plugin_package(
     async with run_ready_app(app, size=(100, 34)) as pilot:
         await pilot.pause()
         installed = await app.client.sessions.install_plugin(
-            TuiPluginInstallConfiguration(source=str(source))
+            PluginInstallOptions(source=str(source))
         )
         assert (
             await app.client.sessions.plugin_operation("enable", installed.plugin_id)

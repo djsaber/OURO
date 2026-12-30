@@ -1,7 +1,7 @@
 import json
 
 from ouro.cli.main import main
-from ouro.config.run_budget import RunBudgetConfigManager
+from ouro.config.runtime import RuntimeSettingsResolver
 
 
 def test_run_budget_defaults_to_unlimited(tmp_path, capsys) -> None:
@@ -36,7 +36,7 @@ def test_run_budget_command_persists_and_clears_limits(tmp_path, capsys) -> None
         "max_input_tokens": 50000,
         "max_elapsed_seconds": 90.0,
     }
-    assert RunBudgetConfigManager(tmp_path).snapshot().max_model_rounds == 12
+    assert RuntimeSettingsResolver(tmp_path).snapshot().run_budget.max_model_rounds == 12
 
     clear_code = main(["config", "run-budget", "--home", str(tmp_path), "--clear", "--json"])
     assert clear_code == 0

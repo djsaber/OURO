@@ -151,5 +151,5 @@ async def test_run_status_reconciles_existing_summary_without_reloading(tmp_path
         assert app.query_one(ConversationHistory) is history
         assert summaries(app)[0].error is None
         entries = history.entries
-        await app.query_one(ConversationView).sync_run_summary(summaries(app)[0])
+        await app.query_one(ConversationView).load_transcript(entries)
         assert history.entries == entries

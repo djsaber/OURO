@@ -11,8 +11,6 @@ from ouro.auth.request_auth import RequestAuthenticator
 from ouro.config.endpoints import SystemPromptMessageRole
 from ouro.config.provider_models import (
     OPENAI_RESPONSES_API_PATH,
-    validate_request_options,
-    validate_responses_reasoning_profile,
 )
 from ouro.providers.authentication import ProviderRequestPolicy, request_authentication
 from ouro.providers.http_provider import HTTPConnection, HTTPModelProvider
@@ -130,13 +128,6 @@ class OpenAIResponsesProvider(HTTPModelProvider):
             yield {"type": kind, "response": response}
 
     def _payload(self, model: ModelMetadata, tools: list[dict[str, Any]] | None) -> dict[str, Any]:
-        validate_request_options(
-            "openai-responses",
-            self.request_options,
-            supports_structured_output=model.supports_structured_output,
-        )
-        if self.reasoning_encoder.profile is not None:
-            validate_responses_reasoning_profile(self.reasoning_encoder.profile)
         if tools and not model.supports_tools:
             raise ValueError("endpoint does not support tools")
         payload = deepcopy(self.request_options)
