@@ -216,7 +216,7 @@ def build_engine(
         )
 
         session_tools = builtin_session_tools()
-        reader = SessionTools(store.query, store.tool_history)
+        reader = SessionTools(store.query, delegation.requirement)
 
         def tools() -> dict[str, ToolDefinition]:
             controls = builtin_agent_tool_definitions(*agent_profiles())

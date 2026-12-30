@@ -375,3 +375,41 @@ async def test_child_business_error_survives_provider_failure_and_reopening(tmp_
                 assert not list(app.query(ToolActivityRow))
                 assert "Write" in visible_text(app)
                 assert app.state.session.projection.activity.activity == "failed"
+
+
+async def test_render_failure_during_live_handoff_keeps_observation(
+    tmp_path, window_client, monkeypatch
+):
+    import ouro.tui.workspace.conversation.layout as layout
+    from tests.tui.app.providers import BlockingStreamProvider
+
+    provider = BlockingStreamProvider()
+    app = OuroTuiApp(client=await window_client(tmp_path, wire=provider, configured=True))
+    failed = asyncio.Event()
+
+    def fail(*args, **kwargs):
+        raise ValueError("invalid layout")
+
+    async with run_ready_app(app) as pilot, release_on_exit(provider.release):
+        await pilot.press(*"stream", "enter")
+        await visible(pilot, app, "first")
+        history = app.query_one(ConversationHistory)
+        await history.wait_until_rendered()
+        observation = app.state.session.observation
+        with monkeypatch.context() as patch:
+            patch.setattr(layout, "_render_entry_requests", fail)
+            patch.setattr(history, "notify", lambda *a, **kw: failed.set())
+            provider.release.set()
+            await asyncio.wait_for(failed.wait(), 5)
+        await wait_until(
+            lambda: app.state.session.projection.activity.status == "completed",
+            pilot,
+            description="run completion survives history layout failure",
+        )
+        assert app.state.session.observation is observation and not observation.closed
+        await pilot.press(*"next", "enter")
+        await wait_until(
+            lambda: "next" in history.rendered_text,
+            pilot,
+            description="next input on the same stream",
+        )

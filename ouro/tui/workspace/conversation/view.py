@@ -185,7 +185,7 @@ class ConversationView(TranscriptViewport):
                 and (row.run_id, row.tool.batch_id, row.tool.index) in streaming_positions
             )
         }
-        await self._clear_live_transcript(retained_tools=tuple(self._tools.values()))
+        removed = await self._clear_live_transcript(retained_tools=tuple(self._tools.values()))
         self._current_run_id = None
 
         if not transcript:
@@ -196,8 +196,8 @@ class ConversationView(TranscriptViewport):
         await self._history.load(transcript, reusable_state=reusable_history, wait_for_render=False)
         # Publish the replacement for live rows in the same batch as their removal.
         # A restored buffer already has geometry and can render without a resize.
-        if self._history.buffer is reusable_history:
-            await self._history.wait_until_rendered()
+        if removed and self._history.buffer is reusable_history:
+            await self._wait_for_replacement()
         if held_scroll_y is None:
             self.anchor()
         else:
@@ -205,7 +205,8 @@ class ConversationView(TranscriptViewport):
 
     async def _clear_live_transcript(
         self, *, retained_tools: tuple[ToolActivityRow, ...] = ()
-    ) -> None:
+    ) -> bool:
+        visible_turn = self._live_turn.display
         self._assistant = None
         self._live_turn.reset(reasoning_expanded=self._reasoning_expanded)
         live_children = tuple(
@@ -219,6 +220,15 @@ class ConversationView(TranscriptViewport):
             # DOM teardown owns the message tasks; cancelling a renderer must
             # not propagate into those tasks while they unmount their children.
             await asyncio.shield(self._transcript.remove_children(live_children))
+        return visible_turn or bool(live_children)
+
+    async def _wait_for_replacement(self) -> None:
+        try:
+            await self._history.wait_until_rendered()
+        except RuntimeError:
+            # The renderer already notified the user. Keep the observation alive.
+            if not self._history.renderer.render_failed:
+                raise
 
     def user_turn_summaries(self) -> tuple[str, ...]:
         return self._history.buffer.user_turns
@@ -312,7 +322,7 @@ class ConversationView(TranscriptViewport):
             TranscriptEntry(kind="assistant", text=block, run_id=turn.run_id)
             for block in materialized
         )
-        await self._history.wait_until_rendered()
+        await self._wait_for_replacement()
         if turn.reasoning_pending:
             turn.take_reasoning()
 
@@ -408,7 +418,7 @@ class ConversationView(TranscriptViewport):
         )
         if entries:
             self._history.append_many(entries)
-            await self._history.wait_until_rendered()
+            await self._wait_for_replacement()
         for row in rows:
             del self._tools[row.tool_call_id]
         await asyncio.shield(self._transcript.remove_children(rows))

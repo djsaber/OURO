@@ -65,7 +65,7 @@ class SessionGateway:
         related_to: str | None = None,
     ) -> tuple[m.SessionCatalogEntry, ...]:
         entries: list[m.SessionCatalogEntry] = []
-        query = {"archived": "all"}
+        query = {"archived": "false" if side_of else "all"}
         if related_to:
             query["related_to"] = related_to
         if side_of:

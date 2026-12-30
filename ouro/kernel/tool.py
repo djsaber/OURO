@@ -193,6 +193,8 @@ class ToolOutcomeRecord:
     result: JsonObject
     is_error: bool = False
     control: JsonObject | None = None
+    # Transferred to the durable host call alongside the public result.
+    session_observation: JsonObject | None = None
 
     @property
     def key(self) -> tuple[str, str, int]:

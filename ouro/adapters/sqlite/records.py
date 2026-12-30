@@ -228,7 +228,11 @@ def encode_message_meta(content: str | list[ContentBlock], meta: JsonObject) -> 
         # Escape caller data even when its value looks like a storage marker.
         return encode({**meta, _INPUT_ELIDED: {"value": meta[_INPUT_ELIDED]}})
     body = meta.get("input")
-    if not isinstance(body, dict) or "attachment_receipt_for" in meta:
+    if (
+        not isinstance(body, dict)
+        or "attachment_receipt_for" in meta
+        or "session_receipt_for" in meta
+    ):
         return encode(meta)
     if isinstance(content, str):
         if len(content) < _MIN_ELIDED_CHARS or "content" in body or body.get("text") != content:

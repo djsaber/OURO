@@ -4,13 +4,16 @@ import json
 import sqlite3
 from datetime import datetime
 
+from ouro.kernel.exchange import SessionListing
 from ouro.kernel.session import (
     CatalogEntry,
     SessionCatalogIssue,
     SessionListQuery,
+    SessionSnapshot,
     SessionSummary,
 )
 
+from .exchange import PUBLIC_MESSAGES
 from .records import LINEAGE_COLUMNS, lineage, meta, ui
 
 _STATUS = """CASE
@@ -26,6 +29,56 @@ _PREVIEW = """CASE WHEN m.role IN ('user','assistant') THEN
  FROM json_each(CASE WHEN json_valid(m.content_json) THEN m.content_json END) b
  WHERE b.type='object' AND json_extract(b.value,'$.type')='text'),'')
  ELSE '' END"""
+
+
+# Drive lookups from the small family, even when the archived/order index is available.
+_RELATED = """(
+ WITH owner(id) AS (
+  SELECT coalesce(l.source_id,r.session_id) FROM sessions r
+  LEFT JOIN session_lineage l ON l.session_id=r.session_id AND l.kind='side'
+  WHERE r.session_id=? AND r.kind='primary'
+ )
+ SELECT id FROM owner UNION ALL
+ SELECT session_id FROM session_lineage WHERE source_id=(SELECT id FROM owner) AND kind='side'
+) family CROSS JOIN sessions s ON s.session_id=family.id AND s.kind='primary'"""
+
+
+def discover_sessions(
+    db: sqlite3.Connection,
+    reader: SessionSnapshot,
+    scope: str,
+    needle: str,
+    limit: int,
+    offset: int,
+) -> list[SessionListing]:
+    """Page just the fields used by ListSessions. A NULL workspace is a real scope."""
+    sid = reader.meta.session_id
+    source = "sessions s"
+    where = "s.session_id<>?"
+    args: list[str | int | None] = [sid]
+    if scope == "related":
+        source = _RELATED
+        args.append(sid)
+    elif scope == "workspace":
+        where += " AND s.workspace IS ?"
+        args.append(reader.meta.workspace)
+    if needle:
+        where += " AND (instr(casefold(s.title),?) OR instr(casefold(s.session_id),?))"
+        args.extend([needle, needle])
+    rows = db.execute(
+        "SELECT s.session_id,s.title,s.kind,s.status,s.archived,l.source_id,"
+        "coalesce((SELECT CASE WHEN l.source_id IS NOT NULL AND "
+        "json_extract(meta_json,'$.source_message_id') IS NOT NULL THEN 0 ELSE seq END "
+        f"FROM messages WHERE session_id=s.session_id AND {PUBLIC_MESSAGES} "
+        f"ORDER BY seq DESC LIMIT 1),0) FROM {source} LEFT JOIN session_lineage l "
+        f"ON l.session_id=s.session_id AND l.kind='side' WHERE {where} "
+        "ORDER BY s.pinned DESC,s.last_activity_at DESC,s.session_id LIMIT ? OFFSET ?",
+        (*args, limit, offset),
+    )
+    return [
+        SessionListing(sid, title, kind, status, bool(archived), owner, seq)
+        for sid, title, kind, status, archived, owner, seq in rows
+    ]
 
 
 def tree_members_sql(from_catalog: bool) -> str:
@@ -48,6 +101,17 @@ def list_sessions(db: sqlite3.Connection, query: SessionListQuery) -> list[Catal
         raise ValueError("invalid session page")
     args: list[str | int] = []
     conditions = []
+    source = _RELATED if query.related_to is not None else "sessions s"
+    if query.related_to is not None:
+        conditions.append("s.session_id<>?")
+        args.extend([query.related_to] * 2)
+    if query.side_of is not None:
+        conditions.append("l.source_id=? AND l.kind='side'")
+        args.append(query.side_of)
+    if query.side_of is not None and query.related_to is None:
+        source = "session_lineage l CROSS JOIN sessions s ON l.session_id=s.session_id"
+    else:
+        source += " LEFT JOIN session_lineage l ON l.session_id=s.session_id"
     if query.ready_only:
         conditions.append(
             "(s.status='running' AND s.active_run_id IS NOT NULL OR "
@@ -65,20 +129,6 @@ def list_sessions(db: sqlite3.Connection, query: SessionListQuery) -> list[Catal
             "WHERE json_extract(m.value,'$.owner_id') IN (SELECT value FROM json_each(?))))"
         )
         args.append(json.dumps(query.mode_owners))
-    if query.related_to is not None:
-        root = (
-            "(SELECT COALESCE(l.source_id, s.session_id) FROM sessions s "
-            "LEFT JOIN session_lineage l ON s.session_id=l.session_id AND l.kind='side' "
-            "WHERE s.session_id=? AND s.kind='primary')"
-        )
-        conditions.append(
-            "s.kind='primary' AND s.session_id<>? AND "
-            "COALESCE(CASE WHEN l.kind='side' THEN l.source_id END,s.session_id)=" + root
-        )
-        args.extend([query.related_to] * 2)
-    if query.side_of is not None:
-        conditions.append("l.source_id=? AND l.kind='side'")
-        args.append(query.side_of)
     if query.tree_of:
         conditions.append(f"s.session_id IN ({tree_members_sql(query.from_catalog)})")
         args.append(query.tree_of)
@@ -118,7 +168,7 @@ def list_sessions(db: sqlite3.Connection, query: SessionListQuery) -> list[Catal
         "(SELECT count(*) FROM messages WHERE session_id=s.session_id) AS message_count,"
         "(SELECT count(*) FROM runs WHERE session_id=s.session_id) AS run_count,"
         "(SELECT count(*) FROM session_resources WHERE session_id=s.session_id) AS resource_count "
-        "FROM sessions s LEFT JOIN session_lineage l ON l.session_id=s.session_id LEFT JOIN "
+        f"FROM {source} LEFT JOIN "
         "messages m ON m.session_id=s.session_id "
         "AND m.message_id=s.last_message_id "
         "LEFT JOIN runs r ON r.rowid=(SELECT rowid FROM runs WHERE session_id=s.session_id "

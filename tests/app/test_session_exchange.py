@@ -71,8 +71,6 @@ async def test_read_tools_without_approval_and_stable_prefix(tmp_path, mode, ptc
     if ptc:
         pytest.importorskip("pydantic_monty")
         config.update_tool_execution(ptc_enabled=True)
-    for name in ("ListSessions", "ReadSession"):
-        config.update_permissions(tool_policy=(f"ouro.host/tools/{name}", "ask"))
     script = Script(reply("main"))
     async with build_engine(tmp_path, providers={"default": lambda _: script}) as engine:
         root = await session(engine, "shared", approval_mode=mode, unattended=ptc)
@@ -111,6 +109,8 @@ async def test_read_tools_without_approval_and_stable_prefix(tmp_path, mode, ptc
             else [r["result"]["structured"] for r in results]
         )
         assert [row["session_id"] for row in listing["sessions"]] == [side]
+        assert listing["sessions"][0]["committed_seq"] == 4
+        assert all("session_observation" not in r["result"] for r in results)
         assert "unique" in str(first) and "answer" in str(first)
         assert "private" not in str(first) and "shared" not in str(first)
         assert second["entries"] == []
@@ -281,7 +281,7 @@ async def test_session_paging_and_bounded_opening_and_tail(tmp_path):
             MessageRecord("assistant", "x" * 14000),
             MessageRecord("assistant", "conclusion"),
         )
-        with query.session_window(root, side, explicit=True) as window:
+        with query.session_window(root, side, start_seq=3) as window:
             assert page(window, {"start_seq": 3})[1] is None
         with query.session_window(root, side) as window:
             data, mark = page(window, {"limit": 1})
@@ -410,8 +410,17 @@ async def test_wide_session_discovery_labels_delegated_sessions(tmp_path):
                 run.run_id,
                 "job",
                 {"agent_id": "general", "task": "Work", "execution_mode": "async"},
-                catalog.tools,
+                {},
             )
+            from ouro.kernel.tool import ToolCallRecord
+
+            child_session = engine.sessions.get(link.child_session_id)
+            for name in ("ListSessions", "ReadSession"):
+                runtime = catalog.tool_runtime(name)
+                resolved = runtime.authorize(
+                    child_session, ToolCallRecord("batch", "id", 0, name), catalog.tools[name]
+                )
+                assert resolved.requirement == "deny"
         reader = engine.sessions.get(root)
         assert discover(engine.sessions.query, reader, {})["sessions"] == []
         for scope in ("all", "workspace"):
@@ -442,3 +451,80 @@ async def test_standalone_sibling_reference_owns_input_even_with_main_notice(tmp
             SessionFork(side, receipt.message_id, "branch", before_input=True)
         )
         assert [m.text for m in history(engine, draft.meta.session_id)] == ["opening", "initial"]
+
+
+async def test_discovery_pages_related_public_progress(tmp_path):
+    from ouro.app.sessions.reading import discover
+    from ouro.kernel.session import SessionListQuery
+
+    async with build_engine(
+        tmp_path, providers={"default": lambda _: Script(reply("ok"))}
+    ) as engine:
+        root = await session(engine, "shared")
+        await engine.serve_one()
+        side, sibling = fork(engine, root), fork(engine, root)
+        fork(engine, root, "branch")
+        query = engine.sessions.query
+        publish(
+            engine,
+            side,
+            MessageRecord("harness", "hidden"),
+            MessageRecord("assistant", "partial", meta={"incomplete": True}),
+        )
+        for sid in (side, sibling):
+            engine.sessions.ledger.update_metadata(sid, ui={"title": "Straße"})
+        reader = query.get_session(root)
+        first = discover(query, reader, {"limit": 1, "query": "STRASSE"})
+        assert first["next_offset"] == 1
+        second = discover(query, reader, {"limit": 1, "offset": 1, "query": "STRASSE"})
+        assert second["next_offset"] is None
+        assert {
+            row["session_id"]: row["committed_seq"]
+            for row in first["sessions"] + second["sessions"]
+        } == {side: 0, sibling: 0}
+        rows = query.list_sessions(SessionListQuery(related_to=side))
+        assert {row.session_id for row in rows} == {root, sibling}
+        assert query.list_sessions(SessionListQuery(related_to="missing")) == []
+
+
+async def test_read_range_keeps_complete_tool_pairs_and_does_not_skip_unread(tmp_path):
+    from ouro.app.sessions.reading import page
+    from ouro.kernel.session import SessionMeta, SessionUiMeta
+
+    async with build_engine(tmp_path) as engine:
+        root = engine.sessions.create(SessionMeta(), SessionUiMeta()).meta.session_id
+        side = fork(engine, root)
+        calls = [
+            {"type": "tool_call", "tool_call_id": key, "name": "Read", "arguments": {"path": key}}
+            for key in ("one", "two")
+        ]
+        publish(
+            engine,
+            side,
+            MessageRecord("user", "before"),
+            MessageRecord("assistant", calls),
+            *(
+                MessageRecord(
+                    "tool_result", [dict(c, type="tool_result", result={"content": "payload"})]
+                )
+                for c in calls
+            ),
+            MessageRecord("assistant", "after"),
+        )
+        query = engine.sessions.query
+        for start in (2, 3, 4):
+            for detail in ("brief", "full"):
+                with query.session_window(
+                    root, side, start_seq=start, end_seq=start, full=detail == "full"
+                ) as window:
+                    data, mark = page(
+                        window, {"start_seq": start, "end_seq": start, "detail": detail}
+                    )
+                [item] = data["entries"]
+                assert (item["start_seq"], item["end_seq"]) == (2, 4)
+                assert item["text"].count("Read ok") == 2
+                assert ("payload" in item["text"]) == (detail == "full")
+                assert data["next_seq"] is None and mark is None
+        with query.session_window(root, side, start_seq=1) as window:
+            data, mark = page(window, {"start_seq": 1, "limit": 2})
+            assert data["next_seq"] == 5 and mark["through_seq"] == 4

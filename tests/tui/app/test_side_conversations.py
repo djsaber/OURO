@@ -57,3 +57,26 @@ async def test_btw_from_a_side_opens_a_sibling_and_right_returns_to_main(tmp_pat
             assert app.client.selection.session_id == panel.current_session_id == target
         await app.workspace.sessions.open_session(root)
         assert composer.text == "main draft"
+
+
+async def test_side_updates_survive_unavailable_main_without_refreshing_navigation(
+    tmp_path, window_client, monkeypatch
+):
+    from tests.tui.helpers import wait_for_observed_status
+
+    client = await window_client(tmp_path, configured=True)
+    root = await run_conversation(client, "question")
+    app = OuroTuiApp(client=client, resume_session_id=root)
+    async with run_ready_app(app) as pilot:
+        side = await open_side_conversation(app, pilot)
+        assert app.state.session.root_id == root
+
+        async def offline(session_id):
+            raise OSError("main session unavailable")
+
+        monkeypatch.setattr(app.client.sessions, "session_view", offline)
+        await client.request("POST", f"/v1/sessions/{side}/inputs", payload={"text": "continue"})
+        await wait_for_observed_status(pilot, status="completed")
+        assert app.state.session.projection.session_id == side
+        assert app.state.session.root_id == root
+        assert not app.state.session.observation.closed

@@ -316,20 +316,32 @@ class SessionFlow:
             transcript = (*retained_prefix, *transcript)
         if self.win.state.closing or revision != session_state.revision:
             return False
-        tree_root = session.agent_root_session_id
+        tree_root = session.side_source_id or session.agent_root_session_id
         main_status = None
         warning = None
-        if session.side_source_id:
-            try:
-                main = await self.win.client.sessions.session_view(session.side_source_id)
-                tree_root, main_status = main.session_id, main.status
-            except (FileNotFoundError, MissingRecordError, PersistenceError) as exc:
-                warning = f"Main conversation unavailable. {exc}"
-        sides = (
-            _side_session_nodes(await self.win.client.sessions.list_sessions(side_of=tree_root))
-            if selection is not None or tree_root != session_state.root_id
-            else session_state.side_sessions
-        )
+        sides = session_state.side_sessions
+        if selection is not None or session_state.visible_id != session.session_id:
+            sessions = self.win.client.sessions
+            if session.side_source_id:
+                main, related = await asyncio.gather(
+                    sessions.session_view(tree_root),
+                    sessions.list_sessions(side_of=tree_root),
+                    return_exceptions=True,
+                )
+                if isinstance(related, BaseException):
+                    raise related
+                if isinstance(main, FileNotFoundError | MissingRecordError | PersistenceError):
+                    warning = f"Main conversation unavailable. {main}"
+                    tree_root, related = session.agent_root_session_id, ()
+                elif isinstance(main, BaseException):
+                    raise main
+                else:
+                    main_status = main.status
+            else:
+                related = await sessions.list_sessions(side_of=tree_root)
+            sides = _side_session_nodes(related)
+        elif session.side_source_id and session_state.root_id:
+            tree_root = session_state.root_id
         tree = session_state.tree
         prepared_tree = (
             await self.win.client.stream.subscribe_agent_tree(tree_root)

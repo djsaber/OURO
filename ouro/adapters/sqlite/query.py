@@ -10,7 +10,7 @@ from ouro.kernel.context import (
     ModelRequestHeader,
     RequestSettlement,
 )
-from ouro.kernel.exchange import SessionWindow
+from ouro.kernel.exchange import SessionListing, SessionWindow
 from ouro.kernel.message import MessagePage, ResourceRef, RunResult
 from ouro.kernel.ports.storage import SessionBundle
 from ouro.kernel.run import RunRecord
@@ -21,11 +21,11 @@ from ouro.kernel.session import (
     SessionDetail,
     SessionListQuery,
     SessionMeta,
+    SessionSnapshot,
     SessionTreeMember,
     SessionTreeQuery,
 )
 from ouro.kernel.tool import ToolBatchView, ToolOutcomeRecord
-from ouro.kernel.values import JsonObject
 
 from . import archive, catalog, records
 from .database import Database, required
@@ -65,19 +65,33 @@ class SessionQueries:
         with self.db.transaction() as db:
             return records.snapshot(db, session_id)
 
+    def discover_sessions(
+        self, reader: SessionSnapshot, scope: str, needle: str, limit: int, offset: int
+    ) -> list[SessionListing]:
+        with self.db.transaction() as db:
+            return catalog.discover_sessions(db, reader, scope, needle, limit, offset)
+
     @contextmanager
     def session_window(
         self,
         reader_id: str,
         target_id: str,
         *,
-        extra: tuple[JsonObject, ...] = (),
-        explicit: bool = False,
+        program: tuple[str, str, str] | None = None,
+        start_seq: int | None = None,
+        end_seq: int | None = None,
+        full: bool = False,
     ) -> Iterator[SessionWindow]:
         """Read the lineage, active evidence and committed target tail in one snapshot."""
         with self.db.transaction() as db:
             yield session_window(
-                db, records.snapshot(db, reader_id), target_id, extra=extra, explicit=explicit
+                db,
+                records.snapshot(db, reader_id),
+                target_id,
+                program=program,
+                start_seq=start_seq,
+                end_seq=end_seq,
+                full=full,
             )
 
     def list_messages(

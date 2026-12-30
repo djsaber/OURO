@@ -160,6 +160,39 @@ def test_main_bundle_includes_sides_but_excludes_independent_forks(store, sid, t
         }
 
 
+@pytest.mark.parametrize("media", [False, True])
+def test_skip_existing_main_also_skips_its_new_sides(store, sid, tmp_path, media):
+    from ouro.adapters.sqlite import SQLiteStore
+
+    store.ledger.create_session(SessionMeta(), SessionUiMeta(), fork=SessionFork(sid, None, "side"))
+    if media:
+        store.resources.put(sid, io.BytesIO(b"x"), name="note", media_type="text/plain")
+    with store.query.export_session_bundle(sid) as bundle, SQLiteStore(tmp_path / "other") as copy:
+        copy.ledger.create_session(SessionMeta(sid), SessionUiMeta("local"))
+        assert copy.import_sessions(bundle, (), replace=False).counts == (0, 2, 0)
+        assert [row.title for row in copy.query.list_sessions(SessionListQuery())] == ["local"]
+
+
+def test_source_edit_keeps_last_surviving_inherited_anchor(store, sid):
+    source = (Message("user", "first"), Message("assistant", "answer"), Message("user", "old"))
+    run = store.ledger.start_run(sid, RunRecord(sid, 0), consumed_input_ids=(), messages=source)
+    store.ledger.finish_run(sid, run.transition("completed"))
+    side = store.ledger.create_session(
+        SessionMeta(), SessionUiMeta(), fork=SessionFork(sid, None, "side")
+    ).meta.session_id
+    store.ledger.truncate_history(
+        sid, before_message_id=source[-1].message_id, expected_last_id=source[-1].message_id
+    )
+    run = store.ledger.start_run(
+        sid, RunRecord(sid, 1), consumed_input_ids=(), messages=(Message("user", "replacement"),)
+    )
+    store.ledger.finish_run(sid, run.transition("completed"))
+    with store.query.session_window(side, sid) as window:
+        assert window.marks.revised and window.marks.notice_revised
+        assert window.marks.delivered == window.marks.notified == 2
+        assert [m.text for group in window.groups for m in group] == ["replacement"]
+
+
 def test_shared_boundary_follows_surviving_copies_after_receiver_edit(store, sid):
     source = (Message("user", "first"), Message("assistant", "answer"), Message("user", "second"))
     run = store.ledger.start_run(sid, RunRecord(sid, 0), consumed_input_ids=(), messages=source)

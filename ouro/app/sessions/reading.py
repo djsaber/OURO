@@ -2,15 +2,18 @@
 
 import asyncio
 import json
+from collections.abc import Callable
+from dataclasses import replace
 from functools import partial
 from typing import Any
 
 from ouro.kernel.errors import MissingRecordError
-from ouro.kernel.exchange import SESSION_PAGE_SIZE, SessionWindow, read_observation, render
+from ouro.kernel.exchange import SESSION_PAGE_SIZE, SessionWindow, render
 from ouro.kernel.host_tools import LIST_SESSIONS
-from ouro.kernel.ports.storage import SessionQueryPort, ToolHistoryPort
+from ouro.kernel.permissions import AuthorizationRequirement
+from ouro.kernel.ports.storage import SessionQueryPort
 from ouro.kernel.ports.tools import ResolvedToolCall
-from ouro.kernel.session import SessionListQuery, SessionSnapshot, SessionSummary
+from ouro.kernel.session import SessionSnapshot
 from ouro.kernel.tool import ToolCallRecord, ToolDefinition, ToolOutcomeRecord
 from ouro.kernel.values import Json, JsonObject
 
@@ -24,50 +27,29 @@ def discover(query: SessionQueryPort, reader: SessionSnapshot, args: dict[str, A
     skip = args.get("offset", 0)
     needle = args.get("query", "").casefold()
     entries: list[Json] = []
-    offset = 0
-    while True:
-        request = SessionListQuery(
-            archived=None,
-            related_to=sid if scope == "related" else None,
-            workspace=reader.meta.workspace if scope == "workspace" else None,
-            offset=offset,
+    rows = query.discover_sessions(reader, scope, needle, limit + 1, skip)
+    for row in rows[:limit]:
+        owner = row.side_owner
+        relation = "other"
+        if row.kind == "subagent":
+            relation = "subagent"
+        elif row.session_id == reader.side_owner:
+            relation = "main"
+        elif owner == sid:
+            relation = "side"
+        elif owner and owner == reader.side_owner:
+            relation = "sibling"
+        entries.append(
+            {
+                "session_id": row.session_id,
+                "title": row.title,
+                "relationship": relation,
+                "status": row.status,
+                "committed_seq": row.committed_seq,
+                "archived": row.archived,
+            }
         )
-        rows = query.list_sessions(request)
-        for row in rows:
-            if not isinstance(row, SessionSummary) or row.session_id == sid:
-                continue
-            if scope == "workspace" and row.meta.workspace != reader.meta.workspace:
-                continue
-            if needle not in row.title.casefold() and needle not in row.session_id.casefold():
-                continue
-            if skip:
-                skip -= 1
-                continue
-            if len(entries) == limit:
-                return {"sessions": entries, "next_offset": args.get("offset", 0) + limit}
-            owner = row.lineage.side_owner if row.lineage else None
-            relation = "other"
-            if row.meta.kind == "subagent":
-                relation = "subagent"
-            elif row.session_id == reader.side_owner:
-                relation = "main"
-            elif owner == sid:
-                relation = "side"
-            elif owner and owner == reader.side_owner:
-                relation = "sibling"
-            entries.append(
-                {
-                    "session_id": row.session_id,
-                    "title": row.title,
-                    "relationship": relation,
-                    "status": row.status,
-                    "committed_seq": row.message_count,
-                    "archived": row.ui.archived,
-                }
-            )
-        if len(rows) < request.limit:
-            return {"sessions": entries, "next_offset": None}
-        offset += len(rows)
+    return {"sessions": entries, "next_offset": skip + limit if len(rows) > limit else None}
 
 
 def page(window: SessionWindow, args: dict[str, Any]) -> tuple[JsonObject, JsonObject | None]:
@@ -79,7 +61,7 @@ def page(window: SessionWindow, args: dict[str, Any]) -> tuple[JsonObject, JsonO
     entries: list[Json] = []
     remaining = READ_PAGE_CHARS
     next_seq = None
-    contiguous = True
+    contiguous = window.contiguous
     last = None
     empty = True
     for group in window.groups:
@@ -122,14 +104,20 @@ def page(window: SessionWindow, args: dict[str, Any]) -> tuple[JsonObject, JsonO
 
 
 class SessionTools:
-    def __init__(self, query: SessionQueryPort, history: ToolHistoryPort) -> None:
+    def __init__(
+        self,
+        query: SessionQueryPort,
+        requirement: Callable[[SessionSnapshot, ToolDefinition], AuthorizationRequirement],
+    ) -> None:
         self.query = query
-        self.history = history
+        self.requirement = requirement
 
     def authorize(
         self, session: SessionSnapshot, call: ToolCallRecord, definition: ToolDefinition
     ) -> ResolvedToolCall:
-        return ResolvedToolCall("allow", None, partial(self._invoke, session))
+        return ResolvedToolCall(
+            self.requirement(session, definition), None, partial(self._invoke, session)
+        )
 
     async def _invoke(
         self, session: SessionSnapshot, call: ToolCallRecord, answer: JsonObject | None
@@ -149,25 +137,18 @@ class SessionTools:
             target = args["session_id"]
             if target == sid:
                 raise ValueError("Choose another session")
-            extra: tuple[JsonObject, ...] = ()
             parent = call.host.get("parent_call_id")
+            program = None
             if isinstance(parent, str) and session.state.active_run_id:
-                prior = self.history.list_calls(
-                    sid,
-                    session.state.active_run_id,
-                    str(call.host["submission_id"]),
-                    parent_call_id=parent,
-                )
-                extra = tuple(
-                    obs
-                    for step, outcome in zip(prior.latest, prior.results(), strict=True)
-                    if (obs := read_observation(step, outcome))
-                )
+                program = (session.state.active_run_id, str(call.host["submission_id"]), parent)
             with self.query.session_window(
-                sid, target, extra=extra, explicit="start_seq" in args or "end_seq" in args
+                sid,
+                target,
+                program=program,
+                start_seq=args.get("start_seq"),
+                end_seq=args.get("end_seq"),
+                full=args.get("detail") == "full",
             ) as window:
                 data, evidence = page(window, args)
         result: JsonObject = {"structured": data, "content": json.dumps(data, ensure_ascii=False)}
-        if evidence:
-            result["session_observation"] = evidence
-        return call.outcome(result)
+        return replace(call.outcome(result), session_observation=evidence)

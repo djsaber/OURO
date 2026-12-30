@@ -40,6 +40,7 @@ class Database:
         # Explicit SQL transactions keep executescript inside the first opener's write lock.
         self._conn = sqlite3.connect(home / "ouro.db", autocommit=True, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
+        self._conn.create_function("casefold", 1, str.casefold, deterministic=True)
         try:
             self._initialize()
         except BaseException:

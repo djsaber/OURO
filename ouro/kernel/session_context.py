@@ -1,11 +1,12 @@
 """Pair cross-session evidence with its user input, without changing authored text."""
 
 import json
+from collections import deque
 from collections.abc import Callable, Iterator
 from dataclasses import replace
 
 from .errors import MissingRecordError
-from .exchange import SessionWindow, related, render
+from .exchange import SessionWindow, Watermarks, related, render
 from .host_tools import READ_SESSION
 from .message import MessageRecord
 from .session import SessionSnapshot
@@ -15,36 +16,68 @@ PREVIEW_CHARS = 8192
 
 
 def preview(window: SessionWindow, budget: int) -> tuple[int, MessageRecord | None, str]:
-    """Keep only the opening and tail in memory. A zero budget requests metadata only."""
-    start = 0
+    """Read the opening, then seek directly to the tail if it does not fit."""
+    chunks: list[str] = []
+    length = start = 0
     last = None
-    summary = window.summary
-    # A cumulative summary may contain inherited or already delivered content.
-    lineage = window.target.lineage
-    if window.marks.delivered or (lineage and lineage.side_owner and lineage.source_seq):
-        summary = None
-    text = ""
-    omitted = "\n[Middle omitted. Use ReadSession with start_seq for details.]\n"
-    for group in window.groups:
+    groups = iter(window.groups)
+    for group in groups:
         start = start or group[0].seq
         last = group[-1]
         if not budget:
             continue
-        if summary and last.seq <= summary[0]:
-            if not text:
-                text = f"[Summary through {summary[0]}]\n{summary[1]}"
+        if window.summary and last.seq <= window.summary[0]:
+            through, summary = window.summary
+            chunk = f"[Summary through {through}]\n{summary}"
         else:
-            text += ("\n" if text else "") + render(group)
-        if len(text) > budget:
-            available = budget - len(omitted)
-            head = available // 3
-            text = text[:head] + omitted + text[-(available - head) :]
+            chunk = render(group)
+        length += len(chunk) + bool(chunks)
+        chunks.append(chunk)
+        if length > budget:
+            break
     if not last and budget:
-        text = "No new messages. Use ReadSession with start_seq to revisit earlier history."
-    return start, last, text
+        return (
+            0,
+            None,
+            "No new messages. Use ReadSession with start_seq to revisit earlier history.",
+        )
+    text = "\n".join(chunks)
+    if length <= budget:
+        return start, last, text
+
+    omitted = "\n[Middle omitted. Use ReadSession with start_seq for details.]\n"
+    available = max(0, budget - len(omitted))
+    head = available // 3
+    tail = available - head
+    assert last is not None
+    if not tail:
+        return start, last, text[:budget]
+    if window.reverse_groups is None:
+        # A forward-only reader can still retain the suffix in bounded memory.
+        ending = deque(text[-tail:], maxlen=tail)
+        for group in groups:
+            last = group[-1]
+            ending.extend("\n" + render(group))
+        return start, last, text[:head] + omitted + "".join(ending)
+
+    final = last
+    suffix: list[str] = []
+    size = 0
+    for group in window.reverse_groups:
+        if group[-1].seq <= last.seq:
+            break
+        chunk = render(group)
+        if not suffix:
+            final = group[-1]
+        suffix.append(chunk)
+        size += len(chunk) + 1
+        if size > tail:
+            break
+    end = "\n".join((text[-tail:], *reversed(suffix)))
+    return start, final, text[:head] + omitted + end[-tail:]
 
 
-def _targets(message: MessageRecord) -> tuple[str, ...]:
+def session_targets(message: MessageRecord) -> tuple[str, ...]:
     body = message.meta.get("input")
     if not isinstance(body, dict):
         return ()
@@ -59,18 +92,29 @@ def consume_inputs(
     messages: tuple[MessageRecord, ...],
     observe: Callable[[str, bool], SessionWindow],
 ) -> Iterator[MessageRecord]:
-    """Yield each frame before observing the next input in the same transaction."""
+    """A preview exhausts its target in this snapshot, even before any inserts."""
     inputs = {
-        m.input_id: _targets(m)
+        m.input_id: session_targets(m)
         for m in messages
         if m.input_id and m.meta.get("session_input_source") == "user"
     }
     owner = reader.side_owner
     if owner and any(owner in refs for refs in inputs.values()):
         owner = None
+    consumed: dict[tuple[str, bool], SessionWindow] = {}
+
+    def unread(target: str, notice: bool) -> SessionWindow:
+        key = (target, notice)
+        if key not in consumed:
+            window = observe(target, notice)
+            # Repeated references still own a receipt, but no content or revision.
+            consumed[key] = SessionWindow(window.target, Watermarks(), ())
+            return window
+        return consumed[key]
+
     for message in messages:
         if message.input_id and message.input_id in inputs:
-            yield from context_records(message, inputs[message.input_id], owner, reader, observe)
+            yield from context_records(message, inputs[message.input_id], owner, reader, unread)
         else:
             yield message
 

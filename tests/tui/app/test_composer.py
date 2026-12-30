@@ -399,3 +399,80 @@ async def test_model_catalog_wait_keeps_composer_responsive(
             assert composer.text == "/model default"
             assert popup.argument_command.name == "/model"
             assert popup.selected_argument.value == "local/default"
+
+
+async def test_closing_popup_and_clearing_multiline_draft_restore_tail(window_client, tmp_path):
+    app = OuroTuiApp(client=await window_client(tmp_path))
+    async with run_ready_app(app, size=(100, 24)) as pilot:
+        view = app.query_one(ConversationView)
+        await view.load_transcript(project_transcript_entries(_scrollable_messages()))
+        await wait_for_history_render(pilot)
+        await pilot.pause()
+        bottom = view.scroll_y
+        assert bottom > 0
+        composer = app.query_one(Composer)
+        for key in ("slash", "@"):
+            composer.load_text("")
+            await pilot.press(key)
+            await pilot.pause()
+            assert view.scroll_y > bottom
+            await pilot.press("escape")
+            await pilot.pause()
+            assert view.scroll_y == view.max_scroll_y == bottom
+        composer.load_text("a\nb\nc")
+        await pilot.pause()
+        assert view.scroll_y > bottom
+        composer.load_text("")
+        await pilot.pause()
+        assert view.scroll_y == view.max_scroll_y == bottom
+
+
+@pytest.mark.parametrize("action", ["bottom", "reload", "collapse", "output"])
+async def test_interaction_release_holds_rows_only_until_tail_changes(
+    window_client, tmp_path, action
+):
+    from ouro.tui.runtime.models import PendingInteraction
+    from ouro.tui.workspace.conversation.history_models import TranscriptEntry
+
+    app = OuroTuiApp(client=await window_client(tmp_path))
+    async with run_ready_app(app, size=(100, 24)) as pilot:
+        view = app.query_one(ConversationView)
+        await view.set_reasoning_expanded(True)
+        transcript = (
+            *project_transcript_entries(_scrollable_messages()),
+            TranscriptEntry(kind="assistant", reasoning="One\nTwo", text="answer"),
+        )
+        await view.load_transcript(transcript)
+        await wait_for_history_render(pilot)
+        await pilot.pause()
+        bottom = view.scroll_y
+        app.workspace.interactions.sync_interaction(
+            PendingInteraction("approval", "run", "call", "Read", "session", "batch", 1)
+        )
+        await pilot.pause()
+        held = view.scroll_y
+        assert held > bottom
+        app.workspace.interactions.sync_interaction(None)
+        await pilot.pause()
+        assert view.scroll_y == held
+        if action == "reload":
+            await view.load_transcript(transcript[:-1])
+            await wait_for_history_render(pilot)
+        elif action == "collapse":
+            await view.set_reasoning_expanded(False)
+        elif action == "output":
+            await view.add_command_output("new")
+            await pilot.pause()
+            assert view.scroll_y == held
+            for _ in range(10):
+                await view.add_command_output("more")
+        else:
+            await pilot.press("alt+end")
+        await pilot.pause()
+        assert view.scroll_y == view.max_scroll_y
+        if action == "bottom":
+            assert view.scroll_y == bottom
+        elif action == "output":
+            assert view.scroll_y > held
+        else:
+            assert view.scroll_y < bottom

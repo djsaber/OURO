@@ -218,6 +218,29 @@ def test_config_permissions_combined_update_is_atomic_on_error(tmp_path, capsys)
     assert after.reviewer_timeout_seconds == before.reviewer_timeout_seconds
 
 
+@pytest.mark.parametrize("name", ["ListSessions", "ReadSession"])
+def test_exempt_policy_rejected_but_legacy_entry_can_be_cleared(tmp_path, name):
+    manager = PermissionConfigManager(tmp_path)
+    key = f"ouro.host/tools/{name}"
+    with pytest.raises(ConfigError, match="exempt"):
+        manager.set_tool_policy(key, "deny")
+    manager.config_path.parent.mkdir(exist_ok=True)
+    other = "ouro.host/tools/" + ("ListSessions" if name == "ReadSession" else "ReadSession")
+    policies = {"ouro.host/tools/Write": "deny", other: "ask"}
+    manager.config_path.write_text(json.dumps({"permissions": {"tools": policies | {key: "ask"}}}))
+    with pytest.raises(ConfigError, match="exempt"):
+        manager.snapshot()
+    assert (
+        main(
+            ["config", "permissions", "--tool", name, "--policy", "clear", "--home", str(tmp_path)]
+        )
+        == 0
+    )
+    assert manager.load_raw()["permissions"]["tools"] == policies
+    manager.clear_tool_policy(other)
+    assert manager.snapshot().tools == {"ouro.host/tools/Write": "deny"}
+
+
 def test_permissions_reject_run_code_carrier_key(tmp_path, capsys) -> None:
     with pytest.raises(ConfigError, match="tool_execution.ptc.enabled"):
         PermissionConfigManager(tmp_path).set_tool_policy("ouro.host/tools/RunCode", "deny")

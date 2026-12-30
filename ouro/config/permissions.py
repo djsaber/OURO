@@ -9,6 +9,7 @@ from pydantic import ConfigDict, Field, field_validator
 from ouro.config.file import JsonConfigFile
 from ouro.config.sections import optional_section
 from ouro.kernel.errors import ConfigError
+from ouro.kernel.host_tools import APPROVAL_EXEMPT_IDENTITIES
 from ouro.kernel.permissions import TOOL_POLICY_OVERRIDES, ToolPolicyOverride
 from ouro.kernel.program import RUN_CODE_TOOL_NAME
 from ouro.serialization import OuroModel
@@ -18,7 +19,7 @@ DEFAULT_REVIEWER_TIMEOUT_SECONDS = 10.0
 _BUILTIN_TOOL_PREFIX = "ouro.host/tools/"
 
 
-def validate_permission_tool_key(key: str) -> str:
+def validate_permission_tool_key(key: str, *, clearing: bool = False) -> str:
     """Validate canonical registration identity keys for permissions.tools."""
 
     if not isinstance(key, str) or not key or any(ch.isspace() for ch in key):
@@ -30,6 +31,8 @@ def validate_permission_tool_key(key: str) -> str:
         name = key.removeprefix(_BUILTIN_TOOL_PREFIX)
         if not name or "/" in name or ":" in name:
             raise ValueError(f"invalid built-in tool permission key: {key!r}")
+        if not clearing and key in APPROVAL_EXEMPT_IDENTITIES:
+            raise ValueError(f"{key} is exempt from approval control")
         if name == RUN_CODE_TOOL_NAME:
             raise ValueError(
                 f"invalid tool permission key {key!r}: {RUN_CODE_TOOL_NAME} is the PTC execution "
@@ -123,7 +126,7 @@ class PermissionConfigManager:
         if tool_policy is not None:
             identity, policy = tool_policy
             try:
-                key = validate_permission_tool_key(identity)
+                key = validate_permission_tool_key(identity, clearing=policy is None)
             except ValueError as exc:
                 raise ConfigError(str(exc)) from exc
             validated_tool = (key, _validated_policy(policy) if policy is not None else None)
@@ -137,16 +140,22 @@ class PermissionConfigManager:
                 _validated_policy(policy) if policy is not None else None,
             )
         with self._file.edit() as document:
-            current = optional_section("permissions", document.get("permissions"), PermissionConfig)
+            section = document.get("permissions")
+            # Clear legacy overrides one at a time. Other obsolete keys must neither
+            # block this repair nor be deleted as a side effect.
+            legacy = {}
+            if validated_tool and validated_tool[1] is None and isinstance(section, dict):
+                existing = section.get("tools")
+                if isinstance(existing, dict):
+                    existing.pop(validated_tool[0], None)
+                    if validated_tool[0] in APPROVAL_EXEMPT_IDENTITIES:
+                        legacy = {
+                            k: existing.pop(k) for k in APPROVAL_EXEMPT_IDENTITIES & existing.keys()
+                        }
+            current = optional_section("permissions", section, PermissionConfig)
             payload = current.model_dump()
-            if validated_tool is not None:
-                key, policy = validated_tool
-                tools = dict(payload["tools"])
-                if policy is None:
-                    tools.pop(key, None)
-                else:
-                    tools[key] = policy
-                payload["tools"] = tools
+            if validated_tool and validated_tool[1] is not None:
+                payload["tools"][validated_tool[0]] = validated_tool[1]
             if validated_plugin is not None:
                 pid, policy = validated_plugin
                 plugins = dict(payload["plugins"])
@@ -164,6 +173,8 @@ class PermissionConfigManager:
             except ValueError as exc:
                 raise ConfigError(f"invalid permissions config: {exc}") from exc
             self._write_section(document, updated)
+            if legacy:
+                document.setdefault("permissions", {}).setdefault("tools", {}).update(legacy)
         return self._snapshot(updated)
 
     def set_tool_policy(

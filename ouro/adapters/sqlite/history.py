@@ -11,7 +11,7 @@ from ouro.kernel.session import (
     TruncationResult,
     input_title,
 )
-from ouro.kernel.session_context import consume_inputs
+from ouro.kernel.session_context import consume_inputs, session_targets
 from ouro.kernel.values import now
 
 from . import records
@@ -62,19 +62,26 @@ def append_step(
     for mutation in changes:
         by_message[mutation.after_message_id].append(mutation)
     if messages:
-        seq, version, title, title_source = db.execute(
+        user_inputs = [
+            m for m in messages if m.input_id and m.meta.get("session_input_source") == "user"
+        ]
+        seq, version, title, title_source, side = db.execute(
             "SELECT (SELECT COALESCE(MAX(seq),0) FROM messages WHERE session_id=?),"
-            "mode_version,title,title_source FROM sessions WHERE session_id=?",
-            (sid, sid),
+            "mode_version,title,title_source,CASE WHEN ? THEN EXISTS("
+            "SELECT 1 FROM session_lineage WHERE session_id=s.session_id AND kind='side') END "
+            "FROM sessions s WHERE session_id=?",
+            (sid, bool(user_inputs), sid),
         ).fetchone()
 
         step = iter(messages)
-        if any(m.input_id for m in messages):
+        if side or any(session_targets(m) for m in user_inputs):
             reader = records.snapshot(db, sid)
             step = consume_inputs(
                 reader,
                 messages,
-                lambda target, notice: session_window(db, reader, target, notice=notice),
+                lambda target, notice: session_window(
+                    db, reader, target, notice=notice, preview=True
+                ),
             )
         for msg in step:
             seq += 1

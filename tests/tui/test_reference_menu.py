@@ -142,3 +142,26 @@ async def test_reference_commands_only_open_at_the_start_of_the_input(
             assert composer.draft_content == original
             await pilot.press("escape")
             assert composer.input_content == original
+
+
+async def test_stale_session_picker_failure_is_silent(window_client, tmp_path, monkeypatch):
+    from tests.tui.helpers import run_conversation, wait_for_worker_group
+
+    client = await window_client(tmp_path, configured=True)
+    sid = await run_conversation(client, "question")
+    app = OuroTuiApp(client=client, resume_session_id=sid)
+    errors = []
+
+    async def stale(**kwargs):
+        app.client.selection.revision += 1
+        raise OSError("previous session")
+
+    async with run_ready_app(app) as pilot:
+        revision = app.client.selection.revision
+        monkeypatch.setattr(app.client.sessions, "list_sessions", stale)
+        monkeypatch.setattr(app.window, "notify_error", lambda title, exc: errors.append(title))
+        await pilot.press("@", *"session", "enter")
+        await wait_for_worker_group(app, pilot, group="session-options")
+        assert app.client.selection.revision > revision
+        assert not app.query_one(CommandPopup).display
+        assert errors == []

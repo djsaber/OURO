@@ -26,6 +26,25 @@ from ouro.kernel.tool import ToolCallRecord, ToolOutcomeRecord
 from ouro.kernel.usage import UsageEntry
 
 
+@pytest.mark.parametrize("field", ["session_receipt_for", "attachment_receipt_for"])
+def test_archived_receipt_keeps_authored_input_independent_of_generated_body(store, sid, field):
+    item = QueuedInput({"text": "original" * 100})
+    store.ledger.enqueue_input(sid, item)
+    message = MessageRecord(
+        "harness",
+        item.payload["text"],
+        input_id=item.input_id,
+        meta={field: item.input_id, "input": item.payload},
+    )
+    run = store.ledger.start_run(
+        sid, RunRecord(sid, 0), consumed_input_ids=(item.input_id,), messages=(message,)
+    )
+    store.ledger.finish_run(sid, run.transition("completed"))
+    with store.query.export_session_bundle(sid) as bundle, ZipFile(bundle) as archive:
+        [receipt] = json.loads(archive.read("manifest.json"))["data"]["records"]["messages"]
+        assert json.loads(receipt["meta_json"])["input"] == item.payload
+
+
 @pytest.mark.parametrize("withdraw", [False, True])
 def test_deleted_upload_in_old_input_receipt_can_round_trip(store, sid, tmp_path, withdraw):
     ref = store.resources.put(sid, io.BytesIO(b"x"), name="note", media_type="text/plain")

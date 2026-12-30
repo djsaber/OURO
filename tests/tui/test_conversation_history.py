@@ -396,7 +396,7 @@ async def test_switching_history_during_render_never_shows_the_previous_session(
 
 @pytest.mark.asyncio
 async def test_restored_history_keeps_old_messages_visible_until_new_tail_is_ready(monkeypatch):
-    app = _HistoryApp()
+    app = _ConversationApp()
     prefix = tuple(TranscriptEntry(kind="user", text=f"cached {i}") for i in range(40))
     tail = tuple(TranscriptEntry(kind="assistant", text=f"new {i}") for i in range(120))
     entered, release = threading.Event(), threading.Event()
@@ -409,20 +409,23 @@ async def test_restored_history_keeps_old_messages_visible_until_new_tail_is_rea
         return render(requests, **kwargs)
 
     async with app.run_test(size=(100, 30)) as pilot:
-        await app.history.load(prefix)
-        state = app.history.take_state()
+        history = app.query_one(ConversationHistory)
+        view = app.query_one(ConversationView)
+        await history.load(prefix)
+        state = view.take_history_state()
         monkeypatch.setattr(conversation_history, "_render_entry_requests", held_render)
-        await app.history.load((*prefix, *tail), reusable_state=state, wait_for_render=False)
         try:
+            async with asyncio.timeout(3):
+                await view.load_transcript((*prefix, *tail), reusable_history=state)
             assert await asyncio.to_thread(entered.wait, 5)
             await pilot.pause()
-            assert "cached 39" in app.history.rendered_text
-            assert "new 0" not in app.history.rendered_text
+            assert "cached 39" in history.rendered_text
+            assert "new 0" not in history.rendered_text
         finally:
             release.set()
-        await app.history.wait_until_rendered()
-        assert "new 119" in app.history.rendered_text
-        assert app.history.entries == (*prefix, *tail)
+        await history.wait_until_rendered()
+        assert "new 119" in history.rendered_text
+        assert history.entries == (*prefix, *tail)
 
 
 @pytest.mark.asyncio

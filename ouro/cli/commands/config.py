@@ -14,7 +14,6 @@ from ouro.kernel.delegation import ExecutionMode
 from ouro.kernel.errors import ConfigError
 from ouro.kernel.host_tools import (
     AGENT_CONTROL_TOOL_NAMES,
-    APPROVAL_EXEMPT_IDENTITIES,
     SESSION_TOOLS,
 )
 from ouro.kernel.permissions import ToolPolicyOverride
@@ -325,8 +324,6 @@ def show_permissions_config(
         if tool_name is not None:
             assert policy is not None
             identity = _canonical_tool_identity(tool_name)
-            if policy != "clear" and identity in APPROVAL_EXEMPT_IDENTITIES:
-                raise ConfigError(f"{tool_name} is exempt from approval control")
             tool_update = (identity, None if policy == "clear" else policy)
         elif plugin_id is not None:
             assert policy is not None

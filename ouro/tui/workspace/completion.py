@@ -538,7 +538,8 @@ class CommandCompletion:
         except Exception as exc:
             if picker is self.win.session_picker:
                 self.win.close_attachment_menu()
-                self.win.notify_error("Could not list related sessions", exc)
+                if revision == self.win.client.selection.revision:
+                    self.win.notify_error("Could not list related sessions", exc)
             return
         if picker is self.win.session_picker:
             if revision != self.win.client.selection.revision:

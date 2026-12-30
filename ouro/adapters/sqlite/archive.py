@@ -415,12 +415,12 @@ def import_selection(
                 raise InvalidBundleError("selected session is absent from the archive")
             selected = {owners[sid] for sid in ids} if ids else set(roots)
             sides = {
-                r["session_id"]
+                r["session_id"]: r["source_id"]
                 for r in tables["session_lineage"]
                 if r["kind"] == "side" and r["source_id"] in selected
             }
             selected.update(sides)
-            if existing == "error" and len(selected - sides) != 1:
+            if existing == "error" and len(selected - sides.keys()) != 1:
                 raise InvalidBundleError("expected one session tree")
             # Exclude already skipped trees before reading their media. The writer below
             # checks for any new collisions while the files were being staged.
@@ -433,6 +433,7 @@ def import_selection(
                         (encode([sid for sid, root in owners.items() if root in selected]),),
                     )
                     skipped_roots = {owners[r[0]] for r in collisions}
+                skipped_roots.update(side for side, main in sides.items() if main in skipped_roots)
                 selected -= skipped_roots
             files: dict[tuple[str, str], Path] = {}
             backup = None
@@ -460,10 +461,14 @@ def import_selection(
                     if existing == "error":
                         raise ConflictError("session already exists")
                     if existing == "skip":
-                        selected.remove(root)
                         skipped_roots.add(root)
                     elif (current[0], current[1]) != (root, row["kind"]):
                         raise ConflictError("session identity belongs to a different tree")
+                if existing == "skip":
+                    skipped_roots.update(
+                        side for side, main in sides.items() if main in skipped_roots
+                    )
+                    selected -= skipped_roots
                 if existing == "replace":
                     scope = (encode(sorted(selected)),)
                     current_trees = db.execute(

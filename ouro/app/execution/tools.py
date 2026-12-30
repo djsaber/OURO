@@ -582,6 +582,9 @@ class ToolBatchExecutor:
     ) -> None:
         try:
             if isinstance(result, ToolOutcomeRecord):
+                if result.session_observation is not None:
+                    running = running.with_host(session_observation=result.session_observation)
+                    result = replace(result, session_observation=None)
                 if "decision_summary" in result.result:
                     payload = result.result.copy()
                     summary = payload.pop("decision_summary")

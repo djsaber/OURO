@@ -7,18 +7,32 @@ from dataclasses import dataclass
 from .host_tools import READ_SESSION
 from .message import ExchangeKey, MessageRecord, exchange_parts
 from .provider_input import provider_message
-from .session import SessionSnapshot
+from .session import SessionKind, SessionSnapshot, SessionStatus
 from .tool import ToolCallRecord, ToolOutcomeRecord
 from .values import JsonObject
 
 SESSION_PAGE_SIZE = 20
 
 
+@dataclass(frozen=True, slots=True)
+class SessionListing:
+    session_id: str
+    title: str
+    kind: SessionKind
+    status: SessionStatus
+    archived: bool
+    side_owner: str | None
+    committed_seq: int
+
+
 def read_observation(call: ToolCallRecord, outcome: ToolOutcomeRecord) -> JsonObject | None:
     """Only successful host reads can advance delivery, including inside a program."""
     if call.tool_name != READ_SESSION or outcome.is_error:
         return None
-    observation = outcome.result.get("session_observation")
+    if outcome.session_observation is not None:
+        return outcome.session_observation
+    # Older suspended programs stored this fact in the step result.
+    observation = call.host.get("session_observation", outcome.result.get("session_observation"))
     return observation if isinstance(observation, dict) else None
 
 
@@ -91,6 +105,12 @@ def exchanges(messages: Iterable[MessageRecord]) -> Iterator[tuple[MessageRecord
 def render(group: tuple[MessageRecord, ...], *, full: bool = False) -> str:
     rows = []
     for msg in group:
+        if not full and msg.role == "tool_result" and isinstance(msg.content, list):
+            for block in msg.content:
+                if block["type"] == "tool_result":
+                    status = "error" if block.get("is_error") else "ok"
+                    rows.append(f"[{msg.seq} {block['name']} {status}] ")
+            continue
         view = provider_message(msg)
         parts = []
         for block in view["content"]:
@@ -108,8 +128,6 @@ def render(group: tuple[MessageRecord, ...], *, full: bool = False) -> str:
             )
         if result := view["tool_result"]:
             label = result["tool_name"] + (" error" if result["is_error"] else " ok")
-            if not full:
-                parts = []
         if parts or msg.role != "assistant":
             rows.append(f"[{msg.seq} {label}] " + "\n".join(parts))
     return "\n".join(rows)
@@ -121,6 +139,8 @@ class SessionWindow:
     marks: Watermarks
     groups: Iterable[tuple[MessageRecord, ...]]
     summary: tuple[int, str] | None = None
+    contiguous: bool = True
+    reverse_groups: Iterable[tuple[MessageRecord, ...]] | None = None
 
     def observation(self, last: MessageRecord | None, *, notice: bool = False) -> JsonObject:
         return {

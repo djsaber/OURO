@@ -40,3 +40,47 @@ def test_notice_and_delivery_have_independent_revision_boundaries():
     assert watermarks("target", [seen, notice, fresh], lambda _, i: i == "c") == Watermarks(
         0, 2, True
     )
+
+
+def test_batch_materializes_references_and_notices_once_without_storage():
+    from ouro.kernel.exchange import SessionWindow
+    from ouro.kernel.session import (
+        SessionLineage,
+        SessionMeta,
+        SessionModeState,
+        SessionSnapshot,
+        SessionState,
+        SessionUiMeta,
+    )
+    from ouro.kernel.session_context import consume_inputs
+    from ouro.kernel.values import now
+
+    def snapshot(sid):
+        return SessionSnapshot(
+            SessionMeta(sid),
+            SessionUiMeta(),
+            SessionState("idle", None, 0, None, None, now()),
+            SessionModeState(),
+            SessionLineage("main", "side", None, None, 0, 0) if sid != "main" else None,
+        )
+
+    def observe(target, notice):
+        message = MessageRecord("assistant", f"finding from {target}", seq=2)
+        return SessionWindow(snapshot(target), Watermarks(revised=True), ((message,),))
+
+    messages = tuple(
+        MessageRecord(
+            "user",
+            text,
+            input_id=text,
+            meta={"session_input_source": "user", "input": {"sessions": [{"session_id": "other"}]}},
+        )
+        for text in ("one", "two")
+    )
+    notice, first, one, second, two = consume_inputs(snapshot("side"), messages, observe)
+    assert notice.meta["semantic_tag"] == "session-update"
+    assert "finding from main" not in notice.text
+    assert "finding from other" in first.text and "history_revised" in first.text
+    assert "No new messages" in second.text and "history_revised" not in second.text
+    assert "session_observations" not in second.meta
+    assert (one.input_id, two.input_id) == ("one", "two")

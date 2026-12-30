@@ -22,8 +22,9 @@ class TranscriptViewport(RangeSelectionOnly, VerticalScroll):
         self._follow_tail = True
         self._restored_scroll_y: float | None = None
         self._history = history
-        self._layout_context = (history.buffer, Size())
+        self._layout_context = (history.buffer, history.buffer.revision, Size())
         self._tail_floor = 0
+        self._last_bottom = 0
 
     def on_mouse_scroll_up(self, event: events.MouseScrollUp) -> None:
         if not event.ctrl and not event.shift and self.scroll_y <= 0:
@@ -67,14 +68,12 @@ class TranscriptViewport(RangeSelectionOnly, VerticalScroll):
         if not optimal:
             bottom = arrangement.total_region.bottom
             max_scroll_y = max(0, bottom - size.height)
-            # When a sibling releases rows, keep the visible lines in place and
-            # let new output fill the space before the tail starts moving again.
-            context = (self._history.buffer, self.app.size)
-            if context != self._layout_context:
-                self._layout_context = context
+            buffer = self._history.buffer
+            context = (buffer, buffer.revision, self.app.size)
+            if context != self._layout_context or bottom < self._last_bottom:
                 self._tail_floor = 0
-            elif size.height > self.scrollable_content_region.height:
-                self._tail_floor = self.scroll_offset.y
+            self._layout_context = context
+            self._last_bottom = bottom
             if max_scroll_y < self._tail_floor < bottom:
                 space = Spacing(0, 0, self._tail_floor - max_scroll_y, 0)
                 arrangement = replace(
@@ -102,13 +101,27 @@ class TranscriptViewport(RangeSelectionOnly, VerticalScroll):
         if self._restored_scroll_y == scroll_y and self._history.render_complete:
             self._restored_scroll_y = None
 
+    def preserve_interaction_tail(self) -> None:
+        """Let new output fill the rows released by a dismissed interaction."""
+        if self._follow_tail:
+            buffer = self._history.buffer
+            self._layout_context = (buffer, buffer.revision, self.app.size)
+            self._tail_floor = self.scroll_offset.y
+
+    def _clear_tail_floor(self) -> None:
+        if self._tail_floor:
+            self._tail_floor = 0
+            self.refresh(layout=True)
+
     def anchor(self, anchor: bool = True) -> None:
+        self._clear_tail_floor()
         self._follow_tail = anchor
         self._restored_scroll_y = None
         if anchor:
             self.scroll_end(immediate=True, animate=False)
 
     def release_anchor(self) -> None:
+        self._clear_tail_floor()
         self._follow_tail = False
         self._restored_scroll_y = None
         self.scroll_target_y = self.scroll_y
@@ -142,6 +155,7 @@ class TranscriptViewport(RangeSelectionOnly, VerticalScroll):
             and self._restored_scroll_y is None
             and new_value >= self.max_scroll_y
         ):
+            self._clear_tail_floor()
             self._follow_tail = True
 
     def on_mount(self) -> None:
@@ -173,4 +187,4 @@ class TranscriptViewport(RangeSelectionOnly, VerticalScroll):
             self.release_anchor()
             self.scroll_to(y=historical_lines[index], animate=False)
         else:
-            self.scroll_end(animate=False)
+            self.anchor()

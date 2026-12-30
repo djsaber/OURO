@@ -7,7 +7,7 @@ from typing import BinaryIO, Protocol, overload
 from ..context import CompactionRecord, LatestRequestView, ModelRequestHeader, RequestSettlement
 from ..delegation import DelegationRecord
 from ..errors import MissingRecordError
-from ..exchange import SessionWindow
+from ..exchange import SessionListing, SessionWindow
 from ..message import MessagePage, MessageRecord, ResourceRef, RunResult
 from ..run import RunRecord
 from ..session import (
@@ -47,7 +47,6 @@ from ..usage import (
     UsageSelection,
     UsageSummary,
 )
-from ..values import JsonObject
 
 # The caller owns the seekable archive stream.
 type SessionBundle = BinaryIO
@@ -184,14 +183,19 @@ class ContextQueryPort(Protocol):
 
 
 class SessionReadPort(Protocol):
+    def discover_sessions(
+        self, reader: SessionSnapshot, scope: str, needle: str, limit: int, offset: int
+    ) -> list[SessionListing]: ...
     def get_session(self, session_id: str) -> SessionDetail: ...
     def session_window(
         self,
         reader_id: str,
         target_id: str,
         *,
-        extra: tuple[JsonObject, ...] = (),
-        explicit: bool = False,
+        program: tuple[str, str, str] | None = None,
+        start_seq: int | None = None,
+        end_seq: int | None = None,
+        full: bool = False,
     ) -> AbstractContextManager[SessionWindow]: ...
 
 

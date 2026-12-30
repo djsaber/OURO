@@ -9,6 +9,7 @@ from textual.widget import Widget
 from ouro.tui.runtime.models import PendingInteraction
 from ouro.tui.runtime.state import LatestRunner
 from ouro.tui.workspace.composer.input import Composer
+from ouro.tui.workspace.conversation.view import ConversationView
 from ouro.tui.workspace.interactions.bar import InteractionBar
 from ouro.tui.workspace.interactions.forms import project_question_form
 from ouro.tui.workspace.interactions.plan import PlanConfirmationPanel, project_plan_confirmation
@@ -198,6 +199,10 @@ class InteractionFlow:
             interaction_bar = self.win.app.query_one(InteractionBar)
             ask_user = self.win.app.query_one(AskUserPanel)
             plan_panel = self.win.app.query_one(PlanConfirmationPanel)
+            if interaction is None and (
+                interaction_bar.display or ask_user.display or plan_panel.display
+            ):
+                self.win.app.query_one(ConversationView).preserve_interaction_tail()
             if interaction is not None and interaction.kind == "question":
                 interaction_bar.show_interaction(None)
                 plan_request = project_plan_confirmation(interaction)
