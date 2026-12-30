@@ -210,7 +210,11 @@ class OuroEngine:
             _, policy = self.agents.config.profiles()
             return {
                 "tools": [
-                    asdict(tool) | {"execution_effect": tool.execution_effect}
+                    asdict(tool)
+                    | {
+                        "execution_effect": tool.execution_effect,
+                        "approval_exempt": tool.approval_exempt,
+                    }
                     for tool in capabilities.tools.values()
                 ],
                 "compaction_strategies": [

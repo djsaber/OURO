@@ -80,16 +80,22 @@ def copy_history(
         mapping[msg.message_id] = fresh
         sequences[msg.seq] = seq
         meta = msg.meta | {"source_message_id": msg.message_id}
+        # Keep the original identity when a copy is itself forked. The immediate
+        # source ID above still maps the selected source to this new history.
+        meta.setdefault(
+            "origin",
+            {"session_id": fork.source_id, "message_id": msg.message_id},
+        )
         if msg.run_id:
             meta["source_run_id"] = msg.run_id
         if msg.turn_id:
             meta["source_turn_id"] = msg.turn_id
-        for field in ("attachment_message_id", "input_context_message_id"):
-            if isinstance(value := meta.get(field), str):
-                meta[field] = mapping[value]
-        receipt = meta.get("attachment_receipt_for")
-        if isinstance(receipt, str) and receipt in inputs:
-            meta["attachment_receipt_for"] = inputs[receipt]
+        if isinstance(value := meta.get("attachment_message_id"), str):
+            meta["attachment_message_id"] = mapping[value]
+        for field in ("attachment_receipt_for", "session_receipt_for"):
+            receipt = meta.get(field)
+            if isinstance(receipt, str) and receipt in inputs:
+                meta[field] = inputs[receipt]
         iid = inputs[msg.input_id] if msg.input_id else None
         if iid:
             db.execute(

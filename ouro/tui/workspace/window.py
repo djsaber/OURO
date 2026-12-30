@@ -52,6 +52,7 @@ from ouro.tui.workspace.composer.attachment_picker import AttachmentPicker
 from ouro.tui.workspace.composer.input import Composer
 from ouro.tui.workspace.composer.popup import CommandPopup
 from ouro.tui.workspace.composer.queue import QueuedInputPanel
+from ouro.tui.workspace.composer.session_picker import SessionPicker
 from ouro.tui.workspace.composer.skill_picker import SkillPicker
 from ouro.tui.workspace.composer.surface import WelcomePanel
 from ouro.tui.workspace.conversation.buffer import HistoryBuffer
@@ -97,6 +98,7 @@ class Window:
     package_error: str | None
     preferences_error: str | None = field(default=None, init=False)
     attachment_picker: AttachmentPicker | None = field(default=None, init=False)
+    session_picker: SessionPicker | None = field(default=None, init=False)
     skill_picker: SkillPicker | None = field(default=None, init=False)
     styles: Mapping[str, WelcomeStyle] = field(init=False)
     requirements: WelcomeRequirements = field(default_factory=WelcomeRequirements, init=False)
@@ -141,12 +143,11 @@ class Window:
         if self.state.closing or not self.app.query(SessionNavigationPanel):
             return
         panel = self.app.query_one(SessionNavigationPanel)
-        source = session.source
         panel.set_nodes(
-            main_session_id=source.session_id if source else session.root_id,
-            subagents=() if session.is_side else session.nodes.values(),
-            main_status=source.status if source else session.root_status,
-            side_sessions=() if session.read_only else session.side_sessions,
+            main_session_id=session.root_id,
+            subagents=session.nodes.values(),
+            main_status=session.root_status,
+            side_sessions=session.side_sessions,
         )
         panel.display = (
             bool(panel.visible_related_session_ids)
@@ -167,6 +168,7 @@ class Window:
     def close_attachment_menu(self) -> None:
         self.attachment_picker = None
         self.skill_picker = None
+        self.session_picker = None
         composer = self.app.query_one(Composer)
         if composer.attachment_menu_open:
             composer.finish_attachment_menu()

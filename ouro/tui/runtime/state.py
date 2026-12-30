@@ -11,13 +11,11 @@ if TYPE_CHECKING:
     from ouro.config.models import AvailableModel, ModelReasoningState
     from ouro.kernel.reasoning import ReasoningRequest
     from ouro.kernel.session import ApprovalMode
-    from ouro.serialization.input import SourceHistory
     from ouro.tui.runtime.models import (
         AgentTreeNode,
         PendingInteraction,
         SessionCatalogEntry,
         SessionHistoryAnchor,
-        SessionView,
         TuiSystemStatus,
     )
     from ouro.tui.runtime.preferences import TuiPreferences, TuiPreferencesStore
@@ -101,7 +99,6 @@ class WindowSelection:
     revision: int = 0
     workspace: str | None = None
     model_route: str | None = None
-    source_history: SourceHistory | None = None
     archived: bool = False
     creating: bool = False
 
@@ -123,7 +120,6 @@ class WindowSelection:
         self.revision += 1
         self.creating = False
         self.session_id = None
-        self.source_history = None
         self.archived = False
 
     async def set_workspace(self, value: str) -> str:
@@ -159,12 +155,10 @@ class SessionState:
     title: str
     projection: SessionProjection | None = None
     read_only: bool = False
-    is_side: bool = False
     agent: AgentTreeNode | None = None
     observation: WindowObservation | None = None
     tree: WindowTree | None = None
     root_id: str | None = None
-    source: SessionView | None = None
     side_sessions: tuple[SessionCatalogEntry, ...] = ()
     tree_revision: int = 0
     nodes: dict[str, AgentTreeNode] = field(default_factory=dict)

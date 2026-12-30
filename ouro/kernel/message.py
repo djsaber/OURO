@@ -47,6 +47,12 @@ class MessageRecord:
             raise ValueError("skill activations are only valid on user messages")
 
     @property
+    def has_body(self) -> bool:
+        return bool(self.text.strip()) or (
+            isinstance(self.content, list) and any(b.get("type") != "text" for b in self.content)
+        )
+
+    @property
     def text(self) -> str:
         content = self.content
         if isinstance(content, str):
@@ -56,6 +62,15 @@ class MessageRecord:
             for block in content
             if block.get("type") == "text" and isinstance(value := block.get("text"), str)
         )
+
+
+def is_user_input(role: MessageRole, input_id: str | None, meta: JsonObject) -> bool:
+    """A standalone receipt owns the input when there is no separate user body."""
+    return role == "user" or (
+        role == "harness"
+        and input_id is not None
+        and input_id in (meta.get("attachment_receipt_for"), meta.get("session_receipt_for"))
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,7 +114,11 @@ def context_frames(messages: tuple[MessageRecord, ...]) -> tuple[AtomicFrame, ..
         user_boundary = (
             msg.role == "user"
             or msg.role == "harness"
-            and (msg.input_id is not None or "attachment_receipt_for" in msg.meta)
+            and (
+                msg.input_id is not None
+                or "attachment_receipt_for" in msg.meta
+                or "session_receipt_for" in msg.meta
+            )
         ) and (
             not batch or previous is None or batch != previous.meta.get("session_input_batch_id")
         )

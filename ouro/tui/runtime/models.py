@@ -205,7 +205,7 @@ class SessionHeader:
 
     @property
     def side_source_id(self) -> str | None:
-        return self.lineage.source_id if self.lineage and self.lineage.kind == "side" else None
+        return self.lineage.side_owner if self.lineage else None
 
     @property
     def agent_root_session_id(self) -> str:
@@ -275,14 +275,6 @@ class QueuedInput:
     payload: dict[str, Any]
     mode: SessionInputMode
     created_at: datetime
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class SessionBranchResult:
-    session: SessionView
-    source_session_id: str
-    source_message_id: str | None = None
-    message_id_map: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -453,6 +445,7 @@ class TuiToolConfiguration:
     available: bool = True
     identity: str | None = None
     ptc_by_default: bool = True
+    approval_exempt: bool = False
     mcp_server_id: str | None = None
     mcp_tool_name: str | None = None
     mcp_server_policy_override: ToolPolicyOverride | None = None

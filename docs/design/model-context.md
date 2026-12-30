@@ -10,7 +10,7 @@ OURO uses compaction to summarize earlier work and retain recent exchanges in de
 
 ## Keep evidence with the question it answers
 
-Suppose the agent asked for two checks. One passed and the other could not start. Retaining only the pass could make an incomplete investigation look conclusive. OURO keeps a group of tool requests and their replies together. The user's attachments also belong with the instructions they qualify.
+Suppose the agent asked for two checks. One passed and the other could not start. Retaining only the pass could make an incomplete investigation look conclusive. OURO keeps a group of tool requests and their replies together. The user's attachments and explicit references to related conversations also belong with the instructions they qualify, recorded as distinct context entries rather than rewriting the user's own wording.
 
 Preserving those relationships can leave some space unused. If even the shortened request cannot fit, stopping gives the user a chance to narrow the task. Quietly dropping part of an exchange would make it hard to tell what the agent still knows.
 
@@ -22,6 +22,6 @@ Summarizing can itself cost model time and money. It also introduces judgment ab
 
 ## Let the user inspect the model's view
 
-A chart can remain attached to a session even when a particular model receives only a description. A constraint visible near the top of the transcript may reach the model through a summary. The transcript alone cannot tell the user what informed the latest answer.
+A chart can remain attached to a session even when a particular model receives only a description. A constraint visible near the top of the transcript may reach the model through a summary, and context pulled from a related conversation may arrive as a bounded preview. The transcript alone cannot tell the user what informed the latest answer.
 
 OURO lets the user inspect the prepared context and the active summary. If the answer overlooks the constraint, that evidence helps the user decide whether to supply the missing passage or challenge the agent's interpretation.

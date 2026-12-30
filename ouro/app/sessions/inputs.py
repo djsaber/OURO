@@ -1,6 +1,11 @@
+from dataclasses import replace
+
+from ouro.kernel.errors import ConflictError
+from ouro.kernel.exchange import related
 from ouro.kernel.message import MessageRecord, MessageRole
-from ouro.kernel.session import QueuedInput
-from ouro.kernel.values import JsonObject
+from ouro.kernel.ports.storage import SessionReadPort
+from ouro.kernel.session import QueuedInput, SessionSnapshot
+from ouro.kernel.values import Json, JsonObject
 
 
 def input_message(item: QueuedInput) -> MessageRecord:
@@ -50,3 +55,51 @@ def input_message(item: QueuedInput) -> MessageRecord:
             "semantic_attributes": item.payload.get("semantic_attributes"),
         },
     )
+
+
+def admit_references(
+    query: SessionReadPort, reader: SessionSnapshot, item: QueuedInput
+) -> QueuedInput:
+    refs = item.payload.get("sessions", [])
+    if not isinstance(refs, list) or len(refs) > 16:
+        raise ValueError("sessions must be a list of up to 16 references")
+    if not refs:
+        return item
+    if item.source != "user":
+        raise ValueError("only user input can reference sessions")
+    seen = set()
+    normalized: list[Json] = []
+    previous = 0
+    length = len(input_message(item).text)
+    for ref in refs:
+        if not isinstance(ref, dict) or ref.keys() - {
+            "session_id",
+            "title",
+            "order",
+            "text_offset",
+        }:
+            raise ValueError("invalid session reference")
+        sid = ref.get("session_id")
+        offset, order = ref.get("text_offset", length), ref.get("order", 0)
+        if (
+            not isinstance(sid, str)
+            or not sid
+            or type(offset) is not int
+            or not previous <= offset <= length
+            or type(order) is not int
+            or order < 0
+        ):
+            raise ValueError("invalid session reference identity or position")
+        previous = offset
+        if sid == "main" and reader.side_owner:
+            sid = reader.side_owner
+        if sid in seen:
+            continue
+        target = query.get_session(sid)
+        if not related(reader, target):
+            raise ConflictError("session reference must name a related conversation")
+        seen.add(sid)
+        normalized.append(
+            {"session_id": sid, "title": target.ui.title, "text_offset": offset, "order": order}
+        )
+    return replace(item, payload=item.payload | {"sessions": normalized})

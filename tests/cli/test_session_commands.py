@@ -438,3 +438,29 @@ def test_catalog_identifies_unreadable_sessions_alongside_healthy_sessions(tmp_p
     assert sessions[unreadable]["health"] == "corrupt"
     assert sessions[unreadable]["status"] == "unavailable"
     assert sessions[healthy]["title"] == "compact test"
+
+
+def test_cli_session_reference_is_an_independent_context_message(tmp_path, capsys):
+    from ouro.kernel.session import SessionFork, SessionMeta, SessionUiMeta
+
+    def run(*args):
+        assert main(["run", "--json", "--home", str(tmp_path), *args]) == 0
+        return json.loads(capsys.readouterr().out)["session_id"]
+
+    root = run("shared")
+    with SQLiteStore(tmp_path) as store:
+        side = store.ledger.create_session(
+            SessionMeta(), SessionUiMeta(), fork=SessionFork(root, None, "side")
+        ).meta.session_id
+    run("--session", side, "side conclusion")
+    run("--session", root, "--session-ref", side, "exact prose")
+    with SQLiteStore(tmp_path) as store:
+        messages = store.query.list_messages(root).messages
+        [frame] = [m for m in messages if m.meta.get("semantic_tag") == "session-reference"]
+        assert "side conclusion" in frame.text and "shared" not in frame.text
+        assert [m.text for m in messages if m.role == "user"] == ["shared", "exact prose"]
+    run("--session", root, "--session-ref", side)
+    with SQLiteStore(tmp_path) as store:
+        messages = store.query.list_messages(root).messages
+        assert messages[-2].role == "harness" and messages[-2].input_id
+        assert "No new messages" in messages[-2].text

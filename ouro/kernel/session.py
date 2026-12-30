@@ -220,6 +220,10 @@ class SessionLineage:
     source_epoch: int
     source_seq: int
 
+    @property
+    def side_owner(self) -> str | None:
+        return self.source_id if self.kind == "side" else None
+
 
 @dataclass(frozen=True, slots=True)
 class SessionFork:
@@ -237,6 +241,18 @@ class SessionSnapshot:
     modes: SessionModeState
     lineage: SessionLineage | None = None
 
+    @property
+    def side_owner(self) -> str | None:
+        return self.lineage.side_owner if self.lineage else None
+
+    @property
+    def can_delegate(self) -> bool:
+        return self.meta.kind == "primary" and self.side_owner is None
+
+    def require_delegation_parent(self) -> None:
+        if not self.can_delegate:
+            raise ConflictError("only primary sessions outside side conversations can delegate")
+
 
 type SessionDetail = SessionSnapshot
 
@@ -252,6 +268,7 @@ class SessionListQuery:
     from_catalog: bool = False
     ready_only: bool = False
     side_of: str | None = None
+    related_to: str | None = None
     namespace: str | None = None
     pinned: bool | None = None
     workspace: str | None = None

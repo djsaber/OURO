@@ -2,7 +2,6 @@ import logging
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, replace
-from typing import Any
 
 from ouro.app.events import EventBus, Subscription, tool_activity
 from ouro.app.extensions import HookRunner
@@ -29,7 +28,7 @@ from ouro.kernel.session import (
 )
 
 from .attachments import InputFiles
-from .source_history import progress
+from .inputs import admit_references
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,9 +90,6 @@ class Sessions:
             if page.next_after_seq is None:
                 return branch, mapping
             page = self.query.list_messages(sid, after_seq=page.next_after_seq)
-
-    def source_progress(self, session_id: str, budget: int) -> dict[str, Any] | None:
-        return progress(self.query, self.get(session_id), budget)
 
     def tree_scope(
         self, session_id: str, *, from_catalog: bool = False
@@ -171,6 +167,7 @@ class Sessions:
                     policy_input.update(payload)
         if item.mode == "steer" and "driver_id" in item.payload:
             raise ConflictError("steering input belongs to the active driver")
+        item = admit_references(self.query, session, item)
         self.files.admit(session.meta.session_id, session.meta.workspace, item, prepared=prepared)
         return item
 

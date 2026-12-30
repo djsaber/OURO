@@ -11,12 +11,13 @@ from ouro.app.context.programmatic import ProgramDirectory
 from ouro.kernel import program as ptc
 from ouro.kernel.driver import DriverToolResult
 from ouro.kernel.errors import ConfigError
+from ouro.kernel.exchange import read_observation
 from ouro.kernel.ports.storage import SessionQueryPort, ToolHistoryPort
 from ouro.kernel.ports.tools import ProgramCompleted, ProgramRuntime, ToolRequest
 from ouro.kernel.program import ProgramError
 from ouro.kernel.submission import Submission, interrupted_call, tool_receipt
 from ouro.kernel.tool import ToolBatchView, ToolCallRecord, ToolOutcomeRecord
-from ouro.kernel.values import JsonObject, now
+from ouro.kernel.values import Json, JsonObject, now
 
 from .attempt import RunAttempt
 from .limits import BudgetExhausted, RunLimits
@@ -51,6 +52,7 @@ class ProgramExecution:
         self.query = query
         self.history = history
         self.progress = ptc.ProgramProgress.restore(plan, attempt.run.checkpoint or {})
+        self.observations: list[Json] = []
         self.delivered: dict[str, ptc.DeliveredResource] = {}
 
     def start(self) -> JsonObject:
@@ -174,6 +176,8 @@ class ProgramExecution:
             active = answers = None
 
     def _project(self, call: ToolCallRecord, outcome: ToolOutcomeRecord) -> JsonObject:
+        if observation := read_observation(call, outcome):
+            self.observations.append(observation)
         owned = {}
         if outcome.resource_ids:
             try:
@@ -244,6 +248,8 @@ class ProgramExecution:
         batch = ToolBatchView((parent,), observations)
         results = batch.results()
         receipt = tool_receipt(parent, results[0], self.plan.turn_id)
+        if result is not None and self.observations:
+            receipt = replace(receipt, meta={"session_observations": self.observations})
         facts = self.plan.advance(self.attempt.run.checkpoint or {}, len(self.plan.calls))
         return self.tools.commit_group(
             self.attempt, batch, Publication(facts, (receipt,), (), results), record=True

@@ -4,7 +4,7 @@ from collections.abc import Iterable, Iterator
 from dataclasses import replace
 from typing import Any, Literal, cast
 
-from ouro.kernel.message import MessageRecord
+from ouro.kernel.message import MessageRecord, is_user_input
 from ouro.serialization.input import InputContent, InputFile
 from ouro.tui.runtime.decoders import timestamp
 from ouro.tui.runtime.models import CompactionRecord, RuntimeToolCallActivity
@@ -74,6 +74,11 @@ def _tool_activities_from_messages(
     return activities
 
 
+def sessions_for(message: MessageRecord) -> list[dict[str, Any]]:
+    body = message.meta.get("input")
+    return cast(list[dict[str, Any]], body.get("sessions", [])) if isinstance(body, dict) else []
+
+
 def attachments_for(message: MessageRecord) -> list[dict[str, Any]]:
     body = message.meta.get("input")
     return cast(list[dict[str, Any]], body.get("attachments", [])) if isinstance(body, dict) else []
@@ -102,18 +107,9 @@ def _compaction_presentation(
     )
 
 
-def is_editable_user_input(message: MessageRecord) -> bool:
-    return message.role == "user" or (
-        message.role == "harness"
-        and message.meta.get("semantic_tag") == "attachments"
-        and bool(attachments_for(message))
-        and message.meta.get("session_input_batch_size") == 1
-    )
-
-
 def is_direct_user_input(message: MessageRecord) -> bool:
-    """Allow /edit for manual input, scheduled prompts and standalone attachment receipts."""
-    return is_editable_user_input(message) and (
+    """Allow /edit for manual input, scheduled prompts and standalone input receipts."""
+    return is_user_input(message.role, message.input_id, message.meta) and (
         message.role == "harness" or message.meta.get("session_input_source") in ("user", "task")
     )
 
@@ -124,9 +120,15 @@ def editable_input_content(
     """Restore editor elements without turning display labels or harness notices into user text."""
     from ouro.serialization.messages import SkillActivationContent
 
+    body = message.meta.get("input")
+    text = message.text
+    if message.role == "harness":
+        authored = body.get("text") if isinstance(body, dict) else None
+        text = authored if isinstance(authored, str) else ""
     return InputContent(
-        text="" if message.meta.get("semantic_tag") == "attachments" else message.text,
+        text=text,
         attachments=cast(Any, attachments),
+        sessions=cast(Any, sessions_for(message)),
         skills=tuple(
             SkillActivationContent(**block).reference()
             for block in blocks(message, "skill_activation")
@@ -171,9 +173,7 @@ def _input_transcript_entry(
 ) -> TranscriptEntry | None:
     """Project model inputs and Driver receipts into the visible transcript."""
     kind: Literal["user", "harness"]
-    if message.meta.get("semantic_tag") == "source-session-context":
-        return None
-    if is_editable_user_input(message):
+    if is_user_input(message.role, message.input_id, message.meta):
         kind = "user"
     elif show_harness_messages and (
         message.role == "harness"
@@ -324,19 +324,18 @@ def _user_message_presentation(
         text = "".join(
             b["text"] for b in provider_message(message)["content"] if b["type"] == "text"
         )
-    if not attachments and isinstance(message.content, str):
+    sessions = sessions_for(message)
+    if not attachments and not sessions and isinstance(message.content, str):
         return text, None
     elements = sorted(
-        (*attachments, *blocks(message, "skill_activation")),
+        (*attachments, *blocks(message, "skill_activation"), *sessions),
         key=lambda item: (item.get("text_offset", 0), item.get("order", 0)),
     )
-    if (
-        attachments
-        and message.meta.get("semantic_tag") == "attachments"
-        and not include_harness_content
-    ):
+    if message.role == "harness" and not include_harness_content:
         text = ""
     if not elements:
         return text, None
     prefix = f"{text}\n" if text.strip() else ""
-    return prefix + reference_labels(item["name"] for item in elements), len(prefix)
+    return prefix + reference_labels(item.get("title") or item["name"] for item in elements), len(
+        prefix
+    )

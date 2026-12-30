@@ -12,11 +12,11 @@ The editor's copy should survive a cleanup of the downloads folder. Uploading it
 
 If the writer picked the wrong edition, submitting an edit discards the conversation that followed the mistake. Pending decisions and summaries that depended on the discarded material lose their basis. If another window has added work, the writer gets a chance to reconsider the cut.
 
-A side conversation can explore a question without interrupting the main discussion. A fork gives a competing revision its own history and copies of the attachments it needs. The copies cost space, but annotations in one branch leave the other intact. Both branches can still affect the same project files. Editing history cannot reverse a file write or a model charge.
+A side conversation starts from the main conversation's committed history and stays associated with it in a flat group for navigation, deliberate context exchange and shared lifecycle. An independent fork copies the same history and needed attachments, then detaches permanently as a standalone conversation. The copies cost space, but annotations in one branch leave the other intact. Both can still affect the same project files. Editing history cannot reverse a file write or a model charge.
 
 ## Keep related work together during transfer
 
-A delegated review only makes sense alongside the assignment and the parent's response. OURO transfers those conversations and their session files together. An independent fork can travel alone. Where both machines have continued the same conversation, OURO keeps the destination's version by default. Merging by date could attach an approval to the wrong proposal.
+A delegated review or related side conversation makes sense alongside the main conversation it belongs to. OURO transfers those related conversations and their session files together. An independent fork can travel alone. Where both machines have continued the same conversation, OURO keeps the destination's version by default. Merging by date could attach an approval to the wrong proposal.
 
 Project files, installed plugins, scheduled work and managed sign-ins stay behind. An archive can still contain private observations. Import lets the writer inspect the work without starting it. Continuing requires the destination's tools and permissions, even when the original machine recorded an approval.
 

@@ -35,12 +35,11 @@ def tree_members_sql(from_catalog: bool) -> str:
         else "SELECT session_id FROM sessions WHERE root_session_id="
         "(SELECT root_session_id FROM sessions WHERE session_id=?)"
     )
-    lineage = "" if from_catalog else "WHERE l.kind='side'"
     return f"""WITH RECURSIVE members(id) AS (
         {seeds}
         UNION SELECT s.session_id FROM sessions s JOIN members m ON s.parent_session_id=m.id
         UNION SELECT l.session_id FROM session_lineage l JOIN members m ON l.source_id=m.id
-        {lineage}
+        WHERE l.kind='side'
     ) SELECT id FROM members"""
 
 
@@ -66,6 +65,17 @@ def list_sessions(db: sqlite3.Connection, query: SessionListQuery) -> list[Catal
             "WHERE json_extract(m.value,'$.owner_id') IN (SELECT value FROM json_each(?))))"
         )
         args.append(json.dumps(query.mode_owners))
+    if query.related_to is not None:
+        root = (
+            "(SELECT COALESCE(l.source_id, s.session_id) FROM sessions s "
+            "LEFT JOIN session_lineage l ON s.session_id=l.session_id AND l.kind='side' "
+            "WHERE s.session_id=? AND s.kind='primary')"
+        )
+        conditions.append(
+            "s.kind='primary' AND s.session_id<>? AND "
+            "COALESCE(CASE WHEN l.kind='side' THEN l.source_id END,s.session_id)=" + root
+        )
+        args.extend([query.related_to] * 2)
     if query.side_of is not None:
         conditions.append("l.source_id=? AND l.kind='side'")
         args.append(query.side_of)

@@ -9,7 +9,7 @@ from ouro.kernel.session import QueuedInput
 
 from .database import Database, encode, required
 from .ledger import enqueue
-from .records import budget_json, get_run
+from .records import budget_json, get_run, snapshot
 from .resources import copy_resources, resource_transaction
 
 
@@ -71,6 +71,7 @@ class Delegations:
                 if prior.request_identity() != record.request_identity():
                     raise ConflictError("idempotency key names a different delegation")
                 return prior
+            snapshot(db, record.parent_session_id).require_delegation_parent()
             if record.revision != 0:
                 raise ConflictError("new delegation requires revision zero")
             db.execute(

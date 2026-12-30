@@ -5,7 +5,7 @@ from copy import deepcopy
 from dataclasses import replace
 from typing import Self
 
-from ouro.kernel.delegation import require_unreserved_tool_name
+from ouro.kernel.host_tools import require_unreserved_tool_name
 from ouro.tools.base import Tool, ToolDefinition
 from ouro.tools.schema import validate_tool_definition
 

@@ -75,6 +75,7 @@ class CallAuthorization:
     has_bound_file_scope: bool = False
     bound_file_scope: FileScope | None = None
     requires_human_approval: bool = False
+    approval_exempt: bool = False
     reviewer_id: str | None = None
     reviewer_reason: str = ""
 
@@ -177,6 +178,7 @@ class CallAuthorization:
             answer=answer,
             action=action,
             granted=granted,
+            approval_exempt=definition.approval_exempt,
             checked_workspace=workspace,
             checked_base_dir=effective_base_dir,
             has_bound_file_scope=has_bound_file_scope,
@@ -267,6 +269,8 @@ class CallAuthorization:
     def effective_requirement(
         self, requirement: AuthorizationRequirement
     ) -> AuthorizationRequirement:
+        if self.approval_exempt and requirement != "deny":
+            return "allow"
         if self.requires_human_approval:
             return restrict_requirement(requirement, "ask")
         return requirement

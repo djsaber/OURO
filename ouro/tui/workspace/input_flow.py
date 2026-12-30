@@ -425,6 +425,7 @@ class InputFlow:
                 on_input_accepted=input_accepted,
                 skill_invocations=pending.skills,
                 attachments=pending.attachments,
+                session_refs=pending.sessions,
                 input_id=pending.input_id,
                 edit=pending.edit,
                 new_session_id=pending.session_id if pending.origin_session_id is None else None,

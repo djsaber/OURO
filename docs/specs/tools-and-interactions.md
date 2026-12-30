@@ -61,7 +61,7 @@ return {"checked": len(names) - len(failed), "hits": hits,
 
 Authorization separates objective tool capability (`effect`) from user policy (`allow`, `ask`, `deny`) and the session approval mode (`ask`, `review`, `full_auto`). Every tool declares one of four effects: `control` (workflow controls and interactive tools, restricted to built-ins and trusted local plugins), `read_only`, `state_changing`, or `unknown` (uses the same default approval requirement as `state_changing`, but cannot pass `builtin.rules`). The session is the sole runtime owner of `approval_mode` and `unattended` across all run origins (user input, scheduled tasks, plugin continuations, async child deliveries, and recovery); main sessions may be adjusted at any time for subsequent checks, while subagent sessions keep the values resolved at creation time.
 
-Each tool has a single-tool policy and at most one owning group. Both overrides are optional.
+Each policy-controlled tool has a single-tool policy and at most one owning group. Both overrides are optional.
 
 | Tool source | Single-tool policy | Group policy |
 |---|---|---|
@@ -70,7 +70,7 @@ Each tool has a single-tool policy and at most one owning group. Both overrides 
 | Plugin-bundled MCP | `permissions.tools["<owner>:<exposed_name>"]` | `permissions.plugins[owner]` |
 | User-configured MCP | `tool_policy_overrides[remote_name]` on the server | Server `policy` |
 
-The `permissions` section lives in `config/config.json`. User-configured MCP policies live in `config/mcp.json`. See [MCP names and identities](extensions.md#calls-and-diagnostics). The `RunCode` carrier has no tool policy.
+The `permissions` section lives in `config/config.json`. User-configured MCP policies live in `config/mcp.json`. See [MCP names and identities](extensions.md#calls-and-diagnostics). The `RunCode` carrier and the [two reserved session readers](#reading-other-sessions) have no tool policy.
 
 1. `deny` at any applicable level blocks the call across all approval modes, including `full_auto`, unattended execution, and `control` tools.
 2. Soft overrides (`allow`, `ask`) resolve from specific to general: tool override beats owning group override, which beats the session approval mode. `allow` skips confirmation in `ask` and `review` globally (without imposing path restrictions, while still obeying workflow guards and delegation ceilings); `ask` requires confirmation in `ask` and `review` (including for `read_only` and `control` tools) and is bypassed only in `full_auto`.
@@ -121,6 +121,15 @@ A rejected approval, invalid final arguments, an unavailable binding or a confir
 
 Only valid tool returns reach `after_tool_call`, including business errors. The run and Goal count each dispatched attempt once on settlement or abandonment. For `RunCode`, only the tools dispatched by the program count. A wait, a rejected operation before start and an unscheduled suffix add no starts. Repeating a failed operation requires a new decision and call ID.
 
+## Reading other sessions
+
+`ListSessions` and `ReadSession` are static read-only built-ins. Their identities are exempt from permission overrides, confirmation and approval review in every mode, including unattended runs and calls inside `RunCode`. They follow the usual tool routing rules. Opening a side conversation leaves the main tool catalog unchanged.
+
+- `ListSessions` defaults to `scope="related"`. Use `workspace` or `all` for wider discovery in the same home. Both wider scopes include delegated sessions with `relationship="subagent"`. The related group contains only the main conversation and its sides. The result excludes the caller and reports ID, title, relationship, status, committed sequence and archive state. Filter by title or ID substring with `query`. Page with `offset` and `next_offset`.
+- `ReadSession` requires another session's `session_id`. It defaults to unread committed exchanges. `detail="brief"` includes user prompts, public replies and tool status lines. `full` adds tool arguments and result text. Both omit private reasoning, harness records, incomplete streams and unfinished tool exchanges. Only side conversations hide the prefix inherited from their main conversation. An independent fork owns its copied history. Use `start_seq=1` to read it from the beginning even after removal of the source.
+- Supply inclusive `start_seq` or `end_seq` to revisit a range. Pages preserve whole exchange boundaries. Resume with `start_seq` set to `next_seq`. Rendered text is limited to 16,000 characters per page. An oversized single exchange carries `truncated=true`. Both tools default to a `limit` of 20 and accept 1 through 100.
+- Only a contiguous read advances delivery. A jump across unread exchanges leaves the gap available. A changed target anchor sets `history_revised` and lets incremental reading continue from surviving evidence.
+
 ## Arguments and built-in tools
 
 The argument model generates the published JSON schema. Integer fields accept exact integral numbers, including `1.0`, and reject booleans, numeric strings, and lossy conversions. Boolean fields accept only booleans. Omitted fields use defaults. Null requires a nullable declaration. Built-in file, search, list, and shell tools reject unknown fields.
@@ -129,7 +138,7 @@ The argument model generates the published JSON schema. Integer fields accept ex
 - Write creates (`mode="create"`, using atomic exclusive creation so an existing file cannot be truncated), overwrites (`mode="overwrite"`, default), or appends (`mode="append"`) UTF-8 content and creates missing parent directories. Edit replaces the first literal match by default or all matches when requested.
 - TodoList takes the full list each time. An empty array clears the displayed list. Null is invalid. Each result belongs to that call.
 - `AskUser` declares `effect="control"` and waits for a reply in interactive sessions, including those with `full_auto` tool approval. In [unattended mode](automation.md#unattended-execution) it returns `is_error=false` with guidance in `result.content` to decide independently. The result omits `structured.answer`.
-- `SpawnAgent` lists the enabled profiles allowed by the spawn policy. If none qualify, OURO omits it from the catalog. `SendAgentMessage` and `InterruptAgent` remain available for [existing child sessions](automation.md#delegation-to-child-agents).
+- `SpawnAgent` lists the enabled profiles allowed by the spawn policy. If none qualify, OURO omits it from the catalog. `SendAgentMessage` and `InterruptAgent` remain available for [existing child sessions](automation.md#delegation-to-child-agents). Side conversations expose none of these delegation controls.
 - The command tool uses the detected shell. On Windows the order is PowerShell 7, Windows PowerShell, then Command Prompt. On POSIX it is Bash, then sh. No supported shell means no command tool.
 
 Relative paths resolve against the session workspace or the process directory when unset. Absolute paths and links follow host filesystem rules. The workspace does not sandbox tools.

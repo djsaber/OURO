@@ -9,12 +9,12 @@ from rich.text import Text
 from textual.widgets import TextArea
 from textual.widgets.text_area import Document, Edit, EditResult, Selection
 
-from ouro.serialization.input import InputContent, InputFile, InputSkillReference
+from ouro.serialization.input import InputContent, InputItem
 from ouro.tui.terminal.presentation import ContextElement, reference_label
 from ouro.tui.terminal.theme import theme_for
 from ouro.tui.ui.inputs import TuiTextArea
 
-type ContentElement = InputFile | InputSkillReference
+type ContentElement = InputItem
 type ComposerElement = ContentElement | ContextElement
 
 

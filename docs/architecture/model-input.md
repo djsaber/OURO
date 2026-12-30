@@ -2,6 +2,14 @@
 
 The [context builder](../../ouro/app/context/__init__.py) assembles a model request from session history, active modes, tools and files. A canonical message can produce different wire representations as the model route or the session's files change.
 
+## Cross-session context
+
+[Admission](../../ouro/app/sessions/inputs.py) validates related identities. The ledger consumes queued inputs in order within one writer transaction. [Session context](../../ouro/kernel/session_context.py) emits each preview or notice before the optional user body. When the input contains only session references, its final preview carries the original input and message identities. Later inputs in the same batch see the earlier receipts. Editing removes the paired records together.
+
+[Watermarks](../../ouro/kernel/exchange.py) start at the last retained copy of a shared message. Editing away copied history rewinds this boundary, including when the original branch point fell inside a tool exchange. The [SQLite reader](../../ouro/adapters/sqlite/exchange.py) replays observation metadata from active harness and tool-result records after the receiver's compaction boundary. It checks sequence and message identity against the target in the same snapshot. A missing anchor leaves earlier valid evidence usable. A notice advances only the notified boundary. A preview or contiguous read advances both boundaries. No separate cursor needs rollback or branch copying.
+
+Native tool results and the parent receipt of a program carry read observations. Within one program, completed child calls also inform the next read. The [exchange tests](../../tests/app/test_session_exchange.py) exercise delivery across inputs, history changes and tool calls.
+
 ## Session files
 
 Each upload is an ordinary editable file at `OURO_HOME/resources/<session_id>/<resource_id>/<filename>`. The resource directory keeps same-name uploads separate. SQLite records the filename alongside the session, resource ID, media type, creation time and visibility. Opening a file uses the filename from the ownership query. The filesystem supplies its current size and content.

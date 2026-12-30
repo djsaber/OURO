@@ -226,6 +226,7 @@ TUI_COMMANDS: tuple[TuiCommand, ...] = (
 REFERENCE_COMMANDS = (
     TuiCommand("@file", "Reference files", "Choose files", "<file>"),
     TuiCommand("@skill", "Reference skills", "Choose skills", "<skill>"),
+    TuiCommand("@session", "Reference sessions", "Choose related conversations", "<session>"),
 )
 
 

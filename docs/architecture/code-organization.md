@@ -8,6 +8,8 @@ Find the operation you want to change, then follow its entry point to the module
 | Parse and run a command | [Command modules](../../ouro/cli/commands/) | Each domain owns its arguments and handlers. The provider grammar lives in [provider_parser.py](../../ouro/cli/commands/provider_parser.py). |
 | Format CLI output | [CLI I/O](../../ouro/cli/io.py) | Commands share JSON encoding, diagnostics and exit codes. |
 | Accept input | `ouro/app/sessions/` | The ledger commits the input receipt, resource ownership and queue position. |
+| Read sessions | [SessionTools](../../ouro/app/sessions/reading.py) | Static tools use a [SQLite snapshot](../../ouro/adapters/sqlite/exchange.py) and the kernel's public exchange projection. |
+| Consume session references | [Session context](../../ouro/kernel/session_context.py) | The ledger commits input and harness records together. The terminal selects identities and renders labels. |
 | Admit files | `ouro/app/sessions/attachments.py` | The receipt identifies uploads by resource ID. Request preparation resolves the current path and bytes for the requesting session. |
 | Publish resources | `ouro/adapters/sqlite/resources.py` | Uploads, tool observations and branch copies publish independent files with the owning rows. |
 | Transfer session trees | `ouro/adapters/sqlite/archive.py` | ZIP entries carry the selected session files. |

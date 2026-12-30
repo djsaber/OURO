@@ -117,9 +117,9 @@ def test_input_metadata_round_trips_plain_and_single_block_bodies_losslessly(tmp
 
     long_text = "explain architecture " * 400
     plain_item = QueuedInput({"text": long_text})
-    tui_item = QueuedInput(input_payload(long_text, (), (), (), [], None))
+    tui_item = QueuedInput(input_payload(long_text, (), (), (), []))
     rewritten_item = QueuedInput({"text": "original prompt"})
-    short_item = QueuedInput(input_payload("short", (), (), (), [], None))
+    short_item = QueuedInput(input_payload("short", (), (), (), []))
     plain_msg = input_message(plain_item)
     tui_msg = input_message(tui_item)
     rewritten_msg = replace(input_message(rewritten_item), content=long_text)

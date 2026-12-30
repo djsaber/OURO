@@ -55,7 +55,7 @@ async def test_skill_multiselect_is_inline_atomic_and_preserves_the_draft(window
         screen = app.screen
         await pilot.press("@")
         popup = app.query_one(CommandPopup)
-        assert [item.name for item in popup._commands] == ["@file", "@skill"]
+        assert [item.name for item in popup._commands] == ["@file", "@skill", "@session"]
         await pilot.press(*"skill", "enter")
         await wait_for_worker_group(app, pilot, group="skill-options")
         assert app.focused is composer and app.screen is screen

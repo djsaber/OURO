@@ -11,11 +11,11 @@ from ouro.config.agents import (
     AgentDefinitionsConfigManager,
 )
 from ouro.kernel.delegation import (
-    AGENT_CONTROL_TOOL_NAMES,
     AgentProfile,
     ToolSelection,
 )
 from ouro.kernel.errors import ConfigError
+from ouro.kernel.host_tools import AGENT_CONTROL_TOOL_NAMES
 from ouro.kernel.session import ApprovalMode
 from ouro.kernel.tool import ToolEffect
 from ouro.kernel.values import new_id

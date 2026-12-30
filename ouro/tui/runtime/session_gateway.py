@@ -17,7 +17,7 @@ from ouro.kernel.run import RunRecord
 from ouro.kernel.task import TaskExecution, TaskRecord
 from ouro.kernel.usage import UsageReport
 from ouro.kernel.values import Json, JsonObject
-from ouro.serialization.input import InputAttachment, InputFile, SourceHistory
+from ouro.serialization.input import InputAttachment, InputFile
 from ouro.server.client import EngineClient
 from ouro.tui.runtime import decoders as decode
 from ouro.tui.runtime import models as m
@@ -58,10 +58,16 @@ class SessionGateway:
         return decode.read_session(await self.engine.request("GET", session(session_id)))
 
     async def list_sessions(
-        self, *, include_subagents: bool = False, side_of: str | None = None
+        self,
+        *,
+        include_subagents: bool = False,
+        side_of: str | None = None,
+        related_to: str | None = None,
     ) -> tuple[m.SessionCatalogEntry, ...]:
         entries: list[m.SessionCatalogEntry] = []
         query = {"archived": "all"}
+        if related_to:
+            query["related_to"] = related_to
         if side_of:
             query["side_of"] = side_of
         offset = 0
@@ -73,11 +79,6 @@ class SessionGateway:
             if len(page) < 100:
                 return tuple(entries)
             offset += len(page)
-
-    async def side_conversations(self, *sources: str) -> tuple[m.SessionCatalogEntry, ...]:
-        queries = (self.list_sessions(side_of=s) for s in dict.fromkeys(sources))
-        pages = await asyncio.gather(*queries)
-        return tuple(item for page in pages for item in page)
 
     async def update_meta(self, sid: str, **changes: Any) -> None:
         await self.engine.request("PATCH", session(sid) + "/meta", **changes)
@@ -113,28 +114,16 @@ class SessionGateway:
             self.selection.clear()
         return removed
 
-    async def branch_session(self, message_id: str | None = None) -> m.SessionBranchResult:
+    async def branch_session(self, message_id: str | None = None) -> m.SessionView:
         sid = self.selection.require_session()
         return await self._fork(sid, point=message_id, before_input=message_id is not None)
 
-    async def _fork(self, sid: str, **options: Any) -> m.SessionBranchResult:
+    async def _fork(self, sid: str, **options: Any) -> m.SessionView:
         data = await self.engine.request("POST", session(sid) + "/fork", **options)
-        return decode.read_branch(data)
+        return decode.read_session(data["session"])
 
-    async def create_side_conversation(self) -> m.SessionBranchResult:
-        sid = self.selection.require_session()
-        visited = set()
-        while sid not in visited:
-            visited.add(sid)
-            parent = (await self.session_view(sid)).side_source_id
-            if not parent:
-                return await self._fork(sid, kind="side")
-            sid = parent
-        raise PersistenceError("The side conversation's source chain contains a cycle.")
-
-    async def source_progress(self, sid: str, budget: int) -> SourceHistory | None:
-        data = await self.engine.request("GET", session(sid) + f"/source-progress?budget={budget}")
-        return SourceHistory(**data) if data else None
+    async def create_side_conversation(self) -> m.SessionView:
+        return await self._fork(self.selection.require_session(), kind="side")
 
     async def message(self, session_id: str, message_id: str) -> MessageRecord:
         url = session(session_id) + "/messages?" + urlencode({"message_id": message_id})

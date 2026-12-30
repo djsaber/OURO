@@ -41,6 +41,7 @@ from ouro.tui.workspace.composer.catalog import (
 from ouro.tui.workspace.composer.input import Composer
 from ouro.tui.workspace.composer.popup import CommandPopup, PopupFooterToggle
 from ouro.tui.workspace.composer.queue import QueuedInputPanel, queued_badge
+from ouro.tui.workspace.composer.session_picker import SessionPicker
 from ouro.tui.workspace.composer.skill_picker import SkillPicker
 from ouro.tui.workspace.conversation.history import ConversationHistory
 from ouro.tui.workspace.history_flow import HistoryFlow
@@ -246,11 +247,12 @@ class CommandCompletion:
         if composer.attachment_menu_open:
             if not separator:
                 return bool(matching_commands(name, REFERENCE_COMMANDS))
-            if name == "@skill":
-                return self.win.skill_picker is not None and bool(
-                    self.win.skill_picker.loading
-                    or self.win.skill_picker.selected
-                    or self.win.skill_picker.arguments(argument, self.win.theme)
+            if name in {"@skill", "@session"}:
+                choices = self.win.session_picker if name == "@session" else self.win.skill_picker
+                return choices is not None and bool(
+                    choices.loading
+                    or choices.selected
+                    or choices.arguments(argument, self.win.theme)
                 )
             picker = self.win.attachment_picker
             return name == "@file" and (
@@ -527,6 +529,24 @@ class CommandCompletion:
             picker.load(skills, self.win.app.query_one(Composer).draft_content.skills)
             self.show_attachment_menu()
 
+    async def load_session_options(self, picker: SessionPicker) -> None:
+        sid = self.win.client.selection.session_id
+        revision = self.win.client.selection.revision
+        self.win.app.query_one(CommandPopup).set_loading(True)
+        try:
+            rows = await self.win.client.sessions.list_sessions(related_to=sid) if sid else ()
+        except Exception as exc:
+            if picker is self.win.session_picker:
+                self.win.close_attachment_menu()
+                self.win.notify_error("Could not list related sessions", exc)
+            return
+        if picker is self.win.session_picker:
+            if revision != self.win.client.selection.revision:
+                self.win.close_attachment_menu()
+                return
+            picker.load(rows, self.win.app.query_one(Composer).draft_content.sessions)
+            self.show_attachment_menu()
+
     def show_attachment_menu(self) -> None:
         if not self.win.surface_available():
             return
@@ -540,6 +560,8 @@ class CommandCompletion:
         name, separator, query = context[0].partition(" ")
         popup = self.win.app.query_one(CommandPopup)
         composer.suggestion = ""
+        if name != "@session" or not separator:
+            self.win.session_picker = None
         if not separator:
             self.win.attachment_picker = None
             self.win.skill_picker = None
@@ -549,7 +571,22 @@ class CommandCompletion:
             popup.hide()
             return
         composer.reference_command = name
-        if name == "@skill":
+        if name == "@session":
+            self.win.attachment_picker = None
+            self.win.skill_picker = None
+            if self.win.session_picker is None:
+                self.win.session_picker = SessionPicker()
+                self.win.start(
+                    partial(self.load_session_options, self.win.session_picker),
+                    exclusive=True,
+                    group="session-options",
+                )
+            if self.win.session_picker.loading:
+                return
+            arguments = self.win.session_picker.arguments(query, self.win.theme)
+            selection_count = len(self.win.session_picker.selected)
+            title, heading = "No matching related sessions", "Related sessions"
+        elif name == "@skill":
             self.win.attachment_picker = None
             if self.win.skill_picker is None:
                 self.win.skill_picker = SkillPicker()
@@ -588,7 +625,7 @@ class CommandCompletion:
             heading = str(picker.directory)
             selection_count = len(picker.selected)
         popup.show_arguments(
-            TuiCommand(name, title, "Reference files or skills"),
+            TuiCommand(name, title, "Reference files, skills or sessions"),
             arguments,
             query=query,
             heading=heading,
@@ -599,10 +636,11 @@ class CommandCompletion:
         )
 
     def on_composer_attachment_toggled(self, _message: Composer.AttachmentToggled) -> None:
-        if self.win.skill_picker is not None:
+        choices = self.win.session_picker or self.win.skill_picker
+        if choices is not None:
             argument = self.win.app.query_one(CommandPopup).selected_argument
             if argument is not None:
-                self.win.skill_picker.toggle(argument)
+                choices.toggle(argument)
                 self.show_attachment_menu()
             return
         picker = self.win.attachment_picker
@@ -618,13 +656,23 @@ class CommandCompletion:
         picker = self.win.attachment_picker
         if picker is not None and picker.loading:
             return
-        if self.win.skill_picker is not None and self.win.skill_picker.loading:
+        choices = self.win.session_picker or self.win.skill_picker
+        if choices and choices.loading:
             return
         popup = self.win.app.query_one(CommandPopup)
         composer = self.win.app.query_one(Composer)
         if popup.selected_command is not None:
             composer.select_reference_command(popup.selected_command.name)
             self.show_attachment_menu()
+            return
+        if self.win.session_picker is not None:
+            refs = self.win.session_picker.references(popup.selected_argument)
+            if refs:
+                if len(refs) + len(composer.draft_content.sessions) > 16:
+                    self.win.app.notify("Choose up to 16 sessions", severity="warning")
+                    return
+                self.win.close_attachment_menu()
+                composer.insert_elements(refs)
             return
         if self.win.skill_picker is not None:
             argument = popup.selected_argument
@@ -659,6 +707,7 @@ class CommandCompletion:
 def _queued_input_draft(item: QueuedInput) -> str:
     return " ".join(
         (
+            *["@" + ref["title"] for ref in item.payload.get("sessions", ())],
             *["@" + skill["name"] for skill in item.payload.get("skills", ())],
             item.payload.get("text", ""),
         )

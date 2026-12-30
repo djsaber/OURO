@@ -2,14 +2,16 @@
 
 OURO gives an agent room to pursue a user's goal while keeping the user in control of the work. The user sets the scope, the model proposes actions and the local engine applies the rules for carrying them out. The session keeps a record that the user can inspect even after the window closes or the model changes.
 
-These documents explain the needs, constraints and trade-offs behind those choices. Use them to evaluate a proposed change against the problem each decision solves.
+These documents explain the needs, constraints and trade-offs behind those choices. Start with [Design philosophy](philosophy.md) for the principles that guide OURO as a whole, and use these pages to evaluate a proposed change against the problem each decision solves.
 
 ## Design decisions
 
 | Area | Design question |
 |---|---|
+| [Design philosophy](philosophy.md) | What enduring principles guide OURO as models evolve, and what should the harness refuse to own? |
 | [Local-first sessions](local-first.md) | What belongs to the user's machine, the project and each open window? |
 | [Conversation history and files](conversation-history.md) | Which records and files should stay together when a user edits, branches, moves or removes a conversation? |
+| [Side conversations and cross-session context](side-conversations.md) | How can a user explore or collaborate alongside an active conversation without polluting its context or constraining the agent? |
 | [Agent behavior and user control](agent-behavior.md) | When should an agent ask, wait for plan review or keep pursuing a goal? |
 | [Instructions and skills](instructions-and-skills.md) | Which guidance belongs in every request, and which procedures should the agent consult on demand? |
 | [Model context](model-context.md) | What should the model see when the full conversation no longer fits? |

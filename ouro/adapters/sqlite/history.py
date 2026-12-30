@@ -11,10 +11,12 @@ from ouro.kernel.session import (
     TruncationResult,
     input_title,
 )
+from ouro.kernel.session_context import consume_inputs
 from ouro.kernel.values import now
 
 from . import records
 from .database import encode, stamp
+from .exchange import session_window
 from .tools import discard_progress
 
 
@@ -65,7 +67,16 @@ def append_step(
             "mode_version,title,title_source FROM sessions WHERE session_id=?",
             (sid, sid),
         ).fetchone()
-        for msg in messages:
+
+        step = iter(messages)
+        if any(m.input_id for m in messages):
+            reader = records.snapshot(db, sid)
+            step = consume_inputs(
+                reader,
+                messages,
+                lambda target, notice: session_window(db, reader, target, notice=notice),
+            )
+        for msg in step:
             seq += 1
             if msg.run_id not in (None, rid) or msg.seq not in (0, seq):
                 raise ConflictError("message does not belong to this run or sequence")
@@ -155,14 +166,16 @@ def truncate(db: sqlite3.Connection, sid: str, before: str, expected: str) -> Tr
     if target is None:
         raise MissingRecordError(before)
     cut, version, input_id = target
-    if input_id:
+    while input_id and cut > 1:
         receipt = db.execute(
             "SELECT seq,before_mode_version,message_id FROM messages WHERE session_id=? AND seq=? "
-            "AND json_extract(meta_json,'$.attachment_receipt_for')=?",
+            "AND COALESCE(json_extract(meta_json,'$.attachment_receipt_for'),"
+            "json_extract(meta_json,'$.session_receipt_for'))=?",
             (sid, cut - 1, input_id),
         ).fetchone()
-        if receipt:
-            cut, version, before = receipt
+        if not receipt:
+            break
+        cut, version, before = receipt
     if pending_exchanges(db, sid, through=cut - 1):
         raise ConflictError("Incomplete tool exchange. Undo the whole exchange instead.")
     removed = db.execute("DELETE FROM messages WHERE session_id=? AND seq>=?", (sid, cut)).rowcount

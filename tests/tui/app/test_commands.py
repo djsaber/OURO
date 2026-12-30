@@ -180,7 +180,7 @@ async def test_root_help_groups_runtime_plugin_commands(
             option.id
             for index in range(options.option_count)
             if not (option := options.get_option_at_index(index)).disabled
-        ] == ["command:@file", "command:@skill"]
+        ] == ["command:@file", "command:@skill", "command:@session"]
         await pilot.press("enter")
         assert app.screen is help_screen
 

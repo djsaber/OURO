@@ -21,6 +21,8 @@ All requests carry the endpoint token in the HTTP Authorization header. Request 
 | Method and path | Result |
 |---|---|
 | `POST /v1/sessions` | Create a session. An optional initial input is committed in the same transaction. |
+| `GET /v1/sessions?related_to={sid}` | List the other members of the main and side group. |
+| `POST /v1/sessions/{sid}/fork` | Use `{"kind":"side"}` to create a side under the owning main conversation. |
 | `GET /v1/sessions/{sid}` | Read session metadata, UI metadata, current state and active modes. |
 | `GET /v1/sessions/{sid}/messages` | Read a chronological page. The returned cursor selects the preceding page. |
 | `POST /v1/sessions/{sid}/inputs` | Accept input and return its durable receipt. |
@@ -29,6 +31,8 @@ All requests carry the endpoint token in the HTTP Authorization header. Request 
 | `POST /v1/sessions/{sid}/interactions/{cid}/resolve` | Answer the exact pending call using its Run, batch, call and attempt identity. |
 | `POST /v1/sessions/{sid}/runs/{rid}/abort` | Signal the active attempt and return the settled Run. |
 | `GET /v1/sessions/{sid}/stream` | Subscribe to the current session and subsequent activity via SSE. |
+
+For example, a side can submit `{"mode":"steer","payload":{"text":"Review this","sessions":[{"session_id":"main"}]}}` to the inputs endpoint. The engine resolves the [preview](model-input.md#cross-session-context) when it consumes the input.
 
 ## Session state and ownership
 
@@ -83,7 +87,7 @@ The [storage ports](../../ouro/kernel/ports/storage.py) describe the operations 
 
 A session archive carries the complete selected delegation tree, its historical mode state, request and tool facts and verified resource bytes. A selection can identify a child. Import resolves the tree and applies its collision policy transactionally. Only accepted trees produce notices about external files, model routes or capabilities. [Archive adapter](../../ouro/adapters/sqlite/archive.py) · [Host transfer service](../../ouro/transfer/service.py)
 
-`GET /v1/sessions/{id}/tree-members` returns the members to display in the deletion prompt. The confirming client sends those identities to `POST /v1/sessions/{id}/trash`. The engine stops active runs and acquires each session in stable order. The SQLite writer recomputes membership and publishes the recovery record in a transaction. A changed member set returns HTTP 409 with the code `tree_changed`. A successful publication sends a removal event to attached windows. Catalog selection includes ordinary branches in addition to descendants and side conversations.
+`GET /v1/sessions/{id}/tree-members` returns the members to display in the deletion prompt. The confirming client sends those identities to `POST /v1/sessions/{id}/trash`. The engine stops active runs and acquires each session in stable order. The SQLite writer recomputes membership and publishes the recovery record in a transaction. A changed member set returns HTTP 409 with the code `tree_changed`. A successful publication sends a removal event to attached windows. Tree membership includes delegated descendants and side conversations. Ordinary branches remain independent.
 
 The recovery record preserves undecodable stored text. The ledger moves each session’s directory of ordinary files into the tree’s trash record. [Tree recovery](../../ouro/adapters/sqlite/trash.py) · [Storage tests](../../tests/storage/test_trash.py)
 

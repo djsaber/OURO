@@ -5,7 +5,7 @@ from dataclasses import replace
 
 from ouro.kernel.context import CompactionRecord, ModelRequestHeader, RequestSettlement
 from ouro.kernel.errors import ConflictError
-from ouro.kernel.message import MessageRecord
+from ouro.kernel.message import MessageRecord, is_user_input
 from ouro.kernel.program import abandoned_parent
 from ouro.kernel.run import RunRecord, require_run_transition
 from ouro.kernel.session import (
@@ -190,8 +190,11 @@ class SessionLedger:
         at = stamp(meta.created_at)
         with resource_transaction(self.db) as (db, rollback):
             if fork:
-                source = records.session_row(db, fork.source_id)
-                original, display = records.meta(source), records.ui(source)
+                source = records.snapshot(db, fork.source_id)
+                if fork.kind == "side" and source.side_owner:
+                    fork = SessionFork(source.side_owner, None, "side")
+                    source = records.snapshot(db, fork.source_id)
+                original, display = source.meta, source.ui
                 meta = replace(
                     meta,
                     namespace=original.namespace,
@@ -346,14 +349,8 @@ class SessionLedger:
                 ).fetchone()
                 if (source["history_epoch"], count) != (edit.history_epoch, edit.message_count):
                     raise ConflictError("the conversation changed before the edit was submitted")
-                if not target or not (
-                    target["role"] == "user"
-                    or target["input_id"]
-                    and (
-                        target["role"] == "harness"
-                        and json.loads(target["meta_json"] or "{}").get("attachment_receipt_for")
-                        == target["input_id"]
-                    )
+                if not target or not is_user_input(
+                    target["role"], target["input_id"], json.loads(target["meta_json"] or "{}")
                 ):
                     raise ConflictError("the selected message is not a user input")
                 history.truncate(db, session_id, edit.message_id, source["last_message_id"])

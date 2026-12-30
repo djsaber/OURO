@@ -18,11 +18,21 @@ Path recognition runs first. A single plain-text paste longer than 4,000 Unicode
 
 ### Edit and submit
 
-File and skill elements display as `@name`. Removing or replacing part of an element affects the whole element. Copying its label does not copy its identity. Undo restores text, element order, and references.
+File, skill and session elements display as `@name`. Removing or replacing part of an element affects the whole element. Copying its label does not copy its identity. Undo restores text, element order, and references.
 
 Imports return to the initiating draft. Draft memory can preserve prepared elements across restarts.
 
 A submission accepts up to 16 files and may have an empty body. `Enter` sends a follow-up. `Ctrl+G` steers a running session. A rejection preserves the draft. A failure after acceptance leaves the input in the session. Withdrawing queued input restores the draft by input ID.
+
+## Session references
+
+A user input can carry up to 16 related session references in `sessions`. Each element identifies a session by `session_id`. Its title, text offset and order support editing. Typing a title in ordinary text does not attach the session. The engine validates membership and resolves the title at admission. A main conversation can reference its sides. A side can reference its main conversation and siblings.
+
+You can send a session reference on its own. If the input has only session references and optional whitespace, the final reference receipt owns the input. The engine omits the empty user turn. The transcript shows one numbered input with the selected labels. Editing or forking from that input restores the draft. The replacement history or fork excludes the entire group of receipts. Resubmitting a draft checks related sessions in the destination conversation. An independent fork has a new group, so references to the original group must be removed or replaced before sending.
+
+On consumption the engine records a separate harness preview for each distinct target. The previews share 8,192 characters per input, excluding metadata. They cover newly committed public exchanges. A suitable summary can cover the opening history. Long previews retain the opening and latest outcome with an omission marker. Use `ReadSession` with an explicit range for detail. Unchanged targets yield a pointer. A missing target yields an unavailable record. Later edits or removal of the target leave committed previews intact.
+
+A side receives a metadata-only notice on consuming a user follow-up or steer when its main conversation advances or the observed boundary changes. The notice carries ID, status and a range or revision flag. It is suppressed when the input batch references the main conversation. Internal tool steps and activity in side conversations never trigger notices to the main conversation.
 
 ## Resource ownership
 

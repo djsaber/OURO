@@ -5,6 +5,7 @@ from dataclasses import dataclass, replace
 from typing import cast
 
 from .errors import ConflictError
+from .exchange import read_observation
 from .message import ExchangeKey, MessageRecord
 from .tool import ToolBatchView, ToolCallRecord, ToolDefinition, ToolOutcomeRecord, diagnostic
 from .values import Json, JsonObject, new_id
@@ -265,6 +266,9 @@ def tool_receipt(
         ],
         turn_id=turn_id,
         resource_ids=outcome.resource_ids,
+        meta={"session_observations": [observation]}
+        if (observation := read_observation(call, outcome))
+        else {},
     )
 
 

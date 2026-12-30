@@ -1,4 +1,4 @@
-"""User-authored text, file attachments and skill references in one submission."""
+"""User-authored text, file, skill and session references in one submission."""
 
 from __future__ import annotations
 
@@ -75,15 +75,36 @@ class InputSkillReference(InputElement):
         return "@" + self.name
 
 
+class InputSessionReference(InputElement):
+    session_id: str = Field(min_length=1)
+    title: str = Field(min_length=1, max_length=160)
+
+    @property
+    def name(self) -> str:
+        return self.title
+
+    @property
+    def label(self) -> str:
+        return "@" + self.title
+
+
+type InputItem = InputFile | InputSkillReference | InputSessionReference
+
+
 class InputContent(OuroModel):
     text: str = ""
     attachments: tuple[InputFile, ...] = ()
     skills: tuple[InputSkillReference, ...] = ()
+    sessions: tuple[InputSessionReference, ...] = ()
 
     @model_validator(mode="after")
     def validate_positions(self) -> Self:
         text_length = len(self.text)
-        for kind, items in (("attachment", self.attachments), ("skill", self.skills)):
+        for kind, items in (
+            ("attachment", self.attachments),
+            ("skill", self.skills),
+            ("session", self.sessions),
+        ):
             previous = 0
             for item in items:
                 if not previous <= item.text_offset <= text_length:
@@ -92,27 +113,25 @@ class InputContent(OuroModel):
         return self
 
     @property
-    def elements(self) -> tuple[InputFile | InputSkillReference, ...]:
+    def elements(self) -> tuple[InputItem, ...]:
         return tuple(
             sorted(
-                (*self.attachments, *self.skills), key=lambda item: (item.text_offset, item.order)
+                (*self.attachments, *self.skills, *self.sessions),
+                key=lambda item: (item.text_offset, item.order),
             )
         )
 
     @classmethod
-    def from_elements(
-        cls, text: str, elements: tuple[InputFile | InputSkillReference, ...]
-    ) -> InputContent:
-        """Capture display order when files and skills share a text position."""
-        if any(isinstance(item, InputSkillReference) for item in elements):
+    def from_elements(cls, text: str, elements: tuple[InputItem, ...]) -> InputContent:
+        """Capture display order when references share a text position."""
+        if any(isinstance(item, InputSkillReference | InputSessionReference) for item in elements):
             elements = tuple(
                 item.model_copy(update={"order": order}) for order, item in enumerate(elements)
             )
         return cls(
             text=text,
-            attachments=tuple(
-                item for item in elements if not isinstance(item, InputSkillReference)
-            ),
+            attachments=tuple(item for item in elements if isinstance(item, InputFileItem)),
+            sessions=tuple(item for item in elements if isinstance(item, InputSessionReference)),
             skills=tuple(item for item in elements if isinstance(item, InputSkillReference)),
         )
 
@@ -126,7 +145,9 @@ class InputContent(OuroModel):
 
     @property
     def is_empty(self) -> bool:
-        return not self.text.strip() and not self.attachments and not self.skills
+        return (
+            not self.text.strip() and not self.attachments and not self.skills and not self.sessions
+        )
 
     def followed_by(self, other: InputContent) -> InputContent:
         """Preserve both drafts when restoring an input into an occupied composer."""
@@ -135,6 +156,7 @@ class InputContent(OuroModel):
         if other.is_empty:
             return self
         prefix = self.text + "\n"
+        existing_sessions = {s.session_id for s in self.sessions}
         existing_skills = {item.identity for item in self.skills}
         return InputContent(
             text=prefix + other.text,
@@ -143,6 +165,14 @@ class InputContent(OuroModel):
                 *(
                     item.model_copy(update={"text_offset": len(prefix) + item.text_offset})
                     for item in other.attachments
+                ),
+            ),
+            sessions=(
+                *self.sessions,
+                *(
+                    item.model_copy(update={"text_offset": len(prefix) + item.text_offset})
+                    for item in other.sessions
+                    if item.session_id not in existing_sessions
                 ),
             ),
             skills=(
@@ -162,22 +192,3 @@ class UserMessageEdit(ApplicationDTO):
     message_id: str
     history_epoch: int = Field(ge=0)
     message_count: int = Field(ge=1)
-
-
-class MessageBoundary(OuroModel):
-    message_id: str = Field(min_length=1)
-    sequence: int = Field(ge=1)
-
-
-class HistoryExcerpt(MessageBoundary):
-    text: str
-    omitted: bool = Field(default=False, exclude_if=lambda value: not value)
-
-
-class SourceHistory(OuroModel):
-    """Published evidence frozen with an input, in canonical source order."""
-
-    session_id: str
-    history_epoch: int
-    after: MessageBoundary | None
-    entries: tuple[HistoryExcerpt, ...] = Field(min_length=1)

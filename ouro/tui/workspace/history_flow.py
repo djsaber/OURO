@@ -457,11 +457,6 @@ class HistoryFlow:
             return
         panel.begin_navigation()
         target = panel.select_session(session_id)
-        if target is None and any(
-            node.session_id == session_id for node in self.win.state.session.nodes.values()
-        ):
-            # A side conversation can open its hidden subagent from the transcript.
-            target = session_id
         self.request_session_switch(target)
 
     def navigate_session_node(self, offset: int) -> None:

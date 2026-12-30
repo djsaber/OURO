@@ -5,8 +5,6 @@ from functools import partial
 from textual.worker import Worker
 
 from ouro.kernel.errors import (
-    ConfigError,
-    ConflictError,
     MissingRecordError,
     OuroError,
     PersistenceError,
@@ -17,7 +15,6 @@ from ouro.tui.runtime.models import (
     AgentTreeNode,
     LoadedSession,
     SessionObservationBatch,
-    SessionView,
 )
 from ouro.tui.runtime.stream import (
     SessionProjection,
@@ -122,7 +119,6 @@ class SessionFlow:
                 history.request = None
                 history.load_failed = False
                 session_state.read_only = False
-                session_state.is_side = False
                 session_state.agent = None
                 self.win.app.query_one(Composer).set_class(False, "read-only-session")
                 self.win.state.interaction.pending = None
@@ -152,9 +148,7 @@ class SessionFlow:
         self.win.app.query_one(StatusLine).indicator.set_activity("loading_session")
         await self.show_observed_session(session_id, select=True)
 
-    async def show_observed_session(
-        self, session_id: str, *, select: bool = False, inherit_progress: bool = True
-    ) -> None:
+    async def show_observed_session(self, session_id: str, *, select: bool = False) -> None:
         session_state = self.win.state.session
         session_state.revision += 1
         revision = session_state.revision
@@ -164,14 +158,12 @@ class SessionFlow:
             select_control = (
                 select
                 or observation.control_session.session_id != self.win.client.selection.session_id
-                or observation.loaded.snapshot.session.side_source_id is not None
             )
             await self.install_session_surface(
                 observation.loaded,
                 subscription=observation.subscription,
                 revision=revision,
                 selection=observation if select_control else None,
-                inherit_progress=inherit_progress,
             )
         except Exception, asyncio.CancelledError:
             if revision == session_state.revision:
@@ -295,7 +287,6 @@ class SessionFlow:
         subscription: WindowObservation,
         revision: int,
         selection: TuiSessionObservation | None = None,
-        inherit_progress: bool = True,
     ) -> bool:
         session_state = self.win.state.session
         history = self.win.state.history
@@ -326,31 +317,17 @@ class SessionFlow:
         if self.win.state.closing or revision != session_state.revision:
             return False
         tree_root = session.agent_root_session_id
-        navigation_source = None
-        progress = None
+        main_status = None
         warning = None
-        if session.side_source_id is not None:
+        if session.side_source_id:
             try:
-                navigation_source = await self.win.client.sessions.session_view(
-                    session.side_source_id
-                )
-                if session_state.visible_id == session.session_id:
-                    progress = self.win.client.selection.source_history
-                elif selection is not None and inherit_progress:
-                    progress = await self.win.client.source_progress(session.session_id)
-            except (ConflictError, ConfigError) as exc:
-                warning = str(exc)
+                main = await self.win.client.sessions.session_view(session.side_source_id)
+                tree_root, main_status = main.session_id, main.status
             except (FileNotFoundError, MissingRecordError, PersistenceError) as exc:
-                navigation_source = None
-                warning = f"Source session is unavailable. Previous context is retained. {exc}"
-        return_id = navigation_source.session_id if navigation_source else tree_root
+                warning = f"Main conversation unavailable. {exc}"
         sides = (
-            _side_session_nodes(
-                await self.win.client.sessions.side_conversations(return_id, session.session_id)
-            )
-            if selection is not None
-            or tree_root != session_state.root_id
-            or navigation_source != session_state.source
+            _side_session_nodes(await self.win.client.sessions.list_sessions(side_of=tree_root))
+            if selection is not None or tree_root != session_state.root_id
             else session_state.side_sessions
         )
         tree = session_state.tree
@@ -392,12 +369,12 @@ class SessionFlow:
                         prepared_tree.close()
                     return False
                 if selection is not None:
-                    self.win.client.activate_observation(selection, source_history=progress)
+                    self.win.client.activate_observation(selection)
                     if warning:
                         self.win.app.notify(warning, severity="warning", markup=False)
                 session_state.side_sessions = sides
                 await self.replace_agent_tree(
-                    tree_root, prepared=prepared_tree, navigation_source=navigation_source
+                    tree_root, prepared=prepared_tree, main_status=main_status
                 )
                 with self.win.app.batch_update():
                     conversation = self.win.app.query_one(ConversationView)
@@ -411,7 +388,7 @@ class SessionFlow:
                         reusable_history = None
                     composer = self.win.app.query_one(Composer)
                     side_switch = bool(sides) and (
-                        visible_session_id == return_id
+                        visible_session_id == tree_root
                         or any(s.session_id == visible_session_id for s in sides)
                         or session_state.agent is not None
                         and session_state.agent.root_session_id == tree_root
@@ -446,7 +423,6 @@ class SessionFlow:
                         await self.inputs.restore_input_draft(
                             session.session_id, retain=side_switch
                         )
-                    session_state.is_side = session.side_source_id is not None
                     session_state.read_only = read_only
                     session_state.agent = agent
                     composer.set_class(read_only, "read-only-session")
@@ -506,15 +482,16 @@ class SessionFlow:
         root_session_id: str | None,
         *,
         prepared: WindowTree | None = None,
-        navigation_source: SessionView | None = None,
+        main_status: str | None = None,
     ) -> tuple[AgentTreeNode, ...]:
         session_state = self.win.state.session
         session_state.tree_revision += 1
         revision = session_state.tree_revision
         session_state.root_id = root_session_id
-        session_state.source = navigation_source
         previous = session_state.tree
         if previous is not None and previous.root_session_id == root_session_id:
+            if main_status is not None:
+                session_state.root_status = main_status
             if prepared is not None and prepared is not previous:
                 prepared.close()
             self.win.sync_session_navigation_panel()
@@ -523,7 +500,7 @@ class SessionFlow:
             previous.close()
         session_state.tree = None
         session_state.nodes.clear()
-        session_state.root_status = "idle"
+        session_state.root_status = main_status or "idle"
         if root_session_id is None:
             session_state.side_sessions = ()
             self.win.sync_session_navigation_panel()

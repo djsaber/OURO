@@ -51,6 +51,13 @@ them exactly; unsupported requests fail before an HTTP request is sent.""",
         metavar="RESOURCE_ID",
         help="Attach an imported Session resource to this input (repeatable)",
     )
+    run_parser.add_argument(
+        "--session-ref",
+        action="append",
+        default=[],
+        metavar="SESSION_ID",
+        help="Attach a related session by ID or main (repeatable)",
+    )
     run_parser.add_argument("--title", help="Title for a new session")
     run_parser.add_argument(
         "--approval-mode",
@@ -84,9 +91,9 @@ them exactly; unsupported requests fail before an HTTP request is sent.""",
     add_provider_args(run_parser)
     run_parser.add_argument(
         "prompt",
-        nargs="+",
+        nargs="*",
         metavar="PROMPT",
-        help="Prompt text; multiple shell words are joined with spaces",
+        help="Prompt text, optional with a resource or session reference",
     )
 
 
@@ -107,12 +114,17 @@ async def run_prompt(
     approval_mode: ApprovalMode | None = None,
     unattended: bool | None = None,
     resource_refs: list[str] | None = None,
+    session_refs: list[str] | None = None,
 ) -> int:
     from ouro.server.client import EngineClient
 
     printer = None if json_mode else _RunPrinter()
     input_id = new_id()
-    payload = {"text": prompt, "resource_ids": resource_refs or []}
+    payload: dict[str, Any] = {"text": prompt, "resource_ids": resource_refs or []}
+    if session_refs:
+        payload["sessions"] = [
+            {"session_id": target, "text_offset": len(prompt)} for target in session_refs
+        ]
     options = {
         "input_id": input_id,
         "mode": queue_mode,

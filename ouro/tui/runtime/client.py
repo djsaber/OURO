@@ -19,8 +19,8 @@ from ouro.kernel.values import new_id
 from ouro.local import resolve_home
 from ouro.serialization.input import (
     InputFile,
+    InputSessionReference,
     InputSkillReference,
-    SourceHistory,
     UserMessageEdit,
 )
 from ouro.server.client import EngineClient
@@ -135,6 +135,7 @@ class HostClient:
         *,
         queue_mode: SessionInputMode = "follow_up",
         skill_invocations: tuple[InputSkillReference, ...] = (),
+        session_refs: tuple[InputSessionReference, ...] = (),
         resource_refs: tuple[str, ...] = (),
         attachments: tuple[InputFile, ...] = (),
         on_input_accepted: Callable[[], None] | None = None,
@@ -170,9 +171,8 @@ class HostClient:
         target = sid or new_session_id or new_id("ses")
         iid = input_id or new_id("queued")
         try:
-            history = None if is_new_session else self.selection.source_history
             body = decode.input_payload(
-                prompt, resource_refs, attachments, skill_invocations, activations, history
+                prompt, resource_refs, attachments, skill_invocations, activations, session_refs
             )
             submit_options: dict[str, Any] = {"mode": queue_mode}
             if self._system_prompt is not None:
@@ -190,8 +190,6 @@ class HostClient:
             if self.started and on_input_accepted:
                 on_input_accepted()
             result = await self.stream.follow_input(target, iid)
-            if revision == self.selection.revision and result.run.status == "completed":
-                self.selection.source_history = None
             if source.archived:
                 await self.sessions.set_session_archived(target, archived=False)
             return result
@@ -375,13 +373,6 @@ class HostClient:
         self.changed()
         return state
 
-    async def source_progress(self, session_id: str) -> SourceHistory | None:
-        session = await self.sessions.session_view(session_id)
-        if not session.side_source_id:
-            return None
-        model = await self.config.resolve_model(session.model_route)
-        return await self.sessions.source_progress(session_id, model.context_budget.input_tokens)
-
     async def load_session(self, session_id: str) -> m.LoadedSession:
         observation = await self.observe_session(session_id)
         try:
@@ -390,13 +381,10 @@ class HostClient:
         finally:
             observation.subscription.close()
 
-    def activate_observation(
-        self, observation: TuiSessionObservation, *, source_history: SourceHistory | None = None
-    ) -> None:
+    def activate_observation(self, observation: TuiSessionObservation) -> None:
         self.selection.clear()
         self.selection.session_id = observation.control_session.session_id
         self.selection.workspace = observation.control_session.workspace
-        self.selection.source_history = source_history
         self.selection.archived = observation.control_session.archived
         self.selection.model_route = None
 

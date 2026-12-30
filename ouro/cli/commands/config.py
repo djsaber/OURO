@@ -10,8 +10,13 @@ from ouro.cli.io import print_json
 from ouro.config import QueuedInputConsumptionMode
 from ouro.config.compaction import CompactionRequestChanges
 from ouro.config.skills import SKILL_DOMAINS, SKILL_GRANULARITIES
-from ouro.kernel.delegation import AGENT_CONTROL_TOOL_NAMES, ExecutionMode
+from ouro.kernel.delegation import ExecutionMode
 from ouro.kernel.errors import ConfigError
+from ouro.kernel.host_tools import (
+    AGENT_CONTROL_TOOL_NAMES,
+    APPROVAL_EXEMPT_IDENTITIES,
+    SESSION_TOOLS,
+)
 from ouro.kernel.permissions import ToolPolicyOverride
 from ouro.kernel.program import RUN_CODE_TOOL_NAME
 from ouro.kernel.reasoning import REASONING_EFFORTS
@@ -280,6 +285,7 @@ def _canonical_tool_identity(tool_name: str) -> str:
     builtin_names = (
         set(ToolRegistry.with_builtins().names())
         | set(AGENT_CONTROL_TOOL_NAMES)
+        | SESSION_TOOLS
         | {RUN_CODE_TOOL_NAME}
     )
     if tool_name in builtin_names:
@@ -319,6 +325,8 @@ def show_permissions_config(
         if tool_name is not None:
             assert policy is not None
             identity = _canonical_tool_identity(tool_name)
+            if policy != "clear" and identity in APPROVAL_EXEMPT_IDENTITIES:
+                raise ConfigError(f"{tool_name} is exempt from approval control")
             tool_update = (identity, None if policy == "clear" else policy)
         elif plugin_id is not None:
             assert policy is not None

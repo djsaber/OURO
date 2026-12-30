@@ -1,4 +1,6 @@
 import json
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime
 from typing import Literal, overload
 
@@ -8,6 +10,7 @@ from ouro.kernel.context import (
     ModelRequestHeader,
     RequestSettlement,
 )
+from ouro.kernel.exchange import SessionWindow
 from ouro.kernel.message import MessagePage, ResourceRef, RunResult
 from ouro.kernel.ports.storage import SessionBundle
 from ouro.kernel.run import RunRecord
@@ -22,9 +25,11 @@ from ouro.kernel.session import (
     SessionTreeQuery,
 )
 from ouro.kernel.tool import ToolBatchView, ToolOutcomeRecord
+from ouro.kernel.values import JsonObject
 
 from . import archive, catalog, records
 from .database import Database, required
+from .exchange import session_window
 from .resources import resource_refs
 from .tools import active_batch, load_calls
 from .usage import usage_entry
@@ -59,6 +64,21 @@ class SessionQueries:
     def get_session(self, session_id: str) -> SessionDetail:
         with self.db.transaction() as db:
             return records.snapshot(db, session_id)
+
+    @contextmanager
+    def session_window(
+        self,
+        reader_id: str,
+        target_id: str,
+        *,
+        extra: tuple[JsonObject, ...] = (),
+        explicit: bool = False,
+    ) -> Iterator[SessionWindow]:
+        """Read the lineage, active evidence and committed target tail in one snapshot."""
+        with self.db.transaction() as db:
+            yield session_window(
+                db, records.snapshot(db, reader_id), target_id, extra=extra, explicit=explicit
+            )
 
     def list_messages(
         self,

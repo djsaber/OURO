@@ -100,7 +100,7 @@ def test_tool_boundary_copies_provenance_resources_and_survives_tree_removal(sto
         for r in store.query.list_sessions(
             SessionListQuery(tree_of=sid, archived=None, from_catalog=True)
         )
-    } == {sid, branch.meta.session_id, side.meta.session_id}
+    } == {sid, side.meta.session_id}
     store.ledger.trash_tree(sid, (sid, side.meta.session_id))
     with store.resources.open(branch.meta.session_id, ref.resource_id) as blob:
         assert blob.read() == b"artifact"
@@ -139,3 +139,65 @@ def test_mode_branch_policy_applies_to_the_historical_boundary(store, sid, polic
     else:
         branch = fork(note.message_id)
         assert branch.modes.modes == (mode,)
+
+
+def test_main_bundle_includes_sides_but_excludes_independent_forks(store, sid, tmp_path):
+    from ouro.adapters.sqlite import SQLiteStore
+
+    def branch(kind):
+        return store.ledger.create_session(
+            SessionMeta(), SessionUiMeta(), fork=SessionFork(sid, None, kind)
+        ).meta.session_id
+
+    side = branch("side")
+    branch("branch")
+    with store.query.export_session_bundle(sid) as bundle, SQLiteStore(tmp_path / "other") as copy:
+        assert copy.query.import_session_bundle(bundle).session_id == sid
+        assert copy.query.get_session(side).side_owner == sid
+        assert {row.session_id for row in copy.query.list_sessions(SessionListQuery())} == {
+            sid,
+            side,
+        }
+
+
+def test_shared_boundary_follows_surviving_copies_after_receiver_edit(store, sid):
+    source = (Message("user", "first"), Message("assistant", "answer"), Message("user", "second"))
+    run = store.ledger.start_run(sid, RunRecord(sid, 0), consumed_input_ids=(), messages=source)
+    store.ledger.finish_run(sid, run.transition("completed"))
+    branch = store.ledger.create_session(
+        SessionMeta(), SessionUiMeta(), fork=SessionFork(sid, None)
+    ).meta.session_id
+    copied = store.query.list_messages(branch).messages
+    for index in (2, 0):
+        store.ledger.truncate_history(
+            branch,
+            before_message_id=copied[index].message_id,
+            expected_last_id=copied[-1].message_id,
+        )
+        with store.query.session_window(branch, sid) as window:
+            assert not window.marks.revised
+            assert window.marks.delivered == index
+            assert [m.text for group in window.groups for m in group] == [
+                m.text for m in source[index:]
+            ]
+        copied = copied[:index]
+
+
+def test_side_cannot_create_delegation_in_storage(store, sid):
+    from ouro.kernel.delegation import DelegationRecord
+
+    side = store.ledger.create_session(
+        SessionMeta(), SessionUiMeta(), fork=SessionFork(sid, None, "side")
+    ).meta.session_id
+    run = store.ledger.start_run(side, RunRecord(side, 0), messages=(), consumed_input_ids=())
+    link = DelegationRecord(
+        side,
+        side,
+        run.run_id,
+        "spawn",
+        "work",
+        {"agent_id": "general", "name": "General", "description": "Work"},
+    )
+    with pytest.raises(ConflictError, match="side conversations"):
+        store.delegations.create_delegation(link)
+    assert not store.delegations.list_delegations(side)

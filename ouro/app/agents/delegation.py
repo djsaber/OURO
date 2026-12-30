@@ -8,7 +8,6 @@ from ouro.app.events import EventBus
 from ouro.app.execution.engine import SessionScheduler
 from ouro.app.sessions.inputs import input_message
 from ouro.kernel.delegation import (
-    AGENT_CONTROL_TOOL_NAMES,
     MAX_DELEGATION_RESOURCES,
     AgentDefinition,
     DelegatedAuthority,
@@ -16,6 +15,7 @@ from ouro.kernel.delegation import (
     SpawnPolicy,
 )
 from ouro.kernel.errors import ConflictError, MissingRecordError
+from ouro.kernel.host_tools import AGENT_CONTROL_TOOL_NAMES
 from ouro.kernel.permissions import AuthorizationRequirement, restrict_requirement
 from ouro.kernel.ports.storage import (
     DelegationStorePort,
@@ -136,7 +136,9 @@ class Agents:
     ) -> Iterable[ToolDefinition]:
         link = self.authority(session)
         if link is None:
-            return tools.values()
+            if session.can_delegate:
+                return tools.values()
+            return (tool for name, tool in tools.items() if name not in AGENT_CONTROL_TOOL_NAMES)
         return (
             tools[name]
             for grant in link.authority.effective_tools
@@ -251,8 +253,7 @@ class Agents:
         if "execution_mode" in args and args["execution_mode"] not in ("sync", "async"):
             raise ValueError("execution_mode must be sync or async")
         run_id = origin.run_id
-        if session.meta.kind != "primary":
-            raise ConflictError("only primary sessions can delegate")
+        session.require_delegation_parent()
         root = session.meta.root_session_id
         key = origin.request_id
         if prior := self.relations.find_by_idempotency(root, key):

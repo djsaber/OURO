@@ -7,8 +7,8 @@ from functools import partial
 from pathlib import Path
 from types import MappingProxyType
 
-from ouro.kernel.delegation import require_unreserved_tool_name
 from ouro.kernel.driver import RunDriver
+from ouro.kernel.host_tools import require_unreserved_tool_name
 from ouro.kernel.ports.extensions import (
     ApprovalReviewer,
     CommandSpec,

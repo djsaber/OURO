@@ -54,19 +54,16 @@ def _has_navigation_node(item: SessionCatalogEntry) -> bool:
 
 
 def _side_session_nodes(related: Iterable[SessionCatalogEntry]) -> tuple[SessionCatalogEntry, ...]:
-    visible = {item.session_id: item for item in related if _has_navigation_node(item)}
-
-    def node_order(item: SessionCatalogEntry) -> tuple[float, str, bool, float, str]:
-        owner = visible.get(item.side_source_id or "", item)
-        return (
-            owner.created_at.timestamp() if owner.created_at else float("-inf"),
-            owner.session_id,
-            owner is not item,
-            item.created_at.timestamp() if item.created_at else float("-inf"),
-            item.session_id,
+    return tuple(
+        sorted(
+            (item for item in related if _has_navigation_node(item)),
+            key=lambda item: (
+                item.created_at.timestamp() if item.created_at else float("-inf"),
+                item.session_id,
+            ),
+            reverse=True,
         )
-
-    return tuple(sorted(visible.values(), key=node_order, reverse=True))
+    )
 
 
 def _session_open_targets(
@@ -391,10 +388,8 @@ class SessionMenu:
             return False
         owner = self.session.root_id
         if owner is not None:
-            source = self.session.source
-            source_ids = (source.session_id if source else owner, owner)
             self.session.side_sessions = _side_session_nodes(
-                entry for entry in self.catalog if entry.side_source_id in source_ids
+                entry for entry in self.catalog if entry.side_source_id == owner
             )
             self.sync_nodes()
         return True

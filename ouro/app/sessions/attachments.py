@@ -249,10 +249,7 @@ class InputFiles:
 
         batch = item.payload.get("session_input_batch_id") or item.input_id
         meta = body.meta | {"session_input_batch_id": batch}
-        has_body = bool(body.text.strip()) or (
-            isinstance(body.content, list) and any(b.get("type") != "text" for b in body.content)
-        )
-        meta["session_input_batch_size"] = 2 if has_body else 1
+        has_body = body.has_body
         frame = MessageRecord(
             "harness",
             receipt,

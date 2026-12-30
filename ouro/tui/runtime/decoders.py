@@ -15,7 +15,12 @@ from ouro.kernel.schedule import TaskSchedule
 from ouro.kernel.session import SessionLineage
 from ouro.kernel.task import AgentTaskTarget, TaskExecution, TaskRecord
 from ouro.kernel.usage import UsageReport, UsageSummary
-from ouro.serialization.input import InputAttachment, InputFile, InputSkillReference, SourceHistory
+from ouro.serialization.input import (
+    InputAttachment,
+    InputFile,
+    InputSessionReference,
+    InputSkillReference,
+)
 from ouro.tui.runtime.models import (
     AgentInteractionSummary,
     AgentTreeNode,
@@ -25,7 +30,6 @@ from ouro.tui.runtime.models import (
     PendingInteraction,
     QueuedInput,
     RunResult,
-    SessionBranchResult,
     SessionCatalogEntry,
     SessionHistoryWindow,
     SessionSummary,
@@ -324,6 +328,7 @@ def tool_options(
                 plugin_policy_override=permissions.plugins.get(owner) if owner else None,
                 policy_override=policy_override,
                 identity=identity,
+                approval_exempt=definition.get("approval_exempt", False),
                 ptc_by_default=definition.get("ptc_by_default", True),
                 mcp_server_id=mcp_server_id,
                 mcp_tool_name=mcp_tool_name,
@@ -372,15 +377,6 @@ def tool_options(
                 )
             )
     return tuple(items)
-
-
-def read_branch(data: dict[str, Any]) -> SessionBranchResult:
-    return SessionBranchResult(
-        session=read_session(data["session"]),
-        source_session_id=data["source_session_id"],
-        source_message_id=data["source_message_id"],
-        message_id_map=data["message_id_map"],
-    )
 
 
 def read_result(data: dict[str, Any]) -> RunResult:
@@ -433,7 +429,7 @@ def input_payload(
     attachments: tuple[InputFile, ...],
     skill_invocations: tuple[InputSkillReference, ...],
     activations: list[dict[str, Any]],
-    history: SourceHistory | None,
+    sessions: tuple[InputSessionReference, ...] = (),
 ) -> dict[str, Any]:
     ids = list(
         dict.fromkeys(
@@ -449,13 +445,9 @@ def input_payload(
         "attachments": [f.model_dump(mode="json") for f in attachments],
         "skills": [s.model_dump(mode="json") for s in skill_invocations],
     }
+    if sessions:
+        body["sessions"] = [s.model_dump(mode="json") for s in sessions]
     content: list[dict[str, Any]] = [{"type": "text", "text": prompt}] if prompt else []
-    if history:
-        body["source_history"] = history.model_dump(mode="json")
-        content.insert(
-            0,
-            {"type": "text", "text": "\n".join(entry.text for entry in history.entries)},
-        )
     content.extend(activations)
     if content:
         body["content"] = content

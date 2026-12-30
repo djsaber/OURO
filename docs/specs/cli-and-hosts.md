@@ -16,6 +16,8 @@ The selected home identifies a shared local engine. The launcher clears stale `e
 - `plugin` and `mcp` manage extensions and tool servers.
 - `usage` queries the ledger. `data` imports and exports archives.
 
+With `run --session <id>`, repeat `--session-ref <related_id>` to attach several [session references](model-input.md#session-references). In a side conversation, `--session-ref main` selects the owning main conversation. Both follow-ups and `--queue-mode steer` keep references separate from the prompt. You can omit the prompt when supplying `--session-ref` or `--resource`.
+
 ## Results
 
 Command groups using `--json` return a JSON object with a top-level `status` (`"ok"` on success, `"failed"` with `error` and `error_type` on failure; plugin lifecycle records are nested under `plugin` / `plugins` so domain state does not collide with the command envelope). `run` displays reasoning and answers as text by default. `--json` returns a single object with `session_id`, `run_id`, `status`, `approval_mode`, `unattended`, `final_text`, `usage`, `had_tool_error`, error details, and startup diagnostics. `had_tool_error` reports any recorded tool error observation in the run, including legacy observations. The run can still complete successfully. A later unrelated failure returns 1. Only a tool pipeline failure that directly terminates the run sets the host-reserved `checkpoint.error_code=tool_execution_failed`. Continuation clears the old termination cause. Argument parsing can fail before JSON output begins. Check the exit code and standard error.
@@ -121,7 +123,7 @@ Type a slash at the start of the composer for completion. Built-in names take pr
 
 ### Input and navigation
 
-Start a draft with `@file` or `@skill` to select references. Each selection retains its identity separately from text. Ordinary input queues behind active work. Each writable session retains its own draft when switching nodes.
+Start a draft with `@file`, `@skill` or `@session` to select references. Each selection retains its identity separately from text. Ordinary input queues behind active work. Each writable session retains its own draft when switching nodes.
 
 Side conversations appear to the left of the main session and hide inherited messages. Child agents appear to the right. The window observes the visible conversation and the root agent tree independently. Delayed navigation results apply only to the current target.
 

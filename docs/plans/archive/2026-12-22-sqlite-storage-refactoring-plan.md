@@ -86,7 +86,7 @@ Add symmetric helpers `encode_message_meta(content, meta)` and `decode_message_m
 - Elide redundant body fields from stored `meta["input"]` only when they can be reconstructed losslessly from the same row's `text_content` or `content_json`:
   - Plain text: `isinstance(content, str)`, `meta["input"]` is a `dict`, `input.get("text") == content`, and `"content"` is absent.
   - TUI single text block: `content == [{"type": "text", "text": s}]` (exact keys `{"type", "text"}`), `meta["input"]` is a `dict`, `input.get("content") == content`, and any present `input["text"]` equals `s`.
-- Record an explicit internal marker (for example `_input_elided`) listing the elided keys while keeping `attachments`, `resource_ids`, `skills`, `source_history`, and all other fields untouched. On decode, restore the elided keys from the row content and strip the marker.
+- Record an explicit internal marker (for example `_input_elided`) listing the elided keys while keeping `attachments`, `resource_ids`, `skills`, and all other fields untouched. On decode, restore the elided keys from the row content and strip the marker.
 - Leave non-matching rows unchanged, including multi-block messages, skill activations, hook-rewritten bodies, and the leading attachment-receipt `harness` message produced by [attachments.py](../../../ouro/app/sessions/attachments.py).
 - Wire `encode_message_meta` into both [history.append_step](../../../ouro/adapters/sqlite/history.py) and [fork.copy_history](../../../ouro/adapters/sqlite/fork.py) so branched messages do not re-inflate `meta_json`.
 

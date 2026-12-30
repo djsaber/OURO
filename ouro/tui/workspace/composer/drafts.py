@@ -29,7 +29,11 @@ class TuiSessionDraft(InputContent):
 
     def with_edit(self, target: UserMessageEdit, content: InputContent) -> TuiSessionDraft:
         edit = TuiEditDraft(
-            target=target, text=content.text, attachments=content.attachments, skills=content.skills
+            target=target,
+            text=content.text,
+            attachments=content.attachments,
+            skills=content.skills,
+            sessions=content.sessions,
         )
         return self.model_copy(update={"edit": edit})
 
@@ -78,7 +82,8 @@ class TuiInputDrafts(OuroModel):
         if len(set(session_ids)) != len(session_ids):
             raise ValueError("sessions must contain unique session IDs")
         if any(
-            not (draft.text or draft.attachments or draft.skills or draft.edit) for draft in value
+            not (draft.text or draft.attachments or draft.skills or draft.sessions or draft.edit)
+            for draft in value
         ):
             raise ValueError("session drafts must not be empty")
         return value
@@ -97,7 +102,10 @@ class TuiInputDrafts(OuroModel):
             return InputContent()
         content = draft.edit or draft
         return InputContent(
-            text=content.text, attachments=content.attachments, skills=content.skills
+            text=content.text,
+            attachments=content.attachments,
+            skills=content.skills,
+            sessions=content.sessions,
         )
 
     def _session_draft(self, session_id: str | None) -> TuiSessionDraft | None:
@@ -126,6 +134,7 @@ class TuiInputDrafts(OuroModel):
                 text=content.text,
                 attachments=content.attachments,
                 skills=content.skills,
+                sessions=content.sessions,
             )
         return self._save_session(draft)
 
@@ -156,7 +165,7 @@ class TuiInputDrafts(OuroModel):
         remaining = tuple(item for item in self.sessions if item.session_id != draft.session_id)
         sessions = (
             (draft, *remaining)[:MAX_SESSION_DRAFTS]
-            if draft.text or draft.attachments or draft.skills or draft.edit
+            if draft.text or draft.attachments or draft.skills or draft.sessions or draft.edit
             else remaining
         )
         return self.model_copy(update={"sessions": sessions})
@@ -189,6 +198,7 @@ class TuiInputDrafts(OuroModel):
             text=content.text,
             attachments=content.attachments,
             skills=content.skills,
+            sessions=content.sessions,
         )
         if session_id is None:
             drafts = self.model_copy(
@@ -245,7 +255,10 @@ class TuiInputDrafts(OuroModel):
             if content.edit is not None:
                 return drafts.edit_message(content.session_id, content.edit, content)
             content = InputContent(
-                text=content.text, attachments=content.attachments, skills=content.skills
+                text=content.text,
+                attachments=content.attachments,
+                skills=content.skills,
+                sessions=content.sessions,
             )
         if current is None:
             current = drafts.content_for(session_id)

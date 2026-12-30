@@ -705,6 +705,8 @@ def tool_approval_choices(
     )
     choices: list[Choice] = []
     for tool in ordered:
+        if tool.approval_exempt:
+            continue
         group = _tool_group(tool)
         plugin_name = tool.plugin_name or tool.plugin_id
         label = tool.display_name

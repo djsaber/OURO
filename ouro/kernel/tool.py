@@ -6,6 +6,7 @@ from math import isfinite
 from typing import Any, Literal
 
 from .errors import ConflictError
+from .host_tools import APPROVAL_EXEMPT_IDENTITIES
 from .run import SuspendReason
 from .values import Json, JsonObject, new_id, now
 
@@ -293,6 +294,14 @@ class ToolDefinition:
             raise ValueError("MCP tools cannot declare the control effect")
         if self.batch_behavior not in {"serial", "parallel", "exclusive"}:
             raise ValueError("invalid tool batch behavior")
+
+    @property
+    def approval_exempt(self) -> bool:
+        return (
+            self.source == "builtin"
+            and self.identity in APPROVAL_EXEMPT_IDENTITIES
+            and self.identity == f"ouro.host/tools/{self.name}"
+        )
 
     @property
     def execution_effect(self) -> ToolEffect:

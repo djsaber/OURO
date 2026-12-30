@@ -14,6 +14,23 @@ ouro --home ./.ouro-dev --session <session_id>
 
 In the terminal, use `/btw` for a side conversation based on committed context. Its transcript shows only the side conversation. Switch nodes with `Alt+Left` and `Alt+Right`. Use `/fork` to keep an independent branch.
 
+## Bring context into another conversation
+
+Open `/btw` again from a side conversation to start a sibling from the main conversation's latest complete history. Only the main conversation and independent branches can delegate work in this group.
+
+Type `@session ` in the composer. Filter by title or ID, then press `Enter` to attach a conversation. From the main conversation you can choose its sides. From a side the main conversation appears first, followed by siblings. The selected title stays with your draft. You can send a reference on its own. Use `Enter` to queue a follow-up or `Ctrl+G` to steer.
+
+The engine takes a snapshot when it consumes the input. A repeated reference brings in only new progress. To revisit an older decision, ask the model to use `ReadSession` with an explicit range. Use `ListSessions` to find sessions elsewhere in the same workspace or home. Both tools can read across conversations without asking for approval.
+
+The main conversation receives no automatic updates. On your next input in a side conversation, the model can see a short notice that the main conversation advanced. Attaching the main conversation gives the model a preview instead. Use `/context` to inspect what the model sees.
+
+You can also attach a side by ID or refer back to its main conversation from the CLI.
+
+```bash
+ouro run --session <main_id> --session-ref <side_id> "Apply the decision we reached"
+ouro run --session <side_id> --session-ref main --queue-mode steer "Check the latest changes"
+```
+
 ## Edit or continue
 
 - Use `/unqueue` to recover input that the engine has not yet consumed.

@@ -1,7 +1,7 @@
 """Select canonical branch boundaries and the mode state each retained boundary permits."""
 
 from .errors import ConflictError, MissingRecordError
-from .message import MessageRecord, exchange_parts
+from .message import MessageRecord, exchange_parts, is_user_input
 from .session import SessionFork, SessionModeState
 
 
@@ -18,9 +18,7 @@ def select(
         if index < 0:
             raise ConflictError("Select a user input to fork its draft")
         item = messages[index]
-        if item.role != "user" and not (
-            item.meta.get("semantic_tag") == "attachments" and item.input_id
-        ):
+        if not is_user_input(item.role, item.input_id, item.meta):
             raise ConflictError("Select a user input to fork its draft")
         batch = item.meta.get("session_input_batch_id")
         end = index + 1

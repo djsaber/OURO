@@ -87,6 +87,13 @@ def export_selection(database: Database, ids: tuple[str, ...]) -> tuple[SessionB
                     )
                 ]
             )
+            if ids:
+                sides = db.execute(
+                    "SELECT session_id FROM session_lineage WHERE kind='side' "
+                    "AND source_id IN (SELECT value FROM json_each(?))",
+                    (encode(roots),),
+                )
+                roots = sorted(set(roots).union(row[0] for row in sides))
             scope = (encode(roots),)
             if db.execute(
                 f"SELECT 1 FROM sessions WHERE {_scope('sessions')} AND status='running'", scope
@@ -178,6 +185,16 @@ def _manifest(
         r["root_session_id"] not in roots or r["status"] == "running" for r in tables["sessions"]
     ):
         raise InvalidBundleError("archive must contain complete inactive session trees")
+    sides = {
+        r["session_id"]: r["source_id"] for r in tables["session_lineage"] if r["kind"] == "side"
+    }
+    if (
+        sides.keys() - set(roots)
+        or sides.keys() & set(sides.values())
+        or any(r["parent_session_id"] in sides for r in tables["delegations"])
+        or any(r["parent_session_id"] in sides for r in tables["sessions"])
+    ):
+        raise InvalidBundleError("side conversations must be primary leaves")
     # References to existing destination sessions must not extend the import scope.
     for table, rows in tables.items():
         scope = "parent_session_id" if table == "delegations" else "session_id"
@@ -397,7 +414,13 @@ def import_selection(
             if set(ids) - owners.keys():
                 raise InvalidBundleError("selected session is absent from the archive")
             selected = {owners[sid] for sid in ids} if ids else set(roots)
-            if existing == "error" and len(selected) != 1:
+            sides = {
+                r["session_id"]
+                for r in tables["session_lineage"]
+                if r["kind"] == "side" and r["source_id"] in selected
+            }
+            selected.update(sides)
+            if existing == "error" and len(selected - sides) != 1:
                 raise InvalidBundleError("expected one session tree")
             # Exclude already skipped trees before reading their media. The writer below
             # checks for any new collisions while the files were being staged.
@@ -516,6 +539,12 @@ def import_selection(
                         raise InvalidBundleError("broken child delegation")
                 for s in tables["sessions"]:
                     detail = records.snapshot(db, s["session_id"])
+                    if detail.side_owner:
+                        parent = db.execute(
+                            "SELECT kind FROM sessions WHERE session_id=?", (detail.side_owner,)
+                        ).fetchone()
+                        if parent and not records.snapshot(db, detail.side_owner).can_delegate:
+                            raise InvalidBundleError("a side conversation requires a main session")
                     active = detail.state.active_run_id
                     if (active is not None) != (detail.state.status == "suspended"):
                         raise InvalidBundleError("inconsistent active run")

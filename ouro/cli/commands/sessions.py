@@ -261,9 +261,7 @@ def _entry(row: CatalogEntry) -> dict[str, Any]:
         | asdict(row.ui)
         | {
             "session_kind": row.meta.kind,
-            "context_source_session_id": row.lineage.source_id
-            if row.lineage and row.lineage.kind == "side"
-            else None,
+            "context_source_session_id": row.lineage.side_owner if row.lineage else None,
             "parent_session_id": row.lineage.source_id
             if row.lineage and row.lineage.kind == "branch"
             else row.meta.parent_session_id,

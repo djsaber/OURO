@@ -5,8 +5,8 @@ from collections.abc import Mapping
 from functools import partial
 from typing import cast
 
-from ouro.kernel.delegation import INTERRUPT_AGENT, SEND_AGENT_MESSAGE, SPAWN_AGENT
 from ouro.kernel.errors import ToolNotDispatched
+from ouro.kernel.host_tools import INTERRUPT_AGENT, SEND_AGENT_MESSAGE, SPAWN_AGENT
 from ouro.kernel.ports.storage import message_text
 from ouro.kernel.ports.tools import ResolvedToolCall, ToolWait
 from ouro.kernel.session import SessionSnapshot

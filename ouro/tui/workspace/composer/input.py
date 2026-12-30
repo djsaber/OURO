@@ -314,15 +314,11 @@ class Composer(ElementTextArea):
         ):
             return content
         prefix = len(context[0])
-        return InputContent(
-            text=content.text[prefix:],
-            attachments=tuple(
+        return InputContent.from_elements(
+            content.text[prefix:],
+            tuple(
                 item.model_copy(update={"text_offset": max(0, item.text_offset - prefix)})
-                for item in content.attachments
-            ),
-            skills=tuple(
-                item.model_copy(update={"text_offset": max(0, item.text_offset - prefix)})
-                for item in content.skills
+                for item in content.elements
             ),
         )
 
@@ -358,15 +354,11 @@ class Composer(ElementTextArea):
 
         content = self._content_behind_command(draft)
         self.load_input(
-            InputContent(
-                text=command_text + content.text,
-                attachments=tuple(
+            InputContent.from_elements(
+                command_text + content.text,
+                tuple(
                     item.model_copy(update={"text_offset": item.text_offset + len(command_text)})
-                    for item in content.attachments
-                ),
-                skills=tuple(
-                    item.model_copy(update={"text_offset": item.text_offset + len(command_text)})
-                    for item in content.skills
+                    for item in content.elements
                 ),
             ),
             context_element=self.context_element,

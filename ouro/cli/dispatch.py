@@ -74,6 +74,8 @@ def _run_command(args: argparse.Namespace) -> int:
     from ouro.cli.commands.run import run_prompt
 
     prompt = " ".join(args.prompt)
+    if not (prompt.strip() or args.session_ref or args.resource_ids):
+        raise ConfigError("Provide a prompt, --resource or --session-ref")
     home = args.home
     provider_options = _provider_options(args)
     system_prompt = (
@@ -96,6 +98,7 @@ def _run_command(args: argparse.Namespace) -> int:
             approval_mode="full_auto" if args.afk else args.approval_mode,
             unattended=True if args.afk else args.unattended,
             resource_refs=args.resource_ids,
+            session_refs=args.session_ref,
         )
     )
 

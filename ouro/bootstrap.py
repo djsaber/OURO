@@ -22,7 +22,8 @@ from ouro.config.providers.manager import ProviderConfigManager
 from ouro.config.runtime import RuntimeSettings, RuntimeSettingsResolver
 from ouro.config.views import ConfigurationOverview
 from ouro.kernel.context import compose_system_prompt
-from ouro.kernel.delegation import AGENT_CONTROL_TOOL_NAMES, AgentDefinition, SpawnPolicy
+from ouro.kernel.delegation import AgentDefinition, SpawnPolicy
+from ouro.kernel.host_tools import AGENT_CONTROL_TOOL_NAMES
 from ouro.kernel.permissions import (
     AuthorizationRequirement,
     ToolPolicyOverride,
@@ -99,6 +100,7 @@ def build_engine(
     from ouro.app.plugins import Plugins
     from ouro.app.sessions import Sessions
     from ouro.app.sessions.attachments import InputFiles
+    from ouro.app.sessions.reading import SessionTools
     from ouro.app.settings import Settings
     from ouro.app.tasks import Tasks
     from ouro.mcp.manager import MCPManager
@@ -107,6 +109,7 @@ def build_engine(
     from ouro.sdk.plugins import MCP
     from ouro.tools.base import ToolExecutionContext
     from ouro.tools.builtin import builtin_agent_tool_definitions, builtin_run_code_definition
+    from ouro.tools.builtin.sessions import builtin_session_tools
     from ouro.tools.engine import EngineTools
     from ouro.tools.registry import ToolRegistry
     from ouro.tools.schema import tool_argument_error
@@ -156,6 +159,8 @@ def build_engine(
         def configured_requirement(
             session: SessionSnapshot, definition: ToolDefinition
         ) -> AuthorizationRequirement:
+            if definition.approval_exempt:
+                return "allow"
             permissions = settings.resolver.snapshot().permissions
             tool_override: ToolPolicyOverride | None = None
             group_override: ToolPolicyOverride | None = None
@@ -210,13 +215,19 @@ def build_engine(
             registry, delegation.requirement, tool_context, validate_arguments=False
         )
 
+        session_tools = builtin_session_tools()
+        reader = SessionTools(store.query, store.tool_history)
+
         def tools() -> dict[str, ToolDefinition]:
             controls = builtin_agent_tool_definitions(*agent_profiles())
-            return runtime.definitions() | controls
+            return runtime.definitions() | controls | session_tools
 
         def runtimes(catalog: Mapping[str, ToolDefinition]) -> Mapping[str, ToolRuntimePort]:
             control = AgentTools(delegation, catalog)
-            return dict.fromkeys(AGENT_CONTROL_TOOL_NAMES.intersection(catalog), control)
+            return {
+                **dict.fromkeys(AGENT_CONTROL_TOOL_NAMES.intersection(catalog), control),
+                **dict.fromkeys(session_tools, reader),
+            }
 
         async def connect(
             owner: str, servers: tuple[MCP, ...], stack: AsyncExitStack

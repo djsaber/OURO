@@ -702,3 +702,53 @@ async def test_plugin_install_update_and_removal_have_one_visible_identity(tmp_p
         await a.request("POST", "/v1/plugins/collect")
         with pytest.raises(MissingRecordError):
             await a.request("GET", url)
+
+
+async def test_related_picker_and_reference_during_parallel_stream(tmp_path):
+    from tests.app.support import Script, reply
+
+    provider = Script(reply("side answer"))
+    async with windows(tmp_path, provider) as (engine, _, a, b):
+        base = "/v1/sessions"
+        root = (await a.request("POST", base))["meta"]["session_id"]
+        await a.request("POST", base)
+        side = (await b.request("POST", f"{base}/{root}/fork", kind="side"))["session"]["meta"][
+            "session_id"
+        ]
+        [entry] = await b.request("GET", base + "?related_to=" + side)
+        assert entry["session_id"] == root
+        run = engine.sessions.ledger.start_run(
+            root,
+            RunRecord(root, 0),
+            messages=(
+                MessageRecord("user", "public"),
+                MessageRecord(
+                    "assistant",
+                    [
+                        {
+                            "type": "tool_call",
+                            "tool_call_id": "open",
+                            "name": "Read",
+                            "arguments": {"path": "secret"},
+                        }
+                    ],
+                    turn_id="open",
+                ),
+            ),
+            consumed_input_ids=(),
+        )
+        await b.request(
+            "POST",
+            f"{base}/{side}/inputs",
+            input_id="ask",
+            payload={"text": "exact", "sessions": [{"session_id": "main"}]},
+        )
+        await b.follow_input(side, "ask", None)
+        rows = (await a.request("GET", f"{base}/{side}/messages"))["messages"]
+        [frame] = [m for m in rows if m["meta"].get("semantic_tag") == "session-reference"]
+        assert "public" in frame["content"] and "running" in frame["content"]
+        assert "secret" not in frame["content"]
+        assert not any(m["meta"].get("semantic_tag") == "session-update" for m in rows)
+        engine.sessions.ledger.finish_run(
+            root, run.transition("terminated", termination_reason="paused")
+        )

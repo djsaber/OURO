@@ -125,6 +125,7 @@ async def dispatch(
                     else query.get("archived") == "true",
                     session_id=query.get("session_id"),
                     side_of=query.get("side_of"),
+                    related_to=query.get("related_to"),
                     namespace=query.get("namespace"),
                     limit=int(query.get("limit", "100")),
                     offset=int(query.get("offset", "0")),
@@ -145,12 +146,10 @@ async def dispatch(
             )
             return {
                 "session": session,
-                "source_session_id": sid,
+                "source_session_id": session.lineage.source_id if session.lineage else sid,
                 "source_message_id": session.lineage.fork_message_id if session.lineage else None,
                 "message_id_map": mapping,
             }
-        case "GET", ["v1", "sessions", sid, "source-progress"]:
-            return sessions.source_progress(sid, int(query["budget"]))
         case "GET", ["v1", "sessions", sid, "messages"]:
             page = sessions.query.list_messages(
                 sid,

@@ -165,9 +165,7 @@ class Commands:
             try:
                 branch = await self.win.client.sessions.create_side_conversation()
                 if revision == session_state.revision:
-                    await self.sessions.show_observed_session(
-                        branch.session.session_id, inherit_progress=False
-                    )
+                    await self.sessions.show_observed_session(branch.session_id)
             except (OuroError, ValueError) as exc:
                 self.win.notify_error("Side conversation unavailable", exc)
         elif command.name == "/workspace":
@@ -355,7 +353,10 @@ class Commands:
             session_id or "", tuple(body.get("resource_ids", ()))
         )
         content = InputContent(
-            text=body.get("text", ""), attachments=attachments, skills=body.get("skills", ())
+            text=body.get("text", ""),
+            attachments=attachments,
+            skills=body.get("skills", ()),
+            sessions=body.get("sessions", ()),
         )
         try:
             await self.inputs.sync_queued_inputs()
@@ -674,14 +675,14 @@ class Commands:
                 if not self.win.owns_session_surface(session_id):
                     raise ValueError("The conversation changed. Select the message again.")
                 result = await self.win.client.sessions.branch_session(selected_message.message_id)
-                content = await self.message_draft(result.session.session_id, selected_message)
-                if self.inputs.drafts.content_for(result.session.session_id).is_empty:
-                    self.inputs.remember_input_draft(result.session.session_id, content)
+                content = await self.message_draft(result.session_id, selected_message)
+                if self.inputs.drafts.content_for(result.session_id).is_empty:
+                    self.inputs.remember_input_draft(result.session_id, content)
             if revision == session_state.revision:
                 menu = self.win.active_navigation_menu()
                 if menu is not None:
                     menu.dismiss(None)
-                await self.sessions.open_session(result.session.session_id)
+                await self.sessions.open_session(result.session_id)
         except Exception as exc:  # noqa: BLE001 - branch validation is user-visible.
             self.win.notify_error("Could not finish copying the conversation", exc)
             return
@@ -692,7 +693,7 @@ class Commands:
                     self.sessions.restore_projection_activity(session_state.projection)
         if (
             content is not None
-            and self.win.owns_session_surface(result.session.session_id)
+            and self.win.owns_session_surface(result.session_id)
             and self.win.app.query_one(Composer).draft_content.is_empty
         ):
             self.inputs.edit_draft(content)
