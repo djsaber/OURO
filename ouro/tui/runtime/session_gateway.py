@@ -397,12 +397,22 @@ class SessionGateway:
         view = self.selection
         sid = view.session_id
         if not sid and command.requires_session:
+            if view.creating:
+                raise ConflictError("A conversation is already being created")
             revision = view.revision
-            title = " ".join(argument.split())[:60] or None
-            data = await self.engine.request("POST", "/v1/sessions", title=title, **view.options())
-            sid = str(data["meta"]["session_id"])
-            if revision == view.revision:
+            view.creating = True
+            try:
+                title = " ".join(argument.split())[:60] or None
+                data = await self.engine.request(
+                    "POST", "/v1/sessions", title=title, **view.options()
+                )
+                if revision != view.revision or view.session_id is not None:
+                    return None
+                sid = str(data["meta"]["session_id"])
                 view.session_id, view.model_route = sid, None
+            finally:
+                if revision == view.revision:
+                    view.creating = False
         base = session(sid) if sid else "/v1/plugins"
         url = base + "/commands/" + escape(command.name)
         result = await self.engine.request("POST", url, argument=argument, workspace=view.workspace)

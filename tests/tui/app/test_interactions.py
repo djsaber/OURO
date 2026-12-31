@@ -9,6 +9,7 @@ from ouro.tui.app import OuroTuiApp
 from ouro.tui.runtime.models import PendingInteraction
 from ouro.tui.workspace.composer.input import Composer
 from ouro.tui.workspace.interactions.bar import InteractionBar
+from ouro.tui.workspace.interactions.questions import AskUserPanel
 from ouro.tui.workspace.interactions.review import ReviewPanel
 from tests.app.support import Script, reply
 from tests.app.test_engine import call
@@ -300,3 +301,46 @@ async def test_failed_text_answer_can_be_retried_from_composer(
                 else {"answers": {"first": ["Yes"], "last": [text]}}
             )
         assert len(answers) == 2
+
+
+@pytest.mark.parametrize("review", [False, True])
+async def test_escape_returns_from_composer_to_reply_options(window_client, tmp_path, review):
+    client = await window_client(tmp_path, configured=True)
+    sid = (await client.request("POST", "/v1/sessions", title="Options"))["meta"]["session_id"]
+    app = OuroTuiApp(client=client, resume_session_id=sid)
+    request = (
+        ReviewRequest(
+            "Report", "Ready", (ReviewAction("comment", "Comment", feedback=True),)
+        ).to_json()
+        if review
+        else {"question": "Continue?", "options": ["Yes", "No"]}
+    )
+    pending = PendingInteraction(
+        kind="question",
+        session_id=sid,
+        run_id="run",
+        tool_name="Survey",
+        tool_call_id="call",
+        batch_id="batch",
+        attempt=1,
+        request=request,
+    )
+    async with run_ready_app(app) as pilot:
+        app.state.interaction.pending = pending
+        app.workspace.interactions.sync_interaction(pending)
+        panel = app.query_one(ReviewPanel) if review else app.query_one(AskUserPanel)
+        composer = app.query_one(Composer)
+        await pilot.pause()
+        await pilot.press("enter" if review else "3")
+        await _wait_until(lambda: composer.has_focus, pilot, description="reply composer")
+        assert "Esc back" in visible_label(app.query_one("#review-controls") if review else panel)
+        composer.load_text("discard me")
+        await pilot.press("escape")
+        await _wait_until(
+            lambda: panel.has_focus and composer.disabled, pilot, description="reply choices"
+        )
+        assert not composer.text
+        await pilot.press("enter" if review else "3")
+        await _wait_until(
+            lambda: composer.has_focus and not composer.disabled, pilot, description="new reply"
+        )

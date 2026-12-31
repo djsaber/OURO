@@ -7,6 +7,7 @@ from typing import Any, cast
 from ouro.app.extensions import HookRunner
 from ouro.app.sessions.attachments import project_uploads
 from ouro.kernel.context import (
+    BUILTIN_SUMMARY_STRATEGY,
     CompactionRecord,
     ModelRequestHeader,
     PreparedRequest,
@@ -235,7 +236,7 @@ class ContextBuilder:
                     if strategy is None:
                         continue
                     try:
-                        if strategy == "builtin.llm_summary":
+                        if strategy == BUILTIN_SUMMARY_STRATEGY:
                             if session.state.active_run_id is None:
                                 raise ContextBlockedError(
                                     "summary generation requires an active run"

@@ -4,6 +4,7 @@ Releases appear newest first. Commands, storage formats, and compatibility notes
 
 ## Unreleased
 
+- Press Escape in review feedback or an Other answer to return to the choices. Switching sessions during compaction or plugin session creation preserves the new selection.
 - Session input and settings changes now unarchive conversations immediately. Usage corrections and resets go through the running engine. Host protocol 9 removes the settings read and standalone history truncation endpoints.
 - Media and summaries follow the selected model’s capabilities. Interrupting a queued or suspended agent delivers the result immediately.
 - Plugin provider names cannot take over built-in or configured routes. Faulty tool refreshes are isolated. Conflicting exclusive mode requests return a tool error and preserve the active mode.

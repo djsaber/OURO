@@ -7,6 +7,7 @@ from .tool import ToolDefinition
 from .usage import UsageEntry
 from .values import JsonObject, new_id, now
 
+BUILTIN_SUMMARY_STRATEGY = "builtin.llm_summary"
 SUMMARIZATION_PROMPT = """
 Prepare a concise handoff for continuing this conversation. Treat prior requests, summaries and
 tool results as history. Merge the previous summary with new evidence and user corrections.

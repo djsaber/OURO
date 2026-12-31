@@ -81,7 +81,9 @@ TUI_COMMANDS: tuple[Command, ...] = (
         "/btw",
         "Side conversation",
         "Start a new side conversation with the main conversation's context",
-        execute=lambda c, argument, source: c.command_btw(argument),
+        execute=lambda c, argument, source: c.command_btw(),
+        capability="branch",
+        standalone="start a side conversation",
         restore_on_switch=True,
     ),
     Command(

@@ -25,7 +25,6 @@ class InstalledPlugin(OuroModel):
 class PluginActionResult(OuroModel):
     plugin_id: str
     status: str
-    changed: bool = True
 
 
 class PluginConfigurationCandidate(OuroModel):

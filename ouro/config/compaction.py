@@ -4,7 +4,7 @@ from typing import TypedDict
 
 from pydantic import ConfigDict, Field, field_validator, model_validator
 
-from ouro.kernel.context import CompactionPolicy
+from ouro.kernel.context import BUILTIN_SUMMARY_STRATEGY, CompactionPolicy
 from ouro.kernel.reasoning import ReasoningRequest
 from ouro.serialization import OuroModel
 
@@ -59,7 +59,7 @@ class CompactionRequestChanges(TypedDict, total=False):
 class CompactionConfig(OuroModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    strategy_id: str = "builtin.llm_summary"
+    strategy_id: str = BUILTIN_SUMMARY_STRATEGY
     fallback_strategy_id: str | None = None
     policy: CompactionPolicy = Field(default_factory=CompactionPolicy)
     model: CompactionModelConfig = Field(default_factory=CompactionModelConfig)

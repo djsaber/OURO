@@ -46,16 +46,6 @@ class Commands:
             return
         popup = self.win.surface.command_popup
         composer = self.win.surface.composer
-        interaction = self.win.state.interaction.pending
-        if (
-            interaction is not None
-            and interaction.kind == "question"
-            and self.inputs.answer_question(message.text)
-        ):
-            composer.clear()
-            popup.hide()
-            self.completion.dismissed = None
-            return
         value = message.command_text
         if self.completion.model_arguments_loading(composer):
             return
@@ -109,7 +99,7 @@ class Commands:
         if source_id is not None:
             self.win.state.interaction.interrupted_commands[source_id] = value
         self.win.app.notify(
-            "Reopen the conversation where you entered /btw to continue.",
+            f"Reopen the conversation where you entered {command.name} to continue.",
             severity="warning",
         )
         return True
@@ -156,14 +146,8 @@ class Commands:
         if isawaitable(result):
             await result
 
-    async def command_btw(self, argument: str) -> None:
+    async def command_btw(self) -> None:
         session_state = self.win.state.session
-        if argument or session_state.session_id is None:
-            self.win.app.notify(
-                "Type /btw on its own in a conversation where you can send messages.",
-                severity="warning",
-            )
-            return
         revision = session_state.revision
         try:
             branch = await self.win.client.sessions.create_side_conversation()
@@ -430,21 +414,33 @@ class Commands:
                 severity="warning",
             )
             return
-        if self.win.state.session.session_id is None:
+        state = self.win.state.session
+        if not state.allows("control") or self.win.activity_override is not None:
             return
-        composer = self.win.surface.composer
-        composer.disabled = True
+        revision = state.revision
+        state.operation = (revision, "compacting")
+        self.inputs.interactions.sync_input_state(self.win.state.interaction.pending)
         self.win.surface.status_line.indicator.set_activity("compacting")
+        failed = False
         try:
             await self.win.client.sessions.compact()
-            await self.win.refresh_welcome_status()
-        except Exception as exc:  # noqa: BLE001 - compaction errors are user-visible.
-            self.win.surface.status_line.indicator.set_activity("failed")
-            self.win.notify_error("Could not compact the conversation", exc)
+            if state.revision == revision:
+                await self.win.refresh_welcome_status()
+        except Exception as exc:
+            if state.revision == revision:
+                failed = True
+                self.win.notify_error("Could not compact the conversation", exc)
         finally:
-            self.inputs.interactions.sync_input_state(
-                self.win.state.interaction.pending, focus=True
-            )
+            if state.operation == (revision, "compacting"):
+                state.operation = None
+                if state.revision == revision:
+                    if failed:
+                        self.win.surface.status_line.indicator.set_activity("failed")
+                    else:
+                        self.sessions.restore_projection_activity(state.projection)
+                    self.inputs.interactions.sync_input_state(
+                        self.win.state.interaction.pending, focus=True
+                    )
 
     async def action_copy_or_abort(self) -> None:
         focused = self.win.app.focused
@@ -595,7 +591,7 @@ class Commands:
         target: str,
     ) -> None:
         session_state = self.win.state.session
-        if self.win.has_active_run():
+        if self.win.has_active_run() or self.win.activity_override is not None:
             self.win.app.notify(
                 "Stop the current task before copying the conversation", severity="warning"
             )
@@ -605,7 +601,7 @@ class Commands:
             return
         content: InputContent | None = None
         revision = session_state.revision
-        session_state.forking_revision = revision
+        session_state.operation = (revision, "forking")
         self.win.surface.status_line.indicator.set_activity("forking")
         try:
             if target == "full":
@@ -627,8 +623,8 @@ class Commands:
             self.win.notify_error("Could not finish copying the conversation", exc)
             return
         finally:
-            if session_state.forking_revision == revision:
-                session_state.forking_revision = None
+            if session_state.operation == (revision, "forking"):
+                session_state.operation = None
                 if session_state.revision == revision:
                     self.sessions.restore_projection_activity(session_state.projection)
         if (

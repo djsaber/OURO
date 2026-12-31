@@ -116,21 +116,6 @@ class AskUserAnswer(OuroModel):
         return self.model_dump(mode="json")
 
 
-def parse_builtin_ask_user_request(
-    tool_name: str,
-    data: object,
-) -> AskUserRequest | None:
-    """Parse only the Host request emitted by OURO's built-in AskUser tool."""
-
-    if (
-        tool_name != ASK_USER_TOOL_NAME
-        or not isinstance(data, dict)
-        or data.get("type") != ASK_USER_REQUEST_TYPE
-    ):
-        return None
-    return AskUserRequest.model_validate(data)
-
-
 _ASK_USER_DESCRIPTION = (
     "Ask the user to resolve a consequential choice that context cannot answer. "
     "Execution waits for a reply in interactive sessions."
@@ -167,5 +152,4 @@ __all__ = [
     "AskUserQuestion",
     "AskUserRequest",
     "builtin_ask_user_tool",
-    "parse_builtin_ask_user_request",
 ]

@@ -586,8 +586,7 @@ class Composer(ElementTextArea):
         )
 
     def action_dismiss_command(self) -> None:
-        if self.command_context() is not None or self.context_element is not None:
-            self.post_message(self.CommandDismissed())
+        self.post_message(self.CommandDismissed())
 
     def action_toggle_command_modifier(self) -> None:
         self.post_message(self.CommandToggled())

@@ -81,6 +81,13 @@ class AskUserPanel(Static):
                 else:
                     self.focus()
 
+    def action_back(self) -> None:
+        if self.disabled or not self.awaiting_freeform or not self._question.options:
+            return
+        self.awaiting_freeform = False
+        self._render_question()
+        self.post_message(ReplyChanged(self._interaction, None))
+
     def accept_freeform(self, value: str) -> None:
         if self.disabled or not self.awaiting_freeform or self._request is None:
             return
@@ -156,6 +163,7 @@ class AskUserPanel(Static):
 
     def _request_freeform(self) -> None:
         self.awaiting_freeform = True
+        self._render_question()
         self.post_message(ReplyChanged(self._interaction, "freeform"))
 
     def _finish_question(self, question: QuestionField, answers: list[str]) -> None:
@@ -252,6 +260,8 @@ class AskUserPanel(Static):
             if question.multi_select
             else (*navigation, "↑/↓ move", "Enter choose")
         )
+        if self.awaiting_freeform:
+            controls = ("Enter submit", "Esc back") if question.options else ("Enter submit",)
         hint = "\n\n" + theme.inline_separator.join(controls)
         content.append(hint, style=theme.text_lowlight)
         self.update(content)

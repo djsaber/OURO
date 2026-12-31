@@ -215,10 +215,9 @@ class PluginWorkflows:
         with self._ui.reporting("Could not install the plugin"):
             with self._ui.loading(None):
                 result = await self._ui.client.sessions.install_plugin(draft)
-            suffix = "installed" if result.changed else "already installed"
             self._ui.notify(
                 self._ui.theme().inline_separator.join(
-                    (f"Plugin {suffix}: {result.plugin_id}", result.status.replace("_", " "))
+                    (f"Plugin installed: {result.plugin_id}", result.status.replace("_", " "))
                 ),
                 markup=False,
             )

@@ -4,7 +4,11 @@ from __future__ import annotations
 
 from pydantic import Field
 
-from ouro.config.provider_models import ProviderConfig, ProviderEndpointConfig
+from ouro.config.provider_models import (
+    BUILTIN_FAUX_PROVIDER_ID,
+    ProviderConfig,
+    ProviderEndpointConfig,
+)
 from ouro.config.providers.manager import ProviderConfigManager
 from ouro.kernel.context import ContextBudget
 from ouro.kernel.errors import ConfigError
@@ -25,6 +29,14 @@ class AvailableModel(OuroModel):
     context_window: int = Field(default=128_000, ge=1)
     max_output_tokens: int | None = Field(default=None, ge=1, strict=True)
     reasoning: ReasoningCapability = Field(default_factory=ReasoningCapability)
+
+    @staticmethod
+    def is_offline_route(route: str) -> bool:
+        return route.partition("/")[0] == BUILTIN_FAUX_PROVIDER_ID
+
+    @property
+    def is_offline(self) -> bool:
+        return self.provider_id == BUILTIN_FAUX_PROVIDER_ID
 
     @property
     def context_budget(self) -> ContextBudget:

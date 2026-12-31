@@ -4,8 +4,6 @@ from typing import Literal, cast
 
 from pydantic import JsonValue
 
-from ouro.tools.builtin.ask_user import parse_builtin_ask_user_request
-
 AnswerMode = Literal["mapping", "value"]
 
 
@@ -39,28 +37,6 @@ class QuestionForm:
 
 def project_question_form(tool_name: str, request: object) -> QuestionForm:
     """Project built-in and common plugin input requests into one Host form."""
-
-    try:
-        builtin = parse_builtin_ask_user_request(tool_name, request)
-    except ValueError:
-        builtin = None
-    if builtin is not None:
-        return QuestionForm(
-            questions=tuple(
-                QuestionField(
-                    question_id=question.id,
-                    header=question.header,
-                    prompt=question.question,
-                    options=tuple(
-                        QuestionOption(option.label, option.description)
-                        for option in question.options
-                    ),
-                    multi_select=question.multi_select,
-                )
-                for question in builtin.questions
-            ),
-            answer_mode="mapping",
-        )
 
     questions = _question_list(request)
     if questions:

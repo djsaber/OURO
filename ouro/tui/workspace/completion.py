@@ -288,6 +288,15 @@ class CommandCompletion:
 
     def on_composer_command_dismissed(self, _message: Composer.CommandDismissed) -> None:
         composer = self.win.surface.composer
+        reply = self.win.state.interaction.reply
+        if reply == "feedback":
+            self.win.surface.review.action_back()
+            return
+        if reply == "freeform":
+            self.win.surface.questions.action_back()
+            return
+        if composer.command_context() is None and composer.context_element is None:
+            return
         if composer.attachment_menu_open:
             self.win.close_attachment_menu()
             return

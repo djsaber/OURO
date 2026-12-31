@@ -151,10 +151,9 @@ class Window:
 
     @property
     def activity_override(self) -> str | None:
+        state = self.state.session
         return (
-            "forking"
-            if self.state.session.forking_revision == self.state.session.revision
-            else None
+            state.operation[1] if state.operation and state.operation[0] == state.revision else None
         )
 
     def close_attachment_menu(self) -> None:
@@ -334,7 +333,9 @@ class Window:
 
     def sync_activity(self, activity: RuntimeActivitySnapshot) -> None:
         status_line = self.surface.status_line
-        if self.activity_override is None:
+        if override := self.activity_override:
+            status_line.indicator.set_activity(override)
+        else:
             queue = self.state.interaction
             preparing_input = bool(queue.queued_inputs) and not queue.waiting
             status_line.indicator.set_activity(
@@ -619,7 +620,7 @@ def _reasoning_peak(state: ModelReasoningState) -> bool:
 
 
 def _model_display_name(route: str, models: tuple[AvailableModel, ...]) -> str:
-    if route.startswith("faux/"):
+    if AvailableModel.is_offline_route(route):
         return ""
     model = next((candidate for candidate in models if candidate.key == route), None)
     return model_display_label(model) if model is not None else UNAVAILABLE_MODEL_LABEL

@@ -4,9 +4,7 @@ import pytest
 
 from ouro.tools.builtin.ask_user import (
     AskUserArguments,
-    AskUserRequest,
     builtin_ask_user_tool,
-    parse_builtin_ask_user_request,
 )
 
 
@@ -60,12 +58,3 @@ def test_ask_user_contract_rejects_duplicate_question_ids_and_option_labels() ->
     question["options"][1]["label"] = "sqlite (recommended)"  # type: ignore[index]
     with pytest.raises(ValueError, match="option labels must be unique"):
         AskUserArguments.model_validate(arguments)
-
-
-def test_parse_builtin_ask_user_request_requires_tool_and_discriminator() -> None:
-    request = AskUserRequest.model_validate({"type": "ask_user", **_arguments()})
-    data = request.to_json()
-
-    assert parse_builtin_ask_user_request("AskUser", data) == request
-    assert parse_builtin_ask_user_request("PluginQuestion", data) is None
-    assert parse_builtin_ask_user_request("AskUser", _arguments()) is None

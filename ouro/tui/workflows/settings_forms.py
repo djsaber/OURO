@@ -6,7 +6,7 @@ from ouro.config.models import AvailableModel
 from ouro.config.permissions import DEFAULT_REVIEWER_ID
 from ouro.config.runtime import ToolExecutionUpdate
 from ouro.config.tool_execution import ToolExecutionConfig
-from ouro.kernel.context import CompactionPolicy
+from ouro.kernel.context import BUILTIN_SUMMARY_STRATEGY, CompactionPolicy
 from ouro.kernel.permissions import ToolPolicyEntry, ToolPolicyOverride
 from ouro.kernel.reasoning import ReasoningRequest
 from ouro.kernel.session import DEFAULT_MODEL
@@ -159,9 +159,10 @@ class CompactionConfigurationScreen(FormScreen[CompactionConfig]):
             ("compaction-strategy", "Method"),
             ("compaction-fallback", "Backup method"),
         ):
-            method = {_NO_FALLBACK: "None", "builtin.llm_summary": "Summarize older messages"}.get(
-                v[key], v[key]
-            )
+            method = {
+                _NO_FALLBACK: "None",
+                BUILTIN_SUMMARY_STRATEGY: "Summarize older messages",
+            }.get(v[key], v[key])
             yield Choice(key, label, group="STRATEGY", trailing=method, disabled=True)
         yield FieldSpec(
             "compaction-auto",

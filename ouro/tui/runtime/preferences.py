@@ -1,7 +1,6 @@
 """Durable presentation preferences owned exclusively by the TUI."""
 
 import json
-import os
 from collections.abc import Collection
 from pathlib import Path
 from typing import Literal
@@ -9,6 +8,7 @@ from typing import Literal
 from pydantic import ConfigDict, Field, ValidationError, field_validator
 
 from ouro.kernel.errors import ConfigError
+from ouro.local.home import resolve_home
 from ouro.local.io import read_text_atomic, write_model_atomic
 from ouro.serialization import OuroModel
 
@@ -60,9 +60,7 @@ class TuiPreferencesStore:
 
     def __init__(self, root: str | Path | None = None, *, themes: Collection[str]) -> None:
         self.themes = themes
-        root_value = root if root is not None else os.environ.get("OURO_HOME")
-        ouro_home = Path(root_value) if root_value is not None else Path.home() / ".ouro"
-        self.path = ouro_home / "config" / "tui.json"
+        self.path = resolve_home(root) / "config" / "tui.json"
 
     def validate(self, value: object) -> TuiPreferences:
         preferences = TuiPreferences.model_validate(value)

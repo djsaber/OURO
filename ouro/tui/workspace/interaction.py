@@ -81,6 +81,8 @@ class InteractionFlow:
         state = self.win.state.interaction
         if state.pending is None or message.interaction != state.pending:
             return
+        if state.reply and message.reply is None:
+            self.win.surface.composer.clear()
         state.reply = message.reply
         self.win.sync_composer_placeholder()
         self.sync_input_state(self.win.state.interaction.pending, focus=True)
@@ -207,8 +209,10 @@ class InteractionFlow:
         session_id = self.win.state.session.session_id
         editable = self.win.state.session.allows("submit") and interaction is None
         selecting_edit = session_id is not None and self.win.state.interaction.editing == session_id
+        compacting = self.win.activity_override == "compacting"
         composer.submission_pending = (
-            not self.win.state.session.allows("submit")
+            compacting
+            or not self.win.state.session.allows("submit")
             or selecting_edit
             or self.blocks_submission(session_id)
         )
@@ -227,6 +231,6 @@ class InteractionFlow:
             disabled = state.reply is None
             if disabled:
                 target = review_panel if state.panel == "review" else ask_user
-        composer.disabled = disabled
-        if focus and self.win.app.app_focus:
+        composer.disabled = disabled or compacting
+        if focus and self.win.app.app_focus and not compacting:
             target.focus()

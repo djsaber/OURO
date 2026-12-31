@@ -152,12 +152,7 @@ async def test_history_rejects_stale_pages_and_accepts_the_current_epoch(tmp_pat
     msg = wire(MessageRecord("assistant", [{"type": "text", "text": "answer"}], run_id="r"))
     page = {"history_epoch": 2, "messages": [msg, msg], "next_before_seq": 4}
     run = wire(RunRecord("s", 2, run_id="r", status="completed"))
-    responses = {
-        "/v1/sessions/s/messages?before_seq=8&limit=200&view=conversation": page,
-        "/v1/sessions/s/runs/r": run,
-        "/v1/sessions/s/summaries": [],
-    }
-    engine.request.side_effect = lambda method, url: responses[url]
+    engine.request.return_value = {"history": page, "runs": [run], "compactions": []}
     with pytest.raises(ConflictError):
         await host.sessions.history_window("s", before=8, history_epoch=1)
     window = await host.sessions.history_window("s", before=8, history_epoch=2)

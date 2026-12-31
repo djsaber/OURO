@@ -1,3 +1,4 @@
+import asyncio
 import json
 from pathlib import Path
 
@@ -794,3 +795,36 @@ async def test_skill_policy_only_notifies_on_update(tmp_path):
     )
     assert updated == await host.config.skill_policy()
     assert updated != policy and changes == [True]
+
+
+async def test_plugin_command_stops_when_implicit_creation_loses_selection(
+    tmp_path, window_client, monkeypatch
+):
+    client = await window_client(tmp_path)
+    target = (await client.request("POST", "/v1/sessions", title="Other"))["meta"]["session_id"]
+    host = HostClient(client=client)
+    await host.start()
+    started, release = asyncio.Event(), asyncio.Event()
+    send = client.request
+
+    async def delayed(method, url, **kwargs):
+        if method == "POST" and "/commands/" in url:
+            pytest.fail("command ran after the user switched conversations")
+        result = await send(method, url, **kwargs)
+        if method == "POST" and url == "/v1/sessions":
+            started.set()
+            await release.wait()
+        return result
+
+    monkeypatch.setattr(client, "request", delayed)
+    task = asyncio.create_task(host.sessions.execute_plugin_command("goal", "New work"))
+    try:
+        await asyncio.wait_for(started.wait(), 3)
+        assert host.selection.creating
+        await host.load_session(target)
+        release.set()
+        assert await task is None
+        assert host.selection.session_id == target and not host.selection.creating
+    finally:
+        release.set()
+        await host.close()

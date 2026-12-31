@@ -119,7 +119,7 @@ class SessionState:
     side_sessions: tuple[SessionCatalogEntry, ...] = ()
     nodes: dict[str, AgentTreeNode] = field(default_factory=dict)
     root_status: str = "idle"
-    forking_revision: int | None = None
+    operation: tuple[int, Literal["forking", "compacting"]] | None = None
     continuing: set[str] = field(default_factory=set)
     switching_to: str | None = None
     surface_lock: asyncio.Lock = field(default_factory=asyncio.Lock)

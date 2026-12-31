@@ -15,6 +15,7 @@ from ouro.app.plugins import Plugins
 from ouro.app.sessions import Sessions
 from ouro.app.settings import Settings
 from ouro.app.tasks import Tasks
+from ouro.kernel.context import BUILTIN_SUMMARY_STRATEGY
 from ouro.kernel.errors import ConflictError, MissingRecordError, TreeMembershipChanged
 from ouro.kernel.message import MessagePage
 from ouro.kernel.run import RunRecord
@@ -222,7 +223,7 @@ class OuroEngine:
                     for tool in capabilities.tools.values()
                 ],
                 "compaction_strategies": [
-                    "builtin.llm_summary",
+                    BUILTIN_SUMMARY_STRATEGY,
                     *capabilities.compaction_strategies,
                 ],
                 "approval_reviewers": list(capabilities.approval_reviewers),

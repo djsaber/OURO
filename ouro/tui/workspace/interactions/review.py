@@ -193,6 +193,10 @@ class ReviewPanel(ApprovalPanel):
         if self._stage == "feedback":
             action = request.actions[self._action_index]
             content.append(action.prompt or "Enter feedback", style=theme.text_lowlight)
+            content.append(
+                "\n" + theme.inline_separator.join(("Enter submit", "Esc back")),
+                style=theme.text_lowlight,
+            )
         else:
             if self._stage == "action":
                 prompt = request.prompt

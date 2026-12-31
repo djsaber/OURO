@@ -155,9 +155,7 @@ class HostClient:
             raise ConfigError(
                 "The conversation or model changed before sending. Review and resend your draft."
             )
-        if selected.provider_id == "faux" and any(
-            model.provider_id != "faux" for model in available
-        ):
+        if selected.is_offline and any(not model.is_offline for model in available):
             raise ConfigError("Select an available model with /model before sending")
         is_new_session = sid is None
         if is_new_session:

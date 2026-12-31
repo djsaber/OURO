@@ -90,6 +90,8 @@ Create and edit forms show **Unsaved** in the title while changes are pending. C
 
 ### Keyboard shortcuts
 
+While typing review feedback or an Other answer, press `Esc` to discard the draft reply and return to the choices. Manual compaction keeps the composer disabled in the conversation being summarized. Switching conversations leaves the new conversation’s input and focus independent.
+
 The focused control handles local actions first. `Enter` confirms a menu choice or an inline field. `Esc` returns to the parent menu or cancels an edit.
 
 | Key | Action |

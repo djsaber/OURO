@@ -750,3 +750,58 @@ async def test_workspace_clear_argument_forgets_saved_history_without_changing_w
             visible_label(toast)
             for toast in app.screen.query_one("#textual-toastrack").query("Toast")
         }
+
+
+async def test_manual_compaction_survives_live_refresh_and_late_failure_after_switch(
+    window_client, tmp_path, monkeypatch
+):
+    first = seed_history(tmp_path, "First", ())
+    second = seed_history(tmp_path, "Second", ())
+    client = await window_client(tmp_path, configured=True)
+    app = OuroTuiApp(client=client, resume_session_id=first)
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def pending():
+        started.set()
+        await release.wait()
+        raise ValueError("failed on previous session")
+
+    monkeypatch.setattr(app.client.sessions, "compact", pending)
+    async with run_ready_app(app) as pilot:
+        composer = app.query_one(Composer)
+        indicator = app.query_one(ActivityIndicator)
+        task = asyncio.create_task(app.workspace.commands.compact_session())
+        try:
+            await asyncio.wait_for(started.wait(), 3)
+            await client.request(
+                "POST", f"/v1/sessions/{first}/inputs", payload={"text": "External input"}
+            )
+            await _wait_until(
+                lambda: "External input" in app.query_one(ConversationHistory).rendered_text,
+                pilot,
+                description="live conversation refresh",
+            )
+            assert composer.disabled and "Compacting context" in visible_label(indicator)
+            await app.workspace.sessions.open_session(second)
+            await _wait_until(
+                lambda: not composer.disabled and "Ready" in visible_label(indicator),
+                pilot,
+                description="second conversation ready",
+            )
+            app.screen.set_focus(None)
+            release.set()
+            await task
+            assert "Ready" in visible_label(indicator) and not composer.has_focus
+        finally:
+            release.set()
+            await task
+
+
+def test_preferences_expand_home_relative_to_user(monkeypatch, tmp_path):
+    monkeypatch.setenv("OURO_HOME", "~/project-home")
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert (
+        TuiPreferencesStore(themes=TUI_THEMES).path
+        == tmp_path / "project-home" / "config" / "tui.json"
+    )

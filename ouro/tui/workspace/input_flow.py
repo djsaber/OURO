@@ -314,16 +314,12 @@ class InputFlow:
             context=context if isinstance(context, MessageEditContext) else None,
         )
 
-    def answer_question(self, text: str) -> bool:
-        review = self.win.surface.review
-        if self.win.state.interaction.reply == "feedback":
-            review.accept_feedback(text)
-            return True
-        question = self.win.surface.questions
-        if self.win.state.interaction.reply == "freeform":
-            question.accept_freeform(text)
-            return True
-        return False
+    def answer_question(self, text: str) -> None:
+        reply = self.win.state.interaction.reply
+        if reply == "feedback":
+            self.win.surface.review.accept_feedback(text)
+        elif reply == "freeform":
+            self.win.surface.questions.accept_freeform(text)
 
     async def prompt_provider_setup(self) -> None:
         await self.add_provider()

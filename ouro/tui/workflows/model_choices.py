@@ -432,4 +432,4 @@ def _available_reasoning_values(state: ModelReasoningState) -> tuple[str, ...]:
 
 
 def status_model_label(model: AvailableModel) -> str:
-    return "" if model.provider_id == "faux" else model_display_label(model)
+    return "" if model.is_offline else model_display_label(model)
