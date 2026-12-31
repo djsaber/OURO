@@ -4,7 +4,7 @@ import pytest
 from textual.widgets import Static
 
 from ouro.kernel.ports.provider import ProviderStreamEvent
-from ouro.sdk.plugins.interactions import ReviewRequest
+from ouro.sdk.plugins.interactions import ReviewAction, ReviewRequest
 from ouro.tui.app import OuroTuiApp
 from ouro.tui.workspace.composer.input import Composer
 from ouro.tui.workspace.interactions.bar import InteractionBar
@@ -209,7 +209,8 @@ async def test_review_alt_arrows_page_document_without_moving_options(
 ) -> None:
     app = OuroTuiApp(client=await window_client(tmp_path))
     request = ReviewRequest(
-        reference=str(tmp_path / "plan.md"),
+        title="Report",
+        actions=(ReviewAction("keep", "Keep"), ReviewAction("edit", "Edit")),
         body="# Long plan\n\n" + "\n".join(f"{index}. Verify step {index}." for index in range(30)),
     )
 
@@ -221,17 +222,17 @@ async def test_review_alt_arrows_page_document_without_moving_options(
 
         document = panel.query_one("#review-document")
         assert document.max_scroll_y > 0
-        assert panel.selected_action == "accept"
+        assert panel.selected_action == "keep"
 
         await pilot.press("alt+down")
         await pilot.pause()
         assert document.scroll_y > 0
-        assert panel.selected_action == "accept"
+        assert panel.selected_action == "keep"
 
         await pilot.press("alt+up")
         await pilot.pause()
         assert document.scroll_y == 0
-        assert panel.selected_action == "accept"
+        assert panel.selected_action == "keep"
 
         await pilot.press("down")
-        assert panel.selected_action == "revise"
+        assert panel.selected_action == "edit"

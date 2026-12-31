@@ -1,10 +1,14 @@
 from __future__ import annotations
 
 import ctypes
+import json
 import os
 import stat
+import tempfile
 from ctypes import wintypes
 from pathlib import Path
+
+from ouro.local.io import replace_path_with_retry
 
 
 def reject_link(path: Path) -> None:
@@ -91,3 +95,14 @@ def _restrict_windows(path: Path, *, directory: bool) -> None:
         if sid_text:
             kernel.LocalFree(ctypes.cast(sid_text, wintypes.HLOCAL))
         kernel.CloseHandle(token)
+
+
+def publish_private_json(path: Path, data: dict[str, object]) -> None:
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as temp:
+        name = Path(temp.name)
+    try:
+        restrict_to_user(name)
+        name.write_text(json.dumps(data), encoding="utf8")
+        replace_path_with_retry(name, path)
+    finally:
+        name.unlink(missing_ok=True)

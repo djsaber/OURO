@@ -1,6 +1,6 @@
 # Tool approval architecture review and refactoring plan
 
-The original review on 2026-12-24 used `ef6c29f` as its baseline. The refactor now uses SQLite schema 12 and session archive version 7. This record describes the implemented decisions and the regression checks that protect them.
+The original review on 2026-12-24 used `ef6c29f` as its baseline. The refactor now uses SQLite schema 14 and session archive version 9. This record describes the implemented decisions and the regression checks that protect them.
 
 For the high-level principles, trade-offs, and conceptual model governing this refactor, see [Tool approval and unattended control](../design/tool-approval.md).
 
@@ -123,9 +123,9 @@ A `config/config.json` file can combine tool and plugin defaults with reviewer s
 }
 ```
 
-[PermissionConfigManager.update](../../ouro/config/permissions.py) preserves non-default reviewer settings when clearing the last override. [MCP configuration](../specs/extensions.md#configuration) uses `config/mcp.json`. Single-tool patches preserve unrelated entries. Supplying the full override map replaces it.
+[RuntimeSettingsResolver.update_permissions](../../ouro/config/runtime.py) preserves non-default reviewer settings when clearing the last override. [MCP configuration](../specs/extensions.md#configuration) uses `config/mcp.json`. Single-tool patches preserve unrelated entries. Supplying the full override map replaces it.
 
-[SQLite schema 12](../../ouro/adapters/sqlite/schema.sql) stores `approval_mode` and `unattended` on the session. [Archive version 7](../specs/data-transfer.md) keeps those settings and removes `granted` and `approval` from ready and waiting calls on import. The destination host checks its current policy.
+[SQLite schema 14](../../ouro/adapters/sqlite/schema.sql) stores `approval_mode` and `unattended` on the session. [Archive version 9](../specs/data-transfer.md) keeps those settings and removes `granted` and `approval` from ready and waiting calls on import. The destination host checks its current policy.
 
 [CLI and terminal hosts](../specs/cli-and-hosts.md#command-scope) share the same modes. Top-level flags supply terminal defaults without changing a resumed session. `run --session` saves explicit overrides before submitting input. The terminal groups both settings under `/approval`. Tab toggles unattended operation in that menu. `Alt+A` cycles `ask` and `review`.
 
@@ -155,7 +155,7 @@ A `config/config.json` file can combine tool and plugin defaults with reviewer s
 | Suspended task session exported and imported into another home (no `tasks` row) | Existing wait still requires a valid reply, grants on ready and waiting calls are stripped on import, and subsequent calls follow the session's saved settings without depending on a `tasks` table or run-level fallback |
 | Subagent creation-time inherit vs fixed config (`sync`/`async`/host), parent/profile edits, `SendAgentMessage`, and metadata immutability | Inherit copies parent settings once at creation; fixed uses profile values (not capped by parent mode or forced unattended on host spawns); existing child keeps its creation values across parent/profile edits, retries, restarts, and `follow_up`/`steer`; direct `update_metadata` on child `approval_mode`/`unattended` raises `ConflictError`; `SpawnPolicy` and explicit `deny` remain enforced |
 | Legacy bare-name `{"permissions": {"tools": {"Write": "deny"}}}` loaded at startup | Rejected with actionable `ConfigError` (never silently fails open) |
-| Clearing the last tool/plugin override in `PermissionConfigManager` | Retains configured `reviewer_id` and `reviewer_timeout_seconds` |
+| Clearing the last tool/plugin override in `RuntimeSettingsResolver` | Retains configured `reviewer_id` and `reviewer_timeout_seconds` |
 | Multi-MB `Write` payload reviewed by `builtin.rules` (`needs_context=False`) | Zero history reads and zero large-argument copies (`arguments={}` in `ReviewContext`) |
 | Uninstalling plugin A (`Save` = `allow`) and installing plugin B (`Save`) | Plugin B's `Save` has a distinct registration identity and does not inherit `allow` |
 | Read-only subagent (`SpawnPolicy.allow_write=False`) | Retains `AskUser` and `TodoList` (`control`), excludes `state_changing`/`unknown` |

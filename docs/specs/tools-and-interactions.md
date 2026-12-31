@@ -28,7 +28,7 @@ When a host operation is unavailable, the diagnostic names the operation and its
 
 The exact object `{"value": data}` still delivers just `data`. Use `{"value": data, "resources": ["2/1"]}` to select the first resource from step two. The host checks delivery and ownership in the same session, run and outcome. It reuses existing resources in first-selection order. Paths, URIs and database IDs cannot select resources. The parent receipt contains the JSON value as text and any selected media.
 
-After an exclusive step the program may consume the result and return. Any further call stops before dispatch and requires a new decision. Every subsequent parent failure or abort reports the committed step and business outcome. A bounded decision summary can carry a user's choice or feedback. Existing changes remain committed.
+After an exclusive step the program may consume the result and return. Any further call stops before dispatch and requires a new decision. Every subsequent parent failure or abort reports the committed step and business outcome. A bounded `Result.notice` can carry a user's choice or feedback. Existing changes remain committed.
 
 ### Program example
 

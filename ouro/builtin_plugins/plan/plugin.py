@@ -21,7 +21,7 @@ from ouro.sdk.plugins import (
     ToolCall,
 )
 from ouro.sdk.plugins.interactions import (
-    ReviewAnswer,
+    ReviewAction,
     ReviewOption,
     ReviewRequest,
 )
@@ -106,17 +106,41 @@ def register(context: PluginContext) -> PluginRegistration:
         plan, error = _read_plan(path)
         if error:
             return Result(error, is_error=True)
+        options = tuple(ReviewOption(**v) for v in call.arguments.get("options", []))
         if call.question is None:
-            options = tuple(ReviewOption.from_json(v) for v in call.arguments.get("options", []))
-            return Question(ReviewRequest(path, plan, options).to_json(), "plan")
+            if len({o.label.strip() for o in options}) != len(options):
+                return Result("Provide distinct option labels.", is_error=True)
+            request = ReviewRequest(
+                "PLAN REVIEW",
+                plan,
+                (
+                    ReviewAction(
+                        "accept",
+                        "Accept",
+                        "Accept the proposal",
+                        options,
+                        "Choose an implementation approach",
+                    ),
+                    ReviewAction(
+                        "revise",
+                        "Revise",
+                        "Request changes",
+                        feedback=True,
+                        prompt="Describe the requested changes, then press Enter",
+                    ),
+                    ReviewAction("reject", "Reject", "Reject the proposal"),
+                ),
+                prompt="Choose how to respond to this plan",
+            )
+            return Question(request.to_json(), "plan")
         request = ReviewRequest.from_json(call.question)
-        if (request.reference, request.body) != (path, plan):
+        if request.body != plan:
             return Result(
                 "The plan has changed. Submit the current file for review.", is_error=True
             )
         answer = call.answer or {}
         if answer.get("kind") == "unattended":
-            chosen = request.options[0].label if len(request.options) == 1 else None
+            chosen = options[0].label if len(options) == 1 else None
             data = {
                 "decision": "proceed",
                 "resolved_by": "host_policy",
@@ -125,22 +149,14 @@ def register(context: PluginContext) -> PluginRegistration:
                 "option_selection": "only_option"
                 if chosen
                 else "agent_discretion"
-                if request.options
+                if options
                 else "not_applicable",
             }
         else:
             try:
-                review = ReviewAnswer.from_json(answer.get("value"))
+                review = request.answer(answer.get("value"))
             except ValueError as exc:
                 return Question(replace(request, error=str(exc)).to_json(), "plan")
-            if (
-                review.action == "accept"
-                and request.options
-                and review.option not in {o.label for o in request.options}
-            ):
-                return Question(
-                    replace(request, error="Select a proposed plan option.").to_json(), "plan"
-                )
             if review.action != "accept":
                 feedback = review.feedback or ""
                 if len(feedback) > 384:
@@ -217,7 +233,21 @@ def register(context: PluginContext) -> PluginRegistration:
                     exit_tool,
                     parameters={
                         "type": "object",
-                        "properties": {"options": {"type": "array", "maxItems": 3}},
+                        "properties": {
+                            "options": {
+                                "type": "array",
+                                "maxItems": 3,
+                                "items": {
+                                    "type": "object",
+                                    "required": ["label"],
+                                    "additionalProperties": False,
+                                    "properties": {
+                                        "label": {"type": "string", "pattern": r"\S"},
+                                        "description": {"type": "string"},
+                                    },
+                                },
+                            }
+                        },
                     },
                     effect="control",
                     exclusive=True,

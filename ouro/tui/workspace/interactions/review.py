@@ -13,8 +13,8 @@ from textual.widgets import Static
 from ouro.sdk.plugins.interactions import (
     ReviewAction,
     ReviewAnswer,
+    ReviewOption,
     ReviewRequest,
-    parse_review,
 )
 from ouro.tui.runtime.models import PendingInteraction
 from ouro.tui.terminal.theme import theme_for
@@ -52,6 +52,7 @@ class ReviewPanel(ApprovalPanel):
         )
         self._request: ReviewRequest | None = None
         self._interaction: PendingInteraction | None = None
+        self._action_index = 0
         self._stage: Literal["action", "option", "feedback"] = "action"
 
     def compose(self) -> ComposeResult:
@@ -64,10 +65,10 @@ class ReviewPanel(ApprovalPanel):
         return self._stage == "feedback"
 
     @property
-    def selected_action(self) -> ReviewAction | None:
+    def selected_action(self) -> str | None:
         if self._request is None or self._stage != "action":
             return None
-        return self._request.actions[self._cursor]
+        return self._request.actions[self._cursor].key
 
     def show_request(
         self, request: ReviewRequest, interaction: PendingInteraction | None = None
@@ -110,7 +111,9 @@ class ReviewPanel(ApprovalPanel):
         if not feedback:
             return
         self._stage = "action"
-        self._complete(ReviewAnswer(action="revise", feedback=feedback))
+        self._complete(
+            ReviewAnswer(self._request.actions[self._action_index].key, feedback=feedback)
+        )
 
     def action_page_up(self) -> None:
         self._document.scroll_page_up(animate=False)
@@ -123,32 +126,29 @@ class ReviewPanel(ApprovalPanel):
         if request is None or self.disabled or self._stage == "feedback":
             return
         if self._stage == "option":
-            selected_option = request.options[self._cursor]
-            self._complete(ReviewAnswer(action="accept", option=selected_option.label))
+            action = request.actions[self._action_index]
+            self._complete(ReviewAnswer(action.key, option=action.options[self._cursor].label))
             return
-
+        self._action_index = self._cursor
         action = request.actions[self._cursor]
-        if action == "accept":
-            if len(request.options) > 1:
-                self._stage = "option"
-                self._cursor = 0
-                self._render_controls(request)
-                return
-            option_label = request.options[0].label if request.options else None
-            self._complete(ReviewAnswer(action="accept", option=option_label))
-            return
-        if action == "revise":
+        if action.feedback:
             self._stage = "feedback"
-            self._render_controls(request)
             self.post_message(ReplyChanged(self._interaction, "feedback"))
+        elif len(action.options) > 1:
+            self._stage = "option"
+            self._cursor = 0
+        else:
+            self._complete(
+                ReviewAnswer(action.key, option=action.options[0].label if action.options else None)
+            )
             return
-        self._complete(ReviewAnswer(action="reject"))
+        self._render_controls(request)
 
     def action_back(self) -> None:
         if self._request is None or self.disabled or self._stage == "action":
             return
         self._stage = "action"
-        self._cursor = 0
+        self._cursor = self._action_index
         self._render_controls(self._request)
         self.post_message(ReplyChanged(self._interaction, None))
         self.focus()
@@ -156,13 +156,13 @@ class ReviewPanel(ApprovalPanel):
     def refresh_theme(self) -> None:
         self._render_panel()
 
-    def _choices(self) -> tuple[object, ...]:
+    def _choices(self) -> tuple[ReviewAction | ReviewOption, ...]:
         if self._request is None:
             return ()
         if self._stage == "action":
             return self._request.actions
         if self._stage == "option":
-            return self._request.options
+            return self._request.actions[self._action_index].options
         return ()
 
     def _approval_choice_count(self) -> int:
@@ -182,7 +182,7 @@ class ReviewPanel(ApprovalPanel):
             return
         theme = theme_for(self)
         with self.app.batch_update():
-            self._render_approval_title("DOCUMENT REVIEW")
+            self._render_approval_title(request.title)
             self._body.update(Text(request.body, style=theme.text_primary))
             self._render_controls(request)
 
@@ -191,36 +191,17 @@ class ReviewPanel(ApprovalPanel):
         content = Text()
         if request.error:
             content.append(f"{request.error}\n\n", style=theme.failure)
-        if self._stage == "action":
-            content.append(
-                "Choose how to respond to this document\n\n",
-                style=theme.text_lowlight,
-            )
-            presentations = {
-                "accept": ("Accept", "Accept the proposal", theme.success),
-                "revise": ("Revise", "Request changes and provide feedback", theme.accent),
-                "reject": (
-                    "Reject",
-                    "Reject the proposal",
-                    theme.danger,
-                ),
-            }
-            for index, action in enumerate(request.actions):
-                label, description, tone = presentations[action]
-                self._append_approval_option(
-                    content,
-                    index=index,
-                    label=label,
-                    description=description,
-                    tone=tone,
-                )
-            self._append_approval_hint(content, leading=("Alt+↑/↓ page document",))
-        elif self._stage == "option":
-            content.append(
-                "Choose an implementation approach\n\n",
-                style=theme.text_lowlight,
-            )
-            for index, option in enumerate(request.options):
+        if self._stage == "feedback":
+            action = request.actions[self._action_index]
+            content.append(action.prompt or "Enter feedback", style=theme.text_lowlight)
+        else:
+            if self._stage == "action":
+                prompt = request.prompt
+            else:
+                action = request.actions[self._action_index]
+                prompt = action.prompt or "Choose an option"
+            content.append(f"{prompt}\n\n", style=theme.text_lowlight)
+            for index, option in enumerate(self._choices()):
                 self._append_approval_option(
                     content,
                     index=index,
@@ -229,13 +210,9 @@ class ReviewPanel(ApprovalPanel):
                     tone=theme.accent,
                 )
             self._append_approval_hint(
-                content, leading=("Alt+↑/↓ page document",), trailing=("Esc back",)
-            )
-        else:
-            content.append("REVISION FEEDBACK\n", style=f"bold {theme.text_emphasis}")
-            content.append(
-                "Type the requested changes below, then press Enter",
-                style=theme.text_lowlight,
+                content,
+                leading=("Alt+↑/↓ page",),
+                trailing=("Esc back",) if self._stage == "option" else (),
             )
         self._controls.update(content)
 
@@ -246,6 +223,6 @@ def project_review(
     """Project a typed request; permissions and control ownership remain in the runtime."""
 
     try:
-        return parse_review(interaction.request)
+        return ReviewRequest.from_json(interaction.request)
     except ValueError:
         return None

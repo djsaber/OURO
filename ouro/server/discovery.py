@@ -6,7 +6,6 @@ import os
 import socket
 import subprocess
 import sys
-import tempfile
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
@@ -17,11 +16,11 @@ from time import monotonic
 from ouro.kernel.errors import ConfigError
 from ouro.kernel.redaction import redact_text
 from ouro.local.locks import FileAccessLock
-from ouro.local.permissions import restrict_to_user
+from ouro.local.permissions import publish_private_json
 
 from .transport import send_request
 
-ENGINE_PROTOCOL = 7
+ENGINE_PROTOCOL = 8
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,25 +50,14 @@ def try_lock(path: Path, *, shared: bool = False) -> Iterator[bool]:
         lock.release()
 
 
-def _publish_json(path: Path, data: dict[str, object]) -> None:
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as temp:
-        name = Path(temp.name)
-    try:
-        restrict_to_user(name)
-        name.write_text(json.dumps(data), encoding="utf8")
-        os.replace(name, path)
-    finally:
-        name.unlink(missing_ok=True)
-
-
 def publish(path: Path, endpoint: Endpoint) -> None:
-    _publish_json(path, asdict(endpoint))
+    publish_private_json(path, asdict(endpoint))
 
 
 def write_startup_error(home: Path, error: Exception) -> None:
     # Other validators can include the entire input in an exception's text.
     message = str(error).partition(", input_value=")[0]
-    _publish_json(
+    publish_private_json(
         home / "engine.error",
         {"message": redact_text(message), "config_error": isinstance(error, ConfigError)},
     )

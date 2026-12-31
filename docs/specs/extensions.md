@@ -10,6 +10,8 @@ An OURO home can expose capabilities through trusted Python packages, skill docu
 
 ## Python plugins
 
+The current contract is `ouro.sdk.plugins.SDK_VERSION = 4`. Plugins use the matching SDK directly.
+
 A trusted Python package supplies a module named `plugin.py`. Its synchronous `register(context)` returns one `PluginRegistration`. The engine owns the module, its background services, its MCP connections and its contributions. CLI and TUI clients of the same home manage the same engine and see its published catalog.
 
 ### Installation and activation
@@ -38,7 +40,9 @@ OURO reserves `SpawnAgent`, `SendAgentMessage` and `InterruptAgent` for child se
 
 Tools declare only `additive` and `paths`. The host supplies `base_dir` and `resolved_paths` in the guard event's `file_scope` and the reviewer's `call.file_scope`. Resolved targets correspond to the declared paths in order. The host ignores resolution fields supplied by tools. If resolution fails, `resolved_paths` is null and the call cannot execute with that scope.
 
-A run attempt takes a capability snapshot. The host checks current permission and workspace/binding integrity before tool execution. Tool starts and outcomes are separate durable facts. A process restart can distinguish an unstarted call, an unknown outcome and a recorded result. An unanswered approval or user interaction belongs to the session and its tool batch. Removing a mode releases its owned input and settles the associated suspended work.
+A run attempt pins a read-only capability view. The engine reuses that view until the native tool inventory, agent definitions or plugin catalog changes. A conflicting user MCP tool is hidden and logged while the plugin owns that name. Invalid agent configuration disables spawning until the file is repaired.
+
+The host checks current permission and workspace/binding integrity before tool execution. Tool starts and outcomes are separate durable facts. A process restart can distinguish an unstarted call, an unknown outcome and a recorded result. An unanswered approval or user interaction belongs to the session and its tool batch. Removing a mode releases its owned input and settles the associated suspended work.
 
 SDK tools may describe structured results in `Tool.result_schema` and set `ptc_by_default` (default true). A user override applies in either direction. See [built-in routing defaults](tools-and-interactions.md#programmatic-tool-calling). Scheduling and permission decisions remain independent of this preference.
 
@@ -50,9 +54,11 @@ Mode state is private to its owner. A plugin can assign a stable `ModeEdit.usage
 
 A session command may set `Result.input_action` to `hold`, `resume` or `cancel` its own outstanding inputs, even without a mode edit or a new batch. New inputs append after this action. To replace a batch, cancel the earlier inputs in the same result. Independently, `Result.run_action` can stop the current run or request continuation.
 
-### Document reviews
+### Decisions and questions
 
-Use `ReviewRequest` from `ouro.sdk.plugins.interactions` to request a decision about a document. The request contains `type="review"`, a reference, the displayed body, optional labeled options, allowed actions and an optional error. Return `Question(request.to_json(), mode_id)` to bind the wait to the current activation. The terminal can accept an option, request revisions with feedback or reject the document. On resume, parse the user response with `ReviewAnswer.from_json(call.answer["value"])`. Check the original reference and body against current content before acting. The plugin owns any unattended policy and must distinguish it from a person's decision.
+Return `Question(request.to_json(), mode_id)` to bind a decision to the current mode activation. A `ReviewRequest` from `ouro.sdk.plugins.interactions` carries `type="review"`, a title, displayed body, prompt, optional error and a non-empty list of actions. Each `ReviewAction` supplies a unique key, label and optional description. An action may offer labeled options or require feedback, with its own prompt. For example, a backup plugin can offer a storage location and a separate action to request more information.
+
+On resume, reconstruct the request with `ReviewRequest.from_json(call.question)` and validate the selected action and its fields with `request.answer(call.answer["value"])`. The plugin checks content freshness and handles unattended policy separately. Keep private identifiers in plugin state. Use `AskUser` for field-based questions with independent choices and free-form answers. Both use the same question wait and answer transport.
 
 ### Host operations
 

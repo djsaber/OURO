@@ -5,7 +5,7 @@ import pytest
 from textual.app import App, ComposeResult
 
 from ouro.sdk.plugins.interactions import (
-    ReviewAnswer,
+    ReviewAction,
     ReviewOption,
     ReviewRequest,
 )
@@ -15,7 +15,8 @@ from ouro.tui.workspace.interactions.review import ReviewPanel, project_review
 
 def _interaction(*, plugin_class: Literal["builtin", "user"] = "builtin") -> PendingInteraction:
     request = ReviewRequest(
-        reference="C:/private/session/plan.md",
+        title="Deployment",
+        actions=(ReviewAction("publish", "Publish"),),
         body="# Plan\n\n1. Inspect.\n2. Implement.\n3. Verify.",
     )
     return PendingInteraction(
@@ -61,11 +62,22 @@ class ReviewApp(App[None]):
             self.feedback_requests += 1
 
 
-async def test_plan_option_can_be_reconsidered_and_a_revision_requires_feedback():
+async def test_review_custom_actions_options_and_feedback():
     request = ReviewRequest(
-        "plan.md",
+        "Backup settings",
         "Choose a backup",
-        (ReviewOption("Local"), ReviewOption("Remote", "Encrypted")),
+        (
+            ReviewAction(
+                "store",
+                "Save",
+                options=(ReviewOption("Local"), ReviewOption("Remote", "Encrypted")),
+                prompt="Choose a location",
+            ),
+            ReviewAction(
+                "comment", "Comment", feedback=True, prompt="Describe the restore procedure"
+            ),
+            ReviewAction("skip", "Skip"),
+        ),
         error="Choose a destination",
     )
     app = ReviewApp()
@@ -73,9 +85,9 @@ async def test_plan_option_can_be_reconsidered_and_a_revision_requires_feedback(
         panel = app.query_one(ReviewPanel)
         panel.show_request(ReviewRequest.from_json(request.to_json()))
         await pilot.press("enter", "down", "escape")
-        assert panel.selected_action == "accept" and not app.answers
+        assert panel.selected_action == "store" and not app.answers
         await pilot.press("enter", "down", "enter", "enter")
-        assert app.answers == [{"action": "accept", "option": "Remote"}]
+        assert app.answers == [{"action": "store", "option": "Remote"}]
         panel.show_request(request)
         await pilot.press("down", "enter")
         assert panel.awaiting_feedback and panel.selected_action is None
@@ -87,13 +99,21 @@ async def test_plan_option_can_be_reconsidered_and_a_revision_requires_feedback(
         panel.accept_feedback("  Include recovery  ")
         panel.accept_feedback("Duplicate")
         await pilot.pause()
-        assert app.answers[1:] == [{"action": "revise", "feedback": "Include recovery"}]
-        panel.show_request(replace(request, options=(ReviewOption("Local"),)))
+        assert app.answers[1:] == [{"action": "comment", "feedback": "Include recovery"}]
+        panel.show_request(
+            replace(
+                request,
+                actions=(
+                    ReviewAction("store", "Save", options=(ReviewOption("Local"),)),
+                    ReviewAction("skip", "Skip"),
+                ),
+            )
+        )
         await pilot.press("enter")
-        assert app.answers[-1] == {"action": "accept", "option": "Local"}
+        assert app.answers[-1] == {"action": "store", "option": "Local"}
         panel.resume()
         await pilot.press("up", "enter")
-        assert app.answers[-1] == {"action": "reject"}
+        assert app.answers[-1] == {"action": "skip"}
         panel.hide_panel()
         panel.resume()
         assert not panel.display and panel.selected_action is None
@@ -110,12 +130,16 @@ async def test_plan_option_can_be_reconsidered_and_a_revision_requires_feedback(
         {"options": [{"label": "  "}]},
         {"options": [{"label": "A", "description": 1}]},
         {"actions": []},
-        {"actions": ["accept", "accept"]},
+        {"actions": [{"key": "a", "label": "A"}] * 2},
+        {"actions": [{"key": "a", "label": "A", "options": [{"label": "  "}]}]},
         {"actions": ["invalid"]},
     ],
 )
-def test_invalid_plan_wire_values_cannot_offer_a_decision(invalid):
-    payload = ReviewRequest("plan.md", "Back up the project").to_json() | invalid
+def test_invalid_review_wire_values_cannot_offer_a_decision(invalid):
+    payload = (
+        ReviewRequest("Backups", "Back up the project", (ReviewAction("store", "Save"),)).to_json()
+        | invalid
+    )
     with pytest.raises(ValueError):
         ReviewRequest.from_json(payload)
     assert project_review(replace(_interaction(), request=payload)) is None
@@ -126,10 +150,14 @@ def test_invalid_plan_wire_values_cannot_offer_a_decision(invalid):
     [
         None,
         {"action": "delete"},
-        {"action": "accept", "option": 1},
-        {"action": "revise", "feedback": []},
+        {"action": "store", "option": 1},
+        {"action": "comment", "feedback": []},
     ],
 )
-def test_plan_answer_rejects_invalid_actions_and_metadata(invalid):
+def test_review_answer_rejects_invalid_actions_and_metadata(invalid):
     with pytest.raises(ValueError):
-        ReviewAnswer.from_json(invalid)
+        ReviewRequest(
+            "Backup",
+            "Ready",
+            (ReviewAction("store", "Save"), ReviewAction("comment", "Comment", feedback=True)),
+        ).answer(invalid)

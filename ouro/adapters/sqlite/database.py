@@ -26,7 +26,7 @@ def required(row: sqlite3.Row | None, identity: str) -> sqlite3.Row:
     return row
 
 
-_SCHEMA_VERSION = 13
+_SCHEMA_VERSION = 14
 _SCHEMA_PATH = Path(__file__).with_name("schema.sql")
 
 

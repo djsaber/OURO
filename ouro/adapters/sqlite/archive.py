@@ -127,7 +127,7 @@ def export_selection(database: Database, ids: tuple[str, ...]) -> tuple[SessionB
                 {
                     "format": "ouro-data",
                     "kind": "sessions",
-                    "version": 8,
+                    "version": 9,
                     "data": {"root_session_ids": roots, "records": tables},
                 }
             ).encode()
@@ -172,7 +172,7 @@ def _manifest(
         or data.get("format") != "ouro-data"
         or data.get("kind") != "sessions"
         or type(data.get("version")) is not int
-        or data["version"] != 8
+        or data["version"] != 9
     ):
         raise InvalidBundleError("unsupported session bundle")
     data = data["data"]

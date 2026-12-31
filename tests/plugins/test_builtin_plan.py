@@ -33,13 +33,20 @@ async def test_review_applies_to_the_exact_plan_and_keeps_unaccepted_work(tmp_pa
     answered = replace(
         call,
         question=question.data,
-        answer={"kind": "answer", "value": {"action": action, "feedback": "Details"}},
+        answer={
+            "kind": "answer",
+            "value": {"action": action, **({"feedback": "Details"} if action == "revise" else {})},
+        },
     )
     result = await leave(answered)
     if action == "accept":
         assert result.edits[0].state is None and result.data["phase"] == "inactive"
     else:
-        assert result.is_error and not result.edits and result.data["feedback"] == "Details"
+        assert (
+            result.is_error
+            and not result.edits
+            and result.data["feedback"] == ("Details" if action == "revise" else None)
+        )
     path.write_text("Different plan", encoding="utf8")
     stale = await leave(answered)
     assert stale.is_error and not stale.edits and "changed" in stale.content

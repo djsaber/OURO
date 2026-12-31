@@ -738,3 +738,22 @@ def register(ctx):
         messages = engine.sessions.query.list_messages(sid).messages
         assert sum(m.content == "Instructions from stage" for m in messages) == int(not delivered)
         assert engine.sessions.get(sid).modes.modes[0].context_delivered
+
+
+@pytest.mark.parametrize("option", ["wrong", {}, {"label": " "}, {"label": "ok", "description": 7}])
+async def test_invalid_review_options_fail_before_dispatch(tmp_path, option):
+    first = [call("ExitPlanMode", {"options": [option]}), ProviderStreamEvent("done")]
+    script = Script(first, reply())
+    async with build_engine(tmp_path, providers={"default": lambda _: script}) as engine:
+        sid = engine.sessions.create(
+            SessionMeta(workspace=str(tmp_path), approval_mode="full_auto"), SessionUiMeta()
+        ).meta.session_id
+        path = Path((await engine.plugins.command(sid, "plan", "on"))["data"]["plan_path"])
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("Ready")
+        await engine.sessions.enqueue(sid, QueuedInput({"text": "review"}))
+        run = await engine.serve_one()
+        assert run.status == "completed", run.error
+        [result] = receipts(engine, sid)
+        assert result["is_error"] and "options" in str(result["result"])
+        assert "unknown_outcome" not in str(result)

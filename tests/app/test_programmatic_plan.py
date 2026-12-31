@@ -42,7 +42,11 @@ async def test_real_plan_confirmation(tmp_path, route, action):
             run = query.get_run(sid, rid).transition("running")
             pipeline.ledger.commit_turn_step(sid, run, messages=())
             attempt.attach(run)
-            event = {"action": action, "option": "B", "feedback": "Change the scope"}
+            event = {"action": action}
+            if action == "accept":
+                event["option"] = "B"
+            if action == "revise":
+                event["feedback"] = "Change the scope"
             result = await pipeline.execute_tool_batch(
                 attempt,
                 (),
@@ -68,7 +72,9 @@ async def test_real_plan_confirmation(tmp_path, route, action):
                     assert "Plan mode ended" in text and "Selected option: B" in text
                 else:
                     assert (
-                        "business error" in text and action in text and "Change the scope" in text
+                        "business error" in text
+                        and action in text
+                        and (action == "reject" or "Change the scope" in text)
                     )
 
 
