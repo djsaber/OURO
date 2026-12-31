@@ -13,13 +13,10 @@ from ouro.config.provider_models import (
     is_plugin_protocol,
     provider_protocol_spec,
 )
-from ouro.config.providers.runtime import validate_runtime_options
-from ouro.config.reasoning import EndpointReasoningConfig
+from ouro.config.providers.runtime import model_metadata, validate_runtime_options
 from ouro.kernel.errors import ConfigError
 from ouro.kernel.ports.provider import ModelEndpoint, ModelMetadata
-from ouro.kernel.reasoning import ReasoningRequest
 from ouro.kernel.request_context import ProviderRequestPolicy
-from ouro.kernel.usage import BillingMode
 from ouro.providers.faux import FauxProvider
 from ouro.providers.reasoning import ReasoningPayloadEncoder
 
@@ -171,45 +168,6 @@ _ADAPTER_BUILDERS: dict[ProviderProtocol, EndpointBuilder] = {
     "openai-responses": _build_openai_responses,
     "anthropic-messages": _build_anthropic_messages,
 }
-
-
-def model_metadata(
-    options: ProviderRuntimeOptions,
-    *,
-    provider_id: str,
-    model_id: str,
-    billing_mode: BillingMode,
-) -> ModelMetadata:
-    context_window = 128_000 if options.context_window is None else options.context_window
-    if options.temperature is not None and not 0.0 <= options.temperature <= 2.0:
-        raise ConfigError("temperature must be between 0 and 2")
-
-    supports_structured_output = bool(options.supports_structured_output)
-    reasoning = options.reasoning or EndpointReasoningConfig()
-    try:
-        return ModelMetadata(
-            model_id=model_id,
-            billing_mode=billing_mode,
-            provider_id=provider_id,
-            endpoint_id=options.endpoint_id,
-            display_name=model_id,
-            context_window=context_window,
-            max_output_tokens=options.max_output_tokens,
-            temperature=options.temperature,
-            supports_tools=True if options.supports_tools is None else options.supports_tools,
-            supports_image_input=bool(options.supports_image_input),
-            supports_audio_input=bool(options.supports_audio_input),
-            supports_video_input=bool(options.supports_video_input),
-            supports_inline_system_messages=bool(options.supports_inline_system_messages),
-            supports_streaming=True
-            if options.supports_streaming is None
-            else options.supports_streaming,
-            supports_structured_output=supports_structured_output,
-            reasoning=reasoning.capability,
-            reasoning_request=options.reasoning_request or ReasoningRequest(),
-        )
-    except ValueError as exc:
-        raise ConfigError(f"invalid model metadata: {exc}") from exc
 
 
 def _credential_ref(options: ProviderRuntimeOptions) -> CredentialRef:

@@ -68,7 +68,7 @@ The active summary precedes retained messages. A frame keeps related messages to
 
 Consumption writes an attachment receipt and an optional user body as one input unit. Editing and compaction keep them together. The receipt identifies uploads. Each request uses the current session copy to supply its path, name, size, and available preview.
 
-Text previews share 8 KiB per submission. Native media must fit the endpoint capabilities and request budget. A file displayed in the composer has not yet been sent to a model.
+Text previews share 8 KiB per submission. Native media must fit the endpoint capabilities and the 20 MiB request budget measured in raw bytes. A data URI supplies its MIME type when omitted. Remote HTTP and HTTPS image URLs can omit it and consume no inline byte budget. Unsupported formats and modalities receive an omission message before capacity checks. A file displayed in the composer has not yet been sent to a model.
 
 ### Tool visibility
 

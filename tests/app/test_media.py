@@ -110,7 +110,7 @@ async def test_media_selection_survives_restart_and_reads_only_retained_bytes(ho
         assert (await h.engine.serve_one()).status == "completed"
     provider = ImageProvider(reply(), reply())
     with home(provider) as h:
-        h.context.media.capacity = 10
+        h.context.media.capacity = 6
         opened = []
         original = h.store.resources.open
 
@@ -173,7 +173,7 @@ async def test_oversized_pending_media_fails_before_opening_resources_or_sending
         ref = h.store.resources.put(
             sid, io.BytesIO(b"123456"), name="image.png", media_type="image/png"
         )
-        h.context.media.capacity = 7
+        h.context.media.capacity = 5
 
         def unexpected(*args):
             raise AssertionError("the resource must remain unopened")
@@ -344,3 +344,46 @@ async def test_edited_uploads_share_one_preview_budget_and_report_missing_files(
         assert (await h.engine.serve_one()).status == "completed"
         preview = provider.requests[2].frames[0].messages[0].text
         assert "Read failed" in preview and "tail" in preview
+
+
+@pytest.mark.parametrize(
+    "uri",
+    ["https://example.test/image", "http://example.test/image", "data:image/png;base64,YWJjZA=="],
+)
+def test_implicit_image_mime_and_raw_byte_limit(home, uri):
+    with home(ImageProvider()) as h:
+        h.context.media.capacity = 4
+        frames = context_frames((MessageRecord("user", [{"type": "image", "uri": uri}], seq=1),))
+        result, boundary = h.context.media.prepare(h.create(), frozenset({"image"}), frames, 0)
+        assert result[0].messages[0].content[0]["uri"] == uri and boundary == 0
+
+
+@pytest.mark.parametrize(
+    ("allowed", "mime", "boundary", "expected"),
+    [
+        ((), "image/png", 0, "view images"),
+        (("image",), "image/xyz", 0, "Supported formats"),
+        (("image",), "image/png", 1, "Historical image"),
+    ],
+)
+def test_oversized_media_obeys_projection(home, allowed, mime, boundary, expected):
+    with home(ImageProvider()) as h:
+        frames = context_frames(
+            (
+                MessageRecord(
+                    "user",
+                    [
+                        {
+                            "type": "text",
+                            "oversized_media": "image",
+                            "media_type": mime,
+                            "observed_size": 30_000_000,
+                            "text": "Provide a smaller media file.",
+                        }
+                    ],
+                    seq=1,
+                ),
+            )
+        )
+        result, _ = h.context.media.prepare(h.create(), frozenset(allowed), frames, boundary)
+        assert expected in result[0].messages[0].content[0]["text"]

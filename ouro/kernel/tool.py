@@ -117,7 +117,7 @@ class ToolCallRecord:
 
     host: JsonObject = field(default_factory=dict)
     authority: ToolAuthority = field(default_factory=ToolAuthority)
-    mode_activations: tuple[str, ...] = ()
+    mode_activations: tuple[str, ...] = field(default=(), compare=False, repr=False)
 
     def public(self) -> dict[str, Any]:
         return dict(

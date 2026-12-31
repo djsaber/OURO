@@ -602,14 +602,14 @@ class ToolBatchExecutor:
     ) -> ToolWait | ToolOutcomeRecord | None:
         try:
             facts = attempt.run.checkpoint
-            submission = facts.submission
-            if isinstance(submission, dict):
-                activations = submission.get("mode_activations", facts.mode_activations)
-                if isinstance(activations, list) and not running.mode_activations:
-                    running = replace(
-                        running,
-                        mode_activations=tuple(a for a in activations if isinstance(a, str)),
-                    )
+            # Program progress is committed with every step. An empty activation
+            # list is authoritative, even after restoring a suspended call.
+            source = facts.program if facts.program is not None else facts.submission
+            activations = (source or {}).get("mode_activations", facts.mode_activations)
+            if isinstance(activations, list):
+                running = replace(
+                    running, mode_activations=tuple(a for a in activations if isinstance(a, str))
+                )
             result = await live.invoke(running, answer)
             if isinstance(result, ToolWait):
                 if result.status not in {"waiting_child", "waiting_user"} or not isinstance(

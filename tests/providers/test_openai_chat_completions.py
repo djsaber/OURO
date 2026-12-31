@@ -1457,3 +1457,15 @@ async def test_structured_output_request_is_gated_by_endpoint_capability() -> No
 
     assert [event.type for event in accepted] == ["text_delta", "done"]
     assert transport.requests[0]["payload"]["response_format"] == {"type": "json_object"}
+
+
+def test_audio_format_outside_chat_protocol_is_a_parameter_error():
+    from ouro.kernel.content import AudioContent
+    from ouro.providers.openai_chat_completions.codec import messages_to_chat_completions
+
+    message = ModelMessage(
+        role="user",
+        content=[AudioContent(media_type="audio/ogg", uri="data:audio/ogg;base64,YQ==")],
+    )
+    with pytest.raises(ValueError, match="audio/ogg"):
+        messages_to_chat_completions([message], system_prompt="", provider_id="p", model_id="m")

@@ -6,6 +6,8 @@ from copy import deepcopy
 from dataclasses import asdict, replace
 from typing import Any, Protocol
 
+from ouro.config.provider_models import ProviderRuntimeOptions
+from ouro.config.providers.runtime import model_metadata
 from ouro.kernel.context import CompactionRecord, PreparedRequest
 from ouro.kernel.dialogue import project_provider_messages
 from ouro.kernel.driver import (
@@ -20,6 +22,7 @@ from ouro.kernel.permissions import (
     ReviewDecision,
 )
 from ouro.kernel.ports.provider import (
+    ModelCapabilities,
     ProviderCompletion,
     ProviderRetryNotice,
     ProviderStreamEvent,
@@ -52,8 +55,20 @@ def request_view(request: PreparedRequest) -> sdk.ModelRequest:
     )
 
 
-class Provider:
+class Provider(ModelCapabilities):
     def __init__(self, stream: sdk.Provider, options: JsonObject) -> None:
+        self.model = model_metadata(
+            ProviderRuntimeOptions.model_validate(
+                {
+                    k: v
+                    for k, v in options.items()
+                    if k in ProviderRuntimeOptions.model_fields and k != "reasoning"
+                }
+            ),
+            provider_id=str(options.get("provider_id") or "plugin"),
+            model_id=str(options.get("model") or "default"),
+            billing_mode="unknown",
+        )
         self.options = options
         self.handler = stream
 

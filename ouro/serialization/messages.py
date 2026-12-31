@@ -1,4 +1,4 @@
-"""Message values accepted by a wire provider."""
+"""Durable skill activation content for session input."""
 
 from __future__ import annotations
 

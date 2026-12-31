@@ -13,7 +13,11 @@ from ouro.config.provider_models import (
     validate_provider_headers,
     validate_provider_protocol,
 )
+from ouro.config.reasoning import EndpointReasoningConfig
 from ouro.kernel.errors import ConfigError
+from ouro.kernel.ports.provider import ModelMetadata
+from ouro.kernel.reasoning import ReasoningRequest
+from ouro.kernel.usage import BillingMode
 
 
 def runtime_options_from_config(
@@ -125,3 +129,42 @@ def _merge_extra(
     merged = dict(base or {})
     merged.update(override or {})
     return merged
+
+
+def model_metadata(
+    options: ProviderRuntimeOptions,
+    *,
+    provider_id: str,
+    model_id: str,
+    billing_mode: BillingMode,
+) -> ModelMetadata:
+    context_window = 128_000 if options.context_window is None else options.context_window
+    if options.temperature is not None and not 0.0 <= options.temperature <= 2.0:
+        raise ConfigError("temperature must be between 0 and 2")
+
+    supports_structured_output = bool(options.supports_structured_output)
+    reasoning = options.reasoning or EndpointReasoningConfig()
+    try:
+        return ModelMetadata(
+            model_id=model_id,
+            billing_mode=billing_mode,
+            provider_id=provider_id,
+            endpoint_id=options.endpoint_id,
+            display_name=model_id,
+            context_window=context_window,
+            max_output_tokens=options.max_output_tokens,
+            temperature=options.temperature,
+            supports_tools=True if options.supports_tools is None else options.supports_tools,
+            supports_image_input=bool(options.supports_image_input),
+            supports_audio_input=bool(options.supports_audio_input),
+            supports_video_input=bool(options.supports_video_input),
+            supports_inline_system_messages=bool(options.supports_inline_system_messages),
+            supports_streaming=True
+            if options.supports_streaming is None
+            else options.supports_streaming,
+            supports_structured_output=supports_structured_output,
+            reasoning=reasoning.capability,
+            reasoning_request=options.reasoning_request or ReasoningRequest(),
+        )
+    except ValueError as exc:
+        raise ConfigError(f"invalid model metadata: {exc}") from exc

@@ -71,7 +71,13 @@ async def test_configured_provider_endpoint_and_default_offline_route(tmp_path):
     provider = config.create_provider(
         display_name="Extension", provider_type="custom", protocol="example.faux/providers/faux"
     )
-    endpoint = config.create_endpoint(provider.provider_id, model_id="offline", make_default=True)
+    endpoint = config.create_endpoint(
+        provider.provider_id,
+        model_id="offline",
+        context_window=24000,
+        supports_image_input=True,
+        make_default=True,
+    )
     config.set_default_route(provider.provider_id, endpoint.endpoint_id)
     async with build_engine(tmp_path) as engine:
         sid = await session(engine, "Check the configured endpoint.")
@@ -80,6 +86,7 @@ async def test_configured_provider_endpoint_and_default_offline_route(tmp_path):
         assert engine.sessions.query.list_messages(sid).messages[-1].content == "Hello from OURO."
         header = engine.sessions.query.get_latest_request(sid).header
         assert (header.usage.model, header.usage.provider) == ("offline", provider.provider_id)
+        assert header.context["metrics"]["budget"]["context_window"] == 24000
 
 
 @pytest.mark.asyncio

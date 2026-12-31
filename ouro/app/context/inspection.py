@@ -47,11 +47,7 @@ def _estimate(message: dict[str, Any]) -> int:
     return (
         (_protocol_tokens(role, calls, result) if calls or result else _TEXT_OVERHEAD[role])
         + sum(
-            _tokens(block["text"])
-            if block["type"] == "text"
-            else _tokens(json.dumps(block, ensure_ascii=False))
-            if block["type"] == "skill_activation"
-            else MEDIA_CONTENT_COST
+            _tokens(block["text"]) if block["type"] == "text" else MEDIA_CONTENT_COST
             for block in message["content"]
         )
         + max(

@@ -164,6 +164,10 @@ def test_portable_tree_roundtrip_from_child_without_host_or_source_files(tmp_pat
 @pytest.mark.parametrize(
     "damage",
     [
+        "checkpoint_field",
+        "checkpoint_type",
+        "notice_type",
+        "notice_length",
         "unsafe_filename",
         "cross_tree",
         "reserved_child",
@@ -198,13 +202,32 @@ def test_rejected_archive_leaves_no_sessions_or_resources(tmp_path, damage):
                     child_session_id="outside",
                 )
             )
+        if damage.startswith("notice"):
+            call = ToolCallRecord(
+                "batch", "call", 1, "Example", status="completed", started_at=run.created_at
+            )
+            store.ledger.commit_tool_batch(
+                sid,
+                run,
+                calls=(call,),
+                outcomes=(call.outcome({"content": "ok"}),),
+            )
+            store.ledger.commit_tool_batch(
+                sid, run, calls=(), outcomes=(), complete_batch_id="batch"
+            )
         store.ledger.finish_run(sid, run.transition("completed"))
         with store.query.export_session_bundle(sid) as bundle, ZipFile(bundle) as archive:
             files = {name: archive.read(name) for name in archive.namelist()}
     manifest = json.loads(files["manifest.json"])
     records = manifest["data"]["records"]
     entry = f"resources/{sid}/{resource.resource_id}/{resource.name}"
-    if damage == "unsafe_filename":
+    if damage.startswith("checkpoint"):
+        records["runs"][0]["checkpoint_json"] = json.dumps(
+            {"unknown": 1} if damage == "checkpoint_field" else {"rounds": "oops"}
+        )
+    elif damage.startswith("notice"):
+        records["tool_outcomes"][0]["notice"] = 99 if damage == "notice_type" else "x" * 513
+    elif damage == "unsafe_filename":
         records["session_resources"][0]["name"] = "../other.txt"
         files[f"resources/{sid}/{resource.resource_id}/../other.txt"] = files.pop(entry)
     elif damage == "cross_tree":

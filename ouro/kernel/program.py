@@ -210,7 +210,6 @@ class ProgramProgress:
             name,
             request.arguments,
             authority=ToolAuthority(binding=cast(JsonObject, self.bindings[name])),
-            mode_activations=tuple(self.activations),
         ).with_host(
             submission_id=self.parent.host["submission_id"],
             parent_call_id=self.parent.tool_call_id,

@@ -319,9 +319,8 @@ class Provider(Protocol):
     ) -> AsyncIterator[ProviderStreamEvent]: ...
 
 
-@dataclass(frozen=True, slots=True)
-class ModelEndpoint:
-    provider: Provider
+class ModelCapabilities:
+    __slots__ = ()
     model: ModelMetadata
 
     @property
@@ -339,6 +338,12 @@ class ModelEndpoint:
     @property
     def input_modalities(self) -> frozenset[MediaModality]:
         return self.model.input_modalities
+
+
+@dataclass(frozen=True, slots=True)
+class ModelEndpoint(ModelCapabilities):
+    provider: Provider
+    model: ModelMetadata
 
     def stream(self, request: PreparedRequest) -> AsyncIterator[ProviderStreamEvent]:
         model = self.model

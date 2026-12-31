@@ -113,6 +113,9 @@ def _message_content_to_chat_completions(
         if isinstance(block, ImageContent):
             content.append({"type": "image_url", "image_url": {"url": block.uri}})
         elif isinstance(block, AudioContent):
+            audio_format = {"audio/wav": "wav", "audio/mpeg": "mp3"}.get(block.media_type)
+            if audio_format is None:
+                raise ValueError(f"unsupported Chat Completions audio format: {block.media_type}")
             prefix = f"data:{block.media_type};base64,"
             if not block.uri.startswith(prefix) or len(block.uri) == len(prefix):
                 raise ValueError("audio input requires a base64 data URI matching its media type")
@@ -121,7 +124,7 @@ def _message_content_to_chat_completions(
                     "type": "input_audio",
                     "input_audio": {
                         "data": block.uri[len(prefix) :],
-                        "format": {"audio/wav": "wav", "audio/mpeg": "mp3"}[block.media_type],
+                        "format": audio_format,
                     },
                 }
             )

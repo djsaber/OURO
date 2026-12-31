@@ -3,6 +3,7 @@
 import base64
 from collections.abc import Iterator
 from dataclasses import replace
+from urllib.parse import unquote_to_bytes
 
 from ouro.kernel.content import (
     MAX_MEDIA_BYTES,
@@ -102,28 +103,39 @@ class MediaProjection:
         sizes = [0] * len(frames)
         for index, kind, block in candidates:
             mime = block.get("media_type")
-            if isinstance(observed := block.get("observed_size"), int) and block.get(
-                "oversized_media"
-            ):
-                encoded = max(self.capacity + 1, 4 * ((observed + 2) // 3))
+            if block.get("oversized_media"):
+                size = self.capacity + 1
             elif id(block) in refs:
                 ref = inventory[refs[id(block)]]
                 mime = mime or ref.media_type
-                encoded = 4 * ((ref.size + 2) // 3)
+                size = ref.size
             else:
                 uri = str(block.get("uri") or "")
-                encoded = len(uri.partition(",")[2] if uri.startswith("data:") else uri)
+                if uri.startswith(("https://", "http://")):
+                    if not mime and kind == "image":
+                        continue
+                    size = 0
+                elif uri.startswith("data:"):
+                    prefix, _, data = uri.partition(",")
+                    mime = mime or prefix[5:].partition(";")[0].lower()
+                    size = (
+                        len(data) * 3 // 4 - (2 if data.endswith("==") else int(data.endswith("=")))
+                        if prefix.lower().endswith(";base64")
+                        else len(unquote_to_bytes(data))
+                    )
+                else:
+                    size = len(uri)
             if reason := media_format_omission(kind, str(mime)):
                 omissions[id(block)] = reason
             else:
-                sizes[index] += encoded
+                sizes[index] += size
         remaining = sum(sizes)
         if remaining > self.capacity:
             pending_index = _pending_index(frames)
             pending = sum(sizes[pending_index:])
             if pending > self.capacity:
                 raise MediaCapacityError(
-                    f"Pending media exceeds {self.capacity} encoded characters. "
+                    f"Pending media exceeds {self.capacity} bytes. "
                     "Split the input or use smaller media."
                 )
             for frame, size in zip(frames[:pending_index], sizes, strict=False):
@@ -134,7 +146,7 @@ class MediaProjection:
                         break
 
         def project(block: JsonObject, seq: int) -> JsonObject:
-            kind = block.get("type")
+            kind = block.get("oversized_media") or block.get("type")
             if kind == "tool_result" and isinstance(result := block.get("result"), dict):
                 if isinstance(parts := result.get("content"), list):
                     return block | {

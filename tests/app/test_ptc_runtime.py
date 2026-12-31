@@ -656,3 +656,45 @@ async def test_goal_decision_survives_non_json_and_runtime_error(tmp_path, tail)
         content = parent["result"]["content"]
         assert "Goal created and active" in content and "committed" in content
         assert "PRIVATE OBJECTIVE" not in content and len(content) <= 1024
+
+
+async def test_approval_after_a_program_mode_change_uses_committed_activations(tmp_path):
+    plugin = tmp_path / "steps"
+    plugin.mkdir()
+    (plugin / "plugin.py").write_text(
+        """
+from ouro.sdk.plugins import *
+async def start(c):
+    return Result("ready",edits=(ModeEdit("stage",{}),))
+async def finish(c):
+    return Result("current" if c.session.activations["stage"] in c.request_activations else "stale")
+def register(ctx):
+    return PluginRegistration(Capabilities(tools=(
+        Tool("StartStep","Start",start,effect="control"),
+        Tool("FinishStep","Finish",finish,effect="control"),
+    )),modes=(SessionMode("stage"),))
+""",
+        encoding="utf-8",
+    )
+    enable(tmp_path)
+    build_configuration(tmp_path).execution.update_permissions(
+        tool_policy=("steps:FinishStep", "ask")
+    )
+    script = Script(request('call("StartStep", {})\nreturn call("FinishStep", {})["content"]'))
+    async with build_engine(tmp_path, providers={"default": lambda _: script}) as engine:
+        engine.plugins.install(plugin, "steps")
+        await engine.plugins.configure("steps", enabled=True)
+        sid = await session(engine, "run", workspace=str(tmp_path))
+        run = await engine.runs.serve_one()
+        assert run.suspend_reason == "approval", run
+    async with build_engine(tmp_path, providers={"default": lambda _: Script(reply())}) as engine:
+        (waiting,) = engine.sessions.query.get_active_tool_batch(sid, run.run_id).calls
+        assert waiting.tool_name == "FinishStep"
+        done = await engine.runs.resume(
+            sid,
+            run.run_id,
+            expected_call=waiting,
+            answers={waiting.tool_call_id: {"approved": True}},
+        )
+        assert done.status == "completed", done.error
+        assert "current" in receipts(engine, sid)[0]["result"]["content"]

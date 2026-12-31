@@ -266,10 +266,6 @@ def _append_message(
     for block in message["content"]:
         if block["type"] == "text":
             parts.append(block["text"])
-        elif block["type"] == "skill_activation":
-            from ouro.serialization.messages import SkillActivationContent
-
-            parts.append(SkillActivationContent(**block).render())
         else:
             parts.append("[image]")
     output.append(" ".join("".join(parts).splitlines()).strip())

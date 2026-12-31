@@ -13,10 +13,13 @@ from tempfile import SpooledTemporaryFile, TemporaryDirectory
 from typing import Any, BinaryIO, Literal, cast
 from zipfile import ZIP_DEFLATED, BadZipFile, ZipFile
 
+from pydantic import TypeAdapter
+
 from ouro.kernel.content import media_data_uri
 from ouro.kernel.errors import ConflictError, InvalidBundleError
 from ouro.kernel.message import MessageMeta
 from ouro.kernel.ports.storage import SessionBundle
+from ouro.kernel.run import RunCheckpoint
 from ouro.kernel.session import SessionMeta
 from ouro.kernel.tool import ToolAuthority, validate_call_facts
 from ouro.kernel.values import new_id, now
@@ -44,6 +47,9 @@ _TABLES = (
 )
 _MAX_BYTES = 512 * 1024 * 1024
 _MAX_FILES = 10_000
+
+
+_CHECKPOINT = TypeAdapter(RunCheckpoint)
 
 
 def _entry(ref: dict[str, Any]) -> str:
@@ -209,6 +215,8 @@ def _manifest(
         ):
             raise InvalidBundleError("invalid compaction lineage")
         previous_compactions.add((c["session_id"], c["compaction_id"]))
+    for run in tables["runs"]:
+        _CHECKPOINT.validate_json(run["checkpoint_json"], strict=True, extra="forbid")
     _validate_tools(tables)
     if tables["usage_bindings"]:
         requests = {(r["session_id"], r["request_id"]) for r in tables["request_snapshots"]}
@@ -234,6 +242,9 @@ def _validate_tools(tables: dict[str, list[dict[str, Any]]]) -> None:
         owners.setdefault(key(row), set()).add(row["resource_id"])
     observed = set()
     for row in tables["tool_outcomes"]:
+        notice = row["notice"]
+        if notice is not None and (not isinstance(notice, str) or len(notice) > 512):
+            raise InvalidBundleError("invalid tool outcome notice")
         attempt = key(row)
         observed.add(attempt)
         result = json.loads(row["result_json"])
