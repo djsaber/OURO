@@ -96,7 +96,7 @@ async def test_header_editor_preserves_secrets_and_explicitly_replaces_or_clears
         await pilot.pause()
         assert screen.values["provider-headers"] == ""
         assert screen.draft()["headers"] is None
-        await app.client.config.update_provider(provider_id, dict(screen.draft(), timeout=17))
+        await app.client.config.update_provider(provider_id, **dict(screen.draft(), timeout=17))
         from ouro.config import ProviderConfigManager
 
         configs = ProviderConfigManager(tmp_path)
@@ -107,12 +107,12 @@ async def test_header_editor_preserves_secrets_and_explicitly_replaces_or_clears
         text = '{"X-Model":{"source":"context","key":"model.id"}}'
         await pilot.press(*text, "enter")
         await pilot.pause()
-        await app.client.config.update_provider(provider_id, screen.draft())
+        await app.client.config.update_provider(provider_id, **screen.draft())
         configured = configs.get_provider(provider_id)
         assert configured is not None
         assert set(configured.headers) == {"x-model"}
         await screen._save_field("provider-headers", "{}")
-        await app.client.config.update_provider(provider_id, screen.draft())
+        await app.client.config.update_provider(provider_id, **screen.draft())
         configured = configs.get_provider(provider_id)
         assert configured is not None and configured.headers == {}
         choices = await screen._save_field(
@@ -289,7 +289,7 @@ async def test_create_custom_provider_through_protocol_entry_and_preserve_on_edi
         assert protocol_choice.disabled
         assert protocol_choice.trailing == label
         draft = dict(editor.draft(), timeout=15)
-        updated = await app.client.config.update_provider(provider_id, draft)
+        updated = (await app.client.config.update_provider(provider_id, **draft)).changed
         assert updated.protocol == protocol
         assert updated.api_path == api_path
         assert updated.timeout == 15
@@ -297,7 +297,7 @@ async def test_create_custom_provider_through_protocol_entry_and_preserve_on_edi
         with pytest.raises(ConfigError, match="protocol cannot be changed"):
             await app.client.config.update_provider(
                 provider_id,
-                dict(
+                **dict(
                     draft,
                     protocol=(
                         "anthropic-messages"

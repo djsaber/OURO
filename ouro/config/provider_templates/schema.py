@@ -19,6 +19,7 @@ from ouro.config.provider_models import (
     ProviderType,
     resolve_provider_connection,
     validate_endpoint,
+    validate_provider_headers,
 )
 from ouro.kernel.errors import ConfigError
 from ouro.kernel.request_context import ProviderRetryPolicy
@@ -68,8 +69,7 @@ class ProviderTemplate(OuroModel):
         resolve_provider_connection(self.provider_type, self.protocol, self.auth_driver)
         if self.auth_driver != "static" and self.credential_env is not None:
             raise ValueError("managed templates cannot declare credential_env")
-        if self.protocol == "faux" and self.headers:
-            raise ValueError("faux protocol does not accept HTTP headers")
+        validate_provider_headers(self.protocol, self.headers)
         endpoint_ids = [endpoint.endpoint_id for endpoint in self.endpoints]
         if not endpoint_ids:
             raise ValueError("provider template must contain at least one endpoint")

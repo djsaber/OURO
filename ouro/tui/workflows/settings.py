@@ -105,20 +105,20 @@ class ConfigurationWorkflows:
                 execution = ToolExecutionScreen(
                     (await config.runtime()).tool_execution,
                     tools=await config.tool_configurations(),
-                    on_update=config.update_tool_execution,
+                    on_update=lambda draft: config.update_tool_execution(**draft),
                 )
                 await screen.open_child(execution)
 
         with self._ui.reporting("Tool settings"):
             screen = ToolConfigurationScreen(
                 (await config.runtime()).tool_execution,
-                on_update=config.update_tool_execution,
+                on_update=lambda draft: config.update_tool_execution(**draft),
                 on_open=open_section,
             )
             draft = await menu.open_child(screen)
             if draft is None:
                 return
-            await config.update_tool_execution(draft)
+            await config.update_tool_execution(**draft)
             self._ui.notify("Tool limits saved.")
 
     async def _configure_tool_approval(self, parent: ChoiceScreen[ToolExecutionUpdate]) -> None:
@@ -150,10 +150,12 @@ class ConfigurationWorkflows:
         screen = ToolApprovalScreen(
             catalog,
             on_reload=load_catalog,
-            on_set_reviewer=lambda reviewer_id, timeout: config.set_approval_reviewer(
+            on_set_reviewer=lambda reviewer_id, timeout: config.update_permissions(
                 reviewer_id=reviewer_id, timeout_seconds=timeout
             ),
-            on_set_plugin=config.set_plugin_permission,
+            on_set_plugin=lambda plugin_id, policy: config.update_permissions(
+                plugin_policy=(plugin_id, policy)
+            ),
             on_set_mcp_server=set_mcp_server_policy,
             on_set_tool=set_tool_policy,
             theme=self._ui.theme(),

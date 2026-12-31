@@ -9,12 +9,11 @@ from ouro.config import (
     ProviderConfigManager,
     ProviderEndpointConfig,
     ProviderRuntimeOptions,
-    endpoint_config_to_public_dict,
     mapped_reasoning,
     openai_chat_completions_effort_reasoning,
 )
 from ouro.config.endpoints import endpoint_config_from_mapping
-from ouro.config.presentation import provider_view
+from ouro.config.presentation import endpoint_view, provider_view
 from ouro.kernel.errors import ConfigError, CredentialError, InvalidConfigDataError
 from ouro.kernel.reasoning import ReasoningRequest, resolve_reasoning
 from ouro.kernel.request_context import ProviderRetryPolicy
@@ -38,7 +37,7 @@ def test_missing_credential_raises_redacted_error() -> None:
 
 
 def test_endpoint_public_output_redacts_sensitive_extension_values() -> None:
-    public = endpoint_config_to_public_dict(
+    public = endpoint_view(
         ProviderEndpointConfig(
             endpoint_id="chat",
             model_id="chat-model",
@@ -55,8 +54,9 @@ def test_endpoint_public_output_redacts_sensitive_extension_values() -> None:
                     "disabled": {"thinking": {"type": "disabled"}},
                 },
             ),
-        )
-    )
+        ),
+        default_endpoint=None,
+    ).model_dump(mode="json", exclude_none=True)
 
     assert public["request_options"] == {
         "api_key": "***",

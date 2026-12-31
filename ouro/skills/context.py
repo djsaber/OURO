@@ -3,9 +3,9 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from ouro.config.runtime import RuntimeSettingsResolver
 from ouro.config.skills import (
     SKILL_DOMAINS,
-    SkillConfigManager,
     SkillDiscoveryConfig,
     SkillGranularity,
 )
@@ -118,7 +118,7 @@ class SkillDirectory:
         path: str | Path | None = None,
     ) -> tuple[list[SkillRoot], SkillCatalog]:
         policy = (
-            SkillConfigManager(self.home).discovery()
+            RuntimeSettingsResolver(self.home).snapshot().skills
             if self.home is not None or self.include_defaults
             else SkillDiscoveryConfig()
         )
@@ -211,7 +211,7 @@ def default_skill_roots(
     profile_home = (
         (Path(user_home) if user_home is not None else Path.home()).expanduser().resolve()
     )
-    config = config or SkillConfigManager(ouro_home).discovery()
+    config = config or RuntimeSettingsResolver(ouro_home).snapshot().skills
 
     user_roots = [
         _native_root(profile_home / ".agents" / "skills", "user", "agents"),

@@ -430,7 +430,7 @@ async def test_full_tui_uses_runtime_auth_and_preserves_managed_provider_edit(
         assert "provider-api-key-env" not in choices(editor)
         draft = editor.draft()
         assert draft["api_key"] is None and draft["api_key_env"] is None
-        saved = await host.config.update_provider(provider_id, dict(draft, timeout=80))
+        saved = (await host.config.update_provider(provider_id, **dict(draft, timeout=80))).changed
         assert saved.credential == before.credential and saved.auth_driver == before.auth_driver
         assert saved.timeout == 80
         managed_profile = replace(

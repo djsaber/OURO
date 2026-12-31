@@ -130,8 +130,8 @@ async def test_configured_route_changes_do_not_block_session_loading(
         base_url="https://fixture.invalid/v1",
     )
     assert original.changed_provider_id is not None
-    configuration.models.add_endpoint(
-        original.changed_provider_id, display_name="Local", model="local-model"
+    configuration.models.create_endpoint(
+        original.changed_provider_id, display_name="Local", model_id="local-model"
     )
     configuration.models.use_provider(original.changed_provider_id)
     client = await window_client(tmp_path)
@@ -152,10 +152,10 @@ async def test_configured_route_changes_do_not_block_session_loading(
         )
         provider_id = created.changed_provider_id
         assert provider_id is not None
-        endpoints = configuration.models.add_endpoint(
-            provider_id, display_name="Chat", model="test-model"
+        endpoints = configuration.models.create_endpoint(
+            provider_id, display_name="Chat", model_id="test-model"
         )
-        endpoint_id = endpoints.changed_endpoint_id
+        endpoint_id = endpoints.endpoint_id
         assert endpoint_id is not None
         route = f"{provider_id}/{endpoint_id}"
         await host.select_model(route)

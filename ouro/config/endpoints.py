@@ -144,14 +144,6 @@ def endpoint_config_to_raw(endpoint: ProviderEndpointConfig) -> dict[str, Any]:
     return raw
 
 
-def endpoint_config_to_public_dict(endpoint: ProviderEndpointConfig) -> dict[str, Any]:
-    public = endpoint.model_dump(mode="json", exclude_none=True)
-    for field in ("reasoning", "request_options", "metadata"):
-        if field in public:
-            public[field] = _redact_public_value(public[field])
-    return public
-
-
 def redact_sensitive_mapping(value: Mapping[str, Any]) -> dict[str, Any]:
     """Return a recursively redacted copy suitable for public configuration views."""
 

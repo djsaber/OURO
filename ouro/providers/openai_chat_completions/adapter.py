@@ -78,8 +78,6 @@ class OpenAIChatCompletionsProvider(ChatMessageProvider):
             reasoning_text_field=self.reasoning_text_field,
         )
         payload: dict[str, Any] = dict(self.request_options)
-        if "response_format" in payload and not model.supports_structured_output:
-            raise ValueError("response_format requires an endpoint with structured output support")
         payload["model"] = model.model_id
         payload["messages"] = converted_messages
         if model.temperature is not None:

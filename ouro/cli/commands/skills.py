@@ -186,13 +186,13 @@ def run_skill_command(args: argparse.Namespace) -> int:
             print(f"\n{loaded.content}")
         return 0
     enabled = args.skills_command == "enable"
-    toggle = query(lambda m: m.set_enabled(identity, enabled=enabled))
-    skill = toggle.skill
+    skill = query(lambda m: m.set_enabled(identity, enabled=enabled))
+    action = "enabled" if enabled else "disabled"
     if args.json:
         print_json(
             {
                 "status": "ok",
-                "action": toggle.change.action,
+                "action": action,
                 "skills": [
                     {
                         **skill.model_dump(mode="json"),
@@ -204,9 +204,7 @@ def run_skill_command(args: argparse.Namespace) -> int:
             }
         )
     else:
-        print(
-            f"Skill {toggle.change.action}: {identity.scope}/{identity.folder} -> {skill.location}"
-        )
+        print(f"Skill {action}: {identity.scope}/{identity.folder} -> {skill.location}")
     return 0
 
 

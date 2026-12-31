@@ -297,16 +297,24 @@ class MCPConfigStore:
 
 
 def mcp_config_to_public_dict(config: MCPServerConfig) -> dict[str, Any]:
-    public = config.model_dump(mode="json", exclude={"server_id"})
-    public["credential_refs"] = {
-        target: _public_credential_reference(reference)
-        for target, reference in config.credential_refs.items()
-    }
-    public["args"] = ["***" for _ in config.args]
-    public["env"] = {name: "***" for name in config.env}
-    public["headers"] = {name: "***" for name in config.headers}
-    public["url"] = public_url(config.url) if config.url is not None else None
-    return public
+    return mcp_server_view(config).model_dump(mode="json") | {"metadata": config.metadata}
+
+
+def mcp_server_view(config: MCPServerConfig) -> MCPServerConfigView:
+    return MCPServerConfigView.model_construct(
+        **(
+            vars(config)
+            | dict(
+                credential_refs={
+                    k: _public_credential_reference(v) for k, v in config.credential_refs.items()
+                },
+                args=["***" for _ in config.args],
+                env=dict.fromkeys(config.env, "***"),
+                headers=dict.fromkeys(config.headers, "***"),
+                url=public_url(config.url) if config.url is not None else None,
+            )
+        )
+    )
 
 
 def _public_credential_reference(reference: str) -> str:
@@ -321,10 +329,3 @@ def _validation_summary(exc: ValidationError) -> str:
         location = ".".join(str(item) for item in error["loc"]) or "config"
         details.append(f"{location}: {error['msg']}")
     return "; ".join(details)
-
-
-def mcp_server_view(config: MCPServerConfig) -> MCPServerConfigView:
-    public = mcp_config_to_public_dict(config)
-    public["server_id"] = config.server_id
-    public.pop("metadata", None)
-    return MCPServerConfigView.model_validate(public)

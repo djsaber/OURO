@@ -7,7 +7,7 @@ from urllib.parse import quote, urlencode
 
 from ouro.cli.arguments import add_command_options, canonical_choice
 from ouro.cli.io import print_json
-from ouro.kernel.delegation import ToolSelection
+from ouro.kernel.delegation import AgentProfileContent, ToolSelection
 from ouro.kernel.errors import ConfigError
 from ouro.kernel.permissions import SESSION_APPROVAL_MODES
 from ouro.local import resolve_home
@@ -194,48 +194,54 @@ async def _definition_command(args: argparse.Namespace) -> tuple[dict[str, Any],
     if command == "create":
         catalog = definitions.save(
             agent_id=None,
-            name=args.name,
-            description=args.description,
-            system_prompt=args.system_prompt,
-            tool_selection=_tool_selection(args),
-            model=args.model,
-            approval_mode=(None if args.approval_mode in (None, "inherit") else args.approval_mode),
-            unattended=(
-                True
-                if args.unattended_setting == "on"
-                else False
-                if args.unattended_setting == "off"
-                else None
+            draft=AgentProfileContent(
+                name=args.name,
+                description=args.description,
+                system_prompt=args.system_prompt,
+                tool_selection=_tool_selection(args),
+                model=args.model,
+                approval_mode=(
+                    None if args.approval_mode in (None, "inherit") else args.approval_mode
+                ),
+                unattended=(
+                    True
+                    if args.unattended_setting == "on"
+                    else False
+                    if args.unattended_setting == "off"
+                    else None
+                ),
             ),
         )
     elif command == "update":
         current = definitions.get(args.agent_id)
         catalog = definitions.save(
             agent_id=args.agent_id,
-            name=args.name,
-            description=args.description,
-            system_prompt=args.system_prompt,
-            tool_selection=_tool_selection(args),
-            model=(
-                None
-                if args.session_model
-                else args.model
-                if args.model is not None
-                else current.model
-            ),
-            approval_mode=(
-                current.approval_mode
-                if args.approval_mode is None
-                else None
-                if args.approval_mode == "inherit"
-                else args.approval_mode
-            ),
-            unattended=(
-                current.unattended
-                if args.unattended_setting is None
-                else None
-                if args.unattended_setting == "inherit"
-                else args.unattended_setting == "on"
+            draft=AgentProfileContent(
+                name=args.name,
+                description=args.description,
+                system_prompt=args.system_prompt,
+                tool_selection=_tool_selection(args),
+                model=(
+                    None
+                    if args.session_model
+                    else args.model
+                    if args.model is not None
+                    else current.model
+                ),
+                approval_mode=(
+                    current.approval_mode
+                    if args.approval_mode is None
+                    else None
+                    if args.approval_mode == "inherit"
+                    else args.approval_mode
+                ),
+                unattended=(
+                    current.unattended
+                    if args.unattended_setting is None
+                    else None
+                    if args.unattended_setting == "inherit"
+                    else args.unattended_setting == "on"
+                ),
             ),
         )
     elif command == "delete":

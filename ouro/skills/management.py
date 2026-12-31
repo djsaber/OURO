@@ -6,8 +6,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from ouro.config.presentation import configuration_change
-from ouro.config.skills import SkillConfigManager, SkillDiscoveryConfig
+from ouro.config.runtime import RuntimeSettingsResolver
+from ouro.config.skills import SkillDiscoveryConfig
 from ouro.config.views import (
     LoadedSkillView,
     SkillCatalogView,
@@ -15,8 +15,8 @@ from ouro.config.views import (
     SkillPolicyView,
     SkillRootView,
     SkillsPromptView,
-    SkillToggleView,
     SkillValidationView,
+    SkillView,
 )
 from ouro.kernel.errors import SkillManagementError
 from ouro.kernel.ports.extensions import SkillPackage
@@ -31,7 +31,6 @@ from ouro.skills.views import (
     skill_loading_view,
     skill_policy_view,
     skill_root_views,
-    skill_toggle_view,
     skill_view,
 )
 
@@ -42,11 +41,11 @@ class SkillManagement:
     workspace: Path | str | None
 
     @property
-    def config(self) -> SkillConfigManager:
-        return SkillConfigManager(self.directory.home)
+    def config(self) -> RuntimeSettingsResolver:
+        return RuntimeSettingsResolver(self.directory.home)
 
     def roots(self, scope: str | None = None) -> list[SkillRootView]:
-        roots = self.directory.sources(self.workspace, self.config.discovery())
+        roots = self.directory.sources(self.workspace, self.config.snapshot().skills)
         return skill_root_views(root for root in roots if scope is None or root.scope == scope)
 
     def catalog(
@@ -80,10 +79,10 @@ class SkillManagement:
             resources=loaded.resources,
         )
 
-    def set_enabled(self, identity: SkillPackageId, *, enabled: bool) -> SkillToggleView:
+    def set_enabled(self, identity: SkillPackageId, *, enabled: bool) -> SkillView:
         entry = self._entry(identity)
         self.config.set_package_enabled(identity, enabled=enabled)
-        return skill_toggle_view(entry.model_copy(update={"enabled": enabled}))
+        return skill_view(entry.model_copy(update={"enabled": enabled}))
 
     def prompt(self, scope: str | None = None) -> SkillsPromptView:
         _, catalog = self.directory.inspect(self.workspace, scope=scope, include_disabled=False)
@@ -110,7 +109,7 @@ class SkillManagement:
             return self.config.update_loading(
                 domains=domains or {}, granularities=granularities or {}
             )
-        return self.config.discovery()
+        return self.config.snapshot().skills
 
     def loading(
         self,
@@ -128,14 +127,9 @@ class SkillManagement:
         diagnostics: bool = True,
     ) -> SkillPolicyView:
         policy = self._discovery(domains, granularities)
-        change = (
-            configuration_change("skills", "discovery_updated", "next_request")
-            if domains or granularities
-            else None
-        )
         roots = self.directory.sources(self.workspace, policy)
         issues = catalog_from_sources(roots, policy, True).diagnostics if diagnostics else []
-        return skill_policy_view(policy, self.config.config_path, roots, issues, change=change)
+        return skill_policy_view(policy, self.config.file.path, roots, issues)
 
 
 @dataclass(frozen=True, slots=True)

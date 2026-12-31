@@ -40,11 +40,11 @@ class SkillWorkflows:
             group, _, value = key.partition(":")
             with self._ui.reporting("Could not save skill loading settings"):
                 if group == "domain":
-                    policy = await self._ui.client.config.update_skill_discovery(
+                    policy = await self._ui.client.config.skill_policy(
                         domains={value: not policy.domains[value]}
                     )
                 elif group == "granularity":
-                    policy = await self._ui.client.config.update_skill_discovery(
+                    policy = await self._ui.client.config.skill_policy(
                         granularities={value: not policy.granularities[value]}
                     )
                 if selection == self._ui.client.selection.revision:

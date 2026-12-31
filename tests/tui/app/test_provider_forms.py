@@ -25,9 +25,9 @@ def test_endpoint_history_field_is_independent_of_generation_editor(tmp_path):
         protocol="openai-chat-completions",
         base_url="https://example.test",
     ).changed_provider_id
-    endpoint_id = configuration.models.add_endpoint(
-        provider_id, model="model", reasoning_text_field="reasoning"
-    ).changed_endpoint_id
+    endpoint_id = configuration.models.create_endpoint(
+        provider_id, model_id="model", reasoning_text_field="reasoning"
+    ).endpoint_id
     screen = EndpointConfigurationScreen(
         configuration.models.provider(provider_id),
         configuration.models.endpoint(provider_id, endpoint_id),
@@ -394,13 +394,13 @@ def test_provider_editors_preserve_redacted_request_options_when_unchanged(
     )
     provider_id = created.changed_provider_id
     assert provider_id is not None
-    endpoints = configuration.models.add_endpoint(
+    endpoints = configuration.models.create_endpoint(
         provider_id,
         display_name="Chat",
-        model="gateway-model",
+        model_id="gateway-model",
         request_options={"nested": {"password": "endpoint-secret"}, "seed": 7},
     )
-    endpoint_id = endpoints.changed_endpoint_id
+    endpoint_id = endpoints.endpoint_id
     assert endpoint_id is not None
     provider = configuration.models.provider(provider_id)
     endpoint = configuration.models.endpoint(provider_id, endpoint_id)

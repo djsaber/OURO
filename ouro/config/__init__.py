@@ -12,7 +12,6 @@ from ouro.config.compaction import (
 from ouro.config.credentials import CredentialRef, CredentialResolver
 from ouro.config.endpoints import (
     ProviderEndpointConfig,
-    endpoint_config_to_public_dict,
 )
 from ouro.config.permissions import (
     PermissionConfig,
@@ -109,7 +108,6 @@ __all__ = [
     "QueuedInputConfig",
     "QueuedInputConsumptionMode",
     "ToolExecutionConfig",
-    "endpoint_config_to_public_dict",
     "get_provider_template",
     "provider_templates",
     "mapped_reasoning",

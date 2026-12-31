@@ -1,7 +1,7 @@
 """Edit agent profiles against the tools and spawn policy of the shared engine."""
 
 import re
-from dataclasses import replace
+from dataclasses import fields, replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -12,6 +12,7 @@ from ouro.config.agents import (
 )
 from ouro.kernel.delegation import (
     AgentProfile,
+    AgentProfileContent,
     ToolSelection,
 )
 from ouro.kernel.errors import ConfigError
@@ -114,25 +115,13 @@ class AgentProfiles:
         self,
         *,
         agent_id: str | None,
-        name: str,
-        description: str,
-        system_prompt: str,
-        tool_selection: ToolSelection,
-        model: str | None,
-        approval_mode: ApprovalMode | None = None,
-        unattended: bool | None = None,
+        draft: AgentProfileContent,
     ) -> AgentDefinitionCatalogView:
-        if missing := sorted(set(tool_selection.names) - self.names):
+        if missing := sorted(set(draft.tool_selection.names) - self.names):
             raise ConfigError("unknown selected tools: " + ", ".join(missing))
         profile = AgentProfile(
-            agent_id=agent_id or self.new_id(name),
-            name=name,
-            description=description,
-            system_prompt=system_prompt,
-            tool_selection=tool_selection,
-            model=model,
-            approval_mode=approval_mode,
-            unattended=unattended,
+            agent_id=agent_id or self.new_id(draft.name),
+            **{f.name: getattr(draft, f.name) for f in fields(AgentProfileContent)},
         )
         if agent_id is None:
             self.store.create(profile)

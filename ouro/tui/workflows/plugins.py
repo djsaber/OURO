@@ -142,8 +142,8 @@ class PluginWorkflows:
 
                 async def save_policy(value: str) -> bool:
                     with self._ui.reporting("Could not change plugin tool policy"):
-                        await self._ui.client.config.set_plugin_permission(
-                            plugin_id, TOOL_PERMISSION_CHOICES[value]
+                        await self._ui.client.config.update_permissions(
+                            plugin_policy=(plugin_id, TOOL_PERMISSION_CHOICES[value])
                         )
                         return True
                     return False

@@ -406,10 +406,10 @@ async def test_new_task_uses_symbolic_default_independently_of_session_model(
         )
         provider_id = created.changed_provider_id
         assert provider_id is not None
-        endpoints = configuration.models.add_endpoint(
-            provider_id, display_name="Chat", model=f"{provider_name}-model"
+        endpoints = configuration.models.create_endpoint(
+            provider_id, display_name="Chat", model_id=f"{provider_name}-model"
         )
-        endpoint_id = endpoints.changed_endpoint_id
+        endpoint_id = endpoints.endpoint_id
         assert endpoint_id is not None
         routes[provider_name] = f"{provider_id}/{endpoint_id}"
     zeta_provider, zeta_endpoint = routes["zeta"].split("/", 1)

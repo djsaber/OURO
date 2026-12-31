@@ -56,7 +56,7 @@ def test_incompatible_media_capability_is_rejected_before_config_write(
     provider_id = provider.changed_provider_id
     before = config.models.provider(provider_id)
     with pytest.raises(ConfigError, match="does not support"):
-        config.models.add_endpoint(provider_id, model="test", **{capability: True})
+        config.models.create_endpoint(provider_id, model_id="test", **{capability: True})
     assert config.models.provider(provider_id) == before
     with pytest.raises(ConfigError, match="does not support"):
         build_model_endpoint(
@@ -77,15 +77,15 @@ def test_media_capabilities_round_trip_through_configuration_and_runtime_overrid
         protocol="openai-chat-completions",
         base_url="https://example.test",
     ).changed_provider_id
-    created = config.models.add_endpoint(
-        provider_id, model="av", supports_audio_input=True, supports_video_input=True
+    created = config.models.create_endpoint(
+        provider_id, model_id="av", supports_audio_input=True, supports_video_input=True
     )
     saved = build_configuration(tmp_path).models.provider(provider_id).endpoints[0]
     assert (
         saved.supports_audio_input and saved.supports_video_input and not saved.supports_image_input
     )
     config.models.update_endpoint(
-        provider_id, created.changed_endpoint_id, display_name=None, supports_audio_input=False
+        provider_id, created.endpoint_id, display_name=None, supports_audio_input=False
     )
     updated = build_configuration(tmp_path).models.provider(provider_id).endpoints[0]
     assert not updated.supports_audio_input and updated.supports_video_input

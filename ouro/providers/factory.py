@@ -16,7 +16,7 @@ from ouro.config.provider_models import (
 from ouro.config.providers.runtime import validate_runtime_options
 from ouro.config.reasoning import EndpointReasoningConfig
 from ouro.kernel.errors import ConfigError
-from ouro.kernel.ports.provider import ModelEndpoint, ModelMetadata, Provider
+from ouro.kernel.ports.provider import ModelEndpoint, ModelMetadata
 from ouro.kernel.reasoning import ReasoningRequest
 from ouro.kernel.request_context import ProviderRequestPolicy
 from ouro.kernel.usage import BillingMode
@@ -48,35 +48,13 @@ def build_model_endpoint(
     credentials: CredentialResolver | None = None,
     authenticator: RequestAuthenticator | None = None,
     request_policy: ProviderRequestPolicy | None = None,
-    plugin_provider: Callable[[ProviderBuildContext], Provider] | None = None,
 ) -> ModelEndpoint:
     validate_runtime_options(options)
-    return build_resolved_endpoint(
-        options,
-        credentials=credentials,
-        authenticator=authenticator,
-        request_policy=request_policy,
-        plugin_provider=plugin_provider,
-    )
-
-
-def build_resolved_endpoint(
-    options: ProviderRuntimeOptions,
-    *,
-    credentials: CredentialResolver | None = None,
-    authenticator: RequestAuthenticator | None = None,
-    request_policy: ProviderRequestPolicy | None = None,
-    plugin_provider: Callable[[ProviderBuildContext], Provider] | None = None,
-) -> ModelEndpoint:
-    """Build the provider boundary from fully resolved runtime options."""
-
     protocol = options.protocol or "faux"
-    if is_plugin_protocol(protocol) and (authenticator is not None or request_policy is not None):
-        raise ConfigError("plugin providers require static authentication")
+    if is_plugin_protocol(protocol):
+        raise ConfigError(f"plugin provider runtime is unavailable: {protocol}")
     if options.auth_driver not in (None, "static") and authenticator is None:
         raise ConfigError("managed request authenticator must be supplied by composition")
-    if protocol == "faux" and options.headers:
-        raise ConfigError("faux protocol does not accept HTTP headers")
     provider_id = _normalized_identifier(
         options.provider_id,
         default=protocol,
@@ -84,11 +62,7 @@ def build_resolved_endpoint(
     )
     assert provider_id is not None
     base_url = options.base_url.strip().rstrip("/") if options.base_url is not None else None
-    if (
-        not is_plugin_protocol(protocol)
-        and provider_protocol_spec(protocol).requires_base_url
-        and not base_url
-    ):
+    if provider_protocol_spec(protocol).requires_base_url and not base_url:
         raise ConfigError(f"--base-url is required for {protocol} protocol")
     model_id = _normalized_identifier(
         options.model,
@@ -108,9 +82,8 @@ def build_resolved_endpoint(
         api_key = resolver.resolve(_credential_ref(options))
     context = ProviderBuildContext(
         options=options,
-        model=_model_metadata(
+        model=model_metadata(
             options,
-            protocol=protocol,
             provider_id=provider_id,
             model_id=model_id,
             billing_mode=request_policy.billing_mode if request_policy is not None else "unknown",
@@ -122,10 +95,6 @@ def build_resolved_endpoint(
         authenticator=authenticator,
         request_policy=request_policy,
     )
-    if is_plugin_protocol(protocol):
-        if plugin_provider is None:
-            raise ConfigError(f"plugin provider runtime is unavailable: {protocol}")
-        return ModelEndpoint(plugin_provider(context), context.model)
     builder = _ADAPTER_BUILDERS.get(protocol)
     if builder is None:
         raise ConfigError(f"provider protocol adapter is not registered: {protocol}")
@@ -204,10 +173,9 @@ _ADAPTER_BUILDERS: dict[ProviderProtocol, EndpointBuilder] = {
 }
 
 
-def _model_metadata(
+def model_metadata(
     options: ProviderRuntimeOptions,
     *,
-    protocol: ProviderProtocol,
     provider_id: str,
     model_id: str,
     billing_mode: BillingMode,

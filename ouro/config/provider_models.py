@@ -380,6 +380,11 @@ def default_api_path(protocol: ProviderProtocol) -> str | None:
     )
 
 
+def validate_provider_headers(protocol: str, headers: object) -> None:
+    if protocol == "faux" and headers:
+        raise ValueError("faux protocol does not accept HTTP headers")
+
+
 def validate_request_options(
     protocol: ProviderProtocol,
     request_options: dict[str, Any],
@@ -555,8 +560,7 @@ class ProviderConfig(OuroModel):
 
     @model_validator(mode="after")
     def _validate_provider(self) -> ProviderConfig:
-        if self.protocol == "faux" and self.headers:
-            raise ValueError("faux protocol does not accept HTTP headers")
+        validate_provider_headers(self.protocol, self.headers)
         resolve_provider_connection(self.provider_type, self.protocol, self.auth_driver)
         validate_credential_binding(self.auth_driver, self.credential_ref)
         validate_request_options(self.protocol, self.extra)

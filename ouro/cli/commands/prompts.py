@@ -7,7 +7,6 @@ from pathlib import Path
 
 from ouro.bootstrap import build_configuration
 from ouro.cli.io import print_json
-from ouro.config.presentation import configuration_change
 from ouro.config.prompts import PromptConfigSnapshot, PromptDraft
 from ouro.kernel.context import compose_system_prompt
 from ouro.kernel.errors import ConfigError
@@ -18,13 +17,13 @@ def run_prompt_command(args: argparse.Namespace) -> int:
     action = args.prompt_command or "list"
     if args.json:
         change = (
-            None
-            if action == "list"
-            else configuration_change(
-                "prompts",
-                {"remove": "removed", "move": "reordered"}.get(action, "saved"),
-                "next_request",
-            )
+            {
+                "effective_from": "next_request",
+                "action": {"remove": "removed", "move": "reordered"}.get(action, "saved"),
+                "section": "prompts",
+            }
+            if action != "list"
+            else None
         )
         print_json(
             {
@@ -34,7 +33,7 @@ def run_prompt_command(args: argparse.Namespace) -> int:
                 "effective_system_prompt": compose_system_prompt(
                     view.config.resolve_system_prompt(), view.config.additional_system_prompt
                 ),
-                "change": change.model_dump(mode="json") if change else None,
+                "change": change,
             }
         )
     else:

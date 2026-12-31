@@ -15,7 +15,6 @@ from ouro.config import (
 )
 from ouro.config.endpoints import EndpointChanges, EndpointOptions
 from ouro.config.presentation import (
-    configuration_change,
     endpoint_catalog_view,
     endpoint_view,
     provider_template_view,
@@ -28,7 +27,6 @@ from ouro.config.provider_models import (
     ProviderWriteOptions,
 )
 from ouro.config.views import (
-    ConfigurationChange,
     ProviderCatalogView,
     ProviderDefinitionOptions,
     ProviderEditOptions,
@@ -50,7 +48,6 @@ class ProviderSettings:
     def provider_catalog(
         self,
         *,
-        change: ConfigurationChange | None = None,
         changed_provider_id: str | None = None,
     ) -> ProviderCatalogView:
         snapshot = self.providers.snapshot(include_builtin=False)
@@ -70,7 +67,6 @@ class ProviderSettings:
                 )
                 for provider in snapshot.providers
             ],
-            change=change,
         )
 
     def provider(self, provider_id: str | None = None) -> ProviderView:
@@ -135,54 +131,55 @@ class ProviderSettings:
         make_default: bool = False,
         **options: Unpack[ProviderEditOptions],
     ) -> ProviderCatalogView:
-        settings = _provider_write_options(None, **options)
-        if provider_type in INTEGRATED_PROVIDER_TYPES:
-            entry = self.provider_templates.get_entry(provider_type)
-            self._validate_template_protocol(entry, protocol)
-            template_options = ProviderTemplateOptions(
-                template_origin=entry.origin,
-                auth_driver=auth_driver,
-                model_id=model,
-                enabled=enabled,
-                make_default=make_default,
-                **settings,
-            )
-            if provider_id is None:
-                saved = self.providers.create_from_template(
-                    entry.template, display_name=display_name, **template_options
+        with self.providers.mutation():
+            settings = _provider_write_options(None, **options)
+            if provider_type in INTEGRATED_PROVIDER_TYPES:
+                entry = self.provider_templates.get_entry(provider_type)
+                self._validate_template_protocol(entry, protocol)
+                template_options = ProviderTemplateOptions(
+                    template_origin=entry.origin,
+                    auth_driver=auth_driver,
+                    model_id=model,
+                    enabled=enabled,
+                    make_default=make_default,
+                    **settings,
                 )
+                if provider_id is None:
+                    saved = self.providers.create_from_template(
+                        entry.template, display_name=display_name, **template_options
+                    )
+                else:
+                    saved = self.providers.replace_from_template(
+                        entry.template,
+                        provider_id=provider_id,
+                        display_name=display_name,
+                        **template_options,
+                    )
             else:
-                saved = self.providers.replace_from_template(
-                    entry.template,
-                    provider_id=provider_id,
+                self._reject_template_options(provider_type, model=model, make_default=make_default)
+                creation = ProviderCreationOptions(
                     display_name=display_name,
-                    **template_options,
+                    provider_type=provider_type,
+                    protocol=protocol,
+                    auth_driver=auth_driver,
+                    enabled=enabled,
+                    **settings,
                 )
-        else:
-            self._reject_template_options(provider_type, model=model, make_default=make_default)
-            creation = ProviderCreationOptions(
-                display_name=display_name,
-                provider_type=provider_type,
-                protocol=protocol,
-                auth_driver=auth_driver,
-                enabled=enabled,
-                **settings,
+                if provider_id is None:
+                    saved = self.providers.create_provider(**creation)
+                else:
+                    saved = self.providers.replace_provider(provider_id, **creation)
+            return self.provider_catalog(
+                changed_provider_id=saved.provider_id,
             )
-            if provider_id is None:
-                saved = self.providers.create_provider(**creation)
-            else:
-                saved = self.providers.replace_provider(provider_id, **creation)
-        return self.provider_catalog(
-            change=configuration_change(
-                "providers", "created" if provider_id is None else "replaced", "next_request"
-            ),
-            changed_provider_id=saved.provider_id,
-        )
 
     def update_provider(
         self,
         provider_id: str,
         *,
+        provider_type: str | None = None,
+        protocol: str | None = None,
+        auth_driver: str | None = None,
         display_name: str | None = None,
         model: str | None = None,
         enabled: bool | None = None,
@@ -191,6 +188,13 @@ class ProviderSettings:
     ) -> ProviderCatalogView:
         with self.providers.mutation():
             current = self._require_provider(provider_id)
+            for label, expected, actual in (
+                ("type", provider_type, current.provider_type),
+                ("protocol", protocol, current.protocol),
+                ("authentication driver", auth_driver, current.auth_driver),
+            ):
+                if expected is not None and expected != actual:
+                    raise ConfigError(f"Provider {label} cannot be changed by editing settings.")
             settings = _provider_write_options(current.retry_policy, **options)
             if current.provider_type not in INTEGRATED_PROVIDER_TYPES:
                 self._reject_template_options(
@@ -204,17 +208,16 @@ class ProviderSettings:
                 make_default=make_default,
                 **settings,
             )
-        return self.provider_catalog(
-            change=configuration_change("providers", "updated", "next_request"),
-            changed_provider_id=provider_id,
-        )
+            return self.provider_catalog(
+                changed_provider_id=provider_id,
+            )
 
     def reset_provider(self, provider_id: str) -> ProviderCatalogView:
-        self.providers.reset_provider(provider_id)
-        return self.provider_catalog(
-            change=configuration_change("providers", "reset", "next_request"),
-            changed_provider_id=provider_id,
-        )
+        with self.providers.mutation():
+            self.providers.reset_provider(provider_id)
+            return self.provider_catalog(
+                changed_provider_id=provider_id,
+            )
 
     @staticmethod
     def _validate_template_protocol(
@@ -247,17 +250,15 @@ class ProviderSettings:
             )
 
     def use_provider(self, provider_id: str) -> ProviderCatalogView:
-        self._require_provider(provider_id)
-        self.providers.set_default_provider(provider_id)
-        return self.provider_catalog(
-            change=configuration_change("providers", "default_changed", "next_request")
-        )
+        with self.providers.mutation():
+            self._require_provider(provider_id)
+            self.providers.set_default_provider(provider_id)
+            return self.provider_catalog()
 
     def remove_provider(self, provider_id: str) -> ProviderCatalogView:
-        self.providers.remove_provider(provider_id)
-        return self.provider_catalog(
-            change=configuration_change("providers", "removed", "next_request")
-        )
+        with self.providers.mutation():
+            self.providers.remove_provider(provider_id)
+            return self.provider_catalog()
 
     def endpoint_catalog(self, provider_id: str) -> ProviderEndpointCatalogView:
         provider = self._require_provider(provider_id)
@@ -270,23 +271,6 @@ class ProviderSettings:
             target = endpoint_id or provider.default_endpoint or "<default>"
             raise ConfigError(f"endpoint not found: {provider_id}/{target}")
         return endpoint_view(endpoint, default_endpoint=provider.default_endpoint)
-
-    def add_endpoint(
-        self,
-        provider_id: str,
-        *,
-        model: str,
-        make_default: bool = False,
-        **options: Unpack[EndpointOptions],
-    ) -> ProviderEndpointCatalogView:
-        provider, created = self.providers.create_endpoint_with_provider(
-            provider_id, model_id=model, make_default=make_default, **options
-        )
-        return endpoint_catalog_view(
-            provider,
-            change=configuration_change("providers", "endpoint_created", "next_request"),
-            changed_endpoint_id=created.endpoint_id,
-        )
 
     def create_endpoint(
         self,
@@ -309,32 +293,32 @@ class ProviderSettings:
         make_default: bool = False,
         **changes: Unpack[EndpointChanges],
     ) -> ProviderEndpointCatalogView:
-        updated = self.providers.update_endpoint(
-            provider_id, endpoint_id, make_default=make_default, **changes
-        )
-        return endpoint_catalog_view(
-            self._require_provider(provider_id),
-            change=configuration_change("providers", "endpoint_updated", "next_request"),
-            changed_endpoint_id=updated.endpoint_id,
-        )
+        with self.providers.mutation():
+            updated = self.providers.update_endpoint(
+                provider_id, endpoint_id, make_default=make_default, **changes
+            )
+            return endpoint_catalog_view(
+                self._require_provider(provider_id),
+                changed_endpoint_id=updated.endpoint_id,
+            )
 
     def use_endpoint(self, provider_id: str, endpoint_id: str) -> ProviderEndpointCatalogView:
-        self.providers.set_default_route(provider_id, endpoint_id)
-        return endpoint_catalog_view(
-            self._require_provider(provider_id),
-            change=configuration_change("providers", "default_route_changed", "next_request"),
-        )
+        with self.providers.mutation():
+            self.providers.set_default_route(provider_id, endpoint_id)
+            return endpoint_catalog_view(
+                self._require_provider(provider_id),
+            )
 
     def remove_endpoint(
         self,
         provider_id: str,
         endpoint_id: str,
     ) -> ProviderEndpointCatalogView:
-        self.providers.remove_endpoint(provider_id, endpoint_id)
-        return endpoint_catalog_view(
-            self._require_provider(provider_id),
-            change=configuration_change("providers", "endpoint_removed", "next_request"),
-        )
+        with self.providers.mutation():
+            self.providers.remove_endpoint(provider_id, endpoint_id)
+            return endpoint_catalog_view(
+                self._require_provider(provider_id),
+            )
 
     def _require_provider(self, provider_id: str) -> ProviderConfig:
         provider = self.providers.get_provider(provider_id, include_builtin=False)

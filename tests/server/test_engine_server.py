@@ -608,7 +608,7 @@ async def test_skill_catalog_reads_query_and_patch_reads_json(tmp_path):
 
 
 async def test_skill_preference_applies_to_attached_windows_and_model_context(tmp_path):
-    from ouro.config.skills import SkillConfigManager
+    from ouro.config.runtime import RuntimeSettingsResolver
     from ouro.kernel.skill import SkillPackageId
 
     example = Path(__file__).resolve().parents[2] / "examples/plugins/configuration-playground"
@@ -626,7 +626,7 @@ async def test_skill_preference_applies_to_attached_windows_and_model_context(tm
         assert guide.name == "configuration-guide"
         assert guide.location in {s.location for s in engine.settings.skills()}
         scope = SkillPackageId(scope="plugin:example.settings", folder=guide.name)
-        preferences = SkillConfigManager(tmp_path)
+        preferences = RuntimeSettingsResolver(tmp_path)
         preferences.set_package_enabled(scope, enabled=False)
         assert guide.location not in {s.location for s in engine.settings.skills()}
         assert guide in await second.declared_skills()

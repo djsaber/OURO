@@ -3,16 +3,13 @@ from __future__ import annotations
 from collections.abc import Iterable
 from pathlib import Path
 
-from ouro.config.presentation import configuration_change
 from ouro.config.skills import SKILL_DOMAINS, SKILL_GRANULARITIES, SkillDiscoveryConfig
 from ouro.config.views import (
-    ConfigurationChange,
     SkillCatalogView,
     SkillDiagnosticView,
     SkillLoadingView,
     SkillPolicyView,
     SkillRootView,
-    SkillToggleView,
     SkillView,
 )
 from ouro.skills import SkillCatalog, SkillDiagnostic, SkillMetadata
@@ -33,8 +30,6 @@ def skill_policy_view(
     config_path: Path,
     roots: list[SkillRoot],
     diagnostics: list[SkillDiagnostic],
-    *,
-    change: ConfigurationChange | None = None,
 ) -> SkillPolicyView:
     return SkillPolicyView(
         config_path=str(config_path),
@@ -45,7 +40,6 @@ def skill_policy_view(
         sources=skill_root_views(roots),
         diagnostics=[skill_diagnostic_view(issue) for issue in diagnostics],
         paths=[item.model_dump(mode="json") for item in config.paths],
-        change=change,
     )
 
 
@@ -86,12 +80,3 @@ def skill_view(skill: SkillMetadata) -> SkillView:
 
 def skill_diagnostic_view(item: SkillDiagnostic) -> SkillDiagnosticView:
     return SkillDiagnosticView.model_validate(item.model_dump())
-
-
-def skill_toggle_view(skill: SkillMetadata) -> SkillToggleView:
-    return SkillToggleView(
-        skill=skill_view(skill),
-        change=configuration_change(
-            "skills", "enabled" if skill.enabled else "disabled", "next_request"
-        ),
-    )

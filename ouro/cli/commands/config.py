@@ -633,10 +633,8 @@ def show_agent_runtime_config(
     )
 
     if json_mode:
-        from ouro.config.presentation import configuration_change
-
         change = (
-            configuration_change("agents", "runtime_updated", "next_request")
+            {"effective_from": "next_request", "action": "runtime_updated", "section": "agents"}
             if has_update
             else None
         )
@@ -645,7 +643,7 @@ def show_agent_runtime_config(
                 "status": "ok",
                 "config_path": str(facade.agents.file.path),
                 "agents": config.model_dump(mode="json"),
-                "change": change.model_dump(mode="json") if change else None,
+                "change": change,
             }
         )
         return 0

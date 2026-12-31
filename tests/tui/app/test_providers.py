@@ -230,7 +230,7 @@ async def test_default_provider_and_endpoint_show_badges_and_disable_deletion(
     )
     provider_id = created.changed_provider_id
     assert provider_id is not None
-    configuration.models.add_endpoint(provider_id, display_name="Chat", model="primary-model")
+    configuration.models.create_endpoint(provider_id, display_name="Chat", model_id="primary-model")
     configuration.models.use_provider(provider_id)
     app = OuroTuiApp(client=await window_client(tmp_path))
 
@@ -287,14 +287,14 @@ async def test_endpoint_actions_flatten_routes_grouped_by_provider(
         )
         provider_id = created.changed_provider_id
         assert provider_id is not None
-        endpoints = configuration.models.add_endpoint(
+        endpoints = configuration.models.create_endpoint(
             provider_id,
             display_name="Shared",
-            model=f"{provider_name}-model",
+            model_id=f"{provider_name}-model",
             supports_image_input=True,
             reasoning=reasoning_effort_preset("openai-chat-completions-effort"),
         )
-        endpoint_id = endpoints.changed_endpoint_id
+        endpoint_id = endpoints.endpoint_id
         assert endpoint_id is not None
         routes[provider_name] = (provider_id, endpoint_id)
     configuration.models.use_provider(routes["primary"][0])
@@ -358,10 +358,10 @@ async def test_provider_deletions_use_shared_menu_confirmation(
     )
     provider_id = created.changed_provider_id
     assert provider_id is not None
-    endpoints = configuration.models.add_endpoint(
-        provider_id, display_name="Chat", model="custom-model"
+    endpoints = configuration.models.create_endpoint(
+        provider_id, display_name="Chat", model_id="custom-model"
     )
-    endpoint_id = endpoints.changed_endpoint_id
+    endpoint_id = endpoints.endpoint_id
     assert endpoint_id is not None
     message = (
         "Delete Custom and all of its endpoints from your settings?"
@@ -415,7 +415,7 @@ async def test_provider_management_returns_to_catalog_after_deletion(
     )
     provider_id = created.changed_provider_id
     assert provider_id is not None
-    configuration.models.add_endpoint(provider_id, display_name="Chat", model="custom-model")
+    configuration.models.create_endpoint(provider_id, display_name="Chat", model_id="custom-model")
     app = OuroTuiApp(client=await window_client(tmp_path))
 
     async with run_ready_app(app, size=(100, 34)) as pilot:
@@ -458,22 +458,24 @@ async def test_endpoint_management_returns_to_catalog_after_deletion(
     )
     provider_id = created.changed_provider_id
     assert provider_id is not None
-    chat = configuration.models.add_endpoint(
+    chat = configuration.models.create_endpoint(
         provider_id,
         display_name="Chat",
-        model="chat-model",
+        model_id="chat-model",
         supports_image_input=True,
         reasoning=reasoning_effort_preset("openai-chat-completions-effort"),
     )
-    keep = configuration.models.add_endpoint(provider_id, display_name="Keep", model="keep-model")
-    unnamed = configuration.models.add_endpoint(provider_id, model="alpha-model")
-    chinese = configuration.models.add_endpoint(
+    keep = configuration.models.create_endpoint(
+        provider_id, display_name="Keep", model_id="keep-model"
+    )
+    unnamed = configuration.models.create_endpoint(provider_id, model_id="alpha-model")
+    chinese = configuration.models.create_endpoint(
         provider_id,
         display_name="中文",
-        model="zh-model",
+        model_id="zh-model",
     )
-    assert chat.changed_endpoint_id is not None and keep.changed_endpoint_id is not None
-    assert unnamed.changed_endpoint_id is not None and chinese.changed_endpoint_id is not None
+    assert chat.endpoint_id is not None and keep.endpoint_id is not None
+    assert unnamed.endpoint_id is not None and chinese.endpoint_id is not None
     app = OuroTuiApp(client=await window_client(tmp_path))
 
     async with run_ready_app(app, size=(100, 34)) as pilot:
@@ -507,8 +509,8 @@ async def test_endpoint_management_returns_to_catalog_after_deletion(
             ep.endpoint_id
             for ep in build_configuration(tmp_path).models.provider(provider_id).endpoints
         }
-        assert chat.changed_endpoint_id not in remaining
-        assert keep.changed_endpoint_id in remaining
+        assert chat.endpoint_id not in remaining
+        assert keep.endpoint_id in remaining
         app.screen.query_one("#choice-filter", Input).value = "+"
         await pilot.pause()
         await pilot.press("enter")
@@ -532,12 +534,12 @@ async def test_setting_default_endpoint_also_switches_default_provider(
         )
         provider_id = created.changed_provider_id
         assert provider_id is not None
-        endpoints = configuration.models.add_endpoint(
+        endpoints = configuration.models.create_endpoint(
             provider_id,
             display_name=f"{provider_name.title()} chat",
-            model=f"{provider_name}-model",
+            model_id=f"{provider_name}-model",
         )
-        endpoint_id = endpoints.changed_endpoint_id
+        endpoint_id = endpoints.endpoint_id
         assert endpoint_id is not None
         routes[provider_name] = (provider_id, endpoint_id)
     configuration.models.use_provider(routes["primary"][0])

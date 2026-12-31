@@ -104,7 +104,7 @@ def test_configuration_round_trip_preserve_replace_clear_and_public_redaction(
     assert provider_id is not None
     configs = ProviderConfigManager(tmp_path)
     if provider_type == "custom":
-        facade.models.add_endpoint(provider_id, model="model")
+        facade.models.create_endpoint(provider_id, model_id="model")
     provider = configs.get_provider(provider_id)
     assert provider is not None
     assert provider.headers["x-private"].value == "private-value"
@@ -145,7 +145,7 @@ def test_runtime_header_override_is_whole_map_and_empty_clears(tmp_path):
     )
     provider_id = created.changed_provider_id
     assert provider_id is not None
-    facade.models.add_endpoint(provider_id, model="model")
+    facade.models.create_endpoint(provider_id, model_id="model")
     options = ProviderConfigManager(tmp_path).resolve_runtime_options(
         ProviderRuntimeOptions(provider_id=provider_id, headers={})
     )

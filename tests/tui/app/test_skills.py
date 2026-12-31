@@ -127,7 +127,7 @@ async def test_skill_sources_has_only_loading_switches_and_preserves_package_pre
         await check_visibility("project")
         await toggle("granularity:global", True)
         await check_visibility("demo", "project")
-        assert management.config.discovery().disabled_packages == {muted.identity}
+        assert management.config.snapshot().skills.disabled_packages == {muted.identity}
         await pilot.press("escape", "escape", "ctrl+s")
         await _wait_for_screen(app, ChoiceScreen, title="SKILLS")
         assert "muted" in screen_text(app)

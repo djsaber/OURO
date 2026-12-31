@@ -26,12 +26,12 @@ async def test_endpoint_menus_project_global_default_independently_of_session_se
         assert provider_id is not None
         provider_ids[provider_name] = provider_id
         for endpoint_name in ("default", "recent"):
-            endpoints = configuration.models.add_endpoint(
+            endpoints = configuration.models.create_endpoint(
                 provider_id,
                 display_name=endpoint_name.title(),
-                model=endpoint_name,
+                model_id=endpoint_name,
             )
-            endpoint_id = endpoints.changed_endpoint_id
+            endpoint_id = endpoints.endpoint_id
             assert endpoint_id is not None
             endpoint_ids[(provider_name, endpoint_name)] = endpoint_id
     gateway_id = provider_ids["gateway"]
@@ -130,12 +130,12 @@ async def test_endpoint_menu_remains_available_without_a_resolvable_selection(
     )
     provider_id = created.changed_provider_id
     assert provider_id is not None
-    endpoints = configuration.models.add_endpoint(
+    endpoints = configuration.models.create_endpoint(
         provider_id,
         display_name="Default",
-        model="default-model",
+        model_id="default-model",
     )
-    endpoint_id = endpoints.changed_endpoint_id
+    endpoint_id = endpoints.endpoint_id
     assert endpoint_id is not None
     client = await window_client(tmp_path)
     session_id = (

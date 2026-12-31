@@ -21,7 +21,7 @@ from ouro.local.permissions import restrict_to_user
 
 from .transport import send_request
 
-ENGINE_PROTOCOL = 6
+ENGINE_PROTOCOL = 7
 
 
 @dataclass(frozen=True, slots=True)

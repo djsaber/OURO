@@ -268,15 +268,15 @@ async def test_host_configures_provider_endpoint_through_application_facade(
     )
     provider_id = created.changed_provider_id
     assert provider_id is not None
-    base_catalog = configuration.models.add_endpoint(
+    base_catalog = configuration.models.create_endpoint(
         provider_id,
         display_name="Base",
-        model="base-model",
+        model_id="base-model",
         context_window=100_000,
         max_output_tokens=8_000,
         make_default=True,
     )
-    base_id = base_catalog.changed_endpoint_id
+    base_id = base_catalog.endpoint_id
     assert base_id is not None
     configuration.models.use_provider(provider_id)
     host = HostClient(
@@ -474,7 +474,7 @@ async def test_host_configures_preset_and_custom_providers(
         assert custom.provider_options == {"tool_choice": "none", "top_p": 0.8}
         gateway_id = custom.provider_id
 
-        disabled = await host.config.set_provider_enabled(gateway_id, enabled=False)
+        disabled = (await host.config.update_provider(gateway_id, enabled=False)).changed
         assert disabled.enabled is False
         await host.config.remove_provider(gateway_id)
         assert {item.provider_id for item in (await host.config.provider_catalog()).providers} == {
@@ -603,7 +603,7 @@ async def test_host_skill_catalog_tracks_live_plugin_skills(window_client, tmp_p
         assert (await host.system_status()).skill_names == ("calendar",)
 
         config = json.loads(config_path.read_text(encoding="utf-8"))
-        config["skills"] = {"paths": [str(Path(plugin_skill.location).parent.parent)]}
+        config["skills"] = {"paths": [{"path": str(Path(plugin_skill.location).parent.parent)}]}
         config_path.write_text(json.dumps(config), encoding="utf-8")
         overlap = (await host.config.skill_catalog()).skills
         assert len(overlap) == 2 and {item.location for item in overlap} == {plugin_skill.location}
@@ -674,6 +674,27 @@ async def test_host_persists_complete_compaction_options_and_requires_session(
                     }
                 )
             )
+        with pytest.raises(ConfigError, match="not found or disabled"):
+            await host.config.save_compaction_configuration(
+                draft.model_copy(
+                    update={"model": draft.model.model_copy(update={"endpoint_id": "missing"})}
+                )
+            )
+        other = configuration.models.add_provider(
+            display_name="Disabled",
+            provider_type="custom",
+            protocol="openai-chat-completions",
+            base_url="https://example.invalid/v1",
+            enabled=False,
+        ).changed_provider_id
+        endpoint = configuration.models.create_endpoint(other, model_id="other")
+        draft = draft.model_copy(
+            update={
+                "model": CompactionModelConfig(provider_id=other, endpoint_id=endpoint.endpoint_id)
+            }
+        )
+        with pytest.raises(ConfigError, match="not found or disabled"):
+            await host.config.save_compaction_configuration(draft)
         assert configuration.execution.snapshot().compaction == before
         with pytest.raises(RuntimeError, match="no active session"):
             await host.sessions.compact()

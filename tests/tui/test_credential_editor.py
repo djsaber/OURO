@@ -53,7 +53,7 @@ async def test_provider_credentials_preserve_replace_and_mask_both_sources(
         await pilot.press("ctrl+u", "enter")
         await pilot.pause()
         assert screen.draft() == original
-        await app.client.config.update_provider(provider_id, screen.draft())
+        await app.client.config.update_provider(provider_id, **screen.draft())
         assert (
             facade.models.provider(provider_id).credential.reference
             == provider.credential.reference
@@ -77,7 +77,7 @@ async def test_provider_credentials_preserve_replace_and_mask_both_sources(
             assert value not in prompt.plain
             await pilot.press("enter")
             await pilot.pause()
-            saved = await app.client.config.update_provider(provider_id, screen.draft())
+            saved = (await app.client.config.update_provider(provider_id, **screen.draft())).changed
             assert saved.credential.reference == (
                 "env:REPLACEMENT" if target == "env" else "inline:***"
             )

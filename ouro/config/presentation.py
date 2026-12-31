@@ -5,15 +5,11 @@ from ouro.config import (
     ProviderConfig,
     ProviderEndpointConfig,
     ProviderTemplate,
-    endpoint_config_to_public_dict,
 )
 from ouro.config.endpoints import redact_sensitive_mapping
 from ouro.config.provider_headers import public_provider_headers
 from ouro.config.provider_models import resolve_provider_connection
 from ouro.config.views import (
-    ConfigurationChange,
-    ConfigurationEffectiveFrom,
-    ConfigurationSection,
     CredentialStatus,
     ProviderEndpointCatalogView,
     ProviderEndpointView,
@@ -21,18 +17,6 @@ from ouro.config.views import (
     ProviderView,
 )
 from ouro.kernel.errors import CredentialError
-
-
-def configuration_change(
-    section: ConfigurationSection,
-    action: str,
-    effective_from: ConfigurationEffectiveFrom,
-) -> ConfigurationChange:
-    return ConfigurationChange(
-        section=section,
-        action=action,
-        effective_from=effective_from,
-    )
 
 
 def provider_view(provider: ProviderConfig, *, is_default: bool) -> ProviderView:
@@ -69,18 +53,15 @@ def endpoint_view(
     *,
     default_endpoint: str | None,
 ) -> ProviderEndpointView:
-    return ProviderEndpointView.model_validate(
-        {
-            **endpoint_config_to_public_dict(endpoint),
-            "default": endpoint.endpoint_id == default_endpoint,
-        }
+    return ProviderEndpointView(
+        **redact_sensitive_mapping(endpoint.model_dump()),
+        default=endpoint.endpoint_id == default_endpoint,
     )
 
 
 def endpoint_catalog_view(
     provider: ProviderConfig,
     *,
-    change: ConfigurationChange | None = None,
     changed_endpoint_id: str | None = None,
 ) -> ProviderEndpointCatalogView:
     return ProviderEndpointCatalogView(
@@ -92,7 +73,6 @@ def endpoint_catalog_view(
             endpoint_view(endpoint, default_endpoint=provider.default_endpoint)
             for endpoint in provider.endpoints
         ],
-        change=change,
     )
 
 

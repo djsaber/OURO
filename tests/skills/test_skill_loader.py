@@ -218,7 +218,7 @@ def test_central_config_controls_paths_and_disabled_skills(tmp_path, user_profil
         json.dumps(
             {
                 "skills": {
-                    "paths": ["shared-skills", {"path": "extra", "source": "workspace"}],
+                    "paths": [{"path": "shared-skills"}, {"path": "extra", "source": "workspace"}],
                     "disabled_packages": [{"scope": "ouro.user", "folder": "disabled-skill"}],
                     "disabled_domains": ["claude"],
                 }
@@ -281,7 +281,7 @@ def test_configured_skill_paths_follow_ouro_domain(tmp_path) -> None:
         json.dumps(
             {
                 "skills": {
-                    "paths": ["shared-skills"],
+                    "paths": [{"path": "shared-skills"}],
                     "disabled_domains": ["ouro"],
                 }
             }

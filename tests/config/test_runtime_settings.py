@@ -40,3 +40,49 @@ def test_optional_sections_keep_existing_null_semantics(tmp_path):
     settings = RuntimeSettingsResolver(tmp_path).snapshot()
     assert settings.permissions.tools == {}
     assert settings.queued_inputs.consumption_mode == "one_by_one"
+
+
+@pytest.mark.parametrize(
+    "section",
+    ["permissions", "queued_inputs", "skills", "compaction", "run_budget", "tool_execution"],
+)
+def test_every_section_accepts_null_and_rejects_typos(tmp_path, section):
+    config = RuntimeSettingsResolver(tmp_path)
+    initial = config.snapshot()
+    config.file.write({section: None})
+    assert config.snapshot() == initial
+    with pytest.raises(ConfigError, match="typo"):
+        config.update({section: {"typo": True}})
+    assert config.file.read() == {section: None}
+
+
+@pytest.mark.parametrize("legacy", [{"paths": ["somewhere"]}, {"installed": []}])
+def test_only_structured_skill_paths_are_accepted(tmp_path, legacy):
+    with pytest.raises(ConfigError):
+        RuntimeSettingsResolver(tmp_path).update({"skills": legacy})
+
+
+def test_runtime_patch_checks_program_support_before_publication(tmp_path):
+    def unavailable():
+        raise ConfigError("no runtime")
+
+    config = RuntimeSettingsResolver(tmp_path, check_ptc=unavailable)
+    with pytest.raises(ConfigError, match="no runtime"):
+        config.update({"tool_execution": {"ptc": {"enabled": True}}})
+    assert not config.file.path.exists()
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"headers": {"X-Test": {"source": "literal", "value": "test"}}},
+        {"extra": {"model": "override"}},
+        {"protocol": "openai-chat-completions", "extra": {"response_format": {}}},
+    ],
+)
+async def test_connection_probe_rejects_invalid_options_before_io(tmp_path, options):
+    from ouro.bootstrap import check_wire_provider
+    from ouro.config.provider_models import ProviderRuntimeOptions
+
+    with pytest.raises(ConfigError, match="HTTP headers|request options|structured output"):
+        await check_wire_provider(tmp_path, ProviderRuntimeOptions(**options))

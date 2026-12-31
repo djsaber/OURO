@@ -397,7 +397,7 @@ async def test_rejected_skill_submission_keeps_the_mixed_session_draft(
         if failure == "disabled":
             await app.client.config.set_skill_enabled(refs[1].package, enabled=False)
         elif failure == "source_off":
-            await app.client.config.update_skill_discovery(granularities={"global": False})
+            await app.client.config.skill_policy(granularities={"global": False})
         elif failure == "missing":
             target.unlink()
         elif failure == "bad_header":

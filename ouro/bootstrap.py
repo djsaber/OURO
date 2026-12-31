@@ -188,7 +188,7 @@ def build_engine(
         # Embedded and shared engines can coexist. Only session replacement is exclusive.
         local.enter_context(FileAccessLock(root / SESSION_ACCESS_LOCK))
         store = local.enter_context(SQLiteStore(root))
-        settings = EngineSettings(RuntimeSettingsResolver(root))
+        settings = EngineSettings(RuntimeSettingsResolver(root, check_ptc=require_runtime))
         prompts = PromptConfigManager(root)
         skills = WorkspaceSkills(SkillDirectory(root))
         credentials = CredentialService(FileCredentialStore(root))
@@ -452,7 +452,6 @@ def build_configuration(
 ) -> LocalSettings:
     """Assemble local configuration use cases without starting an execution runtime."""
     from ouro.config import ProviderTemplateStore
-    from ouro.config.skills import SkillConfigManager
 
     providers = ProviderConfigManager(root)
     return LocalSettings(
@@ -462,7 +461,7 @@ def build_configuration(
         agents=AgentDefinitionsConfigManager(root),
         mcp=MCPConfigStore(root),
         skills=SkillManagement(
-            SkillDirectory(SkillConfigManager(root).root.resolve()),
+            SkillDirectory(resolve_home(root).resolve()),
             Path(workspace).expanduser().resolve() if workspace is not None else None,
         ),
     )

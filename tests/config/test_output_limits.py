@@ -66,9 +66,9 @@ def test_endpoint_limit_can_be_cleared_without_affecting_unedited_fields(tmp_pat
         base_url="https://example.test",
     ).changed_provider_id
     assert provider_id is not None
-    endpoint_id = facade.models.add_endpoint(
-        provider_id, model="test", max_output_tokens=100
-    ).changed_endpoint_id
+    endpoint_id = facade.models.create_endpoint(
+        provider_id, model_id="test", max_output_tokens=100
+    ).endpoint_id
     assert endpoint_id is not None
     before = facade.models.endpoint(provider_id, endpoint_id)
     with pytest.raises(ConfigError, match="Extra inputs are not permitted"):

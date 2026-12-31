@@ -235,7 +235,9 @@ class ProviderWorkflows:
         if draft is None:
             return
         with self._ui.reporting("Provider settings"):
-            saved = await self._ui.client.config.update_provider(provider.provider_id, draft)
+            saved = (
+                await self._ui.client.config.update_provider(provider.provider_id, **draft)
+            ).changed
             self._ui.notify(
                 f"Saved {saved.display_name}. The provider settings apply from the next request.",
                 markup=False,
@@ -259,9 +261,9 @@ class ProviderWorkflows:
         self, provider: ProviderView, *, enabled: bool
     ) -> ProviderView | None:
         with self._ui.reporting("Could not change the provider status"):
-            saved = await self._ui.client.config.set_provider_enabled(
-                provider.provider_id, enabled=enabled
-            )
+            saved = (
+                await self._ui.client.config.update_provider(provider.provider_id, enabled=enabled)
+            ).changed
             return saved
         return None
 

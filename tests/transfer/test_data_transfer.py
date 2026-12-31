@@ -14,7 +14,7 @@ from ouro.config.file import JsonConfigFile
 from ouro.config.prompts import PromptConfigManager, PromptDraft
 from ouro.config.providers.manager import ProviderConfigManager
 from ouro.config.providers.template_store import ProviderTemplateStore
-from ouro.config.skills import SkillConfigManager
+from ouro.config.runtime import RuntimeSettingsResolver
 from ouro.kernel.context import ModelRequestHeader, RequestSettlement
 from ouro.kernel.delegation import AgentProfile
 from ouro.kernel.delegation import DelegationRecord as StoredDelegation
@@ -704,9 +704,9 @@ def test_skill_replacement_rolls_back_files_and_preserves_policy_on_failure(tmp_
             (directory / "SKILL.md").write_text(
                 f"---\nname: {name}\ndescription: Test skill\n---\n{body}", encoding="utf-8"
             )
-    policy = SkillConfigManager(target)
+    policy = RuntimeSettingsResolver(target)
     policy.set_package_enabled(SkillPackageId(scope="ouro.user", folder="first"), enabled=False)
-    before = policy.load_raw()
+    before = policy.file.read()
     original_files = {path: path.read_bytes() for path in (target / "skills").rglob("SKILL.md")}
     archive = tmp_path / "skills.zip"
     transfer(source, "export", "skills", archive)
@@ -721,10 +721,10 @@ def test_skill_replacement_rolls_back_files_and_preserves_policy_on_failure(tmp_
         patch.setattr(Path, "rename", fail_second_publication)
         with pytest.raises(DataTransferError, match="could not import"):
             transfer(target, "import", "skills", archive, replace=True)
-    assert policy.load_raw() == before
+    assert policy.file.read() == before
     assert all(path.read_bytes() == content for path, content in original_files.items())
     transfer(target, "import", "skills", archive, replace=True)
-    assert policy.load_raw() == before
+    assert policy.file.read() == before
     assert all("New skill" in path.read_text(encoding="utf-8") for path in original_files)
 
 

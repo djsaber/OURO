@@ -108,9 +108,9 @@ class AgentWorkflows:
         config = self._ui.client.config
         title = "Could not load subagent settings"
         try:
-            existing = await config.agent_definition(agent_id) if agent_id is not None else None
+            existing, tools = await config.agent_editor(agent_id)
             screen = AgentDefinitionConfigurationScreen(
-                await config.agent_definition_tools(),
+                tools,
                 await config.models(),
                 existing,
                 theme=self._ui.theme(),

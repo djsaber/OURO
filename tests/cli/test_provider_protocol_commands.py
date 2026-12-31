@@ -167,8 +167,10 @@ def test_custom_provider_creation_update_and_replacement(
     assert provider["endpoint_count"] == 0
 
     facade = build_configuration(tmp_path)
-    endpoints = facade.models.add_endpoint(provider_id, display_name="Chat", model="custom-model")
-    endpoint_id = endpoints.changed_endpoint_id
+    endpoints = facade.models.create_endpoint(
+        provider_id, display_name="Chat", model_id="custom-model"
+    )
+    endpoint_id = endpoints.endpoint_id
     assert endpoint_id is not None
     resolved = ProviderConfigManager(tmp_path).resolve_runtime_options(
         ProviderRuntimeOptions(provider_id=provider_id, endpoint_id=endpoint_id)

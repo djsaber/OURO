@@ -1429,13 +1429,19 @@ async def test_structured_output_request_is_gated_by_endpoint_capability() -> No
     )
     message = ModelMessage.text(role="user", text="hello")
 
-    rejected = [
-        event
-        async for event in provider.stream(
-            model=ModelMetadata(model_id="text", provider_id="glm"),
-            messages=[message],
+    from ouro.config.provider_models import ProviderRuntimeOptions
+    from ouro.kernel.errors import ConfigError
+    from ouro.providers.factory import build_model_endpoint
+
+    with pytest.raises(ConfigError, match="structured output support"):
+        build_model_endpoint(
+            ProviderRuntimeOptions(
+                protocol="openai-chat-completions",
+                model="text",
+                base_url="https://example.test/v1",
+                extra={"response_format": {"type": "json_object"}},
+            )
         )
-    ]
     accepted = [
         event
         async for event in provider.stream(
@@ -1449,7 +1455,5 @@ async def test_structured_output_request_is_gated_by_endpoint_capability() -> No
         )
     ]
 
-    assert [event.type for event in rejected] == ["error"]
-    assert "structured output support" in (rejected[0].error or "")
     assert [event.type for event in accepted] == ["text_delta", "done"]
     assert transport.requests[0]["payload"]["response_format"] == {"type": "json_object"}

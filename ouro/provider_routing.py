@@ -90,17 +90,20 @@ def authenticated_adapter_builder(
                 )
 
     def build(options: ProviderRuntimeOptions) -> ModelEndpoint:
-        from ouro.providers.factory import build_resolved_endpoint
+        from ouro.providers.factory import build_model_endpoint
 
         policy = policy_by_id.get(options.service_policy or "")
         if options.service_policy is not None and policy is None:
             raise ConfigError("provider service registration is unavailable")
         if options.auth_driver in (None, "static"):
             if policy is not None:
-                return build_resolved_endpoint(options, request_policy=policy.requests)
+                return build_model_endpoint(options, request_policy=policy.requests)
             if static_builder is not None:
+                from ouro.config.providers.runtime import validate_runtime_options
+
+                validate_runtime_options(options)
                 return static_builder(options)
-            return build_resolved_endpoint(options)
+            return build_model_endpoint(options)
         driver = driver_by_id.get(options.auth_driver)
         if driver is None or policy is None:
             raise ConfigError("managed authentication registration is unavailable")
@@ -110,7 +113,7 @@ def authenticated_adapter_builder(
         authenticator = ManagedRequestAuthenticator(
             credentials, ref.name, driver, service_id=policy.policy_id, targets=policy.targets
         )
-        return build_resolved_endpoint(
+        return build_model_endpoint(
             options, authenticator=authenticator, request_policy=policy.requests
         )
 

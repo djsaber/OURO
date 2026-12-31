@@ -15,32 +15,9 @@ from ouro.kernel.permissions import ToolPolicyOverride
 from ouro.kernel.request_context import ProviderRetryPolicy
 from ouro.kernel.skill import SkillPackageId
 from ouro.kernel.tool import ExternalToolEffect
-from ouro.serialization import ApplicationDTO, Diagnostic
+from ouro.serialization import ApplicationDTO
 
-ConfigurationSection = Literal[
-    "providers",
-    "prompts",
-    "permissions",
-    "tool_execution",
-    "queued_inputs",
-    "run_budget",
-    "compaction",
-    "skills",
-    "mcp",
-    "agents",
-]
-ConfigurationEffectiveFrom = Literal["next_request", "next_runtime"]
 CredentialState = Literal["not_required", "configured", "missing", "managed"]
-MCPConnectionStatus = Literal[
-    "configured",
-    "starting",
-    "connected",
-    "reconnecting",
-    "failed",
-    "stopping",
-    "stopped",
-    "disabled",
-]
 MCPTransportInput = Literal["stdio", "http", "sse"]
 
 
@@ -61,13 +38,6 @@ class ProviderDefinitionOptions(ProviderEditOptions, total=False):
     model: str | None
     enabled: bool
     make_default: bool
-
-
-class ConfigurationChange(ApplicationDTO):
-    section: ConfigurationSection
-    action: str
-    effective_from: ConfigurationEffectiveFrom
-    diagnostics: list[Diagnostic] = Field(default_factory=list)
 
 
 class CredentialStatus(ApplicationDTO):
@@ -118,7 +88,10 @@ class ProviderCatalogView(ApplicationDTO):
     default_provider_id: str | None = None
     changed_provider_id: str | None = None
     providers: list[ProviderView] = Field(default_factory=list)
-    change: ConfigurationChange | None = None
+
+    @property
+    def changed(self) -> ProviderView:
+        return next(p for p in self.providers if p.provider_id == self.changed_provider_id)
 
 
 class ProviderEndpointCatalogView(ApplicationDTO):
@@ -127,7 +100,6 @@ class ProviderEndpointCatalogView(ApplicationDTO):
     default_endpoint: str | None = None
     changed_endpoint_id: str | None = None
     endpoints: list[ProviderEndpointView] = Field(default_factory=list)
-    change: ConfigurationChange | None = None
 
 
 class ProviderTemplateView(ApplicationDTO):
@@ -211,7 +183,6 @@ class SkillPolicyView(SkillLoadingView):
     sources: list[SkillRootView] = Field(default_factory=list)
     diagnostics: list[SkillDiagnosticView] = Field(default_factory=list)
     paths: list[dict[str, str | bool]] = Field(default_factory=list)
-    change: ConfigurationChange | None = None
 
 
 class SkillView(ApplicationDTO):
@@ -242,11 +213,6 @@ class SkillValidationView(ApplicationDTO):
     valid: bool
     skills: list[SkillView] = Field(default_factory=list)
     diagnostics: list[SkillDiagnosticView] = Field(default_factory=list)
-
-
-class SkillToggleView(ApplicationDTO):
-    skill: SkillView
-    change: ConfigurationChange
 
 
 class SkillsPromptView(ApplicationDTO):

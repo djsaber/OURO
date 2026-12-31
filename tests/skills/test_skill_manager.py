@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from ouro.bootstrap import build_configuration
-from ouro.config.skills import SkillConfigManager
+from ouro.config.runtime import RuntimeSettingsResolver
 from ouro.kernel.errors import ConfigError
 from ouro.kernel.skill import SkillPackageId
 from ouro.skills import SkillDirectory
@@ -35,7 +35,7 @@ def test_package_preference_survives_source_toggle_and_document_rename(tmp_path)
 
 def test_management_recognizes_equivalent_document_paths(tmp_path):
     facade = build_configuration(tmp_path / "home")
-    target = facade.skills.config.root / "skills" / "team-review"
+    target = facade.skills.config.file.root / "skills" / "team-review"
     _write_skill(target, "review", "Team review.")
     location = target / "SKILL.md"
     identity = SkillPackageId(scope="ouro.user", folder="team-review")
@@ -53,7 +53,7 @@ def test_management_recognizes_equivalent_document_paths(tmp_path):
     assert listed == facade.skills.show(identity).skill
     assert facade.skills.set_enabled(
         SkillPackageId(scope="ouro.user", folder=location.parent.name), enabled=True
-    ).skill.enabled
+    ).enabled
     assert facade.skills.show(identity).skill.enabled
 
 
@@ -96,9 +96,9 @@ def test_newly_discovered_packages_are_enabled_without_writing_defaults(tmp_path
     assert not manager.catalog().skills
     _write_skill(tmp_path / "skills" / "one", "review", "One")
     (first,) = manager.catalog().skills
-    assert first.enabled and not manager.config.config_path.exists()
+    assert first.enabled and not manager.config.file.path.exists()
     manager.set_enabled(first.identity, enabled=False)
-    before = manager.config.config_path.read_bytes()
+    before = manager.config.file.path.read_bytes()
     _write_skill(tmp_path / "skills" / "two", "review", "Two")
     assert {
         s.identity.folder: s.enabled for s in manager.catalog(include_disabled=True).skills
@@ -107,27 +107,27 @@ def test_newly_discovered_packages_are_enabled_without_writing_defaults(tmp_path
         "two": True,
     }
     assert [s.identity.folder for s in manager.catalog().skills] == ["two"]
-    assert manager.config.config_path.read_bytes() == before
+    assert manager.config.file.path.read_bytes() == before
 
 
 def test_discovery_source_updates_are_sparse_and_atomic(tmp_path) -> None:
-    manager = SkillConfigManager(tmp_path)
+    manager = RuntimeSettingsResolver(tmp_path)
 
     disabled = manager.update_loading(domains={"ouro": False}, granularities={"project": False})
     assert disabled.disabled_domains == {"ouro"}
     assert disabled.disabled_granularities == {"project"}
-    assert manager.load_raw()["skills"] == {
+    assert manager.file.read()["skills"] == {
         "disabled_domains": ["ouro"],
         "disabled_granularities": ["project"],
     }
     manager.update_loading(domains={"ouro": True}, granularities={"project": True})
-    assert manager.load_raw()["skills"] == {}
-    before = manager.config_path.read_bytes()
+    assert "skills" not in manager.file.read()
+    before = manager.file.path.read_bytes()
     with pytest.raises(ConfigError, match="unknown skill loading switch"):
         build_configuration(tmp_path).skills.policy(
             domains={"ouro": False}, granularities={"unknown": False}
         )
-    assert manager.config_path.read_bytes() == before
+    assert manager.file.path.read_bytes() == before
 
 
 def test_validating_a_root_checks_conflicting_declarations_in_the_same_scope(tmp_path):
@@ -200,7 +200,7 @@ def test_concurrent_package_toggles_preserve_preferences(tmp_path):
 
     with ThreadPoolExecutor(max_workers=2) as executor:
         list(executor.map(disable, (one.identity, two.identity)))
-    assert manager.config.discovery().disabled_packages == {one.identity, two.identity}
+    assert manager.config.snapshot().skills.disabled_packages == {one.identity, two.identity}
     assert not manager.catalog().skills
 
 

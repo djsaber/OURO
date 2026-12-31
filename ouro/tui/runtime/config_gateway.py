@@ -22,8 +22,6 @@ from ouro.config.agents import AgentRuntimeConfig, AgentRuntimeUpdate
 from ouro.config.endpoints import EndpointChanges
 from ouro.config.models import AvailableModel, ModelCatalog
 from ouro.config.permissions import PermissionConfig
-from ouro.config.runtime import ToolExecutionUpdate
-from ouro.config.tool_execution import ToolExecutionConfig
 from ouro.config.views import ProviderDefinitionOptions
 from ouro.kernel.delegation import AgentProfileContent
 from ouro.kernel.errors import ConfigError
@@ -80,11 +78,13 @@ class ConfigGateway:
         self.reasoning = _read(self._models.model_reasoning)
         self.provider_catalog = _read(local.models.provider_catalog)
         self.provider_endpoints = _read(local.models.endpoint_catalog)
+        self.update_provider = self._writer(local.models.update_provider)
         self.reset_provider = self._writer(local.models.reset_provider)
         self.remove_provider = self._writer(local.models.remove_provider)
         self.remove_endpoint = self._writer(local.models.remove_endpoint)
         self.runtime = _read(local.execution.snapshot)
-        self.set_approval_reviewer = self._writer(local.execution.update_permissions)
+        self.update_tool_execution = self._writer(local.execution.update_tool_execution)
+        self.update_permissions = self._writer(local.execution.update_permissions)
         self.set_auto_compaction = self._writer(local.execution.set_auto_compaction)
         self.save_compaction_configuration = self._writer(local.execution.save_compaction)
         self.update_queued_inputs = self._writer(local.execution.update_queued_inputs)
@@ -96,8 +96,7 @@ class ConfigGateway:
         self.transfer_data = self._writer(self._transfer.transfer)
         self.data_archive_kind = _read(self._transfer.archive_kind)
         self.data_transfer_items = _read(self._transfer.selection_items)
-        self.skill_policy = _read(local.skills.loading)
-        self.update_skill_discovery = self._writer(local.skills.loading)
+        self.skill_policy = self._writer(local.skills.loading)
 
     def _writer[**P, T](self, operation: Callable[P, T]) -> Callable[P, Awaitable[T]]:
         async def write(*args: P.args, **kwargs: P.kwargs) -> T:
@@ -180,32 +179,7 @@ class ConfigGateway:
 
     async def add_provider(self, draft: ProviderDefinitionOptions) -> views.ProviderView:
         catalog = await self._write(self._local.models.add_provider, **draft)
-        return next(p for p in catalog.providers if p.provider_id == catalog.changed_provider_id)
-
-    async def update_provider(
-        self, provider_id: str, draft: ProviderDefinitionOptions
-    ) -> views.ProviderView:
-        return await self._write(self._update_provider, provider_id, draft)
-
-    def _update_provider(
-        self, provider_id: str, draft: ProviderDefinitionOptions
-    ) -> views.ProviderView:
-        current = self._local.models.provider(provider_id)
-        if current.provider_type != draft["provider_type"]:
-            raise ConfigError("Provider type cannot be changed by editing settings.")
-        if draft.get("protocol") is not None and current.protocol != draft.get("protocol"):
-            raise ConfigError("Provider protocol cannot be changed by editing settings.")
-        options: dict[str, Any] = dict(draft)
-        for key in ("provider_type", "protocol", "auth_driver"):
-            options.pop(key, None)
-        catalog = self._local.models.update_provider(provider_id, **options)
-        return next(p for p in catalog.providers if p.provider_id == provider_id)
-
-    async def set_provider_enabled(self, provider_id: str, *, enabled: bool) -> views.ProviderView:
-        catalog = await self._write(
-            self._local.models.update_provider, provider_id, enabled=enabled
-        )
-        return next(p for p in catalog.providers if p.provider_id == provider_id)
+        return catalog.changed
 
     async def add_endpoint(
         self, provider_id: str, draft: EndpointChanges
@@ -233,13 +207,6 @@ class ConfigGateway:
 
     async def permission_configuration(self) -> PermissionConfig:
         return (await self.runtime()).permissions
-
-    async def set_plugin_permission(
-        self, plugin_id: str, policy: ToolPolicyOverride | None
-    ) -> PermissionConfig:
-        return await self._write(
-            self._local.execution.update_permissions, plugin_policy=(plugin_id, policy)
-        )
 
     async def tool_settings(
         self,
@@ -272,11 +239,8 @@ class ConfigGateway:
         if current.is_user_mcp:
             raise ConfigError("MCP tool policies must be saved on the owning MCP server.")
         identity = current.identity
-        await self._write(self._local.execution.update_permissions, tool_policy=(identity, policy))
+        await self.update_permissions(tool_policy=(identity, policy))
         return replace(current, policy_override=policy) if current.available or policy else None
-
-    async def update_tool_execution(self, draft: ToolExecutionUpdate) -> ToolExecutionConfig:
-        return await self._write(self._local.execution.update_tool_execution, **draft)
 
     async def agent_runtime_configuration(self) -> AgentRuntimeConfig:
         return (await to_thread(self._local.agents.snapshot)).runtime
@@ -290,27 +254,17 @@ class ConfigGateway:
     async def agent_definition_catalog(self) -> AgentDefinitionCatalogView:
         return await to_thread((await self._agent_profiles()).list)
 
-    async def agent_definition(self, agent_id: str) -> AgentDefinitionDetail:
-        return await to_thread((await self._agent_profiles()).get, agent_id)
-
-    async def agent_definition_tools(self) -> tuple[AgentToolOptionView, ...]:
-        return (await self._agent_profiles()).tools
+    async def agent_editor(
+        self, agent_id: str | None
+    ) -> tuple[AgentDefinitionDetail | None, tuple[AgentToolOptionView, ...]]:
+        profiles = await self._agent_profiles()
+        return (await to_thread(profiles.get, agent_id) if agent_id else None), profiles.tools
 
     async def save_agent_definition(
-        self,
-        agent_id: str | None,
-        draft: AgentProfileContent,
+        self, agent_id: str | None, draft: AgentProfileContent
     ) -> AgentDefinitionCatalogView:
         return await self._write(
-            (await self._agent_profiles()).save,
-            agent_id=agent_id,
-            name=draft.name,
-            description=draft.description,
-            system_prompt=draft.system_prompt,
-            tool_selection=draft.tool_selection,
-            model=draft.model,
-            approval_mode=draft.approval_mode,
-            unattended=draft.unattended,
+            (await self._agent_profiles()).save, agent_id=agent_id, draft=draft
         )
 
     async def set_agent_definition_enabled(
@@ -349,7 +303,7 @@ class ConfigGateway:
 
     async def set_skill_enabled(
         self, selector: SkillPackageId, *, enabled: bool
-    ) -> views.SkillToggleView:
+    ) -> views.SkillView:
         data = await self._engine().request(
             "PATCH",
             "/v1/skills",
@@ -358,4 +312,4 @@ class ConfigGateway:
             enabled=enabled,
         )
         self.changed()
-        return views.SkillToggleView.model_validate(data)
+        return views.SkillView.model_validate(data)
