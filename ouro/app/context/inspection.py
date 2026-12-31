@@ -9,6 +9,7 @@ from ouro.kernel.content import MEDIA_CONTENT_COST
 from ouro.kernel.context import ContextBudget, PreparedRequest
 from ouro.kernel.dialogue import project_provider_messages
 from ouro.kernel.message import AtomicFrame, MessageMeta, MessageRecord
+from ouro.kernel.ports.provider import ModelProvider
 from ouro.kernel.ports.storage import ContextQueryPort, ResourceStorePort
 from ouro.kernel.provider_input import (
     ModelMessage,
@@ -59,12 +60,10 @@ def _estimate(message: dict[str, Any]) -> int:
     )
 
 
-def projection_options(provider: object) -> JsonObject:
+def projection_options(provider: ModelProvider) -> JsonObject:
     return {
-        "inline_system": getattr(
-            getattr(provider, "model", None), "supports_inline_system_messages", False
-        ),
-        "contextual_media": getattr(getattr(provider, "provider", None), "contextual_media", False),
+        "inline_system": provider.supports_inline_system_messages,
+        "contextual_media": provider.contextual_media,
     }
 
 

@@ -92,7 +92,7 @@ if phase=="start":
     store.ledger.commit_tool_batch(sid,run,calls=(replace(call,status="running",started_at=now()),),
                                    outcomes=())
 elif phase=="outcome":
-    store.ledger.commit_tool_batch(sid,run,calls=(),outcomes=(
+    store.ledger.commit_tool_batch(sid,run,calls=(replace(call,status="completed"),),outcomes=(
         ToolOutcomeRecord(call.batch_id,call.tool_call_id,1,{"result":"paid"}),))
 else:
     append=history.append_step
@@ -149,10 +149,10 @@ def test_process_death_before_outcome_before_frame_and_during_publication(tmp_pa
                 assert batch.outcomes[0].result == {"result": "paid"}
     with SQLiteStore(tmp_path) as store:
         outcome = batch.outcomes[0]
-        store.ledger.commit_tool_batch(sid, run, calls=(), outcomes=(outcome,))
+        store.ledger.commit_tool_batch(sid, run, calls=batch.calls, outcomes=(outcome,))
         with pytest.raises(ConflictError):
             store.ledger.commit_tool_batch(
-                sid, run, calls=(), outcomes=(replace(outcome, result={}),)
+                sid, run, calls=batch.calls, outcomes=(replace(outcome, result={}),)
             )
         with pytest.raises(ConflictError):
             store.ledger.finish_run(sid, run.transition("completed"))
@@ -197,7 +197,9 @@ def test_approval_checkpoint_and_failed_attempt(store, sid):
         store.ledger.commit_tool_batch(sid, run, calls=(), outcomes=(failure,))
     running = replace(resolved, status="running", started_at=run.created_at)
     store.ledger.commit_tool_batch(sid, run, calls=(running,), outcomes=())
-    store.ledger.commit_tool_batch(sid, run, calls=(), outcomes=(failure,))
+    store.ledger.commit_tool_batch(
+        sid, run, calls=(replace(running, status="completed"),), outcomes=(failure,)
+    )
     retry = replace(resolved, attempt=2)
     with pytest.raises(ConflictError):
         store.ledger.commit_tool_batch(sid, run, calls=(retry,), outcomes=())

@@ -15,6 +15,7 @@ from ouro.kernel.schedule import TaskSchedule
 from ouro.kernel.session import HistoryEdit, QueuedInput, SessionMeta, SessionUiMeta
 from ouro.kernel.task import AgentTaskTarget
 from ouro.kernel.values import now
+from tests.app.support import ModelStub
 
 from .support import Script
 from .test_engine import EXAMPLES, call, reply
@@ -183,7 +184,7 @@ async def test_child_interrupt_accepts_concurrent_completion(tmp_path, monkeypat
 
 
 async def test_continue_reuses_failed_run_and_budget_after_reopening(tmp_path):
-    class Interrupted:
+    class Interrupted(ModelStub):
         async def stream(self, request):
             yield ProviderStreamEvent("text_delta", text="Part")
             raise OSError("transport interrupted")
@@ -445,3 +446,32 @@ def register(ctx):
         await engine.plugins.command(sid, "batch", "stop")
         assert query.get_run(sid, run.run_id).termination_reason == "aborted"
         assert query.list_queued_inputs(sid)[0].payload["text"] == "work"
+
+
+@pytest.mark.parametrize("inline", [True, False])
+async def test_plugin_provider_respects_inline_system_projection(inline):
+    from ouro.adapters.plugins.bridge import Provider
+    from ouro.app.context.inspection import projection_options
+    from ouro.kernel.context import ModelRequestHeader, PreparedRequest
+    from ouro.kernel.message import MessageRecord, context_frames
+    from ouro.kernel.ports.provider import ModelMetadata
+
+    received = []
+
+    async def handler(request):
+        from ouro.sdk.plugins import Chunk
+
+        received.extend(request.messages)
+        yield Chunk("done")
+
+    provider = Provider(
+        handler, ModelMetadata("test", "example", supports_inline_system_messages=inline), {}
+    )
+    request = PreparedRequest(
+        ModelRequestHeader("req", "example", projection_options(provider)),
+        "",
+        context_frames((MessageRecord("user", "go"), MessageRecord("harness", "notice"))),
+    )
+    async for _ in provider.stream(request):
+        pass
+    assert received[-1]["role"] == ("system" if inline else "user")

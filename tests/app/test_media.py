@@ -57,10 +57,22 @@ async def test_request_preview_follows_changed_media_capabilities(home, tmp_path
         ]
 
 
-async def test_compaction_preview_keeps_the_model_visible_media_omission(home):
-    with home(Script(reply("<summary>earlier</summary>"))) as h:
+@pytest.mark.parametrize("route", [None, "summary"])
+async def test_compaction_preview_keeps_the_model_visible_media_omission(home, route, monkeypatch):
+    from .support import Snapshot
+
+    summary = Script(reply("<summary>earlier</summary>"))
+    main = ImageProvider() if route else summary
+    monkeypatch.setattr(
+        Snapshot,
+        "get_provider",
+        lambda self, key: lambda options: summary if key == route else main,
+    )
+    with home(main) as h:
         sid = h.create()
-        h.context.compaction = lambda: CompactionSettings(strategy="builtin.llm_summary")
+        h.context.compaction = lambda: CompactionSettings(
+            strategy="builtin.llm_summary", route=route
+        )
         h.context.needs_compaction = lambda _: True
         image = h.store.resources.put(
             sid, io.BytesIO(b"image"), name="chart.png", media_type="image/png"
@@ -83,6 +95,7 @@ async def test_compaction_preview_keeps_the_model_visible_media_omission(home):
         assert preview["messages"][0]["content"] == [
             {"type": "text", "text": unsupported_content_text("image")}
         ]
+        assert h.store.query.get_session(sid).state.media_elided_through_seq == 0
         assert "driver instructions" not in preview["system_prompt"]
         assert request.system_prompt.endswith("driver instructions")
         assert [m.text for frame in request.frames for m in frame.messages] == ["earlier", "next"]
@@ -143,7 +156,15 @@ def test_driver_receipt_does_not_release_media_from_an_open_model_exchange(home)
         frames = context_frames(
             (
                 MessageRecord(
-                    "user", [{"type": "image", "media_type": "image/png", "uri": "YWJj"}], seq=1
+                    "user",
+                    [
+                        {
+                            "type": "image",
+                            "media_type": "image/png",
+                            "uri": "data:image/png;base64,YWJj",
+                        }
+                    ],
+                    seq=1,
                 ),
                 MessageRecord(
                     "assistant",
@@ -424,3 +445,47 @@ def test_invalid_data_uri_is_omitted_without_subsidizing_other_media(home, suffi
         frames = context_frames((MessageRecord("user", [invalid, valid], seq=1),))
         with pytest.raises(MediaCapacityError):
             h.context.media.prepare(sid, frozenset({"image"}), frames, 0)
+
+
+@pytest.mark.parametrize(
+    ("kind", "mime", "prefix"),
+    [
+        ("audio", "audio/wav", "DATA:AUDIO/WAV;BASE64"),
+        ("audio", "audio/wav", "data:audio/wav;charset=utf-8;base64"),
+        ("video", "video/mp4", "data:video/mp4;codecs=avc1;base64"),
+        ("image", "image/png", "DATA:IMAGE/PNG;BASE64"),
+        ("audio", "audio/wav", "data:audio/wav"),
+    ],
+)
+@pytest.mark.parametrize("stored", [True, False])
+def test_media_projection_provides_canonical_codec_input(home, kind, mime, prefix, stored):
+    with home(ImageProvider()) as h:
+        sid = h.create()
+        ids = ()
+        if stored:
+            ref = h.store.resources.put(
+                sid, io.BytesIO(b"a"), name="media", media_type=mime.upper()
+            )
+            ids = (ref.resource_id,)
+            block = {"type": kind, "resource_id": ids[0], "uri_prefix": prefix}
+        else:
+            block = {
+                "type": kind,
+                "uri": prefix + (",YQ==" if prefix.lower().endswith(";base64") else ",a"),
+            }
+        frames = context_frames((MessageRecord("user", [block], resource_ids=ids, seq=1),))
+        result, _ = h.context.media.prepare(sid, frozenset({kind}), frames, 0)
+        assert result[0].messages[0].content == [
+            {"type": kind, "media_type": mime, "uri": f"data:{mime};base64,YQ=="}
+        ]
+
+
+@pytest.mark.parametrize(
+    ("kind", "uri"),
+    [("audio", "https://host/sound.wav"), ("image", "file:///local"), ("video", "file:///local")],
+)
+def test_unusable_media_source_is_explained_to_model(home, kind, uri):
+    with home(ImageProvider()) as h:
+        frames = context_frames((MessageRecord("user", [{"type": kind, "uri": uri}], seq=1),))
+        result, _ = h.context.media.prepare(h.create(), frozenset({kind}), frames, 0)
+        assert f"Unsupported {kind} URI" in result[0].messages[0].content[0]["text"]

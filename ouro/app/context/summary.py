@@ -9,7 +9,7 @@ from ouro.kernel.context import (
     PreparedRequest,
     RequestSettlement,
 )
-from ouro.kernel.message import AtomicFrame, MessageRecord
+from ouro.kernel.message import AtomicFrame, MessageRecord, context_frames
 from ouro.kernel.ports.extensions import CapabilitySnapshot
 from ouro.kernel.ports.provider import collect_stream, model_identity
 from ouro.kernel.ports.storage import SessionLedgerPort
@@ -18,6 +18,7 @@ from ouro.kernel.session import SessionMeta
 from ouro.kernel.values import JsonObject, new_id
 
 from .inspection import projection_options
+from .media import MediaProjection
 
 
 @dataclass(frozen=True)
@@ -37,6 +38,7 @@ async def summarize(
     ledger: SessionLedgerPort,
     history: tuple[MessageRecord, ...],
     settings: CompactionSettings,
+    media: MediaProjection,
 ) -> CompactionRecord:
     header = replace(
         request.header,
@@ -48,11 +50,25 @@ async def summarize(
     provider = snapshot.get_provider(route)(
         {"model_route": route, "purpose": "compaction", **settings.request_options}
     )
-    header = replace(header, context=header.context | projection_options(provider))
-    selected = model_identity(getattr(provider, "model_identity", {}))
+    boundary = header.context.get("media_elided_through_seq")
+    frames = request.frames
+    summary_boundary = boundary if isinstance(boundary, int) else 0
+    if route != request.header.model_route:
+        frames, summary_boundary = media.prepare(
+            meta.session_id, provider.input_modalities, context_frames(history), summary_boundary
+        )
+    header = replace(
+        header,
+        context=header.context
+        | projection_options(provider)
+        | {"media_elided_through_seq": summary_boundary},
+    )
+    selected = model_identity(provider.model_identity)
     instruction = AtomicFrame((MessageRecord("user", SUMMARIZATION_PROMPT),))
     prepared, _, _ = record_input(
-        replace(request, header=header, frames=(*request.frames, instruction), tools=()), history
+        replace(request, header=header, frames=(*frames, instruction), tools=()),
+        history,
+        provider.context_budget,
     )
     header = prepared.header
     ledger.commit_turn_step(meta.session_id, run, messages=(), request_header=header)

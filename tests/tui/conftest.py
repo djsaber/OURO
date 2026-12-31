@@ -18,9 +18,10 @@ from ouro.kernel.ports.provider import (
 from ouro.server.client import EngineClient
 from ouro.server.discovery import Endpoint, publish
 from ouro.server.http import EngineServer
+from tests.app.support import ModelStub
 
 
-class Greeting:
+class Greeting(ModelStub):
     def __init__(self, models):
         self.models = models
 

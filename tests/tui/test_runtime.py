@@ -31,6 +31,7 @@ from ouro.tui.runtime.config_gateway import ConfigGateway
 from ouro.tui.runtime.models import RUNTIME_TOOL_ARGUMENT_TAIL_MAX_CHARS
 from ouro.tui.runtime.status import format_context_preview, run_display_status
 from ouro.tui.runtime.stream import SessionProjection, WindowStreams
+from tests.app.support import ModelStub
 
 
 def wire(record):
@@ -214,7 +215,7 @@ async def test_live_queue_refresh_keeps_stream_and_replaces_history_on_commit(
     started = asyncio.Event()
     finish = asyncio.Event()
 
-    class Provider:
+    class Provider(ModelStub):
         async def stream(self, request):
             yield ProviderStreamEvent("text_delta", text="part")
             started.set()

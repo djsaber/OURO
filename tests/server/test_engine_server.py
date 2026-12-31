@@ -24,9 +24,10 @@ from ouro.server.discovery import (
     write_startup_error,
 )
 from ouro.server.http import EngineServer
+from tests.app.support import ModelStub
 
 
-class PausedProvider:
+class PausedProvider(ModelStub):
     def __init__(self):
         self.advance = asyncio.Event()
         self.finish = asyncio.Event()
@@ -637,7 +638,7 @@ async def test_skill_preference_applies_to_attached_windows_and_model_context(tm
 async def test_delegation_owner_controls_work_across_windows_and_files_are_private(tmp_path):
     from ouro.kernel.errors import ConflictError
 
-    class ChildProvider:
+    class ChildProvider(ModelStub):
         def __init__(self):
             self.started = asyncio.Event()
             self.count = 0

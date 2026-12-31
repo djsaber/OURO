@@ -252,7 +252,7 @@ def build_engine(
             return runtime.definitions() | controls | session_tools
 
         def runtimes(catalog: Mapping[str, ToolDefinition]) -> Mapping[str, ToolRuntimePort]:
-            control = AgentTools(delegation, catalog)
+            control = AgentTools(delegation, catalog, engine.interrupt_agent)
             return {
                 **dict.fromkeys(AGENT_CONTROL_TOOL_NAMES.intersection(catalog), control),
                 **dict.fromkeys(session_tools, reader),
@@ -357,7 +357,7 @@ def build_engine(
             partial(activate_skills, skills.directory),
         )
         plugins = Plugins(host, store.ledger, store.query, runs, events, store.usage)
-        return OuroEngine(
+        engine = OuroEngine(
             sessions,
             runs,
             plugins,
@@ -375,6 +375,7 @@ def build_engine(
             stack.aclose,
             mcp.start,
         )
+        return engine
     except BaseException:
         local.close()
         raise

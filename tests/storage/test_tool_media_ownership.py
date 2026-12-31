@@ -14,6 +14,7 @@ from ouro.kernel.errors import (
     InvalidBundleError,
     MissingRecordError,
     ResourceInUseError,
+    ToolResultContractError,
 )
 from ouro.kernel.message import MessageRecord
 from ouro.kernel.run import RunRecord
@@ -35,7 +36,7 @@ def started(home):
         )
         call = ToolCallRecord("batch", "call", 0, "Render", status="running", started_at=now())
         store.ledger.commit_tool_batch(sid, run, calls=(call,), outcomes=())
-        yield store, sid, run, frame
+        yield store, sid, run, replace(call, status="completed"), frame
 
 
 def output(uri, kind="image", mime="image/png", **fields):
@@ -61,11 +62,11 @@ def test_tool_media_owned_once_before_frame_publication_and_across_retry(
 ):
     raw = b"a" * size
     uri = f"data:{mime};base64," + base64.b64encode(raw).decode()
-    with started(tmp_path) as (store, sid, run, _):
+    with started(tmp_path) as (store, sid, run, completed, _):
         outcome = output(uri, kind, mime)
 
         def save(value):
-            store.ledger.commit_tool_batch(sid, run, calls=(), outcomes=(value,))
+            store.ledger.commit_tool_batch(sid, run, calls=(completed,), outcomes=(value,))
 
         save(outcome)
         save(outcome)
@@ -99,8 +100,8 @@ def test_tool_media_owned_once_before_frame_publication_and_across_retry(
     ],
 )
 def test_capture_decodes_data_uri_and_preserves_parameters(tmp_path, uri):
-    with started(tmp_path) as (store, sid, run, _):
-        store.ledger.commit_tool_batch(sid, run, calls=(), outcomes=(output(uri),))
+    with started(tmp_path) as (store, sid, run, completed, _):
+        store.ledger.commit_tool_batch(sid, run, calls=(completed,), outcomes=(output(uri),))
         [ref] = store.resources.list(sid)
         [actual] = store.query.get_active_tool_batch(sid, run.run_id).outcomes
         assert actual.result["content"][1].get("uri_prefix", "data:image/png;base64") == (
@@ -112,19 +113,19 @@ def test_capture_decodes_data_uri_and_preserves_parameters(tmp_path, uri):
 
 @pytest.mark.parametrize("uri", ["https://media.example/picture.png", "data:image/png;base64,!!!!"])
 def test_remote_or_invalid_uri_remains_literal(tmp_path, uri):
-    with started(tmp_path) as (store, sid, run, _):
+    with started(tmp_path) as (store, sid, run, completed, _):
         outcome = output(uri)
-        store.ledger.commit_tool_batch(sid, run, calls=(), outcomes=(outcome,))
+        store.ledger.commit_tool_batch(sid, run, calls=(completed,), outcomes=(outcome,))
         assert store.query.get_active_tool_batch(sid, run.run_id).outcomes == (outcome,)
         assert not store.resources.list(sid)
 
 
 def test_foreign_id_and_failed_publication_leave_the_original_start(tmp_path):
-    with started(tmp_path) as (store, sid, run, _):
+    with started(tmp_path) as (store, sid, run, completed, _):
         uri = "data:image/png;base64,YQ=="
-        with pytest.raises(ConflictError):
+        with pytest.raises(ToolResultContractError, match="unavailable resource"):
             store.ledger.commit_tool_batch(
-                sid, run, calls=(), outcomes=(output(uri, resource_id="foreign"),)
+                sid, run, calls=(completed,), outcomes=(output(uri, resource_id="foreign"),)
             )
         with closing(sqlite3.connect(tmp_path / "ouro.db")) as db, db:
             db.execute(
@@ -132,18 +133,18 @@ def test_foreign_id_and_failed_publication_leave_the_original_start(tmp_path):
                 "SELECT RAISE(ABORT,'publication interrupted'); END"
             )
         with pytest.raises(ConflictError, match="publication interrupted"):
-            store.ledger.commit_tool_batch(sid, run, calls=(), outcomes=(output(uri),))
+            store.ledger.commit_tool_batch(sid, run, calls=(completed,), outcomes=(output(uri),))
         calls = store.query.get_active_tool_batch(sid, run.run_id)
         assert not calls.outcomes and calls.calls[0].started_at and not store.resources.list(sid)
         assert not list((tmp_path / "resources").glob("*"))
         with closing(sqlite3.connect(tmp_path / "ouro.db")) as db, db:
             db.execute("DROP TRIGGER fail")
-        store.ledger.commit_tool_batch(sid, run, calls=(), outcomes=(output(uri),))
+        store.ledger.commit_tool_batch(sid, run, calls=(completed,), outcomes=(output(uri),))
         assert len(store.resources.list(sid)) == 1
 
 
 def test_late_observation_survives_undo_and_transfer_without_reopening_history(tmp_path):
-    with started(tmp_path) as (store, sid, run, frame):
+    with started(tmp_path) as (store, sid, run, _, frame):
         store.ledger.commit_tool_batch(
             sid, run.transition("suspended", suspend_reason="user_input"), calls=(), outcomes=()
         )
@@ -187,14 +188,19 @@ def test_late_observation_survives_undo_and_transfer_without_reopening_history(t
 
 @pytest.mark.parametrize("legacy", [True, False])
 def test_outcome_and_message_share_the_same_resource_in_one_commit(tmp_path, legacy):
-    with started(tmp_path) as (store, sid, run, _):
+    with started(tmp_path) as (store, sid, run, completed, _):
         value = output("data:image/png;base64,YQ==")
         block = {"type": "tool_result", "tool_call_id": "call", "result": value.result}
         if not legacy:
             block["batch_id"] = "batch"
         frame = MessageRecord("tool_result", [block], turn_id="batch" if legacy else "original")
         store.ledger.commit_tool_batch(
-            sid, run, calls=(), outcomes=(value,), complete_batch_id="batch", messages=(frame,)
+            sid,
+            run,
+            calls=(completed,),
+            outcomes=(value,),
+            complete_batch_id="batch",
+            messages=(frame,),
         )
         [ref] = store.resources.list(sid)
         [_, published] = store.query.list_messages(sid).messages
@@ -207,10 +213,13 @@ def test_outcome_and_message_share_the_same_resource_in_one_commit(tmp_path, leg
 
 @pytest.mark.parametrize("damage", ["missing_owner", "foreign_id", "embedded"])
 def test_archive_requires_owned_tool_media(tmp_path, damage):
-    with started(tmp_path) as (store, sid, run, _):
+    with started(tmp_path) as (store, sid, run, completed, _):
         value = output("data:image/png;base64,YQ==")
         store.ledger.commit_tool_batch(
-            sid, run.transition("suspended", suspend_reason="approval"), calls=(), outcomes=(value,)
+            sid,
+            run.transition("suspended", suspend_reason="approval"),
+            calls=(completed,),
+            outcomes=(value,),
         )
         with store.query.export_session_bundle(sid) as bundle, ZipFile(bundle) as archive:
             entries = {name: archive.read(name) for name in archive.namelist()}

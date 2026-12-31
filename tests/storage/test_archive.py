@@ -116,7 +116,7 @@ def test_portable_tree_roundtrip_from_child_without_host_or_source_files(tmp_pat
         with pytest.raises(ConflictError):
             source.query.export_session_bundle("child")
         call = ToolCallRecord(
-            "batch", "call", 1, "Unavailable", status="running", started_at=run.created_at
+            "batch", "call", 1, "Unavailable", status="completed", started_at=run.created_at
         )
         outcome = ToolOutcomeRecord("batch", "call", 1, {"done": True})
         wait = ToolCallRecord(
@@ -176,6 +176,7 @@ def test_portable_tree_roundtrip_from_child_without_host_or_source_files(tmp_pat
         "checkpoint_counter",
         "checkpoint_id",
         "checkpoint_submission",
+        "failed_empty_host",
         "notice_type",
         "notice_length",
         "unsafe_filename",
@@ -212,7 +213,7 @@ def test_rejected_archive_leaves_no_sessions_or_resources(tmp_path, damage):
                     child_session_id="outside",
                 )
             )
-        if damage.startswith("notice"):
+        if damage.startswith("notice") or damage == "failed_empty_host":
             call = ToolCallRecord(
                 "batch", "call", 1, "Example", status="completed", started_at=run.created_at
             )
@@ -253,6 +254,9 @@ def test_rejected_archive_leaves_no_sessions_or_resources(tmp_path, damage):
                 "checkpoint_submission": {"submission": []},
             }[damage]
         )
+    elif damage == "failed_empty_host":
+        records["tool_calls"][0].update(status="failed", host_json="{}")
+        records["tool_outcomes"].clear()
     elif damage.startswith("notice"):
         records["tool_outcomes"][0]["notice"] = 99 if damage == "notice_type" else "x" * 513
     elif damage == "unsafe_filename":

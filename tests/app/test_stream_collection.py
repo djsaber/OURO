@@ -9,6 +9,7 @@ from typing import Literal
 import pytest
 
 from ouro.adapters.sqlite import SQLiteStore
+from ouro.app.context.media import MediaProjection
 from ouro.app.context.summary import CompactionSettings, summarize
 from ouro.app.plugins.generation import generate
 from ouro.app.settings import Settings
@@ -22,11 +23,12 @@ from ouro.kernel.ports.provider import (
 from ouro.kernel.run import RunRecord
 from ouro.kernel.session import SessionMeta, SessionUiMeta
 from ouro.kernel.usage import UsageSelection
+from tests.app.support import ModelStub
 
 from .support import Host, Snapshot
 
 
-class StreamProvider:
+class StreamProvider(ModelStub):
     def __init__(self, chunks, *, close_failure=None):
         self.chunks = chunks
         self.close_failure = close_failure
@@ -105,6 +107,7 @@ async def test_compaction_summary_persists_usage_when_stream_close_fails_or_canc
                 store.ledger,
                 (msg,),
                 CompactionSettings(),
+                MediaProjection(store.resources),
             ),
         )
         totals = store.usage.query_run_usage(run.run_id)
@@ -195,6 +198,7 @@ async def test_compaction_summary_reports_reasoning_only_and_hides_error_detail(
                 store.ledger,
                 (msg,),
                 CompactionSettings(),
+                MediaProjection(store.resources),
             )
         assert reasoning_stream.closing.is_set()
 
@@ -208,6 +212,7 @@ async def test_compaction_summary_reports_reasoning_only_and_hides_error_detail(
                 store.ledger,
                 (msg,),
                 CompactionSettings(),
+                MediaProjection(store.resources),
             )
         assert "internal-secret" not in str(failure.value)
         assert "private-ep" not in str(failure.value)

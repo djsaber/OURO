@@ -64,7 +64,11 @@ def test_archive_rejects_incomplete_dispatch_evidence(store, sid, tmp_path, miss
     call = ToolCallRecord("b", "read", 1, "Read").with_host().start()
     store.ledger.commit_tool_batch(sid, run, calls=(call,), outcomes=())
     store.ledger.commit_tool_batch(
-        sid, run, calls=(), outcomes=(ToolOutcomeRecord(*call.key, {}),), complete_batch_id="b"
+        sid,
+        run,
+        calls=(replace(call, status="completed"),),
+        outcomes=(ToolOutcomeRecord(*call.key, {}),),
+        complete_batch_id="b",
     )
     store.ledger.finish_run(sid, run.transition("completed"))
     data = manifest(store, sid)

@@ -19,7 +19,7 @@ async def generate(
     header = ModelRequestHeader(new_id(), route, {"purpose": "plugin", "owner_id": owner})
     request = PreparedRequest(header, system_prompt, (AtomicFrame((MessageRecord("user", text),)),))
     provider = catalog.get_provider(route)({})
-    selected = model_identity(getattr(provider, "model_identity", {}))
+    selected = model_identity(provider.model_identity)
     async with collect_stream(provider.stream(request)) as collected:
         if collected.usage is not None:
             ledger.record_usage(

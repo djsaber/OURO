@@ -19,10 +19,11 @@ from ouro.tui.workspace.composer.input import Composer
 from ouro.tui.workspace.conversation.history import ConversationHistory
 from ouro.tui.workspace.conversation.history_models import TranscriptEntry
 from ouro.tui.workspace.conversation.view import ConversationView
+from tests.app.support import ModelStub
 from tests.tui.helpers import run_ready_app, wait_until
 
 
-class OpenStream:
+class OpenStream(ModelStub):
     def __init__(self):
         self.started = asyncio.Event()
         self.chunks = asyncio.Queue()

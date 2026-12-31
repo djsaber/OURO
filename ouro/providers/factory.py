@@ -143,7 +143,7 @@ def _build_openai_chat_completions(context: ProviderBuildContext) -> ModelEndpoi
         reasoning_text_field=context.options.reasoning_text_field,
         **_http_options(context),
     )
-    return ModelEndpoint(provider, context.model)
+    return ModelEndpoint(provider, context.model, contextual_media=True)
 
 
 def _build_anthropic_messages(context: ProviderBuildContext) -> ModelEndpoint:

@@ -13,12 +13,13 @@ from ouro.kernel.run import RunBudget
 from ouro.kernel.session import QueuedInput
 from ouro.kernel.tool import ToolDefinition
 from ouro.sdk.plugins import Input, Result
+from tests.app.support import ModelStub
 
 from .support import reply, tool_call
 from .test_engine_extensions import session
 
 
-class GatedModel:
+class GatedModel(ModelStub):
     def __init__(self, first: list[ProviderStreamEvent] | None = None):
         self.started = asyncio.Event()
         self.release = asyncio.Event()

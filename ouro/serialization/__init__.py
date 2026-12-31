@@ -59,12 +59,6 @@ class Diagnostic(ApplicationDTO):
     metadata: Metadata = MetadataField
 
 
-class ApplicationStartupReport(ApplicationDTO):
-    """Host-neutral diagnostics produced while application resources start."""
-
-    diagnostics: tuple[Diagnostic, ...] = ()
-
-
 class InlinePluginCredential(OuroModel):
     """A persisted key, redacted unless explicitly serialized for storage or export."""
 

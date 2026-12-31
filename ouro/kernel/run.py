@@ -1,7 +1,8 @@
 from collections.abc import Mapping
 from dataclasses import dataclass, field, fields, replace
 from datetime import datetime
-from typing import Literal, cast, get_args
+from functools import cache
+from typing import Literal, cast, get_args, get_type_hints
 
 from .errors import ConflictError
 from .values import Json, JsonObject, new_id, now
@@ -63,6 +64,11 @@ _NEXT = {
 }
 
 
+@cache
+def _checkpoint_types() -> dict[str, object]:
+    return get_type_hints(RunCheckpoint)
+
+
 type RunPhase = Literal[
     "ready",
     "request",
@@ -107,17 +113,18 @@ class RunCheckpoint:
         """Check untrusted checkpoint data before admitting it into durable history."""
         if self.phase is not None and self.phase not in get_args(RunPhase.__value__):
             raise ValueError("invalid run phase")
+        types = _checkpoint_types()
         for spec in fields(self):
             value = getattr(self, spec.name)
             if value is None and spec.default is None:
                 continue
-            if spec.type is int or spec.type == int | None:
+            if types[spec.name] is int or types[spec.name] == int | None:
                 valid = type(value) is int and value >= 0
-            elif spec.type is bool:
+            elif types[spec.name] is bool:
                 valid = type(value) is bool
-            elif spec.type == str | None:
+            elif types[spec.name] == str | None:
                 valid = isinstance(value, str)
-            elif spec.type == JsonObject | None:
+            elif types[spec.name] == JsonObject | None:
                 valid = isinstance(value, dict)
             else:
                 continue

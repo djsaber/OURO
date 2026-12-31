@@ -9,6 +9,7 @@ from ouro.kernel.ports.provider import ProviderStreamEvent, ProviderUsage, ToolC
 from ouro.kernel.ports.tools import ToolWait
 from ouro.kernel.session import QueuedInput
 from ouro.kernel.tool import ToolDefinition, ToolOutcomeRecord
+from tests.app.support import ModelStub
 
 from .support import Runtime, Script, reply, tool_call
 
@@ -19,7 +20,7 @@ async def test_two_subscribers_recover_live_text_without_storage_writes(home, tm
     finish = asyncio.Event()
     emitted = asyncio.Event()
 
-    class Provider:
+    class Provider(ModelStub):
         async def stream(self, request):
             yield ProviderStreamEvent("reasoning_delta", reasoning_content="think")
             yield ProviderStreamEvent("text_delta", text="part ")
@@ -70,7 +71,7 @@ async def test_two_subscribers_recover_live_text_without_storage_writes(home, tm
 async def test_interleaved_tool_fragments_survive_snapshot_and_execute_in_index_order(home):
     partial, resume = asyncio.Event(), asyncio.Event()
 
-    class Provider:
+    class Provider(ModelStub):
         async def stream(self, request):
             if resume.is_set():
                 yield ProviderStreamEvent("text_delta", text="done")
@@ -126,7 +127,7 @@ async def test_interleaved_tool_fragments_survive_snapshot_and_execute_in_index_
 async def test_interruption_commits_partial_once_and_releases_lease(home, cancel):
     partial = asyncio.Event()
 
-    class Provider:
+    class Provider(ModelStub):
         async def stream(self, request):
             yield ProviderStreamEvent("text_delta", text="partial")
             partial.set()

@@ -302,3 +302,36 @@ async def test_agent_observer_sees_answered_child_running_before_completion(tmp_
             finally:
                 release.set()
                 await task
+
+
+@pytest.mark.parametrize("waiting", [False, True])
+async def test_interrupt_tool_settles_inline_before_parent_resumes(tmp_path, waiting):
+    observed = []
+
+    class Provider(Script):
+        watch = False
+
+        async def stream(self, request):
+            if self.watch and len(self.rounds) == 1:
+                observed.extend(engine.agents.tree_snapshot(sid)["nodes"])
+            async for event in super().stream(request):
+                yield event
+
+    script = Provider()
+    async with build_engine(tmp_path, providers={"default": lambda _: script}) as engine:
+        sid, link = await dispatch_child(engine, script)
+        if waiting:
+            script.rounds.append(measured(call("AskUser", {"questions": [QUESTION]})))
+            assert (await engine.serve_one()).suspend_reason == "user_input"
+        script.watch = True
+        script.rounds.extend(
+            [
+                measured(call("InterruptAgent", {"delegation_id": link.delegation_id})),
+                reply("Stopped."),
+            ]
+        )
+        await engine.sessions.enqueue(sid, QueuedInput({"text": "Stop the child."}))
+        assert (await engine.continue_session(sid)).status == "completed"
+        [node] = observed
+        assert node["status"] == "aborted" and node["delivery_status"] == "delivered"
+        assert not engine.agents.interactions(sid)

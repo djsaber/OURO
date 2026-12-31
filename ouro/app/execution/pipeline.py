@@ -103,7 +103,7 @@ class TurnPipeline:
         stream = attempt.activity.stream
         stream.reset(header.request_id, header.created_at)
         attempt.activity.set_state({"request_id": header.request_id})
-        selected = model_identity(getattr(provider, "model_identity", {}))
+        selected = model_identity(provider.model_identity)
         response_meta: JsonObject = {"started_at": header.created_at.isoformat()}
         continuation = None
         done = False

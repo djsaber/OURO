@@ -17,6 +17,7 @@ from ouro.kernel.run import RunBudget, RunRecord
 from ouro.kernel.session import QueuedInput
 from ouro.kernel.tool import ToolCallRecord, ToolDefinition
 from ouro.kernel.values import now
+from tests.app.support import ModelStub
 
 from .support import Script, reply, tool_call
 
@@ -371,7 +372,7 @@ async def test_session_fifo_is_serial_while_other_sessions_make_progress(home):
     release = asyncio.Event()
     seen = []
 
-    class Provider:
+    class Provider(ModelStub):
         async def stream(self, request):
             text = request.frames[-1].messages[-1].content
             seen.append(text)

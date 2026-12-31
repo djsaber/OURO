@@ -1,7 +1,7 @@
 """Adapt tool calls to the delegation use cases and resume child waits."""
 
 import json
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from functools import partial
 from typing import cast
 
@@ -21,9 +21,11 @@ class AgentTools:
         self,
         agents: Agents,
         catalog: Mapping[str, ToolDefinition],
+        interrupt: Callable[[str, str, str | None], Awaitable[None]],
     ) -> None:
         self.agents = agents
         self.catalog = catalog
+        self.interrupt = interrupt
 
     def authorize(
         self, session: SessionSnapshot, call: ToolCallRecord, definition: ToolDefinition
@@ -55,7 +57,7 @@ class AgentTools:
             )
         elif call.tool_name == INTERRUPT_AGENT:
             delegation_id = str(call.arguments["delegation_id"])
-            self.agents.interrupt(
+            await self.interrupt(
                 parent, delegation_id, cast(str | None, call.arguments.get("reason"))
             )
         else:

@@ -21,9 +21,10 @@ from ouro.tui.workspace.composer.popup import CommandPopup
 from ouro.tui.workspace.composer.surface import WelcomePanel
 from ouro.tui.workspace.conversation.history import ConversationHistory
 from ouro.tui.workspace.interactions.bar import InteractionBar
+from tests.app.support import ModelStub
 
 
-class StreamInput:
+class StreamInput(ModelStub):
     def __init__(self):
         self.chunks = asyncio.Queue()
 

@@ -1,9 +1,9 @@
 import json
 import sqlite3
-from dataclasses import asdict, replace
+from dataclasses import asdict
 from datetime import datetime
 
-from ouro.kernel.errors import ConflictError, MissingRecordError, ToolResultContractError
+from ouro.kernel.errors import ConflictError, ToolResultContractError
 from ouro.kernel.program import RUN_CODE_TOOL_NAME
 from ouro.kernel.run import RunRecord
 from ouro.kernel.submission import interrupted_call
@@ -151,22 +151,13 @@ def save_calls(
     observed = {o.key for o in outcomes}
     if len(observed) != len(outcomes):
         raise ConflictError("duplicate tool outcome")
-    # Older ledger clients may submit an observation alone. Its business flag
-    # never determines the execution status.
-    supplied: dict[tuple[str, str, int], ToolCallRecord | None] = {c.key: c for c in calls}
-    if len(supplied) != len(calls):
+    if len({call.key for call in calls}) != len(calls):
         raise ConflictError("duplicate tool call")
-    for outcome in outcomes:
-        supplied.setdefault(outcome.key, None)
-    for call_key, call in supplied.items():
-        key = (sid, rid, *call_key)
-        previous_call = load_call(db, sid, rid, call_key)
-        if call is None:
-            if previous_call is None:
-                raise MissingRecordError(call_key[1])
-            call = replace(previous_call, status="completed")
-        if call.key in observed and not call.host and call.status in {"running", "completed"}:
-            call = replace(call, status="completed").with_host()
+    if observed.difference(call.key for call in calls):
+        raise ConflictError("tool outcome requires its completed call")
+    for call in calls:
+        key = (sid, rid, *call.key)
+        previous_call = load_call(db, sid, rid, call.key)
         if previous_call and previous_call.status in {
             "completed",
             "failed",
@@ -214,11 +205,8 @@ def save_calls(
         try:
             record_outcome(db, sid, rid, outcome)
         except sqlite3.IntegrityError as exc:
-            # The executor submits a call with its return. Standalone ledger writes
-            # retain the storage conflict contract.
             if (
-                calls
-                and exc.sqlite_errorcode == sqlite3.SQLITE_CONSTRAINT_FOREIGNKEY
+                exc.sqlite_errorcode == sqlite3.SQLITE_CONSTRAINT_FOREIGNKEY
                 and outcome.resource_ids
             ):
                 raise ToolResultContractError("tool referenced an unavailable resource") from exc

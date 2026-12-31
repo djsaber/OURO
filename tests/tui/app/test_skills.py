@@ -15,6 +15,7 @@ from ouro.tui.app import OuroTuiApp
 from ouro.tui.ui.menu import ChoiceScreen
 from ouro.tui.workspace.composer.input import Composer
 from ouro.tui.workspace.composer.popup import CommandPopup
+from tests.app.support import ModelStub
 from tests.tui.helpers import (
     _write_skill_plugin,
     choose_menu,
@@ -77,7 +78,7 @@ async def test_skill_sources_has_only_loading_switches_and_preserves_package_pre
 
     prompts = []
 
-    class Model:
+    class Model(ModelStub):
         async def stream(self, request):
             from ouro.kernel.ports.provider import ProviderStreamEvent
 

@@ -44,6 +44,8 @@ def request_view(request: PreparedRequest) -> sdk.ModelRequest:
     prompt, messages = project_provider_messages(
         (model_message(m) for frame in request.frames for m in frame.messages),
         system_prompt=request.system_prompt,
+        supports_inline_system_messages=bool(request.header.context.get("inline_system")),
+        contextual_media=bool(request.header.context.get("contextual_media")),
     )
     return sdk.ModelRequest(
         request.header.request_id,
@@ -56,6 +58,7 @@ def request_view(request: PreparedRequest) -> sdk.ModelRequest:
 
 @dataclass(frozen=True, slots=True)
 class Provider(ModelCapabilities):
+    contextual_media = False
     handler: sdk.Provider
     model: ModelMetadata
     options: JsonObject

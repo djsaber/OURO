@@ -315,7 +315,7 @@ def close_requests(
                 originals[message.message_id] = {c.tool_call_id: c for c in model_calls(message)}
             call = originals[message.message_id][identity]
         call = interrupted_call(call)
-        if call.status == "completed" or call.status == "failed" and not call.host:
+        if call.status == "completed":
             result = observed[call.key]
             if result.control is not None:
                 skipped[turn_id].append(identity)

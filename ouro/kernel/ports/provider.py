@@ -324,6 +324,10 @@ class ModelCapabilities:
     model: ModelMetadata
 
     @property
+    def supports_inline_system_messages(self) -> bool:
+        return self.model.supports_inline_system_messages
+
+    @property
     def model_identity(self) -> JsonObject:
         return {
             "provider_id": self.model.provider_id,
@@ -344,6 +348,7 @@ class ModelCapabilities:
 class ModelEndpoint(ModelCapabilities):
     provider: Provider
     model: ModelMetadata
+    contextual_media: bool = False
 
     def stream(self, request: PreparedRequest) -> AsyncIterator[ProviderStreamEvent]:
         model = self.model
@@ -381,6 +386,17 @@ def model_identity(
 
 
 class ModelProvider(Protocol):
+    @property
+    def supports_inline_system_messages(self) -> bool: ...
+    @property
+    def contextual_media(self) -> bool: ...
+    @property
+    def input_modalities(self) -> frozenset[MediaModality]: ...
+    @property
+    def model_identity(self) -> JsonObject: ...
+    @property
+    def context_budget(self) -> ContextBudget | None: ...
+
     def stream(self, request: PreparedRequest) -> AsyncIterator[ProviderStreamEvent]: ...
 
 

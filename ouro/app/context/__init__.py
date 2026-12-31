@@ -168,7 +168,7 @@ class ContextBuilder:
             tail = frames[offset:] if messages is history.messages else context_frames(pending)
             if structured:
                 tail, boundary = self.media.prepare(
-                    session_id, getattr(provider, "input_modalities", frozenset()), tail, boundary
+                    session_id, provider.input_modalities, tail, boundary
                 )
             frames = frames[:offset] + tail
 
@@ -199,7 +199,7 @@ class ContextBuilder:
             header, prefix, frames, visible, restrict_tools=tools is not None
         )
         settings = self.compaction()
-        budget = getattr(provider, "context_budget", None)
+        budget = provider.context_budget
         prepared, fixed, sizes = record_input(prepared, messages, budget, run_history=history)
         if offered and budget and fixed > budget.input_tokens:
             raise ContextBlockedError("PTC directory exceeds the fixed model input budget")
@@ -227,7 +227,6 @@ class ContextBuilder:
                 summary_input = replace(prepared, frames=eligible)
                 if offered:
                     summary_input = replace(summary_input, system_prompt=base_prefix, tools=())
-                prefix_request, _, _ = record_input(summary_input, prefix_messages, budget)
                 started = monotonic()
                 tokens_before = total
                 failures = []
@@ -242,14 +241,18 @@ class ContextBuilder:
                                 )
                             draft = await summarize(
                                 snapshot,
-                                prefix_request,
+                                summary_input,
                                 session.meta,
                                 self.query.get_run(session_id, session.state.active_run_id),
                                 self.ledger,
                                 prefix_messages,
                                 settings,
+                                self.media,
                             )
                         else:
+                            prefix_request, _, _ = record_input(
+                                summary_input, prefix_messages, budget
+                            )
                             draft = await snapshot.get_compaction(strategy)(prefix_request)
                         if not draft.summary.strip():
                             raise ValueError("compaction returned an empty summary")

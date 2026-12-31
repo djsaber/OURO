@@ -231,8 +231,7 @@ class ToolBatchView:
         if call.status.startswith("waiting_"):
             return "waiting"
         if call.status in {"failed", "aborted", "unknown_outcome"}:
-            if call.status != "failed" or call.host:
-                return call.status
+            return call.status
         if any(o.key == call.key for o in self.outcomes):
             return "observed"
         return "unknown_outcome" if call.started_at is not None else "unstarted"
@@ -240,10 +239,7 @@ class ToolBatchView:
     def results(self) -> tuple[ToolOutcomeRecord, ...]:
         observations = {o.key: o for o in self.outcomes}
         return tuple(
-            observations[c.key]
-            if c.status == "completed" or c.status == "failed" and not c.host
-            else diagnostic(c)
-            for c in self.latest
+            observations[c.key] if c.status == "completed" else diagnostic(c) for c in self.latest
         )
 
 
@@ -387,12 +383,10 @@ def clone_json_object(value: object) -> JsonObject:
 
 
 def validate_call_facts(status: str, host: JsonObject, *, started: bool, observed: bool) -> None:
+    if not isinstance(host, dict):
+        raise ConflictError("invalid tool protocol")
     if host:
-        if (
-            not isinstance(host, dict)
-            or not isinstance(host.get("submission_id"), str)
-            or not host["submission_id"]
-        ):
+        if not isinstance(host.get("submission_id"), str) or not host["submission_id"]:
             raise ConflictError("invalid tool protocol")
         if status in {"waiting_user", "waiting_approval"} and (
             not isinstance(host.get("wait_id"), str) or not host["wait_id"]
@@ -410,10 +404,10 @@ def validate_call_facts(status: str, host: JsonObject, *, started: bool, observe
             and len(diagnostic_text) > 1024
         ):
             raise ConflictError("tool diagnostic exceeds the host limit")
-        if status == "failed" and not all(
-            isinstance(host.get(k), str) and host[k] for k in ("error_code", "diagnostic")
-        ):
-            raise ConflictError("failed call requires a host diagnostic")
+    if status == "failed" and not all(
+        isinstance(host.get(k), str) and host[k] for k in ("error_code", "diagnostic")
+    ):
+        raise ConflictError("failed call requires a host diagnostic")
     if status in {"running", "unknown_outcome"} and not started:
         raise ConflictError("tool requires a durable start")
     if status == "completed" and not observed:
@@ -429,8 +423,6 @@ def validate_call_facts(status: str, host: JsonObject, *, started: bool, observe
 def validate_call_transition(
     call: ToolCallRecord, previous: ToolCallRecord | None, observed: bool
 ) -> None:
-    if call.status == "failed" and not call.host:
-        raise ConflictError("failed call requires a host diagnostic")
     validate_call_facts(
         call.status,
         call.host,

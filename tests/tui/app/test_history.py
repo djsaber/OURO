@@ -27,6 +27,7 @@ from ouro.tui.workspace.conversation.history_models import CompactionPresentatio
 from ouro.tui.workspace.conversation.transcript import project_transcript_entries
 from ouro.tui.workspace.conversation.turn import AssistantTurn
 from ouro.tui.workspace.conversation.view import ConversationView
+from tests.app.support import ModelStub
 from tests.tui.helpers import (
     current_menu,
     run_ready_app,
@@ -407,7 +408,7 @@ async def test_compaction_completion_updates_context_and_transcript_without_next
     tmp_path: Path,
 ) -> None:
 
-    class Summary:
+    class Summary(ModelStub):
         context_budget = ContextBudget(100000, 1000)
 
         async def stream(self, request):
@@ -563,7 +564,7 @@ async def test_completed_live_turns_leave_no_duplicate_or_stale_reply(
 async def test_submitted_response_appears_once_in_the_transcript(
     window_client, tmp_path: Path
 ) -> None:
-    class Answer:
+    class Answer(ModelStub):
         async def stream(self, request):
             yield ProviderStreamEvent("text_delta", text="Observed response")
             yield ProviderStreamEvent("done")

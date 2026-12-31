@@ -24,7 +24,15 @@ def program_directory(overrides=None):
     return ProgramDirectory(builtin_run_code_definition(), overrides or {})
 
 
-class Script:
+class ModelStub:
+    model_identity = {}
+    input_modalities = frozenset()
+    context_budget = None
+    supports_inline_system_messages = False
+    contextual_media = False
+
+
+class Script(ModelStub):
     def __init__(self, *rounds):
         self.rounds = list(rounds)
         self.requests = []

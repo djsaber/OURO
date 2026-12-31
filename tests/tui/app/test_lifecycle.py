@@ -19,6 +19,7 @@ from ouro.tui.workspace.conversation.history import ConversationHistory
 from ouro.tui.workspace.conversation.tools import ToolActivityRow
 from ouro.tui.workspace.conversation.turn import AssistantTurn
 from ouro.tui.workspace.conversation.view import ConversationView
+from tests.app.support import ModelStub
 from tests.app.test_engine import call
 from tests.tui.helpers import (
     current_menu,
@@ -90,7 +91,7 @@ async def test_tool_batch_mounts_once_after_the_complete_streamed_text(window_cl
     RuntimeSettingsResolver(tmp_path).update_tool_execution(mode="parallel", max_concurrency=4)
     prefix = "".join(f"[{i}]" for i in range(129))
 
-    class BatchProvider:
+    class BatchProvider(ModelStub):
         async def stream(self, request):
             await release.wait()
             for i in range(129):

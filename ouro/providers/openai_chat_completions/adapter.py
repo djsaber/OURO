@@ -33,7 +33,6 @@ from ouro.providers.reasoning import ReasoningPayloadEncoder
 
 
 class OpenAIChatCompletionsProvider(ChatMessageProvider):
-    contextual_media = True
     provider_id = "openai-chat-completions"
 
     default_api_path = OPENAI_CHAT_COMPLETIONS_API_PATH

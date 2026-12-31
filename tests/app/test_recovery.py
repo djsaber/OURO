@@ -10,6 +10,7 @@ from ouro.kernel.ports.tools import ToolWait
 from ouro.kernel.run import RunCheckpoint, RunRecord
 from ouro.kernel.session import QueuedInput
 from ouro.kernel.tool import ToolDefinition, ToolOutcomeRecord
+from tests.app.support import ModelStub
 
 from .support import Runtime, Script, reply
 
@@ -191,7 +192,7 @@ async def test_first_input_policy_precedes_session_publication(home):
 async def test_abort_waits_for_a_provider_that_handles_cancellation(home):
     entered = asyncio.Event()
 
-    class Provider:
+    class Provider(ModelStub):
         async def stream(self, request):
             yield ProviderStreamEvent("text_delta", text="partial")
             entered.set()
