@@ -159,6 +159,7 @@ class SessionLedgerPort(Protocol):
         inputs: tuple[QueuedInput, ...] = (),
         abort_run: str | None = None,
         command_inputs: InputDisposition | None = None,
+        request_abort: str | None = None,
     ) -> SessionModeState: ...
 
 

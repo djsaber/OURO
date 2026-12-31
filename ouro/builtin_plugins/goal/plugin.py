@@ -29,13 +29,14 @@ def current(session: Session) -> GoalRecord | None:
     return GoalRecord.from_json(state) if state else None
 
 
-def edit(goal: GoalRecord, *, rotate: bool = False) -> ModeEdit:
+def edit(goal: GoalRecord, *, rotate: bool = False, context_delivered: bool = False) -> ModeEdit:
     return ModeEdit(
         "goal",
         asdict(goal),
         usage_binding=goal.goal_id if goal.status == "active" else None,
         exclusive=goal.status != "complete",
         rotate=rotate,
+        context_delivered=context_delivered,
     )
 
 
@@ -45,6 +46,7 @@ def report(
     *edits: ModeEdit,
     inputs: tuple[Input, ...] = (),
     action=None,
+    input_action=None,
 ) -> Result:
     used = session.tokens_used(goal.goal_id)
     return Result(
@@ -53,6 +55,7 @@ def report(
         edits=edits,
         inputs=inputs,
         run_action=action,
+        input_action=input_action,
     )
 
 
@@ -71,7 +74,13 @@ def create(session: Session, objective: str, budget: int | None, *, command: boo
         if command
         else ()
     )
-    output = report(session, goal, edit(goal, rotate=True), inputs=inputs)
+    output = report(
+        session,
+        goal,
+        edit(goal, rotate=True, context_delivered=not command),
+        inputs=inputs,
+        input_action="cancel" if command else None,
+    )
     return (
         output
         if command
@@ -95,12 +104,19 @@ async def command(session: Session, argument: str) -> Result:
     if parsed.action == "status":
         return report(session, goal)
     if parsed.action == "cancel":
-        return Result("Goal cancelled.", {"goal": None}, edits=(ModeEdit("goal", None),))
+        return Result(
+            "Goal cancelled.",
+            {"goal": None},
+            edits=(ModeEdit("goal", None),),
+            input_action="cancel",
+        )
     if parsed.action == "pause":
         if goal.status != "active":
             return Result("Only an active goal can be paused.", is_error=True)
         stopped = replace(goal, status="paused", updated_at=utc_now())
-        return report(session, stopped, edit(stopped, rotate=True), action="stop")
+        return report(
+            session, stopped, edit(stopped, rotate=True), action="stop", input_action="hold"
+        )
     if (
         parsed.action == "resume"
         and goal.status not in {"paused", "blocked", "budget_exhausted"}
@@ -124,7 +140,14 @@ async def command(session: Session, argument: str) -> Result:
         if parsed.action == "replace"
         else ()
     )
-    return report(session, updated, edit(updated, rotate=True), inputs=inputs, action="continue")
+    return report(
+        session,
+        updated,
+        edit(updated, rotate=True),
+        inputs=inputs,
+        action="continue",
+        input_action="cancel" if inputs else "resume",
+    )
 
 
 async def get_goal(call: ToolCall) -> Result:
@@ -167,7 +190,7 @@ async def update_goal(call: ToolCall) -> Result:
     updated = replace(
         goal, status=status, report=None if status == "active" else evidence, updated_at=utc_now()
     )
-    output = report(call.session, updated, edit(updated, rotate=True))
+    output = report(call.session, updated, edit(updated, rotate=True, context_delivered=True))
     return replace(
         output,
         notice=f"Goal status is now {updated.status}.",

@@ -657,6 +657,7 @@ class SessionLedger:
         inputs: tuple[QueuedInput, ...] = (),
         abort_run: str | None = None,
         command_inputs: InputDisposition | None = None,
+        request_abort: str | None = None,
     ) -> SessionModeState:
         with self.db.transaction(write=True) as db:
             if records.history_epoch(db, session_id) != expected_epoch:
@@ -679,16 +680,14 @@ class SessionLedger:
                         command_inputs.command,
                     ),
                 )
-                if inputs or status == "pending":
-                    db.execute(
-                        "UPDATE sessions SET queue_paused=0 WHERE session_id=?", (session_id,)
-                    )
-                if status == "held":
-                    db.execute(
-                        "UPDATE runs SET abort_requested=1 WHERE session_id=? "
-                        "AND status IN ('running','suspended')",
-                        (session_id,),
-                    )
+            if inputs or (command_inputs and command_inputs.status == "pending"):
+                db.execute("UPDATE sessions SET queue_paused=0 WHERE session_id=?", (session_id,))
+            if request_abort:
+                db.execute(
+                    "UPDATE runs SET abort_requested=1 WHERE session_id=? AND run_id=? "
+                    "AND status IN ('running','suspended')",
+                    (session_id, request_abort),
+                )
             if abort_run:
                 run = records.get_run(db, session_id, abort_run)
                 batch = active_batch(db, session_id, abort_run, include_outcomes=False)

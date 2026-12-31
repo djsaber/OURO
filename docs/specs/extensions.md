@@ -46,7 +46,9 @@ For an exclusive tool, `Result.notice` can supply a public description of a deci
 
 Commands can also supply `Result.notice` to control what the terminal displays. An empty notice suppresses command output. A tool guard can check `controls_agents` to identify operations that direct another agent. This flag is independent of the execution effect.
 
-Mode state is private to its owner. A plugin can assign a stable `ModeEdit.usage_binding` and read measured usage with `session.tokens_used(binding)`. Omit the binding while paused. Command inputs keep their order when paused and resumed. Replacement inputs supersede the previous batch from that command.
+Mode state is private to its owner. A plugin can assign a stable `ModeEdit.usage_binding` and read measured usage with `session.tokens_used(binding)`. Omit the binding while paused. An `after_tool_call` state update retains the binding when it omits `usage_binding`. Explicit null clears it. By default the next model request can receive context from the mode hook. Set `ModeEdit.context_delivered=True` when the tool receipt already carries that context. Native and programmatic tools share this rule.
+
+A session command may set `Result.input_action` to `hold`, `resume` or `cancel` its own outstanding inputs, even without a mode edit or a new batch. New inputs append after this action. To replace a batch, cancel the earlier inputs in the same result. Independently, `Result.run_action` can stop the current run or request continuation.
 
 ### Document reviews
 

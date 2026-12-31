@@ -399,6 +399,7 @@ class ExtensionHost:
             "content": result.content,
             "data": result.data,
             "is_error": result.is_error,
+            "input_action": result.input_action,
             "run_action": result.run_action,
             "notice": result.notice,
             "edits": [asdict(edit) for edit in result.edits],

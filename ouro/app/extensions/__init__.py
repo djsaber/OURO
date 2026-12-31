@@ -69,6 +69,8 @@ class SessionMode:
         rotate: bool = False,
         usage_binding: str | None = None,
         exclusive: bool = True,
+        context_delivered: bool = False,
+        retain_binding: bool = False,
     ) -> ModeMutation:
         spec = snapshot.get_mode(mode_id)
         if spec is None or spec.owner_id != owner:
@@ -85,7 +87,8 @@ class SessionMode:
                 state,
                 branch_policy=spec.branch_policy,
                 projection_tags=spec.projection_tags,
-                usage_binding=usage_binding,
+                context_delivered=context_delivered,
+                usage_binding=active.usage_binding if retain_binding and active else usage_binding,
             )
             if state is not None
             else None
@@ -122,6 +125,8 @@ class SessionMode:
                     state,
                     rotate=edit.get("rotate") is True,
                     usage_binding=binding,
+                    retain_binding="usage_binding" not in edit,
+                    context_delivered=edit.get("context_delivered") is True,
                     exclusive=edit.get("exclusive") is not False,
                 )
             )
@@ -156,6 +161,7 @@ class SessionMode:
         changes: tuple[ModeMutation, ...],
         inputs: tuple[QueuedInput, ...] = (),
         command_inputs: InputDisposition | None = None,
+        request_abort: str | None = None,
     ) -> tuple[SessionModeState, str | None]:
         released = {change.release_activation for change in changes if change.release_activation}
         run_id = session.state.active_run_id
@@ -175,5 +181,6 @@ class SessionMode:
             inputs=inputs,
             abort_run=abort_run,
             command_inputs=command_inputs,
+            request_abort=request_abort,
         )
         return modes, abort_run

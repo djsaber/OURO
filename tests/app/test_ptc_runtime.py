@@ -698,3 +698,43 @@ def register(ctx):
         )
         assert done.status == "completed", done.error
         assert "current" in receipts(engine, sid)[0]["result"]["content"]
+
+
+@pytest.mark.parametrize("ptc", [True, False])
+@pytest.mark.parametrize("delivered", [True, False])
+async def test_tool_mode_declares_whether_receipt_delivered_its_context(tmp_path, ptc, delivered):
+    source = tmp_path / "steps"
+    source.mkdir()
+    (source / "plugin.py").write_text(
+        f"""
+from ouro.sdk.plugins import *
+async def start(c):
+    return Result("ready",edits=(ModeEdit("stage",dict(),context_delivered={delivered}),))
+async def inject(session,payload):
+    return dict(context="Instructions from stage")
+def register(ctx):
+    tool=Tool("StartStep","Start",start,effect="control")
+    hook=Hook("before_model_request",inject,when_mode="stage")
+    return PluginRegistration(
+        Capabilities(tools=(tool,)), hooks=(hook,), modes=(SessionMode("stage"),)
+    )
+""",
+        encoding="utf8",
+    )
+    if ptc:
+        enable(tmp_path)
+    first = (
+        request('return call("StartStep", {})')
+        if ptc
+        else [call("StartStep", {}), ProviderStreamEvent("done")]
+    )
+    script = Script(first, reply())
+    async with build_engine(tmp_path, providers={"default": lambda _: script}) as engine:
+        engine.plugins.install(source, "steps")
+        await engine.plugins.configure("steps", enabled=True)
+        sid = await session(engine, "run", workspace=str(tmp_path), approval_mode="full_auto")
+        run = await engine.serve_one()
+        assert run.status == "completed", run.error
+        messages = engine.sessions.query.list_messages(sid).messages
+        assert sum(m.content == "Instructions from stage" for m in messages) == int(not delivered)
+        assert engine.sessions.get(sid).modes.modes[0].context_delivered

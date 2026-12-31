@@ -52,6 +52,7 @@ class ModeEdit:
     exclusive: bool = True
     rotate: bool = False
     usage_binding: str | None = None
+    context_delivered: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,10 +73,13 @@ class Result:
     is_error: bool = False
     edits: tuple[ModeEdit, ...] = ()
     inputs: tuple[Input, ...] = ()
+    input_action: Literal["hold", "resume", "cancel"] | None = None
     run_action: Literal["stop", "continue"] | None = None
     notice: str | None = None
 
     def __post_init__(self) -> None:
+        if self.input_action not in (None, "hold", "resume", "cancel"):
+            raise ValueError("Invalid command input action")
         if len({item.mode for item in self.inputs}) > 1:
             raise ValueError("All inputs in a batch must use the same delivery mode")
         if len({item.driver_id for item in self.inputs}) > 1:

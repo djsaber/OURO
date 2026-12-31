@@ -407,3 +407,37 @@ async def test_single_worker_advances_sync_child_question_without_unparking_pare
         assert engine.sessions.query.get_run(sid, parent.run_id).status == "completed"
         assert not engine.agents.interactions(sid)
         assert len(script.requests) == 4
+
+
+async def test_command_can_hold_resume_and_stop_independently(tmp_path):
+    source = tmp_path / "batch"
+    source.mkdir()
+    (source / "plugin.py").write_text(
+        """
+from ouro.sdk.plugins import *
+async def batch(session,arg):
+    if arg=="send": return Result("sent",inputs=(Input("work"),))
+    if arg=="stop": return Result("stopped",run_action="stop")
+    return Result("changed",input_action=arg)
+def register(ctx):
+    return PluginRegistration(Capabilities(commands=(Command("batch","Work",batch),)))
+""",
+        encoding="utf8",
+    )
+    async with build_engine(tmp_path) as engine:
+        engine.plugins.install(source, "batch")
+        await engine.plugins.configure("batch", enabled=True)
+        sid = engine.sessions.create(SessionMeta(), SessionUiMeta()).meta.session_id
+        run = engine.sessions.ledger.start_run(
+            sid, RunRecord(sid, 0), consumed_input_ids=(), messages=()
+        )
+        query = engine.sessions.query
+        await engine.plugins.command(sid, "batch", "send")
+        await engine.plugins.command(sid, "batch", "hold")
+        assert not query.list_queued_inputs(sid)
+        assert not query.get_run(sid, run.run_id).abort_requested
+        await engine.plugins.command(sid, "batch", "resume")
+        assert query.list_queued_inputs(sid)[0].payload["text"] == "work"
+        await engine.plugins.command(sid, "batch", "stop")
+        assert query.get_run(sid, run.run_id).termination_reason == "aborted"
+        assert query.list_queued_inputs(sid)[0].payload["text"] == "work"

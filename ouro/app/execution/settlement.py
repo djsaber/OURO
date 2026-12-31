@@ -68,13 +68,12 @@ async def settle(
                 {"name": call.tool_name, "result": result.result, "is_error": result.is_error},
                 before_invoke=before_hook,
             ):
-                mode_id, state = decision.get("mode_id"), decision.get("state")
-                if isinstance(mode_id, str) and (state is None or isinstance(state, dict)):
-                    mutation = SessionMode.mutation(
-                        attempt.snapshot, session, hook.owner_id, mode_id, state
+                if "mode_id" in decision:
+                    mutations = SessionMode.edits(
+                        attempt.snapshot, session, hook.owner_id, [decision]
                     )
-                    edits.append(mutation)
-                    session = replace(session, modes=session.modes.apply((mutation,)))
+                    edits.extend(mutations)
+                    session = replace(session, modes=session.modes.apply(mutations))
         changes.append(tuple(edits))
     return Settlement(
         batch.latest,
@@ -102,11 +101,7 @@ def publish_receipts(
         strict=True,
     ):
         message = tool_receipt(call, result, turn_id, driver_id=driver_id)
-        for mutation in mutations:
-            mode = mutation.replacement
-            if mode and result.control and mode.owner_id == result.control["owner_id"]:
-                mode = replace(mode, context_delivered=True)
-            changes.append(replace(mutation, replacement=mode, after_message_id=message.message_id))
+        changes.extend(replace(m, after_message_id=message.message_id) for m in mutations)
         messages.append(message)
     skipped = suffix.results()
     for call, result in zip(suffix.calls, skipped, strict=True):

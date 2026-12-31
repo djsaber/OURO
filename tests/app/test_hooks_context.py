@@ -258,7 +258,9 @@ async def test_modes_hook_order_and_single_prefix_for_model_and_compaction(home)
         session = h.store.query.get_session(sid)
         with h.engine.events.session(sid):
             async with h.engine.open_attempt(sid) as attempt:
-                mode = SessionMode.mutation(attempt.snapshot, session, "owner", "goal", {})
+                mode = SessionMode.mutation(
+                    attempt.snapshot, session, "owner", "goal", {}, usage_binding="bound"
+                )
                 SessionMode.commit(h.store.ledger, h.store.query, session, (mode,))
         h.host.hooks = [
             HookRegistration("before_model_request", "owner", prefix, when_mode="goal"),
@@ -270,6 +272,7 @@ async def test_modes_hook_order_and_single_prefix_for_model_and_compaction(home)
         done = await h.engine.serve_one()
         assert done.status == "completed", done.error
         assert h.store.query.get_session(sid).modes.modes[0].state == {"steps": 1}
+        assert h.store.query.get_session(sid).modes.modes[0].usage_binding == "bound"
         assert h.store.query.list_messages(sid).messages[0].content == "accepted input"
         assert h.store.query.list_queued_inputs(sid)[0].payload["text"] == "follow up"
         expected = h.host.provider.requests[0].system_prompt

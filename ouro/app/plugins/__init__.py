@@ -202,24 +202,34 @@ class Plugins:
                         )
                     )
             action = result.get("run_action")
-            if edits or queued:
-                group_action = InputDisposition(
+            disposition = None
+            input_action = result.get("input_action")
+            if input_action is not None:
+                disposition = InputDisposition(
                     command.owner_id,
                     "held"
-                    if action == "stop"
+                    if input_action == "hold"
                     else "pending"
-                    if action == "continue" and not queued
+                    if input_action == "resume"
                     else "cancelled",
                     command.name,
                 )
+            stop = session.state.active_run_id if action == "stop" else None
+            if edits or queued or disposition or stop:
                 modes, aborted = SessionMode.commit(
-                    self.ledger, self.query, session, edits, tuple(queued), group_action
+                    self.ledger,
+                    self.query,
+                    session,
+                    edits,
+                    tuple(queued),
+                    disposition,
+                    request_abort=stop,
                 )
                 self._publish_modes(session_id, modes, aborted)
-        if action == "stop" and session.state.active_run_id:
-            await self.runs.abort(session_id, session.state.active_run_id)
+        if stop:
+            await self.runs.abort(session_id, stop)
         if action == "continue" and not self.query.list_queued_inputs(session_id):
             self.runs.schedule_continuation(session_id)
-        if queued or action == "continue":
+        if queued or action == "continue" or input_action == "resume":
             self.runs.scheduler.wake(session_id)
         return result | {"input_ids": [item.input_id for item in queued]}
