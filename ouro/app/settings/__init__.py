@@ -18,7 +18,6 @@ from ouro.kernel.values import Json, JsonObject, new_id
 
 
 class SettingsStore(Protocol):
-    def read(self) -> JsonObject: ...
     def update(self, values: JsonObject) -> JsonObject: ...
 
 
@@ -97,9 +96,6 @@ class Settings:
                 if error:
                     return {"ok": False, "message": error, "error_code": code}
                 return {"ok": True, "message": "ok"}
-
-    def read(self) -> JsonObject:
-        return self.store.read()
 
     def update(self, values: JsonObject) -> JsonObject:
         return self.store.update(values)

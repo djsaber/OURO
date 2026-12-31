@@ -178,12 +178,7 @@ class EngineClient:
         for batch in batched(selected, 100, strict=False):
             query = urlencode({"ids": ",".join(batch)})
             rows = await self.request("GET", f"{path}?{query}")
-            # Older engines ignore the filter and return all visible resources.
-            for row in rows:
-                if (rid := row["resource_id"]) in selected:
-                    names[rid] = row["name"]
-            if len(names) == len(selected):
-                break
+            names.update((row["resource_id"], row["name"]) for row in rows)
         return names
 
     async def tree_members(self, session_id: str, *, from_catalog: bool = False) -> tuple[str, ...]:

@@ -247,7 +247,6 @@ class SessionFlow:
                         ):
                             session.projection.apply_metadata(metadata)
                             if session.allows("submit"):
-                                self.win.state.session.archived = metadata.archived
                                 session.title = metadata.title
                                 self.win.set_title(metadata.title)
                                 self.win.apply_approval_status(
@@ -485,8 +484,6 @@ class SessionFlow:
             session_state.revision += 1
         if selection is not None:
             self.win.client.activate_observation(selection)
-        if session_state.session_id == session.session_id:
-            session_state.archived = session.archived
         self.install_tree(tree)
         self.handoff_draft(session, agent, selection is not None)
         self.win.apply_welcome_mode(False)

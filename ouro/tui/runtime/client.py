@@ -183,10 +183,7 @@ class HostClient:
                 self.selection.creating = False
             if self.started and on_input_accepted:
                 on_input_accepted()
-            result = await self.stream.follow_input(target, iid)
-            if source.archived:
-                await self.sessions.set_session_archived(target, archived=False)
-            return result
+            return await self.stream.follow_input(target, iid)
         finally:
             if is_new_session and revision == self.selection.revision:
                 self.selection.creating = False
@@ -384,7 +381,6 @@ class HostClient:
         self.selection.reasoning = control.reasoning
         self.selection.session_id = control.session_id
         self.selection.workspace = control.workspace
-        self.selection.archived = control.archived
         self.selection.model_route = None
 
     async def observe_session(self, session_id: str) -> TuiSessionObservation:

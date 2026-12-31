@@ -475,3 +475,19 @@ async def test_plugin_provider_respects_inline_system_projection(inline):
     async for _ in provider.stream(request):
         pass
     assert received[-1]["role"] == ("system" if inline else "user")
+
+
+async def test_archived_session_reopens_on_admission_and_settings_change(tmp_path):
+    from ouro.kernel.session import QueuedInput, SessionMeta, SessionUiMeta
+
+    async with build_engine(tmp_path) as engine:
+        sessions = engine.sessions
+        sid = sessions.create(SessionMeta(), SessionUiMeta(archived=True)).meta.session_id
+        item = QueuedInput({"text": "New question"})
+        await sessions.enqueue(sid, item)
+        assert not sessions.get(sid).ui.archived
+        sessions.archive(sid)
+        await sessions.enqueue(sid, item)
+        assert sessions.get(sid).ui.archived
+        sessions.update_meta(sid, {"unattended": True})
+        assert not sessions.get(sid).ui.archived

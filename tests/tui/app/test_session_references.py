@@ -188,13 +188,13 @@ async def test_cli_metadata_changes_reach_an_open_window(window_client, tmp_path
         await wait_until(
             lambda: (
                 app.state.session.title == "After"
-                and app.client.selection.archived
                 and app.state.session.approval_mode == "full_auto"
                 and app.state.session.unattended
             ),
             pilot,
             description="CLI metadata on the live conversation",
         )
+        assert not (await app.client.sessions.session_view(sid)).archived
 
 
 async def test_navigation_tracks_external_side_conversation_changes(tmp_path, window_client):

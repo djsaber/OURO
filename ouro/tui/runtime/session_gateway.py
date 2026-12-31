@@ -78,13 +78,9 @@ class SessionGateway:
 
     async def update_meta(self, sid: str, **changes: Any) -> None:
         await self.engine.request("PATCH", session(sid) + "/meta", **changes)
-        if sid == self.selection.session_id and self.selection.archived:
-            await self.set_session_archived(sid, archived=False)
 
     async def set_session_archived(self, session_id: str, *, archived: bool) -> None:
         await self.engine.request("PATCH", session(session_id) + "/ui", archived=archived)
-        if self.selection.session_id == session_id:
-            self.selection.archived = archived
 
     async def rename_session(self, sid: str, title: str) -> str:
         ui = await self.engine.request(
@@ -135,18 +131,10 @@ class SessionGateway:
         result = await self.engine.request(
             "GET", base + f"/messages?before_seq={before}&limit=200&view=conversation"
         )
-        page = result.get("history", result)
+        page = result["history"]
         if page["history_epoch"] != history_epoch:
             raise ConflictError("The conversation history changed")
-        if "history" in result:
-            return decode.read_history(session_id, page, result["runs"], result["compactions"])
-        # A running v1 engine from before the window started may only return the page.
-        ids = {row["run_id"] for row in page["messages"] if row["run_id"]}
-        requests = (self.engine.request("GET", base + "/runs/" + escape(rid)) for rid in ids)
-        summaries, *runs = await asyncio.gather(
-            self.engine.request("GET", base + "/summaries"), *requests
-        )
-        return decode.read_history(session_id, page, runs, summaries)
+        return decode.read_history(session_id, page, result["runs"], result["compactions"])
 
     async def session_context_preview(self, session_id: str) -> Text | None:
         data = await self.engine.request("GET", session(session_id) + "/context")

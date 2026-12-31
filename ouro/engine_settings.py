@@ -44,9 +44,6 @@ class EngineSettings:
     def __init__(self, resolver: RuntimeSettingsResolver) -> None:
         self.resolver = resolver
 
-    def read(self) -> JsonObject:
-        return self.resolver.file.read()
-
     def update(self, values: JsonObject) -> JsonObject:
         return self.resolver.update(values)
 

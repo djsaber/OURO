@@ -47,6 +47,7 @@ class OuroEngine:
         self.plugins = plugins
         self.recovery = recovery
         self.agents = recovery.agents
+        self.usage = recovery.agents.usage
         self.tasks = tasks
         self.settings = settings
         self.events = runs.events
@@ -81,7 +82,7 @@ class OuroEngine:
         return self.runs.scheduler.pending or self.events.running
 
     def daily_usage(self) -> UsageReport:
-        return self.agents.usage.query_period_usage(UsageQuery(group_by="date"))
+        return self.usage.query_period_usage(UsageQuery(group_by="date"))
 
     def start_workers(self, concurrency: int = 4) -> None:
         if self.workers or concurrency < 1 or self.closing:
@@ -247,7 +248,7 @@ class OuroEngine:
             "final_request_id": final.turn_id if final else None,
             "resource_ids": result.resource_ids,
             "had_tool_error": result.had_tool_error,
-            "usage": self.agents.usage.query_run_usage(rid),
+            "usage": self.usage.query_run_usage(rid),
         }
 
     def inspect_context(self, session_id: str, *, content: bool = True) -> dict[str, Any]:

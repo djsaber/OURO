@@ -86,6 +86,8 @@ def enqueue(
         seq = db.execute(
             "SELECT COALESCE(MIN(seq),1)-1 FROM queued_inputs WHERE session_id=?", (sid,)
         ).fetchone()[0]
+    if s["archived"]:
+        db.execute("UPDATE sessions SET archived=0 WHERE session_id=?", (sid,))
     if s["queue_paused"] and item.source == "user":
         db.execute("UPDATE sessions SET queue_paused=0 WHERE session_id=?", (sid,))
     db.execute(

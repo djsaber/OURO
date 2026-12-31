@@ -9,6 +9,8 @@ from datetime import datetime, time
 from pathlib import Path
 from typing import Any, cast
 
+from pydantic import TypeAdapter
+
 from ouro.app.engine import OuroEngine
 from ouro.kernel.cancellation import run_blocking
 from ouro.kernel.errors import MissingRecordError
@@ -28,6 +30,7 @@ from ouro.kernel.session import (
 from ouro.kernel.skill import SkillPackageId
 from ouro.kernel.task import AgentTaskTarget
 from ouro.kernel.tool import ToolCallRecord
+from ouro.kernel.usage import UsageCorrection, UsageSelection
 from ouro.kernel.values import new_id
 
 from .discovery import ENGINE_PROTOCOL
@@ -98,6 +101,18 @@ async def dispatch(
             return engine.settings.mcp.statuses()
         case "POST", ["v1", "mcp", server_id, action]:
             return await engine.settings.mcp.control(server_id, action)
+        case "POST", ["v1", "usage", "modify"]:
+            correction = TypeAdapter(UsageCorrection).validate_python(
+                body["correction"], extra="forbid"
+            )
+            return engine.usage.correct(body["entry_id"], correction)
+        case "POST", ["v1", "usage", "reset"]:
+            selection = TypeAdapter(UsageSelection).validate_python(
+                body["selection"], extra="forbid"
+            )
+            if not isinstance(body["note"], str):
+                raise ValueError("a reset note is required")
+            return engine.usage.reset(selection, body["note"])
         case "GET", ["v1", "usage", "daily"]:
             report = engine.daily_usage()
             return {"totals": report.totals, "days": report.by_day}
@@ -254,8 +269,6 @@ async def dispatch(
             return await engine.trash_tree(
                 sid, tuple(body["confirmed"]), from_catalog=body.get("from_catalog") is True
             )
-        case "POST", ["v1", "sessions", sid, "history", "truncate"]:
-            return sessions.truncate(sid, body["before_message_id"], body["expected_last_id"])
         case "POST", ["v1", "sessions", sid, "compact"]:
             run, record = await engine.runs.compact(sid)
             return {
@@ -381,8 +394,6 @@ async def dispatch(
             return {}
         case "POST", ["v1", "providers", "check"]:
             return await engine.settings.check_provider(body["route"], body["options"])
-        case "GET", ["v1", "settings"]:
-            return engine.settings.read()
         case "POST", ["v1", "plugins", "commands", name]:
             return await engine.plugins.command(
                 None, name, body.get("argument", ""), workspace=body.get("workspace")

@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import math
 from dataclasses import asdict
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any, Literal, TypedDict, Unpack
+
+from pydantic import TypeAdapter
 
 from ouro.adapters.sqlite import SQLiteStore
 from ouro.cli.arguments import (
@@ -23,6 +26,7 @@ from ouro.kernel.usage import (
     UsageSummary,
 )
 from ouro.local import resolve_home
+from ouro.server.client import EngineClient
 
 
 def add_usage_parser(subparsers: argparse._SubParsersAction) -> None:
@@ -258,6 +262,31 @@ def show_usage_entry(
     return 0
 
 
+async def _correct(home: Path, entry_id: str, correction: UsageCorrection) -> BilledUsage:
+    async with EngineClient.when_running(home) as client:
+        if client is None:
+            with SQLiteStore(home) as store:
+                return store.usage.correct(entry_id, correction)
+        result = await client.request(
+            "POST", "/v1/usage/modify", entry_id=entry_id, correction=asdict(correction)
+        )
+        return TypeAdapter(BilledUsage).validate_python(result)
+
+
+async def _reset(home: Path, selection: UsageSelection, note: str) -> UsageSummary:
+    async with EngineClient.when_running(home) as client:
+        if client is None:
+            with SQLiteStore(home) as store:
+                return store.usage.reset(selection, note)
+        result = await client.request(
+            "POST",
+            "/v1/usage/reset",
+            selection=TypeAdapter(UsageSelection).dump_python(selection, mode="json"),
+            note=note,
+        )
+        return TypeAdapter(UsageSummary).validate_python(result)
+
+
 def modify_usage_entry(
     entry_id: str,
     *,
@@ -283,8 +312,7 @@ def modify_usage_entry(
             round(estimated_cost * 1_000_000) if estimated_cost is not None else None,
             clear_estimated_cost,
         )
-        with SQLiteStore(resolve_home(home)) as store:
-            item = store.usage.correct(entry_id, correction)
+        item = asyncio.run(_correct(resolve_home(home), entry_id, correction))
     except KeyError:
         return report_error(ValueError(f"usage entry not found: {entry_id}"), json_mode=json_mode)
     except (OuroError, ValueError) as exc:
@@ -332,8 +360,7 @@ def reset_usage(
             if confirm not in {"y", "yes"}:
                 print("Cancelled.")
                 return 0
-        with SQLiteStore(resolve_home(home)) as store:
-            totals = store.usage.reset(usage_filter, note)
+        totals = asyncio.run(_reset(resolve_home(home), usage_filter, note))
     except (OuroError, ValueError) as exc:
         return report_error(exc, json_mode=json_mode)
     if json_mode:

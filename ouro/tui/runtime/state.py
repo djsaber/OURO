@@ -109,7 +109,6 @@ class SessionState:
     load_generation: int = 0
     workspace: str | None = None
     model_route: str | None = None
-    archived: bool = False
     creating: bool = False
 
     title: str = DEFAULT_SESSION_TITLE
@@ -167,7 +166,6 @@ class SessionState:
         self.load_generation += 1
         self.creating = False
         self.session_id = None
-        self.archived = False
 
     async def set_workspace(self, value: str) -> str:
         if self.session_id is not None or self.creating:

@@ -43,7 +43,6 @@ class EngineServer:
         self.token = secrets.token_hex(32)
         self.handlers: set[asyncio.Task[None]] = set()
         self.last_request = monotonic()
-        self.streams = 0
         self.listener: socket.socket
         self.accepting: asyncio.Task[None]
 
@@ -265,7 +264,6 @@ class EngineServer:
             b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n"
             b"Cache-Control: no-store\r\nConnection: close\r\n\r\n" + await anext(packets),
         )
-        self.streams += 1
         disconnected = asyncio.create_task(loop.sock_recv(conn, 1))
 
         async def send() -> None:
@@ -280,7 +278,6 @@ class EngineServer:
             for task in done:
                 task.result()
         finally:
-            self.streams -= 1
             disconnected.cancel()
             sending.cancel()
             await asyncio.gather(disconnected, sending, return_exceptions=True)

@@ -194,7 +194,7 @@ async def test_disconnect_keeps_run_alive_and_other_window_can_abort(tmp_path):
 async def test_discovery_rejects_incompatible_running_engine_immediately(tmp_path):
     async def legacy_health(reader, writer):
         await reader.readuntil(b"\r\n\r\n")
-        body = b'{"ok":true}'
+        body = b'{"ok":true,"protocol":8}'
         writer.write(
             b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
             + f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode()
@@ -822,3 +822,39 @@ async def test_optional_client_distinguishes_stale_and_live_endpoints(tmp_path):
         async with EngineClient.when_running(tmp_path) as client:
             assert client is not None
             assert (await client.request("GET", "/health"))["ok"]
+
+
+async def test_live_engine_owns_cli_usage_corrections_and_filtered_reset(
+    tmp_path, capsys, monkeypatch
+):
+    from ouro.cli.main import main
+    from ouro.kernel.usage import UsageEntry, UsageSelection
+
+    def offline(*args):
+        pytest.fail("CLI attempted a second direct SQLite write")
+
+    monkeypatch.setattr("ouro.cli.commands.usage.SQLiteStore", offline)
+    async with windows(tmp_path, PausedProvider()) as (engine, _, client, _):
+        publish(tmp_path / "engine.json", client.endpoint)
+        for model in ("a", "b"):
+            engine.usage.record_usage(
+                UsageEntry(model, "example", model, 1, 2, purpose="plugin", owner_id="owner")
+            )
+        item = next(
+            row
+            for row in engine.usage.list_entries(UsageSelection(), 2, None).rows
+            if row.entry.model == "a"
+        )
+
+        async def usage(*args):
+            argv = ["usage", *args, "--note", "invoice", "--json", "--home", str(tmp_path)]
+            assert await asyncio.to_thread(main, argv) == 0
+            return json.loads(capsys.readouterr().out)
+
+        result = await usage("modify", item.entry_id, "--input-tokens", "12")
+        assert result["entry"]["revision"] == 2
+        result = await usage("reset", "--model", "a", "--force", "--since", "2020-01-01")
+        assert result["affected_count"] == 1
+        assert result["affected_totals"]["input_tokens"] == 12
+        [kept] = engine.usage.list_entries(UsageSelection(), 2, None).rows
+        assert kept.entry.model == "b"

@@ -4,7 +4,11 @@ Releases appear newest first. Commands, storage formats, and compatibility notes
 
 ## Unreleased
 
-- Start with a fresh engine home. The engine uses SQLite schema 14, session archive format 9 and host protocol 8. Tool approvals stay private to the host. Model input inspection includes rendered skills and semantic envelopes.
+- Session input and settings changes now unarchive conversations immediately. Usage corrections and resets go through the running engine. Host protocol 9 removes the settings read and standalone history truncation endpoints.
+- Media and summaries follow the selected model’s capabilities. Interrupting a queued or suspended agent delivers the result immediately.
+- Plugin provider names cannot take over built-in or configured routes. Faulty tool refreshes are isolated. Conflicting exclusive mode requests return a tool error and preserve the active mode.
+
+- Start with a fresh engine home. The engine uses SQLite schema 14, session archive format 9 and host protocol 9. Tool approvals stay private to the host. Model input inspection includes rendered skills and semantic envelopes.
 - Plugin SDK v4 lets plugins define review titles, actions, options and feedback prompts. Plugins can publish result notices, bind usage to modes and control queued command inputs independently of runs. User MCP reconnects and agent profile changes preserve the active plugin inventory.
 
 ## 0.5.2 — 2026-12-29
