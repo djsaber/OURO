@@ -297,10 +297,10 @@ class Sessions:
         with source as updates:
             while True:
                 event = await updates.get()
-                with closing(self.capabilities()) as snapshot:
-                    if not snapshot.hooks_for("on_event", active_modes=None):
-                        continue
-                    try:
+                try:
+                    with closing(self.capabilities()) as snapshot:
+                        if not snapshot.hooks_for("on_event", active_modes=None):
+                            continue
                         async for _ in HookRunner().decisions(
                             snapshot,
                             "on_event",
@@ -308,5 +308,5 @@ class Sessions:
                             {"kind": event.kind, "run_id": event.run_id, "payload": event.payload},
                         ):
                             pass
-                    except Exception:
-                        logging.getLogger(__name__).exception("Session event observer failed")
+                except Exception:
+                    logging.getLogger(__name__).exception("Session event observer failed")

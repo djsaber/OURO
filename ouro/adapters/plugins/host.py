@@ -203,7 +203,12 @@ class Catalog:
         result = await command.invoke(sdk.CommandContext(workspace, generate), argument)
         if isinstance(result, str):
             return {"content": result}
-        return {"content": result.content, "data": result.data, "is_error": result.is_error}
+        return {
+            "content": result.content,
+            "data": result.data,
+            "is_error": result.is_error,
+            "notice": result.notice,
+        }
 
     def __init__(self, host: ExtensionHost, packages: Mapping[str, LoadedPackage]) -> None:
         self.packages = tuple(packages.values())

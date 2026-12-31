@@ -438,3 +438,32 @@ async def test_driver_final_handle_identifies_the_current_text_reply(home, invok
             assert messages[-1].content[0]["driver_id"] == "workflow"
         else:
             assert run.status == "completed", run.error
+
+
+async def test_event_observer_survives_snapshot_failure(home, monkeypatch):
+    failed, received = asyncio.Event(), asyncio.Event()
+
+    async def observe(session, payload):
+        received.set()
+
+    with home(Script(reply())) as h:
+        sid = h.create()
+        h.host.hooks = [HookRegistration("on_event", "auditor", observe)]
+        snapshot = h.sessions.capabilities
+
+        def unreliable():
+            if not failed.is_set():
+                failed.set()
+                raise ValueError("bad catalog")
+            return snapshot()
+
+        monkeypatch.setattr(h.sessions, "capabilities", unreliable)
+        observer = asyncio.create_task(h.sessions.observe_hooks(sid))
+        try:
+            await asyncio.wait_for(failed.wait(), 5)
+            await h.sessions.enqueue(sid, QueuedInput({"text": "go"}))
+            await asyncio.wait_for(received.wait(), 5)
+        finally:
+            observer.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await observer

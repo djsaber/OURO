@@ -1,5 +1,6 @@
 """Project current local settings into engine execution policies."""
 
+import logging
 from collections.abc import Mapping
 from dataclasses import dataclass
 
@@ -12,6 +13,7 @@ from ouro.config.prompts import PromptConfigManager
 from ouro.config.runtime import RuntimeSettingsResolver
 from ouro.kernel.context import compose_system_prompt
 from ouro.kernel.delegation import AgentDefinition, SpawnPolicy
+from ouro.kernel.errors import ConfigError
 from ouro.kernel.run import RunBudget
 from ouro.kernel.session import SessionSnapshot
 from ouro.kernel.tool import ToolDefinition
@@ -23,7 +25,11 @@ from ouro.tools.base import ToolExecutionContext
 def agent_profiles(
     profiles: AgentDefinitionsConfigManager, agents: Mapping[str, AgentDefinition] | None
 ) -> tuple[Mapping[str, AgentDefinition], SpawnPolicy]:
-    current = profiles.snapshot()
+    try:
+        current = profiles.snapshot()
+    except ConfigError as exc:
+        logging.getLogger(__name__).warning("Agent spawning unavailable: %s", exc)
+        return {}, SpawnPolicy(allow_write=False, allow_mcp=False)
     if agents is not None:
         return agents, current.runtime.spawn_policy
     definitions = {

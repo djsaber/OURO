@@ -1,7 +1,9 @@
 """Construct a local engine and its process-scoped resources."""
 
+import logging
 from collections.abc import AsyncGenerator, Callable, Mapping
 from contextlib import AsyncExitStack, ExitStack, asynccontextmanager
+from copy import copy
 from dataclasses import asdict, dataclass, field
 from functools import partial
 from pathlib import Path
@@ -22,6 +24,7 @@ from ouro.config.providers.manager import ProviderConfigManager
 from ouro.config.runtime import RuntimeSettingsResolver
 from ouro.kernel.delegation import AgentDefinition
 from ouro.kernel.driver import RunDriver
+from ouro.kernel.errors import ConfigError
 from ouro.kernel.host_tools import AGENT_CONTROL_TOOL_NAMES
 from ouro.kernel.ports.extensions import (
     ApprovalReviewer,
@@ -66,21 +69,23 @@ class NativeRegistry:
     providers: Mapping[str, ModelProviderFactory]
     resolve: Callable[[str, Mapping[str, ModelProviderFactory]], ModelProviderFactory]
     reviewers: Mapping[str, ApprovalReviewer]
-    _revision: object = field(default_factory=object, init=False)
-    _tools: dict[str, ToolDefinition] = field(default_factory=dict, init=False)
+    _view: EngineSnapshot | None = field(default=None, init=False)
 
-    def tools(self, catalog: Catalog) -> Mapping[str, ToolDefinition]:
+    def snapshot(self, catalog: Catalog) -> EngineSnapshot:
         revision = self.revision()
-        if revision != self._revision:
-            self._tools = self.definitions()
-            self._revision = revision
-        if clashes := self._tools.keys() & catalog.tools.keys():
-            raise ValueError(f"duplicate contribution: {min(clashes)}")
-        return MappingProxyType({**self._tools, **catalog.tools})
+        cached = self._view
+        if cached is None or cached.catalog is not catalog or revision != cached.revision:
+            cached = self._view = EngineSnapshot(self, catalog, revision)
+        # Only the lease is reader-local. The cache never pins a retiring package.
+        reader = copy(cached)
+        catalog.acquire()
+        return reader
 
     def validate(self, catalog: Catalog) -> None:
-        self.tools(catalog)
-        clashes = (
+        tools = self.definitions()
+        clashes = {
+            name for name in tools.keys() & catalog.tools.keys() if tools[name].source != "mcp"
+        } | (
             self.providers.keys() & catalog.providers.keys()
             | self.reviewers.keys() & catalog.approval_reviewers.keys()
         )
@@ -91,9 +96,17 @@ class NativeRegistry:
 class EngineSnapshot:
     """Pin a plugin generation and a read-only native tool inventory for one reader."""
 
-    def __init__(self, native: NativeRegistry, catalog: Catalog) -> None:
+    def __init__(self, native: NativeRegistry, catalog: Catalog, revision: object) -> None:
         self.catalog = catalog
-        self.tools = native.tools(catalog)
+        self.revision = revision
+        tools = native.definitions()
+        for name in tools.keys() & catalog.tools.keys():
+            logging.getLogger(__name__).warning(
+                "Ignoring conflicting user MCP tool %s owned by plugin %s",
+                name,
+                catalog.tools[name].owner_id,
+            )
+        self.tools = MappingProxyType({**tools, **catalog.tools})
         self.runtimes = MappingProxyType({**native.runtimes(self.tools), **catalog.runtimes})
         self.resolve = native.resolve
         self.providers = MappingProxyType({**native.providers, **catalog.providers})
@@ -103,7 +116,6 @@ class EngineSnapshot:
         self.approval_reviewers = tuple(self.reviewers)
         self.commands = catalog.commands
         self.closed = False
-        catalog.acquire()
 
     def close(self) -> None:
         if not self.closed:
@@ -271,10 +283,17 @@ def build_engine(
 
         packages = plugin_store(root)
 
+        def revision() -> object:
+            try:
+                stamp = profiles.file.revision()
+            except ConfigError:
+                return runtime.revision(), "unreadable"
+            return runtime.revision(), stamp
+
         native = NativeRegistry(
             tools,
             runtimes,
-            lambda: (runtime.revision(), profiles.file.revision()),
+            revision,
             providers or {},
             routes.resolve,
             {BUILTIN_RULES_REVIEWER_ID: RuleApprovalReviewer()},
@@ -288,7 +307,7 @@ def build_engine(
         )
 
         def capabilities() -> EngineSnapshot:
-            return EngineSnapshot(native, host.current_catalog())
+            return native.snapshot(host.current_catalog())
 
         session_policy = SessionPolicy(delegation, prompts, routes, settings)
         context = ContextBuilder(

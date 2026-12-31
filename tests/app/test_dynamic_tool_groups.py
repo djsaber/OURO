@@ -353,3 +353,56 @@ async def test_cold_approval_checks_the_actual_arguments_against_the_current_too
             assert "topic" in frame.content[0]["result"]["error"]
         else:
             assert frame.content[0]["result"]["content"] == "query:term"
+
+
+async def test_invalid_agent_settings_isolate_spawn_and_recover(tmp_path, caplog):
+    async with build_engine(tmp_path) as engine:
+        config = AgentDefinitionsConfigManager(tmp_path).file.path
+        config.parent.mkdir(exist_ok=True)
+        with closing(engine.snapshot()) as first, closing(engine.snapshot()) as second:
+            assert first.tools is second.tools
+            assert "SpawnAgent" in first.tools
+            config.write_text("{", encoding="utf8")
+            names = {tool["name"] for tool in engine.capabilities()["tools"]}
+            assert "SpawnAgent" not in names and "Read" in names
+            assert "Agent spawning unavailable" in caplog.text
+            config.write_text("{}", encoding="utf8")
+            assert "SpawnAgent" in {tool["name"] for tool in engine.capabilities()["tools"]}
+
+
+async def test_live_user_mcp_conflict_preserves_plugin_and_other_tools(
+    tmp_path, monkeypatch, caplog
+):
+    server = FakeSession(tools=[])
+    factory = FakeFactory(server)
+    monkeypatch.setattr("ouro.mcp.manager._default_client_factory", lambda: factory)
+    async with build_engine(tmp_path) as engine:
+        server_id = await connect_mcp(engine, tmp_path, "direct")
+        name = f"{server_id}__read"
+        source = tmp_path / "sample"
+        source.mkdir()
+        (source / "plugin.py").write_text(
+            f"""
+from ouro.sdk.plugins import Capabilities, PluginRegistration, Result, StandaloneCommand, Tool
+def register(ctx):
+    async def invoke(call): return Result('plugin')
+    async def status(ctx, argument): return Result('ok', notice='ready')
+    tool=Tool('{name}', 'Example', invoke)
+    command=StandaloneCommand('check','Help',status)
+    return PluginRegistration(Capabilities(tools=(tool,),commands=(command,)))
+""",
+            encoding="utf8",
+        )
+        engine.plugins.install(source, "sample")
+        await engine.plugins.configure("sample", enabled=True)
+        server.tools = [MCPRemoteTool(name="read"), MCPRemoteTool(name="search")]
+        factory.tools_changed()
+        await wait_until(
+            lambda: f"{server_id}__search" in mcp_names(engine), description="unrelated MCP tool"
+        )
+        assert "conflicting user MCP tool" in caplog.text
+        with closing(engine.snapshot()) as snapshot:
+            assert snapshot.tools[name].owner_id == "sample"
+        assert (await engine.plugins.command(None, "check"))["notice"] == "ready"
+        await engine.plugins.configure("sample", enabled=False)
+        assert name in mcp_names(engine)
