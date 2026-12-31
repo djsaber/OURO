@@ -590,18 +590,18 @@ def interaction_request(call: dict[str, Any]) -> object:
     return request.get("data", request) if isinstance(request, dict) else request
 
 
-_FAILED_SUBAGENT_STATUSES = frozenset({"failed", "aborted", "recoverable"})
+FAILED_SUBAGENT_STATUSES = frozenset({"failed", "aborted", "recoverable"})
 
 
-def _subagent_task_status(agent: AgentTreeNode) -> str:
+def subagent_task_status(agent: AgentTreeNode) -> str:
     if agent.status == "completed":
         return "done"
-    if agent.status in _FAILED_SUBAGENT_STATUSES:
+    if agent.status in FAILED_SUBAGENT_STATUSES:
         return "failed"
     if agent.status == "paused":
         return "paused"
-    return _subagent_execution_status(agent.execution_mode)
+    return subagent_execution_status(agent.execution_mode)
 
 
-def _subagent_execution_status(execution_mode: object) -> str:
+def subagent_execution_status(execution_mode: object) -> str:
     return "background" if execution_mode == "async" else "working"

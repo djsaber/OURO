@@ -36,7 +36,7 @@ from ouro.tui.runtime.models import (
     TuiSystemStatus,
 )
 from ouro.tui.runtime.session_gateway import SessionGateway
-from ouro.tui.runtime.state import WindowSelection
+from ouro.tui.runtime.state import SessionState
 from ouro.tui.runtime.status import model_display_label
 from ouro.tui.runtime.stream import EngineConnection, TuiSessionObservation, WindowStreams
 
@@ -66,9 +66,7 @@ class HostClient:
         self._defaults = m.TuiDraftConfiguration(approval_mode=approval_mode, unattended=unattended)
         self.started = False
         self.changed = publish_status_changed or (lambda: None)
-        self.selection = WindowSelection(
-            approval_mode, unattended, ReasoningRequest(), self.changed
-        )
+        self.selection = SessionState(approval_mode, unattended, ReasoningRequest(), self.changed)
         self.stream = WindowStreams(client)
         self.sessions = SessionGateway(self.selection, self.stream)
         self.config = ConfigGateway(
@@ -110,7 +108,6 @@ class HostClient:
             self.sessions.task_status(),
         )
         return project_system_status(
-            self.selection.workspace,
             models,
             skills,
             counts,
@@ -259,7 +256,7 @@ class HostClient:
             return (None, None)
         return (session.model_route, session.workspace)
 
-    async def _current(self) -> WindowSelection | m.SessionView:
+    async def _current(self) -> SessionState | m.SessionView:
         sid = self.selection.session_id
         return await self.sessions.session_view(sid) if sid else self.selection
 
@@ -518,7 +515,6 @@ def controls(modes: tuple[str, ...]) -> tuple[TuiSessionControlStatus, ...]:
 
 
 def project_system_status(
-    workspace: str | None,
     models: tuple[AvailableModel, ...],
     skills: tuple[SkillView, ...],
     counts: TaskCounts,
@@ -528,7 +524,6 @@ def project_system_status(
     plugins: tuple[InstalledPlugin, ...],
 ) -> TuiSystemStatus:
     status = TuiSystemStatus(
-        workspace=workspace,
         model_names=tuple(sorted(map(model_display_label, models), key=str.casefold)),
         model_count=len(models),
         skill_count=len(skills),

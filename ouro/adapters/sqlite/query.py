@@ -52,7 +52,9 @@ class SessionQueries:
                 return [
                     SessionTreeMember(*row)
                     for row in db.execute(
-                        "SELECT session_id,active_run_id,root_session_id FROM sessions "
+                        "SELECT session_id,active_run_id,root_session_id,"
+                        "(SELECT source_id FROM session_lineage l "
+                        "WHERE l.session_id=sessions.session_id AND l.kind='side') FROM sessions "
                         "WHERE session_id IN ("
                         + catalog.tree_members_sql(query.from_catalog)
                         + ") ORDER BY session_id",

@@ -1,5 +1,5 @@
 from calendar import month_name
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import Literal, Protocol
@@ -51,19 +51,6 @@ def _session_choice_label(item: SessionCatalogEntry, *, theme: TuiTheme) -> str:
 
 def _has_navigation_node(item: SessionCatalogEntry) -> bool:
     return item.kind == "primary" and not item.archived and item.catalog_error is None
-
-
-def _side_session_nodes(related: Iterable[SessionCatalogEntry]) -> tuple[SessionCatalogEntry, ...]:
-    return tuple(
-        sorted(
-            (item for item in related if _has_navigation_node(item)),
-            key=lambda item: (
-                item.created_at.timestamp() if item.created_at else float("-inf"),
-                item.session_id,
-            ),
-            reverse=True,
-        )
-    )
 
 
 def _session_open_targets(
@@ -157,7 +144,6 @@ class SessionMenu:
     set_title: Callable[[str], None]
     forget_history: Callable[[str], None]
     forget_drafts: Callable[[set[str]], Awaitable[None]]
-    sync_nodes: Callable[[], None]
     domain: str = field(default="default", init=False)
     catalog: tuple[SessionCatalogEntry, ...] = field(default=(), init=False)
 
@@ -386,10 +372,4 @@ class SessionMenu:
         except Exception as exc:  # noqa: BLE001
             self.nav.notify_error(exc, title="Could not refresh the conversation list")
             return False
-        owner = self.session.root_id
-        if owner is not None:
-            self.session.side_sessions = _side_session_nodes(
-                entry for entry in self.catalog if entry.side_source_id == owner
-            )
-            self.sync_nodes()
         return True

@@ -31,6 +31,10 @@ def _detail() -> InstalledPlugin:
 async def test_plugin_management_updates_plugin_default_tool_policy(tmp_path, monkeypatch):
     from ouro.bootstrap import build_configuration
 
+    notices = []
+    monkeypatch.setattr(
+        OuroTuiApp, "notify", lambda self, message, **kwargs: notices.append(str(message))
+    )
     app = OuroTuiApp(home=tmp_path)
     detail = _detail()
 
@@ -74,7 +78,7 @@ async def test_plugin_management_updates_plugin_default_tool_policy(tmp_path, mo
         monkeypatch.setattr(app.client.config, "permission_configuration", failed_read)
         await choose_menu(pilot, "Tool policy")
         assert menu.page_title.endswith("Example")
-        assert any(n.message == "Policy file unavailable" for n in app._notifications)
+        assert "Policy file unavailable" in notices
 
 
 @pytest.mark.parametrize("leave", ("stay", "back", "close"))

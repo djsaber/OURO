@@ -16,8 +16,6 @@ from ouro.tui.runtime.status import project_run_presentations
 from ouro.tui.runtime.stream import (
     SessionProjection,
 )
-from ouro.tui.ui.widgets import StatusLine
-from ouro.tui.workspace.composer.input import Composer
 from ouro.tui.workspace.conversation.history import (
     ConversationHistory,
     MessageSourceRequested,
@@ -58,7 +56,7 @@ class HistoryFlow:
         if current is None:
             return incoming
 
-        conversation = self.win.app.query_one(ConversationView)
+        conversation = self.win.conversation
         scroll_y = conversation.held_scroll_y()
         state = conversation.take_history_state()
         if state is None and history.anchor is None and scroll_y is None:
@@ -89,7 +87,7 @@ class HistoryFlow:
         cached = history.sessions.get(session.session_id)
         entries: Sequence[TranscriptEntry]
         if self.win.state.session.visible_id == session.session_id:
-            entries = self.win.app.query_one(ConversationHistory).entries
+            entries = tuple(self.win.transcript.buffer.items)
             anchor = history.anchor
             harness = history.show_harness_messages
         elif cached is not None:
@@ -153,7 +151,7 @@ class HistoryFlow:
         if target != "bottom" and self.win.state.history.next_before_seq is not None:
             self.request_earlier_history(all_pages=True, navigate_to=target)
             return
-        conversation = self.win.app.query_one(ConversationView)
+        conversation = self.win.conversation
         if target == "top":
             conversation.release_anchor()
             conversation.scroll_home(animate=False)
@@ -217,8 +215,8 @@ class HistoryFlow:
                 if history.request is not request or revision != session_state.revision:
                     return
                 if request.navigate_to == "previous":
-                    if self.win.app.query_one(ConversationView).scroll_to_previous_turn(
-                        by_run=session_state.read_only
+                    if self.win.conversation.scroll_to_previous_turn(
+                        by_run=not session_state.allows("submit")
                     ):
                         request.navigate_to = None
                         break
@@ -235,7 +233,7 @@ class HistoryFlow:
                     return
                 if request.navigate_to is not None:
                     self.navigate_to(request.navigate_to)
-                composer = self.win.app.query_one(Composer)
+                composer = self.win.surface.composer
                 command_context = composer.command_context()
                 if command_context is not None:
                     self.refresh_options(command_context[0])
@@ -258,8 +256,8 @@ class HistoryFlow:
         cursor = history.next_before_seq
         if projection is None or cursor is None:
             return False
-        conversation = self.win.app.query_one(ConversationView)
-        hide_inherited = conversation.hide_inherited
+        conversation = self.win.conversation
+        hide_inherited = self.win.transcript.hide_inherited
         window = await self.win.client.sessions.history_window(
             projection.session_id, before=cursor, history_epoch=projection.history_epoch
         )
@@ -445,34 +443,20 @@ class HistoryFlow:
             return
         self.navigate_to_session_node(agent.session_id)
 
-    def navigate_to_session_node(self, session_id: str) -> None:
-        if (
-            self.win.state.closing
-            or len(self.win.app.screen_stack) > 1
-            or not self.win.app.query(SessionNavigationPanel)
-        ):
+    def navigate_to_session_node(self, target: str | int) -> None:
+        if len(self.win.app.screen_stack) > 1 or not self.win.surface_available():
             return
-        panel = self.win.app.query_one(SessionNavigationPanel)
+        panel = self.win.surface.navigation
         if not panel.display:
             return
-        panel.begin_navigation()
-        target = panel.select_session(session_id)
-        self.request_session_switch(target)
-
-    def navigate_session_node(self, offset: int) -> None:
-        if (
-            self.win.state.closing
-            or len(self.win.app.screen_stack) > 1
-            or not self.win.app.query(SessionNavigationPanel)
-        ):
-            return
-        panel = self.win.app.query_one(SessionNavigationPanel)
-        if not panel.display:
-            return
-        if not self.node_runner.running:
+        if isinstance(target, int) and not self.node_runner.running:
             panel.end_navigation()
         panel.begin_navigation()
-        self.request_session_switch(panel.select_relative(offset))
+        self.request_session_switch(
+            panel.select_relative(target)
+            if isinstance(target, int)
+            else panel.select_session(target)
+        )
 
     def request_session_switch(self, target_session_id: str | None) -> None:
         session_state = self.win.state.session
@@ -480,7 +464,7 @@ class HistoryFlow:
             not self.node_runner.running and target_session_id == session_state.visible_id
         ):
             if not self.node_runner.running:
-                self.win.app.query_one(SessionNavigationPanel).end_navigation()
+                self.win.surface.navigation.end_navigation()
             return
         if target_session_id == session_state.switching_to:
             return
@@ -498,8 +482,8 @@ class HistoryFlow:
 
     def _finish_navigation(self) -> None:
         self.win.state.session.switching_to = None
-        if self.win.app.query(SessionNavigationPanel):
-            panel = self.win.app.query_one(SessionNavigationPanel)
+        if self.win.surface_available():
+            panel = self.win.surface.navigation
             panel.set_current_session(self.win.state.session.visible_id)
             panel.end_navigation()
 
@@ -517,7 +501,7 @@ class HistoryFlow:
                 if session_state.projection is not None:
                     self.win.sync_activity(session_state.projection.activity)
                 return
-            self.win.app.query_one(StatusLine).indicator.set_activity("loading_session")
+            self.win.surface.status_line.indicator.set_activity("loading_session")
             await self.open_node(target)
         except Exception as exc:
             if revision == self.node_runner.revision and self.win.surface_available():
@@ -534,15 +518,17 @@ class HistoryFlow:
 
     def action_previous_user_message(self) -> None:
         self.cancel_history_navigation()
-        conversation = self.win.app.query_one(ConversationView)
-        if not conversation.scroll_to_previous_turn(by_run=self.win.state.session.read_only):
+        conversation = self.win.conversation
+        if not conversation.scroll_to_previous_turn(
+            by_run=not self.win.state.session.allows("submit")
+        ):
             conversation.release_anchor()
             self.request_earlier_history(navigate_to="previous")
 
     def action_next_user_message(self) -> None:
         self.cancel_history_navigation()
-        self.win.app.query_one(ConversationView).scroll_to_next_turn(
-            by_run=self.win.state.session.read_only
+        self.win.conversation.scroll_to_next_turn(
+            by_run=not self.win.state.session.allows("submit")
         )
 
     async def on_tool_navigation_requested(

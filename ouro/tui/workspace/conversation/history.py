@@ -14,7 +14,7 @@ from ouro.tui.runtime.models import AgentTreeNode, RuntimeToolCallActivity
 from ouro.tui.terminal.rendering import MessageCopyRequested, RangeSelectionOnly
 from ouro.tui.terminal.theme import theme_for
 from ouro.tui.workspace.conversation import renderer
-from ouro.tui.workspace.conversation.buffer import HistoryBuffer
+from ouro.tui.workspace.conversation.buffer import HistoryBuffer, TranscriptState
 from ouro.tui.workspace.conversation.history_models import (
     MessageSource,
     ReasoningLayout,
@@ -87,14 +87,16 @@ class ConversationHistory(RangeSelectionOnly, ScrollView, can_focus=False):
         self,
         render_tool: ToolActivityRenderer,
         *,
+        transcript: TranscriptState | None = None,
         reasoning_expanded: bool = True,
         collapse_traces: bool = True,
     ) -> None:
         super().__init__(id="conversation-history")
-        buffer = HistoryBuffer(
+        transcript = transcript or TranscriptState()
+        transcript.buffer = HistoryBuffer(
             reasoning_expanded=reasoning_expanded, collapse_traces=collapse_traces
         )
-        self.renderer = HistoryRenderer(self, buffer, render_tool, self.PrefixRendered)
+        self.renderer = HistoryRenderer(self, transcript, render_tool, self.PrefixRendered)
         self._label_hovered = False
         self.display = False
 
@@ -262,7 +264,7 @@ class ConversationHistory(RangeSelectionOnly, ScrollView, can_focus=False):
         if state.prefix_pending:
             state.reset(state.items)
         state.prepared_reasoning.clear()
-        self.renderer.buffer = HistoryBuffer(
+        self.renderer.transcript.buffer = HistoryBuffer(
             reasoning_expanded=state.reasoning_expanded,
             collapse_traces=state.collapse_traces,
         )

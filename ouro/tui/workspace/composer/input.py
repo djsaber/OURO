@@ -21,6 +21,7 @@ from ouro.tui.terminal.driver import ClipboardReadError, read_system_clipboard
 from ouro.tui.terminal.presentation import ContextElement
 from ouro.tui.terminal.theme import DEFAULT_TUI_THEME, theme_for
 from ouro.tui.workspace.composer.attachment_paths import PASTED_TEXT_ATTACHMENT_THRESHOLD
+from ouro.tui.workspace.composer.catalog import command_named
 from ouro.tui.workspace.composer.element_editor import ElementTextArea
 
 COMPOSER_TEXT_MIN_HEIGHT = 1
@@ -491,7 +492,8 @@ class Composer(ElementTextArea):
                 context is not None
                 and " " in context[0]
                 and not self.attachment_menu_open
-                and context[0].partition(" ")[0].casefold() == "/approval"
+                and (command := command_named(context[0].partition(" ")[0])) is not None
+                and command.presence_toggle
             )
         return super().check_action(action, parameters)
 

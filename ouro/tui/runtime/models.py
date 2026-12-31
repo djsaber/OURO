@@ -70,6 +70,10 @@ class RuntimeToolCallActivity:
     started_at: datetime | None = None
     ended_at: datetime | None = None
 
+    @property
+    def opens_agent(self) -> bool:
+        return self.name == "SpawnAgent" and self.status != "streaming"
+
 
 @dataclass(frozen=True, slots=True)
 class ContextMetrics:
@@ -154,6 +158,8 @@ class AgentTreeSnapshot:
     root_session_id: str
     revision: int
     nodes: tuple[AgentTreeNode, ...] = ()
+    main_status: str = "idle"
+    side_sessions: tuple[SessionCatalogEntry, ...] = ()
     root_usage: UsageSummary = field(default_factory=UsageSummary)
     active_count: int = 0
     waiting_count: int = 0

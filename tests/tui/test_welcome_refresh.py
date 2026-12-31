@@ -165,7 +165,7 @@ async def test_workspace_change_during_refresh_keeps_current_selection(
         finally:
             release.set()
         await wait_for_status_refresh(app)
-        assert app.state.status.system.workspace == str(workspace.resolve())
+        assert str(workspace.resolve()) in welcome_text(app)
         assert app.state.status.system.skill_count == 3
         assert "3 available" in welcome_text(app)
 

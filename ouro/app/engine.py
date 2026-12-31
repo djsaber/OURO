@@ -119,8 +119,11 @@ class OuroEngine:
 
     def _started(self, run: RunRecord) -> None:
         self.tasks.settle(run)
+        session = self.sessions.get(run.session_id)
+        if session.side_owner:
+            self.agents.changed(session.side_owner)
         if run.origin == "delegation":
-            root = self.sessions.get(run.session_id).meta.root_session_id
+            root = session.meta.root_session_id
             if root != run.session_id:
                 self.agents.changed(root)
 
@@ -138,7 +141,10 @@ class OuroEngine:
 
     async def _settle(self, run: RunRecord) -> None:
         self.tasks.settle(run)
-        root = self.sessions.get(run.session_id).meta.root_session_id
+        session = self.sessions.get(run.session_id)
+        if session.side_owner:
+            self.agents.changed(session.side_owner)
+        root = session.meta.root_session_id
         for parent in await self.recovery.reconcile(root):
             self.tasks.settle(parent)
         if root != run.session_id:
@@ -264,7 +270,9 @@ class OuroEngine:
         conversation = view == "conversation"
         payload: dict[str, Any] = dict(event.payload)
         if view == "agents" and event.kind == "snapshot":
-            payload = self.agents.tree_snapshot(sid)
+            payload = dict(self.agents.tree_snapshot(sid))
+            payload["main_status"] = self.sessions.get(sid).state.status
+            payload["side_sessions"] = self.sessions.list(SessionListQuery(side_of=sid))
         elif event.kind == "metadata":
             payload["session"] = self.sessions.get(sid)
         elif event.kind == "snapshot":
@@ -352,9 +360,12 @@ class OuroEngine:
             for sid in members:
                 channel = locks.enter_context(self.events.session(sid))
                 await locks.enter_async_context(channel.lock)
+            owner = next((row.side_owner for row in rows if row.session_id == session_id), None)
             result = self.sessions.ledger.trash_tree(
                 session_id, confirmed, from_catalog=from_catalog
             )
+            if owner and owner not in members:
+                self.agents.changed(owner)
             for sid in members:
                 self.runs.scheduler.discard(sid)
                 with self.events.session(sid) as channel:

@@ -74,7 +74,7 @@ async def test_host_new_session_reuses_previous_session_workspace(
         result = await host.submit("use selected workspace")
 
         assert workspace == str(selected.resolve())
-        assert status.workspace == str(selected.resolve())
+        assert host.selection.workspace == str(selected.resolve())
         assert status.model_names == ("default-model", "recent-model")
         assert (await host.sessions.session_view(result.run.session_id)).workspace == str(
             selected.resolve()

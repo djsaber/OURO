@@ -25,7 +25,7 @@ async def test_large_file_menu_drains_arrow_bursts_then_filters_and_selects(
     monkeypatch.setattr(AttachmentPicker, "read_directory", staticmethod(lambda _: entries))
     app = OuroTuiApp(client=await window_client(tmp_path, configured=True))
     async with run_ready_app(app, size=(60, 26)) as pilot:
-        app.state.status.workspace = str(tmp_path)
+        app.state.session.workspace = str(tmp_path)
         composer = app.query_one(Composer)
         await pilot.press("@", *"file", "enter")
         await wait_for_workers(
@@ -67,7 +67,7 @@ async def test_reference_heading_and_count_stay_visible_while_scrolling_and_filt
         skill.write_text(f"---\nname: {name}\ndescription: Test skill.\n---\nTest instructions.")
     app = OuroTuiApp(client=await window_client(tmp_path, configured=True))
     async with run_ready_app(app, size=(44, 22)) as pilot:
-        app.state.status.workspace = str(tmp_path)
+        app.state.session.workspace = str(tmp_path)
         composer = app.query_one(Composer)
         await pilot.press("@", *kind, "enter")
         popup = app.query_one(CommandPopup)

@@ -4,6 +4,7 @@ from textual.containers import Vertical
 from textual.geometry import Region, Size
 
 from ouro.tui.runtime.models import TuiSystemStatus
+from ouro.tui.runtime.state import InteractionState
 from ouro.tui.ui.widgets import StatusLine
 from ouro.tui.workspace.composer.input import Composer
 from ouro.tui.workspace.composer.popup import (
@@ -33,21 +34,28 @@ class WelcomePanel(WelcomeHost):
         self,
         status: TuiSystemStatus | None = None,
         *,
+        interaction: InteractionState | None = None,
         welcome_style: WelcomeStyle = WELCOME_STYLES[DEFAULT_WELCOME_STYLE],
     ) -> None:
-        self._command_popup = CommandPopup()
-        self._interaction_bar = InteractionBar()
-        self._composer = Composer()
-        self._composer.display = False
+        self.command_popup = CommandPopup()
+        self.interaction_bar = InteractionBar()
+        self.composer = Composer()
+        self.composer.display = False
+        interaction = interaction or InteractionState()
+        self.questions = AskUserPanel(interaction)
+        self.plan = PlanConfirmationPanel(interaction)
+        self.navigation = SessionNavigationPanel()
+        self.queue = QueuedInputPanel(interaction)
+        self.status_line = StatusLine()
         surface = Vertical(
-            AskUserPanel(),
-            PlanConfirmationPanel(),
-            self._interaction_bar,
-            SessionNavigationPanel(),
-            self._command_popup,
-            self._composer,
-            QueuedInputPanel(),
-            StatusLine(),
+            self.questions,
+            self.plan,
+            self.interaction_bar,
+            self.navigation,
+            self.command_popup,
+            self.composer,
+            self.queue,
+            self.status_line,
             id="interaction-surface",
         )
         surface.styles.height = "auto"
@@ -57,13 +65,13 @@ class WelcomePanel(WelcomeHost):
 
     def on_mount(self) -> None:
         self.set_viewport_size(self.app.screen.size)
-        self.watch(self._composer, "virtual_size", self._apply_viewport_constraints, init=False)
+        self.watch(self.composer, "virtual_size", self._apply_viewport_constraints, init=False)
 
     def set_welcome_mode(self, enabled: bool) -> None:
         super().set_welcome_mode(enabled)
-        self._command_popup.styles.overlay = "screen" if enabled else "none"
+        self.command_popup.styles.overlay = "screen" if enabled else "none"
         if not enabled:
-            self._command_popup.styles.offset = (0, 0)
+            self.command_popup.styles.offset = (0, 0)
         self._apply_viewport_constraints()
 
     def set_viewport_size(self, size: Size) -> None:
@@ -75,21 +83,21 @@ class WelcomePanel(WelcomeHost):
         above, below = region.y, viewport.height - region.bottom
         place_above = above >= COMMAND_POPUP_MIN_HEIGHT or above >= below
         self._bound_command_popup(max(1, above if place_above else below))
-        self._command_popup.styles.offset = (0, "-100%" if place_above else region.height)
+        self.command_popup.styles.offset = (0, "-100%" if place_above else region.height)
 
     def _bound_command_popup(self, available: int) -> None:
-        self._command_popup.styles.max_height = min(COMMAND_POPUP_MAX_HEIGHT, available)
-        self._command_popup.styles.min_height = min(COMMAND_POPUP_MIN_HEIGHT, available)
+        self.command_popup.styles.max_height = min(COMMAND_POPUP_MAX_HEIGHT, available)
+        self.command_popup.styles.min_height = min(COMMAND_POPUP_MIN_HEIGHT, available)
 
     def _apply_viewport_constraints(self) -> None:
         size = self._viewport_size
         if size is None:
             return
         available = max(
-            1, size.height - _REGULAR_SURFACE_CHROME_HEIGHT - self._composer.projected_height
+            1, size.height - _REGULAR_SURFACE_CHROME_HEIGHT - self.composer.projected_height
         )
         if not self.welcome_active:
             self._bound_command_popup(available)
-        self._interaction_bar.styles.max_height = min(INTERACTION_PANEL_MAX_HEIGHT, available)
-        self._interaction_bar.styles.min_height = min(INTERACTION_PANEL_MIN_HEIGHT, available)
+        self.interaction_bar.styles.max_height = min(INTERACTION_PANEL_MAX_HEIGHT, available)
+        self.interaction_bar.styles.min_height = min(INTERACTION_PANEL_MIN_HEIGHT, available)
         self.refresh(layout=True)

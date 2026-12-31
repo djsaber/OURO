@@ -135,7 +135,7 @@ async def test_directory_navigation_keeps_visible_listing_until_read_completes(
         (child / f"nested-{index}.txt").write_text("child")
     app = OuroTuiApp(client=await window_client(tmp_path / "home", configured=True))
     async with run_ready_app(app) as pilot:
-        app.state.status.workspace = str(tmp_path)
+        app.state.session.workspace = str(tmp_path)
         composer = app.query_one(Composer)
         await pilot.press("@", *"file")
         popup = app.query_one(CommandPopup)
@@ -202,7 +202,7 @@ async def test_unreadable_directory_retains_listing_filter_and_selection(
     path.write_text("notes")
     app = OuroTuiApp(client=await window_client(tmp_path / "home", configured=True))
     async with run_ready_app(app) as pilot:
-        app.state.status.workspace = str(tmp_path)
+        app.state.session.workspace = str(tmp_path)
         await pilot.press("@", *"file", "enter")
         await wait_for_workers(app, [w for w in app.workers if w.group == "reference-options"])
         picker = app.window.reference_picker
@@ -237,7 +237,7 @@ async def test_picker_retains_multiselection_across_directories_and_confirms_dir
     two.write_text("two")
     app = OuroTuiApp(client=await window_client(tmp_path / "home", configured=True))
     async with run_ready_app(app) as pilot:
-        app.state.status.workspace = str(tmp_path)
+        app.state.session.workspace = str(tmp_path)
         screen = app.screen
         composer = app.query_one(Composer)
         await pilot.press("@", *"file", "enter")

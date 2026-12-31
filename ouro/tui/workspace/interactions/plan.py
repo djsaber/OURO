@@ -17,6 +17,7 @@ from ouro.sdk.plugins.interactions import (
     parse_plan_confirmation,
 )
 from ouro.tui.runtime.models import PendingInteraction
+from ouro.tui.runtime.state import InteractionState
 from ouro.tui.terminal.theme import theme_for
 from ouro.tui.workspace.interactions.approval import ApprovalPanel
 
@@ -38,7 +39,8 @@ class PlanConfirmationPanel(ApprovalPanel):
     class FeedbackRequested(Message):
         pass
 
-    def __init__(self) -> None:
+    def __init__(self, state: InteractionState | None = None) -> None:
+        self.reply_state = state or InteractionState()
         super().__init__(
             panel_id="plan-confirmation-panel",
             title_id="plan-confirmation-title",
@@ -55,7 +57,7 @@ class PlanConfirmationPanel(ApprovalPanel):
         self._request: PlanConfirmationRequest | None = None
         self._interaction: PendingInteraction | None = None
         self._stage: Literal["action", "option", "feedback"] = "action"
-        self._awaiting_feedback = False
+        self.reply_state.reply = None
 
     def compose(self) -> ComposeResult:
         yield self._title
@@ -64,7 +66,7 @@ class PlanConfirmationPanel(ApprovalPanel):
 
     @property
     def awaiting_feedback(self) -> bool:
-        return self._awaiting_feedback
+        return self.reply_state.reply == "feedback"
 
     @property
     def selected_action(self) -> PlanConfirmationAction | None:
@@ -80,7 +82,7 @@ class PlanConfirmationPanel(ApprovalPanel):
             self._interaction = interaction
             self._stage = "action"
             self._cursor = 0
-            self._awaiting_feedback = False
+            self.reply_state.reply = None
             self.disabled = False
             self.display = True
             self._render_panel()
@@ -94,7 +96,7 @@ class PlanConfirmationPanel(ApprovalPanel):
             self._interaction = None
             self._stage = "action"
             self._cursor = 0
-            self._awaiting_feedback = False
+            self.reply_state.reply = None
 
     def resume(self) -> None:
         if self._request is None:
@@ -103,18 +105,18 @@ class PlanConfirmationPanel(ApprovalPanel):
             self.disabled = False
             self.display = True
             self._render_panel()
-            if self._awaiting_feedback:
+            if self.awaiting_feedback:
                 self.post_message(self.FeedbackRequested())
             else:
                 self.focus()
 
     def accept_feedback(self, value: str) -> None:
-        if self._request is None or not self._awaiting_feedback:
+        if self._request is None or not self.awaiting_feedback:
             return
         feedback = value.strip()
         if not feedback:
             return
-        self._awaiting_feedback = False
+        self.reply_state.reply = None
         self._stage = "action"
         self._complete(PlanConfirmationAnswer(action="revise", feedback=feedback))
 
@@ -145,7 +147,7 @@ class PlanConfirmationPanel(ApprovalPanel):
             return
         if action == "revise":
             self._stage = "feedback"
-            self._awaiting_feedback = True
+            self.reply_state.reply = "feedback"
             self._render_controls(request)
             self.post_message(self.FeedbackRequested())
             return
@@ -156,7 +158,7 @@ class PlanConfirmationPanel(ApprovalPanel):
             return
         self._stage = "action"
         self._cursor = 0
-        self._awaiting_feedback = False
+        self.reply_state.reply = None
         self._render_controls(self._request)
         self.focus()
 

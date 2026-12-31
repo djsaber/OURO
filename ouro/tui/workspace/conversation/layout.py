@@ -12,7 +12,7 @@ from textual.strip import Strip
 from textual.worker import Worker
 
 from ouro.tui.terminal.theme import TuiTheme, theme_for
-from ouro.tui.workspace.conversation.buffer import HistoryBuffer
+from ouro.tui.workspace.conversation.buffer import HistoryBuffer, TranscriptState
 from ouro.tui.workspace.conversation.history_models import (
     _INPUT_MESSAGE_KINDS,
     ToolActivityRenderer,
@@ -33,12 +33,12 @@ class HistoryRenderer:
     def __init__(
         self,
         owner: ScrollView,
-        buffer: HistoryBuffer,
+        transcript: TranscriptState,
         render_tool: ToolActivityRenderer,
         prefix_rendered: Callable[[int, int], Message],
     ) -> None:
         self.owner = owner
-        self.buffer = buffer
+        self.transcript = transcript
         self.prefix_rendered = prefix_rendered
         self.cache: LRUCache[tuple[int, int, int], Strip] = LRUCache(1024)
         self.render_tool = render_tool
@@ -50,6 +50,10 @@ class HistoryRenderer:
         self.render_active = False
         self.render_idle = asyncio.Event()
         self.render_idle.set()
+
+    @property
+    def buffer(self) -> HistoryBuffer:
+        return self.transcript.buffer
 
     def restore_state(self, state: HistoryBuffer | None, entries: list[TranscriptEntry]) -> bool:
         """Transfer the detached buffer, including its indexes, when the layout still fits."""
@@ -70,10 +74,10 @@ class HistoryRenderer:
         state.full_render_pending = False
         visibility_changed = state.collapse_traces != previous.collapse_traces
         state.collapse_traces = previous.collapse_traces
-        self.buffer = state
+        self.transcript.buffer = state
         changed = state.merge_entries(entries)
         if not all(self.rerender_entry(index) for index in changed):
-            self.buffer = previous
+            self.transcript.buffer = previous
             return False
         if visibility_changed:
             state.rebuild_lines()

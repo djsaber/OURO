@@ -617,7 +617,7 @@ async def test_background_run_stays_silent_and_attaching_restores_live_stream(tm
             pilot,
             description="attached task Session",
         )
-        assert not app.state.session.read_only
+        assert app.state.session.allows("submit")
 
         def transcript():
             return (

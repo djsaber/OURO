@@ -23,7 +23,7 @@ async def test_welcome_file_picker_filters_and_attaches_after_terminal_shrinks(
     target.write_text("meeting notes", encoding="utf-8")
     app = OuroTuiApp(client=await window_client(tmp_path, two_routes=True))
     async with run_ready_app(app, size=(100, 33)) as pilot:
-        app.state.status.workspace = str(tmp_path)
+        app.state.session.workspace = str(tmp_path)
         composer = app.query_one(Composer)
         await pilot.press("@", *"file", "enter")
         await wait_for_worker_group(app, pilot, group="reference-options")

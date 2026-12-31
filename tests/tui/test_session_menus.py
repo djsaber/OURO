@@ -224,7 +224,7 @@ async def test_archive_open_and_delete_subagent_uses_existing_navigation(
             pilot,
             description="opened archived subagent",
         )
-        assert app.state.session.read_only
+        assert not app.state.session.allows("submit")
         assert app.client.selection.session_id == root_id
         await pilot.press("ctrl+n")
         await _wait_until(
@@ -244,7 +244,7 @@ async def test_archive_open_and_delete_subagent_uses_existing_navigation(
             pilot,
             description="deleted archived subagent",
         )
-        assert not app.state.session.read_only
+        assert app.state.session.allows("submit")
         assert {
             entry["session_id"]
             for entry in await client.request("GET", "/v1/sessions?archived=all")

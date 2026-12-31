@@ -147,18 +147,23 @@ class OuroTuiApp(App[int]):
     def compose(self) -> ComposeResult:
         header = BrandHeader(
             initial_context=self.state.session.title,
-            initial_workspace=self.state.status.workspace,
+            initial_workspace=self.state.session.workspace,
         )
         header.display = False
+        self.window.header = header
         yield header
         with Vertical(id="main"):
-            yield ConversationView(
+            self.window.conversation = ConversationView(
+                transcript=self.window.transcript,
                 reasoning_expanded=self.state.display.preferences.reasoning_expanded,
                 show_harness_messages=self.state.display.preferences.show_harness_messages,
                 collapse_traces=self.state.display.preferences.collapse_traces,
                 welcome_state_changed=self.window.apply_welcome_mode,
             )
-            self.input_surface = WelcomePanel(welcome_style=self.window.welcome_style)
+            yield self.window.conversation
+            self.input_surface = self.window.surface = WelcomePanel(
+                interaction=self.state.interaction, welcome_style=self.window.welcome_style
+            )
             yield self.input_surface
 
     def get_driver_class(self) -> type[Driver]:
@@ -240,7 +245,7 @@ class OuroTuiApp(App[int]):
         self.workspace.actions.request_menu_navigation(destination)
 
     def action_node(self, direction: int) -> None:
-        self.workspace.history.navigate_session_node(direction)
+        self.workspace.history.navigate_to_session_node(direction)
 
     def action_scroll_transcript(self, destination: str) -> None:
         if destination == "conversation_top":
@@ -324,14 +329,10 @@ class OuroTuiApp(App[int]):
     ) -> None:
         if isinstance(message, InteractionBar.Decision):
             self.workspace.interactions.on_interaction_bar_decision(message)
-        elif isinstance(message, AskUserPanel.Completed):
-            self.workspace.interactions.on_ask_user_panel_completed(message)
-        elif isinstance(message, AskUserPanel.FreeformRequested):
-            self.workspace.interactions.on_ask_user_panel_freeform_requested(message)
-        elif isinstance(message, PlanConfirmationPanel.Completed):
-            self.workspace.interactions.on_plan_confirmation_panel_completed(message)
-        elif isinstance(message, PlanConfirmationPanel.FeedbackRequested):
-            self.workspace.interactions.on_plan_confirmation_panel_feedback_requested(message)
+        elif isinstance(message, (AskUserPanel.Completed, PlanConfirmationPanel.Completed)):
+            self.workspace.interactions.submit_answer(message)
+        else:
+            self.workspace.interactions.request_reply()
 
     @on(SessionNavigationPanel.NavigationRequested)
     @on(MessageSourceRequested)

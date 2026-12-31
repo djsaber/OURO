@@ -290,6 +290,7 @@ class SessionTreeMember:
     session_id: str
     active_run_id: str | None
     root_session_id: str
+    side_owner: str | None
 
 
 @dataclass(frozen=True, slots=True)

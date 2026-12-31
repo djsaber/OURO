@@ -1,5 +1,9 @@
+from __future__ import annotations
+
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass, replace
+from functools import partial
 from typing import TYPE_CHECKING
 
 from ouro.tui.terminal.presentation import (
@@ -11,6 +15,10 @@ from ouro.tui.terminal.presentation import (
 
 if TYPE_CHECKING:
     from ouro.config.plugin_settings import PluginCommandView
+    from ouro.tui.runtime.state import SessionCapability
+    from ouro.tui.ui.menu_parts import MenuDestination
+    from ouro.tui.workspace.commands import Commands
+    from ouro.tui.workspace.completion import CommandCompletion
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,6 +69,16 @@ class TuiCommand:
     aliases: tuple[str, ...] = ()
     argument_options: tuple[TuiCommandArgument, ...] = ()
     freeform_arguments: bool = False
+    execute: Callable[[Commands, str, str | None], object] | None = None
+    complete: Callable[[CommandCompletion, TuiCommand], TuiCommand] | None = None
+    capability: SessionCapability = "submit"
+    destination: MenuDestination | None = None
+    menu: tuple[str, str] | None = None
+    standalone: str | None = None
+    needs_history: bool = False
+    restore_on_switch: bool = False
+    refresh_models: bool = False
+    presence_toggle: bool = False
 
     @property
     def usage(self) -> str:
@@ -113,20 +131,51 @@ class TuiCommand:
 
 
 TUI_COMMANDS: tuple[TuiCommand, ...] = (
-    TuiCommand("/export", "Export current session", "Save the current session and attachments"),
-    TuiCommand("/new", "New session", "Start a clean conversation"),
+    TuiCommand(
+        "/export",
+        "Export current session",
+        "Save the current session and attachments",
+        execute=lambda c, argument, source: c.actions.data_transfer.export_session(
+            c.win.state.session.visible_id
+        ),
+        standalone="export this conversation",
+        capability="browse",
+    ),
+    TuiCommand(
+        "/new",
+        "New session",
+        "Start a clean conversation",
+        execute=lambda c, argument, source: c.sessions.new_session(),
+        capability="browse",
+        menu=("Sessions", "new_session"),
+    ),
     TuiCommand(
         "/btw",
         "Side conversation",
         "Start a new side conversation with the main conversation's context",
+        execute=lambda c, argument, source: c.command_btw(argument),
+        restore_on_switch=True,
     ),
-    TuiCommand("/continue", "Continue task", "Resume an interrupted task"),
+    TuiCommand(
+        "/continue",
+        "Continue task",
+        "Resume an interrupted task",
+        execute=lambda c, argument, source: c.win.start(
+            partial(c.continue_session, source), group="session-history"
+        ),
+        standalone="continue this conversation",
+    ),
     TuiCommand(
         "/edit",
         "Edit message",
         "Replace a user message and run again from there",
         "[#N]",
         freeform_arguments=True,
+        execute=lambda c, argument, source: c.command_edit(argument),
+        complete=lambda c, item: replace(
+            item, argument_options=c.user_message_arguments(direct_only=True)
+        ),
+        needs_history=True,
     ),
     TuiCommand(
         "/workspace",
@@ -134,18 +183,25 @@ TUI_COMMANDS: tuple[TuiCommand, ...] = (
         "Choose a working folder or clear recent folders",
         "[clear|<path>]",
         freeform_arguments=True,
+        execute=lambda c, argument, source: c.command_workspace(argument),
+        complete=lambda c, item: c.workspace_command(item),
     ),
     TuiCommand(
         "/sessions",
         "Open session",
         "Browse saved conversations",
         aliases=("/resume",),
+        destination="sessions",
+        capability="browse",
+        menu=("Sessions", "sessions"),
     ),
     TuiCommand(
         "/actions",
         "Open actions",
         "Open the action menu",
         aliases=("/menu",),
+        destination="actions",
+        capability="browse",
     ),
     TuiCommand(
         "/fork",
@@ -153,12 +209,18 @@ TUI_COMMANDS: tuple[TuiCommand, ...] = (
         "Continue from a copy of this conversation",
         "[full|#N]",
         aliases=("/branch",),
+        execute=lambda c, argument, source: c.command_fork(argument),
+        complete=lambda c, item: replace(item, argument_options=c.fork_arguments()),
+        needs_history=True,
     ),
     TuiCommand(
         "/model",
         "Select model",
         "Select the model used by this conversation",
         "<model>",
+        execute=lambda c, argument, source: c.models.select_model(argument) if argument else None,
+        complete=lambda c, item: c.model_command(item),
+        refresh_models=True,
     ),
     TuiCommand(
         "/approval",
@@ -170,6 +232,11 @@ TUI_COMMANDS: tuple[TuiCommand, ...] = (
             TuiCommandArgument(APPROVAL_MODE_LABELS[value], description)
             for value, description in APPROVAL_DESCRIPTIONS.items()
         ),
+        execute=lambda c, argument, source: (
+            c.models.apply_approval_command(argument) if argument else c.open_approval_command()
+        ),
+        complete=lambda c, item: replace(item, argument_options=c.approval_arguments()),
+        presence_toggle=True,
     ),
     TuiCommand(
         "/thinking",
@@ -177,6 +244,12 @@ TUI_COMMANDS: tuple[TuiCommand, ...] = (
         "Choose how much the model thinks",
         "[setting]",
         aliases=("/reasoning",),
+        execute=lambda c, argument, source: (
+            c.models.set_reasoning(argument.casefold())
+            if argument
+            else c.models.action_thinking_settings()
+        ),
+        complete=lambda c, item: c.thinking_command(item),
     ),
     TuiCommand(
         "/thoughts",
@@ -187,6 +260,9 @@ TUI_COMMANDS: tuple[TuiCommand, ...] = (
             TuiCommandArgument("expand", "Show model thinking"),
             TuiCommandArgument("collapse", "Hide model thinking"),
         ),
+        execute=lambda c, argument, source: (
+            c.win.set_reasoning_expanded(argument.casefold()) if argument else None
+        ),
     ),
     TuiCommand(
         "/context",
@@ -194,32 +270,68 @@ TUI_COMMANDS: tuple[TuiCommand, ...] = (
         "Show the latest model request and its completed reply",
         "[session_id]",
         freeform_arguments=True,
+        execute=lambda c, argument, source: c.command_context(argument),
+        capability="browse",
     ),
     TuiCommand(
         "/compact",
         "Compact context",
         "Compress older conversation history to free up space",
+        execute=lambda c, argument, source: (
+            c.win.start(c.compact_session, exclusive=True, group="compaction")
+            if not argument
+            else None
+        ),
     ),
     TuiCommand(
         "/summary",
         "Session summary",
         "Show the latest saved summary for the current session",
+        execute=lambda c, argument, source: c.win.start(
+            c.show_session_summaries, exclusive=True, group="session-summary"
+        ),
+        standalone="view conversation summaries",
+        capability="browse",
     ),
     TuiCommand(
         "/unqueue",
         "Edit queued message",
         "Move a waiting message back to the input box",
         "<queued-message>",
+        execute=lambda c, argument, source: c.unqueue_message(argument) if argument else None,
+        complete=lambda c, item: replace(item, argument_options=c.queued_input_arguments()),
     ),
     TuiCommand(
         "/navigate",
         "Jump to message",
         "Jump to the top, bottom, or a specific user message",
         "[target]",
+        execute=lambda c, argument, source: c.sessions.history.navigate_to(argument),
+        capability="browse",
+        complete=lambda c, item: replace(item, argument_options=c.navigate_options()),
     ),
-    TuiCommand("/abort", "Stop task", "Stop the current task"),
-    TuiCommand("/help", "Keyboard help", "Show shortcuts and commands"),
-    TuiCommand("/quit", "Quit OURO", "Close the app", aliases=("/exit",)),
+    TuiCommand(
+        "/abort",
+        "Stop task",
+        "Stop the current task",
+        execute=lambda c, argument, source: c.action_abort(),
+    ),
+    TuiCommand(
+        "/help",
+        "Keyboard help",
+        "Show shortcuts and commands",
+        destination="help",
+        capability="browse",
+        menu=("Support", "help"),
+    ),
+    TuiCommand(
+        "/quit",
+        "Quit OURO",
+        "Close the app",
+        aliases=("/exit",),
+        execute=lambda c, argument, source: c.win.app.action_quit(),
+        capability="browse",
+    ),
 )
 
 

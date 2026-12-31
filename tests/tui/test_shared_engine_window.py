@@ -88,7 +88,7 @@ async def test_windows_observe_abort_and_approval_from_the_second_window(tmp_pat
                     await second.pause(0.02)
             [approval] = b.state.session.projection.pending_interactions
             assert a.state.session.projection.pending_interactions == (approval,)
-            await b.workspace.interactions.resolve_approval(approval, True)
+            await b.workspace.interactions.respond(approval, True)
             async with asyncio.timeout(10):
                 while any(
                     not any(

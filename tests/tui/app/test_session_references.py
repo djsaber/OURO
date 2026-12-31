@@ -9,6 +9,7 @@ from ouro.tui.workspace.composer.input import Composer
 from ouro.tui.workspace.composer.popup import CommandPopup
 from ouro.tui.workspace.composer.queue import QueuedInputPanel
 from ouro.tui.workspace.conversation.transcript import project_transcript_entries
+from ouro.tui.workspace.navigation import SessionNavigationPanel
 from tests.tui.app.providers import BlockingStreamProvider
 from tests.tui.helpers import run_conversation, run_ready_app, wait_for_worker_group, wait_until
 
@@ -188,9 +189,27 @@ async def test_cli_metadata_changes_reach_an_open_window(window_client, tmp_path
             lambda: (
                 app.state.session.title == "After"
                 and app.client.selection.archived
-                and app.state.status.approval_mode == "full_auto"
-                and app.state.status.unattended
+                and app.state.session.approval_mode == "full_auto"
+                and app.state.session.unattended
             ),
             pilot,
             description="CLI metadata on the live conversation",
+        )
+
+
+async def test_navigation_tracks_external_side_conversation_changes(tmp_path, window_client):
+    client = await window_client(tmp_path, configured=True)
+    root = await run_conversation(client, "initial", title="Main")
+    app = OuroTuiApp(client=client, resume_session_id=root)
+    async with run_ready_app(app) as pilot:
+        panel = app.query_one(SessionNavigationPanel)
+        side = await branch(client, root, "External")
+        await wait_until(
+            lambda: side in panel.visible_related_session_ids, pilot, description="new side"
+        )
+        await client.request("PATCH", f"/v1/sessions/{side}/ui", archived=True)
+        await wait_until(
+            lambda: side not in panel.visible_related_session_ids,
+            pilot,
+            description="archived side",
         )

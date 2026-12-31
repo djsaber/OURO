@@ -386,7 +386,7 @@ async def test_tui_status_line_shows_read_only_subagent_approval_and_unattended_
                 pilot,
                 description=f"show {label}",
             )
-            assert app.state.session.read_only is read_only
+            assert app.state.session.allows("submit") is not read_only
 
         # Direct, parent-child, sibling, and reverse-mode navigation.
         for sid in (

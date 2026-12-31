@@ -3,6 +3,7 @@ import logging
 from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import replace
 from functools import partial
+from inspect import isawaitable
 from typing import Protocol
 
 from textual.worker import Worker
@@ -16,7 +17,7 @@ from ouro.tui.workflows.plugins import PluginWorkflows
 from ouro.tui.workflows.prompts import PromptWorkflows
 from ouro.tui.workflows.providers import ProviderWorkflows
 from ouro.tui.workflows.sessions import SessionMenu
-from ouro.tui.workflows.settings import SYSTEM_SETTING_ACTIONS, ConfigurationWorkflows
+from ouro.tui.workflows.settings import ConfigurationWorkflows
 from ouro.tui.workflows.skills import SkillWorkflows
 from ouro.tui.workflows.tasks import TaskWorkflows
 from ouro.tui.workflows.transfer import TransferWorkflows
@@ -65,9 +66,20 @@ class MenuHost(Protocol):
     def sync_mcp_status(self) -> None: ...
 
 
+class MenuPage(Protocol):
+    def __call__(self, *, menu: ChoiceScreen | None, switch: bool) -> Awaitable[None]: ...
+
+
+class MenuHandler(Protocol):
+    def __call__(self, *, menu: ChoiceScreen) -> object: ...
+
+
+MenuAction = tuple[Choice, MenuHandler]
+
+
 class CommandHelp(Protocol):
     def help_rows(self) -> tuple[Choice, ...]: ...
-    def command_title(self, name: str) -> str: ...
+    def menu_commands(self) -> tuple[tuple[Choice, MenuDestination | None], ...]: ...
 
 
 class ActionMenus:
@@ -111,71 +123,195 @@ class ActionMenus:
         self.configuration = ConfigurationWorkflows(nav)
         self.skills = SkillWorkflows(nav)
 
-    async def run_system_setting(
-        self,
-        action_id: str,
-        *,
-        menu: ChoiceScreen,
-    ) -> None:
-        if action_id == "tasks.list":
-            await self.tasks.choose_tasks(menu=menu)
-        elif action_id == "tasks.create":
-            await self.tasks.configure_task(menu=menu)
-        elif action_id == "tasks.refresh":
-            await self.host.sync_task_status()
-            self.nav.notify(
-                self.host.task_error or "Task status updated",
-                severity="error" if self.host.task_error else "information",
-                markup=False,
-            )
-        elif action_id == "data.transfer":
-            self.data_transfer.choose(menu=menu)
-        elif action_id == "prompts.manage":
-            await self.prompts.configure_prompts(menu=menu)
-        elif action_id == "tools.configure":
-            await self.configuration.configure_tools(menu=menu)
-        elif action_id == "agents.list":
-            await self.agents.choose_agent_definitions(menu=menu)
-        elif action_id == "agents.policy":
-            await self.agents.configure_agent_policy(menu=menu)
-        elif action_id == "agents.create":
-            await self.agents.configure_agent_definition(menu=menu)
-        elif action_id == "providers.list":
-            await self.providers.choose_providers(menu=menu)
-        elif action_id == "providers.add":
-            await self.providers.add_provider(menu=menu)
-        elif action_id.startswith("providers.endpoints."):
-            await self.providers.endpoints.choose_endpoint_action(
-                action_id.removeprefix("providers.endpoints."),
-                menu=menu,
-            )
-        elif action_id == "plugins.list":
-            await self.plugins.choose_plugins(menu=menu)
-        elif action_id == "plugins.install":
-            await self.plugins.install_plugin(menu=menu)
-        elif action_id == "mcp.list":
-            await self.mcp.choose_mcp(menu=menu)
-        elif action_id == "mcp.add":
-            await self.mcp.configure_mcp(menu=menu)
-        elif action_id == "skills.list":
-            await self.skills.choose_skills(menu=menu)
-        elif action_id == "skills.sources":
-            await self.skills.configure_skill_sources(menu=menu)
-        elif action_id == "queued_inputs.delivery":
-            await self.configuration.configure_queued_inputs(menu=menu)
-        elif action_id == "compaction.policy":
-            await self.configuration.configure_compaction(menu=menu)
-        else:
-            self.nav.notify(
-                "This settings action is unavailable. Choose an action from the menu.",
-                severity="error",
-                markup=False,
-            )
+    async def refresh_tasks(self) -> None:
+        await self.host.sync_task_status()
+        self.nav.notify(
+            self.host.task_error or "Task status updated",
+            severity="error" if self.host.task_error else "information",
+            markup=False,
+        )
 
-    def request_menu_navigation(self, destination: MenuDestination) -> None:
+    def menu_actions(self) -> tuple[MenuAction, ...]:
+        theme = self.nav.theme()
+        preferences: tuple[MenuAction, ...] = (
+            (
+                Choice(
+                    _THEME_ACTION,
+                    "Theme",
+                    accent=theme.accent,
+                    trailing=theme.label,
+                    trailing_swatch=theme.accent,
+                    group="Settings",
+                ),
+                self.themes.choose_theme,
+            ),
+            (
+                Choice(_DISPLAY_ACTION, "Display", group="Settings"),
+                self.display_menu.choose_display,
+            ),
+            (
+                Choice(_SESSION_GROUPING_ACTION, "Session grouping", group="Settings"),
+                self.display_menu.choose_session_grouping,
+            ),
+        )
+        if not self.session_menu.session.allows("manage"):
+            return preferences
+
+        def setting(
+            key: str,
+            label: str,
+            group: str,
+            run: MenuHandler,
+            alias: str = "",
+            shortcut: str = "",
+        ) -> MenuAction:
+            choice = Choice(
+                _SYSTEM_SETTING_ACTION_PREFIX + key,
+                label,
+                group=group,
+                search_alias=alias,
+                trailing=self.host.shortcut(shortcut) if shortcut else "",
+            )
+            return choice, run
+
+        return (
+            *preferences,
+            (
+                Choice(_RENAME_SESSION_ACTION, "Rename session", group="Sessions"),
+                lambda menu: self.session_menu.choose_session(menu=menu, operation="rename"),
+            ),
+            (
+                Choice(_ARCHIVE_SESSION_ACTION, "Archive session", group="Sessions"),
+                lambda menu: self.session_menu.choose_session(menu=menu, operation="archive"),
+            ),
+            (
+                Choice(_DELETE_SESSION_ACTION, "Delete session", group="Sessions"),
+                lambda menu: self.session_menu.choose_session(menu=menu, operation="delete"),
+            ),
+            setting(
+                "tasks.list", "Manage tasks", "Tasks", self.tasks.choose_tasks, shortcut="tasks"
+            ),
+            setting("tasks.refresh", "Refresh tasks", "Tasks", lambda menu: self.refresh_tasks()),
+            setting(
+                "tasks.create", "+ task", "Tasks", self.tasks.configure_task, alias="Create task"
+            ),
+            setting(
+                "queued_inputs.delivery",
+                "Queued messages",
+                "Settings",
+                self.configuration.configure_queued_inputs,
+            ),
+            setting(
+                "compaction.policy",
+                "Context compaction",
+                "Settings",
+                self.configuration.configure_compaction,
+            ),
+            setting("prompts.manage", "Prompts", "Settings", self.prompts.configure_prompts),
+            setting("data.transfer", "Data transfer", "Settings", self.data_transfer.choose),
+            setting("tools.configure", "Tool", "Settings", self.configuration.configure_tools),
+            setting(
+                "providers.list", "Manage providers", "Providers", self.providers.choose_providers
+            ),
+            setting(
+                "providers.endpoints.list",
+                "Manage endpoints",
+                "Providers",
+                lambda menu: self.providers.endpoints.choose_endpoint_action("list", menu=menu),
+            ),
+            setting(
+                "providers.endpoints.use",
+                "Set default endpoint",
+                "Providers",
+                lambda menu: self.providers.endpoints.choose_endpoint_action("use", menu=menu),
+            ),
+            setting(
+                "providers.add",
+                "+ provider",
+                "Providers",
+                self.providers.add_provider,
+                alias="Add provider",
+            ),
+            setting(
+                "providers.endpoints.add",
+                "+ endpoint",
+                "Providers",
+                lambda menu: self.providers.endpoints.choose_endpoint_action("add", menu=menu),
+                alias="Add endpoint",
+            ),
+            setting(
+                "plugins.list",
+                "Manage plugins",
+                "Plugins",
+                self.plugins.choose_plugins,
+                shortcut="plugins",
+            ),
+            setting(
+                "plugins.install",
+                "+ plugin",
+                "Plugins",
+                self.plugins.install_plugin,
+                alias="Install plugin",
+            ),
+            setting(
+                "agents.policy",
+                "Subagent permissions",
+                "Subagents",
+                self.agents.configure_agent_policy,
+            ),
+            setting(
+                "agents.list", "Manage subagents", "Subagents", self.agents.choose_agent_definitions
+            ),
+            setting(
+                "agents.create",
+                "+ subagent",
+                "Subagents",
+                self.agents.configure_agent_definition,
+                alias="Create subagent",
+            ),
+            setting("mcp.list", "MCP servers", "MCP", self.mcp.choose_mcp, alias="Manage MCPs"),
+            setting(
+                "mcp.add",
+                "+ server",
+                "MCP",
+                self.mcp.configure_mcp,
+                alias="Add server\nAdd MCP server\n+ mcp",
+            ),
+            setting(
+                "skills.sources", "Skill sources", "Skills", self.skills.configure_skill_sources
+            ),
+            setting(
+                "skills.list",
+                "Manage skills",
+                "Skills",
+                self.skills.choose_skills,
+                shortcut="skills",
+            ),
+        )
+
+    def navigation_handlers(
+        self,
+    ) -> dict[MenuDestination, MenuPage]:
         """Route global menu shortcuts through the current menu surface."""
 
-        if self.session_menu.session.read_only and destination in {"plugins", "tasks", "skills"}:
+        menus: dict[MenuDestination, MenuPage] = {
+            _MENU_ACTIONS: self.choose_action,
+            _MENU_SESSIONS: self.session_menu.choose_session,
+            _MENU_HELP: self.choose_help,
+        }
+        if self.session_menu.session.allows("manage"):
+            menus.update(
+                {
+                    _MENU_PLUGINS: self.plugins.choose_plugins,
+                    _MENU_TASKS: self.tasks.choose_tasks,
+                    _MENU_SKILLS: self.skills.choose_skills,
+                }
+            )
+        return menus
+
+    def request_menu_navigation(self, destination: MenuDestination) -> None:
+        menus = self.navigation_handlers()
+        if destination not in menus:
             return
         menu = self.host.active_navigation_menu()
         if menu is None and self.host.modal_open():
@@ -185,28 +321,8 @@ class ActionMenus:
         self.end_navigation()
 
         async def navigate() -> None:
-            active_menu = self.host.active_navigation_menu()
-            if destination == _MENU_ACTIONS:
-                await self.choose_action(
-                    menu=active_menu,
-                    switch=active_menu is not None,
-                )
-            elif destination == _MENU_PLUGINS:
-                await self.plugins.choose_plugins(
-                    menu=active_menu,
-                    switch=active_menu is not None,
-                )
-            elif destination == _MENU_SESSIONS:
-                await self.session_menu.choose_session(
-                    menu=active_menu,
-                    switch=active_menu is not None,
-                )
-            elif destination == _MENU_TASKS:
-                await self.tasks.choose_tasks(menu=active_menu, switch=active_menu is not None)
-            elif destination == _MENU_SKILLS:
-                await self.skills.choose_skills(menu=active_menu, switch=active_menu is not None)
-            elif destination == _MENU_HELP:
-                await self.choose_help(menu=active_menu, switch=active_menu is not None)
+            active = self.host.active_navigation_menu()
+            await menus[destination](menu=active, switch=active is not None)
 
         _worker: Worker[None] = self.nav.start(navigate, exclusive=True, group="navigation")
 
@@ -225,25 +341,18 @@ class ActionMenus:
             source_id = self.nav.client.selection.session_id
             action_id = selected.removeprefix(_RECENT_ACTION_PREFIX)
             await self.remember_action(action_id)
-            if action_id.startswith(_SYSTEM_SETTING_ACTION_PREFIX):
-                await self.nav.start(
-                    partial(
-                        self.run_system_setting,
-                        action_id.removeprefix(_SYSTEM_SETTING_ACTION_PREFIX),
-                        menu=action_screen,
-                    ),
-                    exclusive=True,
-                    group="navigation",
-                ).wait()
-                return None
-            if action_id == _SESSION_GROUPING_ACTION:
-                await self.display_menu.choose_session_grouping(menu=action_screen)
-                return None
-            if action_id == _THEME_ACTION:
-                await self.themes.choose_theme(menu=action_screen)
-                return None
-            if action_id == _DISPLAY_ACTION:
-                await self.display_menu.choose_display(menu=action_screen)
+            callbacks = {choice.value: callback for choice, callback in self.menu_actions()}
+            if action_id in callbacks:
+
+                async def invoke() -> None:
+                    result = callbacks[action_id](menu=action_screen)
+                    if isawaitable(result):
+                        await result
+
+                if action_id.startswith(_SYSTEM_SETTING_ACTION_PREFIX):
+                    await self.nav.start(invoke, exclusive=True, group="navigation").wait()
+                else:
+                    await invoke()
                 return None
             if action_id == _INPUT_DRAFT_MEMORY_ACTION:
                 worker: Worker[bool] = self.nav.start(
@@ -258,20 +367,11 @@ class ActionMenus:
                 await asyncio.shield(worker.wait())
                 return self.action_choices()
 
-            if action_id == "/sessions":
-                await self.session_menu.choose_session(menu=action_screen)
+            commands = {c.value: dest for c, dest in self.commands.menu_commands()}
+            if action_id not in commands:
                 return None
-            if action_id == _RENAME_SESSION_ACTION:
-                await self.session_menu.choose_session(menu=action_screen, operation="rename")
-                return None
-            if action_id == _ARCHIVE_SESSION_ACTION:
-                await self.session_menu.choose_session(menu=action_screen, operation="archive")
-                return None
-            if action_id == _DELETE_SESSION_ACTION:
-                await self.session_menu.choose_session(menu=action_screen, operation="delete")
-                return None
-            if action_id == "/help":
-                await self.choose_help(menu=action_screen)
+            if destination := commands[action_id]:
+                await self.navigation_handlers()[destination](menu=action_screen, switch=False)
                 return None
             action_screen.dismiss(None)
             await self.dispatch(action_id, source_id)
@@ -293,88 +393,23 @@ class ActionMenus:
     def action_choices(self) -> tuple[Choice, ...]:
         """Project Actions from the current preferences and visual theme."""
 
-        system_actions = tuple(
-            Choice(
-                f"{_SYSTEM_SETTING_ACTION_PREFIX}{action.action_id}",
-                action.label,
-                trailing=(
-                    self.host.shortcut("plugins")
-                    if action.action_id == "plugins.list"
-                    else self.host.shortcut("tasks")
-                    if action.action_id == "tasks.list"
-                    else self.host.shortcut("skills")
-                    if action.action_id == "skills.list"
-                    else ""
-                ),
-                group=action.group,
-                search_alias=action.search_alias,
-            )
-            for action in SYSTEM_SETTING_ACTIONS
-        )
+        entries = self.menu_actions()
         actions = tuple(
             sorted(
                 (
-                    Choice(
-                        _THEME_ACTION,
-                        "Theme",
-                        accent=self.nav.theme().accent,
-                        trailing=self.nav.theme().label,
-                        trailing_swatch=self.nav.theme().accent,
-                        group="Settings",
-                    ),
-                    Choice(_DISPLAY_ACTION, "Display", group="Settings"),
                     Choice.toggle(
                         _INPUT_DRAFT_MEMORY_ACTION,
                         "Remember drafts",
                         self.display.preferences.input_draft_memory_enabled,
                         group="Settings",
                     ),
-                    Choice(
-                        _SESSION_GROUPING_ACTION,
-                        "Session grouping",
-                        group="Settings",
-                    ),
-                    self.command_action_choice("/new", "Sessions", "new_session"),
-                    self.command_action_choice("/sessions", "Sessions", "sessions"),
-                    Choice(_RENAME_SESSION_ACTION, "Rename session", group="Sessions"),
-                    Choice(_ARCHIVE_SESSION_ACTION, "Archive session", group="Sessions"),
-                    Choice(_DELETE_SESSION_ACTION, "Delete session", group="Sessions"),
-                    *system_actions,
-                    self.command_action_choice("/help", "Support", "help"),
+                    *(choice for choice, _ in self.commands.menu_commands()),
+                    *(choice for choice, _ in entries),
                 ),
                 key=lambda choice: _ACTION_GROUP_RANK[choice.group],
             )
         )
-        if self.session_menu.session.read_only:
-            actions = tuple(
-                action
-                for action in actions
-                if action.value
-                in {
-                    _THEME_ACTION,
-                    _DISPLAY_ACTION,
-                    _INPUT_DRAFT_MEMORY_ACTION,
-                    _SESSION_GROUPING_ACTION,
-                    "/new",
-                    "/sessions",
-                    "/help",
-                }
-            )
         return (*self.recent_action_choices(actions), *actions)
-
-    def command_action_choice(
-        self,
-        command_name: str,
-        group: str,
-        shortcut_action: str | None = None,
-    ) -> Choice:
-
-        return Choice(
-            command_name,
-            self.commands.command_title(command_name),
-            trailing=(self.host.shortcut(shortcut_action) if shortcut_action is not None else ""),
-            group=group,
-        )
 
     def recent_action_choices(self, actions: tuple[Choice, ...]) -> tuple[Choice, ...]:
         actions_by_id = {action.value: action for action in actions}

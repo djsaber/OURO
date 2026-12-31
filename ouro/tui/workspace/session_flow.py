@@ -1,5 +1,6 @@
 import asyncio
-from dataclasses import dataclass, replace
+from collections.abc import Iterable
+from dataclasses import dataclass
 from functools import partial
 
 from textual.worker import Worker
@@ -12,29 +13,41 @@ from ouro.kernel.errors import (
 from ouro.kernel.session import DEFAULT_SESSION_TITLE
 from ouro.serialization.input import InputContent
 from ouro.tui.runtime.models import (
+    AgentInteractionSummary,
     AgentTreeNode,
+    AgentTreeSnapshot,
     LoadedSession,
+    SessionHistoryAnchor,
     SessionObservationBatch,
+    SessionObservationSnapshot,
+    SessionView,
 )
 from ouro.tui.runtime.stream import (
     SessionProjection,
     TuiSessionObservation,
     WindowObservation,
     WindowTree,
-    _subagent_task_status,
+    subagent_task_status,
 )
 from ouro.tui.ui.menu import ChoiceScreen
 from ouro.tui.ui.menu_parts import Choice
-from ouro.tui.ui.widgets import BrandHeader, StatusLine
 from ouro.tui.workflows.model_choices import status_model_label
-from ouro.tui.workflows.sessions import _side_session_nodes
-from ouro.tui.workspace.composer.input import Composer
-from ouro.tui.workspace.composer.queue import QueuedInputPanel
+from ouro.tui.workspace.conversation.history_models import TranscriptEntry
 from ouro.tui.workspace.conversation.tools import is_terminal_tool
-from ouro.tui.workspace.conversation.view import ConversationView
 from ouro.tui.workspace.history_flow import HistoryFlow
 from ouro.tui.workspace.input_flow import InputFlow
 from ouro.tui.workspace.window import Window
+
+
+@dataclass(slots=True)
+class PreparedHistory:
+    snapshot: SessionObservationSnapshot
+    projection: SessionProjection
+    transcript: tuple[TranscriptEntry, ...]
+    active_stream_tail: tuple[str, str]
+    retained_anchor: SessionHistoryAnchor | None
+    retained_before_cursor: int | None
+    retained_run_ids: frozenset[str]
 
 
 @dataclass(eq=False, repr=False)
@@ -58,7 +71,7 @@ class SessionFlow:
             prepared = await self.win.client.prepare_new_session(configuration)
             self.win.client.activate_new_session(prepared)
             status.model = status_model_label(prepared.model)
-            self.win.app.query_one(StatusLine).indicator.set_model(status.model)
+            self.win.surface.status_line.indicator.set_model(status.model)
             for warning in prepared.warnings:
                 self.win.app.notify(warning, severity="warning", markup=False)
             await self.win.refresh_reasoning_indicator()
@@ -72,13 +85,12 @@ class SessionFlow:
             and workspace != selection.workspace
         ):
             try:
-                status.workspace = await selection.set_workspace(workspace)
-                status.system = replace(status.system, workspace=status.workspace)
-                self.win.app.query_one(BrandHeader).set_context(workspace=status.workspace)
-                self.win.set_welcome_system_status(status.system)
+                await selection.set_workspace(workspace)
+                self.win.header.set_context(workspace=self.win.state.session.workspace)
+                self.win.render_welcome()
             except (OuroError, ValueError) as exc:
                 self.win.notify_error("Could not restore the workspace", exc, severity="warning")
-        await self.win.app.query_one(ConversationView).show_welcome()
+        await self.win.conversation.show_welcome()
         if not self.win.surface_available():
             return
         await self.inputs.restore_input_draft(selection.session_id)
@@ -118,20 +130,17 @@ class SessionFlow:
                 history.next_before_seq = None
                 history.request = None
                 history.load_failed = False
-                session_state.read_only = False
                 session_state.agent = None
-                self.win.app.query_one(Composer).set_class(False, "read-only-session")
+                self.win.surface.composer.set_class(False, "read-only-session")
                 self.win.state.interaction.pending = None
-                await self.replace_agent_tree(None)
+                self.install_tree(None)
                 session_state.title = DEFAULT_SESSION_TITLE
-                status.workspace = self.win.client.selection.workspace or status.system.workspace
-                status.system = replace(status.system, workspace=status.workspace)
-                self.win.set_welcome_system_status(status.system)
-                self.win.app.query_one(BrandHeader).set_context(
+                self.win.render_welcome()
+                self.win.header.set_context(
                     session_title=session_state.title,
-                    workspace=status.workspace,
+                    workspace=self.win.state.session.workspace,
                 )
-                status_line = self.win.app.query_one(StatusLine)
+                status_line = self.win.surface.status_line
                 status.model = status_model_label(model)
                 status_line.indicator.set_model(status.model)
                 status_line.indicator.set_activity("idle")
@@ -141,11 +150,11 @@ class SessionFlow:
                 self.inputs.interactions.sync_interaction(None)
                 await self.win.refresh_approval_indicator()
                 await self.win.refresh_reasoning_indicator()
-                self.win.app.query_one(QueuedInputPanel).set_inputs(())
+                self.win.set_queue(())
                 await self.show_welcome()
 
     async def open_session(self, session_id: str) -> None:
-        self.win.app.query_one(StatusLine).indicator.set_activity("loading_session")
+        self.win.surface.status_line.indicator.set_activity("loading_session")
         await self.show_observed_session(session_id, select=True)
 
     async def show_observed_session(self, session_id: str, *, select: bool = False) -> None:
@@ -237,7 +246,7 @@ class SessionFlow:
                             and session.projection.history_epoch == batch.history_epoch
                         ):
                             session.projection.apply_metadata(metadata)
-                            if not session.read_only:
+                            if session.allows("submit"):
                                 self.win.client.selection.archived = metadata.archived
                                 session.title = metadata.title
                                 self.win.set_title(metadata.title)
@@ -251,10 +260,8 @@ class SessionFlow:
                         async with self.win.state.interaction.queue_lock, session.surface_lock:
                             if self.win.state.closing or session.observation is not subscription:
                                 return
-                            if not session.read_only:
-                                self.win.app.query_one(QueuedInputPanel).set_inputs(
-                                    snapshot.queued_inputs, waiting=True
-                                )
+                            if session.allows("submit"):
+                                self.win.set_queue(snapshot.queued_inputs, waiting=True)
                         continue
                     loaded = await self.win.client.load_observation_snapshot(snapshot)
                     if not await self.install_session_surface(
@@ -270,14 +277,11 @@ class SessionFlow:
         finally:
             subscription.close()
 
-    async def observe_accepted_input(
-        self, session_id: str, selection_revision: int, view_revision: int
-    ) -> None:
+    async def observe_accepted_input(self, session_id: str, view_revision: int) -> None:
         session_state = self.win.state.session
         if (
             self.win.state.closing
             or view_revision != session_state.revision
-            or selection_revision != self.win.client.selection.revision
             or self.win.client.selection.session_id != session_id
             or (
                 session_state.projection is not None
@@ -306,13 +310,56 @@ class SessionFlow:
         selection: TuiSessionObservation | None = None,
     ) -> bool:
         session_state = self.win.state.session
+        session = loaded.snapshot.session
+        prepared = await self.prepare_history(loaded, revision)
+        if prepared is None:
+            return False
+        tree = await self.navigation_tree(session)
+        try:
+            async with session_state.surface_lock:
+                if self.win.state.closing or revision != session_state.revision:
+                    return False
+                nodes = (
+                    tree.initial_snapshot.nodes
+                    if tree is not session_state.tree
+                    else session_state.nodes.values()
+                )
+                agent = next(
+                    (
+                        node
+                        for node in nodes
+                        if node.session_id == session.session_id
+                        and node.delegation_id == session.delegation_id
+                    ),
+                    None,
+                )
+                if session.kind == "subagent" and agent is None:
+                    raise PersistenceError(
+                        f"subagent session {session.session_id} is absent from "
+                        f"Agent tree {session.agent_root_session_id}"
+                    )
+                if selection is not None:
+                    self.win.client.activate_observation(selection)
+                if session_state.session_id == session.session_id:
+                    session_state.archived = session.archived
+                self.install_tree(tree)
+                with self.win.app.batch_update():
+                    await self.mount_session(loaded, prepared, agent, selection is not None)
+                self.replace_observation(subscription)
+                return True
+        finally:
+            if tree is not session_state.tree:
+                tree.close()
+
+    async def prepare_history(self, loaded: LoadedSession, revision: int) -> PreparedHistory | None:
+        session_state = self.win.state.session
         history = self.win.state.history
         session = loaded.snapshot.session
         snapshot, retained_prefix, retained_anchor = await self.history.prepare_retained_history(
             loaded.snapshot, revision
         )
         if self.win.state.closing or revision != session_state.revision:
-            return False
+            return None
         retained_run_ids: frozenset[str] = frozenset()
         retained_before_cursor: int | None = None
         if retained_anchor is not None:
@@ -332,231 +379,155 @@ class SessionFlow:
         if retained_prefix:
             transcript = (*retained_prefix, *transcript)
         if self.win.state.closing or revision != session_state.revision:
-            return False
-        tree_root = session.side_source_id or session.agent_root_session_id
-        main_status = None
-        warning = None
-        sides = session_state.side_sessions
-        if selection is not None or session_state.visible_id != session.session_id:
-            sessions = self.win.client.sessions
-            if session.side_source_id:
-                main, related = await asyncio.gather(
-                    sessions.session_view(tree_root),
-                    sessions.list_sessions(side_of=tree_root),
-                    return_exceptions=True,
-                )
-                if isinstance(related, BaseException):
-                    raise related
-                if isinstance(main, FileNotFoundError | MissingRecordError | PersistenceError):
-                    warning = f"Main conversation unavailable. {main}"
-                    tree_root, related = session.agent_root_session_id, ()
-                elif isinstance(main, BaseException):
-                    raise main
-                else:
-                    main_status = main.status
-            else:
-                related = await sessions.list_sessions(side_of=tree_root)
-            sides = _side_session_nodes(related)
-        elif session.side_source_id and session_state.root_id:
-            tree_root = session_state.root_id
-        tree = session_state.tree
-        prepared_tree = (
-            await self.win.client.stream.subscribe_agent_tree(tree_root)
-            if tree is None or tree.root_session_id != tree_root
-            else None
+            return None
+        return PreparedHistory(
+            snapshot,
+            projection,
+            transcript,
+            active_stream_tail,
+            retained_anchor,
+            retained_before_cursor,
+            retained_run_ids,
         )
-        if self.win.state.closing or revision != session_state.revision:
-            if prepared_tree is not None:
-                prepared_tree.close()
-            return False
-        agents = (
-            prepared_tree.initial_snapshot.nodes
-            if prepared_tree is not None
-            else tuple(session_state.nodes.values())
-        )
-        read_only = session.kind == "subagent"
-        agent = next(
-            (
-                candidate
-                for candidate in agents
-                if candidate.session_id == session.session_id
-                and candidate.delegation_id == session.delegation_id
-            ),
-            None,
-        )
-        if read_only and agent is None:
-            if prepared_tree is not None:
-                prepared_tree.close()
-            raise PersistenceError(
-                f"subagent session {session.session_id} is absent from Agent tree "
-                f"{session.agent_root_session_id}"
-            )
-        try:
-            async with session_state.surface_lock:
-                if self.win.state.closing or revision != session_state.revision:
-                    if prepared_tree is not None:
-                        prepared_tree.close()
-                    return False
-                if selection is not None:
-                    self.win.client.activate_observation(selection)
-                    if warning:
-                        self.win.app.notify(warning, severity="warning", markup=False)
-                if self.win.client.selection.session_id == session.session_id:
-                    self.win.client.selection.archived = session.archived
-                session_state.side_sessions = sides
-                await self.replace_agent_tree(
-                    tree_root, prepared=prepared_tree, main_status=main_status
-                )
-                with self.win.app.batch_update():
-                    conversation = self.win.app.query_one(ConversationView)
-                    visible_session_id = session_state.visible_id
-                    reusable_history = self.history.switch_history(session.session_id)
-                    if (
-                        reusable_history is not None
-                        and reusable_history.anchor is not None
-                        and reusable_history.anchor.history_epoch != session.history_epoch
-                    ):
-                        reusable_history = None
-                    composer = self.win.app.query_one(Composer)
-                    side_switch = bool(sides) and (
-                        visible_session_id == tree_root
-                        or any(s.session_id == visible_session_id for s in sides)
-                        or session_state.agent is not None
-                        and session_state.agent.root_session_id == tree_root
-                    )
-                    if (
-                        not session_state.read_only
-                        and visible_session_id != session.session_id
-                        and (
-                            side_switch
-                            or read_only
-                            and visible_session_id == session.agent_root_session_id
-                        )
-                    ):
-                        self.inputs.remember_composer(
-                            visible_session_id, composer.draft_content, composer.context_element
-                        )
-                    if read_only and not session_state.read_only:
-                        composer.load_input(InputContent())
-                    elif not read_only and session_state.read_only:
-                        returning_to_owner = (
-                            session_state.agent is not None
-                            and session_state.agent.root_session_id == session.session_id
-                        )
-                        await self.inputs.restore_input_draft(
-                            session.session_id, retain=side_switch or returning_to_owner
-                        )
-                    elif (
-                        not read_only
-                        and visible_session_id != session.session_id
-                        and selection is not None
-                    ):
-                        await self.inputs.restore_input_draft(
-                            session.session_id, retain=side_switch
-                        )
-                    session_state.read_only = read_only
-                    session_state.agent = agent
-                    composer.set_class(read_only, "read-only-session")
-                    self.win.sync_session_navigation_panel(session.session_id)
-                    if visible_session_id != session.session_id:
-                        session_state.projection = None
-                        self.win.state.interaction.pending = None
-                        self.inputs.interactions.sync_interaction(None)
-                    await conversation.load_transcript(
-                        transcript,
-                        hide_inherited=session.side_source_id is not None,
-                        held_scroll_y=reusable_history.scroll_y if reusable_history else None,
-                        reusable_history=reusable_history.state if reusable_history else None,
-                        active_tools=projection.activity.tool_calls
-                        if visible_session_id == session.session_id
-                        and not all(is_terminal_tool(t) for t in projection.activity.tool_calls)
-                        else (),
-                    )
-                    self.history.install_cursor(
-                        snapshot,
-                        retained_anchor,
-                        retained_before_cursor,
-                        retained_run_ids,
-                        hide_inherited=conversation.hide_inherited,
-                    )
-                    self.win.app.query_one(QueuedInputPanel).set_inputs(
-                        () if read_only else snapshot.queued_inputs,
-                        waiting=session.active_run_id is not None,
-                    )
-                    await self.restore_projection(
-                        projection,
-                        active_stream_tail=active_stream_tail,
-                    )
-                    conversation.sync_agents(agents)
-                    self.win.show_session_status(loaded)
-                    if read_only:
-                        composer.disabled = True
-                        composer.set_subagent_placeholder()
-                    else:
-                        self.win.state.status.reasoning = loaded.reasoning_state
-                        if loaded.reasoning_state is None:
-                            self.win.app.query_one(StatusLine).indicator.set_reasoning(None)
-                        else:
-                            self.win.apply_reasoning_state(loaded.reasoning_state)
-                        self.win.sync_composer_placeholder()
-                        self.inputs.interactions.sync_input_state(
-                            self.win.state.interaction.pending, focus=True
-                        )
-                self.replace_observation(subscription)
-        finally:
-            if prepared_tree is not None and prepared_tree is not session_state.tree:
-                prepared_tree.close()
-        return True
 
-    async def replace_agent_tree(
-        self,
-        root_session_id: str | None,
-        *,
-        prepared: WindowTree | None = None,
-        main_status: str | None = None,
-    ) -> tuple[AgentTreeNode, ...]:
+    async def navigation_tree(self, session: SessionView) -> WindowTree:
+        root = session.side_source_id or session.agent_root_session_id
+        current = self.win.state.session.tree
+        if current and current.root_session_id == root:
+            return current
+        try:
+            return await self.win.client.stream.subscribe_agent_tree(root)
+        except (FileNotFoundError, MissingRecordError, PersistenceError) as exc:
+            if not session.side_source_id:
+                raise
+            self.win.app.notify(
+                f"Main conversation unavailable. {exc}", severity="warning", markup=False
+            )
+            return await self.win.client.stream.subscribe_agent_tree(session.agent_root_session_id)
+
+    async def handoff_draft(
+        self, session: SessionView, agent: AgentTreeNode | None, select: bool
+    ) -> None:
         session_state = self.win.state.session
-        session_state.tree_revision += 1
-        revision = session_state.tree_revision
-        session_state.root_id = root_session_id
-        previous = session_state.tree
-        if previous is not None and previous.root_session_id == root_session_id:
-            if main_status is not None:
-                session_state.root_status = main_status
-            if prepared is not None and prepared is not previous:
-                prepared.close()
-            self.win.sync_session_navigation_panel()
-            return tuple(session_state.nodes.values())
-        if previous is not None:
-            previous.close()
-        session_state.tree = None
-        session_state.nodes.clear()
-        session_state.root_status = main_status or "idle"
-        if root_session_id is None:
-            session_state.side_sessions = ()
-            self.win.sync_session_navigation_panel()
-            return ()
-        subscription = prepared or await self.win.client.stream.subscribe_agent_tree(
-            root_session_id
+        visible_session_id = session_state.visible_id
+        tree_root = session_state.root_id
+        sides = session_state.side_sessions
+        read_only = agent is not None
+        composer = self.win.surface.composer
+        side_switch = bool(sides) and (
+            visible_session_id == tree_root
+            or any(s.session_id == visible_session_id for s in sides)
+            or session_state.agent is not None
+            and session_state.agent.root_session_id == tree_root
         )
-        if subscription is None:
-            self.win.sync_session_navigation_panel()
-            return ()
-        if self.win.state.closing or revision != session_state.tree_revision:
-            subscription.close()
-            return ()
-        session_state.tree = subscription
-        snapshot = subscription.initial_snapshot
-        session_state.nodes = {node.delegation_id: node for node in snapshot.nodes}
+        if (
+            session_state.allows("submit")
+            and visible_session_id != session.session_id
+            and (side_switch or read_only and visible_session_id == session.agent_root_session_id)
+        ):
+            self.inputs.remember_composer(
+                visible_session_id, composer.draft_content, composer.context_element
+            )
+        if read_only and session_state.allows("submit"):
+            composer.load_input(InputContent())
+        elif not read_only and not session_state.allows("submit"):
+            returning_to_owner = (
+                session_state.agent is not None
+                and session_state.agent.root_session_id == session.session_id
+            )
+            await self.inputs.restore_input_draft(
+                session.session_id, retain=side_switch or returning_to_owner
+            )
+        elif not read_only and visible_session_id != session.session_id and select:
+            await self.inputs.restore_input_draft(session.session_id, retain=side_switch)
+        session_state.agent = agent
+        composer.set_class(read_only, "read-only-session")
+        self.win.sync_session_navigation_panel(session.session_id)
+        if visible_session_id != session.session_id:
+            session_state.projection = None
+            self.win.state.interaction.pending = None
+            self.inputs.interactions.sync_interaction(None)
+
+    async def mount_session(
+        self,
+        loaded: LoadedSession,
+        prepared: PreparedHistory,
+        agent: AgentTreeNode | None,
+        select: bool,
+    ) -> None:
+        session_state = self.win.state.session
+        session = loaded.snapshot.session
+        visible_session_id = session_state.visible_id
+        read_only = agent is not None
+        conversation = self.win.conversation
+        projection = prepared.projection
+        snapshot = prepared.snapshot
+        reusable_history = self.history.switch_history(session.session_id)
+        if (
+            reusable_history
+            and reusable_history.anchor
+            and reusable_history.anchor.history_epoch != session.history_epoch
+        ):
+            reusable_history = None
+        await self.handoff_draft(session, agent, select)
+        await conversation.load_transcript(
+            prepared.transcript,
+            hide_inherited=session.side_source_id is not None,
+            held_scroll_y=reusable_history.scroll_y if reusable_history else None,
+            reusable_history=reusable_history.state if reusable_history else None,
+            active_tools=projection.activity.tool_calls
+            if visible_session_id == session.session_id
+            and not all(is_terminal_tool(t) for t in projection.activity.tool_calls)
+            else (),
+        )
+        self.history.install_cursor(
+            snapshot,
+            prepared.retained_anchor,
+            prepared.retained_before_cursor,
+            prepared.retained_run_ids,
+            hide_inherited=self.win.transcript.hide_inherited,
+        )
+        self.win.set_queue(
+            () if read_only else snapshot.queued_inputs,
+            waiting=session.active_run_id is not None,
+        )
+        await self.restore_projection(
+            projection,
+            active_stream_tail=prepared.active_stream_tail,
+        )
+        conversation.sync_agents(tuple(session_state.nodes.values()))
+        self.win.show_session_status(loaded)
+        if not read_only:
+            self.win.show_reasoning(loaded.reasoning_state)
+            self.win.sync_composer_placeholder()
+            self.inputs.interactions.sync_input_state(
+                self.win.state.interaction.pending, focus=True
+            )
+
+    def apply_tree(self, snapshot: AgentTreeSnapshot) -> None:
+        state = self.win.state.session
+        state.nodes = {node.delegation_id: node for node in snapshot.nodes}
+        state.side_sessions = snapshot.side_sessions
+        state.root_status = snapshot.main_status
         self.win.sync_session_navigation_panel()
 
-        _worker: Worker[None] = self.win.app.run_worker(
-            partial(self.consume_agent_tree, subscription),
-            name=f"agent-tree-{root_session_id}",
-            group="agent-tree",
-            exclusive=True,
+    def install_tree(self, subscription: WindowTree | None) -> None:
+        state = self.win.state.session
+        if subscription is state.tree:
+            return
+        if state.tree:
+            state.tree.close()
+        state.tree = subscription
+        state.root_id = subscription.root_session_id if subscription else None
+        if not subscription:
+            state.nodes.clear()
+            state.side_sessions = ()
+            self.win.sync_session_navigation_panel()
+            return
+        self.apply_tree(subscription.initial_snapshot)
+        self.win.start(
+            partial(self.consume_agent_tree, subscription), group="agent-tree", exclusive=True
         )
-        return tuple(session_state.nodes.values())
 
     async def consume_agent_tree(self, subscription: WindowTree) -> None:
         session_state = self.win.state.session
@@ -566,29 +537,22 @@ class SessionFlow:
                     return
                 nodes = snapshot.nodes
                 if nodes == tuple(session_state.nodes.values()):
+                    self.apply_tree(snapshot)
                     continue
-                previous_interactions = {
-                    key: node.pending_interactions
-                    for key, node in session_state.nodes.items()
-                    if node.pending_interactions
-                }
-                session_state.nodes = {node.delegation_id: node for node in nodes}
-                if previous_interactions != {
-                    node.delegation_id: node.pending_interactions
-                    for node in nodes
-                    if node.pending_interactions
-                }:
+                previous = session_state.nodes
+                self.apply_tree(snapshot)
+                if pending_requests(previous.values()) != pending_requests(nodes):
                     self.inputs.interactions.request_agent_interactions()
                 async with session_state.surface_lock:
                     if session_state.tree is subscription and self.win.surface_available():
-                        self.win.app.query_one(ConversationView).sync_agents(nodes)
+                        self.win.conversation.sync_agents(nodes)
                         visible_agent = session_state.agent
                         if visible_agent is not None:
                             updated_agent = session_state.nodes.get(visible_agent.delegation_id)
                             if updated_agent is not None:
                                 session_state.agent = updated_agent
-                                self.win.app.query_one(StatusLine).indicator.set_subagent(
-                                    _subagent_task_status(updated_agent)
+                                self.win.surface.status_line.indicator.set_subagent(
+                                    subagent_task_status(updated_agent)
                                 )
                         self.win.sync_session_navigation_panel()
         except StopAsyncIteration, asyncio.CancelledError:
@@ -606,7 +570,7 @@ class SessionFlow:
             projection = session_state.projection
             if projection is None:
                 return
-            conversation = self.win.app.query_one(ConversationView)
+            conversation = self.win.conversation
             previous_activity = projection.activity.activity
             for event in batch.events:
                 if not projection.apply(event):
@@ -629,7 +593,7 @@ class SessionFlow:
         projection: SessionProjection | None,
     ) -> None:
         if projection is None:
-            self.win.app.query_one(StatusLine).indicator.set_activity("idle")
+            self.win.surface.status_line.indicator.set_activity("idle")
         else:
             self.win.sync_activity(projection.activity)
 
@@ -639,9 +603,11 @@ class SessionFlow:
         *,
         active_stream_tail: tuple[str, str],
     ) -> None:
+        if self.win.state.session.projection is not projection:
+            self.win.state.interaction.agents = ()
         self.win.state.session.projection = projection
         self.win.sync_activity(projection.activity)
-        if self.win.state.session.read_only:
+        if not self.win.state.session.allows("submit"):
             self.win.state.interaction.pending = None
             self.inputs.interactions.sync_interaction(None)
         else:
@@ -650,7 +616,7 @@ class SessionFlow:
                     node.pending_interactions for node in self.win.state.session.nodes.values()
                 )
             )
-        conversation = self.win.app.query_one(ConversationView)
+        conversation = self.win.conversation
         reasoning, answer = active_stream_tail
         if projection.activity.run_id is not None:
             conversation.begin_model_request(run_id=projection.activity.run_id)
@@ -672,8 +638,16 @@ class SessionFlow:
         except OuroError as exc:
             self.win.notify_error("Could not save display preferences", exc)
             return False
-        self.win.app.query_one(ConversationView).show_harness_messages = enabled
+        self.win.conversation.show_harness_messages = enabled
         session_id = self.win.state.session.visible_id
         if session_id is not None:
             await self.show_observed_session(session_id)
         return True
+
+
+def pending_requests(
+    nodes: Iterable[AgentTreeNode],
+) -> dict[str, tuple[AgentInteractionSummary, ...]]:
+    return {
+        node.delegation_id: node.pending_interactions for node in nodes if node.pending_interactions
+    }

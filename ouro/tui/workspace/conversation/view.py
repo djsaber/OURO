@@ -11,7 +11,7 @@ from textual.containers import Vertical
 
 from ouro.tui.runtime.models import AgentTreeNode, RuntimeToolCallActivity
 from ouro.tui.terminal.rendering import RangeSelectionOnly
-from ouro.tui.workspace.conversation.buffer import HistoryBuffer
+from ouro.tui.workspace.conversation.buffer import HistoryBuffer, TranscriptState
 from ouro.tui.workspace.conversation.history import ConversationHistory
 from ouro.tui.workspace.conversation.history_models import TranscriptEntry
 from ouro.tui.workspace.conversation.reasoning import ReasoningLabel
@@ -32,21 +32,24 @@ class ConversationView(TranscriptViewport):
     def __init__(
         self,
         *,
+        transcript: TranscriptState | None = None,
         reasoning_expanded: bool = True,
         welcome_state_changed: Callable[[bool], None] | None = None,
         show_harness_messages: bool = False,
         collapse_traces: bool = True,
     ) -> None:
+        self.transcript = transcript or TranscriptState()
         super().__init__(
             ConversationHistory(
                 _tool_activity_text,
+                transcript=self.transcript,
                 reasoning_expanded=reasoning_expanded,
                 collapse_traces=collapse_traces,
             )
         )
         self._reasoning_expanded = reasoning_expanded
         self.show_harness_messages = show_harness_messages
-        self.hide_inherited = False
+        self.transcript.hide_inherited = False
         self._welcome_state_changed = welcome_state_changed
         self._live_turn = AssistantTurn(reasoning_expanded=reasoning_expanded)
         self._live_turn.display = False
@@ -55,7 +58,6 @@ class ConversationView(TranscriptViewport):
             self._live_turn,
             id="conversation-transcript",
         )
-        self._showing_welcome: bool | None = None
 
         self._assistant: AssistantTurn | None = None
         self._tools: dict[str, ToolActivityRow] = {}
@@ -64,11 +66,14 @@ class ConversationView(TranscriptViewport):
     def compose(self) -> ComposeResult:
         yield self._transcript
 
+    async def wait_for_theme_refresh(self) -> None:
+        await self._history.wait_for_theme_refresh()
+
     def prepend_transcript(self, entries: tuple[TranscriptEntry, ...]) -> None:
         self._history.prepend(entries)
 
     async def show_welcome(self) -> None:
-        self.hide_inherited = False
+        self.transcript.hide_inherited = False
         await self._clear_live_transcript()
         self._history.replace(())
         self.set_welcome_mode(True)
@@ -79,12 +84,12 @@ class ConversationView(TranscriptViewport):
 
     @property
     def showing_welcome(self) -> bool:
-        return self._showing_welcome is True
+        return self.transcript.welcome is True
 
     def set_welcome_mode(self, showing: bool) -> None:
-        if self._showing_welcome == showing:
+        if self.transcript.welcome == showing:
             return
-        self._showing_welcome = showing
+        self.transcript.welcome = showing
         if self._welcome_state_changed is not None:
             self._welcome_state_changed(showing)
 
@@ -165,7 +170,7 @@ class ConversationView(TranscriptViewport):
     ) -> None:
         """Commit the transcript, leaving cold layout to the first measured frame."""
         self.set_welcome_mode(False)
-        self.hide_inherited = hide_inherited
+        self.transcript.hide_inherited = hide_inherited
         self.anchor()
         active_positions = {(t.run_id, t.batch_id, t.index) for t in active_tools}
         streaming_positions = {(t.run_id, t.turn_id, t.index) for t in active_tools if t.turn_id}
@@ -232,7 +237,7 @@ class ConversationView(TranscriptViewport):
 
     async def _dismiss_welcome(self) -> None:
         """Transition from the empty welcome layout to the conversation layout."""
-        if self._showing_welcome:
+        if self.transcript.welcome:
             self.set_welcome_mode(False)
 
     async def append_assistant(self, text: str) -> None:

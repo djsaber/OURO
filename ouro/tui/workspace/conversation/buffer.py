@@ -2,7 +2,7 @@
 
 from bisect import bisect_left, bisect_right
 from collections.abc import Iterable
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 
 from ouro.tui.runtime.models import AgentTreeNode, RuntimeToolCallActivity
 from ouro.tui.terminal.theme import TuiTheme
@@ -463,3 +463,10 @@ class HistoryBuffer:
         self.trace_collapsed_by_run[run_id] = not self.is_trace_collapsed(run_id)
         self.trace_visibility_dirty = True
         return True
+
+
+@dataclass(slots=True)
+class TranscriptState:
+    buffer: HistoryBuffer = field(default_factory=HistoryBuffer)
+    welcome: bool | None = None
+    hide_inherited: bool = False

@@ -1,5 +1,6 @@
 """Decode engine records and assemble request payloads."""
 
+from collections.abc import Iterable
 from dataclasses import asdict
 from datetime import datetime, time
 from typing import Any
@@ -211,11 +212,30 @@ def read_node(row: dict[str, Any]) -> AgentTreeNode:
     )
 
 
+def side_session_nodes(related: Iterable[SessionCatalogEntry]) -> tuple[SessionCatalogEntry, ...]:
+    return tuple(
+        sorted(
+            (
+                item
+                for item in related
+                if item.kind == "primary" and not item.archived and item.catalog_error is None
+            ),
+            key=lambda item: (
+                item.created_at.timestamp() if item.created_at else float("-inf"),
+                item.session_id,
+            ),
+            reverse=True,
+        )
+    )
+
+
 def read_tree(row: dict[str, Any]) -> AgentTreeSnapshot:
     return AgentTreeSnapshot(
         root_session_id=row["root_session_id"],
         revision=row["revision"],
         nodes=tuple(read_node(n) for n in row["nodes"]),
+        main_status=row["main_status"],
+        side_sessions=side_session_nodes(read_catalog_entry(x) for x in row["side_sessions"]),
         root_usage=UsageSummary(**row["root_usage"]),
         active_count=row["active_count"],
         waiting_count=row["waiting_count"],

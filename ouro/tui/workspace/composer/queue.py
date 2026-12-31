@@ -7,6 +7,7 @@ from textual.containers import VerticalScroll
 from textual.widgets import Static
 
 from ouro.tui.runtime.models import QueuedInput
+from ouro.tui.runtime.state import InteractionState
 from ouro.tui.terminal.presentation import file_counts, reference_labels
 from ouro.tui.terminal.theme import theme_for
 from ouro.tui.workspace.composer.popup import _trailing_badge
@@ -15,30 +16,28 @@ from ouro.tui.workspace.composer.popup import _trailing_badge
 class QueuedInputPanel(VerticalScroll):
     """Show inputs waiting on an active Run; retain all pending inputs for withdrawal."""
 
-    def __init__(self) -> None:
+    def __init__(self, state: InteractionState) -> None:
         super().__init__(id="queued-input-panel")
         self.display = False
         self._content = Static(id="queued-input-content")
-        self.waiting = False
-        self._inputs: tuple[QueuedInput, ...] = ()
+        self.queue = state
 
     def compose(self) -> ComposeResult:
         yield self._content
 
     @property
     def inputs(self) -> tuple[QueuedInput, ...]:
-        return self._inputs
+        return self.queue.queued_inputs
 
     def refresh_theme(self) -> None:
-        self.set_inputs(self._inputs, waiting=self.waiting)
+        self.render_inputs()
 
     def on_resize(self, event: events.Resize) -> None:
-        self.set_inputs(self._inputs, waiting=self.waiting)
+        self.render_inputs()
 
-    def set_inputs(self, inputs: tuple[QueuedInput, ...], *, waiting: bool = False) -> None:
-        self.waiting = waiting
+    def render_inputs(self) -> None:
+        inputs, waiting = self.inputs, self.queue.waiting
         with self.app.batch_update():
-            self._inputs = inputs
             if not inputs or not waiting:
                 self.display = False
                 return

@@ -385,7 +385,6 @@ async def test_actions_trace_setting_persists_and_is_available_to_child_observer
         )
         assert TuiPreferencesStore(tmp_path, themes=TUI_THEMES).load().collapse_traces is False
         assert app.screen is menu
-        app.state.session.read_only = True
         assert any(choice.label == "Display" for choice in app.workspace.actions.action_choices())
 
 

@@ -191,7 +191,7 @@ async def test_growing_composer_rebounds_adjacent_panels_and_conversation(
 
     async with run_ready_app(app, size=(100, 15)) as pilot:
         await pilot.pause()
-        app.window.set_welcome_mode(False)
+        app.window.conversation.set_welcome_mode(False)
         await pilot.pause()
         composer = app.query_one(Composer)
         popup = app.query_one(CommandPopup)

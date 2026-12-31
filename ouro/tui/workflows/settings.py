@@ -1,4 +1,3 @@
-from dataclasses import dataclass
 from typing import cast
 
 from ouro.config import QueuedInputConsumptionMode
@@ -11,43 +10,6 @@ from ouro.tui.ui.menu import ChoiceScreen
 from ouro.tui.ui.menu_parts import Choice
 from ouro.tui.workflows.context import WorkflowContext
 from ouro.tui.workflows.model_choices import model_selection_label
-
-
-@dataclass(frozen=True)
-class SystemSettingAction:
-    """Action IDs identify both workflows and persisted recent choices."""
-
-    action_id: str
-    label: str
-    group: str
-    search_alias: str = ""
-
-
-SYSTEM_SETTING_ACTIONS = (
-    SystemSettingAction("tasks.list", "Manage tasks", "Tasks"),
-    SystemSettingAction("tasks.refresh", "Refresh tasks", "Tasks"),
-    SystemSettingAction("tasks.create", "+ task", "Tasks", "Create task"),
-    SystemSettingAction("queued_inputs.delivery", "Queued messages", "Settings"),
-    SystemSettingAction("compaction.policy", "Context compaction", "Settings"),
-    SystemSettingAction("prompts.manage", "Prompts", "Settings"),
-    SystemSettingAction("data.transfer", "Data transfer", "Settings"),
-    SystemSettingAction("tools.configure", "Tool", "Settings"),
-    SystemSettingAction("providers.list", "Manage providers", "Providers"),
-    SystemSettingAction("providers.endpoints.list", "Manage endpoints", "Providers"),
-    SystemSettingAction("providers.endpoints.use", "Set default endpoint", "Providers"),
-    SystemSettingAction("providers.add", "+ provider", "Providers", "Add provider"),
-    SystemSettingAction("providers.endpoints.add", "+ endpoint", "Providers", "Add endpoint"),
-    SystemSettingAction("plugins.list", "Manage plugins", "Plugins"),
-    SystemSettingAction("plugins.install", "+ plugin", "Plugins", "Install plugin"),
-    SystemSettingAction("agents.policy", "Subagent permissions", "Subagents"),
-    SystemSettingAction("agents.list", "Manage subagents", "Subagents"),
-    SystemSettingAction("agents.create", "+ subagent", "Subagents", "Create subagent"),
-    SystemSettingAction("mcp.list", "MCP servers", "MCP", "Manage MCPs"),
-    SystemSettingAction("mcp.add", "+ server", "MCP", "Add server\nAdd MCP server\n+ mcp"),
-    SystemSettingAction("skills.sources", "Skill sources", "Skills"),
-    SystemSettingAction("skills.list", "Manage skills", "Skills"),
-)
-
 
 _QUEUED_INPUT_CONSUMPTION_LABELS: dict[QueuedInputConsumptionMode, str] = {
     "one_by_one": "One at a time",

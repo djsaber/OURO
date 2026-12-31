@@ -8,7 +8,7 @@ from ouro.kernel.permissions import SESSION_APPROVAL_MODES
 from ouro.kernel.reasoning import REASONING_EFFORTS, ReasoningCapability, ReasoningRequest
 from ouro.kernel.session import DEFAULT_MODEL
 from ouro.tui.runtime.models import TUI_SAFE_APPROVAL_CYCLE, SessionApprovalMode
-from ouro.tui.runtime.state import SessionState, StatusState
+from ouro.tui.runtime.state import SessionState
 from ouro.tui.runtime.status import model_display_label
 from ouro.tui.terminal.presentation import (
     APPROVAL_DESCRIPTIONS,
@@ -237,7 +237,6 @@ _RUNTIME_MODEL = "__ouro_runtime_model__"
 class ModelControls:
     nav: WorkflowContext
     session: SessionState
-    status: StatusState
     active_run: Callable[[], bool]
     remember_configuration: Callable[[], None]
 
@@ -255,7 +254,7 @@ class ModelControls:
             )
 
     async def action_cycle_approval(self) -> None:
-        if self.session.read_only:
+        if not self.session.allows("configure"):
             return
         revision = self.session.revision
         try:
@@ -315,12 +314,12 @@ class ModelControls:
         except Exception as exc:  # noqa: BLE001 - application validation is user-visible.
             self.nav.notify_error(exc, title="Could not change approval settings")
             return False
-        self.status.approval_mode = mode
+        self.session.approval_mode = mode
         if unattended is not None:
-            self.status.unattended = unattended
+            self.session.unattended = unattended
         self.remember_configuration()
         if notify:
-            summary = approval_effect_summary(mode, unattended=self.status.unattended)
+            summary = approval_effect_summary(mode, unattended=self.session.unattended)
             if self.active_run() or unattended is not None:
                 summary = f"{summary} Existing requests stay pending."
             self.nav.notify(summary, markup=False)
@@ -347,22 +346,22 @@ class ModelControls:
         except Exception as exc:  # noqa: BLE001
             self.nav.notify_error(exc, title="Could not change unattended settings")
             return False
-        self.status.unattended = enabled
+        self.session.unattended = enabled
         self.remember_configuration()
         if notify:
-            summary = approval_effect_summary(self.status.approval_mode, unattended=enabled)
+            summary = approval_effect_summary(self.session.approval_mode, unattended=enabled)
             if self.active_run():
                 summary = f"{summary} Existing requests stay pending."
             self.nav.notify(summary, markup=False)
         return True
 
     def action_thinking_settings(self) -> None:
-        if self.session.read_only:
+        if not self.session.allows("configure"):
             return
         self.nav.start(self.edit_reasoning, exclusive=True, group="navigation")
 
     async def action_cycle_thinking(self) -> None:
-        if self.session.read_only:
+        if not self.session.allows("configure"):
             return
         try:
             state = await self.nav.client.session_reasoning()

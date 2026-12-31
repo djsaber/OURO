@@ -17,7 +17,6 @@ from ouro.serialization.input import InputContent
 from ouro.tui.runtime.client import HostClient, NoInputModels
 from ouro.tui.runtime.session_gateway import InputDeliveryUnknown
 from ouro.tui.terminal.presentation import ContextElement
-from ouro.tui.ui.widgets import ActivityIndicator, StatusLine
 from ouro.tui.workspace.composer.attachment_paths import (
     PASTED_TEXT_ATTACHMENT_THRESHOLD,
     pasted_files,
@@ -31,12 +30,7 @@ from ouro.tui.workspace.composer.drafts import (
     TuiPendingInput,
 )
 from ouro.tui.workspace.composer.input import Composer
-from ouro.tui.workspace.composer.queue import QueuedInputPanel
-from ouro.tui.workspace.conversation.view import ConversationView
 from ouro.tui.workspace.interaction import InteractionFlow
-from ouro.tui.workspace.interactions.bar import InteractionBar
-from ouro.tui.workspace.interactions.plan import PlanConfirmationPanel
-from ouro.tui.workspace.interactions.questions import AskUserPanel
 from ouro.tui.workspace.window import Window
 
 _INPUT_DRAFT_MEMORY_OPTIONS: dict[str, bool] = {"enable": True, "disable": False}
@@ -80,7 +74,7 @@ class InputFlow:
     win: Window
     interactions: InteractionFlow
     add_provider: Callable[[], Awaitable[None]]
-    observe_accepted: Callable[[str, int, int], Coroutine[None, None, None]]
+    observe_accepted: Callable[[str, int], Coroutine[None, None, None]]
     store: TuiInputDraftStore
     error: str | None = field(init=False, default=None)
     error_notified: bool = field(init=False, default=False)
@@ -112,13 +106,13 @@ class InputFlow:
 
     def edit_command(self, value: str, *, draft: str = "") -> None:
         self.win.close_attachment_menu()
-        composer = self.win.app.query_one(Composer)
+        composer = self.win.surface.composer
         composer.load_command(value, draft=draft)
         composer.focus()
 
     def edit_draft(self, content: InputContent) -> None:
         self.win.close_attachment_menu()
-        composer = self.win.app.query_one(Composer)
+        composer = self.win.surface.composer
         composer.load_input(
             content,
             context_element=self.drafts.context_for(self.win.client.selection.session_id),
@@ -127,7 +121,7 @@ class InputFlow:
 
     async def restore_input_draft(self, session_id: str | None, *, retain: bool = False) -> None:
         self.win.close_attachment_menu()
-        self.win.app.query_one(Composer).bind_history(session_id)
+        self.win.surface.composer.bind_history(session_id)
         command = (
             self.win.state.interaction.interrupted_commands.pop(session_id, None)
             if session_id
@@ -147,7 +141,7 @@ class InputFlow:
                     self.drafts.remember_composer(session_id, InputContent(), None)
                 )
         context = self.drafts.context_for(session_id)
-        composer = self.win.app.query_one(Composer)
+        composer = self.win.surface.composer
 
         def display(content: InputContent) -> None:
             composer.load_input(content, context_element=context)
@@ -283,12 +277,12 @@ class InputFlow:
                 draft
                 for draft in self.drafts.sessions
                 if draft.session_id == self.win.client.selection.session_id
-                and not self.win.state.session.read_only
+                and self.win.state.session.allows("submit")
             ),
         )
-        if not self.win.state.session.read_only and self.win.app.query(Composer):
+        if self.win.state.session.allows("submit") and self.win.surface_available():
             drafts = drafts.remember(
-                self.win.client.selection.session_id, self.win.app.query_one(Composer).draft_content
+                self.win.client.selection.session_id, self.win.surface.composer.draft_content
             )
         self.set_input_drafts(drafts, force_persist=True)
         self.remember_draft_configuration()
@@ -296,7 +290,7 @@ class InputFlow:
 
     def on_composer_submitted(self, message: Composer.Submitted) -> None:
         self.win.close_attachment_menu()
-        if self.win.state.session.read_only:
+        if not self.win.state.session.allows("submit"):
             self.win.app.notify(
                 "To send a message, return to the conversation that started this subagent.",
                 severity="warning",
@@ -304,7 +298,7 @@ class InputFlow:
             return
         interaction = self.win.state.interaction.pending
         if interaction is not None and interaction.kind == "approval":
-            self.win.app.query_one(InteractionBar).focus()
+            self.win.surface.interaction_bar.focus()
             return
         if interaction is not None and interaction.kind == "question":
             self.answer_question(message.content.text)
@@ -317,12 +311,12 @@ class InputFlow:
         )
 
     def answer_question(self, text: str) -> bool:
-        plan = self.win.app.query_one(PlanConfirmationPanel)
-        if plan.display and plan.awaiting_feedback:
+        plan = self.win.surface.plan
+        if self.win.state.interaction.reply == "feedback":
             plan.accept_feedback(text)
             return True
-        question = self.win.app.query_one(AskUserPanel)
-        if question.display and question.awaiting_freeform:
+        question = self.win.surface.questions
+        if self.win.state.interaction.reply == "freeform":
             question.accept_freeform(text)
             return True
         return False
@@ -340,7 +334,7 @@ class InputFlow:
         *,
         context: MessageEditContext | None = None,
     ) -> None:
-        if self.win.state.session.read_only:
+        if not self.win.state.session.allows("submit"):
             return
         origin = self.win.client.selection.session_id
         if context is not None and context.previous_draft.session_id != origin:
@@ -370,21 +364,20 @@ class InputFlow:
         # leave this lock free so the user can queue or steer another input.
         session_state = self.win.state.session
         selection = self.win.client.selection
-        with self.win.app.query_one(ActivityIndicator).pending_operation():
+        with self.win.surface.status_line.indicator.pending_operation():
             async with self.win.state.interaction.submission_lock:
                 if not self.drafts.has_pending(pending.input_id):
                     return
-                if revision != selection.revision or session_state.read_only:
+                if revision != selection.revision or not session_state.allows("submit"):
                     await self.restore_unsent_input(pending, pending.origin_session_id)
                     self.win.app.notify(
                         "The conversation changed before sending. Your draft was restored."
                     )
                     return
-                view_revision = session_state.revision
-                welcome_on_failure = self.win.app.query_one(ConversationView).showing_welcome
-                self.win.set_welcome_mode(False)
+                welcome_on_failure = bool(self.win.transcript.welcome)
+                self.win.conversation.set_welcome_mode(False)
                 if not self.win.has_active_run():
-                    self.win.app.query_one(StatusLine).indicator.set_activity("queued")
+                    self.win.surface.status_line.indicator.set_activity("queued")
         accepted = False
 
         def input_accepted() -> None:
@@ -394,10 +387,9 @@ class InputFlow:
             if (
                 pending.origin_session_id is None
                 and revision == selection.revision
-                and view_revision == session_state.revision
                 and not self.win.state.closing
             ):
-                following_draft = self.win.app.query_one(Composer).draft_content
+                following_draft = self.win.surface.composer.draft_content
             self.set_input_drafts(
                 self.drafts.accept_submission(pending, following_draft=following_draft)
             )
@@ -408,7 +400,6 @@ class InputFlow:
                         self.observe_accepted,
                         pending.session_id,
                         revision,
-                        view_revision,
                     ),
                     group="input-observation",
                 )
@@ -440,14 +431,10 @@ class InputFlow:
                 if not self.drafts.has_pending(pending.input_id):
                     return
                 await self.restore_unsent_input(pending, session_id)
-            if (
-                revision == selection.revision
-                and view_revision == session_state.revision
-                and selection.session_id == session_id
-            ):
+            if revision == selection.revision and selection.session_id == session_id:
                 if not accepted and welcome_on_failure:
-                    self.win.set_welcome_mode(True)
-                self.win.app.query_one(StatusLine).indicator.set_activity("failed")
+                    self.win.conversation.set_welcome_mode(True)
+                self.win.surface.status_line.indicator.set_activity("failed")
                 if isinstance(exc, NoInputModels):
                     self.win.start(
                         self.prompt_provider_setup, exclusive=True, group="provider-onboarding"
@@ -458,10 +445,10 @@ class InputFlow:
         async with self.win.state.session.surface_lock:
             editable = (
                 self.win.client.selection.session_id == session_id
-                and not self.win.state.session.read_only
+                and self.win.state.session.allows("submit")
             )
             current = (
-                self.win.app.query_one(Composer).draft_content
+                self.win.surface.composer.draft_content
                 if editable
                 else self.drafts.content_for(session_id)
             )
@@ -476,11 +463,11 @@ class InputFlow:
         """Serialize queue reads and publication for the surface that requested them."""
 
         session_state = self.win.state.session
-        if not self.win.surface_available() or not self.win.app.query(QueuedInputPanel):
+        if not self.win.surface_available():
             return
         session_id = session_id or self.win.client.selection.session_id
         if session_id is None:
-            self.win.app.query_one(QueuedInputPanel).set_inputs(())
+            self.win.set_queue(())
             return
         if not self.win.owns_session_surface(session_id):
             return
@@ -503,7 +490,7 @@ class InputFlow:
             inputs = await self.win.client.sessions.queued_user_inputs(session_id)
             if not owns_view():
                 return
-            self.win.app.query_one(QueuedInputPanel).set_inputs(
+            self.win.set_queue(
                 inputs,
                 waiting=bool(
                     projection
@@ -531,7 +518,7 @@ class InputFlow:
             and self.win.surface_available()
             and len(self.win.app.screen_stack) == 1
         ):
-            composer = self.win.app.query_one(Composer)
+            composer = self.win.surface.composer
             if (
                 composer.attachments_enabled
                 and not composer.disabled
@@ -547,7 +534,7 @@ class InputFlow:
                         revision != self.win.client.selection.revision
                         or not self.win.surface_available()
                         or len(self.win.app.screen_stack) != 1
-                        or self.win.state.session.read_only
+                        or not self.win.state.session.allows("submit")
                         or self.win.state.interaction.pending is not None
                         or composer.import_pending
                     ):
@@ -565,7 +552,7 @@ class InputFlow:
 
     async def reference_files(self, paths: tuple[Path, ...]) -> None:
         selection = self.win.client.selection
-        composer = self.win.app.query_one(Composer)
+        composer = self.win.surface.composer
         if self.win.app.app_focus:
             composer.focus()
         revision = selection.revision
@@ -598,7 +585,7 @@ class InputFlow:
                 self.interactions.sync_input_state(self.win.state.interaction.pending)
 
     async def attach_files(self, paste: str | tuple[Path, ...]) -> None:
-        composer = self.win.app.query_one(Composer)
+        composer = self.win.surface.composer
         if self.win.app.app_focus:
             composer.focus()
         revision = self.win.client.selection.revision

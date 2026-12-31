@@ -42,7 +42,7 @@ async def test_queued_input_previews_show_delivery_mode_and_fit_one_row_each(
     async with run_ready_app(app, size=(48, 24)) as pilot:
         await pilot.pause()
         panel = app.query_one(QueuedInputPanel)
-        panel.set_inputs(inputs, waiting=True)
+        app.window.set_queue(inputs, waiting=True)
         await pilot.pause()
 
         content_widget = panel.query_one("#queued-input-content", Static)

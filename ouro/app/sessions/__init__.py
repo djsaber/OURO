@@ -84,6 +84,9 @@ class Sessions:
     def fork(self, request: SessionFork) -> tuple[SessionSnapshot, dict[str, str]]:
         branch = self.ledger.create_session(SessionMeta(), SessionUiMeta(), fork=request)
         sid = branch.meta.session_id
+        if branch.side_owner:
+            with self.events.session(branch.side_owner) as channel:
+                channel.publish("agents", {})
         mapping = {}
         page = self.query.list_messages(sid, after_seq=0)
         while True:
@@ -115,6 +118,9 @@ class Sessions:
     def update_ui(self, session_id: str, patch: SessionUiMetaPatch) -> SessionUiMeta:
         ui = self.ledger.update_metadata(session_id, ui=patch).ui
         self._metadata_changed(session_id)
+        if owner := self.get(session_id).side_owner:
+            with self.events.session(owner) as channel:
+                channel.publish("agents", {})
         return ui
 
     def _metadata_changed(self, session_id: str, *, settings: bool = False) -> None:

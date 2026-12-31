@@ -12,9 +12,9 @@ from textual.widgets import Static
 from ouro.tui.runtime.models import AgentTreeNode, RuntimeToolCallActivity
 from ouro.tui.runtime.status import format_duration
 from ouro.tui.runtime.stream import (
-    _FAILED_SUBAGENT_STATUSES,
-    _subagent_execution_status,
-    _subagent_task_status,
+    FAILED_SUBAGENT_STATUSES,
+    subagent_execution_status,
+    subagent_task_status,
 )
 from ouro.tui.terminal.presentation import (
     ACTIVITY_LABELS,
@@ -159,7 +159,7 @@ class ToolActivityRow(RangeSelectionOnly, Static):
             self._render_tool(layout=False)
 
     def on_click(self, event: events.Click) -> None:
-        if event.button == 1 and self.run_id is not None and self._tool.name == "SpawnAgent":
+        if event.button == 1 and self.run_id is not None and self._clickable:
             self.post_message(
                 ToolNavigationRequested(
                     parent_run_id=self.run_id,
@@ -217,7 +217,7 @@ def _prepare_tool_text(
         return Text(tool.name, style=theme.text_lowlight), Text()
 
     presentation = present_tool(tool, theme=theme)
-    is_spawn_agent = tool.name.casefold() == "spawnagent"
+    is_spawn_agent = tool.opens_agent
     subagent = agent if agent is not None and is_spawn_agent else None
     title = presentation.title or tool.name
     if subagent is not None:
@@ -225,7 +225,7 @@ def _prepare_tool_text(
     failed = (
         tool.is_error
         or tool.status in _FAILED_TOOL_STATUSES
-        or (subagent is not None and subagent.status in _FAILED_SUBAGENT_STATUSES)
+        or (subagent is not None and subagent.status in FAILED_SUBAGENT_STATUSES)
     )
     text = Text(no_wrap=True, overflow="ellipsis")
     text.append(
@@ -237,7 +237,7 @@ def _prepare_tool_text(
             style=theme.text_lowlight,
         )
     if subagent is not None:
-        status_label = _subagent_task_status(subagent)
+        status_label = subagent_task_status(subagent)
         text.append(
             f"  {status_label}",
             style=(theme.failure if status_label == "failed" else theme.text_lowlight),
@@ -309,7 +309,7 @@ def _render_tool_text(
 
 
 def _tool_is_clickable(tool: RuntimeToolCallActivity, *, run_id: str | None) -> bool:
-    return run_id is not None and tool.name == "SpawnAgent" and tool.status != "streaming"
+    return run_id is not None and tool.opens_agent
 
 
 def _subagent_identity(agent: AgentTreeNode, *, theme: TuiTheme) -> str:
@@ -327,7 +327,7 @@ def _spawn_agent_preview_status(tool: RuntimeToolCallActivity) -> str:
     if tool.status == "completed":
         if tool.arguments.get("execution_mode", "async") != "async":
             return "done"
-    return _subagent_execution_status(tool.arguments.get("execution_mode", "async"))
+    return subagent_execution_status(tool.arguments.get("execution_mode", "async"))
 
 
 def _append_subagent_preview(

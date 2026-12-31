@@ -5,7 +5,11 @@ from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
+
+from ouro.kernel.session import DEFAULT_SESSION_TITLE
+
+SessionCapability = Literal["browse", "submit", "respond", "configure", "manage"]
 
 if TYPE_CHECKING:
     from ouro.config.models import AvailableModel, ModelReasoningState
@@ -14,6 +18,7 @@ if TYPE_CHECKING:
     from ouro.tui.runtime.models import (
         AgentTreeNode,
         PendingInteraction,
+        QueuedInput,
         SessionCatalogEntry,
         SessionHistoryAnchor,
         TuiSystemStatus,
@@ -90,7 +95,9 @@ class LatestRunner[T]:
 
 
 @dataclass(slots=True)
-class WindowSelection:
+class SessionState:
+    """One window's control session, visible projection and navigation generation."""
+
     approval_mode: ApprovalMode
     unattended: bool
     reasoning: ReasoningRequest
@@ -101,6 +108,27 @@ class WindowSelection:
     model_route: str | None = None
     archived: bool = False
     creating: bool = False
+
+    title: str = DEFAULT_SESSION_TITLE
+    projection: SessionProjection | None = None
+    agent: AgentTreeNode | None = None
+    observation: WindowObservation | None = None
+    tree: WindowTree | None = None
+    root_id: str | None = None
+    side_sessions: tuple[SessionCatalogEntry, ...] = ()
+    nodes: dict[str, AgentTreeNode] = field(default_factory=dict)
+    root_status: str = "idle"
+    forking_revision: int | None = None
+    continuing: set[str] = field(default_factory=set)
+    switching_to: str | None = None
+    surface_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+    @property
+    def visible_id(self) -> str | None:
+        return self.projection.session_id if self.projection else None
+
+    def allows(self, operation: SessionCapability) -> bool:
+        return self.agent is None or operation == "browse"
 
     def options(self) -> dict[str, Any]:
         return dict(
@@ -151,30 +179,6 @@ class WindowSelection:
 
 
 @dataclass(slots=True)
-class SessionState:
-    title: str
-    projection: SessionProjection | None = None
-    read_only: bool = False
-    agent: AgentTreeNode | None = None
-    observation: WindowObservation | None = None
-    tree: WindowTree | None = None
-    root_id: str | None = None
-    side_sessions: tuple[SessionCatalogEntry, ...] = ()
-    tree_revision: int = 0
-    nodes: dict[str, AgentTreeNode] = field(default_factory=dict)
-    root_status: str = "idle"
-    revision: int = 0
-    forking_revision: int | None = None
-    continuing: set[str] = field(default_factory=set)
-    switching_to: str | None = None
-    surface_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
-
-    @property
-    def visible_id(self) -> str | None:
-        return self.projection.session_id if self.projection else None
-
-
-@dataclass(slots=True)
 class HistoryLoadRequest:
     revision: int
     all_pages: bool = False
@@ -196,10 +200,13 @@ class HistoryState[Cache]:
 class InteractionState:
     pending: PendingInteraction | None = None
     agents: tuple[PendingInteraction, ...] = ()
-    projection: SessionProjection | None = None
+    reply: Literal["freeform", "feedback"] | None = None
+    panel: Literal["question", "plan", "approval"] | None = None
     editing: str | None = None
     interrupted_commands: dict[str, str] = field(default_factory=dict)
     submission_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    queued_inputs: tuple[QueuedInput, ...] = ()
+    waiting: bool = False
     queue_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
@@ -208,10 +215,7 @@ class StatusState:
     system: TuiSystemStatus
     models: tuple[AvailableModel, ...] = ()
     model: str = ""
-    workspace: str | None = None
     reasoning: ModelReasoningState | None = None
-    approval_mode: ApprovalMode = "ask"
-    unattended: bool = False
     task_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 

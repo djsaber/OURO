@@ -4,7 +4,7 @@ Releases appear newest first. Commands, storage formats, and compatibility notes
 
 ## Unreleased
 
-- Start with a fresh engine home. The engine uses SQLite schema 12, session archive format 7 and host protocol 4. Tool approvals stay private to the host. Model input inspection includes rendered skills and semantic envelopes.
+- Start with a fresh engine home. The engine uses SQLite schema 12, session archive format 7 and host protocol 5. Tool approvals stay private to the host. Model input inspection includes rendered skills and semantic envelopes.
 
 ## 0.5.2 — 2026-12-29
 

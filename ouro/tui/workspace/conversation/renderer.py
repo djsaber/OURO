@@ -644,7 +644,7 @@ def _entry_renderables(
             theme=theme,
             agent=entry.agent,
         )
-        if entry.tool.name == "SpawnAgent" and entry.run_id is not None:
+        if entry.tool.opens_agent and entry.run_id is not None:
             if request.highlighted:
                 rendered = theme.highlight_text(rendered)
             rendered.stylize(_ACTION_STYLE, 0, len(rendered))

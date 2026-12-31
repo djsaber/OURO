@@ -648,13 +648,13 @@ async def test_session_picker_restores_history_after_returning_to_welcome(
         await wait_for_menu_action(pilot, session_menu)
         assert app.client.selection.session_id == sid
         assert app.query_one(ConversationHistory).buffer.user_turns == ("Persisted user message",)
-        assert app.state.status.workspace == str(workspace.resolve())
+        assert app.state.session.workspace == str(workspace.resolve())
 
         await pilot.press("ctrl+n")
         await _wait_for_worker_group(app, pilot, group="navigation")
         assert app.query_one(ConversationView).showing_welcome
         assert app.client.selection.workspace == str(workspace.resolve())
-        assert app.state.status.workspace == str(workspace.resolve())
+        assert app.state.session.workspace == str(workspace.resolve())
         await pilot.press("ctrl+o")
         await _wait_for_screen(app, ChoiceScreen, title="SESSION • USER")
         session_menu = current_menu(app)
@@ -666,7 +666,7 @@ async def test_session_picker_restores_history_after_returning_to_welcome(
         history = app.query_one(ConversationHistory)
         assert history.buffer.user_turns == ("Persisted user message",)
         assert "Persisted user message" in history.rendered_text
-        assert app.state.status.workspace == str(workspace.resolve())
+        assert app.state.session.workspace == str(workspace.resolve())
 
 
 @pytest.mark.asyncio
@@ -734,7 +734,7 @@ async def test_workspace_clear_argument_forgets_saved_history_without_changing_w
 
     async with run_ready_app(app, size=(100, 32), notifications=True) as pilot:
         await pilot.pause()
-        active_workspace = app.state.status.workspace
+        active_workspace = app.state.session.workspace
         composer = app.query_one(Composer)
         composer.load_text("/workspace clear")
         composer.move_cursor((0, len(composer.document.lines[0])))
@@ -743,7 +743,7 @@ async def test_workspace_clear_argument_forgets_saved_history_without_changing_w
         await _wait_for_worker_group(app, pilot, group="composer-command", timeout=15)
 
         assert preferences.load().recent_workspaces == ()
-        assert app.state.status.workspace == active_workspace
+        assert app.state.session.workspace == active_workspace
         assert "Cleared your recent workspace list." in {
             visible_label(toast)
             for toast in app.screen.query_one("#textual-toastrack").query("Toast")

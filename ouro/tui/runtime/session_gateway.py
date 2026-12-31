@@ -21,7 +21,7 @@ from ouro.server.client import EngineClient
 from ouro.tui.runtime import decoders as decode
 from ouro.tui.runtime import models as m
 from ouro.tui.runtime import status, stream
-from ouro.tui.runtime.state import WindowSelection
+from ouro.tui.runtime.state import SessionState
 from ouro.tui.runtime.stream import WindowStreams
 
 
@@ -39,7 +39,7 @@ class InputDeliveryUnknown(PersistenceError):
 
 @dataclass
 class SessionGateway:
-    selection: WindowSelection
+    selection: SessionState
     stream: WindowStreams
     _commands: tuple[plugins_api.PluginCommandView, ...] = ()
 

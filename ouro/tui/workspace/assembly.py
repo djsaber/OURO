@@ -7,7 +7,6 @@ from textual.worker import Worker
 from ouro.kernel.errors import OuroError
 from ouro.tui.runtime.models import TuiBootstrap
 from ouro.tui.ui.menu import loading_menu
-from ouro.tui.ui.widgets import StatusLine
 from ouro.tui.workflows.actions import ActionMenus
 from ouro.tui.workflows.appearance import DisplayMenu, ThemeMenu
 from ouro.tui.workflows.context import WorkflowContext
@@ -16,7 +15,6 @@ from ouro.tui.workflows.sessions import SessionMenu
 from ouro.tui.workspace.commands import Commands
 from ouro.tui.workspace.completion import CommandCompletion
 from ouro.tui.workspace.composer.drafts import TuiInputDraftStore
-from ouro.tui.workspace.composer.input import Composer
 from ouro.tui.workspace.history_flow import HistoryFlow
 from ouro.tui.workspace.input_flow import (
     InputFlow,
@@ -46,8 +44,8 @@ class Workspace:
             win, lambda session_id: self.inputs.drafts.blocks_submission(session_id)
         )
 
-        async def observe_accepted(session_id: str, selection: int, revision: int) -> None:
-            await self.sessions.observe_accepted_input(session_id, selection, revision)
+        async def observe_accepted(session_id: str, revision: int) -> None:
+            await self.sessions.observe_accepted_input(session_id, revision)
 
         async def new_session() -> None:
             await self.sessions.new_session()
@@ -79,7 +77,6 @@ class Workspace:
         self.models = ModelControls(
             nav,
             win.state.session,
-            win.state.status,
             win.has_active_run,
             self.inputs.remember_draft_configuration,
         )
@@ -99,7 +96,6 @@ class Workspace:
             set_title=win.set_title,
             forget_history=win.forget_history,
             forget_drafts=self.inputs.forget_input_drafts,
-            sync_nodes=win.sync_session_navigation_panel,
         )
         themes = ThemeMenu(nav, display, WELCOME_STYLES[DEFAULT_WELCOME_STYLE], win.packages, win)
         preferences = DisplayMenu(
@@ -172,9 +168,8 @@ class Workspace:
         except (OuroError, OSError) as exc:
             self.win.notify_error("Could not finish restoring drafts", exc, severity="warning")
         self.apply_bootstrap(bootstrap)
-        self.win.apply_system_status(bootstrap)
-        if bootstrap.system_status.workspace is not None:
-            await self.actions.remember_workspace(bootstrap.system_status.workspace)
+        if self.win.state.session.workspace is not None:
+            await self.actions.remember_workspace(self.win.state.session.workspace)
         if self.resume_session_id is not None:
             try:
                 await self.sessions.open_session(self.resume_session_id)
@@ -189,21 +184,23 @@ class Workspace:
         _mcp_worker: Worker[None] = self.win.app.run_worker(
             self.win.watch_mcp_status, group="mcp-status"
         )
-        composer = self.win.app.query_one(Composer)
+        composer = self.win.surface.composer
         with self.win.app.batch_update():
             composer.display = True
-            composer.disabled = self.win.state.session.read_only
+            composer.disabled = not self.win.state.session.allows("submit")
             await self.win.app.pop_screen()
             self.win.state.starting = False
-            if not self.win.state.session.read_only:
+            if self.win.state.session.allows("submit"):
                 composer.focus()
         if session_load_error is not None:
             self.sessions.show_session_load_error(*session_load_error)
 
     def apply_bootstrap(self, bootstrap: TuiBootstrap) -> None:
+        self.win.state.status.system = bootstrap.system_status
+        self.win.render_welcome()
         self.win.state.status.models = bootstrap.models
         self.win.state.status.model = status_model_label(bootstrap.current_model)
-        status_line = self.win.app.query_one(StatusLine)
+        status_line = self.win.surface.status_line
         status_line.indicator.set_model(self.win.state.status.model)
         status_line.indicator.set_activity("idle")
 

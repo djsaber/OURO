@@ -391,7 +391,7 @@ async def test_workspace_command_selects_paths_only_before_session_and_keeps_cle
 
         await pilot.press("down", "enter")
         await _wait_for_worker_group(app, pilot, group="composer-command", timeout=15)
-        assert app.state.status.workspace == str(historical.resolve())
+        assert app.state.session.workspace == str(historical.resolve())
         assert preferences.load().recent_workspaces[:2] == (
             str(historical.resolve()),
             str(tmp_path.resolve()),
@@ -409,7 +409,7 @@ async def test_workspace_command_selects_paths_only_before_session_and_keeps_cle
 
             await pilot.press("enter")
             await _wait_for_worker_group(app, pilot, group="composer-command", timeout=15)
-            assert app.state.status.workspace == str(parent.resolve())
+            assert app.state.session.workspace == str(parent.resolve())
             assert preferences.load().recent_workspaces[0] == str(parent.resolve())
 
         composer.load_text(f"/workspace {historical.parent}")
@@ -420,7 +420,7 @@ async def test_workspace_command_selects_paths_only_before_session_and_keeps_cle
         assert popup.selected_argument.value == str(historical.resolve())
         await pilot.press("enter")
         await _wait_for_worker_group(app, pilot, group="composer-command", timeout=15)
-        assert app.state.status.workspace == str(historical.resolve())
+        assert app.state.session.workspace == str(historical.resolve())
 
         composer.load_text(f"/workspace {historical.parent}")
         composer.move_cursor((0, len(composer.document.lines[0])))
@@ -437,14 +437,14 @@ async def test_workspace_command_selects_paths_only_before_session_and_keeps_cle
         assert popup.selected_argument is None
         await pilot.press("enter")
         await _wait_for_worker_group(app, pilot, group="composer-command", timeout=15)
-        assert app.state.status.workspace == str(historical.parent.resolve())
+        assert app.state.session.workspace == str(historical.parent.resolve())
 
         composer.load_text(f"/workspace {historical}")
         composer.move_cursor((0, len(composer.document.lines[0])))
         await pilot.pause()
         await pilot.press("enter")
         await _wait_for_worker_group(app, pilot, group="composer-command", timeout=15)
-        assert app.state.status.workspace == str(historical.resolve())
+        assert app.state.session.workspace == str(historical.resolve())
 
         composer.load_text(f"/workspace {freeform}")
         composer.move_cursor((0, len(composer.document.lines[0])))
@@ -456,7 +456,7 @@ async def test_workspace_command_selects_paths_only_before_session_and_keeps_cle
 
         await pilot.press("enter")
         await _wait_for_worker_group(app, pilot, group="composer-command", timeout=15)
-        assert app.state.status.workspace == str(freeform.resolve())
+        assert app.state.session.workspace == str(freeform.resolve())
         assert preferences.load().recent_workspaces[:4] == (
             str(freeform.resolve()),
             str(historical.resolve()),
