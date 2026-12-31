@@ -2,7 +2,7 @@
 
 import asyncio
 from asyncio import to_thread
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from contextlib import AsyncExitStack
 from dataclasses import asdict, replace
 from pathlib import Path
@@ -96,7 +96,18 @@ class ConfigGateway:
         self.transfer_data = self._writer(self._transfer.transfer)
         self.data_archive_kind = _read(self._transfer.archive_kind)
         self.data_transfer_items = _read(self._transfer.selection_items)
-        self.skill_policy = self._writer(local.skills.loading)
+
+    async def skill_policy(
+        self,
+        *,
+        domains: Mapping[str, bool] | None = None,
+        granularities: Mapping[str, bool] | None = None,
+    ) -> views.SkillLoadingView:
+        if not domains and not granularities:
+            return await to_thread(self._local.skills.loading)
+        return await self._write(
+            self._local.skills.loading, domains=domains, granularities=granularities
+        )
 
     def _writer[**P, T](self, operation: Callable[P, T]) -> Callable[P, Awaitable[T]]:
         async def write(*args: P.args, **kwargs: P.kwargs) -> T:

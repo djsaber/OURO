@@ -387,3 +387,40 @@ def test_oversized_media_obeys_projection(home, allowed, mime, boundary, expecte
         )
         result, _ = h.context.media.prepare(h.create(), frozenset(allowed), frames, boundary)
         assert expected in result[0].messages[0].content[0]["text"]
+
+
+@pytest.mark.parametrize(
+    ("uri", "expected"),
+    [
+        ("HTTP://Host/Path", "http://Host/Path"),
+        ("hTtPs://Host/Path", "https://Host/Path"),
+        ("DATA:image/png;BASE64,YQ==", "data:image/png;base64,YQ=="),
+        ("Data:image/png,%61", "data:image/png;base64,YQ=="),
+    ],
+)
+def test_projection_normalizes_only_uri_scheme_and_encoding(home, uri, expected):
+    with home(ImageProvider()) as h:
+        h.context.media.capacity = 1
+        frames = context_frames((MessageRecord("user", [{"type": "image", "uri": uri}], seq=1),))
+        result, _ = h.context.media.prepare(h.create(), frozenset({"image"}), frames, 0)
+        assert result[0].messages[0].content[0]["uri"] == expected
+        assert frames[0].messages[0].content[0]["uri"] == uri
+
+
+@pytest.mark.parametrize("suffix", ["", ",=", ",==", ",a===", ",YQ=A", ",!!!!"])
+def test_invalid_data_uri_is_omitted_without_subsidizing_other_media(home, suffix):
+    with home(ImageProvider()) as h:
+        h.context.media.capacity = 1
+        invalid = {
+            "type": "image",
+            "uri": "data:image/png;base64" + suffix,
+            "media_type": "image/png",
+        }
+        frames = context_frames((MessageRecord("user", [invalid], seq=1),))
+        sid = h.create()
+        result, _ = h.context.media.prepare(sid, frozenset({"image"}), frames, 0)
+        assert "Invalid image data URI" in result[0].messages[0].content[0]["text"]
+        valid = {"type": "image", "uri": "data:image/png;base64,YWI="}
+        frames = context_frames((MessageRecord("user", [invalid, valid], seq=1),))
+        with pytest.raises(MediaCapacityError):
+            h.context.media.prepare(sid, frozenset({"image"}), frames, 0)

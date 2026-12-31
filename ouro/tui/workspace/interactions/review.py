@@ -105,12 +105,11 @@ class ReviewPanel(ApprovalPanel):
                 self.focus()
 
     def accept_feedback(self, value: str) -> None:
-        if self._request is None or not self.awaiting_feedback:
+        if self.disabled or self._request is None or not self.awaiting_feedback:
             return
         feedback = value.strip()
         if not feedback:
             return
-        self._stage = "action"
         self._complete(
             ReviewAnswer(self._request.actions[self._action_index].key, feedback=feedback)
         )

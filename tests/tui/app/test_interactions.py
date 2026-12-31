@@ -6,6 +6,7 @@ from textual.widgets import Static
 from ouro.kernel.ports.provider import ProviderStreamEvent
 from ouro.sdk.plugins.interactions import ReviewAction, ReviewRequest
 from ouro.tui.app import OuroTuiApp
+from ouro.tui.runtime.models import PendingInteraction
 from ouro.tui.workspace.composer.input import Composer
 from ouro.tui.workspace.interactions.bar import InteractionBar
 from ouro.tui.workspace.interactions.review import ReviewPanel
@@ -236,3 +237,66 @@ async def test_review_alt_arrows_page_document_without_moving_options(
 
         await pilot.press("down")
         assert panel.selected_action == "edit"
+
+
+@pytest.mark.parametrize("review", [True, False])
+async def test_failed_text_answer_can_be_retried_from_composer(
+    window_client, tmp_path, monkeypatch, review
+):
+    client = await window_client(tmp_path, configured=True)
+    sid = (await client.request("POST", "/v1/sessions", title="Retry"))["meta"]["session_id"]
+    app = OuroTuiApp(client=client, resume_session_id=sid)
+    answers = []
+
+    async def answer(*, interaction, answer):
+        answers.append(answer)
+        if len(answers) == 1:
+            raise OSError("offline")
+
+    monkeypatch.setattr(app.client.sessions, "answer", answer)
+    request = (
+        ReviewRequest(
+            "Report", "Ready", (ReviewAction("comment", "Comment", feedback=True),)
+        ).to_json()
+        if review
+        else {
+            "questions": [
+                {"id": "first", "question": "Start?", "options": ["Yes", "No"]},
+                {"id": "last", "question": "Why?"},
+            ]
+        }
+    )
+    pending = PendingInteraction(
+        kind="question",
+        session_id=sid,
+        run_id="run",
+        tool_name="Survey",
+        tool_call_id="call",
+        batch_id="batch",
+        attempt=1,
+        request=request,
+    )
+    async with run_ready_app(app) as pilot:
+        app.state.interaction.pending = pending
+        app.workspace.interactions.sync_interaction(pending)
+        await pilot.pause()
+        await pilot.press("enter")
+        composer = app.query_one(Composer)
+        for text in ("first", "retry"):
+            await _wait_until(
+                lambda: composer.has_focus and not composer.disabled,
+                pilot,
+                description="reply input",
+            )
+            assert composer.placeholder == (
+                Composer.REVIEW_FEEDBACK_PLACEHOLDER if review else Composer.FREEFORM_PLACEHOLDER
+            )
+            composer.load_text(text)
+            await pilot.press("enter")
+            await _wait_for_worker_group(app, pilot, group="interaction")
+            assert answers[-1] == (
+                {"action": "comment", "feedback": text}
+                if review
+                else {"answers": {"first": ["Yes"], "last": [text]}}
+            )
+        assert len(answers) == 2

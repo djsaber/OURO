@@ -1,13 +1,14 @@
 """Select complete historical frames before reading retained resource bytes."""
 
 import base64
+import re
 from collections.abc import Iterator
 from dataclasses import replace
-from urllib.parse import unquote_to_bytes
 
 from ouro.kernel.content import (
     MAX_MEDIA_BYTES,
     MEDIA_FORMATS,
+    media_data_uri,
     media_format_omission,
     unsupported_content_text,
 )
@@ -17,12 +18,40 @@ from ouro.kernel.ports.storage import ResourceStorePort
 from ouro.kernel.values import JsonObject
 
 
+def _base64_header(prefix: str) -> str:
+    # Preserve MIME parameters verbatim while normalizing the scheme and encoding marker.
+    media = prefix.partition(":")[2].rpartition(";")[0]
+    return f"data:{media};base64"
+
+
 def resource_uri(
     resources: ResourceStorePort, session_id: str, resource_id: str, mime: str, prefix: str | None
 ) -> str:
     with resources.open(session_id, resource_id) as stream:
         encoded = base64.b64encode(stream.read()).decode("ascii")
-    return f"{prefix or f'data:{mime};base64'},{encoded}"
+    header = _base64_header(prefix) if prefix else f"data:{mime};base64"
+    return f"{header},{encoded}"
+
+
+def _inline_media(uri: str) -> tuple[str, str, int] | None:
+    header, separator, data = uri.partition(",")
+    if not separator or not data:
+        return None
+    mime = header[5:].partition(";")[0].lower()
+    if header.lower().endswith(";base64") and "%" not in data and not re.search(r"\s", data):
+        # Count only complete, valid quartets without decoding a second media buffer.
+        if len(data) % 4 or not re.fullmatch(r"[A-Za-z0-9+/]+={0,2}", data):
+            return None
+        padding = 2 if data.endswith("==") else int(data.endswith("="))
+        size = len(data) // 4 * 3 - padding
+        if not uri.startswith("data:") or not header.endswith(";base64"):
+            uri = f"{_base64_header(header)},{data}"
+        return uri, mime, size
+    decoded = media_data_uri(uri)
+    if not decoded or not decoded[1]:
+        return None
+    prefix, raw = decoded
+    return f"{_base64_header(prefix)},{base64.b64encode(raw).decode('ascii')}", mime, len(raw)
 
 
 def _blocks(message: MessageRecord) -> Iterator[JsonObject]:
@@ -70,6 +99,7 @@ class MediaProjection:
         media_frames: dict[int, set[str]] = {}
         omissions: dict[int, str] = {}
         refs: dict[int, str] = {}
+        normalized: dict[int, str] = {}
         candidates = []
         for index, frame in enumerate(frames):
             for message in frame.messages:
@@ -111,18 +141,20 @@ class MediaProjection:
                 size = ref.size
             else:
                 uri = str(block.get("uri") or "")
-                if uri.startswith(("https://", "http://")):
+                scheme = uri[:8].lower()
+                if scheme.startswith(("http://", "https://")):
+                    protocol, rest = uri.split(":", 1)
+                    normalized[id(block)] = protocol.lower() + ":" + rest
                     if not mime and kind == "image":
                         continue
                     size = 0
-                elif uri.startswith("data:"):
-                    prefix, _, data = uri.partition(",")
-                    mime = mime or prefix[5:].partition(";")[0].lower()
-                    size = (
-                        len(data) * 3 // 4 - (2 if data.endswith("==") else int(data.endswith("=")))
-                        if prefix.lower().endswith(";base64")
-                        else len(unquote_to_bytes(data))
-                    )
+                elif scheme.startswith("data:"):
+                    inline = _inline_media(uri)
+                    if inline is None:
+                        omissions[id(block)] = f"Invalid {kind} data URI. The {kind} was not sent."
+                        continue
+                    normalized[id(block)], inferred, size = inline
+                    mime = mime or inferred
                 else:
                     size = len(uri)
             if reason := media_format_omission(kind, str(mime)):
@@ -178,6 +210,8 @@ class MediaProjection:
                     str(block.get("uri_prefix") or ""),
                 )
                 return {"type": kind, "media_type": mime, "uri": uri}
+            if id(block) in normalized:
+                return block | {"uri": normalized[id(block)]}
             return block
 
         projected = list(frames)

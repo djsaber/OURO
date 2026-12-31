@@ -17,7 +17,7 @@ from ouro.kernel.content import media_data_uri
 from ouro.kernel.errors import ConflictError, InvalidBundleError
 from ouro.kernel.message import MessageMeta
 from ouro.kernel.ports.storage import SessionBundle
-from ouro.kernel.run import RunCheckpoint
+from ouro.kernel.run import RunBudget, RunCheckpoint
 from ouro.kernel.session import SessionMeta
 from ouro.kernel.tool import ToolAuthority, validate_call_facts
 from ouro.kernel.values import new_id, now
@@ -342,6 +342,8 @@ def _validate_row(
 
     if table == "runs":
         RunCheckpoint(**decoded["checkpoint_json"]).validate()
+        if "budget_json" in decoded:
+            RunBudget(**decoded["budget_json"])
         return
     if table == "messages" and "meta_json" in decoded:
         item = MessageMeta(**decoded["meta_json"]).references

@@ -4,7 +4,9 @@ import pytest
 
 from ouro.config.compaction import CompactionConfig
 from ouro.config.file import JsonConfigFile
+from ouro.config.queued_inputs import QueuedInputConfig
 from ouro.config.runtime import RuntimeSettingsResolver
+from ouro.config.tool_execution import ToolExecutionConfig
 from ouro.kernel.context import CompactionPolicy
 from ouro.kernel.errors import ConfigError
 
@@ -86,3 +88,9 @@ async def test_connection_probe_rejects_invalid_options_before_io(tmp_path, opti
 
     with pytest.raises(ConfigError, match="HTTP headers|request options|structured output"):
         await check_wire_provider(tmp_path, ProviderRuntimeOptions(**options))
+
+
+@pytest.mark.parametrize("section", [QueuedInputConfig, ToolExecutionConfig])
+def test_direct_section_validation_rejects_unknown_fields(section):
+    with pytest.raises(ValueError, match="typo"):
+        section.model_validate({"typo": True})

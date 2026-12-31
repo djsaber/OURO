@@ -235,16 +235,14 @@ class RunBudget:
     max_elapsed_seconds: float | None = None
 
     def __post_init__(self) -> None:
-        if any(
-            v is not None and v <= 0
-            for v in (
-                self.max_model_rounds,
-                self.max_input_tokens,
-                self.max_output_tokens,
-                self.max_elapsed_seconds,
-            )
+        for limit in (self.max_model_rounds, self.max_input_tokens, self.max_output_tokens):
+            if limit is not None and (type(limit) is not int or limit <= 0):
+                raise ValueError("budget limits must be positive integers")
+        seconds = self.max_elapsed_seconds
+        if seconds is not None and (
+            type(seconds) not in (int, float) or not 0 < seconds < float("inf")
         ):
-            raise ValueError("budget limits must be positive")
+            raise ValueError("budget limits must be positive and finite")
 
     def remaining(self, *, rounds: int, inputs: int, outputs: int, elapsed: float) -> RunBudget:
         reason = self.exceeded_reason(

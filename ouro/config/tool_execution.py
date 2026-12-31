@@ -18,6 +18,7 @@ class PtcConfig(OuroModel):
 
 
 class ToolExecutionConfig(OuroModel):
+    model_config = ConfigDict(extra="forbid")
     mode: ToolExecutionMode = "sequential"
     max_concurrency: int = Field(default=4, ge=1, le=64)
     max_output_chars: int = Field(default=100_000, ge=1024, le=10_000_000)

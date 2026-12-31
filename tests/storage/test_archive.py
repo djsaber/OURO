@@ -164,6 +164,10 @@ def test_portable_tree_roundtrip_from_child_without_host_or_source_files(tmp_pat
 @pytest.mark.parametrize(
     "damage",
     [
+        "budget_field",
+        "budget_type",
+        "budget_flag",
+        "budget_time",
         "checkpoint_field",
         "checkpoint_type",
         "checkpoint_phase",
@@ -227,7 +231,16 @@ def test_rejected_archive_leaves_no_sessions_or_resources(tmp_path, damage):
     manifest = json.loads(files["manifest.json"])
     records = manifest["data"]["records"]
     entry = f"resources/{sid}/{resource.resource_id}/{resource.name}"
-    if damage.startswith("checkpoint"):
+    if damage.startswith("budget"):
+        records["runs"][0]["budget_json"] = json.dumps(
+            {
+                "budget_field": {"unknown": 1},
+                "budget_type": {"max_model_rounds": "1"},
+                "budget_flag": {"max_input_tokens": True},
+                "budget_time": {"max_elapsed_seconds": 0},
+            }[damage]
+        )
+    elif damage.startswith("checkpoint"):
         records["runs"][0]["checkpoint_json"] = json.dumps(
             {
                 "checkpoint_field": {"unknown": 1},

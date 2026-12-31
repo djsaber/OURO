@@ -76,10 +76,13 @@ class AskUserPanel(Static):
                 self.disabled = False
                 self.display = True
                 self._render_question()
-                self.focus()
+                if self.awaiting_freeform:
+                    self._request_freeform()
+                else:
+                    self.focus()
 
     def accept_freeform(self, value: str) -> None:
-        if not self.awaiting_freeform or self._request is None:
+        if self.disabled or not self.awaiting_freeform or self._request is None:
             return
         normalized = value.strip()
         if not normalized:
@@ -87,7 +90,6 @@ class AskUserPanel(Static):
         question = self._question
         answers = [question.options[index].label for index in sorted(self._selected)]
         answers.append(normalized)
-        self.awaiting_freeform = False
         self._finish_question(question, answers)
 
     def action_previous_option(self) -> None:

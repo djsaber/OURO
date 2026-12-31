@@ -782,3 +782,15 @@ async def test_host_submits_plugin_input_batch_as_one_run(tmp_path, window_clien
         assert len({m["meta"]["session_input_batch_id"] for m in messages}) == 1
     finally:
         await host.close()
+
+
+async def test_skill_policy_only_notifies_on_update(tmp_path):
+    changes = []
+    host = HostClient(home=tmp_path, publish_status_changed=lambda: changes.append(True))
+    policy = await host.config.skill_policy()
+    assert not changes
+    updated = await host.config.skill_policy(
+        granularities={"global": not policy.granularities["global"]}
+    )
+    assert updated == await host.config.skill_policy()
+    assert updated != policy and changes == [True]

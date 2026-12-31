@@ -1,19 +1,22 @@
 from __future__ import annotations
 
-import math
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, TypedDict
 
 from ouro.auth.request_auth import RequestAuthenticator
-from ouro.config.credentials import CredentialRef, CredentialResolver
+from ouro.config.credentials import CredentialResolver
 from ouro.config.provider_models import (
     ProviderProtocol,
     ProviderRuntimeOptions,
     is_plugin_protocol,
     provider_protocol_spec,
 )
-from ouro.config.providers.runtime import model_metadata, validate_runtime_options
+from ouro.config.providers.runtime import (
+    model_metadata,
+    runtime_credential,
+    validate_runtime_options,
+)
 from ouro.kernel.errors import ConfigError
 from ouro.kernel.ports.provider import ModelEndpoint, ModelMetadata
 from ouro.kernel.request_context import ProviderRequestPolicy
@@ -70,13 +73,11 @@ def build_model_endpoint(
         raise ConfigError(f"--model is required for {protocol} protocol")
 
     timeout = 60.0 if options.timeout is None else options.timeout
-    if not math.isfinite(timeout) or timeout <= 0:
-        raise ConfigError("timeout must be positive and finite")
 
     api_key = None
     if protocol != "faux" and authenticator is None:
         resolver = credentials or CredentialResolver()
-        api_key = resolver.resolve(_credential_ref(options))
+        api_key = resolver.resolve(runtime_credential(options))
     context = ProviderBuildContext(
         options=options,
         model=model_metadata(
@@ -168,16 +169,6 @@ _ADAPTER_BUILDERS: dict[ProviderProtocol, EndpointBuilder] = {
     "openai-responses": _build_openai_responses,
     "anthropic-messages": _build_anthropic_messages,
 }
-
-
-def _credential_ref(options: ProviderRuntimeOptions) -> CredentialRef:
-    if options.api_key_env:
-        return CredentialRef.parse(f"env:{options.api_key_env}")
-    if options.api_key is not None:
-        return CredentialRef.parse(options.api_key)
-    if options.credential_ref is not None:
-        return options.credential_ref
-    return CredentialRef()
 
 
 def _normalized_identifier(

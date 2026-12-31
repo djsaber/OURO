@@ -17,6 +17,7 @@ from ouro.config import (
 from ouro.kernel.errors import ConfigError
 from ouro.kernel.provider_input import ModelMessage
 from ouro.kernel.reasoning import ReasoningRequest
+from ouro.provider_routing import ConfiguredProviders
 from ouro.providers import (
     AnthropicMessagesProvider,
     OpenAIChatCompletionsProvider,
@@ -409,3 +410,55 @@ async def test_custom_compatible_endpoint_encodes_declared_reasoning_profile(
     payload = transport.requests[0]["payload"]
     for key, value in expected.items():
         assert payload[key] == value
+
+
+def test_plugin_route_preserves_runtime_credentials_and_isolates_model_overrides(
+    tmp_path, monkeypatch
+):
+    protocol = "example.faux/providers/faux"
+    routes = ConfiguredProviders(tmp_path, build=build_model_endpoint)
+    config = ProviderConfigManager(tmp_path)
+    provider = config.create_provider(
+        display_name="Extension", provider_type="custom", protocol=protocol
+    )
+    config.create_endpoint(provider.provider_id, model_id="offline", make_default=True)
+    received = []
+
+    def build(model, options):
+        received.append((model, options))
+
+    extensions = {protocol: build}
+    monkeypatch.setenv("OURO_TEST_KEY", "from_environment")
+    for overrides, expected in (
+        ({"api_key": "explicit"}, "explicit"),
+        ({"api_key_env": "OURO_TEST_KEY"}, "from_environment"),
+    ):
+        route = routes.invocation(provider.provider_id, overrides, None)
+        routes.resolve(route, extensions)({})
+        assert received[-1][1]["api_key"] == expected
+        assert "credential_ref" not in received[-1][1]
+    for route in (provider.provider_id, protocol):
+        serve = routes.resolve(route, extensions)
+        serve({"max_output_tokens": 123, "temperature": 0.25})
+        serve({})
+        assert received[-2][0].max_output_tokens == 123
+        assert received[-2][0].temperature == 0.25
+        assert received[-1][0].max_output_tokens is None
+        assert received[-1][0].temperature is None
+
+
+@pytest.mark.parametrize(
+    ("override", "error"),
+    [
+        ({"timeout": 0}, "positive and finite"),
+        ({"system_prompt_message_role": "developer"}, "Responses protocol"),
+    ],
+)
+def test_plugin_route_validates_merged_options_before_construction(tmp_path, override, error):
+    protocol = "example.faux/providers/faux"
+    routes = ConfiguredProviders(tmp_path, build=build_model_endpoint)
+    route = routes.invocation(
+        "default", {"protocol": protocol, "model": "offline", **override}, None
+    )
+    with pytest.raises(ConfigError, match=error):
+        routes.resolve(route, {protocol: lambda *_: pytest.fail("invalid options reached plugin")})

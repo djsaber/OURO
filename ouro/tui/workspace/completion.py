@@ -549,11 +549,7 @@ class CommandCompletion:
             draft = composer.draft_content
             popup.set_loading(True)
             if name == "@file":
-                root = Path(
-                    self.win.state.session.workspace
-                    or self.win.state.session.workspace
-                    or Path.cwd()
-                )
+                root = Path(self.win.state.session.workspace or Path.cwd())
                 picker = AttachmentPicker(root, len(draft.attachments))
             else:
                 picker = (

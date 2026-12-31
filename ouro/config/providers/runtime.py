@@ -103,8 +103,20 @@ def merge_runtime_options(
     return ProviderRuntimeOptions.model_validate(values)
 
 
+def runtime_credential(options: ProviderRuntimeOptions) -> CredentialRef:
+    if options.api_key_env:
+        return CredentialRef.parse(f"env:{options.api_key_env}")
+    if options.api_key is not None:
+        return CredentialRef.parse(options.api_key)
+    if options.credential_ref is not None:
+        return options.credential_ref
+    return CredentialRef()
+
+
 def validate_runtime_options(options: ProviderRuntimeOptions) -> None:
     """Validate the final wire contract after all configuration and overrides are merged."""
+    if options.timeout is not None and not 0 < options.timeout < float("inf"):
+        raise ConfigError("timeout must be positive and finite")
     driver = options.auth_driver if options.auth_driver is not None else "static"
     try:
         validate_provider_headers(options.protocol or "faux", options.headers)

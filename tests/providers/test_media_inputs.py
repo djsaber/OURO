@@ -7,6 +7,7 @@ from ouro.kernel.ports.provider import ModelMetadata
 from ouro.kernel.provider_input import ModelMessage, ToolCallRequest, ToolResultReference
 from ouro.providers.http_provider import HTTPConnection
 from ouro.providers.openai_chat_completions.adapter import OpenAIChatCompletionsProvider
+from ouro.providers.openai_chat_completions.codec import messages_to_chat_completions
 from ouro.providers.openai_responses.errors import OpenAIResponsesError
 from tests.providers.test_openai_chat_completions import FakeStreamingTransport, FakeTransport
 from tests.providers.test_tool_result_content import encode
@@ -160,13 +161,16 @@ def test_chat_rejects_unsupported_media_sources_and_formats(part, reason):
         )
         return
     with pytest.raises(ValueError, match=reason):
-        encode(
-            "chat",
-            messages,
-            image_input=True,
-            audio_input=True,
-            video_input=True,
-        )
+        messages_to_chat_completions(messages, system_prompt="", provider_id="p", model_id="m")
+
+
+def test_empty_video_is_omitted_before_chat_encoding():
+    video = VideoContent(uri="data:video/mp4;base64,", media_type="video/mp4")
+    [encoded] = encode(
+        "chat", [ModelMessage(role="user", content=[video])], image_input=False, video_input=True
+    )
+    assert "Invalid video data URI" in str(encoded["content"])
+    assert "video_url" not in str(encoded)
 
 
 @pytest.mark.parametrize("part", [part for part, _ in MEDIA])

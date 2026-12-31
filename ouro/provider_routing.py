@@ -25,7 +25,11 @@ from ouro.config.provider_models import (
     resolve_provider_connection,
 )
 from ouro.config.providers.manager import ProviderConfigManager
-from ouro.config.providers.runtime import model_metadata
+from ouro.config.providers.runtime import (
+    model_metadata,
+    runtime_credential,
+    validate_runtime_options,
+)
 from ouro.config.reasoning import REASONING_REQUEST
 from ouro.kernel.errors import ConfigError
 from ouro.kernel.ports.provider import ModelMetadata, ModelProviderBuilder, ModelProviderFactory
@@ -100,8 +104,6 @@ def authenticated_adapter_builder(
             if policy is not None:
                 return build_model_endpoint(options, request_policy=policy.requests)
             if static_builder is not None:
-                from ouro.config.providers.runtime import validate_runtime_options
-
                 validate_runtime_options(options)
                 return static_builder(options)
             return build_model_endpoint(options)
@@ -231,7 +233,8 @@ class ConfiguredProviders:
         self, route: str, extensions: Mapping[str, ModelProviderBuilder]
     ) -> ModelProviderFactory:
         if direct := extensions.get(route):
-            return lambda request: direct(ModelMetadata(route, route), request)
+            model = ModelMetadata(route, route)
+            return lambda request: direct(_request_model(model, request), request)
         provider_id, _, endpoint_id = route.partition("/")
         selected = (
             ProviderRuntimeOptions()
@@ -244,14 +247,16 @@ class ConfiguredProviders:
             selected, _prompt = self.invocations[route]
         options = self.endpoints.resolve_runtime_options(selected)
         if options.protocol and is_plugin_protocol(options.protocol):
+            validate_runtime_options(options)
             factory = extensions.get(options.protocol)
             if factory is None:
                 raise ConfigError(f"Provider protocol is unavailable: {options.protocol}")
             config = options.model_dump(
-                mode="json", exclude_none=True, exclude={"credential_ref", "api_key_env"}
+                mode="json", exclude_none=True, exclude={"credential_ref", "api_key_env", "api_key"}
             )
-            if options.credential_ref:
-                config["api_key"] = CredentialResolver().resolve(options.credential_ref)
+            key_value = CredentialResolver().resolve(runtime_credential(options))
+            if key_value is not None:
+                config["api_key"] = key_value
             model = model_metadata(
                 options,
                 provider_id=options.provider_id or provider_id,
